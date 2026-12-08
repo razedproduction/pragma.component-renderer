@@ -22,6 +22,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   (#36), an example with a window (#37), fog (#38), local reflection probes (#39), SSAO in the
   base (#40), morph targets (#41); determinism, recording and replay (#42) and profiling on
   deterministic replays (#43) (architecture §3.1, §6–§8, §12a).
+- Design review: settings across layers (#44), precision for every positioned object and a
+  finite cluster range (#45), determinism completeness (#46), sprites in 3D views (#47),
+  auxiliary targets with MSAA (#48), hardware baseline and binding budget (#49), shader
+  permutation policy (#50); amended decisions are marked in the log.
 
 ## [0.0.1] - 2026-12-08
 

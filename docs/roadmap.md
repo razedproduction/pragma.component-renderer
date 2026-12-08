@@ -52,7 +52,7 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] `SceneCommands` skeleton (reserved ids, apply at extract) for features to build on
 - [ ] Determinism contract (DECISIONS #42): `FrameInput` (time, delta, frame index), seeds, no
       clock reads; measured decisions as recorded inputs
-- [ ] `RenderSettings` structure (DECISIONS #34); profiling scopes with stable names and frame
+- [ ] `RenderSettings` structure with typed per-feature settings (DECISIONS #34, #44); profiling scopes with stable names and frame
       counters in `FrameReport`, `tracing` spans, Chrome-trace export (DECISIONS #43)
 - [ ] Tests: graph compiler against an oracle (proptest), quarantine and skip paths, an
       allocation-free frame of a fixed shape
@@ -69,9 +69,12 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] Assets: `MeshId`, `TextureId`, `MaterialId`; validated `MeshData` / `ImageData`; async
       decode + upload; fallback textures; GPU mip generation; retention policy
 - [ ] Asset commands (DECISIONS #30): reserved ids, any thread, replace in place keeping the id
-- [ ] Large-world formats (DECISIONS #29): `f64` scene positions, camera-relative `f32` uploads,
-      reversed-Z `Depth32Float` with an infinite far plane
-- [ ] `FrameRecorder` and replay (DECISIONS #42): versioned captures of inputs and recorded
+- [ ] Large-world formats (DECISIONS #29, #45): `f64` positions for every positioned object,
+      camera-relative `f32` uploads, reversed-Z `Depth32Float` with an infinite far plane
+- [ ] Binding budget and limits (DECISIONS #49): packing rules, mesh pool pages, limits computed
+      from settings and requested from the adapter, degradation when missing
+- [ ] Permutation policy (DECISIONS #50): defs vs uniform branches, a test bounding variant counts
+- [ ] `FrameRecorder` and replay (DECISIONS #42, #46; run-time events recorded): versioned captures of inputs and recorded
       decisions, asset data or hashes with a resolver; per-frame capture hashes must match
 - [ ] Device-loss recovery: `Renderer::recover`, every renderer id valid afterwards (test with
       `simulate_device_loss`)
@@ -82,7 +85,8 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] Scene: mesh instances, lights, cameras; SoA tables, bounds, render layers
 - [ ] Views: cameras on surfaces and textures; split screen
 - [ ] Visibility: parallel frustum culling, `u64` sort keys, radix sort, instanced batching
-- [ ] Depth prepass; cluster build and light assignment in compute; forward PBR (metallic
+- [ ] Depth prepass (normals, object ids; MSAA resolves of DECISIONS #48); cluster build with
+      `cluster_far` and light assignment in compute (clustered-items buffer); forward PBR (metallic
       roughness) with clustered point and spot lights and directional lights; MSAA
 - [ ] PBR quality tiers (DECISIONS #19): the tier as a shader def, per view with a renderer
       default, switching without a stall; `Low` and `Medium` with spherical-harmonics ambient
@@ -101,8 +105,9 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 
 - [ ] Sprites (persistent and immediate), atlases, blend modes
 - [ ] Batching by texture and pipeline; layers, z / y-sort; 2D cameras; pixel-perfect mode
-- [ ] Composition: world sprites into `SceneColor`, overlay sprites into `Output`; a 2D-only
-      configuration without any 3D feature
+- [ ] Composition: world sprites into `SceneColor` (unlit in nits or lit by 3D clusters in 3D
+      views, DECISIONS #47), overlay sprites into `Output`; a 2D-only configuration without any
+      3D feature
 - [ ] Text as glyph quads from an engine-provided atlas; MSDF text
 - [ ] UI path (DECISIONS #35): textured triangle lists with scissor rectangles after post, at
       native resolution; 9-slice sprites
@@ -143,8 +148,8 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
       (DECISIONS #28), before this milestone
 - [ ] `pragma_renderer_vfx` (layer 1, facade feature `vfx`): effect assets as data (emitters and
       modules), `spawn_effect` / parameters / stop through scene commands, hot reload (DECISIONS #26)
-- [ ] GPU simulation in compute: emission, forces, curves over life, compaction of live
-      particles, indirect draws; the engine-simulated path through the same renderer
+- [ ] GPU simulation in compute, emitter-local (DECISIONS #45): emission, forces, curves over
+      life, order-stable compaction of live particles by prefix sums (DECISIONS #46), indirect draws; the engine-simulated path through the same renderer
 - [ ] Billboards (camera-facing, velocity-aligned, fixed axis), mesh particles, ribbons and
       trails, flipbooks with frame blending, soft particles
 - [ ] Collisions: depth buffer in 3D, the 2D occluder distance field in 2D; lit particles from
@@ -175,6 +180,7 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] Recovery suite: device loss in every state, surface loss, quarantine
 - [ ] GPU timings per pass in the report (`pragma_rhi` timestamp queries); dynamic resolution on
       GPU time (DECISIONS #32, #43)
+- [ ] Prewarm lists generated from recorded sessions (DECISIONS #50)
 - [ ] Replay benchmarks: recorded sessions as CPU benchmarks in the bench gate; hitch capture
       (a ring of recent inputs written on a slow frame) (DECISIONS #43)
 - [ ] `cargo semver-checks` in CI
@@ -205,6 +211,7 @@ by a later decision), font rasterization, a UI framework, animation evaluation, 
 |---|---|
 | The CPU cost of submission-time validation in `pragma_rhi` (~60 ns per draw) at high draw counts | instancing and batching keep draws per frame low; M8 benches; parallel wgpu encoding upstream if needed |
 | Graph shapes change every frame (dynamic view counts), recompiling too often | shape cache; per-view work inside a pass where counts vary; compilation benchmarked |
-| Shader permutation explosion | defs only from material types and feature settings; prewarm lists; variant counts in the report |
+| Shader permutation explosion | defs only for bindings, layouts and structure, toggles as uniform branches (DECISIONS #50); a test bounding variant counts; prewarm lists from replays |
 | Scope creep ("the renderer could also load glTF / do UI") | "Out of scope" + DECISIONS #1 |
+| Binding limits exceeded as features accumulate | the binding budget and packing rules (DECISIONS #49); a test that the `Medium` preset's pipelines fit WebGPU's default limits |
 | Features coupled through hidden assumptions | only blackboard slots and the bind group convention are shared; golden scenes per feature combination |

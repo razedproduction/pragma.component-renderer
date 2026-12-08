@@ -50,6 +50,11 @@ the [architecture](docs/architecture.md).
 - **3D and 2D.** Clustered forward+ with metallic-roughness PBR, shadows and IBL; sprites with
   batching, layers and pixel-perfect 2D cameras; 2D alone, 3D alone or both composed;
   HDR with tonemapping; GPU particles, decals and screen effects.
+- **Deterministic and replayable.** A frame is a function of its inputs; sessions are recorded
+  and replayed with per-frame hashes, which makes bugs reproducible and profiles comparable
+  between builds (replay benchmarks, hitch capture).
+- **Runs on weak hardware.** The base fits WebGPU's default limits; resolution scaling, LODs,
+  quality presets and budgets for shadows, particles and probes keep frame time bounded.
 - **ECS-neutral.** The scene is fed by plain `SceneCommands`; an optional bridge crate connects
   [pragma_ecs](https://github.com/razedproduction/pragma.component-ecs).
 
