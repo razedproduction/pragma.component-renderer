@@ -74,6 +74,8 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] Visibility: parallel frustum culling, `u64` sort keys, radix sort, instanced batching
 - [ ] Depth prepass; cluster build and light assignment in compute; forward PBR (metallic
       roughness) with clustered point and spot lights and directional lights; MSAA
+- [ ] PBR quality tiers (DECISIONS #19): the tier as a shader def, per view with a renderer
+      default, switching without a stall; `Low` and `Medium` with spherical-harmonics ambient
 - [ ] Sky / clear color; debug lines and shapes
 - [ ] Post: HDR `SceneColor`, exposure, tonemapping (ACES, AgX, Reinhard, none) to the surface
 - [ ] `render_sim` draws a lit scene; golden images on WARP and lavapipe in CI
@@ -91,7 +93,10 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 
 - [ ] Transparent pass (sorted), alpha-tested and double-sided materials, custom material types
 - [ ] Shadows: directional cascades, spot atlas, PCF; caster culling per cascade
-- [ ] Image-based lighting: prefiltered environment and irradiance on the GPU
+- [ ] Image-based lighting: prefiltered environment and irradiance on the GPU; split-sum IBL in
+      the `Medium` and `High` PBR tiers
+- [ ] PBR tier `High`: multiple-scattering energy compensation, specular occlusion, clearcoat,
+      anisotropy and sheen extensions (DECISIONS #19)
 - [ ] Skinned meshes (joint matrices from the engine)
 - [ ] FXAA, bloom
 - [ ] `pragma_rhi`: stencil reference and blend constant

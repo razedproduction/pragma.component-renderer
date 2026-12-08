@@ -237,6 +237,32 @@ textures). Built-in types: `Pbr`, `Unlit`. Instances of one type store parameter
 buffer indexed by material id; each instance has a cached bind group (group 2). Custom material
 types are part of the feature API (a template with the same bind group convention, §9).
 
+### 6.4a PBR quality tiers (DECISIONS #19)
+
+One shading model (metallic-roughness, energy-consistent) at three levels of approximation,
+selected by shader defs (§10), never by different material data:
+
+| Tier | Direct light | Ambient / environment | Material extensions | Milestone |
+|---|---|---|---|---|
+| `Low` | GGX with a separable Schlick-GGX visibility, Schlick Fresnel; a lower per-cluster light cap | irradiance from L2 spherical harmonics; specular from an analytic environment-BRDF approximation, no cubemap sampling | ignored (the base layer is shaded) | M3 |
+| `Medium` (default) | GGX, height-correlated Smith visibility, Schlick Fresnel | M3: spherical harmonics; M5: split-sum IBL (prefiltered specular cubemap + DFG lookup table) | ignored | M3, M5 |
+| `High` | as `Medium`, plus multiple-scattering energy compensation (from the same DFG table) and specular occlusion | split-sum IBL | clearcoat, anisotropy, sheen — compiled only into materials that use them | M5 |
+
+- **The tier changes shading, never data.** A material instance has the same parameters and
+  textures on every tier; extensions a tier does not evaluate fall back to the base layer. One
+  set of assets runs on every machine, and `Low` is an approximation of the same look, not a
+  different one (no Blinn-Phong path).
+- **Per view, with a renderer default.** `RendererSettings::pbr_quality` sets the default; a view
+  may override it (a reflection probe or a minimap view on `Low` while the main camera is on
+  `High`).
+- **Switching never stalls.** The tier is part of the pipeline key and the graph shape: a change
+  requests the new variants in the background (§10) and keeps drawing with the old ones until
+  they are ready; `prewarm` can compile a tier ahead, behind a loading screen.
+- **Cost model.** Per-pixel arithmetic grows from `Low` to `High`, but on most hardware the
+  frame's PBR cost is dominated by texture bandwidth (packed channels, compressed formats, §13)
+  and by light counts (clusters, §6.3), which no tier changes. The tiers are benchmarked
+  (null backend: variant counts and compile times) and covered by golden images per tier (M7).
+
 ### 6.5 Shadows (M5)
 
 Directional: cascaded shadow maps (up to 4 cascades in a depth texture array, stable cascade

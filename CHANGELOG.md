@@ -4,6 +4,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ## [Unreleased]
 
+### Added
+
+- Design: PBR quality tiers `Low` / `Medium` / `High` (DECISIONS #19, architecture §6.4a).
+
 ## [0.0.1] - 2026-12-08
 
 The repository foundation and the design (M0).
