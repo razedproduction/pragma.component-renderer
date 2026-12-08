@@ -1,0 +1,28 @@
+# Workspace layers. A crate may depend only on crates of a strictly lower layer.
+# Exceptions go into [allow], each with an entry in DECISIONS.md.
+# Checked by: python tools/audit_workspace.py .
+#
+# pragma.core and pragma.component-rhi (`pragma_rhi` from crates.io, which re-exports the
+# `pragma_core` it is built with) sit below every layer here (DECISIONS.md #2).
+
+# Crates where unsafe is allowed. Empty (DECISIONS.md #6).
+unsafe_allowed = []
+
+[crates]
+pragma_renderer_core = 0   # render graph, features, frame loop, GPU data, shaders, pipelines, assets
+pragma_renderer_3d   = 1   # scene, views, culling, clustered forward+, PBR, shadows
+pragma_renderer_2d   = 1   # sprites, batching, layers, 2D cameras
+pragma_renderer_post = 1   # HDR resolve, tonemapping, anti-aliasing, bloom, screen effects
+pragma_renderer_vfx  = 1   # effect assets, particles, trails, distortion
+pragma_renderer      = 2   # facade: re-exports, prelude, features
+# pragma_renderer_ecs = 3  # the optional pragma_ecs bridge (roadmap M7, DECISIONS.md #9)
+
+[allow]
+
+# The `unsafe` budget: the exact number of occurrences of the keyword in a file's code and the
+# decisions that allowed them. Growth only with a new entry in DECISIONS.md.
+[unsafe_budget]
+
+# Deliberately accepted exceptions to the "no C/C++" rule.
+[purity.accepted]
+generator = "via pragma_rhi -> pragma_core -> pragma_sync -> loom, only under cfg(loom) (pragma.core DECISIONS #7, #12); never reaches users' binaries (DECISIONS.md #5)"

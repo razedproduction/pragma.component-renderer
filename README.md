@@ -1,0 +1,109 @@
+# pragma.component-renderer
+
+[![CI](https://github.com/razedproduction/pragma.component-renderer/actions/workflows/ci.yml/badge.svg)](https://github.com/razedproduction/pragma.component-renderer/actions/workflows/ci.yml)
+![MSRV](https://img.shields.io/badge/MSRV-1.88-orange)
+![License](https://img.shields.io/badge/license-MIT-blue)
+
+**pragma.component-renderer** is a pure-Rust 3D and 2D renderer for game engines and frameworks
+built on [pragma.core](https://github.com/razedproduction/pragma.core) and
+[pragma.component-rhi](https://github.com/razedproduction/pragma.component-rhi).
+
+It is meant as a **base**: fast and fault-tolerant on its own, and built so that realistic,
+heavy rendering is added on top of it rather than by rewriting it. Every technique, the built-in
+ones included, is a *render feature* on one render graph: features declare passes over versioned
+virtual resources, the graph is validated and compiled once per shape into a `pragma_rhi`
+`CommandGraph`, and passes record in parallel on the engine's `pragma_core` pool.
+
+## The pragma ecosystem
+
+pragma.component-renderer is a component of the **pragma** ecosystem. Every pragma component is
+built on top of pragma.core and owns no threads of its own: components run their work as tasks
+of the core's pool and frame graph, so one engine has one scheduler.
+
+| Component | Crate | What it is |
+|---|---|---|
+| [pragma.core](https://github.com/razedproduction/pragma.core) | [`pragma_core`](https://crates.io/crates/pragma_core) | Threads, jobs, the frame graph, async tasks |
+| [pragma.component-ecs](https://github.com/razedproduction/pragma.component-ecs) | [`pragma_ecs`](https://crates.io/crates/pragma_ecs) | Entity Component System: systems run as frame-graph tasks |
+| [pragma.component-rhi](https://github.com/razedproduction/pragma.component-rhi) | [`pragma_rhi`](https://crates.io/crates/pragma_rhi) | Render Hardware Interface (Vulkan, D3D12 via wgpu): command buffers recorded as frame-graph tasks |
+| **pragma.component-renderer** (this repository) | `pragma_renderer` | 3D and 2D renderer: render graph, features, clustered forward+ PBR, sprites, post-processing |
+
+## Status
+
+**0.0.1 — M0, foundation and design.** The workspace, crates, CI and the full design are in
+place; implementation starts with M1 (the render core). See the [roadmap](docs/roadmap.md) and
+the [architecture](docs/architecture.md).
+
+## Design at a glance
+
+- **Fault-tolerant.** Typed errors, no panics. Surface errors skip a frame; a pipeline that is
+  still compiling is skipped or drawn with a fallback, never waited for; missing assets render
+  fallbacks; a failing optional feature is quarantined and the frame renders without it; after a
+  device loss the renderer recovers itself and every id the game holds stays valid.
+- **Fast.** Zero heap allocations per steady-state frame; culling, sorting and command recording
+  in parallel on the engine's pool; a persistent scene updated by changes only; instanced
+  batching by `u64` sort keys; graph compilation once per shape; shader compilation and asset
+  decoding off the frame thread. Savings that cost no visible quality: compact vertex formats,
+  occlusion and small-object culling, impostors, static shadow caches, temporal upscaling.
+- **Extensible.** `RenderFeature`s meet on a typed blackboard (`SceneColor`, `SceneDepth`, …)
+  and a fixed bind group convention, so a feature can be added or replaced — forward by deferred,
+  CPU culling by GPU-driven — without touching the others. History resources, multiple views and
+  compute passes are part of the base for temporal and GPU-driven techniques.
+- **3D and 2D.** Clustered forward+ with metallic-roughness PBR, shadows and IBL; sprites with
+  batching, layers and pixel-perfect 2D cameras; 2D alone, 3D alone or both composed;
+  HDR with tonemapping; GPU particles, decals and screen effects.
+- **Deterministic and replayable.** A frame is a function of its inputs; sessions are recorded
+  and replayed with per-frame hashes, which makes bugs reproducible and profiles comparable
+  between builds (replay benchmarks, hitch capture).
+- **Runs on weak hardware.** The base fits WebGPU's default limits; resolution scaling, LODs,
+  quality presets and budgets for shadows, particles and probes keep frame time bounded.
+- **ECS-neutral.** The scene is fed by plain `SceneCommands`; an optional bridge crate connects
+  [pragma_ecs](https://github.com/razedproduction/pragma.component-ecs).
+
+## Crates
+
+| Layer | Crate | What it is | Facade feature |
+|---|---|---|---|
+| 0 | `pragma_renderer_core` | Render graph, features, frame loop, GPU data, shaders, pipelines, assets | always |
+| 1 | `pragma_renderer_3d` | Scene, culling, clustered forward+, PBR, shadows | `3d` |
+| 1 | `pragma_renderer_2d` | Sprites, batching, layers, 2D cameras | `2d` |
+| 1 | `pragma_renderer_post` | HDR resolve, tonemapping, anti-aliasing, bloom, screen effects | `post` |
+| 1 | `pragma_renderer_vfx` | GPU particles, trails, distortion | `vfx` |
+| 2 | `pragma_renderer` | Facade: re-exports and features | — |
+| 3 | `pragma_renderer_ecs` | Optional `pragma_ecs` bridge (M7) | — |
+
+## Building
+
+```bash
+cargo test --workspace --all-features
+```
+
+The toolchain is pinned in `rust-toolchain.toml` (1.99.0); the minimum supported Rust version is
+1.88, the same as the rest of the ecosystem. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full
+check list.
+
+## Reliability
+
+The same rules as pragma.core and pragma_rhi, checked in CI on every PR:
+
+- **Pure Rust.** No C/C++ compiled into the dependency tree (`cargo deny`, `tools/audit_workspace.py`).
+- **No panics in the library.** `unwrap`/`expect`/`panic!`/unchecked indexing are denied by lints;
+  failures are typed `#[non_exhaustive]` errors or reported degradations.
+- **No `unsafe`.** `#![forbid(unsafe_code)]` in every crate ([DECISIONS #6](DECISIONS.md)).
+- **Layered.** Crates depend only on lower layers (`layers.toml`).
+
+## Platforms
+
+Windows (Vulkan, D3D12) and Linux (Vulkan), x86_64; the null backend everywhere, so CI needs no
+GPU.
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Roadmap](docs/roadmap.md)
+- [Decision log](DECISIONS.md)
+- [Changelog](CHANGELOG.md)
+- [Contributing](CONTRIBUTING.md)
+
+## License
+
+[MIT](LICENSE) © 2026 razed

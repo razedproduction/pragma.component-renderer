@@ -1,0 +1,34 @@
+[package]
+name = "pragma_renderer"
+description = "A fast, fault-tolerant, extensible 3D and 2D renderer for pragma.core-based game engines and frameworks, in pure Rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+# Unpublished until the API review (DECISIONS.md #4).
+publish = false
+
+[features]
+default = ["3d", "2d", "post", "vfx"]
+# Scenes, views, culling, clustered forward+ PBR lighting, shadows.
+3d = ["dep:pragma_renderer_3d"]
+# Sprites, batching, layers, 2D cameras.
+2d = ["dep:pragma_renderer_2d"]
+# HDR resolve, tonemapping, anti-aliasing, bloom.
+post = ["dep:pragma_renderer_post"]
+# Particles, trails, distortion.
+vfx = ["dep:pragma_renderer_vfx"]
+
+[dependencies]
+pragma_renderer_core = { workspace = true }
+pragma_renderer_3d = { workspace = true, optional = true }
+pragma_renderer_2d = { workspace = true, optional = true }
+pragma_renderer_post = { workspace = true, optional = true }
+pragma_renderer_vfx = { workspace = true, optional = true }
+
+[lints]
+workspace = true
