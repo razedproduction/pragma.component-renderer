@@ -702,6 +702,7 @@ dependencies = [
  "pragma_renderer_3d",
  "pragma_renderer_core",
  "pragma_renderer_post",
+ "pragma_renderer_vfx",
 ]
 
 [[package]]
@@ -728,6 +729,13 @@ dependencies = [
 
 [[package]]
 name = "pragma_renderer_post"
+version = "0.0.1"
+dependencies = [
+ "pragma_renderer_core",
+]
+
+[[package]]
+name = "pragma_renderer_vfx"
 version = "0.0.1"
 dependencies = [
  "pragma_renderer_core",

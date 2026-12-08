@@ -49,7 +49,7 @@ the [architecture](docs/architecture.md).
   compute passes are part of the base for temporal and GPU-driven techniques.
 - **3D and 2D.** Clustered forward+ with metallic-roughness PBR, shadows and IBL; sprites with
   batching, layers and pixel-perfect 2D cameras; 2D alone, 3D alone or both composed;
-  HDR with tonemapping.
+  HDR with tonemapping; GPU particles, decals and screen effects.
 - **ECS-neutral.** The scene is fed by plain `SceneCommands`; an optional bridge crate connects
   [pragma_ecs](https://github.com/razedproduction/pragma.component-ecs).
 
@@ -60,9 +60,10 @@ the [architecture](docs/architecture.md).
 | 0 | `pragma_renderer_core` | Render graph, features, frame loop, GPU data, shaders, pipelines, assets | always |
 | 1 | `pragma_renderer_3d` | Scene, culling, clustered forward+, PBR, shadows | `3d` |
 | 1 | `pragma_renderer_2d` | Sprites, batching, layers, 2D cameras | `2d` |
-| 1 | `pragma_renderer_post` | HDR resolve, tonemapping, anti-aliasing, bloom | `post` |
+| 1 | `pragma_renderer_post` | HDR resolve, tonemapping, anti-aliasing, bloom, screen effects | `post` |
+| 1 | `pragma_renderer_vfx` | GPU particles, trails, distortion | `vfx` |
 | 2 | `pragma_renderer` | Facade: re-exports and features | — |
-| 3 | `pragma_renderer_ecs` | Optional `pragma_ecs` bridge (M6) | — |
+| 3 | `pragma_renderer_ecs` | Optional `pragma_ecs` bridge (M7) | — |
 
 ## Building
 

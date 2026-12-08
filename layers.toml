@@ -12,9 +12,10 @@ unsafe_allowed = []
 pragma_renderer_core = 0   # render graph, features, frame loop, GPU data, shaders, pipelines, assets
 pragma_renderer_3d   = 1   # scene, views, culling, clustered forward+, PBR, shadows
 pragma_renderer_2d   = 1   # sprites, batching, layers, 2D cameras
-pragma_renderer_post = 1   # HDR resolve, tonemapping, anti-aliasing, bloom
+pragma_renderer_post = 1   # HDR resolve, tonemapping, anti-aliasing, bloom, screen effects
+pragma_renderer_vfx  = 1   # effect assets, particles, trails, distortion
 pragma_renderer      = 2   # facade: re-exports, prelude, features
-# pragma_renderer_ecs = 3  # the optional pragma_ecs bridge (roadmap M6, DECISIONS.md #9)
+# pragma_renderer_ecs = 3  # the optional pragma_ecs bridge (roadmap M7, DECISIONS.md #9)
 
 [allow]
 

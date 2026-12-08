@@ -21,11 +21,12 @@ The goals, in order of priority when they conflict:
 
 ```
 engine / game             window, input, game loop, asset files, simulation
-pragma_renderer_ecs       optional bridge: ECS components → scene commands     (M6)
-pragma_renderer           facade: features `3d`, `2d`, `post`                  <- this repository
+pragma_renderer_ecs       optional bridge: ECS components → scene commands     (M7)
+pragma_renderer           facade: features `3d`, `2d`, `post`, `vfx`           <- this repository
   ├─ pragma_renderer_3d   scenes, views, culling, clustered forward+, PBR, shadows
   ├─ pragma_renderer_2d   sprites, batching, layers, 2D cameras
   ├─ pragma_renderer_post HDR resolve, tonemapping, anti-aliasing, bloom
+  ├─ pragma_renderer_vfx  particles, trails, distortion
   └─ pragma_renderer_core render graph, features, frame loop, GPU data, shaders, pipelines, assets
 pragma_rhi (1.x)          devices, resources, pipelines, command recording on the frame graph
 pragma_core (1.x)         thread pool, frame graph, async tasks
@@ -37,18 +38,19 @@ command recording as tasks of a `pragma_rhi` `CommandGraph` on it, shader compil
 decoding and uploads on the executor's blocking pool.
 
 The core crates know nothing of an ECS (DECISIONS #9): the scene is fed by plain data. The
-optional `pragma_renderer_ecs` bridge (M6) is the only crate that depends on `pragma_ecs`.
+optional `pragma_renderer_ecs` bridge (M7) is the only crate that depends on `pragma_ecs`.
 
 ## 2. Crates and layers
 
 | Layer | Crate | Contents |
 |---|---|---|
 | 0 | `pragma_renderer_core` | `Renderer`, render graph, `RenderFeature`, blackboard, frame loop, transient pool, GPU data (uniform rings, mesh pool, allocators), shader preprocessor, pipeline cache, assets, diagnostics |
-| 1 | `pragma_renderer_3d` | scene, views and cameras, visibility, batching, depth prepass, clustered lighting, PBR materials, shadows, sky and IBL, skinning, debug lines |
+| 1 | `pragma_renderer_3d` | scene, views and cameras, visibility, batching, depth prepass, clustered lighting, PBR materials, shadows, sky and IBL, skinning, clustered decals, debug lines |
 | 1 | `pragma_renderer_2d` | sprites, atlases, batching, sorting layers, 2D cameras, text quads, 2D lighting and shadows |
-| 1 | `pragma_renderer_post` | HDR scene color resolve, exposure and tonemapping, FXAA, bloom, later temporal AA |
+| 1 | `pragma_renderer_post` | HDR scene color resolve, exposure and tonemapping, FXAA, bloom, color grading and screen effects, later temporal AA |
+| 1 | `pragma_renderer_vfx` | effect assets, GPU and engine-simulated particles, ribbons and trails, distortion |
 | 2 | `pragma_renderer` | facade: re-exports, prelude, features |
-| 3 | `pragma_renderer_ecs` | the `pragma_ecs` bridge (M6) |
+| 3 | `pragma_renderer_ecs` | the `pragma_ecs` bridge (M7) |
 
 The layer-1 crates depend only on the core, never on each other: 2D composes with 3D and post
 through blackboard slots of the core (§5). A third-party technique (a terrain, a GI solution, a
@@ -267,7 +269,7 @@ selected by shader defs (§10), never by different material data:
 - **Cost model.** Per-pixel arithmetic grows from `Low` to `High`, but on most hardware the
   frame's PBR cost is dominated by texture bandwidth (packed channels, compressed formats, §13)
   and by light counts (clusters, §6.3), which no tier changes. The tiers are benchmarked
-  (null backend: variant counts and compile times) and covered by golden images per tier (M7).
+  (null backend: variant counts and compile times) and covered by golden images per tier (M8).
 
 ### 6.5 Shadows (M5)
 
@@ -406,6 +408,48 @@ resources are designed for; it is a feature after 1.0.
 - **Pre-exposure**: lighting is multiplied by the previous frame's exposure in the shaders, so
   values stay within `Rgba16Float`'s range (≤ 65 504) at any EV.
 
+## 8a. Particles and effects (`pragma_renderer_vfx`; M6, DECISIONS #26–#28)
+
+### Particles
+
+- **Effects are data.** An effect asset is a list of emitters, each a set of modules: spawn (rate,
+  bursts, shape), initial lifetime and velocity, forces (gravity, drag, curl noise), curves over a
+  particle's life (size, color, opacity), rendering. The game spawns an instance
+  (`spawn_effect(asset, transform)`), sets its parameters and stops it (spawning ends, live
+  particles finish) through scene commands; no shaders to write. Assets reload at run time and
+  keep the old version on an error. An editor is out of scope.
+- **GPU simulation** (the main path): per emitter a pool of particles in storage buffers;
+  compute passes emit, simulate and compact the live list; the draw is **indirect**, its count
+  written by the GPU (`pragma_rhi` `draw_indirect`, DECISIONS #28). Until the RHI has it, the
+  fallback draws the pool's capacity and collapses dead particles in the vertex shader.
+- **Engine-simulated particles**: when particles take part in gameplay (physics collisions,
+  events), the engine simulates them and hands instances in; the same rendering code draws them.
+- **Rendering**: billboards (camera-facing, velocity-aligned, fixed axis), mesh particles,
+  ribbons and trails (strips from a particle's position history), flipbooks from an atlas with
+  blending between frames, soft particles (fading where they meet geometry, from the depth
+  prepass). Unlit or emissive by default (bloom makes them glow); lit particles evaluate light
+  per vertex from the 3D clusters (§6.3) or the 2D tiles (§7.1).
+- **Collisions** without a physics engine: against the depth buffer in 3D, against the occluder
+  distance field in 2D (§7.2).
+- **Sorting**: an emitter enters the 3D transparent sort by its distance and the 2D layer sort by
+  its `(layer, z)` as one item; the core defines those sorted-item slots, so `vfx` depends on
+  neither `3d` nor `2d`. Sorting within an emitter (on the GPU) is optional, for alpha-blended
+  smoke; additive effects need none.
+- **Cost bounds**: a global budget of particles and simulated emitters, spawn-rate LOD by
+  distance, emitters outside every view paused or simulated at a lower rate, and an optional
+  **half-resolution transparency** pass with upsampling — fill rate, not simulation, is what smoke
+  and fire cost. Counters in the frame report.
+
+### Other effects (DECISIONS #27)
+
+| Effect | Where | How |
+|---|---|---|
+| Decals (marks, stains, bullet holes) | `3d` | **clustered decals**: boxes assigned to the light clusters (§6.3), sampled from a decal atlas in the forward pass (albedo, normal, roughness blending); no G-buffer |
+| Distortion (heat haze, shock waves, water) | `vfx` | after the transparent pass: a copy of `SceneColor` sampled with offsets that particles and meshes draw into a distortion target |
+| Dissolve, shields, flickering | materials | custom material types (§6.4) with time and parameters |
+| Outlines, highlights | `3d` | stencil (`pragma_rhi` stencil reference, §13) |
+| Color grading, vignette, chromatic aberration, film grain | `post` | after tonemapping; grading by a 3D look-up table |
+
 ## 9. GPU data (M2)
 
 - **Bind group frequencies** (DECISIONS #17), the convention every built-in and custom shader
@@ -513,10 +557,10 @@ variants of `#[non_exhaustive]` enums — so it is a minor release (1.x) of `pra
 |---|---|---|
 | Optional device features (a new `request_device_with_features` or descriptor; `DeviceDescriptor` itself cannot gain a field before 2.0) + BC/ASTC texture formats | M2 (compressed textures) | the base runs without them |
 | `RenderPass::set_stencil_reference`, `set_blend_constant` | M5 | stencil masks, outlines, decals |
-| Timestamp queries | M7 (GPU timings in the report) | the null backend returns zeros |
-| `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect` | after 1.0 (GPU-driven) | `BufferUsages::INDIRECT` already exists |
+| Timestamp queries | M8 (GPU timings in the report) | the null backend returns zeros |
+| `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect` | M6 (GPU particles, DECISIONS #28); later GPU-driven culling | `BufferUsages::INDIRECT` already exists |
 | Multi-draw-indirect (count), texture binding arrays | after 1.0 | device features |
-| Parallel wgpu encoding of a submission (pragma_rhi DECISIONS #15) | if M7 benchmarks show `submit` on the frame thread dominates | no API change |
+| Parallel wgpu encoding of a submission (pragma_rhi DECISIONS #15) | if M8 benchmarks show `submit` on the frame thread dominates | no API change |
 
 ## 14. Performance rules
 
@@ -527,10 +571,10 @@ variants of `#[non_exhaustive]` enums — so it is a minor release (1.x) of `pra
 - **Do work on change**: extract is O(changes), graph compilation per shape, cluster bounds per
   projection, bind groups and pipelines cached.
 - **Data-oriented**: SoA tables, `u64` sort keys, index lists, no per-object boxes or trait calls.
-- **Budgets** (targets verified by benchmarks on the null backend in M3/M7, 8 logical cores):
+- **Budgets** (targets verified by benchmarks on the null backend in M3/M8, 8 logical cores):
   culling 100 000 objects ≤ 1 ms; sorting and batching 50 000 visible draws ≤ 1 ms; frame
   overhead of the graph ≤ 2 µs per pass; a 10 000-draw frame (prepare → submit, null backend)
-  ≤ 2 ms on 1 worker. The bench gate (M7) fails a PR that regresses beyond noise, as in
+  ≤ 2 ms on 1 worker. The bench gate (M8) fails a PR that regresses beyond noise, as in
   `pragma_rhi`.
 
 ## 15. Verification

@@ -11,6 +11,7 @@
 //! | `3d` | ✅ | `pragma_renderer_3d`: scenes, culling, clustered forward+ PBR, shadows | `d3` |
 //! | `2d` | ✅ | `pragma_renderer_2d`: sprites, batching, layers, 2D cameras | `d2` |
 //! | `post` | ✅ | `pragma_renderer_post`: HDR resolve, tonemapping, anti-aliasing, bloom | `post` |
+//! | `vfx` | ✅ | `pragma_renderer_vfx`: particles, trails, distortion | `vfx` |
 //!
 //! ```
 //! use pragma_renderer::RenderError;
@@ -35,3 +36,7 @@ pub use pragma_renderer_2d as d2;
 /// Post-processing (`pragma_renderer_post`).
 #[cfg(feature = "post")]
 pub use pragma_renderer_post as post;
+
+/// Effects: particles, trails, distortion (`pragma_renderer_vfx`).
+#[cfg(feature = "vfx")]
+pub use pragma_renderer_vfx as vfx;

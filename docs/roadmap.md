@@ -15,9 +15,10 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 📋 |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 📋 |
 | M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget, auto-exposure, dynamic sky, IBL, skinning, FXAA, bloom | 📋 |
-| M6 | 0.6.0 | `pragma_renderer_ecs`: the pragma_ecs bridge | 📋 |
-| M7 | 0.7.0 | Hardening: golden suite, fuzz, benches and gate, GPU timings, semver | 📋 |
-| M8 | 1.0.0 | Stable API, publication | 📋 |
+| M6 | 0.6.0 | Effects: GPU particles, trails, decals, distortion, screen effects | 📋 |
+| M7 | 0.7.0 | `pragma_renderer_ecs`: the pragma_ecs bridge | 📋 |
+| M8 | 0.8.0 | Hardening: golden suite, fuzz, benches and gate, GPU timings, semver | 📋 |
+| M9 | 1.0.0 | Stable API, publication | 📋 |
 
 `pragma_rhi` additions the milestones need are listed in `docs/architecture.md` §13; each is
 done in pragma.component-rhi first, as a minor release, before the milestone that uses it.
@@ -27,8 +28,8 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 ## M0 — Foundation and design ✅
 
 - [x] Workspace, edition 2024, pinned toolchain 1.99.0, MSRV 1.88, strict lints (no panics)
-- [x] Crates and layers: `pragma_renderer_core` (0); `_3d`, `_2d`, `_post` (1); the
-      `pragma_renderer` facade with features `3d`, `2d`, `post` (2)
+- [x] Crates and layers: `pragma_renderer_core` (0); `_3d`, `_2d`, `_post`, `_vfx` (1); the
+      `pragma_renderer` facade with features `3d`, `2d`, `post`, `vfx` (2)
 - [x] `deny.toml`, `layers.toml`, `tools/audit_workspace.py` (from pragma.component-rhi)
 - [x] CI: Windows + Linux, fmt, clippy, test, doc, each feature, MSRV, deny, audit
 - [x] `RenderError`, depending on `pragma_rhi` 1.x (and through it `pragma_core` 1.x)
@@ -114,15 +115,35 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] FXAA, bloom
 - [ ] `pragma_rhi`: stencil reference and blend constant
 
-## M6 — ECS bridge (0.6.0)
+## M6 — Effects (0.6.0)
+
+- [ ] `pragma_rhi`: `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect`
+      (DECISIONS #28), before this milestone
+- [ ] `pragma_renderer_vfx` (layer 1, facade feature `vfx`): effect assets as data (emitters and
+      modules), `spawn_effect` / parameters / stop through scene commands, hot reload (DECISIONS #26)
+- [ ] GPU simulation in compute: emission, forces, curves over life, compaction of live
+      particles, indirect draws; the engine-simulated path through the same renderer
+- [ ] Billboards (camera-facing, velocity-aligned, fixed axis), mesh particles, ribbons and
+      trails, flipbooks with frame blending, soft particles
+- [ ] Collisions: depth buffer in 3D, the 2D occluder distance field in 2D; lit particles from
+      clusters (3D) and tiles (2D)
+- [ ] Emitters in the transparent (3D) and layer (2D) sort; optional sorting within an emitter;
+      half-resolution transparency
+- [ ] Budgets: particles and emitters, LOD by distance, culled emitters paused or slowed
+- [ ] Clustered decals in the 3D forward pass; distortion pass; color grading (LUT), vignette,
+      chromatic aberration, film grain; outlines by stencil; effect materials (DECISIONS #27)
+- [ ] Golden scenes: particles in 3D and 2D, decals, distortion; a capture hash of the simulation
+      on 1 and N workers
+
+## M7 — ECS bridge (0.7.0)
 
 - [ ] **Decision:** the bridge's components and how they map to scene commands
 - [ ] `pragma_renderer_ecs` (layer 3): components (transform, mesh, material, camera, light,
-      sprite), systems on a `pragma_ecs` schedule that turn changes (`Changed`, `Added`,
+      sprite, effect), systems on a `pragma_ecs` schedule that turn changes (`Changed`, `Added`,
       removals) into `SceneCommands`
 - [ ] Example: an ECS world rendered through the bridge, pipelined with the simulation
 
-## M7 — Hardening (0.7.0)
+## M8 — Hardening (0.8.0)
 
 - [ ] Golden-image suite for every feature on WARP and lavapipe (per-adapter hashes from CI)
 - [ ] Fuzzing (cargo-fuzz, separate `fuzz/` workspace): graph compiler, preprocessor, offset
@@ -133,7 +154,7 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] GPU timings per pass in the report (`pragma_rhi` timestamp queries)
 - [ ] `cargo semver-checks` in CI
 
-## M8 — 1.0 (1.0.0)
+## M9 — 1.0 (1.0.0)
 
 - [ ] API review: `#[non_exhaustive]` where the API will grow, plain descriptors
 - [ ] Rustdoc examples on every public type; "Integrating into an engine" in the crate docs
@@ -157,7 +178,7 @@ by a later decision), font rasterization, a UI framework, animation evaluation, 
 
 | Risk | Mitigation |
 |---|---|
-| The CPU cost of submission-time validation in `pragma_rhi` (~60 ns per draw) at high draw counts | instancing and batching keep draws per frame low; M7 benches; parallel wgpu encoding upstream if needed |
+| The CPU cost of submission-time validation in `pragma_rhi` (~60 ns per draw) at high draw counts | instancing and batching keep draws per frame low; M8 benches; parallel wgpu encoding upstream if needed |
 | Graph shapes change every frame (dynamic view counts), recompiling too often | shape cache; per-view work inside a pass where counts vary; compilation benchmarked |
 | Shader permutation explosion | defs only from material types and feature settings; prewarm lists; variant counts in the report |
 | Scope creep ("the renderer could also load glTF / do UI") | "Out of scope" + DECISIONS #1 |

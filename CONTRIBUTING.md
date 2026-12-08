@@ -18,7 +18,7 @@ cargo hack clippy --workspace --each-feature --no-dev-deps -- -D warnings
 cargo +1.88 test --workspace --all-features --all-targets   # MSRV
 ```
 
-Golden images (from M3), fuzzing, benchmarks with the bench gate and semver checks (M7) join this
+Golden images (from M3), fuzzing, benchmarks with the bench gate and semver checks (M8) join this
 list in their milestones, with the same tools as pragma.component-rhi.
 
 ## Module contract

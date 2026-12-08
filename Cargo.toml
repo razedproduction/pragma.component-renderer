@@ -18,6 +18,7 @@ pragma_renderer_core = { path = "crates/pragma_renderer_core", version = "=0.0.1
 pragma_renderer_3d = { path = "crates/pragma_renderer_3d", version = "=0.0.1" }
 pragma_renderer_2d = { path = "crates/pragma_renderer_2d", version = "=0.0.1" }
 pragma_renderer_post = { path = "crates/pragma_renderer_post", version = "=0.0.1" }
+pragma_renderer_vfx = { path = "crates/pragma_renderer_vfx", version = "=0.0.1" }
 
 # The hardware interface this component is built on (DECISIONS.md #2). pragma_core is reached
 # through `pragma_rhi::pragma_core`, so both are always the versions pragma_rhi is built with.

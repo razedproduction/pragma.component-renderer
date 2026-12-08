@@ -12,6 +12,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   (architecture §6.1, §6.5, §6.7, §8).
 - Design: 2D lighting with tiled forward shading, normal-mapped sprites and light layers (#24);
   2D shadows from a jump-flood distance field of occluders (#25) (architecture §7.1, §7.2).
+- Design: particles and the `pragma_renderer_vfx` crate (#26); clustered decals, distortion,
+  screen effects and outlines (#27); indirect draws in `pragma_rhi` before effects, which become
+  M6, moving the ECS bridge to M7, hardening to M8 and 1.0 to M9 (#28) (architecture §8a).
+- Workspace: the `pragma_renderer_vfx` crate (layer 1) and the facade feature `vfx`.
 
 ## [0.0.1] - 2026-12-08
 
