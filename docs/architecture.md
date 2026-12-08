@@ -45,7 +45,7 @@ optional `pragma_renderer_ecs` bridge (M6) is the only crate that depends on `pr
 |---|---|---|
 | 0 | `pragma_renderer_core` | `Renderer`, render graph, `RenderFeature`, blackboard, frame loop, transient pool, GPU data (uniform rings, mesh pool, allocators), shader preprocessor, pipeline cache, assets, diagnostics |
 | 1 | `pragma_renderer_3d` | scene, views and cameras, visibility, batching, depth prepass, clustered lighting, PBR materials, shadows, sky and IBL, skinning, debug lines |
-| 1 | `pragma_renderer_2d` | sprites, atlases, batching, sorting layers, 2D cameras, text quads |
+| 1 | `pragma_renderer_2d` | sprites, atlases, batching, sorting layers, 2D cameras, text quads, 2D lighting and shadows |
 | 1 | `pragma_renderer_post` | HDR scene color resolve, exposure and tonemapping, FXAA, bloom, later temporal AA |
 | 2 | `pragma_renderer` | facade: re-exports, prelude, features |
 | 3 | `pragma_renderer_ecs` | the `pragma_ecs` bridge (M6) |
@@ -346,7 +346,43 @@ around them.
   `Output` after post, in display space: HUDs, 2D games without HDR). A pure 2D game enables the
   2D feature alone; 3D features are simply not in the list.
 - **Text**: glyph quads from an atlas the engine rasterizes (a font rasterizer is out of scope).
-  2D lights and normal-mapped sprites are a later feature on the same batching.
+
+### 7.1 2D lighting (M4, DECISIONS #24)
+
+- **Lights**: global (ambient), point, spot (cone) and directional, all dynamic through
+  `SceneCommands` like 3D lights. Intensities are relative (a multiplier), not physical units:
+  2D games author colors directly, and automatic exposure is off by default for 2D views
+  (DECISIONS #22 applies to 3D).
+- **Tiled forward shading**: the screen is split into tiles; a compute pass assigns lights to
+  tiles (the 3D cluster assignment of §6.3 without depth slices), and the sprite shader loops
+  over its tile's lights. Hundreds of lights per frame are the normal case, and **alpha-blended
+  sprites are lit exactly like opaque ones** — the reason a deferred 2D light buffer was not
+  chosen.
+- **Sprite materials**: an optional normal map (and emission); lights have a height above the
+  sprite plane, so normal maps give relief. A per-sprite *unlit* flag, and **light layers**: each
+  sorting layer chooses which light masks affect it (UI, particles and effects stay unlit).
+- **Pixel art**: in pixel-perfect mode lighting is quantized to scene pixels, so gradients do not
+  break the style.
+- Emissive sprites glow through bloom (§8) but do not light their neighbours (that is 2D GI,
+  below).
+
+### 7.2 2D shadows (M5, DECISIONS #25)
+
+- **Occluders** are polygons or derived from a sprite's alpha (a threshold, simplified to a
+  polygon once per sprite asset).
+- **A distance field of the occluders** is built on the GPU by jump flooding (log₂ of the
+  resolution passes); a shadowed light marches rays through it. Soft shadows come naturally
+  (penumbra from the closest distance along the ray), and the cost hardly depends on the number
+  of occluders.
+- **On change only**: the field is rebuilt when occluders move, appear or disappear, or the view
+  moves beyond its margin; the field covers the view plus a margin so that off-screen occluders
+  still cast into it.
+- **Budget**: as for 3D shadows (DECISIONS #21), shadowed 2D lights are ranked by contribution
+  with hysteresis, those beyond `max_shadowed_lights_2d` render unshadowed with a fade; the ray
+  step count is a quality setting.
+- **Growth path**: the same distance field is the input of 2D global illumination by radiance
+  cascades (light bouncing between sprites, emissive sprites lighting the scene), a feature after
+  1.0 (§13).
 
 ## 8. Post-processing (`pragma_renderer_post`; M3, M5)
 
@@ -459,6 +495,7 @@ not a change of the base:
 | TAA, temporal upscaling, motion blur | history resources, previous transforms, view jitter | — |
 | SSAO, SSR, contact shadows | depth prepass, `SceneNormals` slot | — |
 | Bindless materials | material table in storage buffers | texture binding arrays (device feature) |
+| 2D GI (radiance cascades) | the 2D occluder distance field (§7.2), emission of sprites, compute passes | — |
 | GI (probes, DDGI), volumetrics | compute passes, history resources, cluster grid, the sky's environment (§6.7) | — (ray queries later) |
 | Hardware ray tracing | the graph's pass kinds, resident buffers | acceleration structures, ray queries (when wgpu supports them stably) |
 | GPU profiling per pass | per-pass `tracing` scopes | timestamp queries |

@@ -13,7 +13,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | M1 | 0.1.0 | Render core: renderer, frame loop, render graph, features, fault model | 📋 |
 | M2 | 0.2.0 | GPU data, shaders, pipelines, assets, device-loss recovery | 📋 |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 📋 |
-| M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D | 📋 |
+| M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 📋 |
 | M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget, auto-exposure, dynamic sky, IBL, skinning, FXAA, bloom | 📋 |
 | M6 | 0.6.0 | `pragma_renderer_ecs`: the pragma_ecs bridge | 📋 |
 | M7 | 0.7.0 | Hardening: golden suite, fuzz, benches and gate, GPU timings, semver | 📋 |
@@ -88,7 +88,10 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] Composition: world sprites into `SceneColor`, overlay sprites into `Output`; a 2D-only
       configuration without any 3D feature
 - [ ] Text as glyph quads from an engine-provided atlas
-- [ ] Golden scenes: sorting, blending, pixel-perfect, 2D over 3D
+- [ ] 2D lighting (DECISIONS #24): global, point, spot and directional lights; tiled light
+      assignment in compute; normal-mapped and emissive sprites; light layers and unlit sprites;
+      quantized lighting in pixel-perfect mode
+- [ ] Golden scenes: sorting, blending, pixel-perfect, 2D over 3D, lit and normal-mapped sprites
 
 ## M5 — 3D completeness (0.5.0)
 
@@ -99,6 +102,8 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
       caching of unchanged tiles, a per-frame update budget, report counters (DECISIONS #21)
 - [ ] Physical light units; automatic exposure from a GPU histogram with eye adaptation;
       pre-exposure (DECISIONS #22)
+- [ ] 2D shadows (DECISIONS #25): occluders from polygons or sprite alpha, a jump-flood distance
+      field rebuilt on change, soft shadows by ray marching, a budget of shadowed 2D lights
 - [ ] Dynamic sky: LUT atmosphere, sun color from transmittance, environment (SH + IBL) rebuilt
       from the sky, amortized over frames and blended (DECISIONS #23)
 - [ ] Image-based lighting: prefiltered environment and irradiance on the GPU; split-sum IBL in
