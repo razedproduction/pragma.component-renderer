@@ -14,7 +14,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | M2 | 0.2.0 | GPU data, shaders, pipelines, assets, device-loss recovery | 📋 |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 📋 |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D | 📋 |
-| M5 | 0.5.0 | 3D completeness: transparency, shadows, IBL, skinning, FXAA, bloom | 📋 |
+| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget, auto-exposure, dynamic sky, IBL, skinning, FXAA, bloom | 📋 |
 | M6 | 0.6.0 | `pragma_renderer_ecs`: the pragma_ecs bridge | 📋 |
 | M7 | 0.7.0 | Hardening: golden suite, fuzz, benches and gate, GPU timings, semver | 📋 |
 | M8 | 1.0.0 | Stable API, publication | 📋 |
@@ -77,7 +77,8 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] PBR quality tiers (DECISIONS #19): the tier as a shader def, per view with a renderer
       default, switching without a stall; `Low` and `Medium` with spherical-harmonics ambient
 - [ ] Sky / clear color; debug lines and shapes
-- [ ] Post: HDR `SceneColor`, exposure, tonemapping (ACES, AgX, Reinhard, none) to the surface
+- [ ] Post: HDR `SceneColor`, manual exposure (EV100, physical camera), tonemapping (ACES, AgX,
+      Reinhard, none) to the surface; lights in physical units (DECISIONS #22)
 - [ ] `render_sim` draws a lit scene; golden images on WARP and lavapipe in CI
 
 ## M4 — 2D (0.4.0)
@@ -92,7 +93,14 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 ## M5 — 3D completeness (0.5.0)
 
 - [ ] Transparent pass (sorted), alpha-tested and double-sided materials, custom material types
-- [ ] Shadows: directional cascades, spot atlas, PCF; caster culling per cascade
+- [ ] Shadows: directional cascades; spot and **point** lights in one atlas (cube faces as six
+      tiles, DECISIONS #20); PCF; caster culling per shadow view
+- [ ] Shadow budget: priorities with hysteresis, quadtree atlas allocation, fade instead of pop,
+      caching of unchanged tiles, a per-frame update budget, report counters (DECISIONS #21)
+- [ ] Physical light units; automatic exposure from a GPU histogram with eye adaptation;
+      pre-exposure (DECISIONS #22)
+- [ ] Dynamic sky: LUT atmosphere, sun color from transmittance, environment (SH + IBL) rebuilt
+      from the sky, amortized over frames and blended (DECISIONS #23)
 - [ ] Image-based lighting: prefiltered environment and irradiance on the GPU; split-sum IBL in
       the `Medium` and `High` PBR tiers
 - [ ] PBR tier `High`: multiple-scattering energy compensation, specular occlusion, clearcoat,

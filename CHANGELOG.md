@@ -7,6 +7,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 ### Added
 
 - Design: PBR quality tiers `Low` / `Medium` / `High` (DECISIONS #19, architecture §6.4a).
+- Design: point-light shadows in the shared atlas (#20); shadow budget, priorities and caching
+  (#21); physical light units and automatic exposure (#22); dynamic sky and environment (#23)
+  (architecture §6.1, §6.5, §6.7, §8).
 
 ## [0.0.1] - 2026-12-08
 

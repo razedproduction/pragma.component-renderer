@@ -191,6 +191,12 @@ pub trait RenderFeature: Send + 'static {
   receiver, static), lights (directional, point, spot), cameras, reflection/environment
   settings. SoA tables keyed by generational ids; world bounds are recomputed on transform
   change only.
+- **Lights are data, all of them dynamic.** There is no baking: a light is spawned, moved,
+  recolored or removed by a scene command at any frame, and lighting and shadows follow in that
+  frame. A light has a color, an intensity in **physical units** (directional: lux; point and
+  spot: lumens; DECISIONS #22), a range, cone angles for spots, `shadows: bool` and an optional
+  shadow priority hint; everything else — which lights get shadows, at what resolution, how often
+  they are redrawn — is the renderer's job (DECISIONS #21).
 - **Views** are first-class: a camera on a surface, a render-to-texture camera, a shadow cascade
   and a split-screen half are all views (`ViewDesc`: matrices, viewport, target, render layers).
   Multiple windows are multiple surfaces, each with its views.
@@ -265,16 +271,67 @@ selected by shader defs (§10), never by different material data:
 
 ### 6.5 Shadows (M5)
 
-Directional: cascaded shadow maps (up to 4 cascades in a depth texture array, stable cascade
-fitting with texel snapping); spot: a shadow atlas; point: cube faces in the atlas (later).
-Filtering: hardware PCF through comparison samplers. Casters are culled per cascade view with
-the same visibility code as cameras.
+- **Directional** (DECISIONS #21): cascaded shadow maps, up to 4 cascades in a depth texture
+  array, stable cascade fitting with texel snapping. Near cascades are redrawn every frame; far
+  cascades may be staggered (every N frames) within the update budget.
+- **Spot and point** (DECISIONS #20): one depth **shadow atlas** shared by both. A spot light takes
+  one tile; a point light takes **six tiles**, one per cube face, each a 90° view (slightly wider,
+  a guard band, so PCF does not read across face borders); the shader picks the face from the
+  direction and samples its tile. Faces whose frustum holds no caster are not drawn.
+- **Filtering:** hardware PCF through comparison samplers; normal and slope-scaled depth bias per
+  light, with defaults that work in world units.
+- **Casters** are culled per shadow view (cascade, spot, cube face) with the same visibility code
+  as cameras, and sorted and batched the same way (depth-only pipelines).
+
+#### Shadow budget, priorities and caching (DECISIONS #21)
+
+The game only says `shadows: true`; the renderer keeps the cost bounded:
+
+1. **Candidates**: shadowed lights whose volume intersects a view.
+2. **Priority**: estimated contribution to the image — intensity over distance², projected size
+   on screen, the game's optional priority hint — with hysteresis so lights near the cut-off do
+   not flicker on and off.
+3. **Allocation**: the atlas (`ShadowSettings::atlas_size`) is divided by a quadtree; the top
+   lights get tiles, larger for higher priority (e.g. 1024 → 128 px), a point light six of one
+   size. Lights left without a tile render unshadowed, with their shadow strength faded over a few
+   frames instead of popping.
+4. **Caching**: a tile is redrawn only when its light moved or changed, a caster inside the
+   light's volume moved, appeared or disappeared (the scene's dirty bounds), or its resolution
+   changed. A torch in a static room is drawn once.
+5. **Update budget**: at most `ShadowSettings::max_shadow_views_per_frame` shadow views are
+   redrawn per frame; the rest keep last frame's map and are served by staleness and priority
+   next frame.
+
+The frame report lists shadowed lights, tiles redrawn, cache hits and lights starved of a tile, so
+the cost is visible without a profiler.
 
 ### 6.6 Also in the 3D base
 
-Image-based lighting from an engine-provided environment map (prefiltered specular and diffuse
-irradiance computed on the GPU, M5); skinned meshes (joint matrices from the engine, skinning in
-the vertex shader, M5); debug lines, boxes and spheres as an immediate per-frame list (M3).
+Image-based lighting from an engine-provided environment map or from the dynamic sky (§6.7)
+(prefiltered specular and diffuse irradiance computed on the GPU, M5); skinned meshes (joint
+matrices from the engine, skinning in the vertex shader, M5); debug lines, boxes and spheres as an
+immediate per-frame list (M3).
+
+### 6.7 Dynamic sky and environment (M5, DECISIONS #23)
+
+A `Sky` feature for outdoor scenes with a moving sun, so time of day needs no intervention:
+
+- **Atmosphere** from precomputed look-up tables: transmittance and multiple-scattering tables
+  computed in compute when the atmosphere's parameters change; a small sky-view table per frame
+  from the sun direction. It draws the background into `SceneColor`.
+- **The sun follows the sky**: the directional light's color and illuminance reaching the ground
+  are its own multiplied by the atmosphere's transmittance — orange and dim at sunset without
+  the game animating colors.
+- **Environment from the sky**: when the sun moved past a threshold (or on a timer), the sky is
+  rendered into a small cubemap, then spherical-harmonics irradiance and the prefiltered
+  specular mips are recomputed — **amortized**, a face or a mip per frame over several frames,
+  and the new environment is blended in over the old one, so updates never spike a frame or pop.
+- An engine-provided environment map stays the alternative (indoor levels, stylized skies).
+
+**Limit until GI (§13):** indirect light comes from the environment only. Interiors lit by the sky
+stay too bright where the sky should be occluded; specular occlusion (the `High` tier), and later
+SSAO and probe-based GI, are what close that gap. Emissive materials glow but light nothing
+around them.
 
 ## 7. 2D (`pragma_renderer_2d`; M4)
 
@@ -293,11 +350,25 @@ the vertex shader, M5); debug lines, boxes and spheres as an immediate per-frame
 
 ## 8. Post-processing (`pragma_renderer_post`; M3, M5)
 
-HDR scene color (linear, `Rgba16Float`) → exposure (manual; automatic from a luminance histogram
-in compute later) → tonemapping (ACES fitted, AgX, Reinhard, none) → output in the surface
+HDR scene color (linear, `Rgba16Float`) → exposure → tonemapping (ACES fitted, AgX, Reinhard, none) → output in the surface
 format (sRGB encoding by the format or in the shader). FXAA (M5), bloom (downsample/upsample
 chain, M5). Temporal AA needs motion vectors and jitter, which the scene and the graph's history
 resources are designed for; it is a feature after 1.0.
+
+### Exposure (M3 manual, M5 automatic; DECISIONS #22)
+
+- **Units.** Lights in lux (directional) and lumens (point, spot; a spot keeps the intensity of a
+  point light of the same lumens, so narrowing the cone does not change its brightness), emissive
+  materials and the sky in nits (cd/m²). Physical values let a 100 000 lux sun and a 300 lux room
+  coexist in one scene with one exposure model.
+- **Camera exposure**: manual EV100, or a physical camera (aperture, shutter time, ISO) giving
+  EV100; plus exposure compensation.
+- **Automatic exposure** (default on, M5): a luminance histogram of `SceneColor` in compute
+  (center-weighted, extremes discarded), clamped to `[min_ev, max_ev]`, adapted over time with
+  separate speeds for brightening and darkening (eye adaptation). The exposure stays on the GPU in
+  a history buffer: no readback, no stall.
+- **Pre-exposure**: lighting is multiplied by the previous frame's exposure in the shaders, so
+  values stay within `Rgba16Float`'s range (≤ 65 504) at any EV.
 
 ## 9. GPU data (M2)
 
@@ -388,7 +459,7 @@ not a change of the base:
 | TAA, temporal upscaling, motion blur | history resources, previous transforms, view jitter | — |
 | SSAO, SSR, contact shadows | depth prepass, `SceneNormals` slot | — |
 | Bindless materials | material table in storage buffers | texture binding arrays (device feature) |
-| GI (probes, DDGI), volumetrics | compute passes, history resources, cluster grid | — (ray queries later) |
+| GI (probes, DDGI), volumetrics | compute passes, history resources, cluster grid, the sky's environment (§6.7) | — (ray queries later) |
 | Hardware ray tracing | the graph's pass kinds, resident buffers | acceleration structures, ray queries (when wgpu supports them stably) |
 | GPU profiling per pass | per-pass `tracing` scopes | timestamp queries |
 | Compressed textures (BC, ASTC) | `ImageData` formats | device features and the formats |
