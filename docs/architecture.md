@@ -44,10 +44,10 @@ optional `pragma_renderer_ecs` bridge (M7) is the only crate that depends on `pr
 
 | Layer | Crate | Contents |
 |---|---|---|
-| 0 | `pragma_renderer_core` | `Renderer`, render graph, `RenderFeature`, blackboard, frame loop, transient pool, GPU data (uniform rings, mesh pool, allocators), shader preprocessor, pipeline cache, assets, diagnostics |
-| 1 | `pragma_renderer_3d` | scene, views and cameras, visibility, batching, depth prepass, clustered lighting, PBR materials, shadows, sky and IBL, skinning, clustered decals, debug lines |
-| 1 | `pragma_renderer_2d` | sprites, atlases, batching, sorting layers, 2D cameras, text quads, 2D lighting and shadows |
-| 1 | `pragma_renderer_post` | HDR scene color resolve, exposure and tonemapping, FXAA, bloom, color grading and screen effects, later temporal AA |
+| 0 | `pragma_renderer_core` | `Renderer`, render graph, `RenderFeature`, blackboard, frame loop, transient pool, GPU data (uniform rings, mesh pool, allocators), shader preprocessor, pipeline cache, assets and asset commands, settings, profiling, recording and replay, debug views |
+| 1 | `pragma_renderer_3d` | scene, views and cameras, visibility, batching, depth prepass, clustered lighting, PBR materials, shadows, sky and IBL, fog, reflection probes, SSAO, skinning and morph targets, LOD and instance groups, clustered decals, debug lines |
+| 1 | `pragma_renderer_2d` | sprites, atlases, batching, sorting layers, 2D cameras, text quads, 2D lighting and shadows, the UI path (triangles + scissor, 9-slice, MSDF text) |
+| 1 | `pragma_renderer_post` | HDR scene color resolve, exposure and tonemapping, FXAA, bloom, the resolution upscaler, color grading and screen effects, later temporal AA |
 | 1 | `pragma_renderer_vfx` | effect assets, GPU and engine-simulated particles, ribbons and trails, distortion |
 | 2 | `pragma_renderer` | facade: re-exports, prelude, features |
 | 3 | `pragma_renderer_ecs` | the `pragma_ecs` bridge (M7) |
@@ -76,7 +76,7 @@ features have. All crates share one version (lockstep); users depend on the faca
 let mut commands = SceneCommands::new();               // plain data, Send: filled anywhere
 let cube = commands.spawn_mesh(MeshInstance { mesh, material, transform, ..Default::default() });
 renderer.apply(commands)?;                              // 1. extract
-let report = renderer.render(&pool)?;                   // 2–7
+let report = renderer.render(&pool, FrameInput { time, dt })?; // 2–7: time is an input
 match report.outcome {
     FrameOutcome::Presented => {}
     FrameOutcome::Skipped(reason) => {}                 // resize, occluded, …: not an error
@@ -95,8 +95,25 @@ match report.outcome {
   their GPU copies are updated by dirty ranges only, so a static scene costs nothing to extract
   and its transforms are uploaded once. Transient per-frame things (debug lines, immediate
   sprites) go through per-frame lists that reuse their memory.
+- **Assets arrive the same way** (DECISIONS #30): `add_mesh` / `add_texture` / `add_material`
+  and their replacement are commands with reserved ids, so a loader thread creates meshes as
+  freely as the simulation creates objects.
 - **Frames in flight** come from `pragma_rhi` (`begin_frame`, `PerFrame`); everything the CPU
   writes per frame (uniform rings, instance lists) is a `PerFrame` resource.
+
+### 3.1 Determinism contract (M1, DECISIONS #42)
+
+A frame is a pure function of its inputs, so that it can be recorded, replayed and profiled
+(§12a):
+
+- **Inputs**: scene and asset commands, `RenderSettings` (#34), surface sizes, `FrameInput`
+  (time, delta, frame index). The renderer never reads a clock to decide what to draw; random
+  numbers come from seeds (effect instance id, frame index).
+- **Measured decisions are recorded**: dynamic resolution's scale (#32), the shadow update
+  budget's choices (#21), the exposure adaptation step (#22), the frame at which a pipeline or an
+  asset became ready. Live they come from measurements; in a replay they come from the record.
+- **Parallelism never changes results**: fixed chunking and ordered merges (§14), the graph's
+  derived order (§4), `pragma_rhi`'s topological submission.
 
 ## 4. The render graph (M1)
 
@@ -199,12 +216,22 @@ pub trait RenderFeature: Send + 'static {
   spot: lumens; DECISIONS #22), a range, cone angles for spots, `shadows: bool` and an optional
   shadow priority hint; everything else — which lights get shadows, at what resolution, how often
   they are redrawn — is the renderer's job (DECISIONS #21).
+- **Large worlds** (DECISIONS #29): positions are `f64` in the scene; per view, transforms are
+  uploaded **camera-relative** in `f32`, so precision is best where the camera is. Depth is
+  **reversed-Z** `Depth32Float` with an **infinite far plane**; culling and bounds work in
+  camera-relative space.
 - **Views** are first-class: a camera on a surface, a render-to-texture camera, a shadow cascade
   and a split-screen half are all views (`ViewDesc`: matrices, viewport, target, render layers).
   Multiple windows are multiple surfaces, each with its views.
 
 ### 6.2 Visibility and batching
 
+- **Draw distance and LOD** (DECISIONS #31): an object's draw distance (and the view's maximum)
+  is tested first; a mesh with LOD levels gets a level per view by projected size, with
+  hysteresis and an optional dithered cross-fade; shadow views pick their own levels.
+- **Instance groups** (DECISIONS #33, M5): one mesh and material with a buffer of transforms
+  (foliage, rocks, props), split into spatial cells; visibility culls cells, then the instances
+  of visible cells, with LOD per instance.
 - **Culling** per view on the pool: bounding spheres then AABBs against the frustum, over SoA
   arrays in fixed chunks; per-chunk results are concatenated in chunk order, so the result does
   not depend on the number of workers. Render layers (a mask per object and per view) filter
@@ -220,16 +247,17 @@ pub trait RenderFeature: Send + 'static {
 
 ### 6.3 Lighting: clustered forward+ (DECISIONS #10)
 
-1. **Depth prepass** (opaque and alpha-tested): early-z for the expensive shading pass and the
-   depth that later screen-space features (SSAO, contact shadows) need.
+1. **Depth prepass** (opaque and alpha-tested): early-z for the expensive shading pass; it also
+   writes view-space normals into `SceneNormals` (SSAO #40, later SSR and contact shadows) and,
+   when picking is on, object ids (#36).
 2. **Cluster build** (compute): the view frustum is split into froxels (16 × 9 × 24 by default,
    exponential depth slices); their bounds are rebuilt only when the projection changes.
 3. **Light assignment** (compute): point and spot lights are tested against the clusters, giving
    a per-cluster offset and count into a light index list (a per-cluster cap, configurable;
    overflow counted in diagnostics). Directional lights are global.
 4. **Opaque forward pass**: metallic-roughness PBR (GGX, Smith-correlated visibility, Schlick
-   Fresnel; the glTF material model), lights from the fragment's cluster, shadows, image-based
-   ambient; MSAA (1×, 4×) with resolve; output to the HDR `SceneColor` (`Rgba16Float`).
+   Fresnel; the glTF material model), lights, decals and reflection probes from the fragment's
+   cluster, shadows, image-based ambient attenuated by SSAO, height fog; MSAA (1×, 4×) with resolve; output to the HDR `SceneColor` (`Rgba16Float`).
 5. **Sky / background**, then **transparent** pass (sorted, same lighting), then 2D world sprites
    and post.
 
@@ -311,7 +339,9 @@ the cost is visible without a profiler.
 
 Image-based lighting from an engine-provided environment map or from the dynamic sky (§6.7)
 (prefiltered specular and diffuse irradiance computed on the GPU, M5); skinned meshes (joint
-matrices from the engine, skinning in the vertex shader, M5); debug lines, boxes and spheres as an
+matrices from the engine, skinning in the vertex shader, M5); morph targets (sparse deltas, weights
+per instance, applied before skinning in a compute pass into the mesh pool's scratch region, M5,
+DECISIONS #41); debug lines, boxes and spheres as an
 immediate per-frame list (M3).
 
 ### 6.7 Dynamic sky and environment (M5, DECISIONS #23)
@@ -333,7 +363,28 @@ A `Sky` feature for outdoor scenes with a moving sun, so time of day needs no in
 **Limit until GI (§13):** indirect light comes from the environment only. Interiors lit by the sky
 stay too bright where the sky should be occluded; specular occlusion (the `High` tier), and later
 SSAO and probe-based GI, are what close that gap. Emissive materials glow but light nothing
-around them.
+around them. Local reflection probes (§6.9) and SSAO (§6.10) narrow it in the base.
+
+### 6.8 Fog (M3 height fog, M5 aerial perspective; DECISIONS #38)
+
+Exponential height fog (density, height falloff, color, start distance) evaluated analytically in
+the forward pass — opaque, transparent, world sprites and particles alike — and on the sky. With
+the dynamic sky, aerial perspective from the atmosphere's tables colors the distance. Volumetric
+fog with light shafts is a growth path on the cluster grid.
+
+### 6.9 Local reflection probes (M5, DECISIONS #39)
+
+Box probes placed by the game, sampled with parallax correction and blended at their borders;
+**captured at run time** (six views into a cubemap, prefiltered like the sky's environment),
+amortized over frames under a budget, on placement, on request or periodically. Each probe also
+keeps spherical harmonics for local ambient. Probes are assigned to the clusters like lights and
+decals; outside every probe the global environment applies. No offline baking.
+
+### 6.10 Ambient occlusion (M5, DECISIONS #40)
+
+GTAO at half resolution from depth and `SceneNormals`, bilateral upsampling and blur, no
+temporal dependency; it attenuates ambient and environment light only. A quality setting with
+an *off* level.
 
 ## 7. 2D (`pragma_renderer_2d`; M4)
 
@@ -386,12 +437,31 @@ around them.
   cascades (light bouncing between sprites, emissive sprites lighting the scene), a feature after
   1.0 (§13).
 
+### 7.3 UI path (M4, DECISIONS #35)
+
+- **Overlay geometry**: indexed textured triangle lists with per-batch scissor rectangles, in
+  display space after post — what immediate-mode UI libraries emit, so integrating one is a thin
+  adapter. Drawn at native resolution, after the upscaler (#32).
+- **9-slice sprites** for panels and buttons; **MSDF text** (multi-channel distance-field glyphs
+  from an engine-provided atlas) stays sharp at any scale.
+- A UI framework (layout, widgets, input) stays out of scope.
+
 ## 8. Post-processing (`pragma_renderer_post`; M3, M5)
 
 HDR scene color (linear, `Rgba16Float`) → exposure → tonemapping (ACES fitted, AgX, Reinhard, none) → output in the surface
 format (sRGB encoding by the format or in the shader). FXAA (M5), bloom (downsample/upsample
 chain, M5). Temporal AA needs motion vectors and jitter, which the scene and the graph's history
 resources are designed for; it is a feature after 1.0.
+
+### Resolution scaling (M3, DECISIONS #32)
+
+The 3D scene renders at an internal resolution (output × 0.5–1.0, or a fixed size) and an
+edge-adaptive spatial upscaler with sharpening brings it to the output; overlay 2D and UI are
+drawn at native resolution afterwards. **Dynamic resolution** steers the scale towards a target
+frame time with a damped controller (CPU frame time and present interval from M3, GPU timings
+from M8). Transient targets are allocated at the maximum internal size and passes render into a
+viewport, so a scale change never changes the graph's shape. The chosen scale is a recorded
+input (§3.1).
 
 ### Exposure (M3 manual, M5 automatic; DECISIONS #22)
 
@@ -496,7 +566,9 @@ resources are designed for; it is a feature after 1.0.
   mips, bytes), `MaterialDesc`. Decoding glTF, PNG, KTX2 is the engine's (or an optional loader
   crate's, by a later decision): the renderer takes decoded data, validated (index ranges,
   formats, sizes against limits) into typed errors.
-- **Asynchronous**: `add_mesh_async` / `add_texture_async` take a producer that runs on the
+- **Commands** (DECISIONS #30): assets are added, replaced in place (same id; the old data is
+  drawn until the new is ready) and removed through commands from any thread.
+- **Asynchronous**: an asset command may carry a producer that runs on the
   executor's blocking pool (decode, file I/O) and upload through `Device::upload_async`; the asset
   is *Pending* → *Ready* or *Failed*. GPU mip generation (compute) for textures without mips.
 - **Fallbacks**: until a texture is ready (or if it failed), materials use a default (white,
@@ -527,6 +599,52 @@ No call blocks indefinitely: the waits that exist (`begin_frame`'s frame pacing,
 are counters and a bounded ring of warnings in the report, not log spam; `tracing` spans per
 stage and per pass (a `puffin` feature like pragma.core's is possible later).
 
+## 12a. Settings, profiling, replay and debugging
+
+### Settings (M1 structure, M5 presets; DECISIONS #34)
+
+One `RenderSettings` value holds every quality knob — resolution scale and dynamic resolution,
+MSAA, PBR tier, shadow budgets, LOD bias, SSAO, probes, particle budget, post effects — with
+presets `Low`, `Medium`, `High`, `Ultra`. `Renderer::apply_settings` validates the whole value and
+takes effect without a stall: new shapes and variants are prepared in the background and swapped
+when ready; the report says when.
+
+### Profiling (M1 scopes and counters, M8 GPU timings and replay benchmarks; DECISIONS #43)
+
+- **Scopes with stable names**: frame → stage (§3) → feature → pass, with CPU times from pool
+  tasks and, from M8, GPU times per pass (timestamp queries). `tracing` spans, an optional
+  `puffin` feature, export to the Chrome trace format.
+- **Counters** in every `FrameReport`: draws, batches, triangles, culled objects, uploads,
+  pipeline compiles, shadow redraws and cache hits, particles, probe captures, transient memory.
+
+### Recording and replay (M2, DECISIONS #42)
+
+```
+live session ── FrameRecorder ──► capture (versioned: inputs + recorded decisions + asset data/hashes)
+                                         │
+             replay (null backend / GPU) ◄┘── per-frame capture hash must match ── profile, bisect, gate
+```
+
+- **Recording** hooks only the command boundary (§3.1), so it costs nothing per draw; it is off
+  by default. Asset data is stored or referenced by content hash with a resolver.
+- **Replay** feeds the inputs back; asynchronous completions (pipelines, assets) happen at the
+  frames recorded. Every replayed frame's capture hash (§15) must equal the recorded one — a
+  divergence is a determinism bug, reported with the first differing frame and pass.
+- **Replay benchmarks**: real game sessions replayed on the null backend are CPU benchmarks whose
+  work is identical between two builds; the bench gate (M8) gates them, and a regression is
+  bisected by replaying the same capture on each commit.
+- **Hitch capture**: an optional ring buffer of the last N seconds of inputs, written out when a
+  frame exceeds a time threshold, so a stutter seen once can be replayed and profiled at will.
+
+### Debugging (M3, DECISIONS #36)
+
+- **Debug view modes** per view: overdraw, lights per cluster, shadow atlas and cascades, LOD
+  levels, albedo / normals / roughness / metallic, wireframe (barycentric, no RHI polygon mode),
+  mip levels. Each mode is a graph shape: free when off.
+- **Screenshots**: `capture(view)` → an asynchronous readback of the output or the HDR scene.
+- **Picking**: an optional object-id target from the depth prepass; `pick(view, x, y)` answers
+  asynchronously.
+
 ## 13. Growth paths
 
 The base is designed so that each of these is a new feature (and, where noted, an RHI addition),
@@ -537,12 +655,12 @@ not a change of the base:
 | GPU-driven culling, HiZ occlusion | instance index lists, resident object buffers, mesh pool, compute passes, history depth | indirect draws and dispatches; multi-draw-indirect (count) |
 | Visibility buffer / deferred | blackboard slots, versioned graph, material table | indirect draws; texture binding arrays (bindless) |
 | TAA, temporal upscaling, motion blur | history resources, previous transforms, view jitter | — |
-| SSAO, SSR, contact shadows | depth prepass, `SceneNormals` slot | — |
+| SSR, contact shadows (SSAO is in the base, §6.10) | depth prepass, `SceneNormals` slot | — |
 | Bindless materials | material table in storage buffers | texture binding arrays (device feature) |
 | 2D GI (radiance cascades) | the 2D occluder distance field (§7.2), emission of sprites, compute passes | — |
-| GI (probes, DDGI), volumetrics | compute passes, history resources, cluster grid, the sky's environment (§6.7) | — (ray queries later) |
+| GI (probes, DDGI), volumetric fog | compute passes, history resources, cluster grid, the sky's environment (§6.7), reflection probes (§6.9) | — (ray queries later) |
 | Hardware ray tracing | the graph's pass kinds, resident buffers | acceleration structures, ray queries (when wgpu supports them stably) |
-| GPU profiling per pass | per-pass `tracing` scopes | timestamp queries |
+| Texture streaming, memory budgets | asset commands with replace in place (§11), mip-level debug view | — |
 | Compressed textures (BC, ASTC) | `ImageData` formats | device features and the formats |
 | Async compute | per-pass queue hint | a second queue (not exposed by wgpu today) |
 
@@ -557,7 +675,7 @@ variants of `#[non_exhaustive]` enums — so it is a minor release (1.x) of `pra
 |---|---|---|
 | Optional device features (a new `request_device_with_features` or descriptor; `DeviceDescriptor` itself cannot gain a field before 2.0) + BC/ASTC texture formats | M2 (compressed textures) | the base runs without them |
 | `RenderPass::set_stencil_reference`, `set_blend_constant` | M5 | stencil masks, outlines, decals |
-| Timestamp queries | M8 (GPU timings in the report) | the null backend returns zeros |
+| Timestamp queries | M8 (GPU timings per pass, dynamic resolution on GPU time; DECISIONS #32, #43) | the null backend returns zeros |
 | `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect` | M6 (GPU particles, DECISIONS #28); later GPU-driven culling | `BufferUsages::INDIRECT` already exists |
 | Multi-draw-indirect (count), texture binding arrays | after 1.0 | device features |
 | Parallel wgpu encoding of a submission (pragma_rhi DECISIONS #15) | if M8 benchmarks show `submit` on the frame thread dominates | no API change |
@@ -592,5 +710,9 @@ variants of `#[non_exhaustive]` enums — so it is a minor release (1.x) of `pra
   coalescing), sorting and batching (same draws as a naive sort).
 - **Recovery tests**: device loss with assets pending, pipelines compiling and frames in flight;
   surface loss and resize; quarantine and retry of a failing feature.
+- **Replays** (DECISIONS #42): recorded sessions are regression tests; their per-frame capture
+  hashes must hold on 1 and N workers and across commits that do not change rendering.
+- **Example with a window** (DECISIONS #37): a separate `examples/` workspace with `winit`, for
+  real swapchains, resize, minimize and device-loss simulation by key.
 - **Example `render_sim`**: the vertical slice (scene, lights, sprites, post) on the null backend
   with a per-frame capture hash, and on software adapters with image hashes.

@@ -14,10 +14,10 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | M2 | 0.2.0 | GPU data, shaders, pipelines, assets, device-loss recovery | 📋 |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 📋 |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 📋 |
-| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget, auto-exposure, dynamic sky, IBL, skinning, FXAA, bloom | 📋 |
+| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, presets, FXAA, bloom | 📋 |
 | M6 | 0.6.0 | Effects: GPU particles, trails, decals, distortion, screen effects | 📋 |
 | M7 | 0.7.0 | `pragma_renderer_ecs`: the pragma_ecs bridge | 📋 |
-| M8 | 0.8.0 | Hardening: golden suite, fuzz, benches and gate, GPU timings, semver | 📋 |
+| M8 | 0.8.0 | Hardening: golden suite, fuzz, benches and gate, replay benchmarks, GPU timings, semver | 📋 |
 | M9 | 1.0.0 | Stable API, publication | 📋 |
 
 `pragma_rhi` additions the milestones need are listed in `docs/architecture.md` §13; each is
@@ -50,6 +50,10 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
       and frames, eviction
 - [ ] `RenderFeature`, the typed blackboard with fallback slots, criticality and quarantine
 - [ ] `SceneCommands` skeleton (reserved ids, apply at extract) for features to build on
+- [ ] Determinism contract (DECISIONS #42): `FrameInput` (time, delta, frame index), seeds, no
+      clock reads; measured decisions as recorded inputs
+- [ ] `RenderSettings` structure (DECISIONS #34); profiling scopes with stable names and frame
+      counters in `FrameReport`, `tracing` spans, Chrome-trace export (DECISIONS #43)
 - [ ] Tests: graph compiler against an oracle (proptest), quarantine and skip paths, an
       allocation-free frame of a fixed shape
 - [ ] Example `render_sim`: a clear and a fullscreen pass to a null surface, capture hash equal
@@ -64,6 +68,11 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] Pipeline cache: async compilation, skip / fallback policy, prewarm with progress
 - [ ] Assets: `MeshId`, `TextureId`, `MaterialId`; validated `MeshData` / `ImageData`; async
       decode + upload; fallback textures; GPU mip generation; retention policy
+- [ ] Asset commands (DECISIONS #30): reserved ids, any thread, replace in place keeping the id
+- [ ] Large-world formats (DECISIONS #29): `f64` scene positions, camera-relative `f32` uploads,
+      reversed-Z `Depth32Float` with an infinite far plane
+- [ ] `FrameRecorder` and replay (DECISIONS #42): versioned captures of inputs and recorded
+      decisions, asset data or hashes with a resolver; per-frame capture hashes must match
 - [ ] Device-loss recovery: `Renderer::recover`, every renderer id valid afterwards (test with
       `simulate_device_loss`)
 - [ ] `pragma_rhi`: optional device features and compressed formats (BC, ASTC)
@@ -77,7 +86,13 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
       roughness) with clustered point and spot lights and directional lights; MSAA
 - [ ] PBR quality tiers (DECISIONS #19): the tier as a shader def, per view with a renderer
       default, switching without a stall; `Low` and `Medium` with spherical-harmonics ambient
-- [ ] Sky / clear color; debug lines and shapes
+- [ ] Sky / clear color; debug lines and shapes; exponential height fog (DECISIONS #38)
+- [ ] Mesh LOD with hysteresis and dithered cross-fade; draw distance (DECISIONS #31)
+- [ ] Resolution scaling: internal resolution, edge-adaptive upscaler with sharpening, dynamic
+      resolution on CPU frame time and present interval (DECISIONS #32)
+- [ ] Debug view modes, asynchronous screenshots, picking by an object-id target (DECISIONS #36)
+- [ ] `examples/` workspace with a `winit` window: 3D, 2D, composition, resize, minimize,
+      simulated device loss (DECISIONS #37)
 - [ ] Post: HDR `SceneColor`, manual exposure (EV100, physical camera), tonemapping (ACES, AgX,
       Reinhard, none) to the surface; lights in physical units (DECISIONS #22)
 - [ ] `render_sim` draws a lit scene; golden images on WARP and lavapipe in CI
@@ -88,7 +103,9 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] Batching by texture and pipeline; layers, z / y-sort; 2D cameras; pixel-perfect mode
 - [ ] Composition: world sprites into `SceneColor`, overlay sprites into `Output`; a 2D-only
       configuration without any 3D feature
-- [ ] Text as glyph quads from an engine-provided atlas
+- [ ] Text as glyph quads from an engine-provided atlas; MSDF text
+- [ ] UI path (DECISIONS #35): textured triangle lists with scissor rectangles after post, at
+      native resolution; 9-slice sprites
 - [ ] 2D lighting (DECISIONS #24): global, point, spot and directional lights; tiled light
       assignment in compute; normal-mapped and emissive sprites; light layers and unlit sprites;
       quantized lighting in pixel-perfect mode
@@ -111,7 +128,12 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
       the `Medium` and `High` PBR tiers
 - [ ] PBR tier `High`: multiple-scattering energy compensation, specular occlusion, clearcoat,
       anisotropy and sheen extensions (DECISIONS #19)
-- [ ] Skinned meshes (joint matrices from the engine)
+- [ ] Skinned meshes (joint matrices from the engine); morph targets in compute (DECISIONS #41)
+- [ ] Local reflection probes captured at run time, clustered, with local SH ambient (DECISIONS #39)
+- [ ] SSAO (GTAO, half resolution) with normals from the depth prepass (DECISIONS #40)
+- [ ] Aerial perspective from the sky's tables (DECISIONS #38)
+- [ ] Instance groups with cell culling (DECISIONS #33)
+- [ ] Quality presets `Low` … `Ultra` and `apply_settings` without a stall (DECISIONS #34)
 - [ ] FXAA, bloom
 - [ ] `pragma_rhi`: stencil reference and blend constant
 
@@ -151,7 +173,10 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] Benchmarks (criterion, null backend): extract, culling, sorting and batching, graph
       compilation, a full frame; the bench gate in PRs
 - [ ] Recovery suite: device loss in every state, surface loss, quarantine
-- [ ] GPU timings per pass in the report (`pragma_rhi` timestamp queries)
+- [ ] GPU timings per pass in the report (`pragma_rhi` timestamp queries); dynamic resolution on
+      GPU time (DECISIONS #32, #43)
+- [ ] Replay benchmarks: recorded sessions as CPU benchmarks in the bench gate; hitch capture
+      (a ring of recent inputs written on a slow frame) (DECISIONS #43)
 - [ ] `cargo semver-checks` in CI
 
 ## M9 — 1.0 (1.0.0)

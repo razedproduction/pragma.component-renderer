@@ -16,6 +16,12 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   screen effects and outlines (#27); indirect draws in `pragma_rhi` before effects, which become
   M6, moving the ECS bridge to M7, hardening to M8 and 1.0 to M9 (#28) (architecture §8a).
 - Workspace: the `pragma_renderer_vfx` crate (layer 1) and the facade feature `vfx`.
+- Design, from a review of what the base lacked: large-world precision (#29), asset commands
+  (#30), mesh LOD and draw distance (#31), resolution scaling (#32), instance groups (#33),
+  render settings and presets (#34), the UI path (#35), debug views, screenshots and picking
+  (#36), an example with a window (#37), fog (#38), local reflection probes (#39), SSAO in the
+  base (#40), morph targets (#41); determinism, recording and replay (#42) and profiling on
+  deterministic replays (#43) (architecture §3.1, §6–§8, §12a).
 
 ## [0.0.1] - 2026-12-08
 
