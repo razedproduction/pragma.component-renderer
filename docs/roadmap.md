@@ -14,10 +14,10 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | M2 | 0.2.0 | GPU data, shaders, pipelines, assets, device-loss recovery | 📋 |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 📋 |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 📋 |
-| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, presets, FXAA, bloom | 📋 |
-| M6 | 0.6.0 | Effects: GPU particles, trails, decals, distortion, screen effects | 📋 |
+| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, FXAA, bloom | 📋 |
+| M6 | 0.6.0 | Effects and occlusion: GPU particles, trails, decals, distortion, screen effects, GPU occlusion culling | 📋 |
 | M7 | 0.7.0 | `pragma_renderer_ecs`: the pragma_ecs bridge | 📋 |
-| M8 | 0.8.0 | Hardening: golden suite, fuzz, benches and gate, replay benchmarks, GPU timings, semver | 📋 |
+| M8 | 0.8.0 | Hardening: golden suite, fuzz, benches and gate, replay benchmarks, GPU timings, render bundles, semver | 📋 |
 | M9 | 1.0.0 | Stable API, publication | 📋 |
 
 `pragma_rhi` additions the milestones need are listed in `docs/architecture.md` §13; each is
@@ -52,8 +52,9 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] `SceneCommands` skeleton (reserved ids, apply at extract) for features to build on
 - [ ] Determinism contract (DECISIONS #42): `FrameInput` (time, delta, frame index), seeds, no
       clock reads; measured decisions as recorded inputs
-- [ ] `RenderSettings` structure with typed per-feature settings (DECISIONS #34, #44); profiling scopes with stable names and frame
-      counters in `FrameReport`, `tracing` spans, Chrome-trace export (DECISIONS #43)
+- [ ] `RenderSettings` structure with typed per-feature settings (DECISIONS #34); profiling scopes
+      with stable names and frame counters in `FrameReport`, `tracing` spans, Chrome-trace export
+      (DECISIONS #43)
 - [ ] Tests: graph compiler against an oracle (proptest), quarantine and skip paths, an
       allocation-free frame of a fixed shape
 - [ ] Example `render_sim`: a clear and a fullscreen pass to a null surface, capture hash equal
@@ -69,13 +70,17 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] Assets: `MeshId`, `TextureId`, `MaterialId`; validated `MeshData` / `ImageData`; async
       decode + upload; fallback textures; GPU mip generation; retention policy
 - [ ] Asset commands (DECISIONS #30): reserved ids, any thread, replace in place keeping the id
-- [ ] Large-world formats (DECISIONS #29, #45): `f64` positions for every positioned object,
+- [ ] Large-world formats (DECISIONS #29): `f64` positions for every positioned object,
       camera-relative `f32` uploads, reversed-Z `Depth32Float` with an infinite far plane
-- [ ] Binding budget and limits (DECISIONS #49): packing rules, mesh pool pages, limits computed
+- [ ] Binding budget and limits (DECISIONS #17): packing rules, mesh pool pages, limits computed
       from settings and requested from the adapter, degradation when missing
-- [ ] Permutation policy (DECISIONS #50): defs vs uniform branches, a test bounding variant counts
-- [ ] `FrameRecorder` and replay (DECISIONS #42, #46; run-time events recorded): versioned captures of inputs and recorded
-      decisions, asset data or hashes with a resolver; per-frame capture hashes must match
+- [ ] Permutation policy (DECISIONS #16): defs vs uniform branches, a test bounding variant counts
+- [ ] `FrameRecorder` and replay (DECISIONS #42): versioned captures of inputs, recorded decisions
+      and run-time events, asset data or hashes with a resolver; per-frame capture hashes must match
+- [ ] Compact vertex formats chosen at upload: octahedral normals and tangents, `f16` UVs,
+      bounds-relative 16-bit positions within a tolerance (DECISIONS #44)
+- [ ] Index and vertex order optimization at upload, own implementation with an oracle
+      (DECISIONS #45)
 - [ ] Device-loss recovery: `Renderer::recover`, every renderer id valid afterwards (test with
       `simulate_device_loss`)
 - [ ] `pragma_rhi`: optional device features and compressed formats (BC, ASTC)
@@ -85,13 +90,15 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] Scene: mesh instances, lights, cameras; SoA tables, bounds, render layers
 - [ ] Views: cameras on surfaces and textures; split screen
 - [ ] Visibility: parallel frustum culling, `u64` sort keys, radix sort, instanced batching
-- [ ] Depth prepass (normals, object ids; MSAA resolves of DECISIONS #48); cluster build with
+- [ ] Depth prepass (normals, object ids; MSAA resolves of DECISIONS #40, #36); cluster build with
       `cluster_far` and light assignment in compute (clustered-items buffer); forward PBR (metallic
       roughness) with clustered point and spot lights and directional lights; MSAA
 - [ ] PBR quality tiers (DECISIONS #19): the tier as a shader def, per view with a renderer
       default, switching without a stall; `Low` and `Medium` with spherical-harmonics ambient
 - [ ] Sky / clear color; debug lines and shapes; exponential height fog (DECISIONS #38)
 - [ ] Mesh LOD with hysteresis and dithered cross-fade; draw distance (DECISIONS #31)
+- [ ] Small-object culling; windowed light falloff with an influence radius from a cutoff
+      (DECISIONS #46)
 - [ ] Resolution scaling: internal resolution, edge-adaptive upscaler with sharpening, dynamic
       resolution on CPU frame time and present interval (DECISIONS #32)
 - [ ] Debug view modes, asynchronous screenshots, picking by an object-id target (DECISIONS #36)
@@ -106,7 +113,7 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] Sprites (persistent and immediate), atlases, blend modes
 - [ ] Batching by texture and pipeline; layers, z / y-sort; 2D cameras; pixel-perfect mode
 - [ ] Composition: world sprites into `SceneColor` (unlit in nits or lit by 3D clusters in 3D
-      views, DECISIONS #47), overlay sprites into `Output`; a 2D-only configuration without any
+      views, DECISIONS #24), overlay sprites into `Output`; a 2D-only configuration without any
       3D feature
 - [ ] Text as glyph quads from an engine-provided atlas; MSDF text
 - [ ] UI path (DECISIONS #35): textured triangle lists with scissor rectangles after post, at
@@ -123,6 +130,7 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
       tiles, DECISIONS #20); PCF; caster culling per shadow view
 - [ ] Shadow budget: priorities with hysteresis, quadtree atlas allocation, fade instead of pop,
       caching of unchanged tiles, a per-frame update budget, report counters (DECISIONS #21)
+- [ ] Static shadow caches: static casters cached, moving casters drawn over them (DECISIONS #47)
 - [ ] Physical light units; automatic exposure from a GPU histogram with eye adaptation;
       pre-exposure (DECISIONS #22)
 - [ ] 2D shadows (DECISIONS #25): occluders from polygons or sprite alpha, a jump-flood distance
@@ -138,6 +146,9 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] SSAO (GTAO, half resolution) with normals from the depth prepass (DECISIONS #40)
 - [ ] Aerial perspective from the sky's tables (DECISIONS #38)
 - [ ] Instance groups with cell culling (DECISIONS #33)
+- [ ] Impostors captured at run time as the last LOD, lit and shadow-casting (DECISIONS #48)
+- [ ] Motion vectors from the depth prepass (`SceneMotion`); TAA and TAAU with jitter, reactive
+      mask and history reset; the anti-aliasing mode setting (DECISIONS #49)
 - [ ] Quality presets `Low` … `Ultra` and `apply_settings` without a stall (DECISIONS #34)
 - [ ] FXAA, bloom
 - [ ] `pragma_rhi`: stencil reference and blend constant
@@ -147,9 +158,11 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] `pragma_rhi`: `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect`
       (DECISIONS #28), before this milestone
 - [ ] `pragma_renderer_vfx` (layer 1, facade feature `vfx`): effect assets as data (emitters and
-      modules), `spawn_effect` / parameters / stop through scene commands, hot reload (DECISIONS #26)
-- [ ] GPU simulation in compute, emitter-local (DECISIONS #45): emission, forces, curves over
-      life, order-stable compaction of live particles by prefix sums (DECISIONS #46), indirect draws; the engine-simulated path through the same renderer
+      modules), `spawn_effect` / parameters / stop through scene commands, hot reload (DECISIONS
+      #26)
+- [ ] GPU simulation in compute, emitter-local (DECISIONS #29): emission, forces, curves over life,
+      order-stable compaction of live particles by prefix sums (DECISIONS #42), indirect draws; the
+      engine-simulated path through the same renderer
 - [ ] Billboards (camera-facing, velocity-aligned, fixed axis), mesh particles, ribbons and
       trails, flipbooks with frame blending, soft particles
 - [ ] Collisions: depth buffer in 3D, the 2D occluder distance field in 2D; lit particles from
@@ -159,8 +172,10 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] Budgets: particles and emitters, LOD by distance, culled emitters paused or slowed
 - [ ] Clustered decals in the 3D forward pass; distortion pass; color grading (LUT), vignette,
       chromatic aberration, film grain; outlines by stencil; effect materials (DECISIONS #27)
-- [ ] Golden scenes: particles in 3D and 2D, decals, distortion; a capture hash of the simulation
-      on 1 and N workers
+- [ ] Two-phase GPU occlusion culling: indirect opaque batches, HiZ, per-instance visibility
+      history, an occlusion debug view (DECISIONS #50)
+- [ ] Golden scenes: particles in 3D and 2D, decals, distortion, an occluded interior; a capture
+      hash of the simulation on 1 and N workers
 
 ## M7 — ECS bridge (0.7.0)
 
@@ -180,7 +195,9 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] Recovery suite: device loss in every state, surface loss, quarantine
 - [ ] GPU timings per pass in the report (`pragma_rhi` timestamp queries); dynamic resolution on
       GPU time (DECISIONS #32, #43)
-- [ ] Prewarm lists generated from recorded sessions (DECISIONS #50)
+- [ ] Prewarm lists generated from recorded sessions (DECISIONS #16)
+- [ ] `pragma_rhi` render bundles; bundles for stable draw streams, measured by the benches
+      (DECISIONS #51)
 - [ ] Replay benchmarks: recorded sessions as CPU benchmarks in the bench gate; hitch capture
       (a ring of recent inputs written on a slow frame) (DECISIONS #43)
 - [ ] `cargo semver-checks` in CI
@@ -195,9 +212,10 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 
 ## After 1.0
 
-The growth paths of `docs/architecture.md` §13: GPU-driven culling and multi-draw-indirect,
-visibility buffer / deferred, TAA and temporal upscaling, SSAO / SSR, bindless materials, GI and
-volumetrics, ray tracing — each a feature, with the `pragma_rhi` additions it needs.
+The growth paths of `docs/architecture.md` §13: fully GPU-driven culling with
+multi-draw-indirect, visibility buffer / deferred, SSR and contact shadows, motion blur, bindless
+materials, GI and volumetrics, 2D GI, ray tracing, texture streaming; variable-rate shading and
+mesh shaders when wgpu exposes them — each a feature, with the `pragma_rhi` additions it needs.
 
 ## Out of scope
 
@@ -209,9 +227,10 @@ by a later decision), font rasterization, a UI framework, animation evaluation, 
 
 | Risk | Mitigation |
 |---|---|
-| The CPU cost of submission-time validation in `pragma_rhi` (~60 ns per draw) at high draw counts | instancing and batching keep draws per frame low; M8 benches; parallel wgpu encoding upstream if needed |
+| The CPU cost of submission-time validation in `pragma_rhi` (~60 ns per draw) at high draw counts | instancing and batching keep draws per frame low; render bundles for stable draw streams (DECISIONS #51); M8 benches; parallel wgpu encoding upstream if needed |
 | Graph shapes change every frame (dynamic view counts), recompiling too often | shape cache; per-view work inside a pass where counts vary; compilation benchmarked |
-| Shader permutation explosion | defs only for bindings, layouts and structure, toggles as uniform branches (DECISIONS #50); a test bounding variant counts; prewarm lists from replays |
+| Shader permutation explosion | defs only for bindings, layouts and structure, toggles as uniform branches (DECISIONS #16); a test bounding variant counts; prewarm lists from replays |
 | Scope creep ("the renderer could also load glTF / do UI") | "Out of scope" + DECISIONS #1 |
-| Binding limits exceeded as features accumulate | the binding budget and packing rules (DECISIONS #49); a test that the `Medium` preset's pipelines fit WebGPU's default limits |
+| Binding limits exceeded as features accumulate | the binding budget and packing rules (DECISIONS #17); a test that the `Medium` preset's pipelines fit WebGPU's default limits |
+| Temporal artefacts of TAA (ghosting, smearing) | reactive mask, history reset on teleports and cuts, neighbourhood clamping; FXAA and MSAA stay available; golden scenes with motion |
 | Features coupled through hidden assumptions | only blackboard slots and the bind group convention are shared; golden scenes per feature combination |

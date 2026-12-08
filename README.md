@@ -42,7 +42,8 @@ the [architecture](docs/architecture.md).
 - **Fast.** Zero heap allocations per steady-state frame; culling, sorting and command recording
   in parallel on the engine's pool; a persistent scene updated by changes only; instanced
   batching by `u64` sort keys; graph compilation once per shape; shader compilation and asset
-  decoding off the frame thread.
+  decoding off the frame thread. Savings that cost no visible quality: compact vertex formats,
+  occlusion and small-object culling, impostors, static shadow caches, temporal upscaling.
 - **Extensible.** `RenderFeature`s meet on a typed blackboard (`SceneColor`, `SceneDepth`, …)
   and a fixed bind group convention, so a feature can be added or replaced — forward by deferred,
   CPU culling by GPU-driven — without touching the others. History resources, multiple views and

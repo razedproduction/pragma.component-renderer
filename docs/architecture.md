@@ -45,9 +45,9 @@ optional `pragma_renderer_ecs` bridge (M7) is the only crate that depends on `pr
 | Layer | Crate | Contents |
 |---|---|---|
 | 0 | `pragma_renderer_core` | `Renderer`, render graph, `RenderFeature`, blackboard, frame loop, transient pool, GPU data (uniform rings, mesh pool, allocators), shader preprocessor, pipeline cache, assets and asset commands, settings, profiling, recording and replay, debug views |
-| 1 | `pragma_renderer_3d` | scene, views and cameras, visibility, batching, depth prepass, clustered lighting, PBR materials, shadows, sky and IBL, fog, reflection probes, SSAO, skinning and morph targets, LOD and instance groups, clustered decals, debug lines |
+| 1 | `pragma_renderer_3d` | scene, views and cameras, visibility, batching, occlusion culling, depth prepass and motion vectors, clustered lighting, PBR materials, shadows, sky and IBL, fog, reflection probes, SSAO, skinning and morph targets, LOD, impostors and instance groups, clustered decals, debug lines |
 | 1 | `pragma_renderer_2d` | sprites, atlases, batching, sorting layers, 2D cameras, text quads, 2D lighting and shadows, the UI path (triangles + scissor, 9-slice, MSDF text) |
-| 1 | `pragma_renderer_post` | HDR scene color resolve, exposure and tonemapping, FXAA, bloom, the resolution upscaler, color grading and screen effects, later temporal AA |
+| 1 | `pragma_renderer_post` | HDR scene color resolve, exposure and tonemapping, FXAA, temporal AA and upscaling (TAAU), bloom, the spatial upscaler, color grading and screen effects |
 | 1 | `pragma_renderer_vfx` | effect assets, GPU and engine-simulated particles, ribbons and trails, distortion |
 | 2 | `pragma_renderer` | facade: re-exports, prelude, features |
 | 3 | `pragma_renderer_ecs` | the `pragma_ecs` bridge (M7) |
@@ -108,17 +108,17 @@ A frame is a pure function of its inputs, so that it can be recorded, replayed a
 
 - **Inputs**: scene and asset commands, `RenderSettings` (#34), surface sizes, `FrameInput`
   (time, delta, frame index). The renderer never reads a clock to decide what to draw; random
-  numbers come from seeds (effect instance id, frame index).
+  numbers come from seeds (effect instance id, frame index); the TAA jitter follows the frame index.
 - **Measured decisions are recorded**: dynamic resolution's scale (#32), the shadow update
   budget's choices (#21), the exposure adaptation step (#22), the frame at which a pipeline or an
   asset became ready. Live they come from measurements; in a replay they come from the record.
-- **Run-time events are recorded too** (DECISIONS #46): frames skipped by surface errors,
-  feature quarantines and retries, hot-reloaded shader and asset sources, the frame at which new
-  settings took effect, probe capture scheduling.
+- **Run-time events are recorded too**: frames skipped by surface errors, feature quarantines
+  and retries, hot-reloaded shader and asset sources, the frame at which new settings took effect,
+  probe and impostor capture scheduling.
 - **Parallelism never changes results**: fixed chunking and ordered merges (§14), the graph's
-  derived order (§4), `pragma_rhi`'s topological submission. On the GPU, work that orders data
-  is order-stable — compaction by prefix sums, stable sorts, cluster lists in item order; atomics
-  only for order-independent integer sums (histograms, counters).
+  derived order (§4), `pragma_rhi`'s topological submission. On the GPU, work that orders data is
+  order-stable — compaction by prefix sums (particles, occlusion culling), stable sorts, cluster
+  lists in item order; atomics only for order-independent integer sums (histograms, counters).
 
 ## 4. The render graph (M1)
 
@@ -195,13 +195,13 @@ pub trait RenderFeature: Send + 'static {
   (third-party features are the point), and they are called a few times per frame, so dynamic
   dispatch costs nothing measurable. Per-draw work never goes through the trait.
 - **The blackboard** connects features without making them depend on each other: typed slots
-  (`SceneColor`, `SceneDepth`, `SceneNormals`, `ClusterLights`, `ShadowMaps`, `Output`, …) hold
-  the current version of a virtual resource. The 3D opaque feature writes `SceneColor`; 2D world
-  sprites write it after; post reads it and writes `Output`. A deferred or visibility-buffer
-  feature added later replaces the forward feature by writing the same slots, and everything
-  downstream keeps working.
+  (`SceneColor`, `SceneDepth`, `SceneNormals`, `SceneMotion`, `ClusterLights`, `ShadowMaps`,
+  `Output`, …) hold the current version of a virtual resource. The 3D opaque feature writes
+  `SceneColor`; 2D world sprites write it after; post reads it and writes `Output`. A deferred or
+  visibility-buffer feature added later replaces the forward feature by writing the same slots, and
+  everything downstream keeps working.
 - **Fallback slots.** A slot has a fallback (a 1×1 texture of a neutral value, an empty buffer).
-  When an optional feature is quarantined (§11), its slots fall back and the graph of the new
+  When an optional feature is quarantined (§12), its slots fall back and the graph of the new
   shape compiles without it: losing SSAO leaves a picture without SSAO, not a black screen.
 - **Raw access.** A pass closure records with the `pragma_rhi` encoder directly; features can
   create their own RHI resources through their context. The renderer re-exports `pragma_rhi` so
@@ -211,17 +211,17 @@ pub trait RenderFeature: Send + 'static {
 
 ### 6.1 Scene and views
 
-- **Objects:** mesh instances (mesh, material, transform, bounds, flags: shadow caster,
-  receiver, static), lights (directional, point, spot), cameras, reflection/environment
-  settings. SoA tables keyed by generational ids; world bounds are recomputed on transform
-  change only.
+- **Objects:** mesh instances (mesh, material, transform, bounds, flags: shadow caster, receiver,
+  static — static casters are cached in shadows, §6.5), lights (directional, point, spot), cameras,
+  reflection/environment settings. SoA tables keyed by generational ids; world bounds are recomputed
+  on transform change only.
 - **Lights are data, all of them dynamic.** There is no baking: a light is spawned, moved,
   recolored or removed by a scene command at any frame, and lighting and shadows follow in that
   frame. A light has a color, an intensity in **physical units** (directional: lux; point and
   spot: lumens; DECISIONS #22), a range, cone angles for spots, `shadows: bool` and an optional
   shadow priority hint; everything else — which lights get shadows, at what resolution, how often
   they are redrawn — is the renderer's job (DECISIONS #21).
-- **Large worlds** (DECISIONS #29, #45): every positioned object — mesh instances, lights,
+- **Large worlds** (DECISIONS #29): every positioned object — mesh instances, lights,
   decals, probes, cameras, effect emitters — has an `f64` position; an instance group has an
   `f64` origin and `f32` local transforms; GPU particles live in emitter-local space. Per view,
   everything is uploaded **camera-relative** in `f32`, so precision is best where the camera is.
@@ -235,7 +235,12 @@ pub trait RenderFeature: Send + 'static {
 
 - **Draw distance and LOD** (DECISIONS #31): an object's draw distance (and the view's maximum)
   is tested first; a mesh with LOD levels gets a level per view by projected size, with
-  hysteresis and an optional dithered cross-fade; shadow views pick their own levels.
+  hysteresis and an optional dithered cross-fade; shadow views pick their own levels. Beyond the
+  last level an object may become an **impostor** (DECISIONS #48, M5): an octahedral grid of views
+  (albedo and opacity, normal, depth, roughness/metallic) captured at run time from the last LOD,
+  amortized under a budget, drawn as one lit quad.
+- **Small objects** (DECISIONS #46): an object whose projected bounding sphere is below
+  `min_screen_size` pixels is culled, with hysteresis and a per-object `always_draw` opt-out.
 - **Instance groups** (DECISIONS #33, M5): one mesh and material with a buffer of transforms
   (foliage, rocks, props), split into spatial cells; visibility culls cells, then the instances
   of visible cells, with LOD per instance.
@@ -248,27 +253,31 @@ pub trait RenderFeature: Send + 'static {
   dependency) on the pool for large lists.
 - **Batching**: consecutive draws with the same pipeline, material and mesh become one instanced
   `draw_indexed`; instance data is an index list into a resident per-object storage buffer
-  (transforms, previous transforms for motion vectors later, flags), written per view into a
-  `PerFrame` buffer. CPU-driven today; the layout is the one GPU-driven culling (§13) fills from
-  a compute shader.
+  (transforms, previous transforms for motion vectors, flags), written per view into a
+  `PerFrame` buffer. From M6 the opaque batches draw indirectly with instance lists compacted by
+  GPU occlusion culling (§6.11); fully GPU-driven culling (§13) fills the same layout.
 
 ### 6.3 Lighting: clustered forward+ (DECISIONS #10)
 
 1. **Depth prepass** (opaque and alpha-tested): early-z for the expensive shading pass; it also
-   writes view-space normals into `SceneNormals` (SSAO #40, later SSR and contact shadows) and,
-   when picking is on, object ids (#36).
+   writes view-space normals into `SceneNormals` (SSAO #40, later SSR and contact shadows), motion
+   vectors into `SceneMotion` when TAA is on (#49) and, when picking is on, object ids (#36). With
+   MSAA, normals are resolved by averaging and renormalizing, depth for SSAO by the nearest sample,
+   ids from sample 0 (DECISIONS #40, #36).
 2. **Cluster build** (compute): the view frustum is split into froxels (16 × 9 × 24 by default,
    exponential depth slices up to `cluster_far` — the farthest clustered item's reach, clamped by
-   a setting, since the projection itself has no far plane; DECISIONS #45); their bounds are
+   a setting, since the projection itself has no far plane; DECISIONS #29); their bounds are
    rebuilt only when the projection or that range changes.
-3. **Light assignment** (compute): point and spot lights, decals and reflection probes are tested
-   against the clusters, giving a per-cluster offset and count into one index list over one
-   clustered-items buffer (DECISIONS #49) (a per-cluster cap, configurable;
-   overflow counted in diagnostics). Directional lights are global.
+3. **Light assignment** (compute): point and spot lights (by their influence radius, where a
+   windowed falloff reaches zero; DECISIONS #46), decals and reflection probes are tested against
+   the clusters, giving a per-cluster offset and count into one index list over one
+   clustered-items buffer (DECISIONS #17) (a per-cluster cap, configurable; overflow counted in
+   diagnostics). Directional lights are global.
 4. **Opaque forward pass**: metallic-roughness PBR (GGX, Smith-correlated visibility, Schlick
    Fresnel; the glTF material model), lights, decals and reflection probes from the fragment's
-   cluster, shadows, image-based ambient attenuated by SSAO, height fog; MSAA (1×, 4×) with
-   resolve (auxiliary targets: DECISIONS #48); output to the HDR `SceneColor` (`Rgba16Float`).
+   cluster, shadows, image-based ambient attenuated by SSAO, height fog; MSAA 4× with resolve when
+   it is the anti-aliasing mode (it never combines with TAA, DECISIONS #49); output to the HDR
+   `SceneColor` (`Rgba16Float`).
 5. **Sky / background**, then **transparent** pass (sorted, same lighting), then 2D world sprites
    and post.
 
@@ -292,21 +301,21 @@ selected by shader defs (§10), never by different material data:
 | Tier | Direct light | Ambient / environment | Material extensions | Milestone |
 |---|---|---|---|---|
 | `Low` | GGX with a separable Schlick-GGX visibility, Schlick Fresnel; a lower per-cluster light cap | irradiance from L2 spherical harmonics; specular from an analytic environment-BRDF approximation, no cubemap sampling | ignored (the base layer is shaded) | M3 |
-| `Medium` (default) | GGX, height-correlated Smith visibility, Schlick Fresnel | M3: spherical harmonics; M5: split-sum IBL (prefiltered specular cubemap + DFG lookup table) | ignored | M3, M5 |
+| `Medium` (default) | GGX, height-correlated Smith visibility, Schlick Fresnel | M3: spherical harmonics (from the engine's environment map or a constant ambient); M5: split-sum IBL (prefiltered specular cubemap + DFG lookup table) | ignored | M3, M5 |
 | `High` | as `Medium`, plus multiple-scattering energy compensation (from the same DFG table) and specular occlusion | split-sum IBL | clearcoat, anisotropy, sheen — compiled only into materials that use them | M5 |
 
 - **The tier changes shading, never data.** A material instance has the same parameters and
   textures on every tier; extensions a tier does not evaluate fall back to the base layer. One
   set of assets runs on every machine, and `Low` is an approximation of the same look, not a
   different one (no Blinn-Phong path).
-- **Per view, with a renderer default.** `RendererSettings::pbr_quality` sets the default; a view
-  may override it (a reflection probe or a minimap view on `Low` while the main camera is on
+- **Per view, with a renderer default.** The 3D feature's settings (DECISIONS #34) set the default;
+  a view may override it (a reflection probe or a minimap view on `Low` while the main camera is on
   `High`).
 - **Switching never stalls.** The tier is part of the pipeline key and the graph shape: a change
   requests the new variants in the background (§10) and keeps drawing with the old ones until
   they are ready; `prewarm` can compile a tier ahead, behind a loading screen.
 - **Cost model.** Per-pixel arithmetic grows from `Low` to `High`, but on most hardware the
-  frame's PBR cost is dominated by texture bandwidth (packed channels, compressed formats, §13)
+  frame's PBR cost is dominated by texture bandwidth (packed channels, compressed formats, §11)
   and by light counts (clusters, §6.3), which no tier changes. The tiers are benchmarked
   (null backend: variant counts and compile times) and covered by golden images per tier (M8).
 
@@ -323,6 +332,11 @@ selected by shader defs (§10), never by different material data:
   light, with defaults that work in world units.
 - **Casters** are culled per shadow view (cascade, spot, cube face) with the same visibility code
   as cameras, and sorted and batched the same way (depth-only pipelines).
+- **Static and dynamic casters** (DECISIONS #47): a view with both keeps a static cache — static
+  casters drawn into a cache atlas only when the light or a static caster changes; a redraw writes
+  the cached depth into the live tile with a depth-output pass (WebGPU cannot copy a sub-rectangle
+  of a depth texture) and draws only the moving casters on top. Spot and point tiles, and
+  cascades between re-fits.
 
 #### Shadow budget, priorities and caching (DECISIONS #21)
 
@@ -338,7 +352,8 @@ The game only says `shadows: true`; the renderer keeps the cost bounded:
    frames instead of popping.
 4. **Caching**: a tile is redrawn only when its light moved or changed, a caster inside the
    light's volume moved, appeared or disappeared (the scene's dirty bounds), or its resolution
-   changed. A torch in a static room is drawn once.
+   changed. A torch in a static room is drawn once; with a moving character next to it, only the
+   character is redrawn over the static cache.
 5. **Update budget**: at most `ShadowSettings::max_shadow_views_per_frame` shadow views are
    redrawn per frame; the rest keep last frame's map and are served by staleness and priority
    next frame.
@@ -350,7 +365,8 @@ the cost is visible without a profiler.
 
 Image-based lighting from an engine-provided environment map or from the dynamic sky (§6.7)
 (prefiltered specular and diffuse irradiance computed on the GPU, M5); skinned meshes (joint
-matrices from the engine, skinning in the vertex shader, M5); morph targets (sparse deltas, weights
+matrices from the engine, skinning in the vertex shader; the previous frame's joints are kept
+for motion vectors, M5); morph targets (sparse deltas, weights
 per instance, applied before skinning in a compute pass into the mesh pool's scratch region, M5,
 DECISIONS #41); debug lines, boxes and spheres as an
 immediate per-frame list (M3).
@@ -371,10 +387,10 @@ A `Sky` feature for outdoor scenes with a moving sun, so time of day needs no in
   and the new environment is blended in over the old one, so updates never spike a frame or pop.
 - An engine-provided environment map stays the alternative (indoor levels, stylized skies).
 
-**Limit until GI (§13):** indirect light comes from the environment only. Interiors lit by the sky
-stay too bright where the sky should be occluded; specular occlusion (the `High` tier), and later
-SSAO and probe-based GI, are what close that gap. Emissive materials glow but light nothing
-around them. Local reflection probes (§6.9) and SSAO (§6.10) narrow it in the base.
+**Limit until GI (§13):** indirect light comes from the environment only. In the base, local
+reflection probes with their own ambient (§6.9), SSAO (§6.10) and specular occlusion (the `High`
+tier) keep interiors from looking lit by the open sky; probe-based GI is what closes the gap.
+Emissive materials glow but light nothing around them.
 
 ### 6.8 Fog (M3 height fog, M5 aerial perspective; DECISIONS #38)
 
@@ -397,6 +413,22 @@ GTAO at half resolution from depth and `SceneNormals`, bilateral upsampling and 
 temporal dependency; it attenuates ambient and environment light only. A quality setting with
 an *off* level.
 
+### 6.11 Occlusion culling (M6, DECISIONS #50)
+
+Two-phase GPU occlusion culling on top of the CPU's batches: each opaque batch draws indirectly
+(`pragma_rhi` indirect draws, DECISIONS #28), its instance list compacted on the GPU by prefix sums.
+
+1. **Phase 1**: the depth prepass draws the instances visible last frame (a per-instance bit in a
+   history buffer).
+2. **HiZ**: a depth pyramid from that depth (reversed-Z: the minimum per texel; with MSAA, the
+   farthest sample).
+3. **Phase 2**: the remaining instances are tested against the pyramid; the newly visible ones are
+   drawn, the bits updated. Nothing pops in: an object that becomes visible is drawn that frame.
+
+Later passes and transparent draws use the final result; instance groups are tested per
+instance; shadow views are not occlusion-culled in the base. A setting, off at `Low`. The CPU
+draw stream (and the capture hash) does not depend on occlusion results.
+
 ## 7. 2D (`pragma_renderer_2d`; M4)
 
 - **Sprites**: textured quads (position, rotation, scale, pivot, UV rect, color, layer, z) from
@@ -405,7 +437,7 @@ an *off* level.
   (blend mode, material); sprites are sorted by `(layer, z or y-sort, texture)`, stable.
 - **2D cameras** are views with an orthographic projection; pixel-perfect mode (integer scaling,
   nearest filtering, snapped positions).
-- **Sprites in 3D views** (DECISIONS #47): 2D lights light 2D views; in a 3D view a world
+- **Sprites in 3D views** (DECISIONS #24): 2D lights light 2D views; in a 3D view a world
   sprite is unlit with a luminance in nits, or lit per vertex by the 3D clusters, as its
   material says.
 - **Composition with 3D**: a sprite layer is either *world* (drawn into `SceneColor` after the 3D
@@ -422,7 +454,8 @@ an *off* level.
   (DECISIONS #22 applies to 3D).
 - **Tiled forward shading**: the screen is split into tiles; a compute pass assigns lights to
   tiles (the 3D cluster assignment of §6.3 without depth slices), and the sprite shader loops
-  over its tile's lights. Hundreds of lights per frame are the normal case, and **alpha-blended
+  over its tile's lights (influence radius from the same cutoff rule as 3D, DECISIONS #46).
+  Hundreds of lights per frame are the normal case, and **alpha-blended
   sprites are lit exactly like opaque ones** — the reason a deferred 2D light buffer was not
   chosen.
 - **Sprite materials**: an optional normal map (and emission); lights have a height above the
@@ -462,19 +495,30 @@ an *off* level.
 
 ## 8. Post-processing (`pragma_renderer_post`; M3, M5)
 
-HDR scene color (linear, `Rgba16Float`) → exposure → tonemapping (ACES fitted, AgX, Reinhard, none) → output in the surface
-format (sRGB encoding by the format or in the shader). FXAA (M5), bloom (downsample/upsample
-chain, M5). Temporal AA needs motion vectors and jitter, which the scene and the graph's history
-resources are designed for; it is a feature after 1.0.
+HDR scene color (linear, `Rgba16Float`) → exposure → tonemapping (ACES fitted, AgX, Reinhard, none)
+→ output in the surface format (sRGB encoding by the format or in the shader). Bloom
+(downsample/upsample chain, M5).
+
+### Anti-aliasing and temporal upscaling (M5, DECISIONS #49)
+
+- **One mode per 3D view**: off, FXAA, MSAA 4× (§6.3) or TAA; MSAA and TAA never combine. Presets
+  choose TAA from `Medium` up. 2D views and overlays never use TAA.
+- **TAA**: projection jitter from a Halton sequence indexed by the frame index; reprojection by
+  `SceneMotion` with neighbourhood clamping; a **reactive mask** written by transparent passes and
+  particles lowers the history weight where motion vectors cannot describe the change; a teleport
+  flag on an object and a cut flag on a view reset history. Textures sample with a negative LOD
+  bias by the scale (`textureSampleBias` with a view uniform: WebGPU samplers have no LOD bias).
+- **TAAU**: with an internal resolution below the output, TAA resolves directly to the output and
+  replaces the spatial upscaler — about 67 % scale shades about half the pixels with little loss.
 
 ### Resolution scaling (M3, DECISIONS #32)
 
 The 3D scene renders at an internal resolution (output × 0.5–1.0, or a fixed size) and an
-edge-adaptive spatial upscaler with sharpening brings it to the output; overlay 2D and UI are
-drawn at native resolution afterwards. **Dynamic resolution** steers the scale towards a target
-frame time with a damped controller (CPU frame time and present interval from M3, GPU timings
-from M8). Transient targets are allocated at the maximum internal size and passes render into a
-viewport, so a scale change never changes the graph's shape. The chosen scale is a recorded
+edge-adaptive spatial upscaler with sharpening — or TAAU when TAA is on — brings it to the output;
+overlay 2D and UI are drawn at native resolution afterwards. **Dynamic resolution** steers the scale
+towards a target frame time with a damped controller (CPU frame time and present interval from M3,
+GPU timings from M8). Transient targets are allocated at the maximum internal size and passes render
+into a viewport, so a scale change never changes the graph's shape. The chosen scale is a recorded
 input (§3.1).
 
 ### Exposure (M3 manual, M5 automatic; DECISIONS #22)
@@ -504,8 +548,7 @@ input (§3.1).
   keep the old version on an error. An editor is out of scope.
 - **GPU simulation** (the main path): per emitter a pool of particles in storage buffers;
   compute passes emit, simulate and compact the live list; the draw is **indirect**, its count
-  written by the GPU (`pragma_rhi` `draw_indirect`, DECISIONS #28). Until the RHI has it, the
-  fallback draws the pool's capacity and collapses dead particles in the vertex shader.
+  written by the GPU (`pragma_rhi` `draw_indirect`, added before M6, DECISIONS #28).
 - **Engine-simulated particles**: when particles take part in gameplay (physics collisions,
   events), the engine simulates them and hands instances in; the same rendering code draws them.
 - **Rendering**: billboards (camera-facing, velocity-aligned, fixed axis), mesh particles,
@@ -518,7 +561,7 @@ input (§3.1).
 - **Sorting**: an emitter enters the 3D transparent sort by its distance and the 2D layer sort by
   its `(layer, z)` as one item; the core defines those sorted-item slots, so `vfx` depends on
   neither `3d` nor `2d`. Sorting within an emitter (on the GPU) is optional, for alpha-blended
-  smoke; additive effects need none.
+  smoke; additive effects need none. Particles write the TAA reactive mask (§8).
 - **Cost bounds**: a global budget of particles and simulated emitters, spawn-rate LOD by
   distance, emitters outside every view paused or simulated at a lower rate, and an optional
   **half-resolution transparency** pass with upsampling — fill rate, not simulation, is what smoke
@@ -541,18 +584,22 @@ input (§3.1).
   parameters); group 1 — pass / feature (lights, cluster lists, shadow maps, environment);
   group 2 — material; group 3 — draw (dynamic offsets into the per-frame ring). Four groups is
   WebGPU's default limit.
-- **Binding budget** (DECISIONS #49): at `Low` and `Medium` the base fits WebGPU's default limits
+- **Binding budget** (DECISIONS #17): at `Low` and `Medium` the base fits WebGPU's default limits
   (16 sampled textures and 8 storage buffers per stage). Lights, decals and probes share one
-  clustered-items buffer; decals one texture array; the global environment is layer 0 of the
-  probe cubemap array (≤ array layers / 6 probes per view). Settings that need more (the `High`
-  tier's material extensions, many probes) make the renderer request raised limits from the
-  adapter; without them the setting degrades with a warning, the renderer still starts.
+  clustered-items buffer; decals one texture array, impostors another; the global environment is
+  layer 0 of the probe cubemap array (≤ array layers / 6 probes per view). Settings that need more
+  (the `High` tier's material extensions, many probes) make the renderer request raised limits from
+  the adapter; without them the setting degrades with a warning, the renderer still starts.
 - **Per-frame ring**: one `PerFrame` uniform/storage buffer per frame slot, bump-allocated with
   `min_*_buffer_offset_alignment`, bound with dynamic offsets; grows (with a warning) when a frame
   overflows it, never silently drops data.
 - **Mesh pool**: vertices and indices of all meshes live in a few large buffers (one per vertex
-  layout class, split into pages no larger than the device's `max_buffer_size`), sub-allocated by an offset allocator (own, no `unsafe`, checked against an
-  oracle). Batches bind once; growth copies on the GPU and keeps offsets. This is also the
+  layout class, split into pages no larger than the device's `max_buffer_size`), sub-allocated by an
+  offset allocator (own, no `unsafe`, checked against an oracle). Vertices are stored in **compact
+  formats** chosen at upload (DECISIONS #44): octahedral 16-bit normals and tangents, `f16` texture
+  coordinates, 16-bit positions relative to the mesh's bounds within a tolerance (the scale folded
+  into the object's transform), else `f32`; skinning and morph outputs in the scratch region stay
+  unquantized. Batches bind once; growth copies on the GPU and keeps offsets. This is also the
   layout multi-draw-indirect needs (§13).
 - **Resident scene buffers**: transforms, bounds and material ids of persistent objects in
   storage buffers, updated by dirty ranges through the staging belt.
@@ -566,11 +613,11 @@ input (§3.1).
   shader defs. The output is one WGSL string plus a source map, so a naga error from
   `pragma_rhi` (`RhiError::Shader` with line and column) is reported at the original module and
   line. A *shader variant* is (template, defs); its key is a hash of both.
-- **Permutation policy** (DECISIONS #50): defs only for what changes bindings, vertex layout or
-  structure — material type, vertex layout class (static, skinned, morphed, instance group), PBR
-  tier, MSAA, debug view. Fog, SSAO, decals, probes and shadows on/off are uniform branches on
-  view parameters. Variant counts per material type are reported and bounded by a test; prewarm
-  lists come from recorded sessions (§12a).
+- **Permutation policy** (DECISIONS #16): defs only for what changes bindings, vertex layout or
+  structure — material type, vertex layout class (static, skinned, morphed, instance group,
+  impostor; position format), PBR tier, MSAA, debug view. Fog, SSAO, decals, probes and shadows
+  on/off are uniform branches on view parameters. Variant counts per material type are reported and
+  bounded by a test; prewarm lists come from recorded sessions (§12a).
 - **Hot reload**: `Renderer::reload_shader_module(name, source)` recompiles the dependent variants
   in the background; the new pipelines replace the old ones when ready; on an error the old ones
   stay and the error goes to diagnostics.
@@ -590,7 +637,11 @@ input (§3.1).
 - **Data in, not files**: `MeshData` (attributes, indices, bounds), `ImageData` (format, extent,
   mips, bytes), `MaterialDesc`. Decoding glTF, PNG, KTX2 is the engine's (or an optional loader
   crate's, by a later decision): the renderer takes decoded data, validated (index ranges,
-  formats, sizes against limits) into typed errors.
+  formats, sizes against limits) into typed errors. At upload, in the asset's producer, vertices
+  are quantized (DECISIONS #44) and triangles and vertices reordered for the vertex cache, less
+  overdraw and fetch locality (DECISIONS #45; own implementation, skippable for data optimized
+  offline). Compressed texture formats (BC, ASTC) are accepted where the device supports them
+  (`pragma_rhi` optional device features, M2).
 - **Commands** (DECISIONS #30): assets are added, replaced in place (same id; the old data is
   drawn until the new is ready) and removed through commands from any thread.
 - **Asynchronous**: an asset command may carry a producer that runs on the
@@ -628,13 +679,13 @@ stage and per pass (§12a: profiling scopes, an optional `puffin` feature).
 
 ### Settings (M1 structure, M5 presets; DECISIONS #34)
 
-One `RenderSettings` value holds every quality knob, with presets `Low`, `Medium`, `High`,
-`Ultra`. The core owns the quality level, internal and dynamic resolution, MSAA, present mode and
-debug view; every feature registers its own typed settings (PBR tier, shadow budgets, LOD bias,
-SSAO, probes, particle budget, post effects) with values for each level, so third-party features
-join presets too (DECISIONS #44). Frames in flight are fixed when the device is created. `Renderer::apply_settings` validates the whole value and
-takes effect without a stall: new shapes and variants are prepared in the background and swapped
-when ready; the report says when.
+One `RenderSettings` value holds every quality knob, with presets `Low`, `Medium`, `High`, `Ultra`.
+The core owns the quality level, internal and dynamic resolution, MSAA, present mode and debug view;
+every feature registers its own typed settings (anti-aliasing mode, PBR tier, shadow budgets, LOD
+bias and impostors, occlusion culling, SSAO, probes, particle budget, post effects) with values for
+each level, so third-party features join presets too. Frames in flight are fixed when the device is
+created. `Renderer::apply_settings` validates the whole value and takes effect without a stall: new
+shapes and variants are prepared in the background and swapped when ready; the report says when.
 
 ### Profiling (M1 scopes and counters, M8 GPU timings and replay benchmarks; DECISIONS #43)
 
@@ -667,7 +718,7 @@ live session ── FrameRecorder ──► capture (versioned: inputs + recorde
 
 - **Debug view modes** per view: overdraw, lights per cluster, shadow atlas and cascades, LOD
   levels, albedo / normals / roughness / metallic, wireframe (barycentric, no RHI polygon mode),
-  mip levels. Each mode is a graph shape: free when off.
+  mip levels, occlusion-culled objects (M6). Each mode is a graph shape: free when off.
 - **Screenshots**: `capture(view)` → an asynchronous readback of the output or the HDR scene.
 - **Picking**: an optional object-id target from the depth prepass; `pick(view, x, y)` answers
   asynchronously.
@@ -679,17 +730,17 @@ not a change of the base:
 
 | Technique | Needs in the base (already designed) | Needs in `pragma_rhi` |
 |---|---|---|
-| GPU-driven culling, HiZ occlusion | instance index lists, resident object buffers, mesh pool, compute passes, history depth | indirect draws and dispatches; multi-draw-indirect (count) |
+| Fully GPU-driven culling (frustum, LOD and batching on the GPU, one draw per pipeline) | instance index lists, resident object buffers, mesh pool, GPU occlusion culling (§6.11) | multi-draw-indirect (count) |
 | Visibility buffer / deferred | blackboard slots, versioned graph, material table | indirect draws; texture binding arrays (bindless) |
-| TAA, temporal upscaling, motion blur | history resources, previous transforms, view jitter | — |
+| Motion blur, temporal reuse in other features (SSAO, SSR) | `SceneMotion`, history resources, TAA (§8) | — |
 | SSR, contact shadows (SSAO is in the base, §6.10) | depth prepass, `SceneNormals` slot | — |
 | Bindless materials | material table in storage buffers | texture binding arrays (device feature) |
 | 2D GI (radiance cascades) | the 2D occluder distance field (§7.2), emission of sprites, compute passes | — |
 | GI (probes, DDGI), volumetric fog | compute passes, history resources, cluster grid, the sky's environment (§6.7), reflection probes (§6.9) | — (ray queries later) |
 | Hardware ray tracing | the graph's pass kinds, resident buffers | acceleration structures, ray queries (when wgpu supports them stably) |
 | Texture streaming, memory budgets | asset commands with replace in place (§11), mip-level debug view | — |
-| Compressed textures (BC, ASTC) | `ImageData` formats | device features and the formats |
 | Async compute | per-pass queue hint | a second queue (not exposed by wgpu today) |
+| Variable-rate shading, mesh shaders | the graph's pass kinds, the mesh pool | not exposed by wgpu today |
 
 ### RHI additions (planned upstream work)
 
@@ -703,9 +754,10 @@ variants of `#[non_exhaustive]` enums — so it is a minor release (1.x) of `pra
 | Optional device features (a new `request_device_with_features` or descriptor; `DeviceDescriptor` itself cannot gain a field before 2.0) + BC/ASTC texture formats | M2 (compressed textures) | the base runs without them |
 | `RenderPass::set_stencil_reference`, `set_blend_constant` | M5 | stencil masks, outlines, decals |
 | Timestamp queries | M8 (GPU timings per pass, dynamic resolution on GPU time; DECISIONS #32, #43) | the null backend returns zeros |
-| `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect` | M6 (GPU particles, DECISIONS #28); later GPU-driven culling | `BufferUsages::INDIRECT` already exists |
+| `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect` | M6 (GPU particles and GPU occlusion culling, DECISIONS #28, #50) | `BufferUsages::INDIRECT` already exists |
+| Render bundles (recorded and validated once, executed per frame) | M8 (stable draw streams, DECISIONS #51) | wgpu's `RenderBundle` |
 | Multi-draw-indirect (count), texture binding arrays | after 1.0 | device features |
-| Persistent pipeline cache across runs (DECISIONS #50) | after M8, if first-run compilation still shows | wgpu's pipeline cache where the backend has one |
+| Persistent pipeline cache across runs (DECISIONS #16) | after M8, if first-run compilation still shows | wgpu's pipeline cache where the backend has one |
 | Parallel wgpu encoding of a submission (pragma_rhi DECISIONS #15) | if M8 benchmarks show `submit` on the frame thread dominates | no API change |
 
 ## 14. Performance rules
@@ -716,6 +768,9 @@ variants of `#[non_exhaustive]` enums — so it is a minor release (1.x) of `pra
   determinism kept by fixed chunking and ordered merges.
 - **Do work on change**: extract is O(changes), graph compilation per shape, cluster bounds per
   projection, bind groups and pipelines cached.
+- **Draw less at no visible cost** (DECISIONS #44–#51): compact vertex formats and optimized
+  index order, small-object culling and light influence radii, static shadow caches, impostors,
+  two-phase occlusion culling, temporal upscaling, render bundles for stable draw streams.
 - **Data-oriented**: SoA tables, `u64` sort keys, index lists, no per-object boxes or trait calls.
 - **Budgets** (targets verified by benchmarks on the null backend in M3/M8, 8 logical cores):
   culling 100 000 objects ≤ 1 ms; sorting and batching 50 000 visible draws ≤ 1 ms; frame
@@ -731,11 +786,12 @@ variants of `#[non_exhaustive]` enums — so it is a minor release (1.x) of `pra
   hashed per frame and compared on 1 and N workers.
 - **Golden images** on WARP and lavapipe, hashes per adapter from the CI runners (pragma_rhi
   DECISIONS #20, #26): scenes per feature (lit spheres, clustered lights, shadows, sprites and
-  layers, tonemapping, 2D over 3D).
+  layers, tonemapping, 2D over 3D, TAA with motion, impostors against their meshes).
 - **Oracles** (proptest and cargo-fuzz with shared decoders): the graph compiler (order respects
   every derived edge, culling, no two live virtual resources share a physical one), the shader
   preprocessor (never panics, the source map is exact), the offset allocator (no overlap, full
-  coalescing), sorting and batching (same draws as a naive sort).
+  coalescing), sorting and batching (same draws as a naive sort), the index optimizer (same
+  triangles and winding), vertex quantization (error within its tolerance).
 - **Recovery tests**: device loss with assets pending, pipelines compiling and frames in flight;
   surface loss and resize; quarantine and retry of a failing feature.
 - **Replays** (DECISIONS #42): recorded sessions are regression tests; their per-frame capture
