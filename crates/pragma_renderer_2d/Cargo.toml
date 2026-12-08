@@ -1,0 +1,19 @@
+[package]
+name = "pragma_renderer_2d"
+description = "2D rendering for the pragma renderer: sprites, batching, layers, 2D cameras"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+# Unpublished until the API review (DECISIONS.md #4).
+publish = false
+
+[dependencies]
+pragma_renderer_core = { workspace = true }
+
+[lints]
+workspace = true

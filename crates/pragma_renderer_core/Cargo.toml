@@ -1,0 +1,20 @@
+[package]
+name = "pragma_renderer_core"
+description = "The foundation of the pragma renderer: render graph, render features, frame loop, GPU data, shaders, pipelines and assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+# Unpublished until the API review (DECISIONS.md #4).
+publish = false
+
+[dependencies]
+pragma_rhi = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

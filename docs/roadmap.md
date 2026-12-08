@@ -1,0 +1,146 @@
+# pragma.component-renderer roadmap
+
+The principle, as in pragma.core, pragma.component-ecs and pragma.component-rhi: **a vertical
+slice before breadth**. From M1 on, a headless example (`render_sim`) runs the whole frame on the
+null backend, and every later milestone is verified on it; from M3 it also renders pixels on
+software adapters (WARP, lavapipe) against golden hashes.
+
+Legend: ✅ done · 🚧 in progress · 📋 planned
+
+| Milestone | Version | Essence | Status |
+|---|---|---|---|
+| M0 | 0.0.1 | Repository foundation and design | ✅ |
+| M1 | 0.1.0 | Render core: renderer, frame loop, render graph, features, fault model | 📋 |
+| M2 | 0.2.0 | GPU data, shaders, pipelines, assets, device-loss recovery | 📋 |
+| M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 📋 |
+| M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D | 📋 |
+| M5 | 0.5.0 | 3D completeness: transparency, shadows, IBL, skinning, FXAA, bloom | 📋 |
+| M6 | 0.6.0 | `pragma_renderer_ecs`: the pragma_ecs bridge | 📋 |
+| M7 | 0.7.0 | Hardening: golden suite, fuzz, benches and gate, GPU timings, semver | 📋 |
+| M8 | 1.0.0 | Stable API, publication | 📋 |
+
+`pragma_rhi` additions the milestones need are listed in `docs/architecture.md` §13; each is
+done in pragma.component-rhi first, as a minor release, before the milestone that uses it.
+
+---
+
+## M0 — Foundation and design ✅
+
+- [x] Workspace, edition 2024, pinned toolchain 1.99.0, MSRV 1.88, strict lints (no panics)
+- [x] Crates and layers: `pragma_renderer_core` (0); `_3d`, `_2d`, `_post` (1); the
+      `pragma_renderer` facade with features `3d`, `2d`, `post` (2)
+- [x] `deny.toml`, `layers.toml`, `tools/audit_workspace.py` (from pragma.component-rhi)
+- [x] CI: Windows + Linux, fmt, clippy, test, doc, each feature, MSRV, deny, audit
+- [x] `RenderError`, depending on `pragma_rhi` 1.x (and through it `pragma_core` 1.x)
+- [x] Docs: README, architecture (the design), roadmap, DECISIONS, CONTRIBUTING, CHANGELOG
+- [x] **Decisions:** scope 3D + 2D (#8), ECS-neutral core with a bridge (#9), clustered forward+
+      (#10), and the design decisions #11–#18
+
+## M1 — Render core (0.1.0)
+
+- [ ] `Renderer`: instance/adapter/device setup from the engine's choices, surfaces (several
+      windows), frames in flight, `render` → `FrameReport` with `FrameOutcome`; surface errors
+      become skipped frames
+- [ ] Render graph: versioned virtual textures and buffers, raster / compute / transfer passes,
+      derived ordering, validation with typed `RenderGraphError`, pass culling, imported and
+      history resources, DOT / Mermaid export
+- [ ] Compilation to `pragma_rhi::CommandGraph`, cached per shape; parallel recording
+- [ ] Transient pool: physical resources by descriptor, reuse across non-overlapping lifetimes
+      and frames, eviction
+- [ ] `RenderFeature`, the typed blackboard with fallback slots, criticality and quarantine
+- [ ] `SceneCommands` skeleton (reserved ids, apply at extract) for features to build on
+- [ ] Tests: graph compiler against an oracle (proptest), quarantine and skip paths, an
+      allocation-free frame of a fixed shape
+- [ ] Example `render_sim`: a clear and a fullscreen pass to a null surface, capture hash equal
+      on 1 and N workers
+
+## M2 — GPU data, shaders, pipelines, assets (0.2.0)
+
+- [ ] Bind group convention (groups 0–3), per-frame ring with dynamic offsets
+- [ ] Offset allocator and mesh pool; resident scene buffers updated by dirty ranges
+- [ ] WGSL preprocessor: imports, defines, conditionals, source maps; built-in module library;
+      hot reload with keep-on-error
+- [ ] Pipeline cache: async compilation, skip / fallback policy, prewarm with progress
+- [ ] Assets: `MeshId`, `TextureId`, `MaterialId`; validated `MeshData` / `ImageData`; async
+      decode + upload; fallback textures; GPU mip generation; retention policy
+- [ ] Device-loss recovery: `Renderer::recover`, every renderer id valid afterwards (test with
+      `simulate_device_loss`)
+- [ ] `pragma_rhi`: optional device features and compressed formats (BC, ASTC)
+
+## M3 — 3D base (0.3.0)
+
+- [ ] Scene: mesh instances, lights, cameras; SoA tables, bounds, render layers
+- [ ] Views: cameras on surfaces and textures; split screen
+- [ ] Visibility: parallel frustum culling, `u64` sort keys, radix sort, instanced batching
+- [ ] Depth prepass; cluster build and light assignment in compute; forward PBR (metallic
+      roughness) with clustered point and spot lights and directional lights; MSAA
+- [ ] Sky / clear color; debug lines and shapes
+- [ ] Post: HDR `SceneColor`, exposure, tonemapping (ACES, AgX, Reinhard, none) to the surface
+- [ ] `render_sim` draws a lit scene; golden images on WARP and lavapipe in CI
+
+## M4 — 2D (0.4.0)
+
+- [ ] Sprites (persistent and immediate), atlases, blend modes
+- [ ] Batching by texture and pipeline; layers, z / y-sort; 2D cameras; pixel-perfect mode
+- [ ] Composition: world sprites into `SceneColor`, overlay sprites into `Output`; a 2D-only
+      configuration without any 3D feature
+- [ ] Text as glyph quads from an engine-provided atlas
+- [ ] Golden scenes: sorting, blending, pixel-perfect, 2D over 3D
+
+## M5 — 3D completeness (0.5.0)
+
+- [ ] Transparent pass (sorted), alpha-tested and double-sided materials, custom material types
+- [ ] Shadows: directional cascades, spot atlas, PCF; caster culling per cascade
+- [ ] Image-based lighting: prefiltered environment and irradiance on the GPU
+- [ ] Skinned meshes (joint matrices from the engine)
+- [ ] FXAA, bloom
+- [ ] `pragma_rhi`: stencil reference and blend constant
+
+## M6 — ECS bridge (0.6.0)
+
+- [ ] **Decision:** the bridge's components and how they map to scene commands
+- [ ] `pragma_renderer_ecs` (layer 3): components (transform, mesh, material, camera, light,
+      sprite), systems on a `pragma_ecs` schedule that turn changes (`Changed`, `Added`,
+      removals) into `SceneCommands`
+- [ ] Example: an ECS world rendered through the bridge, pipelined with the simulation
+
+## M7 — Hardening (0.7.0)
+
+- [ ] Golden-image suite for every feature on WARP and lavapipe (per-adapter hashes from CI)
+- [ ] Fuzzing (cargo-fuzz, separate `fuzz/` workspace): graph compiler, preprocessor, offset
+      allocator, scene commands — oracles shared with proptest
+- [ ] Benchmarks (criterion, null backend): extract, culling, sorting and batching, graph
+      compilation, a full frame; the bench gate in PRs
+- [ ] Recovery suite: device loss in every state, surface loss, quarantine
+- [ ] GPU timings per pass in the report (`pragma_rhi` timestamp queries)
+- [ ] `cargo semver-checks` in CI
+
+## M8 — 1.0 (1.0.0)
+
+- [ ] API review: `#[non_exhaustive]` where the API will grow, plain descriptors
+- [ ] Rustdoc examples on every public type; "Integrating into an engine" in the crate docs
+- [ ] crates.io metadata, README and LICENSE per published crate; release by the owner
+
+---
+
+## After 1.0
+
+The growth paths of `docs/architecture.md` §13: GPU-driven culling and multi-draw-indirect,
+visibility buffer / deferred, TAA and temporal upscaling, SSAO / SSR, bindless materials, GI and
+volumetrics, ray tracing — each a feature, with the `pragma_rhi` additions it needs.
+
+## Out of scope
+
+Windowing and input, the game loop, asset file formats and decoding (a loader crate is possible
+by a later decision), font rasterization, a UI framework, animation evaluation, an editor
+(DECISIONS #1). These belong to engines built on top.
+
+## Risks
+
+| Risk | Mitigation |
+|---|---|
+| The CPU cost of submission-time validation in `pragma_rhi` (~60 ns per draw) at high draw counts | instancing and batching keep draws per frame low; M7 benches; parallel wgpu encoding upstream if needed |
+| Graph shapes change every frame (dynamic view counts), recompiling too often | shape cache; per-view work inside a pass where counts vary; compilation benchmarked |
+| Shader permutation explosion | defs only from material types and feature settings; prewarm lists; variant counts in the report |
+| Scope creep ("the renderer could also load glTF / do UI") | "Out of scope" + DECISIONS #1 |
+| Features coupled through hidden assumptions | only blackboard slots and the bind group convention are shared; golden scenes per feature combination |

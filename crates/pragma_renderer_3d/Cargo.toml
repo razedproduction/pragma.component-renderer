@@ -1,0 +1,19 @@
+[package]
+name = "pragma_renderer_3d"
+description = "3D rendering for the pragma renderer: scenes, views, culling, clustered forward+ PBR lighting, shadows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+# Unpublished until the API review (DECISIONS.md #4).
+publish = false
+
+[dependencies]
+pragma_renderer_core = { workspace = true }
+
+[lints]
+workspace = true

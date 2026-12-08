@@ -1,0 +1,37 @@
+//! A fast, fault-tolerant, extensible 3D and 2D renderer for game engines and frameworks built
+//! on [`pragma_core`](https://docs.rs/pragma_core) and [`pragma_rhi`](https://docs.rs/pragma_rhi).
+//!
+//! **Status: M0, repository foundation.** This facade re-exports the renderer's crates behind
+//! features; `docs/architecture.md` in the repository describes the design and
+//! `docs/roadmap.md` the order it lands in.
+//!
+//! | Feature | Default | Crate | Module |
+//! |---|---|---|---|
+//! | — | always | `pragma_renderer_core`: render graph, features, frame loop, GPU data, assets | [`core`] |
+//! | `3d` | ✅ | `pragma_renderer_3d`: scenes, culling, clustered forward+ PBR, shadows | `d3` |
+//! | `2d` | ✅ | `pragma_renderer_2d`: sprites, batching, layers, 2D cameras | `d2` |
+//! | `post` | ✅ | `pragma_renderer_post`: HDR resolve, tonemapping, anti-aliasing, bloom | `post` |
+//!
+//! ```
+//! use pragma_renderer::RenderError;
+//! use pragma_renderer::pragma_rhi::RhiError;
+//!
+//! let error = RenderError::from(RhiError::DeviceLost);
+//! assert!(error.is_device_lost());
+//! ```
+#![forbid(unsafe_code)]
+
+pub use pragma_renderer_core as core;
+pub use pragma_renderer_core::{RenderError, pragma_rhi};
+
+/// 3D rendering (`pragma_renderer_3d`).
+#[cfg(feature = "3d")]
+pub use pragma_renderer_3d as d3;
+
+/// 2D rendering (`pragma_renderer_2d`).
+#[cfg(feature = "2d")]
+pub use pragma_renderer_2d as d2;
+
+/// Post-processing (`pragma_renderer_post`).
+#[cfg(feature = "post")]
+pub use pragma_renderer_post as post;

@@ -1,0 +1,19 @@
+# Changelog
+
+The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning is [SemVer](https://semver.org/).
+
+## [Unreleased]
+
+## [0.0.1] - 2026-12-08
+
+The repository foundation and the design (M0).
+
+### Added
+
+- Workspace: `pragma_renderer_core` (layer 0); `pragma_renderer_3d`, `pragma_renderer_2d`,
+  `pragma_renderer_post` (layer 1); the `pragma_renderer` facade with features `3d`, `2d`,
+  `post` (layer 2). Edition 2024, toolchain 1.99.0, MSRV 1.88, the ecosystem's lints.
+- `RenderError`, converting from `pragma_rhi::RhiError`; `pragma_rhi` 1.x re-exported.
+- `deny.toml`, `layers.toml`, `tools/audit_workspace.py`; CI on Windows and Linux (fmt, clippy,
+  tests, docs, each facade feature, MSRV, cargo-deny, audit).
+- Documentation: README, architecture (the design), roadmap, decision log #1–#18, contributing.
