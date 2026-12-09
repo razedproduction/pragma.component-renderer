@@ -4,6 +4,13 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ## [Unreleased]
 
+### Changed
+
+- The profiler leaves the renderer and becomes the plugin `pragma.plugins-profiler` (DECISIONS #52,
+  superseding #43): profiles, `tracing`/`puffin`, Chrome-trace export, replay benchmarks and hitch
+  capture move there; the renderer keeps stable-named scopes for an optional `ProfileSink`,
+  `FrameReport` counters, GPU timings per pass and the capture stream API (architecture §12a).
+
 ### Added
 
 - Design: PBR quality tiers `Low` / `Medium` / `High` (DECISIONS #19, architecture §6.4a).

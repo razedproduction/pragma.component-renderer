@@ -17,7 +17,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, FXAA, bloom | 📋 |
 | M6 | 0.6.0 | Effects and occlusion: GPU particles, trails, decals, distortion, screen effects, GPU occlusion culling | 📋 |
 | M7 | 0.7.0 | `pragma_renderer_ecs`: the pragma_ecs bridge | 📋 |
-| M8 | 0.8.0 | Hardening: golden suite, fuzz, benches and gate, replay benchmarks, GPU timings, render bundles, semver | 📋 |
+| M8 | 0.8.0 | Hardening: golden suite, fuzz, benches and gate, GPU timings, render bundles, semver | 📋 |
 | M9 | 1.0.0 | Stable API, publication | 📋 |
 
 `pragma_rhi` additions the milestones need are listed in `docs/architecture.md` §13; each is
@@ -52,9 +52,9 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] `SceneCommands` skeleton (reserved ids, apply at extract) for features to build on
 - [ ] Determinism contract (DECISIONS #42): `FrameInput` (time, delta, frame index), seeds, no
       clock reads; measured decisions as recorded inputs
-- [ ] `RenderSettings` structure with typed per-feature settings (DECISIONS #34); profiling scopes
-      with stable names and frame counters in `FrameReport`, `tracing` spans, Chrome-trace export
-      (DECISIONS #43)
+- [ ] `RenderSettings` structure with typed per-feature settings (DECISIONS #34); scopes with
+      stable names emitted to an optional `ProfileSink`, frame counters in `FrameReport`
+      (DECISIONS #52; the profiler itself is `pragma.plugins-profiler`)
 - [ ] Tests: graph compiler against an oracle (proptest), quarantine and skip paths, an
       allocation-free frame of a fixed shape
 - [ ] Example `render_sim`: a clear and a fullscreen pass to a null surface, capture hash equal
@@ -194,12 +194,12 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
       compilation, a full frame; the bench gate in PRs
 - [ ] Recovery suite: device loss in every state, surface loss, quarantine
 - [ ] GPU timings per pass in the report (`pragma_rhi` timestamp queries); dynamic resolution on
-      GPU time (DECISIONS #32, #43)
+      GPU time (DECISIONS #32, #52)
 - [ ] Prewarm lists generated from recorded sessions (DECISIONS #16)
 - [ ] `pragma_rhi` render bundles; bundles for stable draw streams, measured by the benches
       (DECISIONS #51)
-- [ ] Replay benchmarks: recorded sessions as CPU benchmarks in the bench gate; hitch capture
-      (a ring of recent inputs written on a slow frame) (DECISIONS #43)
+- [ ] Capture stream API (write, read, cut a frame range) stable for the profiler plugin's replay
+      benchmarks and hitch capture (DECISIONS #52)
 - [ ] `cargo semver-checks` in CI
 
 ## M9 — 1.0 (1.0.0)

@@ -53,7 +53,9 @@ the [architecture](docs/architecture.md).
   HDR with tonemapping; GPU particles, decals and screen effects.
 - **Deterministic and replayable.** A frame is a function of its inputs; sessions are recorded
   and replayed with per-frame hashes, which makes bugs reproducible and profiles comparable
-  between builds (replay benchmarks, hitch capture).
+  between builds. Profiling is a plugin,
+  [pragma.plugins-profiler](https://github.com/razedproduction/pragma.plugins-profiler): the
+  renderer exposes stable-named scopes, counters and GPU timings for it (DECISIONS #52).
 - **Runs on weak hardware.** The base fits WebGPU's default limits; resolution scaling, LODs,
   quality presets and budgets for shadows, particles and probes keep frame time bounded.
 - **ECS-neutral.** The scene is fed by plain `SceneCommands`; an optional bridge crate connects
