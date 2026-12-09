@@ -23,6 +23,10 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 `pragma_rhi` additions the milestones need are listed in `docs/architecture.md` §13; each is
 done in pragma.component-rhi first, as a minor release, before the milestone that uses it.
 
+**Editor first.** The ecosystem's first goal is a minimal working editor (pragma.engine `docs/roadmap.md`).
+The renderer's part is the [editor slice](#editor-slice) R1–R3, pulled ahead of the milestone
+order: the designed public API with simpler internals, and none of the breadth of M3–M6.
+
 ---
 
 ## M0 — Foundation and design ✅
@@ -209,6 +213,35 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 - [ ] crates.io metadata, README and LICENSE per published crate; release by the owner
 
 ---
+
+## Editor slice
+
+Stages E1–E3 of pragma.engine `docs/roadmap.md`. Each item is the named milestone's item, done
+earlier; the milestone stays open until its remaining items land.
+
+**R1 (E1, the sandbox)**
+- [ ] From M1: `Renderer`, surfaces, frames in flight, `render` → `FrameReport` with
+      `FrameOutcome`; the render graph with its final API and simple internals (validation and
+      ordering; no compilation cache, no transient pool reuse, no parallel recording yet);
+      `SceneCommands` skeleton; `FrameInput`
+- [ ] From M2: the bind group convention and the per-frame ring; `MeshId`, `TextureId`,
+      validated `MeshData` / `ImageData`, uploads; asset commands with reserved ids; WGSL
+      modules with imports only (defines, conditionals and hot reload later); `f64` positions with
+      camera-relative uploads and reversed-Z depth from the start (DECISIONS #29), so the scene
+      format does not change later
+- [ ] From M3: mesh instances, cameras, one directional light and a simple lit material (PBR
+      tiers, clusters and point lights later); depth; sky / clear color; **debug lines and
+      shapes** (the engine's `DebugDraw` draws through them); an infinite grid as a debug shape
+- [ ] `render_sim` on the null backend; a window example lives in pragma.engine (`sandbox`)
+
+**R2 (E2, the first UI)**
+- [ ] From M4: the UI path (DECISIONS #35): textured triangle lists with scissor rectangles after
+      post, at native resolution
+
+**R3 (E3, the editor)**
+- [ ] From M3: views on textures (the editor's viewport panel), several views per frame
+- [ ] From M3: the object-id target and asynchronous `pick(view, x, y)` (DECISIONS #36)
+- [ ] Later (E4): debug view modes, asynchronous screenshots
 
 ## After 1.0
 
