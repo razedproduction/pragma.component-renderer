@@ -44,7 +44,7 @@ optional `pragma_renderer_ecs` bridge (M7) is the only crate that depends on `pr
 
 | Layer | Crate | Contents |
 |---|---|---|
-| 0 | `pragma_renderer_core` | `Renderer`, render graph, `RenderFeature`, blackboard, frame loop, transient pool, GPU data (uniform rings, mesh pool, allocators), shader preprocessor, pipeline cache, assets and asset commands, settings, profiling, recording and replay, debug views |
+| 0 | `pragma_renderer_core` | `Renderer`, render graph, `RenderFeature`, blackboard, frame loop, transient pool, GPU data (uniform rings, mesh pool, allocators), shader preprocessor, pipeline cache, assets and asset commands, settings, profiling hooks (scope sink, counters), recording and replay, debug views |
 | 1 | `pragma_renderer_3d` | scene, views and cameras, visibility, batching, occlusion culling, depth prepass and motion vectors, clustered lighting, PBR materials, shadows, sky and IBL, fog, reflection probes, SSAO, skinning and morph targets, LOD, impostors and instance groups, clustered decals, debug lines |
 | 1 | `pragma_renderer_2d` | sprites, atlases, batching, sorting layers, 2D cameras, text quads, 2D lighting and shadows, the UI path (triangles + scissor, 9-slice, MSDF text) |
 | 1 | `pragma_renderer_post` | HDR scene color resolve, exposure and tonemapping, FXAA, temporal AA and upscaling (TAAU), bloom, the spatial upscaler, color grading and screen effects |
@@ -104,7 +104,7 @@ match report.outcome {
 ### 3.1 Determinism contract (M1, DECISIONS #42)
 
 A frame is a pure function of its inputs, so that it can be recorded, replayed and profiled
-(§12a):
+(§12a; profiling itself is the profiler plugin's, DECISIONS #52):
 
 - **Inputs**: scene and asset commands, `RenderSettings` (#34), surface sizes, `FrameInput`
   (time, delta, frame index). The renderer never reads a clock to decide what to draw; random
@@ -672,8 +672,8 @@ it, or a *degradation* recorded in the `FrameReport`. The policy, from the frame
 
 No call blocks indefinitely: the waits that exist (`begin_frame`'s frame pacing, `prewarm`,
 `wait_idle` at shutdown) are those of `pragma_rhi`, bounded by frames in flight. Diagnostics
-are counters and a bounded ring of warnings in the report, not log spam; `tracing` spans per
-stage and per pass (§12a: profiling scopes, an optional `puffin` feature).
+are counters and a bounded ring of warnings in the report, not log spam; per-stage and per-pass
+scopes go to an optional profile sink (§12a), read by the profiler plugin.
 
 ## 12a. Settings, profiling, replay and debugging
 
@@ -687,20 +687,28 @@ each level, so third-party features join presets too. Frames in flight are fixed
 created. `Renderer::apply_settings` validates the whole value and takes effect without a stall: new
 shapes and variants are prepared in the background and swapped when ready; the report says when.
 
-### Profiling (M1 scopes and counters, M8 GPU timings and replay benchmarks; DECISIONS #43)
+### Profiling hooks (M1 scopes and counters, M8 GPU timings; DECISIONS #52)
 
-- **Scopes with stable names**: frame → stage (§3) → feature → pass, with CPU times from pool
-  tasks and, from M8, GPU times per pass (timestamp queries). `tracing` spans, an optional
-  `puffin` feature, export to the Chrome trace format.
+The profiler is not part of the renderer: it is the plugin
+[`pragma.plugins-profiler`](https://github.com/razedproduction/pragma.plugins-profiler), which
+collects, shows and exports profiles, runs replay benchmarks and captures hitches. The renderer
+only provides what it alone can measure:
+
+- **Scopes with stable names**: frame → stage (§3) → feature → pass, emitted as begin and end
+  events to an optional `ProfileSink` registered on the `Renderer`, on the thread that runs the
+  scope. No sink, no events and no measurement. A sink only receives, so a frame is the same with
+  a profiler attached or not (§3.1).
 - **Counters** in every `FrameReport`: draws, batches, triangles, culled objects, uploads,
   pipeline compiles, shadow redraws and cache hits, particles, probe captures, transient memory.
+- **GPU timings per pass** in the `FrameReport` from M8 (timestamp queries); dynamic resolution
+  uses them (DECISIONS #32).
 
 ### Recording and replay (M2, DECISIONS #42)
 
 ```
 live session ── FrameRecorder ──► capture (versioned: inputs + recorded decisions + asset data/hashes)
                                          │
-             replay (null backend / GPU) ◄┘── per-frame capture hash must match ── profile, bisect, gate
+             replay (null backend / GPU) ◄┘── per-frame capture hash must match ── test, bisect, profiler plugin
 ```
 
 - **Recording** hooks only the command boundary (§3.1), so it costs nothing per draw; it is off
@@ -708,11 +716,9 @@ live session ── FrameRecorder ──► capture (versioned: inputs + recorde
 - **Replay** feeds the inputs back; asynchronous completions (pipelines, assets) happen at the
   frames recorded. Every replayed frame's capture hash (§15) must equal the recorded one — a
   divergence is a determinism bug, reported with the first differing frame and pass.
-- **Replay benchmarks**: real game sessions replayed on the null backend are CPU benchmarks whose
-  work is identical between two builds; the bench gate (M8) gates them, and a regression is
-  bisected by replaying the same capture on each commit.
-- **Hitch capture**: an optional ring buffer of the last N seconds of inputs, written out when a
-  frame exceeds a time threshold, so a stutter seen once can be replayed and profiled at will.
+- **Stream API**: captures are written, read and cut to a range of frames through the public
+  API, so tools outside the renderer build on them. Replay benchmarks and hitch capture (a ring
+  of recent inputs written out on a slow frame) are the profiler plugin's (DECISIONS #52).
 
 ### Debugging (M3, DECISIONS #36)
 
@@ -753,7 +759,7 @@ variants of `#[non_exhaustive]` enums — so it is a minor release (1.x) of `pra
 |---|---|---|
 | Optional device features (a new `request_device_with_features` or descriptor; `DeviceDescriptor` itself cannot gain a field before 2.0) + BC/ASTC texture formats | M2 (compressed textures) | the base runs without them |
 | `RenderPass::set_stencil_reference`, `set_blend_constant` | M5 | stencil masks, outlines, decals |
-| Timestamp queries | M8 (GPU timings per pass, dynamic resolution on GPU time; DECISIONS #32, #43) | the null backend returns zeros |
+| Timestamp queries | M8 (GPU timings per pass, dynamic resolution on GPU time; DECISIONS #32, #52) | the null backend returns zeros |
 | `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect` | M6 (GPU particles and GPU occlusion culling, DECISIONS #28, #50) | `BufferUsages::INDIRECT` already exists |
 | Render bundles (recorded and validated once, executed per frame) | M8 (stable draw streams, DECISIONS #51) | wgpu's `RenderBundle` |
 | Multi-draw-indirect (count), texture binding arrays | after 1.0 | device features |
