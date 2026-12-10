@@ -54,7 +54,7 @@ the [architecture](docs/architecture.md).
 - **Deterministic and replayable.** A frame is a function of its inputs; sessions are recorded
   and replayed with per-frame hashes, which makes bugs reproducible and profiles comparable
   between builds. Profiling is a plugin,
-  [pragma.plugins-profiler](https://github.com/razedproduction/pragma.plugins-profiler): the
+  Kairos ([pragma.plugins-profiler](https://github.com/razedproduction/pragma.plugins-profiler)): the
   renderer exposes stable-named scopes, counters and GPU timings for it (DECISIONS #52).
 - **Runs on weak hardware.** The base fits WebGPU's default limits; resolution scaling, LODs,
   quality presets and budgets for shadows, particles and probes keep frame time bounded.
