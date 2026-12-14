@@ -23,7 +23,7 @@
 //!   [`ImageData`]; uploads; fallback textures (architecture §11).
 //! - **Shaders** ([`ShaderLibrary`]): WGSL modules composed by `#import`, with a source map
 //!   for compile errors (DECISIONS.md #16; defines, conditionals and hot reload come in M2).
-//! - **Large worlds**: [`LargeTransform`] (`f64` translation), camera-relative uploads and
+//! - **Large worlds**: `pragma_math`'s [`LargeTransform`] (`f64` translation), camera-relative uploads and
 //!   reversed-Z depth (DECISIONS.md #29).
 //!
 //! The crate re-exports the [`pragma_rhi`] it is built with (which re-exports its
@@ -68,7 +68,7 @@ pub use assets::{
     AssetError, AssetState, Assets, GpuMesh, GpuTexture, ImageData, ImageFormat, MaterialDesc,
     MaterialEntry, MeshData,
 };
-pub use color::{LargeTransform, LinearRgba};
+pub use color::LinearRgba;
 pub use commands::SceneCommands;
 pub use error::RenderError;
 pub use feature::{Criticality, ExtractContext, InitContext, PrepareContext, RenderFeature};
@@ -84,6 +84,8 @@ pub use graph::{
     TransferPass,
 };
 pub use ids::{IdSpace, IdTable, MaterialId, MeshId, ObjectId, RawId, SurfaceId, TextureId};
+/// The transform of every positioned object (DECISIONS.md #29): `pragma_math`'s.
+pub use pragma_math::LargeTransform;
 pub use renderer::{
     Renderer, RendererDescriptor, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SurfaceDesc,
 };

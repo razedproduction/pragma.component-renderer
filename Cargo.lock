@@ -697,7 +697,7 @@ dependencies = [
 [[package]]
 name = "pragma_math"
 version = "0.2.0"
-source = "git+https://github.com/razedproduction/pragma.component-math?rev=9d62b422de68f7e1b2ac241255566cfcdda81f32#9d62b422de68f7e1b2ac241255566cfcdda81f32"
+source = "git+https://github.com/razedproduction/pragma.component-math?rev=d7fde91129d6a19be555804521116e9980f3d6c0#d7fde91129d6a19be555804521116e9980f3d6c0"
 dependencies = [
  "libm",
 ]
@@ -724,6 +724,7 @@ dependencies = [
 name = "pragma_renderer_3d"
 version = "0.0.1"
 dependencies = [
+ "pragma_math",
  "pragma_renderer_core",
 ]
 

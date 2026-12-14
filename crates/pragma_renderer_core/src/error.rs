@@ -121,7 +121,17 @@ impl RenderError {
         }
     }
 
-    pub(crate) const fn invalid(what: &'static str, reason: &'static str) -> Self {
+    /// An [`Invalid`](Self::Invalid) error.
+    #[must_use]
+    pub const fn invalid(what: &'static str, reason: &'static str) -> Self {
         Self::Invalid { what, reason }
+    }
+
+    /// A [`MissingFrameData`](Self::MissingFrameData) error for `T`.
+    #[must_use]
+    pub fn missing_frame_data<T>() -> Self {
+        Self::MissingFrameData {
+            type_name: std::any::type_name::<T>(),
+        }
     }
 }

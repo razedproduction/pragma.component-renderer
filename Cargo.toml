@@ -26,8 +26,10 @@ pragma_rhi = "1.0.0"
 
 # Unpublished, private siblings: git dependencies pinned to a commit (`rev`), allowed in
 # `deny.toml` `[sources] allow-git` (DECISIONS.md #53, as pragma.engine DECISIONS #10/#11).
-# pragma_math 0.2.0 (M2): vectors, quaternions, matrices, reversed-Z projections.
-pragma_math = { git = "https://github.com/razedproduction/pragma.component-math", rev = "9d62b422de68f7e1b2ac241255566cfcdda81f32" }
+# pragma_math 0.2.0 (M2: vectors, quaternions, matrices, reversed-Z projections) plus the first
+# commit of its M3 (`claude/math-m3`: Affine3, Transform, Isometry3, LargeTransform), checked green
+# locally (clippy, tests) before pinning.
+pragma_math = { git = "https://github.com/razedproduction/pragma.component-math", rev = "d7fde91129d6a19be555804521116e9980f3d6c0" }
 
 # External - pure Rust only (deny.toml).
 thiserror = "2.0.21"
