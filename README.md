@@ -83,9 +83,8 @@ cargo test --workspace --all-features
 cargo run -p pragma_renderer --example render_sim
 ```
 
-`pragma_math` is a private sibling pinned by git revision (DECISIONS #53): building needs read
-access to `razedproduction/pragma.component-math`. CI gets it from the repository secret
-`PRAGMA_READ_TOKEN`.
+`pragma_math` is an unpublished sibling pinned by git revision (DECISIONS #53); its repository is
+public, so cargo fetches it with no access setup.
 
 The toolchain is pinned in `rust-toolchain.toml` (1.99.0); the minimum supported Rust version is
 1.88, the same as the rest of the ecosystem. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full

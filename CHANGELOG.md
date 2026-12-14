@@ -33,8 +33,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
     `DebugCommands`.
   - The `render_sim` example: the whole frame on the null backend, capture hashes equal on 1 and
     N workers (run in CI).
-- Dependency on `pragma_math` (private) as a git dependency pinned by `rev`; CI reads it with the
-  `PRAGMA_READ_TOKEN` secret, cargo-deny runs on the runner (DECISIONS #53).
+- Dependency on `pragma_math` 0.3.0 as a git dependency pinned by `rev` (DECISIONS #53); the
+  repository is public, CI fetches it without a token.
 
 ### Changed
 

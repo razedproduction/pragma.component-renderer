@@ -805,8 +805,8 @@ dependencies = [
 
 [[package]]
 name = "pragma_math"
-version = "0.2.0"
-source = "git+https://github.com/razedproduction/pragma.component-math?rev=d7fde91129d6a19be555804521116e9980f3d6c0#d7fde91129d6a19be555804521116e9980f3d6c0"
+version = "0.3.0"
+source = "git+https://github.com/razedproduction/pragma.component-math?rev=e0c633d022cf67d50edce38ee363773b3187c8c0#e0c633d022cf67d50edce38ee363773b3187c8c0"
 dependencies = [
  "libm",
 ]
