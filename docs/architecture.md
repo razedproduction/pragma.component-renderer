@@ -1,7 +1,9 @@
 # Architecture
 
-Status: **design** (M0). Nothing below is implemented yet except the crate layout and
-`RenderError`; each section names the milestone that implements it (`docs/roadmap.md`). The
+Status: **design**, with the editor slice R1 implemented (DECISIONS #54): the public API of §3–§5,
+§9–§11 and the 3D base of §6.1 with simple internals (the graph built every frame and recorded
+in order, one directional light, a simple lit material). Each section names the milestone that
+implements the rest (`docs/roadmap.md`). The
 reasons are in `DECISIONS.md`. API sketches are illustrative: names and signatures are settled
 in the milestone that implements them and recorded there.
 

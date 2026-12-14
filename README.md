@@ -29,9 +29,12 @@ of the core's pool and frame graph, so one engine has one scheduler.
 
 ## Status
 
-**0.0.1 — M0, foundation and design.** The workspace, crates, CI and the full design are in
-place; implementation starts with M1 (the render core). See the [roadmap](docs/roadmap.md) and
-the [architecture](docs/architecture.md).
+**0.0.1 — editor slice R1.** The render core (renderer, render graph, features, commands,
+assets, shaders) and the 3D slice (scene, cameras, a directional light, a simple lit material,
+the sky, debug lines and shapes, the infinite grid) with their final API and simple internals,
+pulled ahead of M1–M3 for the editor (pragma.engine E1). The headless `render_sim` example runs
+the whole frame on the null backend. See the [roadmap](docs/roadmap.md) and the
+[architecture](docs/architecture.md).
 
 ## Design at a glance
 
@@ -77,7 +80,12 @@ the [architecture](docs/architecture.md).
 
 ```bash
 cargo test --workspace --all-features
+cargo run -p pragma_renderer --example render_sim
 ```
+
+`pragma_math` is a private sibling pinned by git revision (DECISIONS #53): building needs read
+access to `razedproduction/pragma.component-math`. CI gets it from the repository secret
+`PRAGMA_READ_TOKEN`.
 
 The toolchain is pinned in `rust-toolchain.toml` (1.99.0); the minimum supported Rust version is
 1.88, the same as the rest of the ecosystem. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full

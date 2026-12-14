@@ -610,6 +610,14 @@ impl Renderer {
         self.surfaces.get(surface).map(|entry| &entry.surface)
     }
 
+    /// A surface, mutably: a null surface's "window" is resized through it in tests
+    /// ([`Surface::set_null_size`]). Configure it only through the renderer.
+    pub fn surface_mut(&mut self, surface: SurfaceId) -> Option<&mut Surface> {
+        self.surfaces
+            .get_mut(surface)
+            .map(|entry| &mut entry.surface)
+    }
+
     /// The current configuration of a surface (its format and size).
     #[must_use]
     pub fn surface_configuration(&self, surface: SurfaceId) -> Option<SurfaceConfiguration> {

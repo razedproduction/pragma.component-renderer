@@ -29,10 +29,13 @@ pragma_rhi = "1.0.0"
 # pragma_math 0.2.0 (M2: vectors, quaternions, matrices, reversed-Z projections) plus the first
 # commit of its M3 (`claude/math-m3`: Affine3, Transform, Isometry3, LargeTransform), checked green
 # locally (clippy, tests) before pinning.
-pragma_math = { git = "https://github.com/razedproduction/pragma.component-math", rev = "d7fde91129d6a19be555804521116e9980f3d6c0" }
+pragma_math = { git = "https://github.com/razedproduction/pragma.component-math", rev = "d7fde91129d6a19be555804521116e9980f3d6c0", version = "=0.2.0" }
 
 # External - pure Rust only (deny.toml).
 thiserror = "2.0.21"
+
+# Dev / verification: the version pragma_math uses.
+proptest = "1.12.0"
 
 [workspace.lints.rust]
 missing_docs = "warn"
