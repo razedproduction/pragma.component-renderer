@@ -29,11 +29,14 @@ of the core's pool and frame graph, so one engine has one scheduler.
 
 ## Status
 
-**0.0.1 — editor slice R1.** The render core (renderer, render graph, features, commands,
-assets, shaders) and the 3D slice (scene, cameras, a directional light, a simple lit material,
-the sky, debug lines and shapes, the infinite grid) with their final API and simple internals,
-pulled ahead of M1–M3 for the editor (pragma.engine E1). The headless `render_sim` example runs
-the whole frame on the null backend. See the [roadmap](docs/roadmap.md) and the
+**0.0.1 — editor slices R1 and R2.** The render core (renderer, render graph, features,
+commands, assets, shaders, offscreen surfaces), the 3D slice (scene, cameras, a directional
+light, a simple lit material, the sky, debug lines and shapes, the infinite grid, primitive
+meshes) and the UI path (textured triangle lists with scissor rectangles after post, texture pages
+with partial updates) with their final API and simple internals, pulled ahead of M1–M4 for the
+editor (pragma.engine E1, E2). The headless `render_sim` example runs the whole frame on the null
+backend; `ui_path` renders the scene with a UI layer on WARP and lavapipe in CI, with images and
+a video. See the [roadmap](docs/roadmap.md) and the
 [architecture](docs/architecture.md).
 
 ## Design at a glance

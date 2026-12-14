@@ -7,8 +7,13 @@
 //! (architecture §15) must be the same on both runs; the null backend validates every shader,
 //! pipeline and recorded command as a GPU would, and executes the clears and copies.
 //!
+//! Over it, the UI path of R2 (DECISIONS.md #35, #55): a translucent panel, a glyph-atlas page
+//! filled by partial updates, a list clipped by a moving scissor rectangle and a batch clipped
+//! off screen.
+//!
 //! A window resize in the middle checks that a skipped frame is reported and the next one
-//! presents. A window example lives in pragma.engine (`sandbox`).
+//! presents. A window example lives in pragma.engine (`sandbox`); `ui_path` renders the same on
+//! a real GPU and writes images.
 //!
 //! `cargo run -p pragma_renderer --example render_sim` (CI runs it).
 
@@ -22,11 +27,15 @@ use pragma_renderer::core::{
     FrameInput, FrameOutcome, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
     MeshData, RenderFeature, RenderTarget, Renderer, RendererDescriptor, SkipReason, SurfaceDesc,
 };
+use pragma_renderer::d2::{
+    UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc, UiTextureFormat,
+    UiTextureId, UiVertex, ui_color,
+};
 use pragma_renderer::d3::{
     Background, Camera, DebugCommands, DebugLines, DirectionalLight, Grid, Light, MeshInstance,
     Scene3d, Scene3dCommands,
 };
-use pragma_renderer::pragma_math::{DVec3, Quat, Vec2, Vec3, scalar};
+use pragma_renderer::pragma_math::{DVec3, Quat, Rect, Vec2, Vec3, scalar};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::{Instance, InstanceDescriptor};
 
@@ -99,8 +108,11 @@ fn setup(instance: &Instance) -> Result<(Renderer, Moving), Box<dyn Error>> {
         .into_iter()
         .next()
         .ok_or("no null adapter")?;
-    let features: Vec<Box<dyn RenderFeature>> =
-        vec![Box::new(Scene3d::new()), Box::new(DebugLines::new())];
+    let features: Vec<Box<dyn RenderFeature>> = vec![
+        Box::new(Scene3d::new()),
+        Box::new(DebugLines::new()),
+        Box::new(UiRenderer::new()),
+    ];
     let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), features)?;
     let window = renderer.add_surface(
         instance.create_null_surface(WIDTH, HEIGHT)?,
@@ -168,6 +180,19 @@ fn setup(instance: &Instance) -> Result<(Renderer, Moving), Box<dyn Error>> {
         order: 1,
         ..Camera::new(RenderTarget::Surface(window))
     });
+    // The UI's glyph atlas: created empty, filled by partial updates (a 4×4 "glyph" per cell).
+    let atlas = commands.create_ui_texture(
+        UiTextureDesc::new(UiTextureFormat::Coverage, 64, 16).with_filter(UiFilter::Nearest),
+        None,
+    );
+    for cell in 0..8 {
+        commands.update_ui_texture(
+            atlas,
+            cell * 8,
+            0,
+            ImageData::new(ImageFormat::R8Unorm, 4, 4, vec![255; 16])?,
+        );
+    }
     renderer.apply(commands)?;
     Ok((
         renderer,
@@ -175,6 +200,7 @@ fn setup(instance: &Instance) -> Result<(Renderer, Moving), Box<dyn Error>> {
             window,
             spinner,
             camera,
+            atlas,
         },
     ))
 }
@@ -184,6 +210,66 @@ struct Moving {
     window: pragma_renderer::core::SurfaceId,
     spinner: pragma_renderer::d3::MeshInstanceId,
     camera: pragma_renderer::d3::CameraId,
+    atlas: UiTextureId,
+}
+
+/// The UI layer of a frame at time `t`: a panel, "text" from the atlas in a list clipped by a
+/// scissor that moves, and a batch clipped off screen.
+fn ui(moving: &Moving, t: f32) -> Result<UiFrame, Box<dyn Error>> {
+    let quad = |rect: Rect, uv: Rect, color: [u8; 4]| {
+        [
+            (rect.min, uv.min),
+            (
+                Vec2::new(rect.max.x, rect.min.y),
+                Vec2::new(uv.max.x, uv.min.y),
+            ),
+            (rect.max, uv.max),
+            (
+                Vec2::new(rect.min.x, rect.max.y),
+                Vec2::new(uv.min.x, uv.max.y),
+            ),
+        ]
+        .map(|(p, uv)| UiVertex::new(p, uv, color))
+    };
+    let indices = [0, 1, 2, 0, 2, 3];
+    let full = Rect::from_min_max(Vec2::ZERO, Vec2::ONE);
+    let mut frame =
+        UiFrame::new(RenderTarget::Surface(moving.window)).with_layout_size(WIDTH, HEIGHT);
+    let panel = Rect::from_min_size(Vec2::new(8.0 + t * 30.0, 8.0), Vec2::new(120.0, 80.0));
+    let tint = ui_color(LinearRgba::new(0.05, 0.08, 0.2, 0.7));
+    frame.push_mesh(UiTexture::White, None, &quad(panel, full, tint), &indices)?;
+    let clip = Rect::from_min_size(
+        panel.min + Vec2::splat(4.0),
+        Vec2::new(112.0, 30.0 + t * 60.0),
+    );
+    let mut vertices = Vec::new();
+    let mut list = Vec::new();
+    for line in 0..8u32 {
+        for glyph in 0..10u32 {
+            let base = u32::try_from(vertices.len())?;
+            let at = panel.min + Vec2::new(6.0 + glyph as f32 * 10.0, 6.0 + line as f32 * 10.0);
+            let cell = (line + glyph) % 8;
+            let uv = Rect::from_min_size(
+                Vec2::new(cell as f32 / 8.0, 0.0),
+                Vec2::new(4.0 / 64.0, 4.0 / 16.0),
+            );
+            vertices.extend(quad(
+                Rect::from_min_size(at, Vec2::splat(8.0)),
+                uv,
+                ui_color(LinearRgba::WHITE),
+            ));
+            list.extend(indices.map(|i| base + i));
+        }
+    }
+    frame.push_mesh(UiTexture::Page(moving.atlas), Some(clip), &vertices, &list)?;
+    let off_screen = Rect::from_min_size(Vec2::new(-40.0, 0.0), Vec2::splat(20.0));
+    frame.push_mesh(
+        UiTexture::White,
+        Some(off_screen),
+        &quad(panel, full, tint),
+        &indices,
+    )?;
+    Ok(frame)
 }
 
 /// Renders `FRAMES` frames on `workers`; returns the per-frame capture hashes.
@@ -216,6 +302,7 @@ fn run(workers: usize) -> Result<Vec<u64>, Box<dyn Error>> {
         commands.debug_arrow(DVec3::ZERO, DVec3::new(0.0, 3.0, 0.0), LinearRgba::GREEN);
         commands.debug_sphere(DVec3::new(0.0, 2.0, 0.0), 0.9, LinearRgba::YELLOW);
         commands.debug_box(FAR, Vec3::splat(0.6), Quat::IDENTITY, LinearRgba::BLUE);
+        commands.set_ui(ui(&moving, t)?);
         renderer.apply(commands)?;
 
         if frame == FRAMES / 2 {
@@ -240,7 +327,7 @@ fn run(workers: usize) -> Result<Vec<u64>, Box<dyn Error>> {
         }
         if workers == 1 {
             println!(
-                "frame {frame}: {:?}, {} views, {} passes, {} draws, {} instances, {} triangles, {} debug lines, capture {:016x}",
+                "frame {frame}: {:?}, {} views, {} passes, {} draws, {} instances, {} triangles, {} debug lines, ui {}/{} batches drawn/culled, capture {:016x}",
                 report.outcome,
                 report.counters.views,
                 report.counters.passes,
@@ -248,6 +335,8 @@ fn run(workers: usize) -> Result<Vec<u64>, Box<dyn Error>> {
                 report.counters.instances,
                 report.counters.triangles,
                 report.counters.debug_lines,
+                report.counters.ui_batches,
+                report.counters.ui_culled_batches,
                 report.capture_hash
             );
         }
@@ -259,9 +348,8 @@ fn run(workers: usize) -> Result<Vec<u64>, Box<dyn Error>> {
 }
 
 fn main() -> ExitCode {
-    let workers = std::thread::available_parallelism()
-        .map_or(4, usize::from)
-        .clamp(2, 8);
+    // The editor slice's contract: identical captures on 1 and 4 workers.
+    let workers = 4;
     let result = run(1).and_then(|one| Ok((one, run(workers)?)));
     match result {
         Ok((one, many)) if one == many => {
