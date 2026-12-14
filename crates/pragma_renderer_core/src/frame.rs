@@ -1,0 +1,256 @@
+//! A frame's inputs and its report (DECISIONS.md #15, #42).
+
+use crate::SurfaceId;
+
+/// Everything about time a frame depends on — passed in, never read from a clock inside the
+/// renderer, so a frame is a function of its inputs and can be recorded and replayed
+/// (DECISIONS.md #42).
+///
+/// ```
+/// use pragma_renderer_core::FrameInput;
+///
+/// // The tenth frame of a fixed 60 Hz clock.
+/// let input = FrameInput::fixed(10, 1.0 / 60.0);
+/// assert_eq!(input.frame(), 10);
+/// assert!((input.time() - 10.0 / 60.0).abs() < 1e-6);
+/// let next = input.next(1.0 / 60.0);
+/// assert_eq!(next.frame(), 11);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct FrameInput {
+    frame: u64,
+    time: f64,
+    delta: f32,
+}
+
+impl FrameInput {
+    /// Frame `frame` at `time` seconds, `delta` seconds after the previous one.
+    #[must_use]
+    pub const fn new(frame: u64, time: f64, delta: f32) -> Self {
+        Self { frame, time, delta }
+    }
+
+    /// Frame `frame` of a fixed clock of `delta` seconds per frame.
+    #[must_use]
+    pub fn fixed(frame: u64, delta: f32) -> Self {
+        Self::new(frame, frame as f64 * f64::from(delta), delta)
+    }
+
+    /// The following frame, `delta` seconds later.
+    #[must_use]
+    pub fn next(self, delta: f32) -> Self {
+        Self::new(
+            self.frame.wrapping_add(1),
+            self.time + f64::from(delta),
+            delta,
+        )
+    }
+
+    /// The frame's index (seeds and temporal sequences follow it).
+    #[must_use]
+    pub const fn frame(&self) -> u64 {
+        self.frame
+    }
+
+    /// Seconds since the start.
+    #[must_use]
+    pub const fn time(&self) -> f64 {
+        self.time
+    }
+
+    /// Seconds since the previous frame.
+    #[must_use]
+    pub const fn delta(&self) -> f32 {
+        self.delta
+    }
+}
+
+/// How a frame ended for the game. Not an error either way (DECISIONS.md #15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FrameOutcome {
+    /// At least one surface was presented.
+    Presented,
+    /// Nothing was presented; the next frame tries again.
+    Skipped(SkipReason),
+}
+
+/// Why a frame (or a surface of it) was skipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SkipReason {
+    /// The renderer has no surface to present to.
+    NoSurface,
+    /// The window changed; the surface was configured again.
+    Resized,
+    /// The swapchain was lost; configured again, or waiting for a new surface.
+    SurfaceLost,
+    /// The window is occluded.
+    Occluded,
+    /// Acquiring the next image timed out.
+    Timeout,
+    /// The surface has a zero size (a minimized window).
+    Minimized,
+    /// An optional feature failed while recording; it is quarantined from the next frame.
+    FeatureFailed,
+}
+
+/// The outcome of one surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct SurfaceOutcome {
+    /// The surface.
+    pub surface: SurfaceId,
+    /// Presented or skipped.
+    pub outcome: FrameOutcome,
+}
+
+/// Counters of a frame: what it cost, without a profiler (DECISIONS.md #52).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[non_exhaustive]
+pub struct FrameCounters {
+    /// Views rendered.
+    pub views: u32,
+    /// Graph passes recorded.
+    pub passes: u32,
+    /// Graph passes culled because nothing consumed their outputs.
+    pub culled_passes: u32,
+    /// Draw calls.
+    pub draws: u32,
+    /// Instances drawn.
+    pub instances: u32,
+    /// Triangles drawn.
+    pub triangles: u64,
+    /// Debug line segments drawn.
+    pub debug_lines: u32,
+    /// Bytes uploaded to the GPU (assets and per-frame data).
+    pub upload_bytes: u64,
+    /// Bytes of the per-frame ring used.
+    pub ring_bytes: u64,
+}
+
+/// A degradation of a frame, reported instead of failing it (DECISIONS.md #15).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum RenderWarning {
+    /// A command named an id that is not live (removed, never added, or exhausted).
+    StaleId {
+        /// The id's kind.
+        kind: &'static str,
+        /// How many commands this frame.
+        count: u32,
+    },
+    /// An asset's upload failed; fallbacks render instead.
+    AssetFailed {
+        /// The asset's kind.
+        kind: &'static str,
+        /// Why.
+        error: crate::RenderError,
+    },
+    /// An optional feature failed and was quarantined; [`Renderer::retry_feature`] re-enables
+    /// it.
+    ///
+    /// [`Renderer::retry_feature`]: crate::Renderer::retry_feature
+    FeatureQuarantined {
+        /// The feature.
+        feature: &'static str,
+        /// Why.
+        error: crate::RenderError,
+    },
+    /// The per-frame ring grew to fit a frame (DECISIONS.md #17 / architecture §9).
+    RingGrew {
+        /// Its new size in bytes.
+        bytes: u64,
+    },
+    /// A surface's error that skipped it this frame.
+    Surface {
+        /// The surface.
+        surface: SurfaceId,
+        /// What happened.
+        reason: SkipReason,
+    },
+    /// Commands dropped because a queue could not grow.
+    CommandsDropped {
+        /// How many.
+        count: usize,
+    },
+    /// A feature's own degradation.
+    Feature {
+        /// The feature.
+        feature: &'static str,
+        /// What happened.
+        message: String,
+    },
+}
+
+/// The most warnings one report keeps; the rest are counted in
+/// [`FrameReport::dropped_warnings`].
+pub const MAX_WARNINGS: usize = 64;
+
+/// What a frame did: its outcome, counters, warnings and capture hash.
+///
+/// ```
+/// use pragma_renderer_core::{FrameInput, FrameOutcome, Renderer, RendererDescriptor, SkipReason};
+/// use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+/// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+///
+/// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+/// let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new())?;
+/// let pool = ThreadPool::new(PoolConfig::default().with_workers(1))?;
+/// let report = renderer.render(&pool, &FrameInput::fixed(0, 1.0 / 60.0))?;
+/// // No surface yet: skipped, not an error.
+/// assert_eq!(report.outcome, FrameOutcome::Skipped(SkipReason::NoSurface));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct FrameReport {
+    /// The frame's index, from its [`FrameInput`].
+    pub frame: u64,
+    /// Presented, or skipped and why.
+    pub outcome: FrameOutcome,
+    /// The outcome of every surface.
+    pub surfaces: Vec<SurfaceOutcome>,
+    /// What the frame cost.
+    pub counters: FrameCounters,
+    /// Degradations, at most [`MAX_WARNINGS`].
+    pub warnings: Vec<RenderWarning>,
+    /// Warnings beyond [`MAX_WARNINGS`].
+    pub dropped_warnings: u32,
+    /// Features quarantined at the end of this frame.
+    pub quarantined: Vec<&'static str>,
+    /// A hash of the frame's CPU-side content — applied commands, the graph, the per-frame
+    /// data, the draw streams — equal on one and on N workers and between runs with the same
+    /// inputs (architecture §15, DECISIONS.md #42).
+    pub capture_hash: u64,
+}
+
+impl FrameReport {
+    pub(crate) fn new(frame: u64) -> Self {
+        Self {
+            frame,
+            outcome: FrameOutcome::Skipped(SkipReason::NoSurface),
+            surfaces: Vec::new(),
+            counters: FrameCounters::default(),
+            warnings: Vec::new(),
+            dropped_warnings: 0,
+            quarantined: Vec::new(),
+            capture_hash: 0,
+        }
+    }
+
+    pub(crate) fn warn(&mut self, warning: RenderWarning) {
+        if self.warnings.len() < MAX_WARNINGS && self.warnings.try_reserve(1).is_ok() {
+            self.warnings.push(warning);
+        } else {
+            self.dropped_warnings = self.dropped_warnings.saturating_add(1);
+        }
+    }
+
+    /// Whether the frame was presented.
+    #[must_use]
+    pub fn presented(&self) -> bool {
+        self.outcome == FrameOutcome::Presented
+    }
+}

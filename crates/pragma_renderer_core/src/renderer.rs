@@ -1,0 +1,1517 @@
+//! The renderer: the device, surfaces, features and the frame loop (architecture §3).
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use pragma_rhi::pragma_core::jobs::ThreadPool;
+use pragma_rhi::{
+    Adapter, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
+    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, Buffer,
+    BufferBinding, BufferDescriptor, BufferUsages, Color, ColorTargetState, CommandBuffer,
+    CommandEncoder, ComputePassDescriptor, Device, DeviceDescriptor, Extent3d, FragmentState,
+    FrameInfo, Limits, LoadOp, MultisampleState, Operations, PipelineLayout,
+    PipelineLayoutDescriptor, PresentMode, PrimitiveState, RenderPassColorAttachment,
+    RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline,
+    RenderPipelineDescriptor, RhiError, ShaderModule, ShaderStages, StoreOp, Surface,
+    SurfaceConfiguration, SurfaceError, SurfaceFrame, Texture, TextureDescriptor, TextureFormat,
+    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
+    VertexState,
+};
+
+use crate::assets::{ApplyStats, AssetCommand};
+use crate::capture::Fnv;
+use crate::commands::Queues;
+use crate::gpu::RingSlot;
+use crate::graph::{
+    ColorLoad, DepthLoad, GraphBinding, ImportedTexture, Origin, PassContext, PassKind, Recorder,
+    RenderGraph, RingBindings, TextureDesc, pass_label,
+};
+use crate::view::view_uniform;
+use crate::{
+    Assets, BindLayouts, Criticality, ExtractContext, FrameInput, FrameOutcome, FrameReport,
+    FrameTable, IdSpace, IdTable, InitContext, Output, PrepareContext, RenderError, RenderFeature,
+    RenderGraphBuilder, RenderTarget, RenderWarning, Ring, RingUse, SceneColor, SceneCommands,
+    SceneDepth, ShaderLibrary, SkipReason, SurfaceId, SurfaceOutcome, ViewDesc,
+};
+
+/// The format of the HDR scene color ([`SceneColor`]).
+pub const SCENE_COLOR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+/// The format of the scene depth ([`SceneDepth`]): reversed-Z, cleared to 0 (DECISIONS.md #29).
+pub const SCENE_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
+
+/// Frames a transient resource or a cached bind group survives unused before it is destroyed.
+const EVICT_AFTER_FRAMES: u64 = 8;
+
+/// How the renderer creates its device. A descriptor: build it with
+/// `..RendererDescriptor::default()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RendererDescriptor<'a> {
+    /// A debug label for the device.
+    pub label: Option<&'a str>,
+    /// Frames the CPU may work ahead of the GPU, 1 to
+    /// [`MAX_FRAMES_IN_FLIGHT`](pragma_rhi::MAX_FRAMES_IN_FLIGHT); fixed for the device's life
+    /// (DECISIONS.md #34).
+    pub frames_in_flight: u32,
+    /// The limits to request; WebGPU's defaults when `None` (DECISIONS.md #17).
+    pub required_limits: Option<Limits>,
+    /// The initial size of each frame slot's ring in bytes; it grows when a frame needs more.
+    pub ring_size: u64,
+}
+
+impl Default for RendererDescriptor<'_> {
+    fn default() -> Self {
+        Self {
+            label: None,
+            frames_in_flight: 2,
+            required_limits: None,
+            ring_size: 1 << 20,
+        }
+    }
+}
+
+/// How a surface is configured. A descriptor: build it with `..SurfaceDesc::default()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SurfaceDesc {
+    /// Width in pixels (the window's inner size); 0 for a minimized window.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// How frames reach the display.
+    pub present_mode: PresentMode,
+}
+
+impl Default for SurfaceDesc {
+    fn default() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            present_mode: PresentMode::Fifo,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SurfaceEntry {
+    surface: Surface,
+    config: SurfaceConfiguration,
+    /// The surface must be configured before the next acquire (resized, lost, minimized).
+    dirty: bool,
+}
+
+struct FeatureSlot {
+    feature: Box<dyn RenderFeature>,
+    name: &'static str,
+    criticality: Criticality,
+    quarantine: Option<RenderError>,
+}
+
+#[derive(Debug)]
+struct PooledTexture {
+    desc: TextureDesc,
+    usage: TextureUsages,
+    texture: Texture,
+    view: TextureView,
+    last_used: u64,
+    taken: bool,
+}
+
+#[derive(Debug)]
+struct PooledBuffer {
+    size: u64,
+    usage: BufferUsages,
+    buffer: Buffer,
+    last_used: u64,
+    taken: bool,
+}
+
+#[derive(Debug)]
+struct CachedGroup {
+    layout: BindGroupLayout,
+    entries: Vec<BindGroupEntry>,
+    group: BindGroup,
+    last_used: u64,
+}
+
+/// The renderer's output pass: HDR scene color to the surface, with the view's exposure.
+#[derive(Debug)]
+struct OutputPipelines {
+    module: ShaderModule,
+    layout: BindGroupLayout,
+    pipeline_layout: PipelineLayout,
+    pipelines: Vec<(TextureFormat, RenderPipeline)>,
+}
+
+const OUTPUT_MODULE: &str = "#import pragma::view
+#import pragma::fullscreen
+
+@group(1) @binding(0) var scene: texture_2d<f32>;
+
+@vertex
+fn vs(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
+    return fullscreen_position(vertex);
+}
+
+@fragment
+fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(position.xy - view.viewport.xy);
+    let color = textureLoad(scene, pixel, 0).rgb * view.exposure;
+    // Tonemapping is the post-processing feature's (M3); without it, clamp.
+    return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+";
+
+impl OutputPipelines {
+    fn new(
+        device: &mut Device,
+        shaders: &mut ShaderLibrary,
+        layouts: &BindLayouts,
+    ) -> Result<Self, RenderError> {
+        shaders.add_module("pragma::output", OUTPUT_MODULE)?;
+        let module = shaders.create_module(device, "pragma::output")?;
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("pragma output (group 1)"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: false },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            }],
+        })?;
+        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("pragma output"),
+            bind_group_layouts: &[layouts.view, layout],
+        })?;
+        Ok(Self {
+            module,
+            layout,
+            pipeline_layout,
+            pipelines: Vec::new(),
+        })
+    }
+
+    fn pipeline(
+        &mut self,
+        device: &mut Device,
+        format: TextureFormat,
+    ) -> Result<RenderPipeline, RenderError> {
+        if let Some((_, pipeline)) = self.pipelines.iter().find(|(f, _)| *f == format) {
+            return Ok(*pipeline);
+        }
+        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("pragma output"),
+            layout: self.pipeline_layout,
+            vertex: VertexState {
+                module: self.module,
+                entry_point: Some("vs"),
+                buffers: &[],
+            },
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            fragment: Some(FragmentState {
+                module: self.module,
+                entry_point: Some("fs"),
+                targets: &[Some(ColorTargetState::from(format))],
+            }),
+        })?;
+        self.pipelines
+            .try_reserve(1)
+            .map_err(|_| RenderError::out_of_memory(1))?;
+        self.pipelines.push((format, pipeline));
+        Ok(pipeline)
+    }
+}
+
+/// Per-view data of the output pass, in the frame table.
+#[derive(Debug, Default)]
+struct OutputFrame {
+    /// The pipeline of each surface, by its ordinal among the frame's acquired surfaces.
+    pipelines: Vec<RenderPipeline>,
+}
+
+/// A feature's failure while building or recording a frame.
+struct FeatureFailure {
+    feature: usize,
+    pass: Option<String>,
+    error: RenderError,
+}
+
+/// The renderer: owns the `pragma_rhi` device, the surfaces, the assets and the render
+/// features, and turns a [`FrameInput`] into a presented frame and a [`FrameReport`]
+/// (architecture §3).
+///
+/// It is driven by one thread at a time (`&mut self`, like the device) and is `Send`, so an
+/// engine may run [`render`](Self::render) as a task of its pool. It owns no threads: the
+/// pool is passed to `render` (DECISIONS.md #2). Scene and asset changes arrive only as
+/// [`SceneCommands`] (DECISIONS.md #11, #30).
+///
+/// ```
+/// use pragma_renderer_core::{FrameInput, Renderer, RendererDescriptor, SurfaceDesc};
+/// use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+/// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+///
+/// let instance = Instance::new(&InstanceDescriptor::null());
+/// let adapter = instance.adapters().remove(0);
+/// let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new())?;
+/// let window = renderer.add_surface(
+///     instance.create_null_surface(64, 32)?,
+///     &SurfaceDesc { width: 64, height: 32, ..SurfaceDesc::default() },
+/// )?;
+/// let pool = ThreadPool::new(PoolConfig::default().with_workers(2))?;
+/// let report = renderer.render(&pool, &FrameInput::fixed(0, 1.0 / 60.0))?;
+/// assert!(report.presented());
+/// // Without features the surface is cleared to black.
+/// let texels = renderer.surface(window).and_then(|s| s.null_presented()).unwrap();
+/// assert_eq!(&texels[..4], &[0, 0, 0, 255]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub struct Renderer {
+    features: Vec<FeatureSlot>,
+    ids: IdSpace,
+    pending: Queues,
+    pending_dropped: usize,
+    shaders: ShaderLibrary,
+    ring: Ring,
+    table: FrameTable,
+    views: Vec<ViewDesc>,
+    view_offsets: Vec<u32>,
+    targets: Vec<(SurfaceId, u32, u32)>,
+    surfaces: IdTable<SurfaceId, SurfaceEntry>,
+    pooled_textures: Vec<PooledTexture>,
+    pooled_buffers: Vec<PooledBuffer>,
+    bind_groups: Vec<CachedGroup>,
+    output: OutputPipelines,
+    /// One per frame in flight, by `FrameInfo::slot`.
+    ring_slots: Vec<RingSlot>,
+    assets: Assets,
+    layouts: BindLayouts,
+    frames: u64,
+    device: Device,
+}
+
+impl std::fmt::Debug for Renderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Renderer")
+            .field(
+                "features",
+                &self.features.iter().map(|f| f.name).collect::<Vec<_>>(),
+            )
+            .field("surfaces", &self.surfaces.len())
+            .field("assets", &self.assets.counts())
+            .finish_non_exhaustive()
+    }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a non-string panic payload".to_owned())
+}
+
+/// Runs a feature's callback, turning a panic into an error.
+fn guarded<T>(call: impl FnOnce() -> Result<T, RenderError>) -> Result<T, RenderError> {
+    match catch_unwind(AssertUnwindSafe(call)) {
+        Ok(result) => result,
+        Err(payload) => Err(RenderError::Panic {
+            message: panic_message(payload.as_ref()),
+        }),
+    }
+}
+
+fn rhi_color(color: crate::LinearRgba) -> Color {
+    Color::new(
+        f64::from(color.r),
+        f64::from(color.g),
+        f64::from(color.b),
+        f64::from(color.a),
+    )
+}
+
+impl Renderer {
+    /// Creates the device on `adapter`, the renderer's shared GPU objects, and initializes
+    /// `features` in order.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::Rhi`] when the device or a shared object cannot be created;
+    /// [`RenderError::Feature`] when an essential feature's `init` fails (an optional one is
+    /// quarantined and reported in the first frame).
+    pub fn new(
+        adapter: &Adapter,
+        desc: &RendererDescriptor<'_>,
+        features: Vec<Box<dyn RenderFeature>>,
+    ) -> Result<Self, RenderError> {
+        let mut device = adapter.request_device(&DeviceDescriptor {
+            label: desc.label,
+            required_limits: desc.required_limits.unwrap_or_default(),
+            frames_in_flight: desc.frames_in_flight,
+            ..DeviceDescriptor::default()
+        })?;
+        let mut shaders = ShaderLibrary::new();
+        let layouts = BindLayouts::new(&mut device)?;
+        let assets = Assets::new(&mut device)?;
+        let output = OutputPipelines::new(&mut device, &mut shaders, &layouts)?;
+        let limits = device.limits();
+        let alignment = limits
+            .min_uniform_buffer_offset_alignment
+            .max(limits.min_storage_buffer_offset_alignment);
+        let ring = Ring::new(alignment, limits.max_buffer_size);
+        let mut ring_slots = Vec::new();
+        for _ in 0..device.frames_in_flight() {
+            ring_slots.push(RingSlot::new(&mut device, &layouts, desc.ring_size)?);
+        }
+        let mut renderer = Self {
+            features: Vec::new(),
+            ids: IdSpace::new(),
+            pending: Queues::default(),
+            pending_dropped: 0,
+            shaders,
+            ring,
+            table: FrameTable::new(),
+            views: Vec::new(),
+            view_offsets: Vec::new(),
+            targets: Vec::new(),
+            surfaces: IdTable::new(),
+            pooled_textures: Vec::new(),
+            pooled_buffers: Vec::new(),
+            bind_groups: Vec::new(),
+            output,
+            ring_slots,
+            assets,
+            layouts,
+            frames: 0,
+            device,
+        };
+        for feature in features {
+            renderer.add_feature(feature)?;
+        }
+        Ok(renderer)
+    }
+
+    fn add_feature(&mut self, mut feature: Box<dyn RenderFeature>) -> Result<(), RenderError> {
+        let name = feature.name();
+        let criticality = feature.criticality();
+        let result = {
+            let mut cx = InitContext {
+                device: &mut self.device,
+                shaders: &mut self.shaders,
+                layouts: &self.layouts,
+                assets: &self.assets,
+            };
+            guarded(|| feature.init(&mut cx))
+        };
+        let quarantine = match result {
+            Ok(()) => None,
+            Err(error) if criticality == Criticality::Essential => {
+                return Err(RenderError::Feature {
+                    feature: name,
+                    pass: None,
+                    source: Box::new(error),
+                });
+            }
+            Err(error) => Some(error),
+        };
+        self.features
+            .try_reserve(1)
+            .map_err(|_| RenderError::out_of_memory(1))?;
+        self.features.push(FeatureSlot {
+            feature,
+            name,
+            criticality,
+            quarantine,
+        });
+        Ok(())
+    }
+
+    /// The device.
+    #[must_use]
+    pub const fn device(&self) -> &Device {
+        &self.device
+    }
+
+    /// The assets.
+    #[must_use]
+    pub const fn assets(&self) -> &Assets {
+        &self.assets
+    }
+
+    /// The renderer's id space: clone it into threads that record [`SceneCommands`].
+    #[must_use]
+    pub fn ids(&self) -> IdSpace {
+        self.ids.clone()
+    }
+
+    /// An empty batch of commands reserving ids from this renderer.
+    #[must_use]
+    pub fn commands(&self) -> SceneCommands {
+        SceneCommands::new(&self.ids)
+    }
+
+    /// The names of the features, in order, with whether each is quarantined.
+    pub fn features(&self) -> impl Iterator<Item = (&'static str, bool)> + '_ {
+        self.features
+            .iter()
+            .map(|slot| (slot.name, slot.quarantine.is_some()))
+    }
+
+    /// Re-enables a quarantined feature: its `init` runs again and it joins the next frame.
+    /// Returns `false` for an unknown or active feature.
+    ///
+    /// # Errors
+    ///
+    /// The error of `init` when it fails again (the feature stays quarantined).
+    pub fn retry_feature(&mut self, name: &str) -> Result<bool, RenderError> {
+        let Some(slot) = self
+            .features
+            .iter_mut()
+            .find(|slot| slot.name == name && slot.quarantine.is_some())
+        else {
+            return Ok(false);
+        };
+        let mut cx = InitContext {
+            device: &mut self.device,
+            shaders: &mut self.shaders,
+            layouts: &self.layouts,
+            assets: &self.assets,
+        };
+        let feature = &mut slot.feature;
+        guarded(|| feature.init(&mut cx))?;
+        slot.quarantine = None;
+        Ok(true)
+    }
+
+    /// Queues `commands` for the next frame's extract stage.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::ForeignCommands`] when they reserved ids from another renderer.
+    pub fn apply(&mut self, commands: SceneCommands) -> Result<(), RenderError> {
+        let (ids, queues, dropped) = commands.into_parts();
+        if !ids.same_space(&self.ids) {
+            return Err(RenderError::ForeignCommands);
+        }
+        self.pending.append(queues);
+        self.pending_dropped = self.pending_dropped.saturating_add(dropped);
+        Ok(())
+    }
+
+    /// Adds a window surface and configures it in the best sRGB format it supports.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::Rhi`] with [`SurfaceError::Unsupported`] when the device cannot present
+    /// to it, or a configuration error.
+    pub fn add_surface(
+        &mut self,
+        mut surface: Surface,
+        desc: &SurfaceDesc,
+    ) -> Result<SurfaceId, RenderError> {
+        let caps = self.device.surface_capabilities(&surface);
+        if !caps.is_supported() {
+            return Err(RhiError::Surface(SurfaceError::Unsupported).into());
+        }
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| f.is_srgb())
+            .or_else(|| caps.formats.first().copied())
+            .ok_or(RhiError::Surface(SurfaceError::Unsupported))?;
+        let present_mode = if caps.present_modes.contains(&desc.present_mode) {
+            desc.present_mode
+        } else {
+            PresentMode::Fifo
+        };
+        let config = SurfaceConfiguration {
+            format,
+            width: desc.width,
+            height: desc.height,
+            present_mode,
+            ..SurfaceConfiguration::default()
+        };
+        let minimized = desc.width == 0 || desc.height == 0;
+        if !minimized {
+            self.device.configure_surface(&mut surface, &config)?;
+        }
+        let id: SurfaceId = self.ids.reserve();
+        self.surfaces.insert(
+            id,
+            SurfaceEntry {
+                surface,
+                config,
+                dirty: minimized,
+            },
+        )?;
+        Ok(id)
+    }
+
+    /// Resizes a surface (the window's new inner size); a zero size marks it minimized.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::UnknownSurface`].
+    pub fn resize_surface(
+        &mut self,
+        surface: SurfaceId,
+        width: u32,
+        height: u32,
+    ) -> Result<(), RenderError> {
+        let entry = self
+            .surfaces
+            .get_mut(surface)
+            .ok_or(RenderError::UnknownSurface(surface))?;
+        if (entry.config.width, entry.config.height) != (width, height) {
+            entry.config.width = width;
+            entry.config.height = height;
+            entry.dirty = true;
+        }
+        Ok(())
+    }
+
+    /// Replaces a lost surface by a new one of the same window.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::UnknownSurface`].
+    pub fn replace_surface(
+        &mut self,
+        surface: SurfaceId,
+        new: Surface,
+    ) -> Result<Surface, RenderError> {
+        let entry = self
+            .surfaces
+            .get_mut(surface)
+            .ok_or(RenderError::UnknownSurface(surface))?;
+        entry.dirty = true;
+        Ok(std::mem::replace(&mut entry.surface, new))
+    }
+
+    /// Removes a surface and gives it back (to drop it before its window).
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::UnknownSurface`].
+    pub fn remove_surface(&mut self, surface: SurfaceId) -> Result<Surface, RenderError> {
+        let entry = self
+            .surfaces
+            .remove(surface)
+            .ok_or(RenderError::UnknownSurface(surface))?;
+        self.ids.release(surface);
+        Ok(entry.surface)
+    }
+
+    /// A surface, e.g. to read what a null surface presented.
+    #[must_use]
+    pub fn surface(&self, surface: SurfaceId) -> Option<&Surface> {
+        self.surfaces.get(surface).map(|entry| &entry.surface)
+    }
+
+    /// The current configuration of a surface (its format and size).
+    #[must_use]
+    pub fn surface_configuration(&self, surface: SurfaceId) -> Option<SurfaceConfiguration> {
+        self.surfaces.get(surface).map(|entry| entry.config)
+    }
+
+    /// Waits until the GPU has finished every submitted frame (before shutdown).
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::Rhi`] with device loss.
+    pub fn wait_idle(&mut self) -> Result<(), RenderError> {
+        Ok(self.device.wait_idle()?)
+    }
+
+    /// Renders one frame: extract → prepare → graph → record → submit → present → report.
+    ///
+    /// Surface errors skip a surface (`FrameOutcome::Skipped`), never fail the frame; an
+    /// optional feature's failure quarantines it. `pool` is the engine's; this version records
+    /// on the calling thread (parallel recording joins with the compiled-graph cache, M1).
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::Rhi`] with [`RhiError::DeviceLost`] after a device loss,
+    /// [`RenderError::Feature`] when an essential feature fails, other device errors.
+    pub fn render(
+        &mut self,
+        pool: &ThreadPool,
+        input: &FrameInput,
+    ) -> Result<FrameReport, RenderError> {
+        let _ = pool;
+        let mut report = FrameReport::new(input.frame());
+        let mut capture = Fnv::new();
+        capture.u64(input.frame());
+        capture.u64(input.time().to_bits());
+        capture.u32(input.delta().to_bits());
+        let frame = self.device.begin_frame()?;
+        self.frames = self.frames.wrapping_add(1);
+        let mut acquired = Vec::new();
+        let result = self.frame(frame, input, &mut report, &mut capture, &mut acquired);
+        if result.is_err() {
+            for (id, _) in &acquired {
+                if let Some(entry) = self.surfaces.get_mut(*id) {
+                    let _ = self.device.discard_frame(&mut entry.surface);
+                }
+            }
+        }
+        let ended = self.device.end_frame();
+        result?;
+        ended?;
+        for slot in &self.features {
+            if slot.quarantine.is_some() && !report.quarantined.contains(&slot.name) {
+                report.quarantined.push(slot.name);
+            }
+        }
+        report.capture_hash = capture.finish();
+        Ok(report)
+    }
+
+    fn frame(
+        &mut self,
+        frame: FrameInfo,
+        input: &FrameInput,
+        report: &mut FrameReport,
+        capture: &mut Fnv,
+        acquired: &mut Vec<(SurfaceId, SurfaceFrame)>,
+    ) -> Result<(), RenderError> {
+        self.extract(report, capture)?;
+        self.prepare(frame, input, report, capture)?;
+        self.acquire(report, acquired)?;
+        if acquired.is_empty() {
+            if self.surfaces.is_empty() {
+                report.outcome = FrameOutcome::Skipped(SkipReason::NoSurface);
+            }
+            return Ok(());
+        }
+        // Build and compile; a failing optional feature is quarantined and the graph rebuilt
+        // without it.
+        let mut attempts = self.features.len().saturating_add(1);
+        let graph = loop {
+            match self.build_graph(acquired)? {
+                Ok(graph) => break graph,
+                Err(failure) => {
+                    self.fail_feature(failure, report)?;
+                    attempts = attempts.saturating_sub(1);
+                    if attempts == 0 {
+                        return Err(RenderError::invalid(
+                            "render graph",
+                            "no feature set compiles",
+                        ));
+                    }
+                }
+            }
+        };
+        report.counters.passes = u32::try_from(graph.order_indices().len()).unwrap_or(u32::MAX);
+        report.counters.culled_passes = u32::try_from(graph.culled().count()).unwrap_or(u32::MAX);
+        for &index in graph.order_indices() {
+            if let Some(pass) = graph.builder.passes.get(index) {
+                capture.str(&pass_label(pass));
+            }
+        }
+        let buffers = match self.record(frame, input, &graph)? {
+            Ok(buffers) => buffers,
+            Err(failure) => {
+                self.fail_feature(failure, report)?;
+                return self.skip_acquired(acquired, report, SkipReason::FeatureFailed);
+            }
+        };
+        if let Err(error) = self.device.submit(buffers) {
+            let failure = match &error {
+                RhiError::InvalidCommand {
+                    label: Some(label), ..
+                } => graph
+                    .builder
+                    .passes
+                    .iter()
+                    .find(|pass| pass.name == label.as_str())
+                    .and_then(|pass| pass.feature)
+                    .map(|feature| FeatureFailure {
+                        feature,
+                        pass: Some(label.clone()),
+                        error: RenderError::Rhi(error.clone()),
+                    }),
+                _ => None,
+            };
+            match failure {
+                Some(failure) => {
+                    self.fail_feature(failure, report)?;
+                    return self.skip_acquired(acquired, report, SkipReason::FeatureFailed);
+                }
+                None => return Err(error.into()),
+            }
+        }
+        for (id, _) in acquired.drain(..) {
+            let Some(entry) = self.surfaces.get_mut(id) else {
+                continue;
+            };
+            let outcome = match self.device.present(&mut entry.surface) {
+                Ok(()) => FrameOutcome::Presented,
+                Err(RhiError::Surface(error)) => {
+                    entry.dirty = true;
+                    FrameOutcome::Skipped(skip_reason(error))
+                }
+                Err(error) => return Err(error.into()),
+            };
+            report.surfaces.push(SurfaceOutcome {
+                surface: id,
+                outcome,
+            });
+            if outcome == FrameOutcome::Presented {
+                report.outcome = FrameOutcome::Presented;
+            }
+        }
+        self.evict();
+        Ok(())
+    }
+
+    fn skip_acquired(
+        &mut self,
+        acquired: &mut Vec<(SurfaceId, SurfaceFrame)>,
+        report: &mut FrameReport,
+        reason: SkipReason,
+    ) -> Result<(), RenderError> {
+        for (id, _) in acquired.drain(..) {
+            if let Some(entry) = self.surfaces.get_mut(id) {
+                self.device.discard_frame(&mut entry.surface)?;
+            }
+            report.surfaces.push(SurfaceOutcome {
+                surface: id,
+                outcome: FrameOutcome::Skipped(reason),
+            });
+        }
+        report.outcome = FrameOutcome::Skipped(reason);
+        Ok(())
+    }
+
+    /// Quarantines an optional feature, or fails the frame for an essential one.
+    fn fail_feature(
+        &mut self,
+        failure: FeatureFailure,
+        report: &mut FrameReport,
+    ) -> Result<(), RenderError> {
+        let Some(slot) = self.features.get_mut(failure.feature) else {
+            return Err(failure.error);
+        };
+        if slot.criticality == Criticality::Essential || failure.error.is_device_lost() {
+            return Err(RenderError::Feature {
+                feature: slot.name,
+                pass: failure.pass,
+                source: Box::new(failure.error),
+            });
+        }
+        report.warn(RenderWarning::FeatureQuarantined {
+            feature: slot.name,
+            error: failure.error.clone(),
+        });
+        slot.quarantine = Some(failure.error);
+        Ok(())
+    }
+
+    /// Stage 1: asset commands, then every feature's commands.
+    fn extract(&mut self, report: &mut FrameReport, capture: &mut Fnv) -> Result<(), RenderError> {
+        if self.pending_dropped > 0 {
+            report.warn(RenderWarning::CommandsDropped {
+                count: self.pending_dropped,
+            });
+            self.pending_dropped = 0;
+        }
+        let mut stats = ApplyStats::default();
+        let commands: Vec<AssetCommand> = self.pending.drain::<AssetCommand>().collect();
+        for command in commands {
+            self.assets
+                .apply(&mut self.device, command, &self.ids, &mut stats)?;
+        }
+        report.counters.upload_bytes = report
+            .counters
+            .upload_bytes
+            .saturating_add(stats.upload_bytes);
+        capture.u64(stats.capture.finish());
+        if stats.stale > 0 {
+            report.warn(RenderWarning::StaleId {
+                kind: "asset",
+                count: stats.stale,
+            });
+        }
+        for (kind, error) in stats.failures {
+            report.warn(RenderWarning::AssetFailed { kind, error });
+        }
+        for index in 0..self.features.len() {
+            let Some(slot) = self.features.get_mut(index) else {
+                continue;
+            };
+            if slot.quarantine.is_some() {
+                continue;
+            }
+            let result = {
+                let mut cx = ExtractContext {
+                    queues: &mut self.pending,
+                    ids: &self.ids,
+                    assets: &self.assets,
+                    report,
+                    capture,
+                    feature: slot.name,
+                };
+                let feature = &mut slot.feature;
+                guarded(|| feature.extract(&mut cx))
+            };
+            if let Err(error) = result {
+                self.fail_feature(
+                    FeatureFailure {
+                        feature: index,
+                        pass: None,
+                        error,
+                    },
+                    report,
+                )?;
+            }
+        }
+        // Commands of types no active feature drains are dropped, not kept forever.
+        let undrained = self.pending.clear();
+        if undrained > 0 {
+            report.warn(RenderWarning::CommandsDropped { count: undrained });
+        }
+        Ok(())
+    }
+
+    /// Stage 2: features prepare, views are resolved, the ring goes to the GPU.
+    fn prepare(
+        &mut self,
+        frame: FrameInfo,
+        input: &FrameInput,
+        report: &mut FrameReport,
+        capture: &mut Fnv,
+    ) -> Result<(), RenderError> {
+        self.ring.reset();
+        self.views.clear();
+        self.targets.clear();
+        for (id, entry) in self.surfaces.iter() {
+            let (w, h) = (entry.config.width, entry.config.height);
+            self.targets.push((id, w, h));
+        }
+        for index in 0..self.features.len() {
+            let Some(slot) = self.features.get_mut(index) else {
+                continue;
+            };
+            if slot.quarantine.is_some() {
+                continue;
+            }
+            let result = {
+                let mut cx = PrepareContext {
+                    device: &mut self.device,
+                    frame,
+                    input,
+                    assets: &self.assets,
+                    layouts: &self.layouts,
+                    ring: &mut self.ring,
+                    table: &mut self.table,
+                    views: &mut self.views,
+                    targets: &self.targets,
+                    report,
+                    capture,
+                    feature: slot.name,
+                };
+                let feature = &mut slot.feature;
+                guarded(|| feature.prepare(&mut cx))
+            };
+            if let Err(error) = result {
+                self.fail_feature(
+                    FeatureFailure {
+                        feature: index,
+                        pass: None,
+                        error,
+                    },
+                    report,
+                )?;
+            }
+        }
+        // The views' uniforms (group 0).
+        self.view_offsets.clear();
+        for view in &self.views {
+            let bytes = view_uniform(view, input);
+            let alloc = self.ring.write(&bytes, RingUse::Uniform)?;
+            self.view_offsets.push(alloc.offset);
+        }
+        report.counters.views = u32::try_from(self.views.len()).unwrap_or(u32::MAX);
+        // The ring to the GPU.
+        let slot = self
+            .ring_slots
+            .get_mut(frame.slot)
+            .ok_or(RenderError::invalid("frame", "slot out of range"))?;
+        if let Some(capacity) =
+            slot.ensure(&mut self.device, &self.layouts, self.ring.required())?
+        {
+            report.warn(RenderWarning::RingGrew { bytes: capacity });
+        }
+        if !self.ring.bytes().is_empty() {
+            self.device
+                .write_buffer(slot.buffer, 0, self.ring.bytes())?;
+        }
+        capture.bytes(self.ring.bytes());
+        report.counters.ring_bytes = self.ring.used();
+        report.counters.upload_bytes = report
+            .counters
+            .upload_bytes
+            .saturating_add(self.ring.used());
+        self.assets.collect_retired(&mut self.device)?;
+        Ok(())
+    }
+
+    /// Acquires every surface that can present; configures surfaces that changed.
+    fn acquire(
+        &mut self,
+        report: &mut FrameReport,
+        acquired: &mut Vec<(SurfaceId, SurfaceFrame)>,
+    ) -> Result<(), RenderError> {
+        let ids: Vec<SurfaceId> = self.surfaces.iter().map(|(id, _)| id).collect();
+        let mut skipped = None;
+        for id in ids {
+            let Some(entry) = self.surfaces.get_mut(id) else {
+                continue;
+            };
+            if entry.config.width == 0 || entry.config.height == 0 {
+                report.surfaces.push(SurfaceOutcome {
+                    surface: id,
+                    outcome: FrameOutcome::Skipped(SkipReason::Minimized),
+                });
+                skipped = Some(SkipReason::Minimized);
+                continue;
+            }
+            if entry.dirty {
+                match self
+                    .device
+                    .configure_surface(&mut entry.surface, &entry.config)
+                {
+                    Ok(()) => entry.dirty = false,
+                    Err(RhiError::Surface(error)) => {
+                        let reason = skip_reason(error);
+                        report.warn(RenderWarning::Surface {
+                            surface: id,
+                            reason,
+                        });
+                        report.surfaces.push(SurfaceOutcome {
+                            surface: id,
+                            outcome: FrameOutcome::Skipped(reason),
+                        });
+                        skipped = Some(reason);
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            match self.device.acquire_frame(&mut entry.surface) {
+                Ok(frame) => {
+                    acquired
+                        .try_reserve(1)
+                        .map_err(|_| RenderError::out_of_memory(1))?;
+                    acquired.push((id, frame));
+                }
+                Err(RhiError::Surface(error)) => {
+                    let reason = skip_reason(error);
+                    if matches!(error, SurfaceError::Outdated | SurfaceError::Lost) {
+                        // Configure again now, so the next frame can acquire.
+                        entry.dirty = self
+                            .device
+                            .configure_surface(&mut entry.surface, &entry.config)
+                            .is_err();
+                    }
+                    report.surfaces.push(SurfaceOutcome {
+                        surface: id,
+                        outcome: FrameOutcome::Skipped(reason),
+                    });
+                    skipped = Some(reason);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if acquired.is_empty()
+            && let Some(reason) = skipped
+        {
+            report.outcome = FrameOutcome::Skipped(reason);
+        }
+        Ok(())
+    }
+
+    /// Stage 4: the graph of every acquired surface and its views.
+    fn build_graph(
+        &mut self,
+        acquired: &[(SurfaceId, SurfaceFrame)],
+    ) -> Result<Result<RenderGraph, FeatureFailure>, RenderError> {
+        let mut graph = RenderGraphBuilder::new();
+        let mut output = self.table.remove::<OutputFrame>().unwrap_or_default();
+        output.pipelines.clear();
+        let output_layout = self.output.layout;
+        for (ordinal, (id, surface_frame)) in (0u32..).zip(acquired) {
+            let Some(entry) = self.surfaces.get(*id) else {
+                continue;
+            };
+            let config = entry.config;
+            let pipeline = self.output.pipeline(&mut self.device, config.format)?;
+            output.pipelines.push(pipeline);
+            graph.begin_surface(ordinal);
+            let target = graph.import_texture(
+                "surface",
+                ImportedTexture {
+                    view: surface_frame.view,
+                    desc: TextureDesc::new(config.width, config.height, config.format),
+                    usage: config.usage,
+                },
+            );
+            let mut clear = graph.raster_pass("clear");
+            let mut current = clear.write_color(target, ColorLoad::Clear(crate::LinearRgba::BLACK));
+            drop(clear);
+            // The surface's views, by order then by index.
+            let mut views: Vec<&ViewDesc> = self
+                .views
+                .iter()
+                .filter(|view| view.target() == RenderTarget::Surface(*id))
+                .collect();
+            views.sort_by_key(|view| (view.order(), view.index()));
+            for view in views {
+                graph.begin_view(Some(view.index()));
+                graph.set_feature(None);
+                let (width, height) = view.extent();
+                let color = graph.create_texture(
+                    "scene color",
+                    TextureDesc::new(width, height, SCENE_COLOR_FORMAT),
+                );
+                let depth = graph.create_texture(
+                    "scene depth",
+                    TextureDesc::new(width, height, SCENE_DEPTH_FORMAT),
+                );
+                graph.set_slot::<SceneColor>(color);
+                graph.set_slot::<SceneDepth>(depth);
+                graph.set_slot::<Output>(current);
+                let before = current;
+                for (index, slot) in self.features.iter().enumerate() {
+                    if slot.quarantine.is_some() {
+                        continue;
+                    }
+                    graph.set_feature(Some(index));
+                    let feature = &slot.feature;
+                    if let Err(error) = guarded(|| feature.build(&mut graph, view)) {
+                        self.table.insert(output);
+                        return Ok(Err(FeatureFailure {
+                            feature: index,
+                            pass: None,
+                            error,
+                        }));
+                    }
+                }
+                graph.set_feature(None);
+                current = graph.slot::<Output>()?;
+                let scene = graph.slot::<SceneColor>()?;
+                // The scene was drawn and no feature (post-processing) resolved it: the
+                // renderer's output pass does, with the view's exposure.
+                if scene.version() > 0 && current == before {
+                    let mut pass = graph.raster_pass("output");
+                    let group =
+                        pass.bind_group(output_layout, &[(0, GraphBinding::Texture(scene))]);
+                    current = pass.write_color(current, ColorLoad::Load);
+                    let viewport = view.viewport_px();
+                    pass.record(move |ctx, rp| {
+                        let frame = ctx.data::<OutputFrame>()?;
+                        let pipeline = frame.pipelines.get(ordinal as usize).copied().ok_or(
+                            RenderError::MissingFrameData {
+                                type_name: "OutputFrame",
+                            },
+                        )?;
+                        let (view_group, offset) = ctx.view_bind_group();
+                        rp.set_pipeline(pipeline);
+                        rp.set_bind_group(0, view_group, &[offset]);
+                        rp.set_bind_group(1, ctx.bind_group(group)?, &[]);
+                        let [x, y, w, h] = viewport;
+                        rp.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
+                        rp.draw(0..3, 0..1);
+                        Ok(())
+                    });
+                }
+            }
+        }
+        self.table.insert(output);
+        Ok(match graph.compile_attributed() {
+            Ok(graph) => Ok(graph),
+            Err((error, Some(feature))) => Err(FeatureFailure {
+                feature,
+                pass: None,
+                error: error.into(),
+            }),
+            Err((error, None)) => return Err(error.into()),
+        })
+    }
+
+    /// Stage 5: physical resources, bind groups and the recording of every live pass.
+    fn record(
+        &mut self,
+        frame: FrameInfo,
+        input: &FrameInput,
+        graph: &RenderGraph,
+    ) -> Result<Result<Vec<CommandBuffer>, FeatureFailure>, RenderError> {
+        let now = self.frames;
+        for pooled in &mut self.pooled_textures {
+            pooled.taken = false;
+        }
+        for pooled in &mut self.pooled_buffers {
+            pooled.taken = false;
+        }
+        let builder = &graph.builder;
+        let mut textures: Vec<Option<TextureView>> = Vec::with_capacity(builder.textures.len());
+        for (index, resource) in builder.textures.iter().enumerate() {
+            if !graph.is_live_texture(index) {
+                textures.push(None);
+                continue;
+            }
+            let view = match resource.origin {
+                Origin::Imported(imported) => imported.view,
+                Origin::Transient => {
+                    self.transient_texture(resource.desc, resource.usage, resource.name, now)?
+                }
+            };
+            textures.push(Some(view));
+        }
+        let mut buffers: Vec<Option<Buffer>> = Vec::with_capacity(builder.buffers.len());
+        for (index, resource) in builder.buffers.iter().enumerate() {
+            if !graph.is_live_buffer(index) {
+                buffers.push(None);
+                continue;
+            }
+            let buffer = match resource.origin {
+                Origin::Imported((buffer, _)) => buffer,
+                Origin::Transient => {
+                    self.transient_buffer(resource.desc.size, resource.usage, resource.name, now)?
+                }
+            };
+            buffers.push(Some(buffer));
+        }
+        let ring_slot = self
+            .ring_slots
+            .get(frame.slot)
+            .ok_or(RenderError::invalid("frame", "slot out of range"))?;
+        let ring = RingBindings {
+            buffer: ring_slot.buffer,
+            view_group: ring_slot.view_group,
+            draw_group: ring_slot.draw_group,
+        };
+        let mut command_buffers = Vec::with_capacity(graph.order_indices().len());
+        for &index in graph.order_indices() {
+            let Some(pass) = builder.passes.get(index) else {
+                continue;
+            };
+            let mut groups = Vec::with_capacity(pass.bind_groups.len());
+            for decl in &pass.bind_groups {
+                groups.push(self.bind_group(
+                    decl.layout,
+                    &decl.entries,
+                    &textures,
+                    &buffers,
+                    now,
+                )?);
+            }
+            let view = pass.view.and_then(|v| self.views.get(v.0 as usize));
+            let view_offset = pass
+                .view
+                .and_then(|v| self.view_offsets.get(v.0 as usize).copied())
+                .unwrap_or(0);
+            let ctx = PassContext {
+                name: pass.name,
+                view,
+                view_offset,
+                input,
+                frame: &self.table,
+                textures: &textures,
+                buffers: &buffers,
+                bind_groups: &groups,
+                ring,
+            };
+            let label = pass_label(pass);
+            let mut encoder = CommandEncoder::new(Some(pass.name));
+            let result = guarded(|| record_pass(pass, &ctx, &textures, &mut encoder));
+            if let Err(error) = result {
+                return Ok(Err(match pass.feature {
+                    Some(feature) => FeatureFailure {
+                        feature,
+                        pass: Some(label),
+                        error,
+                    },
+                    None => return Err(error),
+                }));
+            }
+            command_buffers.push(encoder.finish());
+        }
+        Ok(Ok(command_buffers))
+    }
+
+    fn transient_texture(
+        &mut self,
+        desc: TextureDesc,
+        usage: TextureUsages,
+        name: &'static str,
+        now: u64,
+    ) -> Result<TextureView, RenderError> {
+        if let Some(pooled) = self
+            .pooled_textures
+            .iter_mut()
+            .find(|p| !p.taken && p.desc == desc && p.usage == usage)
+        {
+            pooled.taken = true;
+            pooled.last_used = now;
+            return Ok(pooled.view);
+        }
+        let texture = self.device.create_texture(&TextureDescriptor {
+            label: Some(name),
+            size: Extent3d {
+                width: desc.width,
+                height: desc.height,
+                depth_or_array_layers: 1,
+            },
+            format: desc.format,
+            usage,
+            ..TextureDescriptor::default()
+        })?;
+        let view = match self
+            .device
+            .create_texture_view(texture, &TextureViewDescriptor::default())
+        {
+            Ok(view) => view,
+            Err(error) => {
+                let _ = self.device.destroy_texture(texture);
+                return Err(error.into());
+            }
+        };
+        self.pooled_textures
+            .try_reserve(1)
+            .map_err(|_| RenderError::out_of_memory(1))?;
+        self.pooled_textures.push(PooledTexture {
+            desc,
+            usage,
+            texture,
+            view,
+            last_used: now,
+            taken: true,
+        });
+        Ok(view)
+    }
+
+    fn transient_buffer(
+        &mut self,
+        size: u64,
+        usage: BufferUsages,
+        name: &'static str,
+        now: u64,
+    ) -> Result<Buffer, RenderError> {
+        if let Some(pooled) = self
+            .pooled_buffers
+            .iter_mut()
+            .find(|p| !p.taken && p.size == size && p.usage == usage)
+        {
+            pooled.taken = true;
+            pooled.last_used = now;
+            return Ok(pooled.buffer);
+        }
+        let buffer = self.device.create_buffer(&BufferDescriptor {
+            label: Some(name),
+            size,
+            usage,
+        })?;
+        self.pooled_buffers
+            .try_reserve(1)
+            .map_err(|_| RenderError::out_of_memory(1))?;
+        self.pooled_buffers.push(PooledBuffer {
+            size,
+            usage,
+            buffer,
+            last_used: now,
+            taken: true,
+        });
+        Ok(buffer)
+    }
+
+    fn bind_group(
+        &mut self,
+        layout: BindGroupLayout,
+        entries: &[(u32, GraphBinding)],
+        textures: &[Option<TextureView>],
+        buffers: &[Option<Buffer>],
+        now: u64,
+    ) -> Result<BindGroup, RenderError> {
+        let mut resolved = Vec::with_capacity(entries.len());
+        for &(binding, resource) in entries {
+            let resource = match resource {
+                GraphBinding::Texture(texture) => BindingResource::TextureView(
+                    textures
+                        .get(graph_index_texture(texture))
+                        .copied()
+                        .flatten()
+                        .ok_or(RenderError::invalid("bind group", "texture not live"))?,
+                ),
+                GraphBinding::Buffer(buffer) => BindingResource::Buffer(BufferBinding {
+                    buffer: buffers
+                        .get(graph_index_buffer(buffer))
+                        .copied()
+                        .flatten()
+                        .ok_or(RenderError::invalid("bind group", "buffer not live"))?,
+                    offset: 0,
+                    size: None,
+                }),
+                GraphBinding::ExternalTexture(view) => BindingResource::TextureView(view),
+                GraphBinding::ExternalBuffer(binding) => BindingResource::Buffer(binding),
+                GraphBinding::Sampler(sampler) => BindingResource::Sampler(sampler),
+            };
+            resolved.push(BindGroupEntry { binding, resource });
+        }
+        if let Some(cached) = self
+            .bind_groups
+            .iter_mut()
+            .find(|c| c.layout == layout && c.entries == resolved)
+        {
+            cached.last_used = now;
+            return Ok(cached.group);
+        }
+        let group = self.device.create_bind_group(
+            layout,
+            &BindGroupDescriptor {
+                label: Some("pragma graph bind group"),
+                entries: &resolved,
+            },
+        )?;
+        self.bind_groups
+            .try_reserve(1)
+            .map_err(|_| RenderError::out_of_memory(1))?;
+        self.bind_groups.push(CachedGroup {
+            layout,
+            entries: resolved,
+            group,
+            last_used: now,
+        });
+        Ok(group)
+    }
+
+    /// Destroys transient resources and bind groups unused for a while, dependents first.
+    fn evict(&mut self) {
+        let now = self.frames;
+        let stale = |last_used: u64| now.saturating_sub(last_used) > EVICT_AFTER_FRAMES;
+        let device = &mut self.device;
+        self.bind_groups.retain(|cached| {
+            if stale(cached.last_used) {
+                let _ = device.destroy_bind_group(cached.group);
+                false
+            } else {
+                true
+            }
+        });
+        let bind_groups = &self.bind_groups;
+        self.pooled_textures.retain(|pooled| {
+            let pinned = bind_groups.iter().any(|c| {
+                c.entries
+                    .iter()
+                    .any(|e| e.resource == BindingResource::TextureView(pooled.view))
+            });
+            if stale(pooled.last_used) && !pinned {
+                let _ = device.destroy_texture_view(pooled.view);
+                let _ = device.destroy_texture(pooled.texture);
+                false
+            } else {
+                true
+            }
+        });
+        self.pooled_buffers.retain(|pooled| {
+            if stale(pooled.last_used) {
+                let _ = device.destroy_buffer(pooled.buffer);
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+
+fn graph_index_texture(texture: crate::GraphTexture) -> usize {
+    texture.index as usize
+}
+
+fn graph_index_buffer(buffer: crate::GraphBuffer) -> usize {
+    buffer.index as usize
+}
+
+fn skip_reason(error: SurfaceError) -> SkipReason {
+    match error {
+        SurfaceError::Outdated => SkipReason::Resized,
+        SurfaceError::Timeout => SkipReason::Timeout,
+        SurfaceError::Occluded => SkipReason::Occluded,
+        _ => SkipReason::SurfaceLost,
+    }
+}
+
+/// Records one pass into `encoder`.
+fn record_pass(
+    pass: &crate::graph::PassDecl,
+    ctx: &PassContext<'_>,
+    textures: &[Option<TextureView>],
+    encoder: &mut CommandEncoder,
+) -> Result<(), RenderError> {
+    match (&pass.recorder, pass.kind) {
+        (Recorder::Compute(record), _) => {
+            let mut compute = encoder.begin_compute_pass(&ComputePassDescriptor {
+                label: Some(pass.name),
+            });
+            record(ctx, &mut compute)
+        }
+        (Recorder::Transfer(record), _) => record(ctx, encoder),
+        (Recorder::None, PassKind::Compute | PassKind::Transfer) => Ok(()),
+        (recorder @ (Recorder::Raster(_) | Recorder::None), _) => {
+            let missing = || RenderError::invalid("render pass", "attachment not live");
+            let mut colors = Vec::with_capacity(pass.colors.len());
+            for target in &pass.colors {
+                let view = textures
+                    .get(target.texture as usize)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(missing)?;
+                let load = match target.load {
+                    ColorLoad::Clear(color) => LoadOp::Clear(rhi_color(color)),
+                    ColorLoad::Load => LoadOp::Load,
+                };
+                colors.push(Some(RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: Operations {
+                        load,
+                        store: StoreOp::Store,
+                    },
+                }));
+            }
+            let depth = match &pass.depth {
+                Some(target) => {
+                    let view = textures
+                        .get(target.texture as usize)
+                        .copied()
+                        .flatten()
+                        .ok_or_else(missing)?;
+                    Some(RenderPassDepthStencilAttachment {
+                        view,
+                        depth_ops: target.load.map(|load| Operations {
+                            load: match load {
+                                DepthLoad::Clear(value) => LoadOp::Clear(value),
+                                DepthLoad::Load => LoadOp::Load,
+                            },
+                            store: StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    })
+                }
+                None => None,
+            };
+            let mut render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some(pass.name),
+                color_attachments: &colors,
+                depth_stencil_attachment: depth,
+            });
+            match recorder {
+                Recorder::Raster(record) => record(ctx, &mut render_pass),
+                _ => Ok(()),
+            }
+        }
+    }
+}

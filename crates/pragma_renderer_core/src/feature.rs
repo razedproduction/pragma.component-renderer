@@ -1,0 +1,309 @@
+//! Render features: the extension point (DECISIONS.md #13).
+
+use pragma_rhi::{Device, FrameInfo, ShaderModule};
+
+use crate::capture::Fnv;
+use crate::commands::Queues;
+use crate::{
+    Assets, BindLayouts, FrameCounters, FrameInput, FrameReport, FrameTable, IdSpace, RenderError,
+    RenderGraphBuilder, RenderTarget, RenderWarning, Ring, ShaderLibrary, ViewDesc, ViewIndex,
+};
+
+/// What a feature's failure does to the frame (DECISIONS.md #15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Criticality {
+    /// A frame without the feature is useless: its failure fails the frame with
+    /// [`RenderError::Feature`].
+    Essential,
+    /// The frame is better with it: its failure quarantines it, its slots fall back, the frame
+    /// renders without it and the report says why.
+    Optional,
+}
+
+/// A rendering technique: the built-in 3D and debug paths and any third-party technique alike
+/// (DECISIONS.md #13). Features are trait objects in an ordered list given to the
+/// [`Renderer`](crate::Renderer); they meet only on blackboard slots and the bind group
+/// convention, and are called a few times per frame — never per draw.
+///
+/// The stages (architecture §3): `extract` drains the feature's commands into its persistent
+/// state, `prepare` turns that state into this frame's GPU data and views, `build` declares the
+/// passes of one view. A panic in any of them, or in a pass closure, is caught and treated as
+/// the feature's failure.
+///
+/// ```
+/// use pragma_renderer_core::{
+///     ColorLoad, Criticality, InitContext, LinearRgba, PrepareContext, RenderError,
+///     RenderFeature, RenderGraphBuilder, SceneColor, ViewDesc,
+/// };
+///
+/// /// Clears the scene to a color — the smallest useful feature.
+/// struct Clear(LinearRgba);
+///
+/// impl RenderFeature for Clear {
+///     fn name(&self) -> &'static str {
+///         "clear"
+///     }
+///     fn criticality(&self) -> Criticality {
+///         Criticality::Optional
+///     }
+///     fn init(&mut self, _cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+///         Ok(())
+///     }
+///     fn prepare(&mut self, _cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+///         Ok(())
+///     }
+///     fn build(&self, graph: &mut RenderGraphBuilder, _view: &ViewDesc) -> Result<(), RenderError> {
+///         let color = graph.slot::<SceneColor>()?;
+///         let mut pass = graph.raster_pass("clear");
+///         let color = pass.write_color(color, ColorLoad::Clear(self.0));
+///         pass.record(|_ctx, _pass| Ok(()));
+///         graph.set_slot::<SceneColor>(color);
+///         Ok(())
+///     }
+/// }
+/// ```
+pub trait RenderFeature: Send + 'static {
+    /// The feature's stable name (diagnostics, quarantine, [`Renderer::retry_feature`]).
+    ///
+    /// [`Renderer::retry_feature`]: crate::Renderer::retry_feature
+    fn name(&self) -> &'static str;
+
+    /// Whether a failure fails the frame or quarantines the feature.
+    fn criticality(&self) -> Criticality;
+
+    /// Shaders, layouts, pipelines, persistent GPU data. Called once with the device, and again
+    /// when the device is recovered.
+    ///
+    /// # Errors
+    ///
+    /// Any [`RenderError`]: an optional feature is quarantined, an essential one fails
+    /// [`Renderer::new`](crate::Renderer::new).
+    fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError>;
+
+    /// Applies this feature's commands to its persistent state (stage 1).
+    ///
+    /// # Errors
+    ///
+    /// Any [`RenderError`].
+    fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
+        let _ = cx;
+        Ok(())
+    }
+
+    /// This frame's GPU data and views (stage 2): ring allocations, frame-table entries,
+    /// `add_view`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`RenderError`].
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError>;
+
+    /// Declares the passes of `view` (stage 4). Called for every view of the frame; a
+    /// feature that has nothing to draw in a view adds nothing.
+    ///
+    /// # Errors
+    ///
+    /// Any [`RenderError`]; graph misuse is reported by the graph's compilation instead.
+    fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError>;
+}
+
+/// What [`RenderFeature::init`] gets: the device, the shader library and the renderer's layouts.
+#[derive(Debug)]
+pub struct InitContext<'a> {
+    pub(crate) device: &'a mut Device,
+    pub(crate) shaders: &'a mut ShaderLibrary,
+    pub(crate) layouts: &'a BindLayouts,
+    pub(crate) assets: &'a Assets,
+}
+
+impl InitContext<'_> {
+    /// The device.
+    pub fn device(&mut self) -> &mut Device {
+        self.device
+    }
+
+    /// The shader library, to add the feature's modules.
+    pub fn shaders(&mut self) -> &mut ShaderLibrary {
+        self.shaders
+    }
+
+    /// Composes module `name` and creates its shader module.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::Shader`] with the original module and line.
+    pub fn shader_module(&mut self, name: &str) -> Result<ShaderModule, RenderError> {
+        self.shaders.create_module(self.device, name)
+    }
+
+    /// The layouts of the renderer-owned groups 0 and 3.
+    #[must_use]
+    pub const fn layouts(&self) -> &BindLayouts {
+        self.layouts
+    }
+
+    /// The assets (fallback textures, shared samplers).
+    #[must_use]
+    pub const fn assets(&self) -> &Assets {
+        self.assets
+    }
+}
+
+/// What [`RenderFeature::extract`] gets: the frame's commands.
+#[derive(Debug)]
+pub struct ExtractContext<'a> {
+    pub(crate) queues: &'a mut Queues,
+    pub(crate) ids: &'a IdSpace,
+    pub(crate) assets: &'a Assets,
+    pub(crate) report: &'a mut FrameReport,
+    pub(crate) capture: &'a mut Fnv,
+    pub(crate) feature: &'static str,
+}
+
+impl ExtractContext<'_> {
+    /// Drains the applied commands of type `C`, in recording order.
+    pub fn commands<C: Send + 'static>(&mut self) -> impl Iterator<Item = C> + '_ {
+        self.queues.drain::<C>()
+    }
+
+    /// The renderer's id space, to release the ids of removed objects.
+    #[must_use]
+    pub const fn ids(&self) -> &IdSpace {
+        self.ids
+    }
+
+    /// The assets, as of this frame's asset commands.
+    #[must_use]
+    pub const fn assets(&self) -> &Assets {
+        self.assets
+    }
+
+    /// Reports a degradation.
+    pub fn warn(&mut self, message: impl Into<String>) {
+        let feature = self.feature;
+        self.report.warn(RenderWarning::Feature {
+            feature,
+            message: message.into(),
+        });
+    }
+
+    /// Reports `count` commands that named an id that is not live.
+    pub fn stale_ids(&mut self, kind: &'static str, count: u32) {
+        if count > 0 {
+            self.report.warn(RenderWarning::StaleId { kind, count });
+        }
+    }
+
+    /// Feeds bytes that define the frame into its capture hash (architecture §15).
+    pub fn capture(&mut self, bytes: &[u8]) {
+        self.capture.bytes(bytes);
+    }
+}
+
+/// What [`RenderFeature::prepare`] gets: the device, the frame, the ring, the frame table and
+/// the views.
+#[derive(Debug)]
+pub struct PrepareContext<'a> {
+    pub(crate) device: &'a mut Device,
+    pub(crate) frame: FrameInfo,
+    pub(crate) input: &'a FrameInput,
+    pub(crate) assets: &'a Assets,
+    pub(crate) layouts: &'a BindLayouts,
+    pub(crate) ring: &'a mut Ring,
+    pub(crate) table: &'a mut FrameTable,
+    pub(crate) views: &'a mut Vec<ViewDesc>,
+    pub(crate) targets: &'a [(crate::SurfaceId, u32, u32)],
+    pub(crate) report: &'a mut FrameReport,
+    pub(crate) capture: &'a mut Fnv,
+    pub(crate) feature: &'static str,
+}
+
+impl PrepareContext<'_> {
+    /// The device: persistent GPU data (feature-owned uniform buffers, bind groups).
+    pub fn device(&mut self) -> &mut Device {
+        self.device
+    }
+
+    /// The device's frame: its slot picks [`PerFrame`](pragma_rhi::PerFrame) resources.
+    #[must_use]
+    pub const fn frame(&self) -> FrameInfo {
+        self.frame
+    }
+
+    /// The frame's inputs.
+    #[must_use]
+    pub const fn input(&self) -> &FrameInput {
+        self.input
+    }
+
+    /// The assets.
+    #[must_use]
+    pub const fn assets(&self) -> &Assets {
+        self.assets
+    }
+
+    /// The layouts of the renderer-owned groups 0 and 3.
+    #[must_use]
+    pub const fn layouts(&self) -> &BindLayouts {
+        self.layouts
+    }
+
+    /// The per-frame ring: per-draw data, dynamic uniforms, vertex data.
+    pub fn ring(&mut self) -> &mut Ring {
+        self.ring
+    }
+
+    /// The frame table, read by pass closures.
+    pub fn table(&mut self) -> &mut FrameTable {
+        self.table
+    }
+
+    /// The size in pixels of `target`, or `None` when it does not exist or is minimized.
+    #[must_use]
+    pub fn target_size(&self, target: RenderTarget) -> Option<(u32, u32)> {
+        let RenderTarget::Surface(surface) = target;
+        self.targets
+            .iter()
+            .find(|(id, w, h)| *id == surface && *w > 0 && *h > 0)
+            .map(|&(_, w, h)| (w, h))
+    }
+
+    /// Adds a view to the frame; every feature's `build` is called for it. Views of targets
+    /// that do not exist or are minimized are dropped (`None`).
+    pub fn add_view(&mut self, mut view: ViewDesc) -> Option<ViewIndex> {
+        let size = self.target_size(view.target())?;
+        let index = ViewIndex(u32::try_from(self.views.len()).ok()?);
+        view.resolve(index, size);
+        if view.extent().0 == 0 || view.extent().1 == 0 || self.views.try_reserve(1).is_err() {
+            return None;
+        }
+        self.views.push(view);
+        Some(index)
+    }
+
+    /// The frame's views so far.
+    #[must_use]
+    pub fn views(&self) -> &[ViewDesc] {
+        self.views
+    }
+
+    /// The frame's counters, to add this feature's draws and instances.
+    pub fn counters(&mut self) -> &mut FrameCounters {
+        &mut self.report.counters
+    }
+
+    /// Reports a degradation.
+    pub fn warn(&mut self, message: impl Into<String>) {
+        let feature = self.feature;
+        self.report.warn(RenderWarning::Feature {
+            feature,
+            message: message.into(),
+        });
+    }
+
+    /// Feeds bytes that define the frame (the feature's draw stream) into its capture hash.
+    pub fn capture(&mut self, bytes: &[u8]) {
+        self.capture.bytes(bytes);
+    }
+}

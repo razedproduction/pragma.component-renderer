@@ -1,0 +1,284 @@
+//! Scene and asset commands: the only way into the renderer (DECISIONS.md #11, #30).
+
+use std::any::{Any, TypeId};
+use std::fmt;
+
+use crate::assets::AssetCommand;
+use crate::{IdSpace, ImageData, MaterialDesc, MaterialId, MeshData, MeshId, ObjectId, TextureId};
+
+type Append = fn(&mut (dyn Any + Send), Box<dyn Any + Send>);
+
+struct Queue {
+    type_id: TypeId,
+    type_name: &'static str,
+    items: Box<dyn Any + Send>,
+    len: fn(&(dyn Any + Send)) -> usize,
+    clear: fn(&mut (dyn Any + Send)),
+    append: Append,
+}
+
+fn append_vec<C: Send + 'static>(dst: &mut (dyn Any + Send), src: Box<dyn Any + Send>) {
+    if let (Some(dst), Ok(mut src)) = (dst.downcast_mut::<Vec<C>>(), src.downcast::<Vec<C>>())
+        && dst.try_reserve(src.len()).is_ok()
+    {
+        dst.append(&mut src);
+    }
+}
+
+fn len_vec<C: Send + 'static>(items: &(dyn Any + Send)) -> usize {
+    items.downcast_ref::<Vec<C>>().map_or(0, Vec::len)
+}
+
+fn clear_vec<C: Send + 'static>(items: &mut (dyn Any + Send)) {
+    if let Some(items) = items.downcast_mut::<Vec<C>>() {
+        items.clear();
+    }
+}
+
+/// Commands of every kind, one queue per command type, each in recording order.
+#[derive(Default)]
+pub(crate) struct Queues {
+    queues: Vec<Queue>,
+}
+
+impl fmt::Debug for Queues {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map()
+            .entries(
+                self.queues
+                    .iter()
+                    .map(|q| (q.type_name, (q.len)(q.items.as_ref()))),
+            )
+            .finish()
+    }
+}
+
+impl Queues {
+    fn queue_mut<C: Send + 'static>(&mut self) -> Option<&mut Vec<C>> {
+        let type_id = TypeId::of::<C>();
+        let index = match self.queues.iter().position(|q| q.type_id == type_id) {
+            Some(index) => index,
+            None => {
+                self.queues.try_reserve(1).ok()?;
+                self.queues.push(Queue {
+                    type_id,
+                    type_name: std::any::type_name::<C>(),
+                    items: Box::new(Vec::<C>::new()),
+                    len: len_vec::<C>,
+                    clear: clear_vec::<C>,
+                    append: append_vec::<C>,
+                });
+                self.queues.len().checked_sub(1)?
+            }
+        };
+        self.queues.get_mut(index)?.items.downcast_mut::<Vec<C>>()
+    }
+
+    /// Pushes `command`; returns `false` when the queue could not grow (out of memory).
+    pub(crate) fn push<C: Send + 'static>(&mut self, command: C) -> bool {
+        let Some(queue) = self.queue_mut::<C>() else {
+            return false;
+        };
+        if queue.try_reserve(1).is_err() {
+            return false;
+        }
+        queue.push(command);
+        true
+    }
+
+    /// Moves every queue of `other` behind the matching one here.
+    pub(crate) fn append(&mut self, other: Self) {
+        for queue in other.queues {
+            match self.queues.iter_mut().find(|q| q.type_id == queue.type_id) {
+                Some(mine) => (mine.append)(mine.items.as_mut(), queue.items),
+                None => {
+                    if self.queues.try_reserve(1).is_ok() {
+                        self.queues.push(queue);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drains the commands of type `C`, keeping the queue's memory.
+    pub(crate) fn drain<C: Send + 'static>(&mut self) -> impl Iterator<Item = C> + '_ {
+        let type_id = TypeId::of::<C>();
+        self.queues
+            .iter_mut()
+            .find(|q| q.type_id == type_id)
+            .and_then(|q| q.items.downcast_mut::<Vec<C>>())
+            .map(|queue| queue.drain(..))
+            .into_iter()
+            .flatten()
+    }
+
+    /// Drops every command no feature drained, keeping the queues' memory; returns how many.
+    pub(crate) fn clear(&mut self) -> usize {
+        let len = self.len();
+        for queue in &mut self.queues {
+            (queue.clear)(queue.items.as_mut());
+        }
+        len
+    }
+
+    /// The number of commands of every type.
+    pub(crate) fn len(&self) -> usize {
+        self.queues
+            .iter()
+            .map(|q| (q.len)(q.items.as_ref()))
+            .fold(0, usize::saturating_add)
+    }
+}
+
+/// A batch of scene and asset commands: plain data, `Send`, filled on any thread and handed to
+/// [`Renderer::apply`](crate::Renderer::apply) (DECISIONS.md #11, #30).
+///
+/// Ids are **reserved when a command is recorded**, so the caller holds a valid id at once — a
+/// level loader creates meshes and the objects that use them in one batch, and the simulation of
+/// frame N+1 fills a new batch while frame N renders (pipelined rendering). Commands are applied
+/// at the next frame's extract stage, each kind in recording order.
+///
+/// The core records asset commands; features add their own command types (the 3D scene's
+/// spawn / update / despawn of mesh instances, cameras and lights) with [`push`](Self::push),
+/// usually behind an extension trait, and drain them in
+/// [`RenderFeature::extract`](crate::RenderFeature::extract).
+///
+/// ```
+/// use pragma_renderer_core::{IdSpace, ImageData, ImageFormat, MaterialDesc, SceneCommands};
+///
+/// let ids = IdSpace::new();
+/// let mut commands = SceneCommands::new(&ids);
+/// let texture = commands.add_texture(ImageData::new(ImageFormat::Rgba8UnormSrgb, 1, 1, vec![255; 4])?);
+/// let material = commands.add_material(MaterialDesc {
+///     base_color_texture: Some(texture),
+///     ..MaterialDesc::default()
+/// });
+/// commands.remove_material(material);
+/// assert_eq!(commands.len(), 3);
+/// # Ok::<(), pragma_renderer_core::AssetError>(())
+/// ```
+pub struct SceneCommands {
+    ids: IdSpace,
+    queues: Queues,
+    dropped: usize,
+}
+
+impl fmt::Debug for SceneCommands {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SceneCommands")
+            .field("queues", &self.queues)
+            .field("dropped", &self.dropped)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SceneCommands {
+    /// An empty batch reserving ids from `ids` — the renderer's
+    /// ([`Renderer::ids`](crate::Renderer::ids)), or [`Renderer::commands`](crate::Renderer::commands)
+    /// directly.
+    #[must_use]
+    pub fn new(ids: &IdSpace) -> Self {
+        Self {
+            ids: ids.clone(),
+            queues: Queues::default(),
+            dropped: 0,
+        }
+    }
+
+    /// The id space this batch reserves from.
+    #[must_use]
+    pub const fn ids(&self) -> &IdSpace {
+        &self.ids
+    }
+
+    /// Reserves an id of a feature's object kind.
+    #[must_use]
+    pub fn reserve<I: ObjectId>(&self) -> I {
+        self.ids.reserve()
+    }
+
+    /// Records a feature's command. Commands of one type are applied in recording order.
+    pub fn push<C: Send + 'static>(&mut self, command: C) {
+        if !self.queues.push(command) {
+            self.dropped = self.dropped.saturating_add(1);
+        }
+    }
+
+    /// The number of recorded commands.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.queues.len()
+    }
+
+    /// Whether no command was recorded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Commands that were dropped because a queue could not grow (out of memory); reported
+    /// when the batch is applied.
+    #[must_use]
+    pub const fn dropped(&self) -> usize {
+        self.dropped
+    }
+
+    pub(crate) fn into_parts(self) -> (IdSpace, Queues, usize) {
+        (self.ids, self.queues, self.dropped)
+    }
+
+    /// Adds a mesh; it is uploaded at the next extract and drawn once ready.
+    #[must_use = "the id is the only way to use the mesh"]
+    pub fn add_mesh(&mut self, data: MeshData) -> MeshId {
+        let id = self.ids.reserve();
+        self.push(AssetCommand::Mesh(id, Box::new(data)));
+        id
+    }
+
+    /// Replaces the data of `mesh` in place: the id stays, objects using it draw the new data
+    /// from the frame it is ready (DECISIONS.md #30).
+    pub fn replace_mesh(&mut self, mesh: MeshId, data: MeshData) {
+        self.push(AssetCommand::Mesh(mesh, Box::new(data)));
+    }
+
+    /// Removes `mesh`; objects still using it are not drawn.
+    pub fn remove_mesh(&mut self, mesh: MeshId) {
+        self.push(AssetCommand::RemoveMesh(mesh));
+    }
+
+    /// Adds a texture.
+    #[must_use = "the id is the only way to use the texture"]
+    pub fn add_texture(&mut self, data: ImageData) -> TextureId {
+        let id = self.ids.reserve();
+        self.push(AssetCommand::Texture(id, Box::new(data)));
+        id
+    }
+
+    /// Replaces the data of `texture` in place.
+    pub fn replace_texture(&mut self, texture: TextureId, data: ImageData) {
+        self.push(AssetCommand::Texture(texture, Box::new(data)));
+    }
+
+    /// Removes `texture`; materials still using it show the missing-texture fallback.
+    pub fn remove_texture(&mut self, texture: TextureId) {
+        self.push(AssetCommand::RemoveTexture(texture));
+    }
+
+    /// Adds a material.
+    #[must_use = "the id is the only way to use the material"]
+    pub fn add_material(&mut self, desc: MaterialDesc) -> MaterialId {
+        let id = self.ids.reserve();
+        self.push(AssetCommand::Material(id, desc));
+        id
+    }
+
+    /// Replaces the parameters of `material` in place.
+    pub fn replace_material(&mut self, material: MaterialId, desc: MaterialDesc) {
+        self.push(AssetCommand::Material(material, desc));
+    }
+
+    /// Removes `material`; objects still using it are not drawn.
+    pub fn remove_material(&mut self, material: MaterialId) {
+        self.push(AssetCommand::RemoveMaterial(material));
+    }
+}

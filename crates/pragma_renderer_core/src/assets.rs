@@ -1,0 +1,1059 @@
+//! Assets as decoded, validated data: meshes, images, materials; their GPU copies.
+
+use pragma_math::{Vec2, Vec3};
+use pragma_rhi::{
+    AddressMode, Buffer, BufferDescriptor, BufferUsages, Device, Extent3d, FilterMode, IndexFormat,
+    Sampler, SamplerDescriptor, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture,
+    TextureDescriptor, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
+    VertexAttribute, VertexFormat,
+};
+
+use crate::{IdTable, LinearRgba, MaterialId, MeshId, RenderError, TextureId};
+
+/// Why asset data failed validation. Data is validated when it is built ([`MeshData::new`],
+/// [`ImageData::new`]), so a command that carries it cannot fail later for its content.
+///
+/// ```
+/// use pragma_renderer_core::{AssetError, MeshData};
+/// use pragma_renderer_core::pragma_math::Vec3;
+///
+/// let result = MeshData::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0, 1, 3]);
+/// assert!(matches!(result, Err(AssetError::IndexOutOfRange { index: 3, vertices: 3, .. })));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum AssetError {
+    /// A mesh without vertices or triangles.
+    #[error("the mesh has no {0}")]
+    Empty(&'static str),
+    /// The index count is not a multiple of three.
+    #[error("{0} indices do not form whole triangles")]
+    PartialTriangle(usize),
+    /// An index names a vertex that does not exist.
+    #[error("index {index} is out of range of {vertices} vertices")]
+    #[non_exhaustive]
+    IndexOutOfRange {
+        /// The index.
+        index: u32,
+        /// The vertex count.
+        vertices: usize,
+    },
+    /// A per-vertex attribute has another length than the positions.
+    #[error("{attribute} has {len} values for {vertices} vertices")]
+    #[non_exhaustive]
+    AttributeLength {
+        /// The attribute.
+        attribute: &'static str,
+        /// Its length.
+        len: usize,
+        /// The vertex count.
+        vertices: usize,
+    },
+    /// A value is NaN or infinite.
+    #[error("{0} contains a value that is not finite")]
+    NotFinite(&'static str),
+    /// More vertices than 32-bit indices can name.
+    #[error("{0} vertices exceed the 32-bit index range")]
+    TooManyVertices(usize),
+    /// An image with a zero or too large extent or mip count.
+    #[error("invalid image extent {width}x{height} with {mip_levels} mip levels")]
+    #[non_exhaustive]
+    ImageExtent {
+        /// The width.
+        width: u32,
+        /// The height.
+        height: u32,
+        /// The mip level count.
+        mip_levels: u32,
+    },
+    /// The image's bytes do not match its format, extent and mip levels.
+    #[error("the image has {actual} bytes, {expected} expected")]
+    #[non_exhaustive]
+    ImageSize {
+        /// The bytes needed.
+        expected: u64,
+        /// The bytes given.
+        actual: u64,
+    },
+}
+
+/// Mesh data: positions, optional normals and texture coordinates, triangle indices —
+/// validated when built (DECISIONS.md #14, architecture §11). Decoding files is the engine's.
+///
+/// Missing normals are computed (area-weighted, smooth); missing texture coordinates are zero.
+///
+/// ```
+/// use pragma_renderer_core::MeshData;
+/// use pragma_renderer_core::pragma_math::Vec3;
+///
+/// let triangle = MeshData::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0, 1, 2])?;
+/// assert_eq!(triangle.triangle_count(), 1);
+/// assert_eq!(triangle.normals()[0], Vec3::Z); // counter-clockwise faces +Z
+/// assert_eq!(triangle.bounds(), (Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0)));
+/// # Ok::<(), pragma_renderer_core::AssetError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshData {
+    positions: Vec<Vec3>,
+    normals: Vec<Vec3>,
+    uvs: Vec<Vec2>,
+    indices: Vec<u32>,
+    min: Vec3,
+    max: Vec3,
+}
+
+impl MeshData {
+    /// A mesh of `positions` and counter-clockwise triangles `indices`; normals are computed.
+    ///
+    /// # Errors
+    ///
+    /// [`AssetError`] when there are no vertices or triangles, an index is out of range, the
+    /// index count is not a multiple of 3, or a position is not finite.
+    pub fn new(positions: Vec<Vec3>, indices: Vec<u32>) -> Result<Self, AssetError> {
+        if positions.is_empty() {
+            return Err(AssetError::Empty("vertices"));
+        }
+        if indices.is_empty() {
+            return Err(AssetError::Empty("triangles"));
+        }
+        if u32::try_from(positions.len()).is_err() {
+            return Err(AssetError::TooManyVertices(positions.len()));
+        }
+        if !indices.len().is_multiple_of(3) {
+            return Err(AssetError::PartialTriangle(indices.len()));
+        }
+        if let Some(&index) = indices.iter().find(|&&i| i as usize >= positions.len()) {
+            return Err(AssetError::IndexOutOfRange {
+                index,
+                vertices: positions.len(),
+            });
+        }
+        if !positions.iter().all(|p| p.is_finite()) {
+            return Err(AssetError::NotFinite("positions"));
+        }
+        let (min, max) = positions.iter().fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(min, max), p| (min.min(*p), max.max(*p)),
+        );
+        let normals = smooth_normals(&positions, &indices);
+        let uvs = vec![Vec2::ZERO; positions.len()];
+        Ok(Self {
+            positions,
+            normals,
+            uvs,
+            indices,
+            min,
+            max,
+        })
+    }
+
+    /// The mesh with the given per-vertex normals (normalized here).
+    ///
+    /// # Errors
+    ///
+    /// [`AssetError::AttributeLength`] or [`AssetError::NotFinite`].
+    pub fn with_normals(mut self, normals: Vec<Vec3>) -> Result<Self, AssetError> {
+        check_attribute("normals", normals.len(), self.positions.len())?;
+        if !normals.iter().all(|n| n.is_finite()) {
+            return Err(AssetError::NotFinite("normals"));
+        }
+        self.normals = normals
+            .into_iter()
+            .map(|n| n.normalize_or(Vec3::Y))
+            .collect();
+        Ok(self)
+    }
+
+    /// The mesh with per-vertex texture coordinates.
+    ///
+    /// # Errors
+    ///
+    /// [`AssetError::AttributeLength`] or [`AssetError::NotFinite`].
+    pub fn with_uvs(mut self, uvs: Vec<Vec2>) -> Result<Self, AssetError> {
+        check_attribute("uvs", uvs.len(), self.positions.len())?;
+        if !uvs.iter().all(|uv| uv.is_finite()) {
+            return Err(AssetError::NotFinite("uvs"));
+        }
+        self.uvs = uvs;
+        Ok(self)
+    }
+
+    /// The positions.
+    #[must_use]
+    pub fn positions(&self) -> &[Vec3] {
+        &self.positions
+    }
+
+    /// The normals, unit length.
+    #[must_use]
+    pub fn normals(&self) -> &[Vec3] {
+        &self.normals
+    }
+
+    /// The texture coordinates.
+    #[must_use]
+    pub fn uvs(&self) -> &[Vec2] {
+        &self.uvs
+    }
+
+    /// The triangle indices.
+    #[must_use]
+    pub fn indices(&self) -> &[u32] {
+        &self.indices
+    }
+
+    /// The number of triangles.
+    #[must_use]
+    pub fn triangle_count(&self) -> usize {
+        self.indices.len() / 3
+    }
+
+    /// The axis-aligned bounds of the positions: `(min, max)`.
+    #[must_use]
+    pub const fn bounds(&self) -> (Vec3, Vec3) {
+        (self.min, self.max)
+    }
+
+    /// The interleaved vertex bytes in [`GpuMesh::VERTEX_ATTRIBUTES`] layout.
+    fn vertex_bytes(&self) -> Result<Vec<u8>, RenderError> {
+        let len = self
+            .positions
+            .len()
+            .saturating_mul(GpuMesh::VERTEX_STRIDE as usize);
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| RenderError::out_of_memory(len))?;
+        for ((p, n), uv) in self.positions.iter().zip(&self.normals).zip(&self.uvs) {
+            for value in [p.x, p.y, p.z, n.x, n.y, n.z, uv.x, uv.y] {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        Ok(bytes)
+    }
+
+    fn index_bytes(&self) -> Result<Vec<u8>, RenderError> {
+        let len = self.indices.len().saturating_mul(4);
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| RenderError::out_of_memory(len))?;
+        for index in &self.indices {
+            bytes.extend_from_slice(&index.to_le_bytes());
+        }
+        Ok(bytes)
+    }
+
+    /// A content hash, for the frame capture (architecture §15).
+    pub(crate) fn content_hash(&self) -> u64 {
+        let mut hash = crate::capture::Fnv::new();
+        for p in &self.positions {
+            hash.f32s(&[p.x, p.y, p.z]);
+        }
+        for n in &self.normals {
+            hash.f32s(&[n.x, n.y, n.z]);
+        }
+        for uv in &self.uvs {
+            hash.f32s(&[uv.x, uv.y]);
+        }
+        for index in &self.indices {
+            hash.u32(*index);
+        }
+        hash.finish()
+    }
+}
+
+fn check_attribute(attribute: &'static str, len: usize, vertices: usize) -> Result<(), AssetError> {
+    if len == vertices {
+        Ok(())
+    } else {
+        Err(AssetError::AttributeLength {
+            attribute,
+            len,
+            vertices,
+        })
+    }
+}
+
+fn smooth_normals(positions: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
+    let mut normals = vec![Vec3::ZERO; positions.len()];
+    for &[a, b, c] in indices.as_chunks::<3>().0 {
+        let [a, b, c] = [a, b, c].map(|i| i as usize);
+        let (Some(&pa), Some(&pb), Some(&pc)) =
+            (positions.get(a), positions.get(b), positions.get(c))
+        else {
+            continue;
+        };
+        // Not normalized: the cross product's length weights by the triangle's area.
+        let face = (pb - pa).cross(pc - pa);
+        for i in [a, b, c] {
+            if let Some(n) = normals.get_mut(i) {
+                *n += face;
+            }
+        }
+    }
+    normals
+        .into_iter()
+        .map(|n| n.normalize_or(Vec3::Y))
+        .collect()
+}
+
+/// The texel format of an [`ImageData`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ImageFormat {
+    /// 8-bit RGBA, sRGB-encoded color (albedo, base color).
+    Rgba8UnormSrgb,
+    /// 8-bit RGBA, linear data (normal maps, masks).
+    Rgba8Unorm,
+    /// 8-bit single channel, linear.
+    R8Unorm,
+    /// 16-bit float RGBA, linear (HDR images).
+    Rgba16Float,
+}
+
+impl ImageFormat {
+    /// Bytes per texel.
+    #[must_use]
+    pub const fn texel_size(self) -> u32 {
+        match self {
+            Self::Rgba8UnormSrgb | Self::Rgba8Unorm => 4,
+            Self::R8Unorm => 1,
+            Self::Rgba16Float => 8,
+        }
+    }
+
+    /// The `pragma_rhi` format.
+    #[must_use]
+    pub const fn texture_format(self) -> TextureFormat {
+        match self {
+            Self::Rgba8UnormSrgb => TextureFormat::Rgba8UnormSrgb,
+            Self::Rgba8Unorm => TextureFormat::Rgba8Unorm,
+            Self::R8Unorm => TextureFormat::R8Unorm,
+            Self::Rgba16Float => TextureFormat::Rgba16Float,
+        }
+    }
+}
+
+/// A decoded 2D image with its mip chain, tightly packed level after level — validated when
+/// built.
+///
+/// ```
+/// use pragma_renderer_core::{ImageData, ImageFormat};
+///
+/// let checker = ImageData::new(ImageFormat::Rgba8UnormSrgb, 2, 2, vec![255; 16])?;
+/// assert_eq!(checker.extent(), (2, 2));
+/// // A 4x4 image with its 2x2 and 1x1 levels.
+/// let mipped = ImageData::with_mips(ImageFormat::R8Unorm, 4, 4, 3, vec![0; 16 + 4 + 1])?;
+/// assert_eq!(mipped.mip_levels(), 3);
+/// assert!(ImageData::new(ImageFormat::R8Unorm, 4, 4, vec![0; 15]).is_err());
+/// # Ok::<(), pragma_renderer_core::AssetError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageData {
+    format: ImageFormat,
+    width: u32,
+    height: u32,
+    mip_levels: u32,
+    bytes: Vec<u8>,
+}
+
+impl ImageData {
+    /// An image of one level.
+    ///
+    /// # Errors
+    ///
+    /// [`AssetError::ImageExtent`] or [`AssetError::ImageSize`].
+    pub fn new(
+        format: ImageFormat,
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+    ) -> Result<Self, AssetError> {
+        Self::with_mips(format, width, height, 1, bytes)
+    }
+
+    /// An image with `mip_levels` levels, each half the size of the previous (at least 1).
+    ///
+    /// # Errors
+    ///
+    /// [`AssetError::ImageExtent`] for a zero extent or more levels than the extent has;
+    /// [`AssetError::ImageSize`] when `bytes` is not exactly the chain's size.
+    pub fn with_mips(
+        format: ImageFormat,
+        width: u32,
+        height: u32,
+        mip_levels: u32,
+        bytes: Vec<u8>,
+    ) -> Result<Self, AssetError> {
+        let max_levels = 32u32.saturating_sub(width.max(height).leading_zeros());
+        if width == 0 || height == 0 || mip_levels == 0 || mip_levels > max_levels {
+            return Err(AssetError::ImageExtent {
+                width,
+                height,
+                mip_levels,
+            });
+        }
+        let expected = (0..mip_levels)
+            .map(|level| level_bytes(format, width, height, level))
+            .fold(0u64, u64::saturating_add);
+        let actual = bytes.len() as u64;
+        if expected != actual {
+            return Err(AssetError::ImageSize { expected, actual });
+        }
+        Ok(Self {
+            format,
+            width,
+            height,
+            mip_levels,
+            bytes,
+        })
+    }
+
+    /// The texel format.
+    #[must_use]
+    pub const fn format(&self) -> ImageFormat {
+        self.format
+    }
+
+    /// Width and height of level 0.
+    #[must_use]
+    pub const fn extent(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// The number of mip levels.
+    #[must_use]
+    pub const fn mip_levels(&self) -> u32 {
+        self.mip_levels
+    }
+
+    /// The texels, level after level.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub(crate) fn content_hash(&self) -> u64 {
+        let mut hash = crate::capture::Fnv::new();
+        hash.u32(self.width);
+        hash.u32(self.height);
+        hash.u32(self.mip_levels);
+        hash.u32(self.format.texel_size());
+        hash.bytes(&self.bytes);
+        hash.finish()
+    }
+}
+
+fn level_extent(width: u32, height: u32, level: u32) -> (u32, u32) {
+    (
+        width.checked_shr(level).unwrap_or(0).max(1),
+        height.checked_shr(level).unwrap_or(0).max(1),
+    )
+}
+
+fn level_bytes(format: ImageFormat, width: u32, height: u32, level: u32) -> u64 {
+    let (w, h) = level_extent(width, height, level);
+    u64::from(w)
+        .saturating_mul(u64::from(h))
+        .saturating_mul(u64::from(format.texel_size()))
+}
+
+/// A material: the parameters of the renderer's simple lit material (metallic-roughness;
+/// the PBR tiers come later, DECISIONS.md #19). A descriptor: build it with
+/// `..MaterialDesc::default()`.
+///
+/// ```
+/// use pragma_renderer_core::{LinearRgba, MaterialDesc};
+///
+/// let red_plastic = MaterialDesc {
+///     base_color: LinearRgba::rgb(0.8, 0.05, 0.05),
+///     roughness: 0.4,
+///     ..MaterialDesc::default()
+/// };
+/// assert_eq!(red_plastic.metallic, 0.0);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MaterialDesc {
+    /// The base color (albedo for dielectrics, specular color for metals), a reflectance in
+    /// 0..1; multiplied with the texture.
+    pub base_color: LinearRgba,
+    /// A base color texture (sRGB); white until it is ready, magenta if it failed.
+    pub base_color_texture: Option<TextureId>,
+    /// 0 for dielectrics, 1 for metals.
+    pub metallic: f32,
+    /// Perceptual roughness, 0 (mirror) to 1.
+    pub roughness: f32,
+    /// Emitted light, in nits.
+    pub emissive: LinearRgba,
+    /// Shade with the base color only, ignoring lights.
+    pub unlit: bool,
+}
+
+impl Default for MaterialDesc {
+    fn default() -> Self {
+        Self {
+            base_color: LinearRgba::rgb(0.8, 0.8, 0.8),
+            base_color_texture: None,
+            metallic: 0.0,
+            roughness: 0.5,
+            emissive: LinearRgba::BLACK,
+            unlit: false,
+        }
+    }
+}
+
+impl MaterialDesc {
+    /// A lit material of `base_color`.
+    #[must_use]
+    pub fn lit(base_color: LinearRgba) -> Self {
+        Self {
+            base_color,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn content_hash(&self) -> u64 {
+        let mut hash = crate::capture::Fnv::new();
+        hash.f32s(&self.base_color.to_array());
+        hash.u64(
+            self.base_color_texture
+                .map_or(u64::MAX, |t| crate::ObjectId::raw(t).to_bits()),
+        );
+        hash.f32s(&[self.metallic, self.roughness]);
+        hash.f32s(&self.emissive.to_array());
+        hash.u32(u32::from(self.unlit));
+        hash.finish()
+    }
+}
+
+/// Where an asset is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AssetState {
+    /// Added, not yet on the GPU; fallbacks render meanwhile.
+    Pending,
+    /// On the GPU.
+    Ready,
+    /// Its upload failed (a limit, out of memory); fallbacks render, the report has a warning.
+    Failed,
+}
+
+/// A mesh on the GPU: interleaved vertices in [`GpuMesh::VERTEX_ATTRIBUTES`] layout and
+/// 32-bit indices.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct GpuMesh {
+    /// The vertex buffer.
+    pub vertices: Buffer,
+    /// The index buffer.
+    pub indices: Buffer,
+    /// The index format.
+    pub index_format: IndexFormat,
+    /// The number of indices.
+    pub index_count: u32,
+    /// The mesh's bounds, `(min, max)`, in its own space.
+    pub bounds: (Vec3, Vec3),
+    /// Counts replacements of this mesh: changes when the data behind the id changes.
+    pub revision: u64,
+}
+
+impl GpuMesh {
+    /// Bytes per vertex: position, normal (3 × `f32` each) and texture coordinates (2 × `f32`).
+    /// Compact formats come with the mesh pool (DECISIONS.md #44).
+    pub const VERTEX_STRIDE: u64 = 32;
+
+    /// The vertex attributes: `@location(0)` position, `@location(1)` normal,
+    /// `@location(2)` texture coordinates.
+    pub const VERTEX_ATTRIBUTES: [VertexAttribute; 3] = [
+        VertexAttribute {
+            format: VertexFormat::Float32x3,
+            offset: 0,
+            shader_location: 0,
+        },
+        VertexAttribute {
+            format: VertexFormat::Float32x3,
+            offset: 12,
+            shader_location: 1,
+        },
+        VertexAttribute {
+            format: VertexFormat::Float32x2,
+            offset: 24,
+            shader_location: 2,
+        },
+    ];
+}
+
+/// A texture on the GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GpuTexture {
+    /// The texture.
+    pub texture: Texture,
+    /// Its default view (every mip level).
+    pub view: TextureView,
+    /// Counts replacements of this texture: bind groups built over an older revision must be
+    /// rebuilt.
+    pub revision: u64,
+}
+
+/// A material as the features see it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct MaterialEntry {
+    /// The parameters.
+    pub desc: MaterialDesc,
+    /// Counts replacements of this material.
+    pub revision: u64,
+}
+
+#[derive(Debug)]
+struct MeshEntry {
+    state: AssetState,
+    gpu: Option<GpuMesh>,
+}
+
+#[derive(Debug)]
+struct TextureEntry {
+    state: AssetState,
+    gpu: Option<GpuTexture>,
+}
+
+/// An asset command, recorded by [`SceneCommands`](crate::SceneCommands).
+#[derive(Debug)]
+pub(crate) enum AssetCommand {
+    Mesh(MeshId, Box<MeshData>),
+    RemoveMesh(MeshId),
+    Texture(TextureId, Box<ImageData>),
+    RemoveTexture(TextureId),
+    Material(MaterialId, MaterialDesc),
+    RemoveMaterial(MaterialId),
+}
+
+/// A texture or a buffer whose handle is gone from the tables but which a feature's bind group
+/// may still pin; destroyed once nothing uses it.
+#[derive(Debug, Clone, Copy)]
+enum Retired {
+    Texture(Texture, TextureView),
+    Buffer(Buffer),
+}
+
+/// The renderer's assets: GPU copies of meshes and textures, materials, fallbacks and the
+/// shared samplers. Features read it through their contexts.
+///
+/// ```
+/// use pragma_renderer_core::{MeshData, Renderer, RendererDescriptor};
+/// use pragma_renderer_core::pragma_math::Vec3;
+/// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+///
+/// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+/// let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new())?;
+/// let mut commands = renderer.commands();
+/// let mesh = commands.add_mesh(MeshData::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0, 1, 2])?);
+/// renderer.apply(commands)?;
+/// // Applied at the next frame's extract stage.
+/// assert!(renderer.assets().mesh(mesh).is_none());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug)]
+pub struct Assets {
+    meshes: IdTable<MeshId, MeshEntry>,
+    textures: IdTable<TextureId, TextureEntry>,
+    materials: IdTable<MaterialId, MaterialEntry>,
+    white: GpuTexture,
+    missing: GpuTexture,
+    linear_repeat: Sampler,
+    retired: Vec<Retired>,
+    revisions: u64,
+}
+
+impl Assets {
+    pub(crate) fn new(device: &mut Device) -> Result<Self, RenderError> {
+        let white = solid_texture(device, "white", [255, 255, 255, 255])?;
+        let missing = solid_texture(device, "missing", [255, 0, 255, 255])?;
+        let linear_repeat = device.create_sampler(&SamplerDescriptor {
+            label: Some("linear repeat"),
+            address_mode_u: AddressMode::Repeat,
+            address_mode_v: AddressMode::Repeat,
+            address_mode_w: AddressMode::Repeat,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: FilterMode::Linear,
+            ..SamplerDescriptor::default()
+        })?;
+        Ok(Self {
+            meshes: IdTable::new(),
+            textures: IdTable::new(),
+            materials: IdTable::new(),
+            white,
+            missing,
+            linear_repeat,
+            retired: Vec::new(),
+            revisions: 0,
+        })
+    }
+
+    /// The GPU copy of `mesh`, once it is ready.
+    #[must_use]
+    pub fn mesh(&self, mesh: MeshId) -> Option<&GpuMesh> {
+        self.meshes.get(mesh).and_then(|entry| entry.gpu.as_ref())
+    }
+
+    /// The state of `mesh`; `None` for an id that was never added or was removed.
+    #[must_use]
+    pub fn mesh_state(&self, mesh: MeshId) -> Option<AssetState> {
+        self.meshes.get(mesh).map(|entry| entry.state)
+    }
+
+    /// The GPU copy of `texture`, once it is ready.
+    #[must_use]
+    pub fn texture(&self, texture: TextureId) -> Option<&GpuTexture> {
+        self.textures
+            .get(texture)
+            .and_then(|entry| entry.gpu.as_ref())
+    }
+
+    /// The state of `texture`.
+    #[must_use]
+    pub fn texture_state(&self, texture: TextureId) -> Option<AssetState> {
+        self.textures.get(texture).map(|entry| entry.state)
+    }
+
+    /// The texture to sample for `texture`: its own when ready, white while it is pending
+    /// or when there is none, magenta when it failed or was removed (architecture §11).
+    #[must_use]
+    pub fn texture_or_fallback(&self, texture: Option<TextureId>) -> &GpuTexture {
+        match texture {
+            None => &self.white,
+            Some(id) => match self.textures.get(id) {
+                Some(TextureEntry { gpu: Some(gpu), .. }) => gpu,
+                Some(TextureEntry {
+                    state: AssetState::Pending,
+                    ..
+                }) => &self.white,
+                _ => &self.missing,
+            },
+        }
+    }
+
+    /// The material `material`.
+    #[must_use]
+    pub fn material(&self, material: MaterialId) -> Option<&MaterialEntry> {
+        self.materials.get(material)
+    }
+
+    /// A 1×1 opaque white texture.
+    #[must_use]
+    pub const fn white(&self) -> &GpuTexture {
+        &self.white
+    }
+
+    /// The linear-filtering, repeating sampler.
+    #[must_use]
+    pub const fn linear_repeat_sampler(&self) -> Sampler {
+        self.linear_repeat
+    }
+
+    /// The number of live meshes, textures and materials.
+    #[must_use]
+    pub const fn counts(&self) -> (usize, usize, usize) {
+        (self.meshes.len(), self.textures.len(), self.materials.len())
+    }
+
+    fn next_revision(&mut self) -> u64 {
+        self.revisions = self.revisions.wrapping_add(1);
+        self.revisions
+    }
+
+    /// Applies one asset command at the extract stage. Content failures are not possible
+    /// (the data was validated); GPU failures mark the asset `Failed` and come back as a
+    /// warning text.
+    pub(crate) fn apply(
+        &mut self,
+        device: &mut Device,
+        command: AssetCommand,
+        ids: &crate::IdSpace,
+        stats: &mut ApplyStats,
+    ) -> Result<(), RenderError> {
+        match command {
+            AssetCommand::Mesh(id, data) => {
+                stats.capture.u64(data.content_hash());
+                let revision = self.next_revision();
+                let (state, gpu, failure) = match upload_mesh(device, &data, revision) {
+                    Ok((gpu, bytes)) => {
+                        stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
+                        (AssetState::Ready, Some(gpu), None)
+                    }
+                    Err(err) if is_fatal(&err) => return Err(err),
+                    Err(err) => (AssetState::Failed, None, Some(err)),
+                };
+                if let Some(old) = self.meshes.insert(id, MeshEntry { state, gpu })?
+                    && let Some(old) = old.gpu
+                {
+                    self.retire_buffers(old);
+                }
+                if let Some(err) = failure {
+                    stats
+                        .failures
+                        .push((<MeshId as crate::ObjectId>::KIND, err));
+                }
+            }
+            AssetCommand::RemoveMesh(id) => {
+                if let Some(entry) = self.meshes.remove(id) {
+                    if let Some(old) = entry.gpu {
+                        self.retire_buffers(old);
+                    }
+                    ids.release(id);
+                } else {
+                    stats.stale = stats.stale.saturating_add(1);
+                }
+            }
+            AssetCommand::Texture(id, data) => {
+                stats.capture.u64(data.content_hash());
+                let revision = self.next_revision();
+                let (state, gpu, failure) = match upload_texture(device, &data, revision) {
+                    Ok((gpu, bytes)) => {
+                        stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
+                        (AssetState::Ready, Some(gpu), None)
+                    }
+                    Err(err) if is_fatal(&err) => return Err(err),
+                    Err(err) => (AssetState::Failed, None, Some(err)),
+                };
+                if let Some(old) = self.textures.insert(id, TextureEntry { state, gpu })?
+                    && let Some(old) = old.gpu
+                {
+                    self.retire(Retired::Texture(old.texture, old.view));
+                }
+                if let Some(err) = failure {
+                    stats
+                        .failures
+                        .push((<TextureId as crate::ObjectId>::KIND, err));
+                }
+            }
+            AssetCommand::RemoveTexture(id) => {
+                if let Some(entry) = self.textures.remove(id) {
+                    if let Some(old) = entry.gpu {
+                        self.retire(Retired::Texture(old.texture, old.view));
+                    }
+                    ids.release(id);
+                } else {
+                    stats.stale = stats.stale.saturating_add(1);
+                }
+            }
+            AssetCommand::Material(id, desc) => {
+                stats.capture.u64(desc.content_hash());
+                let revision = self.next_revision();
+                self.materials
+                    .insert(id, MaterialEntry { desc, revision })?;
+            }
+            AssetCommand::RemoveMaterial(id) => {
+                if self.materials.remove(id).is_some() {
+                    ids.release(id);
+                } else {
+                    stats.stale = stats.stale.saturating_add(1);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn retire_buffers(&mut self, mesh: GpuMesh) {
+        self.retire(Retired::Buffer(mesh.vertices));
+        self.retire(Retired::Buffer(mesh.indices));
+    }
+
+    fn retire(&mut self, retired: Retired) {
+        // If the list cannot grow the object leaks until the device goes; never a panic.
+        if self.retired.try_reserve(1).is_ok() {
+            self.retired.push(retired);
+        }
+    }
+
+    /// Destroys retired GPU objects that nothing pins any more (features rebuild their bind
+    /// groups over replaced textures in `prepare`).
+    pub(crate) fn collect_retired(&mut self, device: &mut Device) -> Result<(), RenderError> {
+        let mut index = 0;
+        while let Some(&retired) = self.retired.get(index) {
+            let result = match retired {
+                Retired::Buffer(buffer) => device.destroy_buffer(buffer),
+                Retired::Texture(texture, view) => device
+                    .destroy_texture_view(view)
+                    .or_else(|err| match err {
+                        pragma_rhi::RhiError::StaleHandle { .. } => Ok(()),
+                        other => Err(other),
+                    })
+                    .and_then(|()| device.destroy_texture(texture)),
+            };
+            match result {
+                Ok(()) | Err(pragma_rhi::RhiError::StaleHandle { .. }) => {
+                    self.retired.swap_remove(index);
+                }
+                Err(pragma_rhi::RhiError::ResourceInUse { .. }) => {
+                    index = index.saturating_add(1);
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What applying asset commands produced, for the frame report.
+#[derive(Debug, Default)]
+pub(crate) struct ApplyStats {
+    pub(crate) upload_bytes: u64,
+    pub(crate) stale: u32,
+    pub(crate) failures: Vec<(&'static str, RenderError)>,
+    pub(crate) capture: crate::capture::Fnv,
+}
+
+/// Errors after which the device or the renderer cannot go on: they fail the frame instead of
+/// one asset.
+fn is_fatal(err: &RenderError) -> bool {
+    matches!(err, RenderError::Rhi(pragma_rhi::RhiError::DeviceLost))
+}
+
+fn upload_mesh(
+    device: &mut Device,
+    data: &MeshData,
+    revision: u64,
+) -> Result<(GpuMesh, u64), RenderError> {
+    let vertex_bytes = data.vertex_bytes()?;
+    let index_bytes = data.index_bytes()?;
+    let vertices = device.create_buffer(&BufferDescriptor {
+        label: Some("mesh vertices"),
+        size: vertex_bytes.len() as u64,
+        usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+    })?;
+    let indices = match device.create_buffer(&BufferDescriptor {
+        label: Some("mesh indices"),
+        size: index_bytes.len() as u64,
+        usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
+    }) {
+        Ok(indices) => indices,
+        Err(err) => {
+            let _ = device.destroy_buffer(vertices);
+            return Err(err.into());
+        }
+    };
+    let uploaded = device
+        .upload_buffer(vertices, 0, &vertex_bytes)
+        .and_then(|()| device.upload_buffer(indices, 0, &index_bytes));
+    if let Err(err) = uploaded {
+        let _ = device.destroy_buffer(vertices);
+        let _ = device.destroy_buffer(indices);
+        return Err(err.into());
+    }
+    let index_count = u32::try_from(data.indices().len())
+        .map_err(|_| RenderError::invalid("mesh", "more than u32::MAX indices"))?;
+    let bytes = (vertex_bytes.len() as u64).saturating_add(index_bytes.len() as u64);
+    Ok((
+        GpuMesh {
+            vertices,
+            indices,
+            index_format: IndexFormat::Uint32,
+            index_count,
+            bounds: data.bounds(),
+            revision,
+        },
+        bytes,
+    ))
+}
+
+fn upload_texture(
+    device: &mut Device,
+    data: &ImageData,
+    revision: u64,
+) -> Result<(GpuTexture, u64), RenderError> {
+    let (width, height) = data.extent();
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some("texture"),
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: data.mip_levels(),
+        format: data.format().texture_format(),
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        ..TextureDescriptor::default()
+    })?;
+    let mut offset = 0usize;
+    for level in 0..data.mip_levels() {
+        let (w, h) = level_extent(width, height, level);
+        let len = usize::try_from(level_bytes(data.format(), width, height, level))
+            .map_err(|_| RenderError::invalid("image", "level too large"))?;
+        let end = offset.saturating_add(len);
+        let bytes = data
+            .bytes()
+            .get(offset..end)
+            .ok_or(RenderError::invalid("image", "level outside its bytes"))?;
+        let result = device.upload_texture(
+            TexelCopyTextureInfo {
+                mip_level: level,
+                ..TexelCopyTextureInfo::new(texture)
+            },
+            bytes,
+            TexelCopyBufferLayout::default(),
+            Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        if let Err(err) = result {
+            let _ = device.destroy_texture(texture);
+            return Err(err.into());
+        }
+        offset = end;
+    }
+    let view = match device.create_texture_view(texture, &TextureViewDescriptor::default()) {
+        Ok(view) => view,
+        Err(err) => {
+            let _ = device.destroy_texture(texture);
+            return Err(err.into());
+        }
+    };
+    Ok((
+        GpuTexture {
+            texture,
+            view,
+            revision,
+        },
+        data.bytes().len() as u64,
+    ))
+}
+
+fn solid_texture(
+    device: &mut Device,
+    label: &'static str,
+    texel: [u8; 4],
+) -> Result<GpuTexture, RenderError> {
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some(label),
+        size: Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        format: TextureFormat::Rgba8UnormSrgb,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        ..TextureDescriptor::default()
+    })?;
+    device.upload_texture(
+        TexelCopyTextureInfo::new(texture),
+        &texel,
+        TexelCopyBufferLayout::default(),
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    )?;
+    let view = device.create_texture_view(texture, &TextureViewDescriptor::default())?;
+    Ok(GpuTexture {
+        texture,
+        view,
+        revision: 0,
+    })
+}

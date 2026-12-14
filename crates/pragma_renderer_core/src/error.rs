@@ -2,11 +2,17 @@
 
 use pragma_rhi::RhiError;
 
+use crate::assets::AssetError;
+use crate::graph::RenderGraphError;
+use crate::shader::ShaderError;
+
 /// Every failure of the renderer.
 ///
 /// Nothing in the renderer panics: a failure is a value of this type, returned from the call that
-/// observed it (DECISIONS.md #15). The enum is `#[non_exhaustive]`: it gains variants as the
-/// render graph, assets and pipelines land (roadmap M1–M2), so match it with a wildcard arm.
+/// observed it (DECISIONS.md #15). Failures the game does not have to handle — a skipped frame,
+/// a quarantined optional feature, a missing asset — are not errors but entries of the
+/// [`FrameReport`](crate::FrameReport). The enum is `#[non_exhaustive]`: match it with a
+/// wildcard arm.
 ///
 /// ```
 /// use pragma_renderer_core::RenderError;
@@ -23,19 +29,99 @@ use pragma_rhi::RhiError;
 ///     _ => {}
 /// }
 /// ```
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum RenderError {
     /// The hardware interface rejected an operation; device loss and out-of-memory included.
     #[error(transparent)]
     Rhi(#[from] RhiError),
+    /// The render graph of a frame is invalid (a feature declared its passes wrongly).
+    #[error(transparent)]
+    Graph(#[from] RenderGraphError),
+    /// Asset data failed validation.
+    #[error(transparent)]
+    Asset(#[from] AssetError),
+    /// A WGSL module failed to compose or to compile.
+    #[error(transparent)]
+    Shader(#[from] ShaderError),
+    /// An essential feature failed; optional features are quarantined instead
+    /// (DECISIONS.md #15).
+    #[error("render feature `{feature}` failed{}: {source}", .pass.as_ref().map(|p| format!(" in pass `{p}`")).unwrap_or_default())]
+    #[non_exhaustive]
+    Feature {
+        /// The feature's name.
+        feature: &'static str,
+        /// The pass, when the failure happened while recording one.
+        pass: Option<String>,
+        /// What failed.
+        source: Box<RenderError>,
+    },
+    /// A pass closure panicked; the panic was caught and attributed to its feature.
+    #[error("a pass panicked: {message}")]
+    #[non_exhaustive]
+    Panic {
+        /// The panic's message, when it was a string.
+        message: String,
+    },
+    /// A surface id that the renderer does not know (removed, or of another renderer).
+    #[error("unknown surface {0:?}")]
+    UnknownSurface(crate::SurfaceId),
+    /// An id over [`RawId::INVALID`](crate::RawId::INVALID): its kind ran out of ids.
+    #[error("invalid {kind} id")]
+    #[non_exhaustive]
+    InvalidId {
+        /// The id's kind.
+        kind: &'static str,
+    },
+    /// The commands were recorded for another renderer's id space.
+    #[error("the commands belong to another renderer's id space")]
+    ForeignCommands,
+    /// A descriptor or an argument breaks a rule.
+    #[error("invalid {what}: {reason}")]
+    #[non_exhaustive]
+    Invalid {
+        /// What was invalid.
+        what: &'static str,
+        /// The rule that was broken.
+        reason: &'static str,
+    },
+    /// A data structure of the renderer could not grow.
+    #[error("out of memory while allocating {bytes} bytes")]
+    #[non_exhaustive]
+    OutOfMemory {
+        /// The size of the allocation that failed (an estimate for collections).
+        bytes: u64,
+    },
+    /// A frame-table entry a pass asked for is missing (a feature's bug).
+    #[error("frame data `{type_name}` is missing")]
+    #[non_exhaustive]
+    MissingFrameData {
+        /// The type that was asked for.
+        type_name: &'static str,
+    },
 }
 
 impl RenderError {
     /// Whether the GPU device was lost. The renderer is then recovered on a new device
-    /// (DECISIONS.md #14); its own handles stay valid.
+    /// (DECISIONS.md #14); its own ids stay valid.
     #[must_use]
     pub fn is_device_lost(&self) -> bool {
-        matches!(self, Self::Rhi(RhiError::DeviceLost))
+        match self {
+            Self::Rhi(RhiError::DeviceLost) => true,
+            Self::Feature { source, .. } => source.is_device_lost(),
+            _ => false,
+        }
+    }
+
+    /// An out-of-memory error for a collection of `items` elements.
+    #[must_use]
+    pub fn out_of_memory(items: usize) -> Self {
+        Self::OutOfMemory {
+            bytes: u64::try_from(items).unwrap_or(u64::MAX),
+        }
+    }
+
+    pub(crate) const fn invalid(what: &'static str, reason: &'static str) -> Self {
+        Self::Invalid { what, reason }
     }
 }
