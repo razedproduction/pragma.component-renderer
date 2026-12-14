@@ -103,6 +103,8 @@ pub enum RingUse {
     Uniform,
     /// Vertex data.
     Vertex,
+    /// Index data (`u32` or `u16` indices bound with `set_index_buffer`).
+    Index,
 }
 
 /// The per-frame ring (architecture §9): one buffer per frame in flight, bump-allocated by the
@@ -179,7 +181,7 @@ impl Ring {
         let end = start.saturating_add(u64::from(size));
         let window = match usage {
             RingUse::Draw => start.saturating_add(DRAW_WINDOW),
-            RingUse::Uniform | RingUse::Vertex => end,
+            RingUse::Uniform | RingUse::Vertex | RingUse::Index => end,
         };
         if window > self.limit || u32::try_from(start).is_err() {
             return Err(RenderError::OutOfMemory { bytes: window });
@@ -230,6 +232,7 @@ pub(crate) struct RingSlot {
 pub(crate) const RING_USAGE: BufferUsages = BufferUsages::UNIFORM
     .union(BufferUsages::STORAGE)
     .union(BufferUsages::VERTEX)
+    .union(BufferUsages::INDEX)
     .union(BufferUsages::COPY_DST);
 
 impl RingSlot {

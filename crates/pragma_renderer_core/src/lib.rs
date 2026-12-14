@@ -71,7 +71,9 @@ pub use assets::{
 pub use color::LinearRgba;
 pub use commands::SceneCommands;
 pub use error::RenderError;
-pub use feature::{Criticality, ExtractContext, InitContext, PrepareContext, RenderFeature};
+pub use feature::{
+    Criticality, ExtractContext, InitContext, OverlayTarget, PrepareContext, RenderFeature,
+};
 pub use frame::{
     FrameCounters, FrameInput, FrameOutcome, FrameReport, MAX_WARNINGS, RenderWarning, SkipReason,
     SurfaceOutcome,
@@ -87,7 +89,8 @@ pub use ids::{IdSpace, IdTable, MaterialId, MeshId, ObjectId, RawId, SurfaceId, 
 /// The transform of every positioned object (DECISIONS.md #29): `pragma_math`'s.
 pub use pragma_math::LargeTransform;
 pub use renderer::{
-    Renderer, RendererDescriptor, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SurfaceDesc,
+    OFFSCREEN_FORMAT, Renderer, RendererDescriptor, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT,
+    SurfaceDesc,
 };
 pub use shader::{
     ComposedShader, FULLSCREEN_MODULE, ShaderError, ShaderLibrary, SourceMap, VIEW_MODULE,

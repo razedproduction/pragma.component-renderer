@@ -12,14 +12,15 @@ use pragma_rhi::{
     PipelineLayoutDescriptor, PresentMode, PrimitiveState, RenderPassColorAttachment,
     RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline,
     RenderPipelineDescriptor, RhiError, ShaderModule, ShaderStages, StoreOp, Surface,
-    SurfaceConfiguration, SurfaceError, SurfaceFrame, Texture, TextureDescriptor, TextureFormat,
-    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
-    VertexState,
+    SurfaceConfiguration, SurfaceError, TexelCopyTextureInfo, Texture, TextureDescriptor,
+    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
+    TextureViewDimension, VertexState,
 };
 
 use crate::assets::{ApplyStats, AssetCommand};
 use crate::capture::Fnv;
 use crate::commands::Queues;
+use crate::feature::TargetInfo;
 use crate::gpu::RingSlot;
 use crate::graph::{
     ColorLoad, DepthLoad, GraphBinding, ImportedTexture, Origin, PassContext, PassKind, Recorder,
@@ -28,15 +29,18 @@ use crate::graph::{
 use crate::view::view_uniform;
 use crate::{
     Assets, BindLayouts, Criticality, ExtractContext, FrameInput, FrameOutcome, FrameReport,
-    FrameTable, IdSpace, IdTable, InitContext, Output, PrepareContext, RenderError, RenderFeature,
-    RenderGraphBuilder, RenderTarget, RenderWarning, Ring, RingUse, SceneColor, SceneCommands,
-    SceneDepth, ShaderLibrary, SkipReason, SurfaceId, SurfaceOutcome, ViewDesc,
+    FrameTable, IdSpace, IdTable, InitContext, Output, OverlayTarget, PrepareContext, RenderError,
+    RenderFeature, RenderGraphBuilder, RenderTarget, RenderWarning, Ring, RingUse, SceneColor,
+    SceneCommands, SceneDepth, ShaderLibrary, SkipReason, SurfaceId, SurfaceOutcome, ViewDesc,
 };
 
 /// The format of the HDR scene color ([`SceneColor`]).
 pub const SCENE_COLOR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// The format of the scene depth ([`SceneDepth`]): reversed-Z, cleared to 0 (DECISIONS.md #29).
 pub const SCENE_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
+/// The format of an offscreen surface ([`Renderer::add_offscreen_surface`]): 8-bit sRGB RGBA, as a
+/// window's swapchain usually is.
+pub const OFFSCREEN_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 
 /// Frames a transient resource or a cached bind group survives unused before it is destroyed.
 const EVICT_AFTER_FRAMES: u64 = 8;
@@ -89,9 +93,27 @@ impl Default for SurfaceDesc {
     }
 }
 
+/// An offscreen surface's texture, created when it is configured.
+#[derive(Debug, Clone, Copy)]
+struct Offscreen {
+    texture: Texture,
+    view: TextureView,
+}
+
+/// What a surface presents to.
+// A handful per renderer: boxing the window's surface would buy nothing.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug)]
+enum Presenter {
+    /// A window's swapchain.
+    Window(Surface),
+    /// A renderer-owned texture (headless rendering, screenshots, golden images).
+    Offscreen(Option<Offscreen>),
+}
+
 #[derive(Debug)]
 struct SurfaceEntry {
-    surface: Surface,
+    presenter: Presenter,
     config: SurfaceConfiguration,
     /// The surface must be configured before the next acquire (resized, lost, minimized).
     dirty: bool,
@@ -277,7 +299,7 @@ pub struct Renderer {
     table: FrameTable,
     views: Vec<ViewDesc>,
     view_offsets: Vec<u32>,
-    targets: Vec<(SurfaceId, u32, u32)>,
+    targets: Vec<TargetInfo>,
     surfaces: IdTable<SurfaceId, SurfaceEntry>,
     pooled_textures: Vec<PooledTexture>,
     pooled_buffers: Vec<PooledBuffer>,
@@ -541,12 +563,100 @@ impl Renderer {
         self.surfaces.insert(
             id,
             SurfaceEntry {
-                surface,
+                presenter: Presenter::Window(surface),
                 config,
                 dirty: minimized,
             },
         )?;
         Ok(id)
+    }
+
+    /// Adds an **offscreen surface**: a renderer-owned [`OFFSCREEN_FORMAT`] texture that views
+    /// and overlays render to exactly as to a window, without a window or a swapchain —
+    /// headless rendering on a real GPU (CI golden images on WARP and lavapipe), screenshots,
+    /// thumbnails. [`read_surface`](Self::read_surface) reads what the last frame rendered;
+    /// [`resize_surface`](Self::resize_surface) resizes it; a zero size skips it as minimized.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::OutOfMemory`] when the surface table cannot grow. The texture is created
+    /// by the next frame.
+    ///
+    /// ```
+    /// use pragma_renderer_core::{FrameInput, Renderer, RendererDescriptor, SurfaceDesc};
+    /// use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+    /// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+    ///
+    /// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+    /// let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new())?;
+    /// let target = renderer.add_offscreen_surface(&SurfaceDesc { width: 4, height: 2, ..SurfaceDesc::default() })?;
+    /// let pool = ThreadPool::new(PoolConfig::default().with_workers(1))?;
+    /// assert!(renderer.render(&pool, &FrameInput::fixed(0, 1.0 / 60.0))?.presented());
+    /// let texels = renderer.read_surface(target)?;
+    /// assert_eq!(texels.len(), 4 * 2 * 4);
+    /// assert_eq!(&texels[..4], &[0, 0, 0, 255]); // no views: cleared to black
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn add_offscreen_surface(&mut self, desc: &SurfaceDesc) -> Result<SurfaceId, RenderError> {
+        let config = SurfaceConfiguration {
+            format: OFFSCREEN_FORMAT,
+            usage: TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::COPY_SRC
+                | TextureUsages::TEXTURE_BINDING,
+            width: desc.width,
+            height: desc.height,
+            present_mode: desc.present_mode,
+            ..SurfaceConfiguration::default()
+        };
+        let id: SurfaceId = self.ids.reserve();
+        self.surfaces.insert(
+            id,
+            SurfaceEntry {
+                presenter: Presenter::Offscreen(None),
+                config,
+                dirty: true,
+            },
+        )?;
+        Ok(id)
+    }
+
+    /// The texels of an offscreen surface as the last frame left them: rows of
+    /// [`OFFSCREEN_FORMAT`] texels (RGBA, 8 bits each, sRGB-encoded), top row first, tightly
+    /// packed. Waits for the GPU (a blocking readback: tools, tests and screenshots).
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::UnknownSurface`]; [`RenderError::Invalid`] for a window surface or an
+    /// offscreen surface that has not rendered yet; [`RenderError::Rhi`] when the readback fails.
+    pub fn read_surface(&mut self, surface: SurfaceId) -> Result<Vec<u8>, RenderError> {
+        let entry = self
+            .surfaces
+            .get(surface)
+            .ok_or(RenderError::UnknownSurface(surface))?;
+        let Presenter::Offscreen(offscreen) = &entry.presenter else {
+            return Err(RenderError::invalid(
+                "read_surface",
+                "a window surface; only offscreen surfaces can be read",
+            ));
+        };
+        let offscreen = offscreen.ok_or(RenderError::invalid(
+            "read_surface",
+            "the offscreen surface has not rendered yet",
+        ))?;
+        if entry.dirty {
+            return Err(RenderError::invalid(
+                "read_surface",
+                "the offscreen surface was resized and has not rendered since",
+            ));
+        }
+        let size = Extent3d {
+            width: entry.config.width,
+            height: entry.config.height,
+            depth_or_array_layers: 1,
+        };
+        Ok(self
+            .device
+            .read_texture(TexelCopyTextureInfo::new(offscreen.texture), size)?)
     }
 
     /// Resizes a surface (the window's new inner size); a zero size marks it minimized.
@@ -586,36 +696,88 @@ impl Renderer {
             .surfaces
             .get_mut(surface)
             .ok_or(RenderError::UnknownSurface(surface))?;
+        let Presenter::Window(old) = &mut entry.presenter else {
+            return Err(RenderError::invalid(
+                "replace_surface",
+                "an offscreen surface has no window",
+            ));
+        };
         entry.dirty = true;
-        Ok(std::mem::replace(&mut entry.surface, new))
+        Ok(std::mem::replace(old, new))
     }
 
-    /// Removes a surface and gives it back (to drop it before its window).
+    /// Removes a window surface and gives it back (to drop it before its window).
     ///
     /// # Errors
     ///
-    /// [`RenderError::UnknownSurface`].
+    /// [`RenderError::UnknownSurface`]; [`RenderError::Invalid`] for an offscreen surface
+    /// (removed with [`remove_offscreen_surface`](Self::remove_offscreen_surface)).
     pub fn remove_surface(&mut self, surface: SurfaceId) -> Result<Surface, RenderError> {
+        match self.surfaces.get(surface).map(|entry| &entry.presenter) {
+            None => return Err(RenderError::UnknownSurface(surface)),
+            Some(Presenter::Offscreen(_)) => {
+                return Err(RenderError::invalid(
+                    "remove_surface",
+                    "an offscreen surface; use remove_offscreen_surface",
+                ));
+            }
+            Some(Presenter::Window(_)) => {}
+        }
         let entry = self
             .surfaces
             .remove(surface)
             .ok_or(RenderError::UnknownSurface(surface))?;
         self.ids.release(surface);
-        Ok(entry.surface)
+        match entry.presenter {
+            Presenter::Window(window) => Ok(window),
+            Presenter::Offscreen(_) => Err(RenderError::UnknownSurface(surface)),
+        }
     }
 
-    /// A surface, e.g. to read what a null surface presented.
+    /// Removes an offscreen surface and destroys its texture.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::UnknownSurface`]; [`RenderError::Invalid`] for a window surface.
+    pub fn remove_offscreen_surface(&mut self, surface: SurfaceId) -> Result<(), RenderError> {
+        match self.surfaces.get(surface).map(|entry| &entry.presenter) {
+            None => return Err(RenderError::UnknownSurface(surface)),
+            Some(Presenter::Window(_)) => {
+                return Err(RenderError::invalid(
+                    "remove_offscreen_surface",
+                    "a window surface; use remove_surface",
+                ));
+            }
+            Some(Presenter::Offscreen(_)) => {}
+        }
+        if let Some(SurfaceEntry {
+            presenter: Presenter::Offscreen(Some(offscreen)),
+            ..
+        }) = self.surfaces.remove(surface)
+        {
+            destroy_offscreen(&mut self.device, offscreen);
+        }
+        self.ids.release(surface);
+        Ok(())
+    }
+
+    /// A window surface, e.g. to read what a null surface presented; `None` for an offscreen
+    /// one.
     #[must_use]
     pub fn surface(&self, surface: SurfaceId) -> Option<&Surface> {
-        self.surfaces.get(surface).map(|entry| &entry.surface)
+        match &self.surfaces.get(surface)?.presenter {
+            Presenter::Window(window) => Some(window),
+            Presenter::Offscreen(_) => None,
+        }
     }
 
-    /// A surface, mutably: a null surface's "window" is resized through it in tests
+    /// A window surface, mutably: a null surface's "window" is resized through it in tests
     /// ([`Surface::set_null_size`]). Configure it only through the renderer.
     pub fn surface_mut(&mut self, surface: SurfaceId) -> Option<&mut Surface> {
-        self.surfaces
-            .get_mut(surface)
-            .map(|entry| &mut entry.surface)
+        match &mut self.surfaces.get_mut(surface)?.presenter {
+            Presenter::Window(window) => Some(window),
+            Presenter::Offscreen(_) => None,
+        }
     }
 
     /// The current configuration of a surface (its format and size).
@@ -660,8 +822,12 @@ impl Renderer {
         let result = self.frame(frame, input, &mut report, &mut capture, &mut acquired);
         if result.is_err() {
             for (id, _) in &acquired {
-                if let Some(entry) = self.surfaces.get_mut(*id) {
-                    let _ = self.device.discard_frame(&mut entry.surface);
+                if let Some(SurfaceEntry {
+                    presenter: Presenter::Window(surface),
+                    ..
+                }) = self.surfaces.get_mut(*id)
+                {
+                    let _ = self.device.discard_frame(surface);
                 }
             }
         }
@@ -683,7 +849,7 @@ impl Renderer {
         input: &FrameInput,
         report: &mut FrameReport,
         capture: &mut Fnv,
-        acquired: &mut Vec<(SurfaceId, SurfaceFrame)>,
+        acquired: &mut Vec<(SurfaceId, TextureView)>,
     ) -> Result<(), RenderError> {
         self.extract(report, capture)?;
         self.prepare(frame, input, report, capture)?;
@@ -755,7 +921,11 @@ impl Renderer {
             let Some(entry) = self.surfaces.get_mut(id) else {
                 continue;
             };
-            let outcome = match self.device.present(&mut entry.surface) {
+            let presented = match &mut entry.presenter {
+                Presenter::Window(surface) => self.device.present(surface),
+                Presenter::Offscreen(_) => Ok(()),
+            };
+            let outcome = match presented {
                 Ok(()) => FrameOutcome::Presented,
                 Err(RhiError::Surface(error)) => {
                     entry.dirty = true;
@@ -777,13 +947,17 @@ impl Renderer {
 
     fn skip_acquired(
         &mut self,
-        acquired: &mut Vec<(SurfaceId, SurfaceFrame)>,
+        acquired: &mut Vec<(SurfaceId, TextureView)>,
         report: &mut FrameReport,
         reason: SkipReason,
     ) -> Result<(), RenderError> {
         for (id, _) in acquired.drain(..) {
-            if let Some(entry) = self.surfaces.get_mut(id) {
-                self.device.discard_frame(&mut entry.surface)?;
+            if let Some(SurfaceEntry {
+                presenter: Presenter::Window(surface),
+                ..
+            }) = self.surfaces.get_mut(id)
+            {
+                self.device.discard_frame(surface)?;
             }
             report.surfaces.push(SurfaceOutcome {
                 surface: id,
@@ -896,8 +1070,12 @@ impl Renderer {
         self.views.clear();
         self.targets.clear();
         for (id, entry) in self.surfaces.iter() {
-            let (w, h) = (entry.config.width, entry.config.height);
-            self.targets.push((id, w, h));
+            self.targets.push(TargetInfo {
+                surface: id,
+                width: entry.config.width,
+                height: entry.config.height,
+                format: entry.config.format,
+            });
         }
         for index in 0..self.features.len() {
             let Some(slot) = self.features.get_mut(index) else {
@@ -971,7 +1149,7 @@ impl Renderer {
     fn acquire(
         &mut self,
         report: &mut FrameReport,
-        acquired: &mut Vec<(SurfaceId, SurfaceFrame)>,
+        acquired: &mut Vec<(SurfaceId, TextureView)>,
     ) -> Result<(), RenderError> {
         let ids: Vec<SurfaceId> = self.surfaces.iter().map(|(id, _)| id).collect();
         let mut skipped = None;
@@ -987,11 +1165,27 @@ impl Renderer {
                 skipped = Some(SkipReason::Minimized);
                 continue;
             }
+            if let Presenter::Offscreen(offscreen) = &mut entry.presenter {
+                if entry.dirty || offscreen.is_none() {
+                    if let Some(old) = offscreen.take() {
+                        destroy_offscreen(&mut self.device, old);
+                    }
+                    *offscreen = Some(create_offscreen(&mut self.device, &entry.config)?);
+                    entry.dirty = false;
+                }
+                if let Some(target) = offscreen {
+                    acquired
+                        .try_reserve(1)
+                        .map_err(|_| RenderError::out_of_memory(1))?;
+                    acquired.push((id, target.view));
+                }
+                continue;
+            }
+            let Presenter::Window(surface) = &mut entry.presenter else {
+                continue;
+            };
             if entry.dirty {
-                match self
-                    .device
-                    .configure_surface(&mut entry.surface, &entry.config)
-                {
+                match self.device.configure_surface(surface, &entry.config) {
                     Ok(()) => entry.dirty = false,
                     Err(RhiError::Surface(error)) => {
                         let reason = skip_reason(error);
@@ -1009,12 +1203,12 @@ impl Renderer {
                     Err(error) => return Err(error.into()),
                 }
             }
-            match self.device.acquire_frame(&mut entry.surface) {
+            match self.device.acquire_frame(surface) {
                 Ok(frame) => {
                     acquired
                         .try_reserve(1)
                         .map_err(|_| RenderError::out_of_memory(1))?;
-                    acquired.push((id, frame));
+                    acquired.push((id, frame.view));
                 }
                 Err(RhiError::Surface(error)) => {
                     let reason = skip_reason(error);
@@ -1022,7 +1216,7 @@ impl Renderer {
                         // Configure again now, so the next frame can acquire.
                         entry.dirty = self
                             .device
-                            .configure_surface(&mut entry.surface, &entry.config)
+                            .configure_surface(surface, &entry.config)
                             .is_err();
                     }
                     report.surfaces.push(SurfaceOutcome {
@@ -1045,13 +1239,13 @@ impl Renderer {
     /// Stage 4: the graph of every acquired surface and its views.
     fn build_graph(
         &mut self,
-        acquired: &[(SurfaceId, SurfaceFrame)],
+        acquired: &[(SurfaceId, TextureView)],
     ) -> Result<Result<RenderGraph, FeatureFailure>, RenderError> {
         let mut graph = RenderGraphBuilder::new();
         let mut output = self.table.remove::<OutputFrame>().unwrap_or_default();
         output.pipelines.clear();
         let output_layout = self.output.layout;
-        for (ordinal, (id, surface_frame)) in (0u32..).zip(acquired) {
+        for (ordinal, (id, surface_view)) in (0u32..).zip(acquired) {
             let Some(entry) = self.surfaces.get(*id) else {
                 continue;
             };
@@ -1062,7 +1256,7 @@ impl Renderer {
             let target = graph.import_texture(
                 "surface",
                 ImportedTexture {
-                    view: surface_frame.view,
+                    view: *surface_view,
                     desc: TextureDesc::new(config.width, config.height, config.format),
                     usage: config.usage,
                 },
@@ -1137,6 +1331,31 @@ impl Renderer {
                     });
                 }
             }
+            // The overlay stage: after every view, at the surface's native resolution.
+            graph.begin_surface(ordinal);
+            graph.set_slot::<Output>(current);
+            let overlay = OverlayTarget {
+                surface: *id,
+                width: config.width,
+                height: config.height,
+                format: config.format,
+            };
+            for (index, slot) in self.features.iter().enumerate() {
+                if slot.quarantine.is_some() {
+                    continue;
+                }
+                graph.set_feature(Some(index));
+                let feature = &slot.feature;
+                if let Err(error) = guarded(|| feature.build_overlay(&mut graph, &overlay)) {
+                    self.table.insert(output);
+                    return Ok(Err(FeatureFailure {
+                        feature: index,
+                        pass: None,
+                        error,
+                    }));
+                }
+            }
+            graph.set_feature(None);
         }
         self.table.insert(output);
         Ok(match graph.compile_attributed() {
@@ -1441,6 +1660,36 @@ fn graph_index_texture(texture: crate::GraphTexture) -> usize {
 
 fn graph_index_buffer(buffer: crate::GraphBuffer) -> usize {
     buffer.index as usize
+}
+
+fn create_offscreen(
+    device: &mut Device,
+    config: &SurfaceConfiguration,
+) -> Result<Offscreen, RenderError> {
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some("offscreen surface"),
+        size: Extent3d {
+            width: config.width,
+            height: config.height,
+            depth_or_array_layers: 1,
+        },
+        format: config.format,
+        usage: config.usage,
+        ..TextureDescriptor::default()
+    })?;
+    match device.create_texture_view(texture, &TextureViewDescriptor::default()) {
+        Ok(view) => Ok(Offscreen { texture, view }),
+        Err(error) => {
+            let _ = device.destroy_texture(texture);
+            Err(error.into())
+        }
+    }
+}
+
+/// Destroys an offscreen texture; the device defers it while frames in flight use it.
+fn destroy_offscreen(device: &mut Device, offscreen: Offscreen) {
+    let _ = device.destroy_texture_view(offscreen.view);
+    let _ = device.destroy_texture(offscreen.texture);
 }
 
 fn skip_reason(error: SurfaceError) -> SkipReason {

@@ -6,18 +6,21 @@ use std::fmt;
 use crate::assets::AssetCommand;
 use crate::{IdSpace, ImageData, MaterialDesc, MaterialId, MeshData, MeshId, ObjectId, TextureId};
 
-type Append = fn(&mut (dyn Any + Send), Box<dyn Any + Send>);
+type Append = fn(&mut (dyn Any + Send + Sync), Box<dyn Any + Send + Sync>);
 
 struct Queue {
     type_id: TypeId,
     type_name: &'static str,
-    items: Box<dyn Any + Send>,
-    len: fn(&(dyn Any + Send)) -> usize,
-    clear: fn(&mut (dyn Any + Send)),
+    items: Box<dyn Any + Send + Sync>,
+    len: fn(&(dyn Any + Send + Sync)) -> usize,
+    clear: fn(&mut (dyn Any + Send + Sync)),
     append: Append,
 }
 
-fn append_vec<C: Send + 'static>(dst: &mut (dyn Any + Send), src: Box<dyn Any + Send>) {
+fn append_vec<C: Send + Sync + 'static>(
+    dst: &mut (dyn Any + Send + Sync),
+    src: Box<dyn Any + Send + Sync>,
+) {
     if let (Some(dst), Ok(mut src)) = (dst.downcast_mut::<Vec<C>>(), src.downcast::<Vec<C>>())
         && dst.try_reserve(src.len()).is_ok()
     {
@@ -25,11 +28,11 @@ fn append_vec<C: Send + 'static>(dst: &mut (dyn Any + Send), src: Box<dyn Any + 
     }
 }
 
-fn len_vec<C: Send + 'static>(items: &(dyn Any + Send)) -> usize {
+fn len_vec<C: Send + Sync + 'static>(items: &(dyn Any + Send + Sync)) -> usize {
     items.downcast_ref::<Vec<C>>().map_or(0, Vec::len)
 }
 
-fn clear_vec<C: Send + 'static>(items: &mut (dyn Any + Send)) {
+fn clear_vec<C: Send + Sync + 'static>(items: &mut (dyn Any + Send + Sync)) {
     if let Some(items) = items.downcast_mut::<Vec<C>>() {
         items.clear();
     }
@@ -54,7 +57,7 @@ impl fmt::Debug for Queues {
 }
 
 impl Queues {
-    fn queue_mut<C: Send + 'static>(&mut self) -> Option<&mut Vec<C>> {
+    fn queue_mut<C: Send + Sync + 'static>(&mut self) -> Option<&mut Vec<C>> {
         let type_id = TypeId::of::<C>();
         let index = match self.queues.iter().position(|q| q.type_id == type_id) {
             Some(index) => index,
@@ -75,7 +78,7 @@ impl Queues {
     }
 
     /// Pushes `command`; returns `false` when the queue could not grow (out of memory).
-    pub(crate) fn push<C: Send + 'static>(&mut self, command: C) -> bool {
+    pub(crate) fn push<C: Send + Sync + 'static>(&mut self, command: C) -> bool {
         let Some(queue) = self.queue_mut::<C>() else {
             return false;
         };
@@ -101,7 +104,7 @@ impl Queues {
     }
 
     /// Drains the commands of type `C`, keeping the queue's memory.
-    pub(crate) fn drain<C: Send + 'static>(&mut self) -> impl Iterator<Item = C> + '_ {
+    pub(crate) fn drain<C: Send + Sync + 'static>(&mut self) -> impl Iterator<Item = C> + '_ {
         let type_id = TypeId::of::<C>();
         self.queues
             .iter_mut()
@@ -130,7 +133,7 @@ impl Queues {
     }
 }
 
-/// A batch of scene and asset commands: plain data, `Send`, filled on any thread and handed to
+/// A batch of scene and asset commands: plain data, `Send` and `Sync`, filled on any thread and handed to
 /// [`Renderer::apply`](crate::Renderer::apply) (DECISIONS.md #11, #30).
 ///
 /// Ids are **reserved when a command is recorded**, so the caller holds a valid id at once — a
@@ -198,7 +201,10 @@ impl SceneCommands {
     }
 
     /// Records a feature's command. Commands of one type are applied in recording order.
-    pub fn push<C: Send + 'static>(&mut self, command: C) {
+    ///
+    /// Commands are plain data and `Sync`, so a batch can be shared by reference between the
+    /// systems that fill it (behind a lock) or inspected from another thread.
+    pub fn push<C: Send + Sync + 'static>(&mut self, command: C) {
         if !self.queues.push(command) {
             self.dropped = self.dropped.saturating_add(1);
         }

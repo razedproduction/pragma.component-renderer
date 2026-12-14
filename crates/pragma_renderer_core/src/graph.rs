@@ -1454,7 +1454,8 @@ impl PassContext<'_> {
         self.ring.draw_group
     }
 
-    /// The per-frame ring's buffer (vertex data written in `prepare`).
+    /// The per-frame ring's buffer: vertex and index data written in `prepare`
+    /// ([`RingUse::Vertex`](crate::RingUse::Vertex), [`RingUse::Index`](crate::RingUse::Index)).
     #[must_use]
     pub const fn ring_buffer(&self) -> Buffer {
         self.ring.buffer

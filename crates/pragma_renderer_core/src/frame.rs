@@ -124,6 +124,10 @@ pub struct FrameCounters {
     pub triangles: u64,
     /// Debug line segments drawn.
     pub debug_lines: u32,
+    /// UI batches drawn (the UI path, DECISIONS.md #35).
+    pub ui_batches: u32,
+    /// UI batches not drawn: an empty scissor rectangle on the surface, or no indices.
+    pub ui_culled_batches: u32,
     /// Bytes uploaded to the GPU (assets and per-frame data).
     pub upload_bytes: u64,
     /// Bytes of the per-frame ring used.
