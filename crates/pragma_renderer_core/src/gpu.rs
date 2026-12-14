@@ -1,0 +1,457 @@
+//! GPU data: the bind group convention, the per-frame ring, the frame table.
+
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::num::NonZeroU64;
+
+use pragma_rhi::{
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBinding, BufferBindingType,
+    BufferDescriptor, BufferUsages, Device, ShaderStages,
+};
+
+use crate::{RenderError, VIEW_UNIFORM_SIZE};
+
+/// The bind group indices of the convention every built-in and custom shader follows
+/// (DECISIONS.md #17): frame and view, pass / feature, material, draw.
+pub mod group {
+    /// Group 0: the frame and view uniform (`pragma::view`), owned by the renderer.
+    pub const VIEW: u32 = 0;
+    /// Group 1: the pass's or feature's data (lights, scene parameters).
+    pub const PASS: u32 = 1;
+    /// Group 2: the material.
+    pub const MATERIAL: u32 = 2;
+    /// Group 3: per-draw data in the per-frame ring, by dynamic offset; owned by the renderer.
+    pub const DRAW: u32 = 3;
+}
+
+/// The size of the window that group 3 binds at a dynamic offset: the most per-draw data one
+/// draw can read (instance transforms of one instanced draw, for example).
+pub const DRAW_WINDOW: u64 = 64 * 1024;
+
+/// The layouts of the renderer-owned groups of the convention, for features' pipeline layouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BindLayouts {
+    /// Group 0: binding 0, the `pragma::view` uniform with a dynamic offset.
+    pub view: BindGroupLayout,
+    /// Group 3: binding 0, read-only storage of [`DRAW_WINDOW`] bytes at a dynamic offset.
+    pub draw: BindGroupLayout,
+}
+
+impl BindLayouts {
+    pub(crate) fn new(device: &mut Device) -> Result<Self, RenderError> {
+        let view = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("pragma view (group 0)"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: NonZeroU64::new(VIEW_UNIFORM_SIZE),
+                },
+            }],
+        })?;
+        let draw = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("pragma draw (group 3)"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: true,
+                    min_binding_size: None,
+                },
+            }],
+        })?;
+        Ok(Self { view, draw })
+    }
+}
+
+/// A range of the per-frame ring: its byte offset, which is also the dynamic offset to bind
+/// it with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RingAlloc {
+    /// The byte offset in the ring's buffer.
+    pub offset: u32,
+    /// The size in bytes.
+    pub size: u32,
+}
+
+impl RingAlloc {
+    /// The offset as a `u64`, for `set_vertex_buffer`.
+    #[must_use]
+    pub const fn offset_u64(self) -> u64 {
+        self.offset as u64
+    }
+
+    /// The size as a `u64`.
+    #[must_use]
+    pub const fn size_u64(self) -> u64 {
+        self.size as u64
+    }
+}
+
+/// What a ring allocation is for; it decides the alignment and the room kept behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RingUse {
+    /// Read through group 3 ([`DRAW_WINDOW`] bytes are bound from the offset).
+    Draw,
+    /// A uniform bound by a dynamic offset.
+    Uniform,
+    /// Vertex data.
+    Vertex,
+}
+
+/// The per-frame ring (architecture §9): one buffer per frame in flight, bump-allocated by the
+/// features in `prepare`, written to the GPU once per frame and bound with dynamic offsets. It
+/// grows (with a warning) when a frame needs more, never dropping data; its memory is reused
+/// every frame.
+#[derive(Debug)]
+pub struct Ring {
+    bytes: Vec<u8>,
+    alignment: u32,
+    /// The end of the furthest bound window (draw data needs [`DRAW_WINDOW`] behind it).
+    bound_end: u64,
+    limit: u64,
+}
+
+impl Ring {
+    pub(crate) fn new(alignment: u32, limit: u64) -> Self {
+        Self {
+            bytes: Vec::new(),
+            alignment: alignment.max(16),
+            bound_end: 0,
+            limit,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.bytes.clear();
+        self.bound_end = 0;
+    }
+
+    /// The bytes written this frame.
+    #[must_use]
+    pub fn used(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub(crate) const fn required(&self) -> u64 {
+        self.bound_end
+    }
+
+    /// The offset alignment of every allocation (the device's larger
+    /// `min_*_buffer_offset_alignment`).
+    #[must_use]
+    pub const fn alignment(&self) -> u32 {
+        self.alignment
+    }
+
+    /// Allocates `size` zeroed bytes for `usage` and returns them to fill.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::OutOfMemory`] when the ring cannot grow (host memory, or beyond the
+    /// device's `max_buffer_size`); [`RenderError::Invalid`] for draw data larger than
+    /// [`DRAW_WINDOW`].
+    pub fn alloc(
+        &mut self,
+        size: u32,
+        usage: RingUse,
+    ) -> Result<(RingAlloc, &mut [u8]), RenderError> {
+        if usage == RingUse::Draw && u64::from(size) > DRAW_WINDOW {
+            return Err(RenderError::invalid(
+                "ring allocation",
+                "draw data larger than DRAW_WINDOW",
+            ));
+        }
+        let align = u64::from(self.alignment);
+        let start = (self.bytes.len() as u64)
+            .checked_next_multiple_of(align)
+            .ok_or(RenderError::OutOfMemory { bytes: u64::MAX })?;
+        let end = start.saturating_add(u64::from(size));
+        let window = match usage {
+            RingUse::Draw => start.saturating_add(DRAW_WINDOW),
+            RingUse::Uniform | RingUse::Vertex => end,
+        };
+        if window > self.limit || u32::try_from(start).is_err() {
+            return Err(RenderError::OutOfMemory { bytes: window });
+        }
+        let (start_usize, end_usize) = (
+            usize::try_from(start).map_err(|_| RenderError::OutOfMemory { bytes: start })?,
+            usize::try_from(end).map_err(|_| RenderError::OutOfMemory { bytes: end })?,
+        );
+        let grow = end_usize.saturating_sub(self.bytes.len());
+        self.bytes
+            .try_reserve(grow)
+            .map_err(|_| RenderError::out_of_memory(grow))?;
+        self.bytes.resize(end_usize, 0);
+        self.bound_end = self.bound_end.max(window);
+        let alloc = RingAlloc {
+            offset: u32::try_from(start).unwrap_or(u32::MAX),
+            size,
+        };
+        let slice = self
+            .bytes
+            .get_mut(start_usize..end_usize)
+            .ok_or(RenderError::OutOfMemory { bytes: end })?;
+        Ok((alloc, slice))
+    }
+
+    /// Allocates and fills with `data`.
+    ///
+    /// # Errors
+    ///
+    /// As [`alloc`](Self::alloc).
+    pub fn write(&mut self, data: &[u8], usage: RingUse) -> Result<RingAlloc, RenderError> {
+        let size = u32::try_from(data.len()).map_err(|_| RenderError::out_of_memory(data.len()))?;
+        let (alloc, bytes) = self.alloc(size, usage)?;
+        bytes.copy_from_slice(data);
+        Ok(alloc)
+    }
+}
+
+/// The GPU side of one frame slot of the ring.
+#[derive(Debug)]
+pub(crate) struct RingSlot {
+    pub(crate) buffer: Buffer,
+    pub(crate) capacity: u64,
+    pub(crate) view_group: BindGroup,
+    pub(crate) draw_group: BindGroup,
+}
+
+pub(crate) const RING_USAGE: BufferUsages = BufferUsages::UNIFORM
+    .union(BufferUsages::STORAGE)
+    .union(BufferUsages::VERTEX)
+    .union(BufferUsages::COPY_DST);
+
+impl RingSlot {
+    pub(crate) fn new(
+        device: &mut Device,
+        layouts: &BindLayouts,
+        capacity: u64,
+    ) -> Result<Self, RenderError> {
+        let capacity = capacity.max(DRAW_WINDOW);
+        let buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("pragma frame ring"),
+            size: capacity,
+            usage: RING_USAGE,
+        })?;
+        let groups = Self::groups(device, layouts, buffer);
+        match groups {
+            Ok((view_group, draw_group)) => Ok(Self {
+                buffer,
+                capacity,
+                view_group,
+                draw_group,
+            }),
+            Err(err) => {
+                let _ = device.destroy_buffer(buffer);
+                Err(err)
+            }
+        }
+    }
+
+    fn groups(
+        device: &mut Device,
+        layouts: &BindLayouts,
+        buffer: Buffer,
+    ) -> Result<(BindGroup, BindGroup), RenderError> {
+        let view_group = device.create_bind_group(
+            layouts.view,
+            &BindGroupDescriptor {
+                label: Some("pragma view"),
+                entries: &[BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer,
+                        offset: 0,
+                        size: NonZeroU64::new(VIEW_UNIFORM_SIZE),
+                    }),
+                }],
+            },
+        )?;
+        let draw_group = device.create_bind_group(
+            layouts.draw,
+            &BindGroupDescriptor {
+                label: Some("pragma draw"),
+                entries: &[BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer,
+                        offset: 0,
+                        size: NonZeroU64::new(DRAW_WINDOW),
+                    }),
+                }],
+            },
+        );
+        match draw_group {
+            Ok(draw_group) => Ok((view_group, draw_group)),
+            Err(err) => {
+                let _ = device.destroy_bind_group(view_group);
+                Err(err.into())
+            }
+        }
+    }
+
+    /// Destroys the slot's GPU objects, dependents first.
+    pub(crate) fn destroy(&self, device: &mut Device) {
+        let _ = device.destroy_bind_group(self.view_group);
+        let _ = device.destroy_bind_group(self.draw_group);
+        let _ = device.destroy_buffer(self.buffer);
+    }
+
+    /// Makes the slot at least `required` bytes (rounded up to [`DRAW_WINDOW`]); returns the
+    /// new capacity when it grew.
+    pub(crate) fn ensure(
+        &mut self,
+        device: &mut Device,
+        layouts: &BindLayouts,
+        required: u64,
+    ) -> Result<Option<u64>, RenderError> {
+        if required <= self.capacity {
+            return Ok(None);
+        }
+        let capacity = required
+            .checked_next_multiple_of(DRAW_WINDOW)
+            .unwrap_or(required)
+            .max(self.capacity.saturating_mul(2));
+        let grown = Self::new(device, layouts, capacity)?;
+        self.destroy(device);
+        *self = grown;
+        Ok(Some(capacity))
+    }
+}
+
+/// Writes little-endian values into a byte slice in order, the way WGSL lays out uniform and
+/// storage structs of `f32`, `u32`, vectors and matrices; stops silently at the slice's end (sizes
+/// come from the callers' constants).
+///
+/// ```
+/// use pragma_renderer_core::ByteWriter;
+/// use pragma_renderer_core::pragma_math::Mat4;
+///
+/// let mut bytes = [0u8; 72];
+/// let mut w = ByteWriter::new(&mut bytes);
+/// w.mat4(Mat4::IDENTITY);
+/// w.f32s(&[1.0, 2.0]);
+/// assert_eq!(w.written(), 72);
+/// assert_eq!(&bytes[64..68], &1.0f32.to_le_bytes());
+/// ```
+#[derive(Debug)]
+pub struct ByteWriter<'a> {
+    bytes: &'a mut [u8],
+    at: usize,
+}
+
+impl<'a> ByteWriter<'a> {
+    /// A writer at the start of `bytes`.
+    pub fn new(bytes: &'a mut [u8]) -> Self {
+        Self { bytes, at: 0 }
+    }
+
+    /// Bytes written (or skipped) so far.
+    #[must_use]
+    pub const fn written(&self) -> usize {
+        self.at
+    }
+
+    /// Raw bytes.
+    pub fn put(&mut self, value: &[u8]) {
+        let end = self.at.saturating_add(value.len());
+        if let Some(dst) = self.bytes.get_mut(self.at..end) {
+            dst.copy_from_slice(value);
+        }
+        self.at = end;
+    }
+
+    /// `f32`s.
+    pub fn f32s(&mut self, values: &[f32]) {
+        for value in values {
+            self.put(&value.to_le_bytes());
+        }
+    }
+
+    /// A `u32`.
+    pub fn u32(&mut self, value: u32) {
+        self.put(&value.to_le_bytes());
+    }
+
+    /// A column-major `mat4x4<f32>`.
+    pub fn mat4(&mut self, matrix: pragma_math::Mat4) {
+        self.f32s(&matrix.to_cols_array());
+    }
+
+    /// Skips `count` bytes (padding).
+    pub fn pad(&mut self, count: usize) {
+        self.at = self.at.saturating_add(count);
+    }
+}
+
+/// Per-frame data by type, written by features in `prepare` and read by pass closures through
+/// [`PassContext::data`](crate::PassContext::data). Entries persist across frames, so a
+/// feature can take its data out, refill it and put it back without allocating.
+///
+/// ```
+/// use pragma_renderer_core::FrameTable;
+///
+/// struct DrawList(Vec<u32>);
+/// let mut table = FrameTable::new();
+/// table.insert(DrawList(vec![1, 2]));
+/// table.get_mut::<DrawList>().unwrap().0.push(3);
+/// assert_eq!(table.get::<DrawList>().unwrap().0, [1, 2, 3]);
+/// ```
+#[derive(Default)]
+pub struct FrameTable {
+    map: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
+}
+
+impl std::fmt::Debug for FrameTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FrameTable")
+            .field("entries", &self.map.len())
+            .finish()
+    }
+}
+
+impl FrameTable {
+    /// An empty table.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Inserts `value`, returning the previous value of its type.
+    pub fn insert<T: Send + Sync + 'static>(&mut self, value: T) -> Option<T> {
+        self.map
+            .insert(TypeId::of::<T>(), Box::new(value))
+            .and_then(|old| old.downcast::<T>().ok())
+            .map(|old| *old)
+    }
+
+    /// The value of type `T`.
+    #[must_use]
+    pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.map.get(&TypeId::of::<T>())?.downcast_ref::<T>()
+    }
+
+    /// The value of type `T`, mutably.
+    pub fn get_mut<T: Send + Sync + 'static>(&mut self) -> Option<&mut T> {
+        self.map.get_mut(&TypeId::of::<T>())?.downcast_mut::<T>()
+    }
+
+    /// Removes the value of type `T`.
+    pub fn remove<T: Send + Sync + 'static>(&mut self) -> Option<T> {
+        self.map
+            .remove(&TypeId::of::<T>())
+            .and_then(|old| old.downcast::<T>().ok())
+            .map(|old| *old)
+    }
+}

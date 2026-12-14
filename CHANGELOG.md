@@ -4,6 +4,38 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ## [Unreleased]
 
+### Added
+
+- Editor slice R1 (stage E1 of pragma.engine, the sandbox), DECISIONS #53, #54:
+  - Core: `Renderer` (device, several surfaces, frames in flight; `render` → `FrameReport` with
+    `FrameOutcome`, counters, warnings and a capture hash; surface errors skip frames),
+    `RendererDescriptor`, `SurfaceDesc`, `FrameInput`.
+  - The render graph with its final API (`RenderGraphBuilder`, raster / compute / transfer
+    passes, versioned `GraphTexture` / `GraphBuffer`, imported resources, bind groups over graph
+    resources, blackboard slots `SceneColor`, `SceneDepth`, `Output`, typed
+    `RenderGraphError`, pass culling, DOT and Mermaid export) and simple internals.
+  - `RenderFeature` with `Criticality`, quarantine of failing optional features (errors and
+    panics), `retry_feature`; `InitContext`, `ExtractContext`, `PrepareContext`, `PassContext`,
+    `FrameTable`.
+  - `SceneCommands` with ids reserved when recorded (`IdSpace`, `define_id!`, `IdTable`) and
+    asset commands: add / replace in place / remove meshes, textures, materials.
+  - Assets: `MeshId`, `TextureId`, `MaterialId`, validated `MeshData` and `ImageData`,
+    `MaterialDesc`, uploads, fallback textures (`Assets`).
+  - GPU data: the bind group convention (`BindLayouts`, `gpu::group`) and the per-frame `Ring`
+    with dynamic offsets; `ByteWriter`.
+  - Shaders: `ShaderLibrary` with `#import` modules and a source map for compile errors;
+    built-in `pragma::view` and `pragma::fullscreen`.
+  - Large worlds: `pragma_math::LargeTransform`, camera-relative `f32` uploads, reversed-Z
+    `Depth32Float` with an infinite far plane (DECISIONS #29).
+  - 3D: `Scene3d` (mesh instances, cameras, one directional light, a simple lit material, a
+    gradient sky or a clear color, manual exposure) fed by `Scene3dCommands`; `DebugLines` with
+    lines, arrows, boxes, spheres, circles, capsules and the infinite `Grid` from
+    `DebugCommands`.
+  - The `render_sim` example: the whole frame on the null backend, capture hashes equal on 1 and
+    N workers (run in CI).
+- Dependency on `pragma_math` 0.3.0 as a git dependency pinned by `rev` (DECISIONS #53); the
+  repository is public, CI fetches it without a token.
+
 ### Changed
 
 - The profiler leaves the renderer and becomes the plugin `pragma.plugins-profiler` (DECISIONS #52,

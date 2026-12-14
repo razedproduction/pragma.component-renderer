@@ -14,7 +14,11 @@ publish = false
 
 [dependencies]
 pragma_rhi = { workspace = true }
+pragma_math = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
 
 [lints]
 workspace = true

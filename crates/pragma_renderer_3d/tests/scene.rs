@@ -1,0 +1,317 @@
+//! The 3D scene and debug drawing through the whole frame on the null backend.
+// Test helpers outside `#[test]` functions may panic on a broken setup.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+
+use pragma_math::{DVec3, Mat4, Quat, Rect, Vec2, Vec3};
+use pragma_renderer_3d::{
+    Background, Camera, DebugCommands, DebugDraw, DebugLines, DebugShape, DirectionalLight,
+    Exposure, Grid, Light, MeshInstance, Projection, Scene3d, Scene3dCommands,
+};
+use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+use pragma_renderer_core::{
+    FrameInput, FrameReport, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
+    MaterialId, MeshData, MeshId, RenderFeature, RenderTarget, RenderWarning, Renderer,
+    RendererDescriptor, SceneCommands, SurfaceDesc, SurfaceId,
+};
+
+struct World {
+    renderer: Renderer,
+    pool: ThreadPool,
+    input: FrameInput,
+    window: SurfaceId,
+    mesh: MeshId,
+    material: MaterialId,
+}
+
+impl World {
+    fn new() -> Self {
+        let instance = Instance::new(&InstanceDescriptor::null());
+        let adapter = instance.adapters().remove(0);
+        let features: Vec<Box<dyn RenderFeature>> =
+            vec![Box::new(Scene3d::new()), Box::new(DebugLines::new())];
+        let mut renderer =
+            Renderer::new(&adapter, &RendererDescriptor::default(), features).unwrap();
+        let window = renderer
+            .add_surface(
+                instance.create_null_surface(32, 16).unwrap(),
+                &SurfaceDesc {
+                    width: 32,
+                    height: 16,
+                    ..SurfaceDesc::default()
+                },
+            )
+            .unwrap();
+        let mut commands = renderer.commands();
+        let mesh = commands
+            .add_mesh(MeshData::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0, 1, 2]).unwrap());
+        let material = commands.add_material(MaterialDesc::default());
+        renderer.apply(commands).unwrap();
+        Self {
+            renderer,
+            pool: ThreadPool::new(PoolConfig::default().with_workers(2)).unwrap(),
+            input: FrameInput::fixed(0, 1.0 / 60.0),
+            window,
+            mesh,
+            material,
+        }
+    }
+
+    fn camera(&self) -> Camera {
+        Camera {
+            position: DVec3::new(0.0, 0.0, 5.0),
+            ..Camera::new(RenderTarget::Surface(self.window))
+        }
+    }
+
+    fn apply(&mut self, fill: impl FnOnce(&mut SceneCommands, &Self)) {
+        let mut commands = self.renderer.commands();
+        fill(&mut commands, self);
+        self.renderer.apply(commands).unwrap();
+    }
+
+    fn frame(&mut self) -> FrameReport {
+        let report = self.renderer.render(&self.pool, &self.input).unwrap();
+        self.input = self.input.next(1.0 / 60.0);
+        report
+    }
+}
+
+#[test]
+fn instances_are_batched_by_material_and_mesh() {
+    let mut world = World::new();
+    world.apply(|c, w| {
+        let _ = c.spawn_camera(w.camera());
+        let other = c.add_material(MaterialDesc::lit(LinearRgba::RED));
+        for i in 0..1_100 {
+            let material = if i < 1_000 { w.material } else { other };
+            let at = LargeTransform::from_translation(DVec3::new(f64::from(i), 0.0, 0.0));
+            let _ = c.spawn_mesh(MeshInstance::new(w.mesh, material, at));
+        }
+    });
+    let report = world.frame();
+    assert!(report.presented(), "{report:?}");
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(report.counters.instances, 1_100);
+    // 1 000 instances of one material split by the draw window (512 per draw), then 100.
+    assert_eq!(report.counters.draws, 3);
+    assert_eq!(report.counters.triangles, 1_100);
+}
+
+#[test]
+fn objects_not_ready_or_hidden_are_not_drawn() {
+    let mut world = World::new();
+    world.apply(|c, w| {
+        let _ = c.spawn_camera(w.camera());
+        let removed = c.add_material(MaterialDesc::default());
+        c.remove_material(removed);
+        let _ = c.spawn_mesh(MeshInstance::new(w.mesh, removed, LargeTransform::IDENTITY));
+        let hidden = MeshInstance {
+            visible: false,
+            ..MeshInstance::new(w.mesh, w.material, LargeTransform::IDENTITY)
+        };
+        let _ = c.spawn_mesh(hidden);
+        let unknown_mesh = c.reserve();
+        let _ = c.spawn_mesh(MeshInstance::new(
+            unknown_mesh,
+            w.material,
+            LargeTransform::IDENTITY,
+        ));
+    });
+    let report = world.frame();
+    assert!(report.presented());
+    assert_eq!(report.counters.draws, 0);
+}
+
+#[test]
+fn spawn_update_and_despawn() {
+    let mut world = World::new();
+    let mut ids = None;
+    world.apply(|c, w| {
+        let camera = c.spawn_camera(w.camera());
+        let mesh = c.spawn_mesh(MeshInstance::new(
+            w.mesh,
+            w.material,
+            LargeTransform::IDENTITY,
+        ));
+        let light = c.spawn_light(Light::Directional(DirectionalLight::default()));
+        ids = Some((camera, mesh, light));
+    });
+    let (camera, mesh, light) = ids.unwrap();
+    assert_eq!(world.frame().counters.draws, 1);
+
+    world.apply(|c, _| {
+        c.set_mesh_transform(
+            mesh,
+            LargeTransform::from_translation(DVec3::new(1.0e9, 0.0, 0.0)),
+        );
+        c.despawn_light(light);
+    });
+    assert_eq!(world.frame().counters.draws, 1);
+
+    world.apply(|c, w| {
+        c.despawn_mesh(mesh);
+        c.update_camera(
+            camera,
+            Camera {
+                active: false,
+                ..w.camera()
+            },
+        );
+    });
+    let report = world.frame();
+    assert_eq!((report.counters.views, report.counters.draws), (0, 0));
+
+    // Commands naming despawned objects are reported, not errors.
+    world.apply(|c, _| c.despawn_mesh(mesh));
+    let report = world.frame();
+    assert!(matches!(
+        report.warnings[..],
+        [RenderWarning::StaleId {
+            kind: "3d object",
+            count: 1
+        }]
+    ));
+}
+
+#[test]
+fn several_cameras_share_a_window() {
+    let mut world = World::new();
+    world.apply(|c, w| {
+        let _ = c.spawn_mesh(MeshInstance::new(
+            w.mesh,
+            w.material,
+            LargeTransform::IDENTITY,
+        ));
+        let _ = c.spawn_camera(w.camera());
+        let _ = c.spawn_camera(Camera {
+            viewport: Some(Rect::from_min_size(
+                Vec2::new(0.5, 0.5),
+                Vec2::new(0.5, 0.5),
+            )),
+            background: Background::Color(LinearRgba::BLUE),
+            projection: Projection::Orthographic {
+                height: 4.0,
+                near: 0.1,
+                far: 100.0,
+            },
+            order: 1,
+            ..w.camera()
+        });
+    });
+    let report = world.frame();
+    assert!(report.presented());
+    assert_eq!((report.counters.views, report.counters.draws), (2, 2));
+    // clear + per view (opaque, output).
+    assert_eq!(report.counters.passes, 5);
+}
+
+#[test]
+fn debug_shapes_last_one_frame() {
+    let mut world = World::new();
+    world.apply(|c, w| {
+        let _ = c.spawn_camera(w.camera());
+        c.debug_line(DVec3::ZERO, DVec3::X, LinearRgba::RED);
+        c.debug_arrow(DVec3::ZERO, DVec3::Y, LinearRgba::GREEN);
+        c.debug_box(DVec3::ZERO, Vec3::ONE, Quat::IDENTITY, LinearRgba::BLUE);
+        c.debug_sphere(DVec3::ZERO, 1.0, LinearRgba::WHITE);
+        c.debug(DebugDraw {
+            shape: DebugShape::Capsule {
+                center: DVec3::ZERO,
+                rotation: Quat::IDENTITY,
+                half_height: 1.0,
+                radius: 0.5,
+            },
+            color: LinearRgba::YELLOW,
+            depth_test: false,
+        });
+        c.debug_grid(Grid::default());
+    });
+    let report = world.frame();
+    assert!(report.presented());
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    // line 1, arrow 5, box 12, sphere 3 × 32, capsule 6 × 32 + 4.
+    assert_eq!(report.counters.debug_lines, 1 + 5 + 12 + 96 + 196);
+    // clear, opaque, debug, output.
+    assert_eq!(report.counters.passes, 4);
+
+    let report = world.frame();
+    assert_eq!(report.counters.debug_lines, 0);
+    assert_eq!(report.counters.passes, 3);
+}
+
+#[test]
+fn a_removed_texture_falls_back_without_failing() {
+    let mut world = World::new();
+    let mut texture = None;
+    world.apply(|c, w| {
+        let _ = c.spawn_camera(w.camera());
+        let t =
+            c.add_texture(ImageData::new(ImageFormat::Rgba8UnormSrgb, 1, 1, vec![255; 4]).unwrap());
+        c.replace_material(
+            w.material,
+            MaterialDesc {
+                base_color_texture: Some(t),
+                ..MaterialDesc::default()
+            },
+        );
+        let _ = c.spawn_mesh(MeshInstance::new(
+            w.mesh,
+            w.material,
+            LargeTransform::IDENTITY,
+        ));
+        texture = Some(t);
+    });
+    assert_eq!(world.frame().counters.draws, 1);
+    world.apply(|c, _| c.remove_texture(texture.unwrap()));
+    for _ in 0..3 {
+        let report = world.frame();
+        assert!(report.presented());
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        assert_eq!(report.counters.draws, 1);
+    }
+}
+
+#[test]
+fn more_than_one_light_is_reported() {
+    let mut world = World::new();
+    world.apply(|c, w| {
+        let _ = c.spawn_camera(w.camera());
+        let _ = c.spawn_light(Light::Directional(DirectionalLight::default()));
+        let _ = c.spawn_light(Light::Directional(DirectionalLight::default()));
+    });
+    let report = world.frame();
+    assert!(matches!(
+        report.warnings[..],
+        [RenderWarning::Feature { feature: "3d", .. }]
+    ));
+}
+
+#[test]
+fn projections_are_reversed_z() {
+    let perspective = Projection::Perspective {
+        fov_y: 1.0,
+        near: 0.5,
+    }
+    .matrix(1.0);
+    assert_eq!(perspective.project_point3(Vec3::new(0.0, 0.0, -0.5)).z, 1.0);
+    assert!(perspective.project_point3(Vec3::new(0.0, 0.0, -1.0e6)).z < 1e-6);
+    let ortho = Projection::Orthographic {
+        height: 2.0,
+        near: 1.0,
+        far: 11.0,
+    }
+    .matrix(2.0);
+    assert!((ortho.transform_point3(Vec3::new(0.0, 0.0, -1.0)).z - 1.0).abs() < 1e-6);
+    assert!(ortho.transform_point3(Vec3::new(0.0, 0.0, -11.0)).z.abs() < 1e-6);
+    assert!((ortho.transform_point3(Vec3::new(2.0, 1.0, -5.0)).x - 1.0).abs() < 1e-6);
+    let _ = Mat4::IDENTITY;
+    assert!((Exposure::Ev100(15.0).factor() - 1.0 / (1.2 * 32_768.0)).abs() < 1e-12);
+    assert_eq!(Exposure::Linear(0.5).factor(), 0.5);
+}

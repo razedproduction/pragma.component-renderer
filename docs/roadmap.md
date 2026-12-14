@@ -10,9 +10,9 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | Milestone | Version | Essence | Status |
 |---|---|---|---|
 | M0 | 0.0.1 | Repository foundation and design | ✅ |
-| M1 | 0.1.0 | Render core: renderer, frame loop, render graph, features, fault model | 📋 |
-| M2 | 0.2.0 | GPU data, shaders, pipelines, assets, device-loss recovery | 📋 |
-| M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 📋 |
+| M1 | 0.1.0 | Render core: renderer, frame loop, render graph, features, fault model | 🚧 (R1) |
+| M2 | 0.2.0 | GPU data, shaders, pipelines, assets, device-loss recovery | 🚧 (R1) |
+| M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 🚧 (R1) |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 📋 |
 | M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, FXAA, bloom | 📋 |
 | M6 | 0.6.0 | Effects and occlusion: GPU particles, trails, decals, distortion, screen effects, GPU occlusion culling | 📋 |
@@ -219,20 +219,20 @@ order: the designed public API with simpler internals, and none of the breadth o
 Stages E1–E3 of pragma.engine `docs/roadmap.md`. Each item is the named milestone's item, done
 earlier; the milestone stays open until its remaining items land.
 
-**R1 (E1, the sandbox)**
-- [ ] From M1: `Renderer`, surfaces, frames in flight, `render` → `FrameReport` with
+**R1 (E1, the sandbox)** ✅ (DECISIONS #53, #54)
+- [x] From M1: `Renderer`, surfaces, frames in flight, `render` → `FrameReport` with
       `FrameOutcome`; the render graph with its final API and simple internals (validation and
       ordering; no compilation cache, no transient pool reuse, no parallel recording yet);
       `SceneCommands` skeleton; `FrameInput`
-- [ ] From M2: the bind group convention and the per-frame ring; `MeshId`, `TextureId`,
+- [x] From M2: the bind group convention and the per-frame ring; `MeshId`, `TextureId`,
       validated `MeshData` / `ImageData`, uploads; asset commands with reserved ids; WGSL
       modules with imports only (defines, conditionals and hot reload later); `f64` positions with
       camera-relative uploads and reversed-Z depth from the start (DECISIONS #29), so the scene
       format does not change later
-- [ ] From M3: mesh instances, cameras, one directional light and a simple lit material (PBR
+- [x] From M3: mesh instances, cameras, one directional light and a simple lit material (PBR
       tiers, clusters and point lights later); depth; sky / clear color; **debug lines and
       shapes** (the engine's `DebugDraw` draws through them); an infinite grid as a debug shape
-- [ ] `render_sim` on the null backend; a window example lives in pragma.engine (`sandbox`)
+- [x] `render_sim` on the null backend; a window example lives in pragma.engine (`sandbox`)
 
 **R2 (E2, the first UI)**
 - [ ] From M4: the UI path (DECISIONS #35): textured triangle lists with scissor rectangles after

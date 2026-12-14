@@ -1,0 +1,893 @@
+//! The 3D path: the scene tables, views from cameras, the lit opaque pass and the sky.
+
+use std::collections::HashMap;
+use std::num::NonZeroU64;
+
+use pragma_math::Vec3;
+use pragma_renderer_core::pragma_rhi::{
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBinding, BufferBindingType,
+    BufferDescriptor, BufferUsages, ColorTargetState, CompareFunction, DepthStencilState, Device,
+    Face, FragmentState, IndexFormat, MultisampleState, PipelineLayoutDescriptor, PrimitiveState,
+    RenderPipeline, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, TextureSampleType,
+    TextureViewDimension, VertexBufferLayout, VertexState, VertexStepMode,
+};
+use pragma_renderer_core::{
+    ByteWriter, ColorLoad, Criticality, DRAW_WINDOW, DepthLoad, ExtractContext, GpuMesh, IdTable,
+    InitContext, LinearRgba, MaterialId, ObjectId, PrepareContext, RenderError, RenderFeature,
+    RenderGraphBuilder, RingUse, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SceneColor, SceneDepth,
+    ViewDesc, ViewIndex,
+};
+
+use crate::scene::{
+    Background, Camera, CameraId, Command3d, Environment, Light, LightId, MeshInstance,
+    MeshInstanceId,
+};
+
+/// Bytes of one instance in the ring: the camera-relative model matrix and the normal matrix.
+const INSTANCE_SIZE: u32 = 128;
+/// Instances one draw reads through group 3's window.
+const MAX_BATCH: usize = (DRAW_WINDOW / INSTANCE_SIZE as u64) as usize;
+/// Bytes between two views' scene uniforms (the dynamic offset alignment).
+const SCENE_STRIDE: u64 = 256;
+/// The scene uniform's size.
+const SCENE_SIZE: u64 = 96;
+/// The material uniform's size.
+const MATERIAL_SIZE: u64 = 48;
+
+const SCENE_MODULE: &str = "// The 3D scene's uniform, bind group 1 (DECISIONS.md #17).
+struct Scene {
+    // xyz: the direction the light travels; w: 1 when there is a light.
+    light_direction: vec4<f32>,
+    // Color times illuminance (lux).
+    light_illuminance: vec4<f32>,
+    // The sky in nits.
+    sky_zenith: vec4<f32>,
+    sky_horizon: vec4<f32>,
+    sky_ground: vec4<f32>,
+    // w: 1 when the background is the sky.
+    background: vec4<f32>,
+}
+
+@group(1) @binding(0) var<uniform> scene: Scene;
+
+fn sky_radiance(direction: vec3<f32>) -> vec3<f32> {
+    let up = direction.y;
+    if (up >= 0.0) {
+        return mix(scene.sky_horizon.rgb, scene.sky_zenith.rgb, sqrt(up));
+    }
+    return mix(scene.sky_horizon.rgb, scene.sky_ground.rgb, sqrt(-up));
+}
+";
+
+const LIT_MODULE: &str = "#import pragma::view
+#import pragma::scene3d
+
+struct Material {
+    base_color: vec4<f32>,
+    emissive: vec4<f32>,
+    // metallic, roughness, unlit, unused
+    params: vec4<f32>,
+}
+
+@group(2) @binding(0) var<uniform> material: Material;
+@group(2) @binding(1) var base_color_texture: texture_2d<f32>;
+@group(2) @binding(2) var base_color_sampler: sampler;
+
+struct Instance {
+    model: mat4x4<f32>,
+    normal: mat4x4<f32>,
+}
+
+@group(3) @binding(0) var<storage, read> instances: array<Instance>;
+
+struct VertexOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+}
+
+@vertex
+fn vs(
+    @builtin(instance_index) instance: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+) -> VertexOut {
+    let data = instances[instance];
+    let relative = data.model * vec4<f32>(position, 1.0);
+    var out: VertexOut;
+    out.clip = view.view_proj * relative;
+    out.position = relative.xyz;
+    out.normal = (data.normal * vec4<f32>(normal, 0.0)).xyz;
+    out.uv = uv;
+    return out;
+}
+
+const PI: f32 = 3.14159265;
+
+@fragment
+fn fs(in: VertexOut) -> @location(0) vec4<f32> {
+    let base = material.base_color * textureSample(base_color_texture, base_color_sampler, in.uv);
+    if (material.params.z > 0.5) {
+        // Unlit: display-referred.
+        return vec4<f32>(base.rgb / max(view.exposure, 1e-20), 1.0);
+    }
+    let n = normalize(in.normal);
+    let v = normalize(-in.position);
+    let metallic = clamp(material.params.x, 0.0, 1.0);
+    let roughness = clamp(material.params.y, 0.045, 1.0);
+    let a = roughness * roughness;
+    let diffuse = base.rgb * (1.0 - metallic);
+    let f0 = mix(vec3<f32>(0.04), base.rgb, metallic);
+    var color = vec3<f32>(0.0);
+    if (scene.light_direction.w > 0.5) {
+        let l = normalize(-scene.light_direction.xyz);
+        let h = normalize(l + v);
+        let ndl = max(dot(n, l), 0.0);
+        let ndv = max(dot(n, v), 1e-4);
+        let ndh = max(dot(n, h), 0.0);
+        let vdh = max(dot(v, h), 0.0);
+        let a2 = a * a;
+        let denom = ndh * ndh * (a2 - 1.0) + 1.0;
+        let d = a2 / (PI * denom * denom);
+        let k = a * 0.5;
+        let vis = 0.25 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k));
+        let f = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
+        color = (diffuse / PI + d * vis * f) * scene.light_illuminance.rgb * ndl;
+    }
+    let hemisphere = mix(scene.sky_ground.rgb, scene.sky_zenith.rgb, n.y * 0.5 + 0.5);
+    color = color + hemisphere * (diffuse + f0 * (1.0 - roughness) * 0.5) + material.emissive.rgb;
+    return vec4<f32>(color, 1.0);
+}
+";
+
+const SKY_MODULE: &str = "#import pragma::view
+#import pragma::fullscreen
+#import pragma::scene3d
+
+struct SkyOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) ndc: vec2<f32>,
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vertex: u32) -> SkyOut {
+    var out: SkyOut;
+    out.clip = fullscreen_position(vertex);
+    // At the far plane of reversed-Z: drawn only where nothing else was.
+    out.clip.z = 0.0;
+    out.ndc = out.clip.xy;
+    return out;
+}
+
+@fragment
+fn fs(in: SkyOut) -> @location(0) vec4<f32> {
+    let near = view.inverse_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
+    let direction = normalize(near.xyz / near.w);
+    return vec4<f32>(sky_radiance(direction), 1.0);
+}
+";
+
+#[derive(Debug, Clone, Copy)]
+struct Pipelines {
+    lit: RenderPipeline,
+    sky: RenderPipeline,
+    scene_layout: BindGroupLayout,
+    material_layout: BindGroupLayout,
+}
+
+/// A material's GPU side: its uniform and bind group (group 2).
+#[derive(Debug, Clone, Copy)]
+struct MaterialGpu {
+    buffer: Buffer,
+    group: BindGroup,
+    revision: u64,
+    texture_revision: u64,
+    used: bool,
+}
+
+/// One instanced draw.
+#[derive(Debug, Clone, Copy)]
+struct Batch {
+    vertices: Buffer,
+    indices: Buffer,
+    index_format: IndexFormat,
+    index_count: u32,
+    material: BindGroup,
+    offset: u32,
+    count: u32,
+}
+
+#[derive(Debug, Default)]
+struct ViewDraws {
+    view: Option<ViewIndex>,
+    scene_offset: u32,
+    sky: bool,
+    batches: Vec<Batch>,
+}
+
+/// This frame's data of the 3D path, read by its pass closures.
+#[derive(Debug, Default)]
+struct Frame3d {
+    pipelines: Option<Pipelines>,
+    scene_group: Option<BindGroup>,
+    views: Vec<ViewDraws>,
+    /// How many entries of `views` are this frame's.
+    used: usize,
+}
+
+/// The scene buffer of one frame slot: a uniform per view at dynamic offsets.
+#[derive(Debug, Clone, Copy)]
+struct SceneSlot {
+    buffer: Buffer,
+    group: BindGroup,
+    views: u64,
+}
+
+/// The built-in 3D path as a render feature (`"3d"`, essential): the scene of mesh instances,
+/// cameras and lights fed by [`Scene3dCommands`](crate::Scene3dCommands); a view per active
+/// camera; a lit opaque pass into [`SceneColor`] and [`SceneDepth`] (reversed-Z) with the sky
+/// behind it.
+///
+/// The slice's internals (editor slice R1): one directional light, the simple lit material,
+/// instanced batches sorted by material and mesh, no culling yet. The scene format — `f64`
+/// positions uploaded camera-relative, reversed-Z depth — is the final one (DECISIONS.md #29).
+///
+/// ```
+/// use pragma_renderer_3d::Scene3d;
+/// use pragma_renderer_core::{Renderer, RendererDescriptor};
+/// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+///
+/// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+/// let renderer = Renderer::new(&adapter, &RendererDescriptor::default(), vec![Box::new(Scene3d::new())])?;
+/// assert_eq!(renderer.features().collect::<Vec<_>>(), [("3d", false)]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Default)]
+pub struct Scene3d {
+    instances: IdTable<MeshInstanceId, MeshInstance>,
+    cameras: IdTable<CameraId, Camera>,
+    lights: IdTable<LightId, Light>,
+    environment: Environment,
+    pipelines: Option<Pipelines>,
+    materials: HashMap<MaterialId, MaterialGpu>,
+    slots: Vec<SceneSlot>,
+    /// This frame's views: (view, sky, display clear color).
+    views: Vec<(ViewIndex, bool, LinearRgba)>,
+    order: Vec<(u64, u64, MeshInstanceId)>,
+}
+
+impl Scene3d {
+    /// An empty scene.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The number of mesh instances, cameras and lights.
+    #[must_use]
+    pub const fn counts(&self) -> (usize, usize, usize) {
+        (self.instances.len(), self.cameras.len(), self.lights.len())
+    }
+
+    fn create_pipelines(cx: &mut InitContext<'_>) -> Result<Pipelines, RenderError> {
+        cx.shaders().add_module("pragma::scene3d", SCENE_MODULE)?;
+        cx.shaders().add_module("pragma::lit", LIT_MODULE)?;
+        cx.shaders().add_module("pragma::sky", SKY_MODULE)?;
+        let lit_module = cx.shader_module("pragma::lit")?;
+        let sky_module = cx.shader_module("pragma::sky")?;
+        let layouts = *cx.layouts();
+        let device = cx.device();
+        let scene_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("3d scene (group 1)"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: NonZeroU64::new(SCENE_SIZE),
+                },
+            }],
+        })?;
+        let material_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("3d material (group 2)"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(MATERIAL_SIZE),
+                    },
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                },
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                },
+            ],
+        })?;
+        let lit_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("3d lit"),
+            bind_group_layouts: &[layouts.view, scene_layout, material_layout, layouts.draw],
+        })?;
+        let sky_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("3d sky"),
+            bind_group_layouts: &[layouts.view, scene_layout],
+        })?;
+        let lit = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("3d lit"),
+            layout: lit_layout,
+            vertex: VertexState {
+                module: lit_module,
+                entry_point: Some("vs"),
+                buffers: &[VertexBufferLayout {
+                    array_stride: GpuMesh::VERTEX_STRIDE,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &GpuMesh::VERTEX_ATTRIBUTES,
+                }],
+            },
+            primitive: PrimitiveState {
+                cull_mode: Some(Face::Back),
+                ..PrimitiveState::default()
+            },
+            depth_stencil: Some(depth_state(true, CompareFunction::Greater)),
+            multisample: MultisampleState::default(),
+            fragment: Some(FragmentState {
+                module: lit_module,
+                entry_point: Some("fs"),
+                targets: &[Some(ColorTargetState::from(SCENE_COLOR_FORMAT))],
+            }),
+        })?;
+        let sky = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("3d sky"),
+            layout: sky_layout,
+            vertex: VertexState {
+                module: sky_module,
+                entry_point: Some("vs"),
+                buffers: &[],
+            },
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(depth_state(false, CompareFunction::GreaterEqual)),
+            multisample: MultisampleState::default(),
+            fragment: Some(FragmentState {
+                module: sky_module,
+                entry_point: Some("fs"),
+                targets: &[Some(ColorTargetState::from(SCENE_COLOR_FORMAT))],
+            }),
+        })?;
+        Ok(Pipelines {
+            lit,
+            sky,
+            scene_layout,
+            material_layout,
+        })
+    }
+
+    /// The scene buffer of `slot`, grown to hold `views` uniforms.
+    fn scene_slot(
+        &mut self,
+        device: &mut Device,
+        slot: usize,
+        views: usize,
+        layout: BindGroupLayout,
+    ) -> Result<SceneSlot, RenderError> {
+        while self.slots.len() <= slot {
+            let made = make_scene_slot(device, layout, 4)?;
+            self.slots.push(made);
+        }
+        let current = *self
+            .slots
+            .get(slot)
+            .ok_or(RenderError::out_of_memory(slot))?;
+        let needed = views as u64;
+        if needed <= current.views {
+            return Ok(current);
+        }
+        let grown = make_scene_slot(device, layout, needed.max(current.views.saturating_mul(2)))?;
+        let _ = device.destroy_bind_group(current.group);
+        let _ = device.destroy_buffer(current.buffer);
+        if let Some(entry) = self.slots.get_mut(slot) {
+            *entry = grown;
+        }
+        Ok(grown)
+    }
+
+    /// Brings the GPU side of every material the instances use up to date.
+    fn sync_materials(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        layout: BindGroupLayout,
+    ) -> Result<(), RenderError> {
+        for gpu in self.materials.values_mut() {
+            gpu.used = false;
+        }
+        let sampler = cx.assets().linear_repeat_sampler();
+        for (_, instance) in self.instances.iter() {
+            let Some(entry) = cx.assets().material(instance.material) else {
+                continue;
+            };
+            let desc = entry.desc;
+            let revision = entry.revision;
+            let texture = *cx.assets().texture_or_fallback(desc.base_color_texture);
+            let existing = self.materials.get(&instance.material).copied();
+            let needs_group = existing.is_none_or(|gpu| gpu.texture_revision != texture.revision);
+            let needs_data = existing.is_none_or(|gpu| gpu.revision != revision);
+            let device = cx.device();
+            let buffer = match existing {
+                Some(gpu) => gpu.buffer,
+                None => device.create_buffer(&BufferDescriptor {
+                    label: Some("3d material"),
+                    size: MATERIAL_SIZE,
+                    usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                })?,
+            };
+            if needs_data {
+                let mut bytes = [0u8; MATERIAL_SIZE as usize];
+                let mut w = ByteWriter::new(&mut bytes);
+                w.f32s(&desc.base_color.to_array());
+                w.f32s(&desc.emissive.to_array());
+                w.f32s(&[
+                    desc.metallic,
+                    desc.roughness,
+                    if desc.unlit { 1.0 } else { 0.0 },
+                    0.0,
+                ]);
+                device.upload_buffer(buffer, 0, &bytes)?;
+            }
+            let group = match existing {
+                Some(gpu) if !needs_group => gpu.group,
+                _ => {
+                    if let Some(gpu) = existing {
+                        device.destroy_bind_group(gpu.group)?;
+                    }
+                    device.create_bind_group(
+                        layout,
+                        &BindGroupDescriptor {
+                            label: Some("3d material"),
+                            entries: &[
+                                BindGroupEntry {
+                                    binding: 0,
+                                    resource: BindingResource::Buffer(BufferBinding {
+                                        buffer,
+                                        offset: 0,
+                                        size: None,
+                                    }),
+                                },
+                                BindGroupEntry {
+                                    binding: 1,
+                                    resource: BindingResource::TextureView(texture.view),
+                                },
+                                BindGroupEntry {
+                                    binding: 2,
+                                    resource: BindingResource::Sampler(sampler),
+                                },
+                            ],
+                        },
+                    )?
+                }
+            };
+            self.materials.insert(
+                instance.material,
+                MaterialGpu {
+                    buffer,
+                    group,
+                    revision,
+                    texture_revision: texture.revision,
+                    used: true,
+                },
+            );
+        }
+        // Materials no instance uses any more (or that were removed) free their GPU side.
+        let device = cx.device();
+        self.materials.retain(|_, gpu| {
+            if gpu.used {
+                return true;
+            }
+            let _ = device.destroy_bind_group(gpu.group);
+            let _ = device.destroy_buffer(gpu.buffer);
+            false
+        });
+        Ok(())
+    }
+}
+
+fn depth_state(write: bool, compare: CompareFunction) -> DepthStencilState {
+    DepthStencilState {
+        format: SCENE_DEPTH_FORMAT,
+        depth_write_enabled: write,
+        depth_compare: compare,
+        stencil: Default::default(),
+        bias: Default::default(),
+    }
+}
+
+fn make_scene_slot(
+    device: &mut Device,
+    layout: BindGroupLayout,
+    views: u64,
+) -> Result<SceneSlot, RenderError> {
+    let buffer = device.create_buffer(&BufferDescriptor {
+        label: Some("3d scene"),
+        size: views.max(1).saturating_mul(SCENE_STRIDE),
+        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+    })?;
+    let group = device.create_bind_group(
+        layout,
+        &BindGroupDescriptor {
+            label: Some("3d scene"),
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer,
+                    offset: 0,
+                    size: NonZeroU64::new(SCENE_SIZE),
+                }),
+            }],
+        },
+    );
+    match group {
+        Ok(group) => Ok(SceneSlot {
+            buffer,
+            group,
+            views,
+        }),
+        Err(err) => {
+            let _ = device.destroy_buffer(buffer);
+            Err(err.into())
+        }
+    }
+}
+
+impl RenderFeature for Scene3d {
+    fn name(&self) -> &'static str {
+        "3d"
+    }
+
+    fn criticality(&self) -> Criticality {
+        Criticality::Essential
+    }
+
+    fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        self.pipelines = Some(Self::create_pipelines(cx)?);
+        self.materials.clear();
+        self.slots.clear();
+        Ok(())
+    }
+
+    fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
+        let mut stale = 0u32;
+        let commands: Vec<Command3d> = cx.commands::<Command3d>().collect();
+        for command in commands {
+            match command {
+                Command3d::Mesh(id, instance) => {
+                    self.instances.insert(id, instance)?;
+                }
+                Command3d::MeshTransform(id, transform) => match self.instances.get_mut(id) {
+                    Some(instance) => instance.transform = transform,
+                    None => stale = stale.saturating_add(1),
+                },
+                Command3d::DespawnMesh(id) => {
+                    if self.instances.remove(id).is_some() {
+                        cx.ids().release(id);
+                    } else {
+                        stale = stale.saturating_add(1);
+                    }
+                }
+                Command3d::Camera(id, camera) => {
+                    self.cameras.insert(id, camera)?;
+                }
+                Command3d::DespawnCamera(id) => {
+                    if self.cameras.remove(id).is_some() {
+                        cx.ids().release(id);
+                    } else {
+                        stale = stale.saturating_add(1);
+                    }
+                }
+                Command3d::Light(id, light) => {
+                    self.lights.insert(id, light)?;
+                }
+                Command3d::DespawnLight(id) => {
+                    if self.lights.remove(id).is_some() {
+                        cx.ids().release(id);
+                    } else {
+                        stale = stale.saturating_add(1);
+                    }
+                }
+                Command3d::Environment(environment) => self.environment = environment,
+            }
+        }
+        cx.stale_ids("3d object", stale);
+        Ok(())
+    }
+
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let pipelines = self
+            .pipelines
+            .ok_or(RenderError::invalid("3d feature", "not initialized"))?;
+        self.sync_materials(cx, pipelines.material_layout)?;
+
+        // A view per active camera, in id order.
+        self.views.clear();
+        let mut frame = cx.table().remove::<Frame3d>().unwrap_or_default();
+        frame.used = 0;
+        let mut cameras: Vec<(CameraId, Camera)> = Vec::new();
+        for (id, camera) in self.cameras.iter() {
+            if camera.active {
+                cameras.push((id, *camera));
+            }
+        }
+        for (_, camera) in &cameras {
+            let Some((w, h)) = cx.target_size(camera.target) else {
+                continue;
+            };
+            let aspect_px = camera.viewport.map_or((w as f32, h as f32), |r| {
+                (
+                    (r.max.x - r.min.x) * w as f32,
+                    (r.max.y - r.min.y) * h as f32,
+                )
+            });
+            let aspect = if aspect_px.1 > 0.0 {
+                aspect_px.0 / aspect_px.1
+            } else {
+                1.0
+            };
+            let exposure = camera.exposure.factor();
+            let mut desc = ViewDesc::new(
+                camera.target,
+                camera.position,
+                camera.rotation.normalize_or(pragma_math::Quat::IDENTITY),
+                camera.projection.matrix(aspect),
+            )
+            .with_exposure(exposure)
+            .with_order(camera.order);
+            if let Some(viewport) = camera.viewport {
+                desc = desc.with_viewport(viewport);
+            }
+            let (sky, clear) = match camera.background {
+                Background::Sky => (true, LinearRgba::BLACK),
+                Background::Color(color) => {
+                    (false, color.scaled(1.0 / exposure.max(f32::MIN_POSITIVE)))
+                }
+            };
+            let desc = desc.with_clear(clear);
+            if let Some(index) = cx.add_view(desc) {
+                self.views.push((index, sky, clear));
+            }
+        }
+
+        // The scene uniform of every view.
+        let frame_slot = cx.frame().slot;
+        let slot = self.scene_slot(
+            cx.device(),
+            frame_slot,
+            self.views.len(),
+            pipelines.scene_layout,
+        )?;
+        // `find_map` stays correct when point and spot lights join the enum (M3).
+        #[allow(clippy::unnecessary_find_map)]
+        let light = self.lights.iter().find_map(|(_, light)| match light {
+            Light::Directional(directional) => Some(*directional),
+        });
+        let directional_lights = self.lights.len();
+        if directional_lights > 1 {
+            cx.warn(format!(
+                "{directional_lights} lights: the slice draws only the first directional light"
+            ));
+        }
+        let sky = self.environment.sky;
+        let mut bytes = Vec::new();
+        for (i, (_, view_sky, _)) in self.views.iter().enumerate() {
+            let start = (i as u64).saturating_mul(SCENE_STRIDE) as usize;
+            bytes.resize(start.saturating_add(SCENE_SIZE as usize), 0);
+            let Some(chunk) = bytes.get_mut(start..) else {
+                continue;
+            };
+            let mut w = ByteWriter::new(chunk);
+            match light {
+                Some(light) => {
+                    let d = light.direction.normalize_or(Vec3::NEG_Y);
+                    w.f32s(&[d.x, d.y, d.z, 1.0]);
+                    let c = light.color.scaled(light.illuminance);
+                    w.f32s(&[c.r, c.g, c.b, 0.0]);
+                }
+                None => w.f32s(&[0.0; 8]),
+            }
+            for color in [sky.zenith, sky.horizon, sky.ground] {
+                w.f32s(&color.to_array());
+            }
+            w.f32s(&[0.0, 0.0, 0.0, if *view_sky { 1.0 } else { 0.0 }]);
+        }
+        if !bytes.is_empty() {
+            cx.device().write_buffer(slot.buffer, 0, &bytes)?;
+            cx.capture(&bytes);
+        }
+
+        // Draws: visible instances whose mesh is ready and material exists, sorted by material
+        // and mesh, batched, their camera-relative transforms in the ring.
+        self.order.clear();
+        for (id, instance) in self.instances.iter() {
+            if !instance.visible
+                || cx.assets().mesh(instance.mesh).is_none()
+                || !self.materials.contains_key(&instance.material)
+            {
+                continue;
+            }
+            self.order.push((
+                instance.material.raw().to_bits(),
+                instance.mesh.raw().to_bits(),
+                id,
+            ));
+        }
+        self.order.sort_unstable();
+        let (mut draws, mut drawn, mut triangles) = (0u32, 0u32, 0u64);
+        for (i, &(view_index, sky, _)) in self.views.iter().enumerate() {
+            let Some(origin) = cx.views().get(view_index.0 as usize).map(ViewDesc::origin) else {
+                continue;
+            };
+            if frame.views.len() <= frame.used {
+                frame.views.push(ViewDraws::default());
+            }
+            let mut batches = frame
+                .views
+                .get_mut(frame.used)
+                .map(|v| std::mem::take(&mut v.batches))
+                .unwrap_or_default();
+            batches.clear();
+            let mut start = 0;
+            while start < self.order.len() {
+                let Some(&(material_bits, mesh_bits, _)) = self.order.get(start) else {
+                    break;
+                };
+                let mut end = start;
+                while end < self.order.len()
+                    && end.saturating_sub(start) < MAX_BATCH
+                    && self
+                        .order
+                        .get(end)
+                        .is_some_and(|&(m, mesh, _)| m == material_bits && mesh == mesh_bits)
+                {
+                    end = end.saturating_add(1);
+                }
+                let run = self.order.get(start..end).unwrap_or_default();
+                let count = u32::try_from(run.len()).unwrap_or(0);
+                let first = run
+                    .first()
+                    .and_then(|&(_, _, id)| self.instances.get(id).copied());
+                if let Some(first) = first
+                    && let (Some(mesh), Some(material)) = (
+                        cx.assets().mesh(first.mesh).copied(),
+                        self.materials.get(&first.material).copied(),
+                    )
+                {
+                    let (alloc, data) = cx
+                        .ring()
+                        .alloc(count.saturating_mul(INSTANCE_SIZE), RingUse::Draw)?;
+                    for (chunk, &(_, _, id)) in data.chunks_mut(INSTANCE_SIZE as usize).zip(run) {
+                        let Some(instance) = self.instances.get(id) else {
+                            continue;
+                        };
+                        write_instance(chunk, instance, origin);
+                    }
+                    batches.push(Batch {
+                        vertices: mesh.vertices,
+                        indices: mesh.indices,
+                        index_format: mesh.index_format,
+                        index_count: mesh.index_count,
+                        material: material.group,
+                        offset: alloc.offset,
+                        count,
+                    });
+                    draws = draws.saturating_add(1);
+                    drawn = drawn.saturating_add(count);
+                    triangles = triangles.saturating_add(
+                        u64::from(mesh.index_count / 3).saturating_mul(u64::from(count)),
+                    );
+                    let mut key = [0u8; 24];
+                    let mut w = ByteWriter::new(&mut key);
+                    w.put(&material_bits.to_le_bytes());
+                    w.put(&mesh_bits.to_le_bytes());
+                    w.u32(alloc.offset);
+                    w.u32(count);
+                    cx.capture(&key);
+                }
+                start = end.max(start.saturating_add(1));
+            }
+            if let Some(entry) = frame.views.get_mut(frame.used) {
+                *entry = ViewDraws {
+                    view: Some(view_index),
+                    scene_offset: u32::try_from((i as u64).saturating_mul(SCENE_STRIDE))
+                        .unwrap_or(0),
+                    sky,
+                    batches,
+                };
+            }
+            frame.used = frame.used.saturating_add(1);
+        }
+        let counters = cx.counters();
+        counters.draws = counters.draws.saturating_add(draws);
+        counters.instances = counters.instances.saturating_add(drawn);
+        counters.triangles = counters.triangles.saturating_add(triangles);
+        frame.pipelines = Some(pipelines);
+        frame.scene_group = Some(slot.group);
+        cx.table().insert(frame);
+        Ok(())
+    }
+
+    fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError> {
+        let Some(&(index, _, clear)) = self
+            .views
+            .iter()
+            .find(|(index, _, _)| *index == view.index())
+        else {
+            return Ok(());
+        };
+        let color = graph.slot::<SceneColor>()?;
+        let depth = graph.slot::<SceneDepth>()?;
+        let mut pass = graph.raster_pass("opaque");
+        let color = pass.write_color(color, ColorLoad::Clear(clear));
+        let depth = pass.write_depth(depth, DepthLoad::Clear(0.0));
+        pass.record(move |ctx, rp| {
+            let frame = ctx.data::<Frame3d>()?;
+            let missing = RenderError::missing_frame_data::<Frame3d>;
+            let draws = frame
+                .views
+                .iter()
+                .take(frame.used)
+                .find(|v| v.view == Some(index))
+                .ok_or_else(missing)?;
+            let pipelines = frame.pipelines.ok_or_else(missing)?;
+            let scene_group = frame.scene_group.ok_or_else(missing)?;
+            let (view_group, view_offset) = ctx.view_bind_group();
+            rp.set_pipeline(pipelines.lit);
+            rp.set_bind_group(0, view_group, &[view_offset]);
+            rp.set_bind_group(1, scene_group, &[draws.scene_offset]);
+            for batch in &draws.batches {
+                rp.set_bind_group(2, batch.material, &[]);
+                rp.set_bind_group(3, ctx.draw_bind_group(), &[batch.offset]);
+                rp.set_vertex_buffer(0, batch.vertices, 0, None);
+                rp.set_index_buffer(batch.indices, batch.index_format, 0, None);
+                rp.draw_indexed(0..batch.index_count, 0, 0..batch.count);
+            }
+            if draws.sky {
+                rp.set_pipeline(pipelines.sky);
+                rp.set_bind_group(0, view_group, &[view_offset]);
+                rp.set_bind_group(1, scene_group, &[draws.scene_offset]);
+                rp.draw(0..3, 0..1);
+            }
+            Ok(())
+        });
+        graph.set_slot::<SceneColor>(color);
+        graph.set_slot::<SceneDepth>(depth);
+        Ok(())
+    }
+}
+
+/// The camera-relative model matrix (computed in `f64`, DECISIONS.md #29) and the normal matrix.
+fn write_instance(out: &mut [u8], instance: &MeshInstance, origin: pragma_math::DVec3) {
+    let model = instance.transform.relative_to(origin).to_mat4();
+    let s = instance.transform.scale;
+    let inv = |v: f32| if v == 0.0 { 0.0 } else { 1.0 / v };
+    // The inverse transpose of rotation · scale is rotation · scale⁻¹.
+    let normal = pragma_math::Mat4::from_scale_rotation_translation(
+        Vec3::new(inv(s.x), inv(s.y), inv(s.z)),
+        instance.transform.rotation,
+        Vec3::ZERO,
+    );
+    let mut w = ByteWriter::new(out);
+    w.mat4(model);
+    w.mat4(normal);
+}

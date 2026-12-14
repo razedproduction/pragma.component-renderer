@@ -2,11 +2,15 @@
 
 ## Before a PR
 
+`pragma_math` is an unpublished sibling pinned by git revision (DECISIONS #53); its repository is
+public, and cargo fetches it like any git dependency.
+
 ```bash
 cargo fmt --all
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 cargo doc --workspace --no-deps --all-features
+cargo run -p pragma_renderer --example render_sim
 python tools/audit_workspace.py .
 cargo deny check
 ```

@@ -1,0 +1,249 @@
+//! Views: what a feature renders, from where, into which target.
+
+use pragma_math::{DMat4, DVec3, Mat4, Quat, Rect};
+
+use crate::{LinearRgba, SurfaceId};
+
+/// Where a view renders. Render-to-texture targets join with the editor's viewports (R3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RenderTarget {
+    /// A window surface.
+    Surface(SurfaceId),
+}
+
+/// The index of a view within its frame, in the order views were added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ViewIndex(pub u32);
+
+/// One view of a frame: a camera on a target (architecture §6.1). Features add views in
+/// [`RenderFeature::prepare`](crate::RenderFeature::prepare); the renderer fills in the pixel
+/// extent and calls every feature's `build` once per view.
+///
+/// Positions are large-world (DECISIONS.md #29): the view has an `f64` origin (the camera's
+/// position) and every matrix here is **camera-relative** — the view matrix holds only the
+/// rotation, and objects are uploaded with the origin subtracted. Depth is reversed-Z: 1 at
+/// the near plane, 0 at infinity.
+///
+/// ```
+/// use pragma_renderer_core::{RenderTarget, SurfaceId, ViewDesc, IdSpace};
+/// use pragma_renderer_core::pragma_math::{DVec3, Mat4, Quat};
+///
+/// let surface: SurfaceId = IdSpace::new().reserve();
+/// let view = ViewDesc::new(
+///     RenderTarget::Surface(surface),
+///     DVec3::new(0.0, 2.0, 5.0),
+///     Quat::IDENTITY,
+///     Mat4::perspective_infinite_reverse_rh(1.0, 16.0 / 9.0, 0.1),
+/// )
+/// .with_exposure(1.0);
+/// assert_eq!(view.origin(), DVec3::new(0.0, 2.0, 5.0));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewDesc {
+    target: RenderTarget,
+    origin: DVec3,
+    rotation: Quat,
+    projection: Mat4,
+    viewport: Option<Rect>,
+    exposure: f32,
+    clear: LinearRgba,
+    order: i32,
+    // Filled by the renderer.
+    index: ViewIndex,
+    viewport_px: [u32; 4],
+}
+
+impl ViewDesc {
+    /// A view of `target` from `origin` looking along `rotation * -Z`, with `projection`
+    /// (reversed-Z, e.g. [`Mat4::perspective_infinite_reverse_rh`]).
+    #[must_use]
+    pub const fn new(
+        target: RenderTarget,
+        origin: DVec3,
+        rotation: Quat,
+        projection: Mat4,
+    ) -> Self {
+        Self {
+            target,
+            origin,
+            rotation,
+            projection,
+            viewport: None,
+            exposure: 1.0,
+            clear: LinearRgba::BLACK,
+            order: 0,
+            index: ViewIndex(0),
+            viewport_px: [0; 4],
+        }
+    }
+
+    /// The view restricted to `viewport`, in fractions of the target (0..1, origin top-left):
+    /// split screen, picture in picture.
+    #[must_use]
+    pub const fn with_viewport(mut self, viewport: Rect) -> Self {
+        self.viewport = Some(viewport);
+        self
+    }
+
+    /// The view with a linear exposure: the factor from scene luminance in nits to a display
+    /// value (`1 / (1.2 · 2^EV100)` for an EV100, DECISIONS.md #22).
+    #[must_use]
+    pub const fn with_exposure(mut self, exposure: f32) -> Self {
+        self.exposure = exposure;
+        self
+    }
+
+    /// The view with a display-referred background color for features that clear to it.
+    #[must_use]
+    pub const fn with_clear(mut self, clear: LinearRgba) -> Self {
+        self.clear = clear;
+        self
+    }
+
+    /// The view with a draw order among the views of one target (lower first).
+    #[must_use]
+    pub const fn with_order(mut self, order: i32) -> Self {
+        self.order = order;
+        self
+    }
+
+    /// The target.
+    #[must_use]
+    pub const fn target(&self) -> RenderTarget {
+        self.target
+    }
+
+    /// The camera's position: the origin of the camera-relative space.
+    #[must_use]
+    pub const fn origin(&self) -> DVec3 {
+        self.origin
+    }
+
+    /// The camera's orientation.
+    #[must_use]
+    pub const fn rotation(&self) -> Quat {
+        self.rotation
+    }
+
+    /// The projection.
+    #[must_use]
+    pub const fn projection(&self) -> Mat4 {
+        self.projection
+    }
+
+    /// The camera-relative view matrix: the inverse of the rotation.
+    #[must_use]
+    pub fn view_matrix(&self) -> Mat4 {
+        Mat4::from_quat(self.rotation.conjugate())
+    }
+
+    /// The camera-relative view-projection matrix, computed in `f64`.
+    #[must_use]
+    pub fn view_projection(&self) -> Mat4 {
+        (self.projection.as_dmat4() * DMat4::from_quat(self.rotation.as_dquat().conjugate()))
+            .as_mat4()
+    }
+
+    /// The linear exposure.
+    #[must_use]
+    pub const fn exposure(&self) -> f32 {
+        self.exposure
+    }
+
+    /// The display-referred clear color.
+    #[must_use]
+    pub const fn clear(&self) -> LinearRgba {
+        self.clear
+    }
+
+    /// The draw order.
+    #[must_use]
+    pub const fn order(&self) -> i32 {
+        self.order
+    }
+
+    /// The viewport as fractions of the target, if restricted.
+    #[must_use]
+    pub const fn viewport(&self) -> Option<Rect> {
+        self.viewport
+    }
+
+    /// The view's index in its frame (set by the renderer).
+    #[must_use]
+    pub const fn index(&self) -> ViewIndex {
+        self.index
+    }
+
+    /// The viewport in pixels of the target: `[x, y, width, height]` (set by the renderer).
+    #[must_use]
+    pub const fn viewport_px(&self) -> [u32; 4] {
+        self.viewport_px
+    }
+
+    /// The viewport's size in pixels: the extent of the view's scene targets.
+    #[must_use]
+    pub const fn extent(&self) -> (u32, u32) {
+        (self.viewport_px[2], self.viewport_px[3])
+    }
+
+    /// Width over height of the viewport (1 for an empty one).
+    #[must_use]
+    pub fn aspect(&self) -> f32 {
+        let (w, h) = self.extent();
+        if w == 0 || h == 0 {
+            1.0
+        } else {
+            w as f32 / h as f32
+        }
+    }
+
+    pub(crate) fn resolve(&mut self, index: ViewIndex, target_size: (u32, u32)) {
+        self.index = index;
+        self.viewport_px = viewport_pixels(self.viewport, target_size);
+    }
+}
+
+/// The pixel rectangle of a fractional viewport, clamped to the target.
+fn viewport_pixels(viewport: Option<Rect>, (width, height): (u32, u32)) -> [u32; 4] {
+    let Some(rect) = viewport else {
+        return [0, 0, width, height];
+    };
+    let to_px = |fraction: f32, size: u32| -> u32 {
+        let value = pragma_math::scalar::round(
+            pragma_math::scalar::clamp(fraction, 0.0, 1.0) * size as f32,
+        );
+        // In 0..=size after the clamp; `as` saturates.
+        (value as u32).min(size)
+    };
+    let x0 = to_px(rect.min.x, width);
+    let y0 = to_px(rect.min.y, height);
+    let x1 = to_px(rect.max.x, width).max(x0);
+    let y1 = to_px(rect.max.y, height).max(y0);
+    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
+}
+
+/// The size of the `pragma::view` uniform in bytes.
+pub const VIEW_UNIFORM_SIZE: u64 = 4 * 64 + 16 + 16;
+
+/// The bytes of a view's `pragma::view` uniform for this frame.
+pub(crate) fn view_uniform(
+    view: &ViewDesc,
+    input: &crate::FrameInput,
+) -> [u8; VIEW_UNIFORM_SIZE as usize] {
+    let mut bytes = [0u8; VIEW_UNIFORM_SIZE as usize];
+    let view_proj = view.view_projection();
+    let inverse = (view.projection.as_dmat4()
+        * DMat4::from_quat(view.rotation.as_dquat().conjugate()))
+    .try_inverse()
+    .map_or(Mat4::IDENTITY, DMat4::as_mat4);
+    let mut cursor = crate::ByteWriter::new(&mut bytes);
+    for matrix in [view_proj, inverse, view.view_matrix(), view.projection] {
+        cursor.mat4(matrix);
+    }
+    let [x, y, w, h] = view.viewport_px;
+    cursor.f32s(&[x as f32, y as f32, w as f32, h as f32]);
+    cursor.f32s(&[input.time() as f32, input.delta(), view.exposure]);
+    cursor.u32((input.frame() & 0xffff_ffff) as u32);
+    bytes
+}

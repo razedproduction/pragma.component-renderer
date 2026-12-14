@@ -1,13 +1,69 @@
 //! 3D rendering for the pragma renderer.
 //!
-//! **Status: M0, repository foundation.** Planned (roadmap M3, M5): a persistent scene of mesh instances and lights with change tracking, views and cameras, parallel frustum culling, sort keys and instanced batching, a depth prepass, clustered forward+ light assignment in compute, metallic-roughness PBR materials, transparency, directional cascaded and spot shadows, image-based lighting. Every part is a render feature of `pragma_renderer_core` (`docs/architecture.md` §6).
+//! **Status: editor slice R1** (roadmap): the 3D scene with its final data formats and a simple
+//! renderer behind them.
+//!
+//! - **The scene** ([`Scene3d`], feature `"3d"`): mesh instances, cameras and lights fed by
+//!   [`Scene3dCommands`]; `f64` positions uploaded camera-relative in `f32`, reversed-Z depth with
+//!   an infinite far plane (DECISIONS.md #29); a view per active camera; one directional light
+//!   and a simple lit metallic-roughness material with hemisphere ambient from the sky; a gradient
+//!   sky or a clear color behind (DECISIONS.md #22 units, manual exposure).
+//! - **Debug drawing** ([`DebugLines`], feature `"debug"`): lines, arrows, boxes, spheres,
+//!   circles and capsules from [`DebugCommands`], depth-tested or over the scene, and an infinite
+//!   [`Grid`] as a debug shape — what the engine's `DebugDraw` draws through.
+//!
+//! Clustered lighting, PBR tiers, culling, shadows and the rest of M3–M5 replace the internals
+//! without changing this API (`docs/architecture.md` §6).
 //!
 //! ```
-//! // Built on the renderer core, whose version it shares (lockstep, DECISIONS.md #4).
-//! use pragma_renderer_3d::pragma_renderer_core::RenderError;
-//! # let _ = std::marker::PhantomData::<RenderError>;
+//! use pragma_renderer_3d::{Camera, DebugCommands, DebugLines, Grid, MeshInstance, Scene3d, Scene3dCommands};
+//! use pragma_renderer_core::pragma_math::{DVec3, Vec3};
+//! use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+//! use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+//! use pragma_renderer_core::{
+//!     FrameInput, LargeTransform, MaterialDesc, MeshData, RenderTarget, Renderer,
+//!     RendererDescriptor, SurfaceDesc,
+//! };
+//!
+//! let instance = Instance::new(&InstanceDescriptor::null());
+//! let adapter = instance.adapters().remove(0);
+//! let features: Vec<Box<dyn pragma_renderer_core::RenderFeature>> =
+//!     vec![Box::new(Scene3d::new()), Box::new(DebugLines::new())];
+//! let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), features)?;
+//! let window = renderer.add_surface(
+//!     instance.create_null_surface(64, 64)?,
+//!     &SurfaceDesc { width: 64, height: 64, ..SurfaceDesc::default() },
+//! )?;
+//!
+//! let mut commands = renderer.commands();
+//! let mesh = commands.add_mesh(MeshData::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0, 1, 2])?);
+//! let material = commands.add_material(MaterialDesc::default());
+//! commands.spawn_mesh(MeshInstance::new(mesh, material, LargeTransform::IDENTITY));
+//! let _camera = commands.spawn_camera(Camera {
+//!     position: DVec3::new(0.0, 0.0, 3.0),
+//!     ..Camera::new(RenderTarget::Surface(window))
+//! });
+//! commands.debug_grid(Grid::default());
+//! renderer.apply(commands)?;
+//!
+//! let pool = ThreadPool::new(PoolConfig::default().with_workers(1))?;
+//! let report = renderer.render(&pool, &FrameInput::fixed(0, 1.0 / 60.0))?;
+//! assert!(report.presented());
+//! assert_eq!((report.counters.views, report.counters.draws, report.counters.instances), (1, 1, 1));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 #![forbid(unsafe_code)]
+
+mod debug;
+mod forward;
+mod scene;
+
+pub use debug::{DebugCommands, DebugDraw, DebugLines, DebugShape, Grid};
+pub use forward::Scene3d;
+pub use scene::{
+    Background, Camera, CameraId, Command3d, DirectionalLight, Environment, Exposure, Light,
+    LightId, MeshInstance, MeshInstanceId, Projection, Scene3dCommands, Sky,
+};
 
 /// The renderer core this crate is built on.
 pub use pragma_renderer_core;

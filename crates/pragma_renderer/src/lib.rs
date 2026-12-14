@@ -1,9 +1,12 @@
 //! A fast, fault-tolerant, extensible 3D and 2D renderer for game engines and frameworks built
 //! on [`pragma_core`](https://docs.rs/pragma_core) and [`pragma_rhi`](https://docs.rs/pragma_rhi).
 //!
-//! **Status: M0, repository foundation.** This facade re-exports the renderer's crates behind
-//! features; `docs/architecture.md` in the repository describes the design and
-//! `docs/roadmap.md` the order it lands in.
+//! **Status: editor slice R1.** The render core (renderer, render graph, features, commands,
+//! assets, shaders) and the 3D slice (scene, cameras, a directional light, a simple lit material,
+//! the sky, debug lines and shapes, the infinite grid) with their final API; the facade
+//! re-exports the renderer's crates behind features. `docs/architecture.md` in the repository
+//! describes the design and `docs/roadmap.md` the order it lands in;
+//! `examples/render_sim.rs` runs the whole frame headless.
 //!
 //! | Feature | Default | Crate | Module |
 //! |---|---|---|---|
@@ -23,7 +26,7 @@
 #![forbid(unsafe_code)]
 
 pub use pragma_renderer_core as core;
-pub use pragma_renderer_core::{RenderError, pragma_rhi};
+pub use pragma_renderer_core::{RenderError, pragma_math, pragma_rhi};
 
 /// 3D rendering (`pragma_renderer_3d`).
 #[cfg(feature = "3d")]

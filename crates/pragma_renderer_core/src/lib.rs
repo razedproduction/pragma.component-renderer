@@ -1,30 +1,98 @@
-//! The foundation of the pragma renderer.
+//! The foundation of the pragma renderer: the [`Renderer`], the render graph, render features,
+//! the frame loop, GPU data, shaders and assets.
 //!
-//! **Status: M0, repository foundation.** This crate holds the renderer's error type; the
-//! design of everything below is in `docs/architecture.md` and lands milestone by milestone
-//! (`docs/roadmap.md`).
+//! **Status: editor slice R1** (roadmap): the final public API of the render core with simple
+//! internals. What is here:
 //!
-//! What this crate will own (roadmap M1–M2):
+//! - **[`Renderer`]**: the `pragma_rhi` device, several window surfaces, frames in flight;
+//!   [`Renderer::render`] turns a [`FrameInput`] into a [`FrameReport`] with a
+//!   [`FrameOutcome`] — surface errors skip a frame, never fail it (DECISIONS.md #15).
+//! - **The render graph** ([`RenderGraphBuilder`]): raster, compute and transfer passes over
+//!   versioned virtual textures and buffers; ordering and lifetimes derived from the versions,
+//!   validation with typed [`RenderGraphError`]s, culling of passes nothing consumes, imported
+//!   resources, DOT and Mermaid export (DECISIONS.md #12). Built and validated every frame,
+//!   recorded in order; the shape cache, transient aliasing and parallel recording come in M1.
+//! - **Render features** ([`RenderFeature`]): the extension point; features meet on blackboard
+//!   [`Slot`]s ([`SceneColor`], [`SceneDepth`], [`Output`]) and the bind group convention
+//!   ([`gpu::group`]), with criticality and quarantine (DECISIONS.md #13, #15).
+//! - **Commands** ([`SceneCommands`]): scene and asset changes as plain data with ids reserved
+//!   when recorded ([`IdSpace`]), applied at the frame's extract stage (DECISIONS.md #11, #30).
+//! - **GPU data**: the bind group convention ([`BindLayouts`]) and the per-frame [`Ring`] bound
+//!   with dynamic offsets (DECISIONS.md #17).
+//! - **Assets**: [`MeshId`], [`TextureId`], [`MaterialId`]; validated [`MeshData`] and
+//!   [`ImageData`]; uploads; fallback textures (architecture §11).
+//! - **Shaders** ([`ShaderLibrary`]): WGSL modules composed by `#import`, with a source map
+//!   for compile errors (DECISIONS.md #16; defines, conditionals and hot reload come in M2).
+//! - **Large worlds**: `pragma_math`'s [`LargeTransform`] (`f64` translation), camera-relative uploads and
+//!   reversed-Z depth (DECISIONS.md #29).
 //!
-//! - **The render graph**: passes declaring the virtual textures and buffers they read and write,
-//!   compiled — once per graph shape — into a `pragma_rhi` `CommandGraph`, so passes record in
-//!   parallel on the engine's `pragma_core` pool; transient resources reused across
-//!   non-overlapping lifetimes; unused passes culled.
-//! - **Render features**: the extension point. 3D, 2D and post-processing are features, and so
-//!   is any advanced technique built later; features meet on typed blackboard slots
-//!   (`SceneColor`, `SceneDepth`, …), not on each other.
-//! - **The frame loop**: extract → prepare → visibility → graph → record → submit → present, with
-//!   surface errors skipped and the device recovered after a loss.
-//! - **GPU data, shaders, pipelines and assets**: per-frame uniform rings, a shared mesh pool, a
-//!   WGSL preprocessor with permutations, a pipeline cache that never stalls a frame, and
-//!   device-independent asset handles with fallbacks.
+//! The crate re-exports the [`pragma_rhi`] it is built with (which re-exports its
+//! `pragma_core`) and the [`pragma_math`] it uses.
 //!
-//! The crate re-exports the [`pragma_rhi`] it is built with, which re-exports its `pragma_core`.
+//! ```
+//! use pragma_renderer_core::{FrameInput, Renderer, RendererDescriptor, SurfaceDesc};
+//! use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+//! use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+//!
+//! let instance = Instance::new(&InstanceDescriptor::null());
+//! let adapter = instance.adapters().remove(0);
+//! let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new())?;
+//! let surface = instance.create_null_surface(320, 240)?;
+//! renderer.add_surface(surface, &SurfaceDesc { width: 320, height: 240, ..SurfaceDesc::default() })?;
+//! let pool = ThreadPool::new(PoolConfig::default())?;
+//! let mut input = FrameInput::fixed(0, 1.0 / 60.0);
+//! for _ in 0..3 {
+//!     assert!(renderer.render(&pool, &input)?.presented());
+//!     input = input.next(1.0 / 60.0);
+//! }
+//! renderer.wait_idle()?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 #![forbid(unsafe_code)]
 
+mod assets;
+mod capture;
+mod color;
+mod commands;
 mod error;
+mod feature;
+mod frame;
+pub mod gpu;
+mod graph;
+mod ids;
+mod renderer;
+mod shader;
+mod view;
 
+pub use assets::{
+    AssetError, AssetState, Assets, GpuMesh, GpuTexture, ImageData, ImageFormat, MaterialDesc,
+    MaterialEntry, MeshData,
+};
+pub use color::LinearRgba;
+pub use commands::SceneCommands;
 pub use error::RenderError;
+pub use feature::{Criticality, ExtractContext, InitContext, PrepareContext, RenderFeature};
+pub use frame::{
+    FrameCounters, FrameInput, FrameOutcome, FrameReport, MAX_WARNINGS, RenderWarning, SkipReason,
+    SurfaceOutcome,
+};
+pub use gpu::{BindLayouts, ByteWriter, DRAW_WINDOW, FrameTable, Ring, RingAlloc, RingUse};
+pub use graph::{
+    BufferDesc, ColorLoad, ComputePassBuilder, DepthLoad, GraphBindGroup, GraphBinding,
+    GraphBuffer, GraphTexture, ImportedTexture, Output, PassContext, PassKind, RasterPass,
+    RenderGraph, RenderGraphBuilder, RenderGraphError, SceneColor, SceneDepth, Slot, TextureDesc,
+    TransferPass,
+};
+pub use ids::{IdSpace, IdTable, MaterialId, MeshId, ObjectId, RawId, SurfaceId, TextureId};
+/// The transform of every positioned object (DECISIONS.md #29): `pragma_math`'s.
+pub use pragma_math::LargeTransform;
+pub use renderer::{
+    Renderer, RendererDescriptor, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SurfaceDesc,
+};
+pub use shader::{
+    ComposedShader, FULLSCREEN_MODULE, ShaderError, ShaderLibrary, SourceMap, VIEW_MODULE,
+};
+pub use view::{RenderTarget, VIEW_UNIFORM_SIZE, ViewDesc, ViewIndex};
 
 /// The `pragma_rhi` this crate is built with; `pragma_rhi::pragma_core` is the matching
 /// `pragma_core`. Naming them through this re-export keeps the versions equal.
@@ -36,3 +104,15 @@ pub use error::RenderError;
 /// assert!(instance.adapters().iter().any(|adapter| adapter.info().backend == Backend::Null));
 /// ```
 pub use pragma_rhi;
+
+/// The `pragma_math` this crate is built with: positions, rotations and projections in the
+/// renderer's API are its types.
+///
+/// ```
+/// use pragma_renderer_core::pragma_math::{DVec3, Quat};
+///
+/// let up = Quat::IDENTITY * pragma_renderer_core::pragma_math::Vec3::Y;
+/// assert_eq!(up.y, 1.0);
+/// assert_eq!(DVec3::ZERO.x, 0.0);
+/// ```
+pub use pragma_math;
