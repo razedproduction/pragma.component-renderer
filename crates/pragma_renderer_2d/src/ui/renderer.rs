@@ -312,6 +312,8 @@ pub struct UiRenderer {
     /// The retained layers, sorted by (target, layer).
     layers: Vec<UiFrame>,
     assets: HashMap<TextureId, AssetGroup>,
+    /// This frame's targets (memory reused across frames).
+    targets: Vec<RenderTarget>,
 }
 
 impl UiRenderer {
@@ -636,10 +638,12 @@ impl RenderFeature for UiRenderer {
         let mut data = cx.table().remove::<UiFrameData>().unwrap_or_default();
         data.used = 0;
         let (mut drawn, mut culled, mut triangles) = (0u32, 0u32, 0u64);
-        let targets: Vec<RenderTarget> = cx.targets().collect();
+        let mut targets = std::mem::take(&mut self.targets);
+        targets.clear();
+        targets.extend(cx.targets());
         let layers = std::mem::take(&mut self.layers);
         let result = (|| {
-            for target in targets {
+            for &target in &targets {
                 let RenderTarget::Surface(surface) = target else {
                     continue;
                 };
@@ -691,6 +695,7 @@ impl RenderFeature for UiRenderer {
             Ok::<(), RenderError>(())
         })();
         self.layers = layers;
+        self.targets = targets;
         // Asset bind groups no batch uses any more free their GPU side.
         let device = cx.device();
         self.assets.retain(|_, entry| {
