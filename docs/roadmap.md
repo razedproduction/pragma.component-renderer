@@ -13,7 +13,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | M1 | 0.1.0 | Render core: renderer, frame loop, render graph, features, fault model | 🚧 (R1) |
 | M2 | 0.2.0 | GPU data, shaders, pipelines, assets, device-loss recovery | 🚧 (R1) |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 🚧 (R1) |
-| M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 📋 |
+| M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 🚧 (R2) |
 | M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, FXAA, bloom | 📋 |
 | M6 | 0.6.0 | Effects and occlusion: GPU particles, trails, decals, distortion, screen effects, GPU occlusion culling | 📋 |
 | M7 | 0.7.0 | `pragma_renderer_ecs`: the pragma_ecs bridge | 📋 |
@@ -120,8 +120,9 @@ order: the designed public API with simpler internals, and none of the breadth o
       views, DECISIONS #24), overlay sprites into `Output`; a 2D-only configuration without any
       3D feature
 - [ ] Text as glyph quads from an engine-provided atlas; MSDF text
-- [ ] UI path (DECISIONS #35): textured triangle lists with scissor rectangles after post, at
-      native resolution; 9-slice sprites
+- [x] UI path (DECISIONS #35, #55): textured triangle lists with scissor rectangles after post,
+      at native resolution (editor slice R2)
+- [ ] 9-slice sprites
 - [ ] 2D lighting (DECISIONS #24): global, point, spot and directional lights; tiled light
       assignment in compute; normal-mapped and emissive sprites; light layers and unlit sprites;
       quantized lighting in pixel-perfect mode
@@ -234,9 +235,13 @@ earlier; the milestone stays open until its remaining items land.
       shapes** (the engine's `DebugDraw` draws through them); an infinite grid as a debug shape
 - [x] `render_sim` on the null backend; a window example lives in pragma.engine (`sandbox`)
 
-**R2 (E2, the first UI)**
-- [ ] From M4: the UI path (DECISIONS #35): textured triangle lists with scissor rectangles after
-      post, at native resolution
+**R2 (E2, the first UI)** ✅ (DECISIONS #55, #56)
+- [x] From M4: the UI path (DECISIONS #35): textured triangle lists with scissor rectangles after
+      post, at native resolution — `UiRenderer`, retained `UiFrame` layers, texture pages with
+      partial updates, layout size and scale for resize and scale factors, culled empty scissors
+- [x] The overlay stage of features (`build_overlay`), offscreen surfaces with readback
+- [x] For the engine's sandbox: `SceneCommands: Sync`; primitive meshes (cube, sphere, plane)
+- [x] `ui_path` on WARP and lavapipe in CI with images and a video; `render_sim` with a UI layer
 
 **R3 (E3, the editor)**
 - [ ] From M3: views on textures (the editor's viewport panel), several views per frame

@@ -1,8 +1,9 @@
 # Architecture
 
-Status: **design**, with the editor slice R1 implemented (DECISIONS #54): the public API of §3–§5,
-§9–§11 and the 3D base of §6.1 with simple internals (the graph built every frame and recorded
-in order, one directional light, a simple lit material). Each section names the milestone that
+Status: **design**, with the editor slices R1 and R2 implemented (DECISIONS #54–#56): the public
+API of §3–§5, §9–§11, the 3D base of §6.1 and the UI path of §7.3 with simple internals (the graph
+built every frame and recorded in order, one directional light, a simple lit material, UI layers
+re-uploaded every frame). Each section names the milestone that
 implements the rest (`docs/roadmap.md`). The
 reasons are in `DECISIONS.md`. API sketches are illustrative: names and signatures are settled
 in the milestone that implements them and recorded there.
@@ -190,6 +191,10 @@ pub trait RenderFeature: Send + 'static {
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError>;
     /// The passes of one view. Called only when the graph's shape changes.
     fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError>;
+    /// The overlay stage of one surface, after all of its views: `Output` at native resolution
+    /// (the UI path, overlay sprites). Nothing by default (R2, DECISIONS #56).
+    fn build_overlay(&self, graph: &mut RenderGraphBuilder, target: &OverlayTarget)
+        -> Result<(), RenderError> { Ok(()) }
 }
 ```
 
@@ -486,11 +491,32 @@ draw stream (and the capture hash) does not depend on occlusion results.
   cascades (light bouncing between sprites, emissive sprites lighting the scene), a feature after
   1.0 (§13).
 
-### 7.3 UI path (M4, DECISIONS #35)
+### 7.3 UI path (M4, DECISIONS #35, #55; implemented in R2)
 
 - **Overlay geometry**: indexed textured triangle lists with per-batch scissor rectangles, in
   display space after post — what immediate-mode UI libraries emit, so integrating one is a thin
-  adapter. Drawn at native resolution, after the upscaler (#32).
+  adapter. Drawn at native resolution, after the upscaler (#32), in the features' overlay stage
+  (`build_overlay`, DECISIONS #56).
+
+```rust
+// The API of R2 (DECISIONS #55).
+let atlas = commands.create_ui_texture(UiTextureDesc::new(UiTextureFormat::Coverage, 512, 512), None);
+commands.update_ui_texture(atlas, x, y, glyph_image);          // partial update of a region
+let mut frame = UiFrame::new(RenderTarget::Surface(window))    // one layer of one surface
+    .with_layer(0)
+    .with_layout_size(width, height)                           // the size the UI was laid out for
+    .with_scale(1.0);                                          // logical → physical, if needed
+frame.push_mesh(UiTexture::Page(atlas), Some(clip_rect), &vertices, &indices)?; // one batch
+commands.set_ui(frame);                                        // retained until set again or cleared
+```
+
+- **Vertices** (`UiVertex`, 20 bytes): position in physical pixels (origin top-left, y down),
+  texture coordinates, RGBA8 color sRGB-encoded with premultiplied alpha; decoded to linear in the
+  shader, blended premultiplied in linear light.
+- **Textures**: a white texel, UI texture pages (sRGB or linear premultiplied RGBA8, 8-bit
+  coverage for glyph atlases; linear or nearest), or any texture asset.
+- **Scissors** are scaled with the frame, rounded outwards, clipped to the surface; empty ones are
+  culled and counted.
 - **9-slice sprites** for panels and buttons; **MSDF text** (multi-channel distance-field glyphs
   from an engine-provided atlas) stays sharp at any scale.
 - A UI framework (layout, widgets, input) stays out of scope.

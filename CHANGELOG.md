@@ -6,6 +6,34 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- Editor slice R2 (stage E2 of pragma.engine, the first UI), DECISIONS #55, #56:
+  - The UI path (`pragma_renderer_2d`, facade feature `2d`): the `UiRenderer` feature (`"ui"`,
+    optional) draws indexed, textured triangle lists with a scissor rectangle per batch after
+    post-processing, at each surface's native resolution, premultiplied-alpha blended in linear
+    light; `UiFrame` (validated vertices, indices and `UiBatch`es of one layer of a surface;
+    layout size and scale for resize and scale factors), `UiVertex` (physical pixels, sRGB
+    premultiplied RGBA8 color), `ui_color`, `UiTexture` (white, a page, a texture asset),
+    texture pages (`UiTextureDesc`, `UiTextureFormat`, `UiFilter`, `UiTextureId`) created,
+    partially updated by region, re-created and freed by `UiCommands`; retained layers set and
+    cleared by command; empty scissors culled; `UiError`.
+  - Core: the overlay stage `RenderFeature::build_overlay` with `OverlayTarget`;
+    `PrepareContext::targets` and `target_format`; offscreen surfaces
+    (`Renderer::add_offscreen_surface`, `read_surface`, `remove_offscreen_surface`,
+    `OFFSCREEN_FORMAT`); `RingUse::Index`; `FrameCounters::ui_batches` and
+    `ui_culled_batches`; primitive meshes `MeshData::cube`, `cuboid`, `sphere`, `plane` with
+    `AssetError::InvalidShape`.
+  - The `ui_path` example: the R1 scene with a UI layer (translucent rounded 9-slice panels, a
+    glyph atlas filled by partial updates, a scissor-clipped list, a culled batch, an image, a
+    second layer, a resize) on the null backend or a real GPU (`--adapter warp|lavapipe`), with
+    PNG screenshots and video frames (`--out`); CI renders it on WARP and lavapipe and uploads
+    the images, an MP4 and a GIF as the `renderer-r2-media` artifact. `render_sim` draws a UI
+    layer too; both compare capture hashes on 1 and 4 workers.
+
+### Changed
+
+- `SceneCommands` is `Send + Sync`: `SceneCommands::push` and `ExtractContext::commands` take
+  command types that are `Send + Sync + 'static` (DECISIONS #56).
+
 - Editor slice R1 (stage E1 of pragma.engine, the sandbox), DECISIONS #53, #54:
   - Core: `Renderer` (device, several surfaces, frames in flight; `render` → `FrameReport` with
     `FrameOutcome`, counters, warnings and a capture hash; surface errors skip frames),

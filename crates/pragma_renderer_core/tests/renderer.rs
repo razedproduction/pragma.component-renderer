@@ -448,3 +448,242 @@ fn capture_hashes_are_equal_on_one_and_many_workers() {
     // Frames differ by their inputs.
     assert_ne!(one[0], one[1]);
 }
+
+/// Records the order of `build` and `build_overlay` calls and draws an overlay pass.
+struct Overlay {
+    log: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl RenderFeature for Overlay {
+    fn name(&self) -> &'static str {
+        "overlay"
+    }
+    fn criticality(&self) -> Criticality {
+        Criticality::Optional
+    }
+    fn init(&mut self, _cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let targets: Vec<RenderTarget> = cx.targets().collect();
+        for target in targets {
+            assert!(cx.target_format(target).is_some());
+            let view = ViewDesc::new(
+                target,
+                DVec3::ZERO,
+                Quat::IDENTITY,
+                Mat4::perspective_infinite_reverse_rh(1.0, 1.0, 0.1),
+            );
+            cx.add_view(view);
+        }
+        Ok(())
+    }
+    fn build(&self, _graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("view {}", view.index().0));
+        Ok(())
+    }
+    fn build_overlay(
+        &self,
+        graph: &mut RenderGraphBuilder,
+        target: &pragma_renderer_core::OverlayTarget,
+    ) -> Result<(), RenderError> {
+        let (w, h) = target.size();
+        self.log.lock().unwrap().push(format!("overlay {w}x{h}"));
+        assert!(
+            graph.slot::<SceneColor>().is_err(),
+            "no scene slots in the overlay stage"
+        );
+        let output = graph.slot::<pragma_renderer_core::Output>()?;
+        let mut pass = graph.raster_pass("hud");
+        let output = pass.write_color(output, ColorLoad::Load);
+        pass.record(|ctx, _rp| {
+            assert!(ctx.view().is_none());
+            Ok(())
+        });
+        graph.set_slot::<pragma_renderer_core::Output>(output);
+        Ok(())
+    }
+}
+
+#[test]
+fn the_overlay_stage_runs_once_per_surface_after_its_views() {
+    let instance = Instance::new(&InstanceDescriptor::null());
+    let adapter = instance.adapters().remove(0);
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let overlay = Overlay {
+        log: Arc::clone(&log),
+    };
+    let mut renderer = Renderer::new(
+        &adapter,
+        &RendererDescriptor::default(),
+        vec![Box::new(overlay)],
+    )
+    .unwrap();
+    for (w, h) in [(32, 16), (8, 8)] {
+        renderer
+            .add_offscreen_surface(&SurfaceDesc {
+                width: w,
+                height: h,
+                ..SurfaceDesc::default()
+            })
+            .unwrap();
+    }
+    let pool = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+    let report = renderer
+        .render(&pool, &FrameInput::fixed(0, 1.0 / 60.0))
+        .unwrap();
+    assert!(
+        report.presented() && report.quarantined.is_empty(),
+        "{report:?}"
+    );
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["view 0", "overlay 32x16", "view 1", "overlay 8x8"]
+    );
+    // Per surface: clear and hud; the views drew nothing, so no output pass.
+    assert_eq!(report.counters.passes, 4);
+}
+
+#[test]
+fn offscreen_surfaces_render_resize_and_read_back() {
+    let instance = Instance::new(&InstanceDescriptor::null());
+    let adapter = instance.adapters().remove(0);
+    let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new()).unwrap();
+    let target = renderer
+        .add_offscreen_surface(&SurfaceDesc {
+            width: 4,
+            height: 4,
+            ..SurfaceDesc::default()
+        })
+        .unwrap();
+    // Not rendered yet.
+    assert!(matches!(
+        renderer.read_surface(target),
+        Err(RenderError::Invalid { .. })
+    ));
+    assert!(renderer.surface(target).is_none());
+    assert_eq!(
+        renderer.surface_configuration(target).map(|c| c.format),
+        Some(pragma_renderer_core::OFFSCREEN_FORMAT)
+    );
+    let pool = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+    let mut input = FrameInput::fixed(0, 1.0 / 60.0);
+    assert!(renderer.render(&pool, &input).unwrap().presented());
+    assert_eq!(
+        renderer.read_surface(target).unwrap(),
+        [0, 0, 0, 255].repeat(16)
+    );
+
+    // Resized: unreadable until rendered at the new size.
+    renderer.resize_surface(target, 3, 2).unwrap();
+    assert!(renderer.read_surface(target).is_err());
+    input = input.next(1.0 / 60.0);
+    assert!(renderer.render(&pool, &input).unwrap().presented());
+    assert_eq!(renderer.read_surface(target).unwrap().len(), 3 * 2 * 4);
+
+    // Minimized: skipped like a window.
+    renderer.resize_surface(target, 0, 0).unwrap();
+    input = input.next(1.0 / 60.0);
+    let report = renderer.render(&pool, &input).unwrap();
+    assert_eq!(report.outcome, FrameOutcome::Skipped(SkipReason::Minimized));
+
+    // Offscreen and window surfaces are removed by their own calls.
+    assert!(matches!(
+        renderer.remove_surface(target),
+        Err(RenderError::Invalid { .. })
+    ));
+    assert!(
+        renderer
+            .replace_surface(target, instance.create_null_surface(1, 1).unwrap())
+            .is_err()
+    );
+    renderer.remove_offscreen_surface(target).unwrap();
+    assert!(matches!(
+        renderer.read_surface(target),
+        Err(RenderError::UnknownSurface(_))
+    ));
+    let window = renderer
+        .add_surface(
+            instance.create_null_surface(2, 2).unwrap(),
+            &SurfaceDesc {
+                width: 2,
+                height: 2,
+                ..SurfaceDesc::default()
+            },
+        )
+        .unwrap();
+    assert!(renderer.remove_offscreen_surface(window).is_err());
+    assert!(renderer.read_surface(window).is_err());
+    renderer.remove_surface(window).unwrap();
+}
+
+#[test]
+fn scene_commands_are_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<SceneCommands>();
+    // Shared by reference between threads (behind a lock to record).
+    let ids = IdSpace::new();
+    let commands = std::sync::Mutex::new(SceneCommands::new(&ids));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let mesh = MeshData::cube(1.0).unwrap();
+                let _ = commands.lock().unwrap().add_mesh(mesh);
+            });
+        }
+    });
+    let commands = commands.into_inner().unwrap();
+    assert_eq!(commands.len(), 4);
+    let shared = &commands;
+    std::thread::scope(|scope| {
+        scope.spawn(move || assert_eq!(shared.len(), 4));
+    });
+}
+
+#[test]
+fn primitive_meshes_are_valid_and_reject_bad_parameters() {
+    use pragma_renderer_core::AssetError;
+    use pragma_renderer_core::pragma_math::Vec2;
+    let cube = MeshData::cube(1.0).unwrap();
+    // Per-face normals point out of the cube.
+    for (p, n) in cube.positions().iter().zip(cube.normals()) {
+        assert!(p.dot(*n) > 0.0);
+    }
+    // Counter-clockwise faces: the geometric normal agrees with the vertex normals.
+    for tri in cube.indices().chunks(3) {
+        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| cube.positions()[i as usize]);
+        let face = (b - a).cross(c - a);
+        assert!(face.dot(cube.normals()[tri[0] as usize]) > 0.0);
+    }
+    let sphere = MeshData::sphere(1.0, 12, 6).unwrap();
+    for tri in sphere.indices().chunks(3) {
+        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| sphere.positions()[i as usize]);
+        let face = (b - a).cross(c - a);
+        assert!(face.length() > 0.0, "no degenerate triangles");
+        assert!(face.dot(a + b + c) > 0.0, "faces point outwards");
+    }
+    let plane = MeshData::plane(Vec2::new(2.0, 4.0)).unwrap();
+    assert_eq!(
+        plane.bounds(),
+        (Vec3::new(-1.0, 0.0, -2.0), Vec3::new(1.0, 0.0, 2.0))
+    );
+    for tri in plane.indices().chunks(3) {
+        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| plane.positions()[i as usize]);
+        assert!((b - a).cross(c - a).y > 0.0, "faces +Y");
+    }
+    assert!(matches!(
+        MeshData::cube(0.0),
+        Err(AssetError::InvalidShape { .. })
+    ));
+    assert!(matches!(
+        MeshData::cube(f32::NAN),
+        Err(AssetError::InvalidShape { .. })
+    ));
+    assert!(MeshData::sphere(1.0, 2, 4).is_err());
+    assert!(MeshData::sphere(1.0, 8, 1).is_err());
+    assert!(MeshData::sphere(-1.0, 8, 4).is_err());
+    assert!(MeshData::plane(Vec2::new(1.0, f32::INFINITY)).is_err());
+}

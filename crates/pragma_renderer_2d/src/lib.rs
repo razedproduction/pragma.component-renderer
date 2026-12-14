@@ -1,6 +1,16 @@
 //! 2D rendering for the pragma renderer.
 //!
-//! **Status: M0, repository foundation.** Planned (roadmap M4): sprites from textures and atlases, batching by texture and pipeline, sorting layers, 2D cameras, and composition of 2D over or under a 3D scene. Every part is a render feature of `pragma_renderer_core` (`docs/architecture.md` §7).
+//! **Status: editor slice R2** (roadmap): the **UI path** (DECISIONS.md #35, #55) with its final
+//! API — [`UiRenderer`], a render feature that draws indexed, textured triangle lists with a
+//! scissor rectangle per batch after post-processing, at each surface's native resolution; fed by
+//! [`UiCommands`] with texture pages (glyph atlases, images; partial updates) and retained
+//! [`UiFrame`]s per surface layer. It is the format immediate-mode UI libraries emit, so a UI
+//! renderer (pragma.component-ui) is a thin adapter.
+//!
+//! Planned (roadmap M4): sprites from textures and atlases, batching by texture and pipeline,
+//! sorting layers, 2D cameras, composition of 2D over or under a 3D scene, 9-slice sprites and
+//! MSDF text. Every part is a render feature of `pragma_renderer_core` (`docs/architecture.md`
+//! §7).
 //!
 //! ```
 //! // Built on the renderer core, whose version it shares (lockstep, DECISIONS.md #4).
@@ -8,6 +18,13 @@
 //! # let _ = std::marker::PhantomData::<RenderError>;
 //! ```
 #![forbid(unsafe_code)]
+
+mod ui;
+
+pub use ui::{
+    UiBatch, UiCommand, UiCommands, UiError, UiFilter, UiFrame, UiRenderer, UiTexture,
+    UiTextureDesc, UiTextureFormat, UiTextureId, UiVertex, ui_color,
+};
 
 /// The renderer core this crate is built on.
 pub use pragma_renderer_core;

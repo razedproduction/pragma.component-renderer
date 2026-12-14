@@ -1,18 +1,20 @@
 //! A fast, fault-tolerant, extensible 3D and 2D renderer for game engines and frameworks built
 //! on [`pragma_core`](https://docs.rs/pragma_core) and [`pragma_rhi`](https://docs.rs/pragma_rhi).
 //!
-//! **Status: editor slice R1.** The render core (renderer, render graph, features, commands,
-//! assets, shaders) and the 3D slice (scene, cameras, a directional light, a simple lit material,
-//! the sky, debug lines and shapes, the infinite grid) with their final API; the facade
-//! re-exports the renderer's crates behind features. `docs/architecture.md` in the repository
-//! describes the design and `docs/roadmap.md` the order it lands in;
-//! `examples/render_sim.rs` runs the whole frame headless.
+//! **Status: editor slices R1 and R2.** The render core (renderer, render graph, features,
+//! commands, assets, shaders, offscreen surfaces), the 3D slice (scene, cameras, a directional
+//! light, a simple lit material, the sky, debug lines and shapes, the infinite grid) and the UI
+//! path (`d2::UiRenderer`: textured triangle lists with scissor rectangles after post) with their
+//! final API; the facade re-exports the renderer's crates behind features. `docs/architecture.md`
+//! in the repository describes the design and `docs/roadmap.md` the order it lands in;
+//! `examples/render_sim.rs` runs the whole frame headless and `examples/ui_path.rs` renders the
+//! UI over the scene on a GPU.
 //!
 //! | Feature | Default | Crate | Module |
 //! |---|---|---|---|
 //! | — | always | `pragma_renderer_core`: render graph, features, frame loop, GPU data, assets | [`core`] |
 //! | `3d` | ✅ | `pragma_renderer_3d`: scenes, culling, clustered forward+ PBR, shadows | `d3` |
-//! | `2d` | ✅ | `pragma_renderer_2d`: sprites, batching, layers, 2D cameras | `d2` |
+//! | `2d` | ✅ | `pragma_renderer_2d`: the UI path, sprites, batching, layers, 2D cameras | `d2` |
 //! | `post` | ✅ | `pragma_renderer_post`: HDR resolve, tonemapping, anti-aliasing, bloom | `post` |
 //! | `vfx` | ✅ | `pragma_renderer_vfx`: particles, trails, distortion | `vfx` |
 //!

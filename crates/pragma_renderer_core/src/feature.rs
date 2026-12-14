@@ -1,12 +1,13 @@
 //! Render features: the extension point (DECISIONS.md #13).
 
-use pragma_rhi::{Device, FrameInfo, ShaderModule};
+use pragma_rhi::{Device, FrameInfo, ShaderModule, TextureFormat};
 
 use crate::capture::Fnv;
 use crate::commands::Queues;
 use crate::{
     Assets, BindLayouts, FrameCounters, FrameInput, FrameReport, FrameTable, IdSpace, RenderError,
-    RenderGraphBuilder, RenderTarget, RenderWarning, Ring, ShaderLibrary, ViewDesc, ViewIndex,
+    RenderGraphBuilder, RenderTarget, RenderWarning, Ring, ShaderLibrary, SurfaceId, ViewDesc,
+    ViewIndex,
 };
 
 /// What a feature's failure does to the frame (DECISIONS.md #15).
@@ -106,6 +107,71 @@ pub trait RenderFeature: Send + 'static {
     ///
     /// Any [`RenderError`]; graph misuse is reported by the graph's compilation instead.
     fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError>;
+
+    /// Declares the passes of the **overlay stage** of `target` (stage 4): called once per
+    /// presented surface after all of its views, with the [`Output`](crate::Output) slot set to
+    /// the surface's texture as the views left it. Overlays draw in display space at the
+    /// surface's native resolution, after post-processing and any upscaler — the UI path
+    /// (DECISIONS.md #35, #55). The [`SceneColor`](crate::SceneColor) and
+    /// [`SceneDepth`](crate::SceneDepth) slots are not set here.
+    ///
+    /// The default adds nothing.
+    ///
+    /// # Errors
+    ///
+    /// Any [`RenderError`]; graph misuse is reported by the graph's compilation instead.
+    fn build_overlay(
+        &self,
+        graph: &mut RenderGraphBuilder,
+        target: &OverlayTarget,
+    ) -> Result<(), RenderError> {
+        let _ = (graph, target);
+        Ok(())
+    }
+}
+
+/// A surface in the overlay stage ([`RenderFeature::build_overlay`]): its id, size and format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OverlayTarget {
+    pub(crate) surface: SurfaceId,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) format: TextureFormat,
+}
+
+impl OverlayTarget {
+    /// The surface.
+    #[must_use]
+    pub const fn surface(&self) -> SurfaceId {
+        self.surface
+    }
+
+    /// The render target the surface is.
+    #[must_use]
+    pub const fn target(&self) -> RenderTarget {
+        RenderTarget::Surface(self.surface)
+    }
+
+    /// The surface's size in physical pixels: the native resolution overlays draw at.
+    #[must_use]
+    pub const fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// The surface's texel format (an sRGB format when the surface supports one).
+    #[must_use]
+    pub const fn format(&self) -> TextureFormat {
+        self.format
+    }
+}
+
+/// A target of the frame as [`PrepareContext`] sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TargetInfo {
+    pub(crate) surface: SurfaceId,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) format: TextureFormat,
 }
 
 /// What [`RenderFeature::init`] gets: the device, the shader library and the renderer's layouts.
@@ -163,7 +229,7 @@ pub struct ExtractContext<'a> {
 
 impl ExtractContext<'_> {
     /// Drains the applied commands of type `C`, in recording order.
-    pub fn commands<C: Send + 'static>(&mut self) -> impl Iterator<Item = C> + '_ {
+    pub fn commands<C: Send + Sync + 'static>(&mut self) -> impl Iterator<Item = C> + '_ {
         self.queues.drain::<C>()
     }
 
@@ -213,7 +279,7 @@ pub struct PrepareContext<'a> {
     pub(crate) ring: &'a mut Ring,
     pub(crate) table: &'a mut FrameTable,
     pub(crate) views: &'a mut Vec<ViewDesc>,
-    pub(crate) targets: &'a [(crate::SurfaceId, u32, u32)],
+    pub(crate) targets: &'a [TargetInfo],
     pub(crate) report: &'a mut FrameReport,
     pub(crate) capture: &'a mut Fnv,
     pub(crate) feature: &'static str,
@@ -262,11 +328,30 @@ impl PrepareContext<'_> {
     /// The size in pixels of `target`, or `None` when it does not exist or is minimized.
     #[must_use]
     pub fn target_size(&self, target: RenderTarget) -> Option<(u32, u32)> {
+        self.target(target).map(|t| (t.width, t.height))
+    }
+
+    /// The texel format of `target` (what overlays and resolves draw into), or `None` when it
+    /// does not exist or is minimized.
+    #[must_use]
+    pub fn target_format(&self, target: RenderTarget) -> Option<TextureFormat> {
+        self.target(target).map(|t| t.format)
+    }
+
+    /// The frame's targets that can present: every surface that exists and is not minimized,
+    /// in id order.
+    pub fn targets(&self) -> impl Iterator<Item = RenderTarget> + '_ {
+        self.targets
+            .iter()
+            .filter(|t| t.width > 0 && t.height > 0)
+            .map(|t| RenderTarget::Surface(t.surface))
+    }
+
+    fn target(&self, target: RenderTarget) -> Option<&TargetInfo> {
         let RenderTarget::Surface(surface) = target;
         self.targets
             .iter()
-            .find(|(id, w, h)| *id == surface && *w > 0 && *h > 0)
-            .map(|&(_, w, h)| (w, h))
+            .find(|t| t.surface == surface && t.width > 0 && t.height > 0)
     }
 
     /// Adds a view to the frame; every feature's `build` is called for it. Views of targets

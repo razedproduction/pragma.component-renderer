@@ -66,6 +66,14 @@ pub enum AssetError {
         /// The mip level count.
         mip_levels: u32,
     },
+    /// A primitive shape's parameter is not finite or not positive, or a tessellation count is
+    /// out of its range ([`MeshData::cube`], [`MeshData::sphere`], [`MeshData::plane`]).
+    #[error("invalid primitive shape parameter `{parameter}`")]
+    #[non_exhaustive]
+    InvalidShape {
+        /// The parameter.
+        parameter: &'static str,
+    },
     /// The image's bytes do not match its format, extent and mip levels.
     #[error("the image has {actual} bytes, {expected} expected")]
     #[non_exhaustive]
@@ -176,6 +184,185 @@ impl MeshData {
         }
         self.uvs = uvs;
         Ok(self)
+    }
+
+    /// An axis-aligned cube of edge `size` centred on the origin: 24 vertices with per-face
+    /// normals and texture coordinates (each face maps the whole texture), 12 triangles.
+    ///
+    /// # Errors
+    ///
+    /// [`AssetError::InvalidShape`] when `size` is not finite and positive.
+    ///
+    /// ```
+    /// use pragma_renderer_core::MeshData;
+    /// use pragma_renderer_core::pragma_math::Vec3;
+    ///
+    /// let cube = MeshData::cube(2.0)?;
+    /// assert_eq!((cube.positions().len(), cube.triangle_count()), (24, 12));
+    /// assert_eq!(cube.bounds(), (Vec3::splat(-1.0), Vec3::splat(1.0)));
+    /// # Ok::<(), pragma_renderer_core::AssetError>(())
+    /// ```
+    pub fn cube(size: f32) -> Result<Self, AssetError> {
+        Self::cuboid(Vec3::splat(size))
+    }
+
+    /// An axis-aligned box of extent `size` centred on the origin, laid out as [`Self::cube`].
+    ///
+    /// # Errors
+    ///
+    /// [`AssetError::InvalidShape`] when a component of `size` is not finite and positive.
+    pub fn cuboid(size: Vec3) -> Result<Self, AssetError> {
+        if !(size.is_finite() && size.min_element() > 0.0) {
+            return Err(AssetError::InvalidShape { parameter: "size" });
+        }
+        let half = size * 0.5;
+        let mut positions = Vec::with_capacity(24);
+        let mut normals = Vec::with_capacity(24);
+        let mut uvs = Vec::with_capacity(24);
+        let mut indices = Vec::with_capacity(36);
+        for (normal, up) in [
+            (Vec3::X, Vec3::Y),
+            (Vec3::NEG_X, Vec3::Y),
+            (Vec3::Y, Vec3::NEG_Z),
+            (Vec3::NEG_Y, Vec3::Z),
+            (Vec3::Z, Vec3::Y),
+            (Vec3::NEG_Z, Vec3::Y),
+        ] {
+            let right = up.cross(normal);
+            let base = u32::try_from(positions.len()).unwrap_or(0);
+            for (u, v) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                positions.push((normal + right * u + up * v) * half);
+                normals.push(normal);
+                uvs.push(Vec2::new((u + 1.0) * 0.5, (1.0 - v) * 0.5));
+            }
+            indices.extend([0u32, 1, 2, 0, 2, 3].map(|i| base.saturating_add(i)));
+        }
+        Self::new(positions, indices)?
+            .with_normals(normals)?
+            .with_uvs(uvs)
+    }
+
+    /// A UV sphere of `radius` centred on the origin, with `sectors` slices around the Y axis
+    /// (3 to 1024) and `stacks` from pole to pole (2 to 1024); smooth normals, texture
+    /// coordinates wrapping once around (u) and from the north pole down (v).
+    ///
+    /// # Errors
+    ///
+    /// [`AssetError::InvalidShape`] when `radius` is not finite and positive or a count is out
+    /// of range.
+    ///
+    /// ```
+    /// use pragma_renderer_core::MeshData;
+    ///
+    /// let sphere = MeshData::sphere(0.5, 16, 8)?;
+    /// assert_eq!(sphere.positions().len(), 17 * 9);
+    /// assert_eq!(sphere.triangle_count(), 16 * 2 * 7);
+    /// assert!(sphere.positions().iter().all(|p| (p.length() - 0.5).abs() < 1e-5));
+    /// # Ok::<(), pragma_renderer_core::AssetError>(())
+    /// ```
+    pub fn sphere(radius: f32, sectors: u32, stacks: u32) -> Result<Self, AssetError> {
+        if !(radius.is_finite() && radius > 0.0) {
+            return Err(AssetError::InvalidShape {
+                parameter: "radius",
+            });
+        }
+        if !(3..=1024).contains(&sectors) {
+            return Err(AssetError::InvalidShape {
+                parameter: "sectors",
+            });
+        }
+        if !(2..=1024).contains(&stacks) {
+            return Err(AssetError::InvalidShape {
+                parameter: "stacks",
+            });
+        }
+        // Within the ranges above every count fits easily in u32 and usize.
+        let columns = sectors.saturating_add(1);
+        let vertex_count = (columns as usize).saturating_mul(stacks.saturating_add(1) as usize);
+        let mut positions = Vec::with_capacity(vertex_count);
+        let mut normals = Vec::with_capacity(vertex_count);
+        let mut uvs = Vec::with_capacity(vertex_count);
+        for stack in 0..=stacks {
+            let v = stack as f32 / stacks as f32;
+            let polar = v * std::f32::consts::PI;
+            let (ring, y) = (
+                pragma_math::scalar::sin(polar),
+                pragma_math::scalar::cos(polar),
+            );
+            for sector in 0..=sectors {
+                let u = sector as f32 / sectors as f32;
+                let azimuth = u * std::f32::consts::TAU;
+                let normal = Vec3::new(
+                    ring * pragma_math::scalar::sin(azimuth),
+                    y,
+                    ring * pragma_math::scalar::cos(azimuth),
+                );
+                positions.push(normal * radius);
+                normals.push(normal);
+                uvs.push(Vec2::new(u, v));
+            }
+        }
+        let mut indices = Vec::with_capacity(
+            (sectors as usize)
+                .saturating_mul(stacks as usize)
+                .saturating_mul(6),
+        );
+        for stack in 0..stacks {
+            let top = stack.saturating_mul(columns);
+            let bottom = top.saturating_add(columns);
+            for sector in 0..sectors {
+                let (a, b) = (top.saturating_add(sector), bottom.saturating_add(sector));
+                let (c, d) = (a.saturating_add(1), b.saturating_add(1));
+                // The pole rows would give zero-area triangles: skip them.
+                if stack != 0 {
+                    indices.extend([a, b, c]);
+                }
+                if stack.saturating_add(1) != stacks {
+                    indices.extend([c, b, d]);
+                }
+            }
+        }
+        Self::new(positions, indices)?
+            .with_normals(normals)?
+            .with_uvs(uvs)
+    }
+
+    /// A rectangle of `size` (along X and Z) in the XZ plane, centred on the origin and facing
+    /// +Y: the ground of a scene. Texture coordinates map the whole texture once.
+    ///
+    /// # Errors
+    ///
+    /// [`AssetError::InvalidShape`] when a component of `size` is not finite and positive.
+    ///
+    /// ```
+    /// use pragma_renderer_core::MeshData;
+    /// use pragma_renderer_core::pragma_math::{Vec2, Vec3};
+    ///
+    /// let ground = MeshData::plane(Vec2::new(40.0, 20.0))?;
+    /// assert_eq!(ground.triangle_count(), 2);
+    /// assert!(ground.normals().iter().all(|n| *n == Vec3::Y));
+    /// # Ok::<(), pragma_renderer_core::AssetError>(())
+    /// ```
+    pub fn plane(size: Vec2) -> Result<Self, AssetError> {
+        if !(size.is_finite() && size.min_element() > 0.0) {
+            return Err(AssetError::InvalidShape { parameter: "size" });
+        }
+        let (hx, hz) = (size.x * 0.5, size.y * 0.5);
+        let positions = vec![
+            Vec3::new(-hx, 0.0, hz),
+            Vec3::new(hx, 0.0, hz),
+            Vec3::new(hx, 0.0, -hz),
+            Vec3::new(-hx, 0.0, -hz),
+        ];
+        let uvs = vec![
+            Vec2::new(0.0, 1.0),
+            Vec2::new(1.0, 1.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(0.0, 0.0),
+        ];
+        Self::new(positions, vec![0, 1, 2, 0, 2, 3])?
+            .with_normals(vec![Vec3::Y; 4])?
+            .with_uvs(uvs)
     }
 
     /// The positions.
