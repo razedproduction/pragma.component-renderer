@@ -212,6 +212,8 @@ pub struct SelectionOutline {
     bytes: Vec<u8>,
     /// Outgrown buffers, destroyed once nothing uses them.
     retired: Vec<Buffer>,
+    /// Object index -> group + 1, reused across frames.
+    table: Vec<u32>,
 }
 
 impl SelectionOutline {
@@ -384,7 +386,8 @@ impl RenderFeature for SelectionOutline {
         }
         // Object index -> group + 1; registering the objects gives every outlined object its
         // index whichever feature draws it, and whether it was drawn or not.
-        let mut table: Vec<u32> = Vec::new();
+        let mut table = std::mem::take(&mut self.table);
+        table.clear();
         for (group, outline) in (1u32..).zip(&self.groups) {
             let Some(outline) = outline else { continue };
             for &object in &outline.objects {
@@ -440,6 +443,7 @@ impl RenderFeature for SelectionOutline {
         let slot = self.slot(cx, frame_slot, size)?;
         cx.device().write_buffer(slot.buffer, 0, &self.bytes)?;
         cx.capture(&self.bytes);
+        self.table = table;
         self.current = Some(slot);
         Ok(())
     }
