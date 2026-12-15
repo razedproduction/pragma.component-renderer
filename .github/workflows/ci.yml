@@ -10,9 +10,10 @@ env:
   RUSTFLAGS: -D warnings
   RUSTDOCFLAGS: -D warnings
 
-# The checks every pragma repository runs on every PR, plus the headless `render_sim` and `ui_path`
-# examples (editor slices R1, R2) and the UI path rendered on the software adapters (WARP,
-# lavapipe) with its images and video as an artifact (R2). The golden images, fuzzing,
+# The checks every pragma repository runs on every PR, plus the headless `render_sim`, `ui_path`
+# and `views_pick` examples (editor slices R1-R3) and the UI path (R2) and the views on render
+# textures with picking and outlines (R3) rendered on the software adapters (WARP, lavapipe) with
+# their images and videos as an artifact. The golden images, fuzzing,
 # semver-checks and the bench gate join in their milestones (docs/roadmap.md), as in
 # pragma.component-rhi.
 #
@@ -40,9 +41,12 @@ jobs:
       - run: cargo run -p pragma_renderer --example render_sim
       # The UI path over the 3D scene on the null backend: capture hashes equal on 1 and 4 workers.
       - run: cargo run -p pragma_renderer --example ui_path
+      # Views on render textures, picking and outlines on the null backend: capture hashes and
+      # pick answers equal on 1 and 4 workers.
+      - run: cargo run -p pragma_renderer --example views_pick
 
-  ui-media:
-    name: UI path on ${{ matrix.adapter }} (images, video)
+  gpu-media:
+    name: R2 and R3 examples on ${{ matrix.adapter }} (images, videos)
     strategy:
       fail-fast: false
       matrix:
@@ -52,7 +56,7 @@ jobs:
           - os: ubuntu-latest
             adapter: lavapipe
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
@@ -80,22 +84,39 @@ jobs:
           ffmpeg -loglevel error -y -framerate 30 -i "$src/video/%04d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$out/ui_path.mp4"
           ffmpeg -loglevel error -y -framerate 30 -i "$src/video/%04d.png" -vf "fps=15,scale=640:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=bayer" "$out/ui_path.gif"
           ls -l "$out" "$out/shots"
+      # R3: one scene in three views on render textures shown by the UI path, a scripted cursor
+      # picking objects (answered frames later), outlines, the object ids in false colors, a
+      # window resize; capture and pixel hashes and pick answers equal on 1 and 4 workers.
+      # Release: lavapipe and WARP rasterize three views per frame on the CPU.
+      - name: views_pick (${{ matrix.adapter }})
+        run: cargo run --release -p pragma_renderer --example views_pick -- --adapter ${{ matrix.adapter }} --out target/views_pick
+      - name: views_pick video
+        shell: bash
+        run: |
+          src="target/views_pick/${{ matrix.adapter }}"
+          out="target/media/${{ matrix.adapter }}/views_pick"
+          mkdir -p "$out"
+          cp -r "$src/shots" "$out/shots"
+          ffmpeg -loglevel error -y -framerate 30 -i "$src/video/%04d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$out/views_pick.mp4"
+          ffmpeg -loglevel error -y -framerate 30 -i "$src/video/%04d.png" -vf "fps=15,scale=800:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=bayer" "$out/views_pick.gif"
+          ls -l "$out" "$out/shots"
       - uses: actions/upload-artifact@v4
         with:
-          name: renderer-r2-media-${{ matrix.adapter }}
+          name: renderer-r3-media-${{ matrix.adapter }}
           path: target/media
           if-no-files-found: error
 
   media:
-    name: renderer-r2-media
-    needs: ui-media
+    name: renderer-r3-media
+    needs: gpu-media
     runs-on: ubuntu-latest
     steps:
-      # One artifact with both adapters: `warp/` and `lavapipe/`, each with shots, MP4 and GIF.
+      # One artifact with both adapters: `warp/` and `lavapipe/`, each with the UI path's shots,
+      # MP4 and GIF (R2) and `views_pick/` with its shots, MP4 and GIF (R3).
       - uses: actions/upload-artifact/merge@v4
         with:
-          name: renderer-r2-media
-          pattern: renderer-r2-media-*
+          name: renderer-r3-media
+          pattern: renderer-r3-media-*
 
   features:
     name: Each feature of the facade

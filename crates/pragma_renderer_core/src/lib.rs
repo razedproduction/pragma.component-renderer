@@ -1,7 +1,7 @@
 //! The foundation of the pragma renderer: the [`Renderer`], the render graph, render features,
 //! the frame loop, GPU data, shaders and assets.
 //!
-//! **Status: editor slice R1** (roadmap): the final public API of the render core with simple
+//! **Status: editor slices R1–R3** (roadmap): the final public API of the render core with simple
 //! internals. What is here:
 //!
 //! - **[`Renderer`]**: the `pragma_rhi` device, several window surfaces, frames in flight;
@@ -23,6 +23,12 @@
 //!   [`ImageData`]; uploads; fallback textures (architecture §11).
 //! - **Shaders** ([`ShaderLibrary`]): WGSL modules composed by `#import`, with a source map
 //!   for compile errors (DECISIONS.md #16; defines, conditionals and hot reload come in M2).
+//! - **Views on render textures** ([`RenderTarget::Texture`],
+//!   [`SceneCommands::add_render_texture`]): texture assets that views render into before every
+//!   surface — the editor's viewport panels (DECISIONS.md #57).
+//! - **Object ids and picking**: the [`SceneObjectIds`] target of views that ask for it
+//!   ([`ViewDesc::with_object_ids`], [`PrepareContext::object_index`]) and the asynchronous
+//!   [`Renderer::pick`], answered in [`FrameReport::picks`] (DECISIONS.md #36, #57).
 //! - **Large worlds**: `pragma_math`'s [`LargeTransform`] (`f64` translation), camera-relative uploads and
 //!   reversed-Z depth (DECISIONS.md #29).
 //!
