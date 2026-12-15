@@ -60,13 +60,14 @@ mod frame;
 pub mod gpu;
 mod graph;
 mod ids;
+mod pick;
 mod renderer;
 mod shader;
 mod view;
 
 pub use assets::{
     AssetError, AssetState, Assets, GpuMesh, GpuTexture, ImageData, ImageFormat, MaterialDesc,
-    MaterialEntry, MeshData,
+    MaterialEntry, MeshData, RENDER_TEXTURE_FORMAT, RenderTextureDesc,
 };
 pub use color::LinearRgba;
 pub use commands::SceneCommands;
@@ -82,10 +83,11 @@ pub use gpu::{BindLayouts, ByteWriter, DRAW_WINDOW, FrameTable, Ring, RingAlloc,
 pub use graph::{
     BufferDesc, ColorLoad, ComputePassBuilder, DepthLoad, GraphBindGroup, GraphBinding,
     GraphBuffer, GraphTexture, ImportedTexture, Output, PassContext, PassKind, RasterPass,
-    RenderGraph, RenderGraphBuilder, RenderGraphError, SceneColor, SceneDepth, Slot, TextureDesc,
-    TransferPass,
+    RenderGraph, RenderGraphBuilder, RenderGraphError, SceneColor, SceneDepth, SceneObjectIds,
+    Slot, TextureDesc, TransferPass,
 };
 pub use ids::{IdSpace, IdTable, MaterialId, MeshId, ObjectId, RawId, SurfaceId, TextureId};
+pub use pick::{OBJECT_ID_FORMAT, PickRequest, PickResult};
 /// The transform of every positioned object (DECISIONS.md #29): `pragma_math`'s.
 pub use pragma_math::LargeTransform;
 pub use renderer::{

@@ -228,6 +228,9 @@ pub struct FrameReport {
     /// data, the draw streams — equal on one and on N workers and between runs with the same
     /// inputs (architecture §15, DECISIONS.md #42).
     pub capture_hash: u64,
+    /// Picks answered this frame ([`Renderer::pick`](crate::Renderer::pick)): results of
+    /// earlier frames' requests whose readback completed, in request order per frame.
+    pub picks: Vec<crate::PickResult>,
 }
 
 impl FrameReport {
@@ -241,6 +244,7 @@ impl FrameReport {
             dropped_warnings: 0,
             quarantined: Vec::new(),
             capture_hash: 0,
+            picks: Vec::new(),
         }
     }
 

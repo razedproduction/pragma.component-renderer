@@ -782,6 +782,50 @@ pub struct GpuTexture {
     /// Counts replacements of this texture: bind groups built over an older revision must be
     /// rebuilt.
     pub revision: u64,
+    /// The width of mip level 0 in pixels.
+    pub width: u32,
+    /// The height of mip level 0 in pixels.
+    pub height: u32,
+}
+
+/// The format of a render texture ([`SceneCommands::add_render_texture`](crate::SceneCommands::add_render_texture)):
+/// 8-bit sRGB RGBA like an offscreen surface, so the UI path and materials sample it decoded to
+/// linear.
+pub const RENDER_TEXTURE_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
+
+/// A **render texture**: a texture asset that views render into (the editor's viewport panels,
+/// DECISIONS.md #57). It is a [`TextureId`] like any texture, so the UI path draws it as
+/// `UiTexture::Asset` and materials sample it; a camera renders into it with
+/// [`RenderTarget::Texture`](crate::RenderTarget::Texture). A zero size keeps the id with no GPU
+/// texture (views of it are skipped, samplers see the white fallback).
+///
+/// ```
+/// use pragma_renderer_core::RenderTextureDesc;
+///
+/// let panel = RenderTextureDesc::new(640, 360);
+/// assert_eq!((panel.width, panel.height), (640, 360));
+/// assert!(RenderTextureDesc::default().is_empty());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct RenderTextureDesc {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+}
+
+impl RenderTextureDesc {
+    /// A `width` × `height` render texture.
+    #[must_use]
+    pub const fn new(width: u32, height: u32) -> Self {
+        Self { width, height }
+    }
+
+    /// Whether it has no pixels.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0
+    }
 }
 
 /// A material as the features see it.
@@ -804,6 +848,8 @@ struct MeshEntry {
 struct TextureEntry {
     state: AssetState,
     gpu: Option<GpuTexture>,
+    /// Set for a render texture.
+    render: Option<RenderTextureDesc>,
 }
 
 /// An asset command, recorded by [`SceneCommands`](crate::SceneCommands).
@@ -812,6 +858,7 @@ pub(crate) enum AssetCommand {
     Mesh(MeshId, Box<MeshData>),
     RemoveMesh(MeshId),
     Texture(TextureId, Box<ImageData>),
+    RenderTexture(TextureId, RenderTextureDesc),
     RemoveTexture(TextureId),
     Material(MaterialId, MaterialDesc),
     RemoveMaterial(MaterialId),
@@ -898,6 +945,23 @@ impl Assets {
         self.textures
             .get(texture)
             .and_then(|entry| entry.gpu.as_ref())
+    }
+
+    /// The GPU texture of a render texture, once it has a size; `None` for an image texture.
+    #[must_use]
+    pub fn render_texture(&self, texture: TextureId) -> Option<&GpuTexture> {
+        self.textures
+            .get(texture)
+            .filter(|entry| entry.render.is_some())
+            .and_then(|entry| entry.gpu.as_ref())
+    }
+
+    /// Every render texture with a GPU texture, in id slot order.
+    pub(crate) fn render_textures(&self) -> impl Iterator<Item = (TextureId, &GpuTexture)> {
+        self.textures.iter().filter_map(|(id, entry)| {
+            entry.render?;
+            entry.gpu.as_ref().map(|gpu| (id, gpu))
+        })
     }
 
     /// The state of `texture`.
@@ -1006,8 +1070,52 @@ impl Assets {
                     Err(err) if is_fatal(&err) => return Err(err),
                     Err(err) => (AssetState::Failed, None, Some(err)),
                 };
-                if let Some(old) = self.textures.insert(id, TextureEntry { state, gpu })?
-                    && let Some(old) = old.gpu
+                if let Some(old) = self.textures.insert(
+                    id,
+                    TextureEntry {
+                        state,
+                        gpu,
+                        render: None,
+                    },
+                )? && let Some(old) = old.gpu
+                {
+                    self.retire(Retired::Texture(old.texture, old.view));
+                }
+                if let Some(err) = failure {
+                    stats
+                        .failures
+                        .push((<TextureId as crate::ObjectId>::KIND, err));
+                }
+            }
+            AssetCommand::RenderTexture(id, desc) => {
+                stats.capture.u32(desc.width);
+                stats.capture.u32(desc.height);
+                if self
+                    .textures
+                    .get(id)
+                    .is_some_and(|entry| entry.render == Some(desc))
+                {
+                    // The same size: nothing to re-create.
+                    return Ok(());
+                }
+                let revision = self.next_revision();
+                let (state, gpu, failure) = if desc.is_empty() {
+                    (AssetState::Pending, None, None)
+                } else {
+                    match create_render_texture(device, desc, revision) {
+                        Ok(gpu) => (AssetState::Ready, Some(gpu), None),
+                        Err(err) if is_fatal(&err) => return Err(err),
+                        Err(err) => (AssetState::Failed, None, Some(err)),
+                    }
+                };
+                if let Some(old) = self.textures.insert(
+                    id,
+                    TextureEntry {
+                        state,
+                        gpu,
+                        render: Some(desc),
+                    },
+                )? && let Some(old) = old.gpu
                 {
                     self.retire(Retired::Texture(old.texture, old.view));
                 }
@@ -1206,6 +1314,8 @@ fn upload_texture(
             texture,
             view,
             revision,
+            width,
+            height,
         },
         data.bytes().len() as u64,
     ))
@@ -1242,5 +1352,44 @@ fn solid_texture(
         texture,
         view,
         revision: 0,
+        width: 1,
+        height: 1,
     })
 }
+
+/// A render texture's GPU texture: a color attachment that is also sampled and copied.
+fn create_render_texture(
+    device: &mut Device,
+    desc: RenderTextureDesc,
+    revision: u64,
+) -> Result<GpuTexture, RenderError> {
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some("render texture"),
+        size: Extent3d {
+            width: desc.width,
+            height: desc.height,
+            depth_or_array_layers: 1,
+        },
+        format: RENDER_TEXTURE_FORMAT,
+        usage: RENDER_TEXTURE_USAGE,
+        ..TextureDescriptor::default()
+    })?;
+    match device.create_texture_view(texture, &TextureViewDescriptor::default()) {
+        Ok(view) => Ok(GpuTexture {
+            texture,
+            view,
+            revision,
+            width: desc.width,
+            height: desc.height,
+        }),
+        Err(err) => {
+            let _ = device.destroy_texture(texture);
+            Err(err.into())
+        }
+    }
+}
+
+/// The usages of a render texture.
+pub(crate) const RENDER_TEXTURE_USAGE: TextureUsages = TextureUsages::RENDER_ATTACHMENT
+    .union(TextureUsages::TEXTURE_BINDING)
+    .union(TextureUsages::COPY_SRC);

@@ -13,14 +13,14 @@ use pragma_renderer_core::pragma_rhi::{
     TextureViewDimension, VertexBufferLayout, VertexState, VertexStepMode,
 };
 use pragma_renderer_core::{
-    ByteWriter, ColorLoad, Criticality, DRAW_WINDOW, DepthLoad, ExtractContext, GpuMesh, IdTable,
-    InitContext, LinearRgba, MaterialId, ObjectId, PrepareContext, RenderError, RenderFeature,
-    RenderGraphBuilder, RingUse, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SceneColor, SceneDepth,
-    ViewDesc, ViewIndex,
+    ByteWriter, ColorLoad, Criticality, DRAW_WINDOW, DepthLoad, ExtractContext, GpuMesh,
+    GraphBinding, IdTable, InitContext, LinearRgba, MaterialId, OBJECT_ID_FORMAT, ObjectId,
+    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RingUse, SCENE_COLOR_FORMAT,
+    SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, SceneObjectIds, ViewDesc, ViewIndex,
 };
 
 use crate::scene::{
-    Background, Camera, CameraId, Command3d, Environment, Light, LightId, MeshInstance,
+    Background, Camera, CameraId, Command3d, DebugView, Environment, Light, LightId, MeshInstance,
     MeshInstanceId,
 };
 
@@ -76,7 +76,12 @@ struct Material {
 
 struct Instance {
     model: mat4x4<f32>,
-    normal: mat4x4<f32>,
+    // The normal matrix's columns (w unused).
+    normal_x: vec4<f32>,
+    normal_y: vec4<f32>,
+    normal_z: vec4<f32>,
+    // x: the object's index in the frame's object table (0: nothing).
+    object: vec4<u32>,
 }
 
 @group(3) @binding(0) var<storage, read> instances: array<Instance>;
@@ -86,6 +91,7 @@ struct VertexOut {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) @interpolate(flat) object: u32,
 }
 
 @vertex
@@ -100,8 +106,10 @@ fn vs(
     var out: VertexOut;
     out.clip = view.view_proj * relative;
     out.position = relative.xyz;
-    out.normal = (data.normal * vec4<f32>(normal, 0.0)).xyz;
+    let normal_matrix = mat3x3<f32>(data.normal_x.xyz, data.normal_y.xyz, data.normal_z.xyz);
+    out.normal = normal_matrix * normal;
     out.uv = uv;
+    out.object = data.object.x;
     return out;
 }
 
@@ -109,6 +117,24 @@ const PI: f32 = 3.14159265;
 
 @fragment
 fn fs(in: VertexOut) -> @location(0) vec4<f32> {
+    return shade(in);
+}
+
+struct IdsOut {
+    @location(0) color: vec4<f32>,
+    @location(1) object: u32,
+}
+
+// With the view's object-id target (DECISIONS.md #36, #57).
+@fragment
+fn fs_ids(in: VertexOut) -> IdsOut {
+    var out: IdsOut;
+    out.color = shade(in);
+    out.object = in.object;
+    return out;
+}
+
+fn shade(in: VertexOut) -> vec4<f32> {
     let base = material.base_color * textureSample(base_color_texture, base_color_sampler, in.uv);
     if (material.params.z > 0.5) {
         // Unlit: display-referred.
@@ -162,11 +188,78 @@ fn vs(@builtin(vertex_index) vertex: u32) -> SkyOut {
     return out;
 }
 
-@fragment
-fn fs(in: SkyOut) -> @location(0) vec4<f32> {
+fn sky(in: SkyOut) -> vec4<f32> {
     let near = view.inverse_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
     let direction = normalize(near.xyz / near.w);
     return vec4<f32>(sky_radiance(direction), 1.0);
+}
+
+@fragment
+fn fs(in: SkyOut) -> @location(0) vec4<f32> {
+    return sky(in);
+}
+
+struct IdsOut {
+    @location(0) color: vec4<f32>,
+    @location(1) object: u32,
+}
+
+@fragment
+fn fs_ids(in: SkyOut) -> IdsOut {
+    var out: IdsOut;
+    out.color = sky(in);
+    out.object = 0u;
+    return out;
+}
+";
+
+const OBJECT_ID_VIEW_MODULE: &str = "#import pragma::view
+#import pragma::fullscreen
+
+@group(1) @binding(0) var ids: texture_2d<u32>;
+
+@vertex
+fn vs(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
+    return fullscreen_position(vertex);
+}
+
+// A well-mixed hash of the object index (lowbias32).
+fn mix32(value: u32) -> u32 {
+    var x = value;
+    x = x ^ (x >> 16u);
+    x = x * 0x7feb352du;
+    x = x ^ (x >> 15u);
+    x = x * 0x846ca68bu;
+    x = x ^ (x >> 16u);
+    return x;
+}
+
+fn hue(h: f32) -> vec3<f32> {
+    let k = vec3<f32>(5.0, 3.0, 1.0);
+    let p = abs(fract(vec3<f32>(h) + k / 6.0) * 6.0 - 3.0);
+    return clamp(p - 1.0, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// The object-id target in false colors, display-referred (DECISIONS.md #36).
+@fragment
+fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(position.xy);
+    let id = textureLoad(ids, pixel, 0).x;
+    var color = vec3<f32>(0.0);
+    if (id != 0u) {
+        let h = mix32(id);
+        let value = 0.55 + 0.45 * f32((h >> 8u) & 0xffu) / 255.0;
+        color = mix(vec3<f32>(1.0), hue(f32(h & 0xffffu) / 65535.0), 0.85) * value;
+        // Darken where the id changes: object borders stay visible.
+        let last = vec2<i32>(textureDimensions(ids)) - vec2<i32>(1);
+        let right = textureLoad(ids, min(pixel + vec2<i32>(1, 0), last), 0).x;
+        let below = textureLoad(ids, min(pixel + vec2<i32>(0, 1), last), 0).x;
+        if (right != id || below != id) {
+            color = color * 0.35;
+        }
+    }
+    // Display-referred: undo the exposure the output pass applies.
+    return vec4<f32>(color / max(view.exposure, 1e-20), 1.0);
 }
 ";
 
@@ -174,6 +267,12 @@ fn fs(in: SkyOut) -> @location(0) vec4<f32> {
 struct Pipelines {
     lit: RenderPipeline,
     sky: RenderPipeline,
+    /// With the object-id target as a second color target.
+    lit_ids: RenderPipeline,
+    sky_ids: RenderPipeline,
+    /// The object-id debug view.
+    id_view: RenderPipeline,
+    id_view_layout: BindGroupLayout,
     scene_layout: BindGroupLayout,
     material_layout: BindGroupLayout,
 }
@@ -254,9 +353,22 @@ pub struct Scene3d {
     pipelines: Option<Pipelines>,
     materials: HashMap<MaterialId, MaterialGpu>,
     slots: Vec<SceneSlot>,
-    /// This frame's views: (view, sky, display clear color).
-    views: Vec<(ViewIndex, bool, LinearRgba)>,
+    /// This frame's views.
+    views: Vec<ViewEntry>,
     order: Vec<(u64, u64, MeshInstanceId)>,
+    /// The object index of each entry of `order` this frame.
+    objects: Vec<u32>,
+}
+
+/// A view of this frame.
+#[derive(Debug, Clone, Copy)]
+struct ViewEntry {
+    index: ViewIndex,
+    sky: bool,
+    /// The display clear color.
+    clear: LinearRgba,
+    /// The object-id debug view.
+    id_view: bool,
 }
 
 impl Scene3d {
@@ -276,8 +388,11 @@ impl Scene3d {
         cx.shaders().add_module("pragma::scene3d", SCENE_MODULE)?;
         cx.shaders().add_module("pragma::lit", LIT_MODULE)?;
         cx.shaders().add_module("pragma::sky", SKY_MODULE)?;
+        cx.shaders()
+            .add_module("pragma::object_id_view", OBJECT_ID_VIEW_MODULE)?;
         let lit_module = cx.shader_module("pragma::lit")?;
         let sky_module = cx.shader_module("pragma::sky")?;
+        let id_view_module = cx.shader_module("pragma::object_id_view")?;
         let layouts = *cx.layouts();
         let device = cx.device();
         let scene_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -328,50 +443,101 @@ impl Scene3d {
             label: Some("3d sky"),
             bind_group_layouts: &[layouts.view, scene_layout],
         })?;
-        let lit = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("3d lit"),
-            layout: lit_layout,
-            vertex: VertexState {
-                module: lit_module,
-                entry_point: Some("vs"),
-                buffers: &[VertexBufferLayout {
-                    array_stride: GpuMesh::VERTEX_STRIDE,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: &GpuMesh::VERTEX_ATTRIBUTES,
-                }],
-            },
-            primitive: PrimitiveState {
-                cull_mode: Some(Face::Back),
-                ..PrimitiveState::default()
-            },
-            depth_stencil: Some(depth_state(true, CompareFunction::Greater)),
-            multisample: MultisampleState::default(),
-            fragment: Some(FragmentState {
-                module: lit_module,
-                entry_point: Some("fs"),
-                targets: &[Some(ColorTargetState::from(SCENE_COLOR_FORMAT))],
-            }),
+        let ids_target = Some(ColorTargetState::from(OBJECT_ID_FORMAT));
+        let color_target = Some(ColorTargetState::from(SCENE_COLOR_FORMAT));
+        let mut lit = Vec::with_capacity(2);
+        let mut sky = Vec::with_capacity(2);
+        for (entry, targets) in [
+            ("fs", &[color_target][..]),
+            ("fs_ids", &[color_target, ids_target][..]),
+        ] {
+            lit.push(device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("3d lit"),
+                layout: lit_layout,
+                vertex: VertexState {
+                    module: lit_module,
+                    entry_point: Some("vs"),
+                    buffers: &[VertexBufferLayout {
+                        array_stride: GpuMesh::VERTEX_STRIDE,
+                        step_mode: VertexStepMode::Vertex,
+                        attributes: &GpuMesh::VERTEX_ATTRIBUTES,
+                    }],
+                },
+                primitive: PrimitiveState {
+                    cull_mode: Some(Face::Back),
+                    ..PrimitiveState::default()
+                },
+                depth_stencil: Some(depth_state(true, CompareFunction::Greater)),
+                multisample: MultisampleState::default(),
+                fragment: Some(FragmentState {
+                    module: lit_module,
+                    entry_point: Some(entry),
+                    targets,
+                }),
+            })?);
+            sky.push(device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("3d sky"),
+                layout: sky_layout,
+                vertex: VertexState {
+                    module: sky_module,
+                    entry_point: Some("vs"),
+                    buffers: &[],
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(depth_state(false, CompareFunction::GreaterEqual)),
+                multisample: MultisampleState::default(),
+                fragment: Some(FragmentState {
+                    module: sky_module,
+                    entry_point: Some(entry),
+                    targets,
+                }),
+            })?);
+        }
+        let id_view_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("3d object id view (group 1)"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Uint,
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            }],
         })?;
-        let sky = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("3d sky"),
-            layout: sky_layout,
+        let id_view_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("3d object id view"),
+            bind_group_layouts: &[layouts.view, id_view_layout],
+        })?;
+        let id_view = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("3d object id view"),
+            layout: id_view_pipeline_layout,
             vertex: VertexState {
-                module: sky_module,
+                module: id_view_module,
                 entry_point: Some("vs"),
                 buffers: &[],
             },
             primitive: PrimitiveState::default(),
-            depth_stencil: Some(depth_state(false, CompareFunction::GreaterEqual)),
+            depth_stencil: None,
             multisample: MultisampleState::default(),
             fragment: Some(FragmentState {
-                module: sky_module,
+                module: id_view_module,
                 entry_point: Some("fs"),
-                targets: &[Some(ColorTargetState::from(SCENE_COLOR_FORMAT))],
+                targets: &[color_target],
             }),
         })?;
+        let (Some(&lit), Some(&lit_ids), Some(&sky), Some(&sky_ids)) =
+            (lit.first(), lit.get(1), sky.first(), sky.get(1))
+        else {
+            return Err(RenderError::invalid("3d feature", "pipelines missing"));
+        };
         Ok(Pipelines {
             lit,
             sky,
+            lit_ids,
+            sky_ids,
+            id_view,
+            id_view_layout,
             scene_layout,
             material_layout,
         })
@@ -653,7 +819,8 @@ impl RenderFeature for Scene3d {
                 camera.projection.matrix(aspect),
             )
             .with_exposure(exposure)
-            .with_order(camera.order);
+            .with_order(camera.order)
+            .with_object_ids(camera.object_ids || camera.debug_view == DebugView::ObjectIds);
             if let Some(viewport) = camera.viewport {
                 desc = desc.with_viewport(viewport);
             }
@@ -665,7 +832,12 @@ impl RenderFeature for Scene3d {
             };
             let desc = desc.with_clear(clear);
             if let Some(index) = cx.add_view(desc) {
-                self.views.push((index, sky, clear));
+                self.views.push(ViewEntry {
+                    index,
+                    sky,
+                    clear,
+                    id_view: camera.debug_view == DebugView::ObjectIds,
+                });
             }
         }
 
@@ -690,7 +862,7 @@ impl RenderFeature for Scene3d {
         }
         let sky = self.environment.sky;
         let mut bytes = Vec::new();
-        for (i, (_, view_sky, _)) in self.views.iter().enumerate() {
+        for (i, view) in self.views.iter().enumerate() {
             let start = (i as u64).saturating_mul(SCENE_STRIDE) as usize;
             bytes.resize(start.saturating_add(SCENE_SIZE as usize), 0);
             let Some(chunk) = bytes.get_mut(start..) else {
@@ -709,7 +881,7 @@ impl RenderFeature for Scene3d {
             for color in [sky.zenith, sky.horizon, sky.ground] {
                 w.f32s(&color.to_array());
             }
-            w.f32s(&[0.0, 0.0, 0.0, if *view_sky { 1.0 } else { 0.0 }]);
+            w.f32s(&[0.0, 0.0, 0.0, if view.sky { 1.0 } else { 0.0 }]);
         }
         if !bytes.is_empty() {
             cx.device().write_buffer(slot.buffer, 0, &bytes)?;
@@ -733,8 +905,27 @@ impl RenderFeature for Scene3d {
             ));
         }
         self.order.sort_unstable();
+        // Stable object ids to this frame's object indices (DECISIONS.md #57), in draw order.
+        self.objects.clear();
+        for &(_, _, id) in &self.order {
+            let object = self.instances.get(id).map_or(0, |instance| instance.object);
+            let index = if object == 0 {
+                0
+            } else {
+                cx.object_index(object)
+            };
+            self.objects.push(index);
+        }
         let (mut draws, mut drawn, mut triangles) = (0u32, 0u32, 0u64);
-        for (i, &(view_index, sky, _)) in self.views.iter().enumerate() {
+        for (
+            i,
+            &ViewEntry {
+                index: view_index,
+                sky,
+                ..
+            },
+        ) in self.views.iter().enumerate()
+        {
             let Some(origin) = cx.views().get(view_index.0 as usize).map(ViewDesc::origin) else {
                 continue;
             };
@@ -763,6 +954,7 @@ impl RenderFeature for Scene3d {
                     end = end.saturating_add(1);
                 }
                 let run = self.order.get(start..end).unwrap_or_default();
+                let run_objects = self.objects.get(start..end).unwrap_or_default();
                 let count = u32::try_from(run.len()).unwrap_or(0);
                 let first = run
                     .first()
@@ -776,11 +968,15 @@ impl RenderFeature for Scene3d {
                     let (alloc, data) = cx
                         .ring()
                         .alloc(count.saturating_mul(INSTANCE_SIZE), RingUse::Draw)?;
-                    for (chunk, &(_, _, id)) in data.chunks_mut(INSTANCE_SIZE as usize).zip(run) {
+                    for ((chunk, &(_, _, id)), &object) in data
+                        .chunks_mut(INSTANCE_SIZE as usize)
+                        .zip(run)
+                        .zip(run_objects)
+                    {
                         let Some(instance) = self.instances.get(id) else {
                             continue;
                         };
-                        write_instance(chunk, instance, origin);
+                        write_instance(chunk, instance, origin, object);
                     }
                     batches.push(Batch {
                         vertices: mesh.vertices,
@@ -828,18 +1024,19 @@ impl RenderFeature for Scene3d {
     }
 
     fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError> {
-        let Some(&(index, _, clear)) = self
-            .views
-            .iter()
-            .find(|(index, _, _)| *index == view.index())
-        else {
+        let Some(&entry) = self.views.iter().find(|entry| entry.index == view.index()) else {
             return Ok(());
         };
+        let index = entry.index;
         let color = graph.slot::<SceneColor>()?;
         let depth = graph.slot::<SceneDepth>()?;
+        // The object-id target, when the view has one: a second color target of the pass.
+        let ids = graph.slot::<SceneObjectIds>().ok();
         let mut pass = graph.raster_pass("opaque");
-        let color = pass.write_color(color, ColorLoad::Clear(clear));
+        let color = pass.write_color(color, ColorLoad::Clear(entry.clear));
+        let ids = ids.map(|ids| pass.write_color(ids, ColorLoad::Clear(LinearRgba::TRANSPARENT)));
         let depth = pass.write_depth(depth, DepthLoad::Clear(0.0));
+        let with_ids = ids.is_some();
         pass.record(move |ctx, rp| {
             let frame = ctx.data::<Frame3d>()?;
             let missing = RenderError::missing_frame_data::<Frame3d>;
@@ -852,7 +1049,12 @@ impl RenderFeature for Scene3d {
             let pipelines = frame.pipelines.ok_or_else(missing)?;
             let scene_group = frame.scene_group.ok_or_else(missing)?;
             let (view_group, view_offset) = ctx.view_bind_group();
-            rp.set_pipeline(pipelines.lit);
+            let (lit, sky) = if with_ids {
+                (pipelines.lit_ids, pipelines.sky_ids)
+            } else {
+                (pipelines.lit, pipelines.sky)
+            };
+            rp.set_pipeline(lit);
             rp.set_bind_group(0, view_group, &[view_offset]);
             rp.set_bind_group(1, scene_group, &[draws.scene_offset]);
             for batch in &draws.batches {
@@ -863,21 +1065,48 @@ impl RenderFeature for Scene3d {
                 rp.draw_indexed(0..batch.index_count, 0, 0..batch.count);
             }
             if draws.sky {
-                rp.set_pipeline(pipelines.sky);
+                rp.set_pipeline(sky);
                 rp.set_bind_group(0, view_group, &[view_offset]);
                 rp.set_bind_group(1, scene_group, &[draws.scene_offset]);
                 rp.draw(0..3, 0..1);
             }
             Ok(())
         });
+        let mut color = color;
+        if let Some(ids) = ids {
+            graph.set_slot::<SceneObjectIds>(ids);
+            if entry.id_view
+                && let Some(pipelines) = self.pipelines
+            {
+                // The object-id debug view replaces the lit image (DECISIONS.md #36).
+                let mut pass = graph.raster_pass("object id view");
+                let group =
+                    pass.bind_group(pipelines.id_view_layout, &[(0, GraphBinding::Texture(ids))]);
+                color = pass.write_color(color, ColorLoad::Load);
+                pass.record(move |ctx, rp| {
+                    let (view_group, view_offset) = ctx.view_bind_group();
+                    rp.set_pipeline(pipelines.id_view);
+                    rp.set_bind_group(0, view_group, &[view_offset]);
+                    rp.set_bind_group(1, ctx.bind_group(group)?, &[]);
+                    rp.draw(0..3, 0..1);
+                    Ok(())
+                });
+            }
+        }
         graph.set_slot::<SceneColor>(color);
         graph.set_slot::<SceneDepth>(depth);
         Ok(())
     }
 }
 
-/// The camera-relative model matrix (computed in `f64`, DECISIONS.md #29) and the normal matrix.
-fn write_instance(out: &mut [u8], instance: &MeshInstance, origin: pragma_math::DVec3) {
+/// The camera-relative model matrix (computed in `f64`, DECISIONS.md #29), the normal matrix's
+/// columns and the object index.
+fn write_instance(
+    out: &mut [u8],
+    instance: &MeshInstance,
+    origin: pragma_math::DVec3,
+    object: u32,
+) {
     let model = instance.transform.relative_to(origin).to_mat4();
     let s = instance.transform.scale;
     let inv = |v: f32| if v == 0.0 { 0.0 } else { 1.0 / v };
@@ -889,5 +1118,11 @@ fn write_instance(out: &mut [u8], instance: &MeshInstance, origin: pragma_math::
     );
     let mut w = ByteWriter::new(out);
     w.mat4(model);
-    w.mat4(normal);
+    for column in [normal.x_axis, normal.y_axis, normal.z_axis] {
+        w.f32s(&[column.x, column.y, column.z, 0.0]);
+    }
+    w.u32(object);
+    w.u32(0);
+    w.u32(0);
+    w.u32(0);
 }

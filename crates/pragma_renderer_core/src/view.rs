@@ -2,14 +2,18 @@
 
 use pragma_math::{DMat4, DVec3, Mat4, Quat, Rect};
 
-use crate::{LinearRgba, SurfaceId};
+use crate::{LinearRgba, SurfaceId, TextureId};
 
-/// Where a view renders. Render-to-texture targets join with the editor's viewports (R3).
+/// Where a view renders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RenderTarget {
-    /// A window surface.
+    /// A window surface (or an offscreen surface).
     Surface(SurfaceId),
+    /// A render texture ([`SceneCommands::add_render_texture`](crate::SceneCommands::add_render_texture),
+    /// DECISIONS.md #57): the editor's viewport panels. Render textures render before every
+    /// surface in a frame, so a surface's UI shows this frame's pixels.
+    Texture(TextureId),
 }
 
 /// The index of a view within its frame, in the order views were added.
@@ -49,6 +53,7 @@ pub struct ViewDesc {
     exposure: f32,
     clear: LinearRgba,
     order: i32,
+    object_ids: bool,
     // Filled by the renderer.
     index: ViewIndex,
     viewport_px: [u32; 4],
@@ -73,6 +78,7 @@ impl ViewDesc {
             exposure: 1.0,
             clear: LinearRgba::BLACK,
             order: 0,
+            object_ids: false,
             index: ViewIndex(0),
             viewport_px: [0; 4],
         }
@@ -106,6 +112,23 @@ impl ViewDesc {
     pub const fn with_order(mut self, order: i32) -> Self {
         self.order = order;
         self
+    }
+
+    /// The view with (or without) an **object-id target** (DECISIONS.md #36, #57): a
+    /// [`SceneObjectIds`](crate::SceneObjectIds) slot that features write each drawn object's
+    /// index into, read by selection outlines, the object-id debug view and
+    /// [`Renderer::pick`](crate::Renderer::pick). Off by default: it costs nothing then. A view
+    /// gets one for the frame anyway while a pick on its target is pending.
+    #[must_use]
+    pub const fn with_object_ids(mut self, object_ids: bool) -> Self {
+        self.object_ids = object_ids;
+        self
+    }
+
+    /// Whether the view asked for an object-id target.
+    #[must_use]
+    pub const fn object_ids(&self) -> bool {
+        self.object_ids
     }
 
     /// The target.
@@ -196,6 +219,13 @@ impl ViewDesc {
         } else {
             w as f32 / h as f32
         }
+    }
+
+    /// Whether the target pixel `(x, y)` lies in the view's viewport (set by the renderer).
+    #[must_use]
+    pub const fn contains_pixel(&self, x: u32, y: u32) -> bool {
+        let [vx, vy, w, h] = self.viewport_px;
+        x >= vx && y >= vy && x.wrapping_sub(vx) < w && y.wrapping_sub(vy) < h
     }
 
     pub(crate) fn resolve(&mut self, index: ViewIndex, target_size: (u32, u32)) {

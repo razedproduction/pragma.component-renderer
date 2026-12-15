@@ -222,6 +222,18 @@ impl Slot for SceneDepth {
     const NAME: &'static str = "SceneDepth";
 }
 
+/// The view's **object-id target** (DECISIONS.md #36, #57): [`OBJECT_ID_FORMAT`](crate::OBJECT_ID_FORMAT)
+/// (`R32Uint`), cleared to 0 ("nothing") by the first feature that writes it; each drawn
+/// object's index from [`PrepareContext::object_index`](crate::PrepareContext::object_index).
+/// Set only for views with [`ViewDesc::with_object_ids`](crate::ViewDesc::with_object_ids) or a
+/// pending pick, so features check for it with `graph.slot::<SceneObjectIds>().ok()`. Single
+/// sampled: ids are never averaged.
+#[derive(Debug)]
+pub struct SceneObjectIds;
+impl Slot for SceneObjectIds {
+    const NAME: &'static str = "SceneObjectIds";
+}
+
 /// The view's final target in display space (the surface's texture).
 #[derive(Debug)]
 pub struct Output;

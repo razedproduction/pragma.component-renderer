@@ -43,6 +43,12 @@ pub struct MeshInstance {
     pub transform: LargeTransform,
     /// Whether it is drawn.
     pub visible: bool,
+    /// The stable id the scene gives this object (an editor's entity, DECISIONS.md #57): written
+    /// into the object-id target of views that have one, answered by
+    /// [`Renderer::pick`](pragma_renderer_core::Renderer::pick) and named by
+    /// [`Outline`](crate::Outline)s. 0 (the default) draws "nothing": not pickable, never
+    /// outlined.
+    pub object: u64,
 }
 
 impl MeshInstance {
@@ -54,7 +60,15 @@ impl MeshInstance {
             material,
             transform,
             visible: true,
+            object: 0,
         }
+    }
+
+    /// The instance with the stable object id `object` (see [`object`](Self::object)).
+    #[must_use]
+    pub const fn with_object(mut self, object: u64) -> Self {
+        self.object = object;
+        self
     }
 }
 
@@ -138,6 +152,18 @@ impl Exposure {
     }
 }
 
+/// What a camera's view shows instead of the lit scene (DECISIONS.md #36; more modes in E4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum DebugView {
+    /// The lit scene.
+    #[default]
+    None,
+    /// The object-id target in false colors: every object id in its own color (a hash of the
+    /// id), black where no pickable object was drawn. Gives the view an object-id target.
+    ObjectIds,
+}
+
 /// What a camera shows where nothing was drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -184,6 +210,12 @@ pub struct Camera {
     pub order: i32,
     /// Whether it renders.
     pub active: bool,
+    /// Whether its view has an object-id target every frame (DECISIONS.md #57): what selection
+    /// [`Outline`](crate::Outline)s need. Picking works without it (a pick gives the view an
+    /// object-id target for its frame).
+    pub object_ids: bool,
+    /// A debug view mode instead of the lit scene.
+    pub debug_view: DebugView,
 }
 
 impl Camera {
@@ -200,6 +232,8 @@ impl Camera {
             background: Background::default(),
             order: 0,
             active: true,
+            object_ids: false,
+            debug_view: DebugView::None,
         }
     }
 }

@@ -4,6 +4,7 @@ use pragma_rhi::{Device, FrameInfo, ShaderModule, TextureFormat};
 
 use crate::capture::Fnv;
 use crate::commands::Queues;
+use crate::pick::ObjectTable;
 use crate::{
     Assets, BindLayouts, FrameCounters, FrameInput, FrameReport, FrameTable, IdSpace, RenderError,
     RenderGraphBuilder, RenderTarget, RenderWarning, Ring, ShaderLibrary, SurfaceId, ViewDesc,
@@ -168,7 +169,7 @@ impl OverlayTarget {
 /// A target of the frame as [`PrepareContext`] sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TargetInfo {
-    pub(crate) surface: SurfaceId,
+    pub(crate) target: RenderTarget,
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) format: TextureFormat,
@@ -280,6 +281,7 @@ pub struct PrepareContext<'a> {
     pub(crate) table: &'a mut FrameTable,
     pub(crate) views: &'a mut Vec<ViewDesc>,
     pub(crate) targets: &'a [TargetInfo],
+    pub(crate) objects: &'a mut ObjectTable,
     pub(crate) report: &'a mut FrameReport,
     pub(crate) capture: &'a mut Fnv,
     pub(crate) feature: &'static str,
@@ -338,20 +340,35 @@ impl PrepareContext<'_> {
         self.target(target).map(|t| t.format)
     }
 
-    /// The frame's targets that can present: every surface that exists and is not minimized,
-    /// in id order.
+    /// The frame's targets that can be rendered: every render texture with a size, in id
+    /// order, then every surface that exists and is not minimized, in id order.
     pub fn targets(&self) -> impl Iterator<Item = RenderTarget> + '_ {
         self.targets
             .iter()
             .filter(|t| t.width > 0 && t.height > 0)
-            .map(|t| RenderTarget::Surface(t.surface))
+            .map(|t| t.target)
     }
 
     fn target(&self, target: RenderTarget) -> Option<&TargetInfo> {
-        let RenderTarget::Surface(surface) = target;
         self.targets
             .iter()
-            .find(|t| t.surface == surface && t.width > 0 && t.height > 0)
+            .find(|t| t.target == target && t.width > 0 && t.height > 0)
+    }
+
+    /// The index of the stable object id `object` in this frame's object table, registering it:
+    /// what a feature writes into the [`SceneObjectIds`](crate::SceneObjectIds) target for an
+    /// object it draws (DECISIONS.md #57). Indices are dense from 1 and shared by every
+    /// feature; 0 (also for `object == 0`) means "nothing". [`Renderer::pick`](crate::Renderer::pick)
+    /// maps an index back to `object`; outlines register the objects they select to find the
+    /// index drawn for them.
+    pub fn object_index(&mut self, object: u64) -> u32 {
+        self.objects.index(object)
+    }
+
+    /// The number of objects in this frame's object table so far.
+    #[must_use]
+    pub fn object_count(&self) -> usize {
+        self.objects.len()
     }
 
     /// Adds a view to the frame; every feature's `build` is called for it. Views of targets

@@ -56,13 +56,17 @@
 
 mod debug;
 mod forward;
+mod outline;
 mod scene;
 
 pub use debug::{DebugCommands, DebugDraw, DebugLines, DebugShape, Grid};
 pub use forward::Scene3d;
+pub use outline::{
+    MAX_OUTLINE_WIDTH, OUTLINE_GROUPS, Outline, OutlineCommand, OutlineCommands, SelectionOutline,
+};
 pub use scene::{
-    Background, Camera, CameraId, Command3d, DirectionalLight, Environment, Exposure, Light,
-    LightId, MeshInstance, MeshInstanceId, Projection, Scene3dCommands, Sky,
+    Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
+    Light, LightId, MeshInstance, MeshInstanceId, Projection, Scene3dCommands, Sky,
 };
 
 /// The renderer core this crate is built on.
