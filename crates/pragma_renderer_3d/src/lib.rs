@@ -1,6 +1,6 @@
 //! 3D rendering for the pragma renderer.
 //!
-//! **Status: editor slice R1** (roadmap): the 3D scene with its final data formats and a simple
+//! **Status: editor slices R1 and R3** (roadmap): the 3D scene with its final data formats and a simple
 //! renderer behind them.
 //!
 //! - **The scene** ([`Scene3d`], feature `"3d"`): mesh instances, cameras and lights fed by
@@ -11,6 +11,11 @@
 //! - **Debug drawing** ([`DebugLines`], feature `"debug"`): lines, arrows, boxes, spheres,
 //!   circles and capsules from [`DebugCommands`], depth-tested or over the scene, and an infinite
 //!   [`Grid`] as a debug shape — what the engine's `DebugDraw` draws through.
+//!
+//! - **Picking and outlines** (R3, DECISIONS.md #57): [`MeshInstance::object`] is drawn into the
+//!   object-id target of cameras with [`Camera::object_ids`] (and of picked views);
+//!   [`DebugView::ObjectIds`] shows it in false colors; [`SelectionOutline`] (feature
+//!   `"outline"`) outlines groups of objects set with [`OutlineCommands`].
 //!
 //! Clustered lighting, PBR tiers, culling, shadows and the rest of M3–M5 replace the internals
 //! without changing this API (`docs/architecture.md` §6).
@@ -56,13 +61,17 @@
 
 mod debug;
 mod forward;
+mod outline;
 mod scene;
 
 pub use debug::{DebugCommands, DebugDraw, DebugLines, DebugShape, Grid};
 pub use forward::Scene3d;
+pub use outline::{
+    MAX_OUTLINE_WIDTH, OUTLINE_GROUPS, Outline, OutlineCommand, OutlineCommands, SelectionOutline,
+};
 pub use scene::{
-    Background, Camera, CameraId, Command3d, DirectionalLight, Environment, Exposure, Light,
-    LightId, MeshInstance, MeshInstanceId, Projection, Scene3dCommands, Sky,
+    Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
+    Light, LightId, MeshInstance, MeshInstanceId, Projection, Scene3dCommands, Sky,
 };
 
 /// The renderer core this crate is built on.

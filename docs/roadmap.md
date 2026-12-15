@@ -243,10 +243,16 @@ earlier; the milestone stays open until its remaining items land.
 - [x] For the engine's sandbox: `SceneCommands: Sync`; primitive meshes (cube, sphere, plane)
 - [x] `ui_path` on WARP and lavapipe in CI with images and a video; `render_sim` with a UI layer
 
-**R3 (E3, the editor)**
-- [ ] From M3: views on textures (the editor's viewport panel), several views per frame
-- [ ] From M3: the object-id target and asynchronous `pick(view, x, y)` (DECISIONS #36)
-- [ ] Later (E4): debug view modes, asynchronous screenshots
+**R3 (E3, the editor)** ✅ (DECISIONS #57)
+- [x] From M3: views on textures (the editor's viewport panel), several views per frame —
+      render textures as texture assets (`RenderTarget::Texture`), drawn by the UI path,
+      resized without leaks
+- [x] From M3: the object-id target and asynchronous `pick(target, x, y)` (DECISIONS #36), with
+      stable `u64` object ids and answers in the frame report
+- [x] Selection outlines from the object-id target; the object-id debug view
+- [x] `views_pick` on WARP and lavapipe in CI with images and a video; `render_sim` with a render
+      texture, outlines and picks
+- [ ] Later (E4): the other debug view modes, asynchronous screenshots
 
 ## After 1.0
 

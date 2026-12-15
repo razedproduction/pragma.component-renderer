@@ -6,6 +6,29 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- Editor slice R3 (stage E3 of pragma.engine, the editor), DECISIONS #57:
+  - Views on render textures: `RenderTarget::Texture(TextureId)`, `RenderTextureDesc`,
+    `RENDER_TEXTURE_FORMAT`, `SceneCommands::add_render_texture` and `resize_render_texture`
+    (render textures are texture assets: the UI path draws them as `UiTexture::Asset`; they
+    render before every surface; resizes leak nothing), `Assets::render_texture`,
+    `GpuTexture::width` and `height`, `Renderer::read_render_texture`; several views per frame
+    on any mix of textures and surfaces; frames with render textures and no surface render too.
+  - The object-id target (DECISIONS #36): `ViewDesc::with_object_ids`, the `SceneObjectIds`
+    slot (`OBJECT_ID_FORMAT`, `R32Uint`), `PrepareContext::object_index` and `object_count`,
+    `ViewDesc::contains_pixel`.
+  - Asynchronous picking: `Renderer::pick` → `PickRequest`, answered by `PickResult`s in
+    `FrameReport::picks` without stalling the pipeline; `Renderer::pending_picks`.
+  - 3D: `MeshInstance::object` and `with_object` (the stable id drawn into the object-id
+    target), `Camera::object_ids`, `Camera::debug_view` with `DebugView::ObjectIds` (the ids in
+    false colors); the `SelectionOutline` feature (`"outline"`, optional) with `Outline`,
+    `OutlineCommands`, `OutlineCommand`, `OUTLINE_GROUPS`, `MAX_OUTLINE_WIDTH`.
+  - The `views_pick` example: one scene in a perspective, a top and a false-color object-id
+    view on render textures shown as UI panels, a scripted cursor picking objects with outlines
+    and an id label, clicks selecting, a window resize; on the null backend or WARP / lavapipe
+    with PNG screenshots and video frames; CI uploads them with the R2 media as the
+    `renderer-r3-media` artifact. `render_sim` adds a render-texture viewport, object ids, an
+    outline and a pick per frame.
+
 - Editor slice R2 (stage E2 of pragma.engine, the first UI), DECISIONS #55, #56:
   - The UI path (`pragma_renderer_2d`, facade feature `2d`): the `UiRenderer` feature (`"ui"`,
     optional) draws indexed, textured triangle lists with a scissor rectangle per batch after
@@ -30,6 +53,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
     layer too; both compare capture hashes on 1 and 4 workers.
 
 ### Changed
+
+- The 3D path's instance data carries the object index (the normal matrix as three columns);
+  its lit and sky pipelines have variants with the object-id target (DECISIONS #57).
+- `PrepareContext::targets` lists render textures (first) and surfaces.
 
 - `SceneCommands` is `Send + Sync`: `SceneCommands::push` and `ExtractContext::commands` take
   command types that are `Send + Sync + 'static` (DECISIONS #56).

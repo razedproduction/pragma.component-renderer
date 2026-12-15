@@ -1,7 +1,7 @@
 //! The foundation of the pragma renderer: the [`Renderer`], the render graph, render features,
 //! the frame loop, GPU data, shaders and assets.
 //!
-//! **Status: editor slice R1** (roadmap): the final public API of the render core with simple
+//! **Status: editor slices R1–R3** (roadmap): the final public API of the render core with simple
 //! internals. What is here:
 //!
 //! - **[`Renderer`]**: the `pragma_rhi` device, several window surfaces, frames in flight;
@@ -23,6 +23,12 @@
 //!   [`ImageData`]; uploads; fallback textures (architecture §11).
 //! - **Shaders** ([`ShaderLibrary`]): WGSL modules composed by `#import`, with a source map
 //!   for compile errors (DECISIONS.md #16; defines, conditionals and hot reload come in M2).
+//! - **Views on render textures** ([`RenderTarget::Texture`],
+//!   [`SceneCommands::add_render_texture`]): texture assets that views render into before every
+//!   surface — the editor's viewport panels (DECISIONS.md #57).
+//! - **Object ids and picking**: the [`SceneObjectIds`] target of views that ask for it
+//!   ([`ViewDesc::with_object_ids`], [`PrepareContext::object_index`]) and the asynchronous
+//!   [`Renderer::pick`], answered in [`FrameReport::picks`] (DECISIONS.md #36, #57).
 //! - **Large worlds**: `pragma_math`'s [`LargeTransform`] (`f64` translation), camera-relative uploads and
 //!   reversed-Z depth (DECISIONS.md #29).
 //!
@@ -60,13 +66,14 @@ mod frame;
 pub mod gpu;
 mod graph;
 mod ids;
+mod pick;
 mod renderer;
 mod shader;
 mod view;
 
 pub use assets::{
     AssetError, AssetState, Assets, GpuMesh, GpuTexture, ImageData, ImageFormat, MaterialDesc,
-    MaterialEntry, MeshData,
+    MaterialEntry, MeshData, RENDER_TEXTURE_FORMAT, RenderTextureDesc,
 };
 pub use color::LinearRgba;
 pub use commands::SceneCommands;
@@ -82,10 +89,11 @@ pub use gpu::{BindLayouts, ByteWriter, DRAW_WINDOW, FrameTable, Ring, RingAlloc,
 pub use graph::{
     BufferDesc, ColorLoad, ComputePassBuilder, DepthLoad, GraphBindGroup, GraphBinding,
     GraphBuffer, GraphTexture, ImportedTexture, Output, PassContext, PassKind, RasterPass,
-    RenderGraph, RenderGraphBuilder, RenderGraphError, SceneColor, SceneDepth, Slot, TextureDesc,
-    TransferPass,
+    RenderGraph, RenderGraphBuilder, RenderGraphError, SceneColor, SceneDepth, SceneObjectIds,
+    Slot, TextureDesc, TransferPass,
 };
 pub use ids::{IdSpace, IdTable, MaterialId, MeshId, ObjectId, RawId, SurfaceId, TextureId};
+pub use pick::{OBJECT_ID_FORMAT, PickRequest, PickResult};
 /// The transform of every positioned object (DECISIONS.md #29): `pragma_math`'s.
 pub use pragma_math::LargeTransform;
 pub use renderer::{

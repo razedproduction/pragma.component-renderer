@@ -29,14 +29,15 @@ of the core's pool and frame graph, so one engine has one scheduler.
 
 ## Status
 
-**0.0.1 — editor slices R1 and R2.** The render core (renderer, render graph, features,
-commands, assets, shaders, offscreen surfaces), the 3D slice (scene, cameras, a directional
-light, a simple lit material, the sky, debug lines and shapes, the infinite grid, primitive
-meshes) and the UI path (textured triangle lists with scissor rectangles after post, texture pages
-with partial updates) with their final API and simple internals, pulled ahead of M1–M4 for the
-editor (pragma.engine E1, E2). The headless `render_sim` example runs the whole frame on the null
-backend; `ui_path` renders the scene with a UI layer on WARP and lavapipe in CI, with images and
-a video. See the [roadmap](docs/roadmap.md) and the
+**0.0.1 — editor slices R1–R3.** The render core (renderer, render graph, features,
+commands, assets, shaders, offscreen surfaces, views on render textures, the object-id target and
+asynchronous picking), the 3D slice (scene, cameras, a directional light, a simple lit material,
+the sky, debug lines and shapes, the infinite grid, primitive meshes, selection outlines, the
+object-id debug view) and the UI path (textured triangle lists with scissor rectangles after post,
+texture pages with partial updates) with their final API and simple internals, pulled ahead of
+M1–M4 for the editor (pragma.engine E1–E3). The headless `render_sim` example runs the whole frame
+on the null backend; `ui_path` (a UI layer over the scene) and `views_pick` (viewport panels on
+render textures, picking, outlines) render on WARP and lavapipe in CI, with images and videos. See the [roadmap](docs/roadmap.md) and the
 [architecture](docs/architecture.md).
 
 ## Design at a glance
@@ -84,6 +85,7 @@ a video. See the [roadmap](docs/roadmap.md) and the
 ```bash
 cargo test --workspace --all-features
 cargo run -p pragma_renderer --example render_sim
+cargo run -p pragma_renderer --example views_pick -- --adapter lavapipe --out target/views_pick
 ```
 
 `pragma_math` is an unpublished sibling pinned by git revision (DECISIONS #53); its repository is

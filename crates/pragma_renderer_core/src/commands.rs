@@ -4,7 +4,10 @@ use std::any::{Any, TypeId};
 use std::fmt;
 
 use crate::assets::AssetCommand;
-use crate::{IdSpace, ImageData, MaterialDesc, MaterialId, MeshData, MeshId, ObjectId, TextureId};
+use crate::{
+    IdSpace, ImageData, MaterialDesc, MaterialId, MeshData, MeshId, ObjectId, RenderTextureDesc,
+    TextureId,
+};
 
 type Append = fn(&mut (dyn Any + Send + Sync), Box<dyn Any + Send + Sync>);
 
@@ -263,6 +266,40 @@ impl SceneCommands {
     /// Replaces the data of `texture` in place.
     pub fn replace_texture(&mut self, texture: TextureId, data: ImageData) {
         self.push(AssetCommand::Texture(texture, Box::new(data)));
+    }
+
+    /// Adds a **render texture** (DECISIONS.md #57): a texture asset that views render into,
+    /// e.g. an editor's viewport panel. A camera renders into it with
+    /// [`RenderTarget::Texture`](crate::RenderTarget::Texture); the UI path draws it as
+    /// `UiTexture::Asset(id)` and materials may sample it. Its pixels are those of the frame
+    /// that last rendered views into it. Removed with [`remove_texture`](Self::remove_texture).
+    ///
+    /// ```
+    /// use pragma_renderer_core::{IdSpace, RenderTextureDesc, SceneCommands};
+    ///
+    /// let mut commands = SceneCommands::new(&IdSpace::new());
+    /// let viewport = commands.add_render_texture(RenderTextureDesc::new(640, 360));
+    /// commands.resize_render_texture(viewport, 800, 450);
+    /// commands.remove_texture(viewport);
+    /// assert_eq!(commands.len(), 3);
+    /// ```
+    #[must_use = "the id is the only way to render into or use the texture"]
+    pub fn add_render_texture(&mut self, desc: RenderTextureDesc) -> TextureId {
+        let id = self.ids.reserve();
+        self.push(AssetCommand::RenderTexture(id, desc));
+        id
+    }
+
+    /// Resizes a render texture (a panel resized by the user). The GPU texture is re-created
+    /// at the next extract and the old one destroyed once nothing uses it, so resizing every
+    /// frame leaks nothing; bind groups over it see a new
+    /// [`GpuTexture::revision`](crate::GpuTexture::revision). A zero size keeps the id without
+    /// a GPU texture. On an image texture it turns it into a render texture.
+    pub fn resize_render_texture(&mut self, texture: TextureId, width: u32, height: u32) {
+        self.push(AssetCommand::RenderTexture(
+            texture,
+            RenderTextureDesc::new(width, height),
+        ));
     }
 
     /// Removes `texture`; materials still using it show the missing-texture fallback.

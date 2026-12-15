@@ -11,6 +11,10 @@
 //! filled by partial updates, a list clipped by a moving scissor rectangle and a batch clipped
 //! off screen.
 //!
+//! And the editor slice R3 (DECISIONS.md #36, #57): a **render texture** with its own camera (a
+//! viewport panel), shown by the UI path; the cubes carry stable object ids, one is
+//! **outlined**, and every frame **picks** the viewport's centre, answered frames later.
+//!
 //! A window resize in the middle checks that a skipped frame is reported and the next one
 //! presents. A window example lives in pragma.engine (`sandbox`); `ui_path` renders the same on
 //! a real GPU and writes images.
@@ -25,7 +29,8 @@ use std::process::ExitCode;
 
 use pragma_renderer::core::{
     FrameInput, FrameOutcome, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
-    MeshData, RenderFeature, RenderTarget, Renderer, RendererDescriptor, SkipReason, SurfaceDesc,
+    MeshData, RenderFeature, RenderTarget, RenderTextureDesc, Renderer, RendererDescriptor,
+    SkipReason, SurfaceDesc, TextureId,
 };
 use pragma_renderer::d2::{
     UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc, UiTextureFormat,
@@ -33,7 +38,7 @@ use pragma_renderer::d2::{
 };
 use pragma_renderer::d3::{
     Background, Camera, DebugCommands, DebugLines, DirectionalLight, Grid, Light, MeshInstance,
-    Scene3d, Scene3dCommands,
+    Outline, OutlineCommands, Scene3d, Scene3dCommands, SelectionOutline,
 };
 use pragma_renderer::pragma_math::{DVec3, Quat, Rect, Vec2, Vec3, scalar};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -110,6 +115,7 @@ fn setup(instance: &Instance) -> Result<(Renderer, Moving), Box<dyn Error>> {
         .ok_or("no null adapter")?;
     let features: Vec<Box<dyn RenderFeature>> = vec![
         Box::new(Scene3d::new()),
+        Box::new(SelectionOutline::new()),
         Box::new(DebugLines::new()),
         Box::new(UiRenderer::new()),
     ];
@@ -147,12 +153,25 @@ fn setup(instance: &Instance) -> Result<(Renderer, Moving), Box<dyn Error>> {
     for i in 0..5 {
         let x = f64::from(i) * 2.0 - 4.0;
         let material = if i % 2 == 0 { red } else { gold };
-        let _ = commands.spawn_mesh(MeshInstance::new(
-            cube,
-            material,
-            LargeTransform::from_translation(DVec3::new(x, 0.5, 0.0)),
-        ));
+        let _ = commands.spawn_mesh(
+            MeshInstance::new(
+                cube,
+                material,
+                LargeTransform::from_translation(DVec3::new(x, 0.5, 0.0)),
+            )
+            .with_object(100 + u64::try_from(i)?),
+        );
     }
+    // A viewport panel: a render texture with its own camera looking down, with object ids,
+    // and one cube outlined.
+    let viewport = commands.add_render_texture(RenderTextureDesc::new(96, 64));
+    let _ = commands.spawn_camera(Camera {
+        position: DVec3::new(0.0, 12.0, 0.1),
+        rotation: Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+        object_ids: true,
+        ..Camera::new(RenderTarget::Texture(viewport))
+    });
+    commands.set_outline(0, Outline::new(vec![102], LinearRgba::rgb(1.0, 0.5, 0.0)));
     let spinner = commands.spawn_mesh(MeshInstance::new(
         cube,
         gold,
@@ -201,6 +220,7 @@ fn setup(instance: &Instance) -> Result<(Renderer, Moving), Box<dyn Error>> {
             spinner,
             camera,
             atlas,
+            viewport,
         },
     ))
 }
@@ -211,6 +231,7 @@ struct Moving {
     spinner: pragma_renderer::d3::MeshInstanceId,
     camera: pragma_renderer::d3::CameraId,
     atlas: UiTextureId,
+    viewport: TextureId,
 }
 
 /// The UI layer of a frame at time `t`: a panel, "text" from the atlas in a list clipped by a
@@ -262,6 +283,14 @@ fn ui(moving: &Moving, t: f32) -> Result<UiFrame, Box<dyn Error>> {
         }
     }
     frame.push_mesh(UiTexture::Page(moving.atlas), Some(clip), &vertices, &list)?;
+    // The viewport panel's render texture, drawn as a texture asset.
+    let image = Rect::from_min_size(Vec2::new(WIDTH as f32 - 104.0, 8.0), Vec2::new(96.0, 64.0));
+    frame.push_mesh(
+        UiTexture::Asset(moving.viewport),
+        None,
+        &quad(image, full, ui_color(LinearRgba::WHITE)),
+        &indices,
+    )?;
     let off_screen = Rect::from_min_size(Vec2::new(-40.0, 0.0), Vec2::splat(20.0));
     frame.push_mesh(
         UiTexture::White,
@@ -312,6 +341,8 @@ fn run(workers: usize) -> Result<Vec<u64>, Box<dyn Error>> {
                 surface.set_null_size(WIDTH * 2, HEIGHT * 2)?;
             }
         }
+        // The object at the viewport's centre: answered in a later frame's report.
+        let _ = renderer.pick(RenderTarget::Texture(moving.viewport), 48, 32);
         let report = renderer.render(&pool, &input)?;
         match report.outcome {
             FrameOutcome::Presented => {}
@@ -327,7 +358,7 @@ fn run(workers: usize) -> Result<Vec<u64>, Box<dyn Error>> {
         }
         if workers == 1 {
             println!(
-                "frame {frame}: {:?}, {} views, {} passes, {} draws, {} instances, {} triangles, {} debug lines, ui {}/{} batches drawn/culled, capture {:016x}",
+                "frame {frame}: {:?}, {} views, {} passes, {} draws, {} instances, {} triangles, {} debug lines, ui {}/{} batches drawn/culled, {} picks answered, capture {:016x}",
                 report.outcome,
                 report.counters.views,
                 report.counters.passes,
@@ -337,6 +368,7 @@ fn run(workers: usize) -> Result<Vec<u64>, Box<dyn Error>> {
                 report.counters.debug_lines,
                 report.counters.ui_batches,
                 report.counters.ui_culled_batches,
+                report.picks.len(),
                 report.capture_hash
             );
         }

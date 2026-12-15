@@ -1,9 +1,10 @@
 # Architecture
 
-Status: **design**, with the editor slices R1 and R2 implemented (DECISIONS #54–#56): the public
-API of §3–§5, §9–§11, the 3D base of §6.1 and the UI path of §7.3 with simple internals (the graph
-built every frame and recorded in order, one directional light, a simple lit material, UI layers
-re-uploaded every frame). Each section names the milestone that
+Status: **design**, with the editor slices R1–R3 implemented (DECISIONS #54–#57): the public
+API of §3–§5, §9–§11, the 3D base of §6.1, the UI path of §7.3, and views on render textures,
+the object-id target, picking and outlines (diagnostics, DECISIONS #57) with simple internals
+(the graph built every frame and recorded in order, one directional light, a simple lit material,
+UI layers re-uploaded every frame, object ids written by the opaque pass). Each section names the milestone that
 implements the rest (`docs/roadmap.md`). The
 reasons are in `DECISIONS.md`. API sketches are illustrative: names and signatures are settled
 in the milestone that implements them and recorded there.
@@ -755,7 +756,10 @@ live session ── FrameRecorder ──► capture (versioned: inputs + recorde
   mip levels, occlusion-culled objects (M6). Each mode is a graph shape: free when off.
 - **Screenshots**: `capture(view)` → an asynchronous readback of the output or the HDR scene.
 - **Picking**: an optional object-id target from the depth prepass; `pick(view, x, y)` answers
-  asynchronously.
+  asynchronously. Implemented in R3 (DECISIONS #57) as `Renderer::pick(target, x, y)` over the
+  `SceneObjectIds` slot (`R32Uint` indices into a per-frame table of stable `u64` object ids),
+  answered in `FrameReport::picks`; the 3D opaque pass writes the ids until the prepass exists;
+  selection outlines (`SelectionOutline`) and the object-id debug view read the same target.
 
 ## 13. Growth paths
 

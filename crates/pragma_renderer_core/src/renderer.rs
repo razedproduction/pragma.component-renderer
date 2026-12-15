@@ -8,7 +8,7 @@ use pragma_rhi::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, Buffer,
     BufferBinding, BufferDescriptor, BufferUsages, Color, ColorTargetState, CommandBuffer,
     CommandEncoder, ComputePassDescriptor, Device, DeviceDescriptor, Extent3d, FragmentState,
-    FrameInfo, Limits, LoadOp, MultisampleState, Operations, PipelineLayout,
+    FrameInfo, Limits, LoadOp, MultisampleState, Operations, Origin3d, PipelineLayout,
     PipelineLayoutDescriptor, PresentMode, PrimitiveState, RenderPassColorAttachment,
     RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline,
     RenderPipelineDescriptor, RhiError, ShaderModule, ShaderStages, StoreOp, Surface,
@@ -17,6 +17,7 @@ use pragma_rhi::{
     TextureViewDimension, VertexState,
 };
 
+use crate::assets::RENDER_TEXTURE_USAGE;
 use crate::assets::{ApplyStats, AssetCommand};
 use crate::capture::Fnv;
 use crate::commands::Queues;
@@ -26,12 +27,15 @@ use crate::graph::{
     ColorLoad, DepthLoad, GraphBinding, ImportedTexture, Origin, PassContext, PassKind, Recorder,
     RenderGraph, RingBindings, TextureDesc, pass_label,
 };
+use crate::pick::{InFlightPick, ObjectTable, QueuedPick};
 use crate::view::view_uniform;
 use crate::{
     Assets, BindLayouts, Criticality, ExtractContext, FrameInput, FrameOutcome, FrameReport,
-    FrameTable, IdSpace, IdTable, InitContext, Output, OverlayTarget, PrepareContext, RenderError,
-    RenderFeature, RenderGraphBuilder, RenderTarget, RenderWarning, Ring, RingUse, SceneColor,
-    SceneCommands, SceneDepth, ShaderLibrary, SkipReason, SurfaceId, SurfaceOutcome, ViewDesc,
+    FrameTable, IdSpace, IdTable, InitContext, OBJECT_ID_FORMAT, Output, OverlayTarget,
+    PickRequest, PickResult, PrepareContext, RENDER_TEXTURE_FORMAT, RenderError, RenderFeature,
+    RenderGraphBuilder, RenderTarget, RenderWarning, Ring, RingUse, SceneColor, SceneCommands,
+    SceneDepth, SceneObjectIds, ShaderLibrary, SkipReason, SurfaceId, SurfaceOutcome, TextureId,
+    ViewDesc, ViewIndex,
 };
 
 /// The format of the HDR scene color ([`SceneColor`]).
@@ -310,6 +314,12 @@ pub struct Renderer {
     assets: Assets,
     layouts: BindLayouts,
     frames: u64,
+    objects: ObjectTable,
+    /// Picks waiting for the next frame that renders.
+    picks: Vec<QueuedPick>,
+    /// Picks whose texel is being read back.
+    in_flight: Vec<InFlightPick>,
+    next_pick: u64,
     device: Device,
 }
 
@@ -406,6 +416,10 @@ impl Renderer {
             assets,
             layouts,
             frames: 0,
+            objects: ObjectTable::default(),
+            picks: Vec::new(),
+            in_flight: Vec::new(),
+            next_pick: 0,
             device,
         };
         for feature in features {
@@ -795,6 +809,150 @@ impl Renderer {
         Ok(self.device.wait_idle()?)
     }
 
+    /// Asks which object is drawn at pixel `(x, y)` of `target` (origin top-left, in target
+    /// pixels) — the editor's click or hover (DECISIONS.md #36, #57). **Asynchronous**: the next
+    /// frame that renders `target` gives the topmost view containing the pixel an object-id
+    /// target (if it has none) and copies that one texel into a readback after its submission;
+    /// the [`PickResult`] arrives in the [`FrameReport::picks`](crate::FrameReport::picks) of a
+    /// later frame, usually within [`frames in flight`](RendererDescriptor::frames_in_flight) + 1
+    /// frames, without the pipeline ever waiting. A pixel outside every view, a target that
+    /// does not render, or a view whose features draw no ids answer `object: None`.
+    ///
+    /// ```
+    /// use pragma_renderer_core::{FrameInput, RenderTarget, Renderer, RendererDescriptor, SurfaceDesc};
+    /// use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+    /// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+    ///
+    /// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+    /// let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new())?;
+    /// let window = renderer.add_offscreen_surface(&SurfaceDesc { width: 8, height: 8, ..SurfaceDesc::default() })?;
+    /// let request = renderer.pick(RenderTarget::Surface(window), 3, 4);
+    /// let pool = ThreadPool::new(PoolConfig::default().with_workers(1))?;
+    /// let report = renderer.render(&pool, &FrameInput::fixed(0, 1.0 / 60.0))?;
+    /// // No views: answered at once, with no object.
+    /// assert_eq!(report.picks[0].request, request);
+    /// assert_eq!(report.picks[0].object, None);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn pick(&mut self, target: RenderTarget, x: u32, y: u32) -> PickRequest {
+        let request = PickRequest(self.next_pick);
+        self.next_pick = self.next_pick.wrapping_add(1);
+        if self.picks.try_reserve(1).is_ok() {
+            self.picks.push(QueuedPick {
+                request,
+                target,
+                x,
+                y,
+            });
+        }
+        request
+    }
+
+    /// Picks asked and not answered yet (queued or being read back).
+    #[must_use]
+    pub fn pending_picks(&self) -> usize {
+        self.picks.len().saturating_add(self.in_flight.len())
+    }
+
+    /// The texels of a render texture as the last frame that rendered it left them: rows of
+    /// [`RENDER_TEXTURE_FORMAT`] texels (RGBA, sRGB-encoded), top row first, tightly packed.
+    /// Waits for the GPU (a blocking readback for tools, tests and screenshots).
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::Invalid`] for a texture that is not a render texture with a size;
+    /// [`RenderError::Rhi`] when the readback fails.
+    pub fn read_render_texture(&mut self, texture: TextureId) -> Result<Vec<u8>, RenderError> {
+        let gpu = *self
+            .assets
+            .render_texture(texture)
+            .ok_or(RenderError::invalid(
+                "read_render_texture",
+                "not a render texture with a size",
+            ))?;
+        let size = Extent3d {
+            width: gpu.width,
+            height: gpu.height,
+            depth_or_array_layers: 1,
+        };
+        Ok(self
+            .device
+            .read_texture(TexelCopyTextureInfo::new(gpu.texture), size)?)
+    }
+
+    /// Starts the readbacks of this frame's picks (after its submission) and answers the ones
+    /// with nothing to read.
+    fn start_picks(
+        &mut self,
+        plan: &PickPlan,
+        physical: &[Option<Texture>],
+        input: &FrameInput,
+        report: &mut FrameReport,
+    ) {
+        for (pick, _) in &plan.assigned {
+            let Some(read) = plan.reads.iter().find(|r| r.pick.request == pick.request) else {
+                report.picks.push(unanswered(*pick, input.frame()));
+                continue;
+            };
+            let source = physical.get(read.texture as usize).copied().flatten();
+            let started = source.and_then(|texture| {
+                self.device
+                    .read_texture_async(
+                        TexelCopyTextureInfo {
+                            origin: Origin3d {
+                                x: read.x,
+                                y: read.y,
+                                z: 0,
+                            },
+                            ..TexelCopyTextureInfo::new(texture)
+                        },
+                        Extent3d {
+                            width: 1,
+                            height: 1,
+                            depth_or_array_layers: 1,
+                        },
+                    )
+                    .ok()
+            });
+            match started {
+                Some(readback) if self.in_flight.try_reserve(1).is_ok() => {
+                    self.in_flight.push(InFlightPick {
+                        pick: *pick,
+                        frame: input.frame(),
+                        counter: self.frames,
+                        readback,
+                    });
+                }
+                _ => report.picks.push(unanswered(*pick, input.frame())),
+            }
+        }
+        self.picks.clear();
+    }
+
+    /// Answers the picks whose readback completed.
+    fn poll_picks(&mut self, report: &mut FrameReport) {
+        let mut index = 0;
+        while let Some(in_flight) = self.in_flight.get_mut(index) {
+            let Some(result) = self.device.poll_readback(&mut in_flight.readback) else {
+                index = index.saturating_add(1);
+                continue;
+            };
+            let object = result.ok().and_then(|bytes| {
+                let texel: [u8; 4] = bytes.get(..4)?.try_into().ok()?;
+                self.objects
+                    .resolve(in_flight.counter, u32::from_le_bytes(texel))
+            });
+            report.picks.push(PickResult {
+                request: in_flight.pick.request,
+                target: in_flight.pick.target,
+                position: (in_flight.pick.x, in_flight.pick.y),
+                object,
+                frame: in_flight.frame,
+            });
+            self.in_flight.remove(index);
+        }
+    }
+
     /// Renders one frame: extract → prepare → graph → record → submit → present → report.
     ///
     /// Surface errors skip a surface (`FrameOutcome::Skipped`), never fail the frame; an
@@ -818,6 +976,7 @@ impl Renderer {
         capture.u32(input.delta().to_bits());
         let frame = self.device.begin_frame()?;
         self.frames = self.frames.wrapping_add(1);
+        self.poll_picks(&mut report);
         let mut acquired = Vec::new();
         let result = self.frame(frame, input, &mut report, &mut capture, &mut acquired);
         if result.is_err() {
@@ -854,18 +1013,26 @@ impl Renderer {
         self.extract(report, capture)?;
         self.prepare(frame, input, report, capture)?;
         self.acquire(report, acquired)?;
-        if acquired.is_empty() {
+        let textures = self
+            .views
+            .iter()
+            .any(|view| matches!(view.target(), RenderTarget::Texture(_)));
+        if acquired.is_empty() && !textures {
             if self.surfaces.is_empty() {
                 report.outcome = FrameOutcome::Skipped(SkipReason::NoSurface);
+            }
+            // Nothing renders: every queued pick finds no object.
+            for pick in self.picks.drain(..) {
+                report.picks.push(unanswered(pick, input.frame()));
             }
             return Ok(());
         }
         // Build and compile; a failing optional feature is quarantined and the graph rebuilt
         // without it.
         let mut attempts = self.features.len().saturating_add(1);
-        let graph = loop {
+        let (graph, plan) = loop {
             match self.build_graph(acquired)? {
-                Ok(graph) => break graph,
+                Ok(built) => break built,
                 Err(failure) => {
                     self.fail_feature(failure, report)?;
                     attempts = attempts.saturating_sub(1);
@@ -885,8 +1052,8 @@ impl Renderer {
                 capture.str(&pass_label(pass));
             }
         }
-        let buffers = match self.record(frame, input, &graph)? {
-            Ok(buffers) => buffers,
+        let (buffers, physical) = match self.record(frame, input, &graph)? {
+            Ok(recorded) => recorded,
             Err(failure) => {
                 self.fail_feature(failure, report)?;
                 return self.skip_acquired(acquired, report, SkipReason::FeatureFailed);
@@ -917,6 +1084,7 @@ impl Renderer {
                 None => return Err(error.into()),
             }
         }
+        self.start_picks(&plan, &physical, input, report);
         for (id, _) in acquired.drain(..) {
             let Some(entry) = self.surfaces.get_mut(id) else {
                 continue;
@@ -1069,9 +1237,18 @@ impl Renderer {
         self.ring.reset();
         self.views.clear();
         self.targets.clear();
+        self.objects.begin_frame(self.frames);
+        for (id, gpu) in self.assets.render_textures() {
+            self.targets.push(TargetInfo {
+                target: RenderTarget::Texture(id),
+                width: gpu.width,
+                height: gpu.height,
+                format: RENDER_TEXTURE_FORMAT,
+            });
+        }
         for (id, entry) in self.surfaces.iter() {
             self.targets.push(TargetInfo {
-                surface: id,
+                target: RenderTarget::Surface(id),
                 width: entry.config.width,
                 height: entry.config.height,
                 format: entry.config.format,
@@ -1095,6 +1272,7 @@ impl Renderer {
                     table: &mut self.table,
                     views: &mut self.views,
                     targets: &self.targets,
+                    objects: &mut self.objects,
                     report,
                     capture,
                     feature: slot.name,
@@ -1236,39 +1414,80 @@ impl Renderer {
         Ok(())
     }
 
-    /// Stage 4: the graph of every acquired surface and its views.
+    /// Stage 4: the graph of every render texture with views, then of every acquired surface,
+    /// with their views; the passes that read picked texels.
     fn build_graph(
         &mut self,
         acquired: &[(SurfaceId, TextureView)],
-    ) -> Result<Result<RenderGraph, FeatureFailure>, RenderError> {
+    ) -> Result<Result<(RenderGraph, PickPlan), FeatureFailure>, RenderError> {
         let mut graph = RenderGraphBuilder::new();
         let mut output = self.table.remove::<OutputFrame>().unwrap_or_default();
         output.pipelines.clear();
         let output_layout = self.output.layout;
-        for (ordinal, (id, surface_view)) in (0u32..).zip(acquired) {
+        let plan = self.plan_picks();
+        let mut targets: Vec<FrameTarget> = Vec::new();
+        for (id, gpu) in self.assets.render_textures() {
+            let target = RenderTarget::Texture(id);
+            if !self.views.iter().any(|view| view.target() == target) {
+                continue;
+            }
+            targets
+                .try_reserve(1)
+                .map_err(|_| RenderError::out_of_memory(1))?;
+            targets.push(FrameTarget {
+                target,
+                overlay: None,
+                imported: ImportedTexture {
+                    view: gpu.view,
+                    desc: TextureDesc::new(gpu.width, gpu.height, RENDER_TEXTURE_FORMAT),
+                    usage: RENDER_TEXTURE_USAGE,
+                },
+            });
+        }
+        for (id, surface_view) in acquired {
             let Some(entry) = self.surfaces.get(*id) else {
                 continue;
             };
             let config = entry.config;
-            let pipeline = self.output.pipeline(&mut self.device, config.format)?;
-            output.pipelines.push(pipeline);
-            graph.begin_surface(ordinal);
-            let target = graph.import_texture(
-                "surface",
-                ImportedTexture {
+            targets
+                .try_reserve(1)
+                .map_err(|_| RenderError::out_of_memory(1))?;
+            targets.push(FrameTarget {
+                target: RenderTarget::Surface(*id),
+                overlay: Some(OverlayTarget {
+                    surface: *id,
+                    width: config.width,
+                    height: config.height,
+                    format: config.format,
+                }),
+                imported: ImportedTexture {
                     view: *surface_view,
                     desc: TextureDesc::new(config.width, config.height, config.format),
                     usage: config.usage,
                 },
-            );
+            });
+        }
+        let mut reads: Vec<PickRead> = Vec::new();
+        for (ordinal, frame_target) in (0u32..).zip(&targets) {
+            let pipeline = self
+                .output
+                .pipeline(&mut self.device, frame_target.imported.desc.format)?;
+            output.pipelines.push(pipeline);
+            graph.begin_surface(ordinal);
+            let name = if frame_target.overlay.is_some() {
+                "surface"
+            } else {
+                "render texture"
+            };
+            let target = graph.import_texture(name, frame_target.imported);
             let mut clear = graph.raster_pass("clear");
             let mut current = clear.write_color(target, ColorLoad::Clear(crate::LinearRgba::BLACK));
             drop(clear);
-            // The surface's views, by order then by index.
+            // The target's views, by order then by index.
             let mut views: Vec<&ViewDesc> = self
                 .views
                 .iter()
-                .filter(|view| view.target() == RenderTarget::Surface(*id))
+                .filter(|view| view.target() == frame_target.target)
                 .collect();
             views.sort_by_key(|view| (view.order(), view.index()));
             for view in views {
@@ -1286,6 +1505,14 @@ impl Renderer {
                 graph.set_slot::<SceneColor>(color);
                 graph.set_slot::<SceneDepth>(depth);
                 graph.set_slot::<Output>(current);
+                let picked = plan.view_has_picks(view.index());
+                if view.object_ids() || picked {
+                    let ids = graph.create_texture(
+                        "object ids",
+                        TextureDesc::new(width, height, OBJECT_ID_FORMAT),
+                    );
+                    graph.set_slot::<SceneObjectIds>(ids);
+                }
                 let before = current;
                 for (index, slot) in self.features.iter().enumerate() {
                     if slot.quarantine.is_some() {
@@ -1330,16 +1557,35 @@ impl Renderer {
                         Ok(())
                     });
                 }
+                // Picks on this view read their texel once the frame is submitted.
+                if picked
+                    && let Ok(ids) = graph.slot::<SceneObjectIds>()
+                    && ids.version() > 0
+                {
+                    let mut pass = graph.transfer_pass("pick");
+                    pass.copy_from_texture(ids);
+                    pass.side_effects();
+                    drop(pass);
+                    let [vx, vy, _, _] = view.viewport_px();
+                    for pick in plan.picks_of(view.index()) {
+                        reads
+                            .try_reserve(1)
+                            .map_err(|_| RenderError::out_of_memory(1))?;
+                        reads.push(PickRead {
+                            pick,
+                            texture: ids.index,
+                            x: pick.x.saturating_sub(vx),
+                            y: pick.y.saturating_sub(vy),
+                        });
+                    }
+                }
             }
-            // The overlay stage: after every view, at the surface's native resolution.
+            // The overlay stage of a surface: after every view, at its native resolution.
+            let Some(overlay) = frame_target.overlay else {
+                continue;
+            };
             graph.begin_surface(ordinal);
             graph.set_slot::<Output>(current);
-            let overlay = OverlayTarget {
-                surface: *id,
-                width: config.width,
-                height: config.height,
-                format: config.format,
-            };
             for (index, slot) in self.features.iter().enumerate() {
                 if slot.quarantine.is_some() {
                     continue;
@@ -1359,7 +1605,7 @@ impl Renderer {
         }
         self.table.insert(output);
         Ok(match graph.compile_attributed() {
-            Ok(graph) => Ok(graph),
+            Ok(graph) => Ok((graph, PickPlan { reads, ..plan })),
             Err((error, Some(feature))) => Err(FeatureFailure {
                 feature,
                 pass: None,
@@ -1369,13 +1615,30 @@ impl Renderer {
         })
     }
 
+    /// Assigns every queued pick to the topmost view of its target containing its pixel.
+    fn plan_picks(&self) -> PickPlan {
+        let mut plan = PickPlan::default();
+        for pick in &self.picks {
+            let winner = self
+                .views
+                .iter()
+                .filter(|view| view.target() == pick.target && view.contains_pixel(pick.x, pick.y))
+                .max_by_key(|view| (view.order(), view.index()))
+                .map(ViewDesc::index);
+            if plan.assigned.try_reserve(1).is_ok() {
+                plan.assigned.push((*pick, winner));
+            }
+        }
+        plan
+    }
+
     /// Stage 5: physical resources, bind groups and the recording of every live pass.
     fn record(
         &mut self,
         frame: FrameInfo,
         input: &FrameInput,
         graph: &RenderGraph,
-    ) -> Result<Result<Vec<CommandBuffer>, FeatureFailure>, RenderError> {
+    ) -> Result<Result<Recorded, FeatureFailure>, RenderError> {
         let now = self.frames;
         for pooled in &mut self.pooled_textures {
             pooled.taken = false;
@@ -1385,18 +1648,23 @@ impl Renderer {
         }
         let builder = &graph.builder;
         let mut textures: Vec<Option<TextureView>> = Vec::with_capacity(builder.textures.len());
+        let mut physical: Vec<Option<Texture>> = Vec::with_capacity(builder.textures.len());
         for (index, resource) in builder.textures.iter().enumerate() {
             if !graph.is_live_texture(index) {
                 textures.push(None);
+                physical.push(None);
                 continue;
             }
-            let view = match resource.origin {
-                Origin::Imported(imported) => imported.view,
+            let (texture, view) = match resource.origin {
+                Origin::Imported(imported) => (None, imported.view),
                 Origin::Transient => {
-                    self.transient_texture(resource.desc, resource.usage, resource.name, now)?
+                    let (texture, view) =
+                        self.transient_texture(resource.desc, resource.usage, resource.name, now)?;
+                    (Some(texture), view)
                 }
             };
             textures.push(Some(view));
+            physical.push(texture);
         }
         let mut buffers: Vec<Option<Buffer>> = Vec::with_capacity(builder.buffers.len());
         for (index, resource) in builder.buffers.iter().enumerate() {
@@ -1467,7 +1735,7 @@ impl Renderer {
             }
             command_buffers.push(encoder.finish());
         }
-        Ok(Ok(command_buffers))
+        Ok(Ok((command_buffers, physical)))
     }
 
     fn transient_texture(
@@ -1476,7 +1744,7 @@ impl Renderer {
         usage: TextureUsages,
         name: &'static str,
         now: u64,
-    ) -> Result<TextureView, RenderError> {
+    ) -> Result<(Texture, TextureView), RenderError> {
         if let Some(pooled) = self
             .pooled_textures
             .iter_mut()
@@ -1484,7 +1752,7 @@ impl Renderer {
         {
             pooled.taken = true;
             pooled.last_used = now;
-            return Ok(pooled.view);
+            return Ok((pooled.texture, pooled.view));
         }
         let texture = self.device.create_texture(&TextureDescriptor {
             label: Some(name),
@@ -1518,7 +1786,7 @@ impl Renderer {
             last_used: now,
             taken: true,
         });
-        Ok(view)
+        Ok((texture, view))
     }
 
     fn transient_buffer(
@@ -1651,6 +1919,61 @@ impl Renderer {
                 true
             }
         });
+    }
+}
+
+/// A recorded frame: its command buffers and the physical texture of every transient graph
+/// texture (picks read from them after the submission).
+type Recorded = (Vec<CommandBuffer>, Vec<Option<Texture>>);
+
+/// A target of the frame: a render texture or an acquired surface.
+#[derive(Debug, Clone, Copy)]
+struct FrameTarget {
+    target: RenderTarget,
+    /// Set for a surface: its overlay stage.
+    overlay: Option<OverlayTarget>,
+    imported: ImportedTexture,
+}
+
+/// A pick's texel to read once the frame is submitted.
+#[derive(Debug, Clone, Copy)]
+struct PickRead {
+    pick: QueuedPick,
+    /// The graph texture index of the view's object ids.
+    texture: u32,
+    /// The texel in the view's object-id target.
+    x: u32,
+    y: u32,
+}
+
+/// The frame's picks: each with the view it hit, and the texels to read.
+#[derive(Debug, Default)]
+struct PickPlan {
+    assigned: Vec<(QueuedPick, Option<ViewIndex>)>,
+    reads: Vec<PickRead>,
+}
+
+impl PickPlan {
+    fn view_has_picks(&self, view: ViewIndex) -> bool {
+        self.assigned.iter().any(|(_, v)| *v == Some(view))
+    }
+
+    fn picks_of(&self, view: ViewIndex) -> impl Iterator<Item = QueuedPick> + '_ {
+        self.assigned
+            .iter()
+            .filter(move |(_, v)| *v == Some(view))
+            .map(|(pick, _)| *pick)
+    }
+}
+
+/// The answer to a pick with nothing to read.
+fn unanswered(pick: QueuedPick, frame: u64) -> PickResult {
+    PickResult {
+        request: pick.request,
+        target: pick.target,
+        position: (pick.x, pick.y),
+        object: None,
+        frame,
     }
 }
 
