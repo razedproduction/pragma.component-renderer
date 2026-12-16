@@ -193,6 +193,8 @@ impl DebugCommands for SceneCommands {
 const LINE_VERTEX: u32 = 28;
 /// Segments of a circle.
 const CIRCLE_SEGMENTS: u32 = 32;
+/// The unit circle's points, `CIRCLE_SEGMENTS + 1` of them (the last one closes the circle).
+const CIRCLE_POINTS: usize = CIRCLE_SEGMENTS as usize + 1;
 /// The grid's data in group 3.
 const GRID_SIZE: u32 = 64;
 
@@ -318,17 +320,55 @@ struct DebugFrame {
 /// drawn over every view after the scene, into [`SceneColor`] with [`SceneDepth`].
 ///
 /// Shapes come from [`DebugCommands`] and last one frame; they are expanded to line segments
-/// relative to each view's camera in `f64` (DECISIONS.md #29), so they stay exact far from the
-/// origin. Colors are display-referred.
-#[derive(Debug, Default)]
+/// relative to each view's camera (each shape's center in `f64`, DECISIONS.md #29), so they stay
+/// exact far from the origin. Colors are display-referred.
+///
+/// The segments are written straight into the frame's ring, at most
+/// [`MAX_LINES`](Self::MAX_LINES) a frame over all views: shapes past the budget are skipped
+/// whole and reported as a warning, so any number of shapes costs bounded memory and time. The
+/// feature's own lists keep their memory across frames.
+#[derive(Debug)]
 pub struct DebugLines {
     shapes: Vec<DebugDraw>,
     pipelines: Option<DebugPipelines>,
     views: Vec<ViewIndex>,
-    scratch: Vec<(DVec3, DVec3, LinearRgba)>,
+    /// The frame's views and their origins (the views are borrowed with the context).
+    origins: Vec<(ViewIndex, DVec3)>,
+    /// The unit circle, `(cos, sin)` at every segment's start, computed once.
+    circle: [(f32, f32); CIRCLE_POINTS],
+}
+
+impl Default for DebugLines {
+    fn default() -> Self {
+        let mut circle = [(1.0, 0.0); CIRCLE_POINTS];
+        for (k, point) in (0u32..).zip(circle.iter_mut()) {
+            let angle = core::f32::consts::TAU * k as f32 / CIRCLE_SEGMENTS as f32;
+            let (sin, cos) = scalar::sin_cos(angle);
+            *point = (cos, sin);
+        }
+        Self {
+            shapes: Vec::new(),
+            pipelines: None,
+            views: Vec::new(),
+            origins: Vec::new(),
+            circle,
+        }
+    }
 }
 
 impl DebugLines {
+    /// The most line segments drawn in a frame, over all views and both depth modes: 2¹⁸
+    /// segments, 14.7 MB of vertices in the frame's ring. Shapes past it are skipped whole, with
+    /// a warning in the frame's report.
+    ///
+    /// ```
+    /// use pragma_renderer_3d::DebugLines;
+    ///
+    /// // A sphere is 96 segments: 2730 of them fit in a frame.
+    /// assert_eq!(DebugLines::MAX_LINES / 96, 2730);
+    /// ```
+    pub const MAX_LINES: u32 = 1 << 18;
+
     /// The feature, empty.
     #[must_use]
     pub fn new() -> Self {
@@ -477,38 +517,60 @@ impl RenderFeature for DebugLines {
             DebugShape::Grid(grid) => Some(grid),
             _ => None,
         });
-        let views: Vec<(ViewIndex, DVec3)> =
-            cx.views().iter().map(|v| (v.index(), v.origin())).collect();
+        self.origins.clear();
+        for view in cx.views() {
+            if self.origins.try_reserve(1).is_ok() {
+                self.origins.push((view.index(), view.origin()));
+            }
+        }
+        let mut budget = Self::MAX_LINES;
+        let mut skipped = 0u32;
         let mut lines = 0u32;
-        for (view, origin) in views {
+        for &(view, origin) in &self.origins {
             let mut ranges = [LineRange::default(); 2];
             for (slot, depth_test) in [(0usize, true), (1, false)] {
-                self.scratch.clear();
+                // Exact counts first: one ring allocation, then the vertices straight into it.
+                let mut count = 0u32;
                 for draw in self.shapes.iter().filter(|d| d.depth_test == depth_test) {
-                    segments(draw, &mut self.scratch);
-                }
-                if self.scratch.is_empty() {
-                    continue;
-                }
-                let count = u32::try_from(self.scratch.len()).unwrap_or(0);
-                let size = count.saturating_mul(2).saturating_mul(LINE_VERTEX);
-                let (alloc, bytes) = cx.ring().alloc(size, RingUse::Vertex)?;
-                let mut w = ByteWriter::new(bytes);
-                for (a, b, color) in &self.scratch {
-                    for p in [*a, *b] {
-                        let r = (p - origin).as_vec3();
-                        w.f32s(&[r.x, r.y, r.z]);
-                        w.f32s(&color.to_array());
+                    let n = segment_count(&draw.shape);
+                    if n <= budget.saturating_sub(count) {
+                        count = count.saturating_add(n);
+                    } else {
+                        skipped = skipped.saturating_add(1);
                     }
                 }
+                if count == 0 {
+                    continue;
+                }
+                let size = count.saturating_mul(2).saturating_mul(LINE_VERTEX);
+                let (alloc, bytes) = cx.ring().alloc(size, RingUse::Vertex)?;
+                let mut out = LineWriter {
+                    w: ByteWriter::new(bytes),
+                    color: [0.0; 4],
+                    left: count,
+                };
+                // The same shapes as counted: the same rule over the same running total.
+                let mut taken = 0u32;
+                for draw in self.shapes.iter().filter(|d| d.depth_test == depth_test) {
+                    let n = segment_count(&draw.shape);
+                    if n > budget.saturating_sub(taken) {
+                        continue;
+                    }
+                    taken = taken.saturating_add(n);
+                    out.color = draw.color.to_array();
+                    segments(draw, origin, &self.circle, &mut out);
+                }
+                let written = count.saturating_sub(out.left);
+                debug_assert_eq!(out.left, 0, "segment counts match the tessellation");
+                budget = budget.saturating_sub(written);
                 if let Some(range) = ranges.get_mut(slot) {
                     *range = LineRange {
                         offset: alloc.offset_u64(),
                         size: alloc.size_u64(),
-                        vertices: count.saturating_mul(2),
+                        vertices: written.saturating_mul(2),
                     };
                 }
-                lines = lines.saturating_add(count);
+                lines = lines.saturating_add(written);
             }
             let grid_offset = match grid {
                 Some(grid) => {
@@ -543,6 +605,13 @@ impl RenderFeature for DebugLines {
                 });
                 self.views.push(view);
             }
+        }
+        if skipped > 0 {
+            // Formatted only when the budget is exceeded.
+            cx.warn(format!(
+                "{skipped} debug shapes skipped: over {} lines a frame",
+                Self::MAX_LINES
+            ));
         }
         let counters = cx.counters();
         counters.debug_lines = counters.debug_lines.saturating_add(lines);
@@ -602,18 +671,66 @@ impl RenderFeature for DebugLines {
     }
 }
 
-/// Expands a shape into line segments (empty for the grid).
-fn segments(draw: &DebugDraw, out: &mut Vec<(DVec3, DVec3, LinearRgba)>) {
-    let color = draw.color;
-    let mut push = |a: DVec3, b: DVec3| {
-        if out.try_reserve(1).is_ok() {
-            out.push((a, b, color));
-        }
-    };
-    match draw.shape {
-        DebugShape::Line { from, to } => push(from, to),
+/// The segments [`segments`] writes for `shape`.
+fn segment_count(shape: &DebugShape) -> u32 {
+    match *shape {
+        DebugShape::Line { .. } => 1,
         DebugShape::Arrow { from, to } => {
-            push(from, to);
+            if (to - from).as_vec3().length() > 0.0 {
+                5
+            } else {
+                1
+            }
+        }
+        DebugShape::Box { .. } => 12,
+        DebugShape::Sphere { .. } => 3 * CIRCLE_SEGMENTS,
+        DebugShape::Circle { .. } => CIRCLE_SEGMENTS,
+        DebugShape::Capsule { .. } => 6 * CIRCLE_SEGMENTS + 4,
+        DebugShape::Grid(_) => 0,
+    }
+}
+
+/// Line vertices into a ring allocation, at most `left` segments.
+struct LineWriter<'a> {
+    w: ByteWriter<'a>,
+    color: [f32; 4],
+    left: u32,
+}
+
+impl LineWriter<'_> {
+    /// A segment between two camera-relative points.
+    fn segment(&mut self, a: Vec3, b: Vec3) {
+        let Some(left) = self.left.checked_sub(1) else {
+            return;
+        };
+        self.left = left;
+        let [r, g, blue, alpha] = self.color;
+        let values = [
+            a.x, a.y, a.z, r, g, blue, alpha, b.x, b.y, b.z, r, g, blue, alpha,
+        ];
+        // Both vertices in one copy into the ring.
+        let mut bytes = [0u8; 2 * LINE_VERTEX as usize];
+        for (dst, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+            *dst = value.to_le_bytes();
+        }
+        self.w.put(&bytes);
+    }
+}
+
+/// Expands a shape into line segments relative to `origin` (none for the grid): the shape's
+/// position in `f64`, its extent in `f32` around it.
+fn segments(
+    draw: &DebugDraw,
+    origin: DVec3,
+    unit: &[(f32, f32); CIRCLE_POINTS],
+    out: &mut LineWriter<'_>,
+) {
+    let at = |p: DVec3| (p - origin).as_vec3();
+    match draw.shape {
+        DebugShape::Line { from, to } => out.segment(at(from), at(to)),
+        DebugShape::Arrow { from, to } => {
+            let (tail, head) = (at(from), at(to));
+            out.segment(tail, head);
             let dir = (to - from).as_vec3();
             let len = dir.length();
             if len > 0.0 {
@@ -621,9 +738,9 @@ fn segments(draw: &DebugDraw, out: &mut Vec<(DVec3, DVec3, LinearRgba)>) {
                 let side = if d.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
                 let u = d.cross(side).normalize_or(Vec3::X);
                 let v = d.cross(u);
-                let head = len * 0.2;
+                let size = len * 0.2;
                 for w in [u, -u, v, -v] {
-                    push(to, to + ((w * 0.5 - d) * head).as_dvec3());
+                    out.segment(head, head + (w * 0.5 - d) * size);
                 }
             }
         }
@@ -632,6 +749,7 @@ fn segments(draw: &DebugDraw, out: &mut Vec<(DVec3, DVec3, LinearRgba)>) {
             half_extents,
             rotation,
         } => {
+            let c = at(center);
             let corner = |i: u32| {
                 let s = |bit: u32| if i & bit == 0 { -1.0 } else { 1.0 };
                 let local = Vec3::new(
@@ -639,8 +757,9 @@ fn segments(draw: &DebugDraw, out: &mut Vec<(DVec3, DVec3, LinearRgba)>) {
                     s(2) * half_extents.y,
                     s(4) * half_extents.z,
                 );
-                center + (rotation * local).as_dvec3()
+                c + rotation * local
             };
+            let corners: [Vec3; 8] = core::array::from_fn(|i| corner(i as u32));
             for (a, b) in [
                 (0, 1),
                 (2, 3),
@@ -655,76 +774,63 @@ fn segments(draw: &DebugDraw, out: &mut Vec<(DVec3, DVec3, LinearRgba)>) {
                 (2, 6),
                 (3, 7),
             ] {
-                push(corner(a), corner(b));
+                if let (Some(&a), Some(&b)) = (corners.get(a), corners.get(b)) {
+                    out.segment(a, b);
+                }
             }
         }
         DebugShape::Sphere { center, radius } => {
+            let c = at(center);
             for normal in [Vec3::X, Vec3::Y, Vec3::Z] {
-                circle(
-                    center,
-                    normal,
-                    radius,
-                    Quat::IDENTITY,
-                    Vec3::ZERO,
-                    &mut push,
-                );
+                circle(c, normal, radius, unit, out);
             }
         }
         DebugShape::Circle {
             center,
             normal,
             radius,
-        } => {
-            circle(
-                center,
-                normal,
-                radius,
-                Quat::IDENTITY,
-                Vec3::ZERO,
-                &mut push,
-            );
-        }
+        } => circle(at(center), normal, radius, unit, out),
         DebugShape::Capsule {
             center,
             rotation,
             half_height,
             radius,
         } => {
+            let c = at(center);
             let up = rotation * Vec3::Y;
             let top = up * half_height;
             for offset in [top, -top] {
-                circle(center, up, radius, Quat::IDENTITY, offset, &mut push);
+                circle(c + offset, up, radius, unit, out);
                 for normal in [rotation * Vec3::X, rotation * Vec3::Z] {
-                    circle(center, normal, radius, Quat::IDENTITY, offset, &mut push);
+                    circle(c + offset, normal, radius, unit, out);
                 }
             }
             for side in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
                 let s = rotation * side * radius;
-                push(center + (s + top).as_dvec3(), center + (s - top).as_dvec3());
+                out.segment(c + s + top, c + s - top);
             }
         }
         DebugShape::Grid(_) => {}
     }
 }
 
+/// A circle of `CIRCLE_SEGMENTS` segments around the camera-relative `center`, from the unit
+/// circle's table: every point computed once.
 fn circle(
-    center: DVec3,
+    center: Vec3,
     normal: Vec3,
     radius: f32,
-    rotation: Quat,
-    offset: Vec3,
-    push: &mut impl FnMut(DVec3, DVec3),
+    unit: &[(f32, f32); CIRCLE_POINTS],
+    out: &mut LineWriter<'_>,
 ) {
-    let n = (rotation * normal).normalize_or(Vec3::Y);
+    let n = normal.normalize_or(Vec3::Y);
     let side = if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
     let u = n.cross(side).normalize_or(Vec3::X) * radius;
     let v = n.cross(u);
-    let point = |k: u32| {
-        let angle = core::f32::consts::TAU * k as f32 / CIRCLE_SEGMENTS as f32;
-        let (s, c) = scalar::sin_cos(angle);
-        center + (offset + u * c + v * s).as_dvec3()
-    };
-    for k in 0..CIRCLE_SEGMENTS {
-        push(point(k), point(k.saturating_add(1)));
+    let mut previous = center + u;
+    for &(cos, sin) in unit.iter().skip(1) {
+        let point = center + u * cos + v * sin;
+        out.segment(previous, point);
+        previous = point;
     }
 }

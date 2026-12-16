@@ -247,6 +247,48 @@ fn debug_shapes_last_one_frame() {
 }
 
 #[test]
+fn debug_lines_stay_within_the_frame_budget() {
+    let mut world = World::new();
+    let spheres = DebugLines::MAX_LINES / 96 + 10;
+    world.apply(|c, w| {
+        let _ = c.spawn_camera(w.camera());
+        for i in 0..spheres {
+            c.debug_sphere(DVec3::new(f64::from(i), 0.0, 0.0), 0.5, LinearRgba::WHITE);
+        }
+        // Overlay lines take what the depth-tested shapes left.
+        for _ in 0..100 {
+            c.debug(DebugDraw {
+                shape: DebugShape::Line {
+                    from: DVec3::ZERO,
+                    to: DVec3::X,
+                },
+                color: LinearRgba::RED,
+                depth_test: false,
+            });
+        }
+    });
+    let report = world.frame();
+    assert!(report.presented());
+    // Whole spheres up to the budget, then the lines that still fit.
+    let drawn = DebugLines::MAX_LINES / 96 * 96;
+    let lines = DebugLines::MAX_LINES - drawn;
+    assert_eq!(report.counters.debug_lines, drawn + lines);
+    assert!(report.counters.debug_lines <= DebugLines::MAX_LINES);
+    let skipped = report.warnings.iter().any(|w| {
+        matches!(w, RenderWarning::Feature { feature, message }
+            if *feature == "debug" && message.starts_with(&format!("{} debug shapes skipped", 10 + 100 - lines)))
+    });
+    assert!(skipped, "{:?}", report.warnings);
+    // The ring holds the budget's vertices at most, plus the frame's other data.
+    assert!(report.counters.ring_bytes < u64::from(DebugLines::MAX_LINES) * 56 + 64 * 1024);
+
+    // The next frame draws nothing and warns of nothing.
+    let report = world.frame();
+    assert_eq!(report.counters.debug_lines, 0);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
 fn a_removed_texture_falls_back_without_failing() {
     let mut world = World::new();
     let mut texture = None;
