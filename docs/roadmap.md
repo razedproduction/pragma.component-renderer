@@ -254,6 +254,48 @@ earlier; the milestone stays open until its remaining items land.
       texture, outlines and picks
 - [ ] Later (E4): the other debug view modes, asynchronous screenshots
 
+#### Debug lines performance (E4, pragma.engine's sandbox; review record, 2026-12-16)
+
+- Branch `codex/debug-lines-perf` from `main` (`5497e5e`, the revision pragma.engine pins):
+  `perf(core)` hashes long capture inputs a word at a time, `perf(3d)` writes debug lines straight
+  into the ring under a frame budget. Not pushed; pragma.engine keeps its pin until this merges.
+- Cause: the engine sandbox's debug layers took 3.2 ms a frame, almost all in the render stage.
+  Of it, about 1.7 ms was the capture hash reading the 1 MB ring byte by byte (a dependent
+  multiply per byte), 1.15 ms `DebugLines::prepare` (two `sin_cos` per circle segment, an
+  intermediate segment list, per-float writes) and 0.17 ms `write_buffer`. The contacts layer
+  makes most of it: about 150 contact points, each a 96-segment sphere and an arrow, 14,700
+  of the 16,000 lines. Measured with temporary timers, removed before the commit.
+- Changes: exact segment counts per shape, one ring allocation per view and depth mode, the
+  vertices of a segment written in one copy; a unit-circle table computed once; shape centers
+  camera-relative in `f64`, extents in `f32`; the per-frame view list kept. `prepare` takes about
+  0.2 ms for the same lines. The hash takes four 64-bit lanes over 32-byte blocks (about
+  0.06 ms per MB); short inputs keep plain FNV-1a.
+- API: `DebugLines::MAX_LINES` (2¹⁸ segments a frame over all views, 14.7 MB of ring). Shapes
+  past it are skipped whole with a `RenderWarning::Feature`. Before, the ring grew without
+  limit and a full engine `DebugDraw` of capsules (65,536 × 196 segments) failed the feature
+  with `OutOfMemory`. Capture hash values of inputs of 32 bytes or more change; they are only
+  compared within a run (1 and N workers), and none is stored.
+- Sandbox, Windows, release, `--frames 1500 --no-vsync`, this machine's default adapter;
+  interleaved before / after binaries (pin vs this branch through a local `[patch]`), two runs
+  each, mean real frame time after 149 warm-up frames: all layers 5.20 → 2.49 ms (192 → 402
+  fps); no layers 2.04 → 1.81 ms; contacts only 4.76 → 2.34 ms; colliders only 2.34 → 1.93
+  ms. Render stage with all layers 4.08 → 1.44 ms. The layers' cost: 3.16 → 0.68 ms. Line
+  counts are equal (16,069 before, 15,968 after on the last frame: physics differs per run).
+  Both revisions report two `RingGrew` warnings a run. The GPU ring grows once past 1 MiB in
+  each frame slot. This is not steady-state growth.
+- Debug builds (unoptimized, the CI smoke run) gain little: render stage 47.8 → 41.2 ms with
+  all layers (7.7 ms without). The rest is unoptimized tessellation and wgpu. Optimizing
+  dependencies in the engine's dev profile is a question for pragma.engine.
+- Checks on Windows: fmt, workspace all-target / all-feature Clippy with warnings denied,
+  workspace tests (new: `debug_lines_stay_within_the_frame_budget`, capture hash unit tests),
+  docs, cargo-hack each-feature Clippy, Rust 1.88 tests and doctests, cargo deny, the
+  workspace audit (warnings), `render_sim` (hashes equal on 1 and 4 workers). Not run: WARP /
+  lavapipe media examples, Linux.
+- Review questions: is 2¹⁸ the right budget, or should it be a setting? Skipped shapes are
+  counted per view and depth mode, not as distinct shapes. A per-view size-based segment
+  count for tiny spheres would cut the contacts' lines about 4×. That changes the output, so
+  it is left for a decision.
+
 ## After 1.0
 
 The growth paths of `docs/architecture.md` §13: fully GPU-driven culling with
