@@ -754,7 +754,16 @@ live session ── FrameRecorder ──► capture (versioned: inputs + recorde
 - **Debug view modes** per view: overdraw, lights per cluster, shadow atlas and cascades, LOD
   levels, albedo / normals / roughness / metallic, wireframe (barycentric, no RHI polygon mode),
   mip levels, occlusion-culled objects (M6). Each mode is a graph shape: free when off.
+  E4 replays opaque mesh batches only on diagnostic views. Normals and wireframe test
+  against the original depth. Overdraw adds 1/8 per front-facing fragment without depth
+  rejection. Wireframe pulls the u32 indices and packed 32-byte vertices from storage
+  bindings using a non-indexed draw. Each corner receives a distinct barycentric basis
+  vector, with perspective interpolation and derivative smoothing across clipped triangles.
+  ID and depth writes stay in the original opaque pass. Debug shapes and outlines follow.
 - **Screenshots**: `capture(view)` → an asynchronous readback of the output or the HDR scene.
+  E4 selects the HDR scene. A graph transfer marks the final scene texture as a copy
+  source. After submission the renderer starts an RHI readback and retains one pending
+  handle until polled. It never uses the blocking surface reader on this path.
 - **Picking**: an optional object-id target from the depth prepass; `pick(view, x, y)` answers
   asynchronously. Implemented in R3 (DECISIONS #57) as `Renderer::pick(target, x, y)` over the
   `SceneObjectIds` slot (`R32Uint` indices into a per-frame table of stable `u64` object ids),

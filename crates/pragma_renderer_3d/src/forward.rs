@@ -60,6 +60,34 @@ fn sky_radiance(direction: vec3<f32>) -> vec3<f32> {
 }
 ";
 
+// Pull the indexed position by corner so shared vertices have distinct barycentrics.
+const WIRE_MODULE: &str = "#import pragma::view
+@group(2) @binding(0) var<storage, read> vertices: array<f32>;
+@group(2) @binding(1) var<storage, read> indices: array<u32>;
+struct Instance {
+    model: mat4x4<f32>,
+    padding: array<vec4<f32>,4>,
+}
+@group(3) @binding(0) var<storage, read> instances: array<Instance>;
+struct Wire {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(perspective) bary: vec3<f32>,
+}
+@vertex fn vs(@builtin(vertex_index) corner:u32,@builtin(instance_index) instance:u32)->Wire {
+    let i=indices[corner]*8u;
+    let relative=instances[instance].model*vec4<f32>(vertices[i],vertices[i+1u],vertices[i+2u],1.0);
+    var out:Wire;
+    out.clip=view.view_proj*relative;
+    out.bary[corner%3u]=1.0;
+    return out;
+}
+@fragment fn wire(in:Wire)->@location(0) vec4<f32>{
+    let d=in.bary/max(fwidth(in.bary),vec3<f32>(1e-6));
+    let line=1.0-smoothstep(0.25,1.25,min(d.x,min(d.y,d.z)));
+    return vec4<f32>(vec3<f32>(line/max(view.exposure,1e-20)),1.0);
+}
+";
+
 const LIT_MODULE: &str = "#import pragma::view
 #import pragma::scene3d
 
@@ -111,6 +139,16 @@ fn vs(
     out.uv = uv;
     out.object = data.object.x;
     return out;
+}
+
+fn display(rgb: vec3<f32>) -> vec4<f32> {
+    return vec4<f32>(rgb / max(view.exposure, 1e-20), 1.0);
+}
+@fragment fn normals(in: VertexOut) -> @location(0) vec4<f32> {
+    return display(normalize(in.normal) * 0.5 + 0.5);
+}
+@fragment fn overdraw(in: VertexOut) -> @location(0) vec4<f32> {
+    return display(vec3<f32>(0.125));
 }
 
 const PI: f32 = 3.14159265;
@@ -265,6 +303,8 @@ fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 
 #[derive(Debug, Clone, Copy)]
 struct Pipelines {
+    debug: [(DebugView, RenderPipeline); 3],
+    wire_layout: BindGroupLayout,
     lit: RenderPipeline,
     sky: RenderPipeline,
     /// With the object-id target as a second color target.
@@ -294,6 +334,7 @@ struct Batch {
     indices: Buffer,
     index_format: IndexFormat,
     index_count: u32,
+    wire: Option<BindGroup>,
     material: BindGroup,
     offset: u32,
     count: u32,
@@ -351,6 +392,7 @@ pub struct Scene3d {
     lights: IdTable<LightId, Light>,
     environment: Environment,
     pipelines: Option<Pipelines>,
+    wires: HashMap<u64, (BindGroup, bool)>,
     materials: HashMap<MaterialId, MaterialGpu>,
     slots: Vec<SceneSlot>,
     /// This frame's views.
@@ -367,8 +409,7 @@ struct ViewEntry {
     sky: bool,
     /// The display clear color.
     clear: LinearRgba,
-    /// The object-id debug view.
-    id_view: bool,
+    mode: DebugView,
 }
 
 impl Scene3d {
@@ -393,6 +434,8 @@ impl Scene3d {
         let lit_module = cx.shader_module("pragma::lit")?;
         let sky_module = cx.shader_module("pragma::sky")?;
         let id_view_module = cx.shader_module("pragma::object_id_view")?;
+        cx.shaders().add_module("pragma::wire", WIRE_MODULE)?;
+        let wire_module = cx.shader_module("pragma::wire")?;
         let layouts = *cx.layouts();
         let device = cx.device();
         let scene_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -439,6 +482,84 @@ impl Scene3d {
             label: Some("3d lit"),
             bind_group_layouts: &[layouts.view, scene_layout, material_layout, layouts.draw],
         })?;
+        use pragma_renderer_core::pragma_rhi::{
+            BlendComponent, BlendFactor, BlendOperation, BlendState,
+        };
+        let wire_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("wire mesh"),
+            entries: &[0, 1].map(|binding| BindGroupLayoutEntry {
+                binding,
+                visibility: ShaderStages::VERTEX,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            }),
+        })?;
+        let wire_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("wire"),
+            bind_group_layouts: &[layouts.view, scene_layout, wire_layout, layouts.draw],
+        })?;
+        let buffers = [VertexBufferLayout {
+            array_stride: GpuMesh::VERTEX_STRIDE,
+            step_mode: VertexStepMode::Vertex,
+            attributes: &GpuMesh::VERTEX_ATTRIBUTES,
+        }];
+        let mut diagnostic = |mode, entry| {
+            let wire = mode == DebugView::Wireframe;
+            let additive = mode == DebugView::Overdraw;
+            let module = if wire { wire_module } else { lit_module };
+            let mut target = ColorTargetState::from(SCENE_COLOR_FORMAT);
+            if additive {
+                target.blend = Some(BlendState {
+                    color: BlendComponent {
+                        src_factor: BlendFactor::One,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                    alpha: BlendComponent::REPLACE,
+                });
+            }
+            device
+                .create_render_pipeline(&RenderPipelineDescriptor {
+                    label: Some(entry),
+                    layout: if wire {
+                        wire_pipeline_layout
+                    } else {
+                        lit_layout
+                    },
+                    vertex: VertexState {
+                        module,
+                        entry_point: Some("vs"),
+                        buffers: if wire { &[] } else { &buffers },
+                    },
+                    primitive: PrimitiveState {
+                        cull_mode: Some(Face::Back),
+                        ..PrimitiveState::default()
+                    },
+                    depth_stencil: Some(depth_state(
+                        false,
+                        if additive {
+                            CompareFunction::Always
+                        } else {
+                            CompareFunction::Equal
+                        },
+                    )),
+                    multisample: MultisampleState::default(),
+                    fragment: Some(FragmentState {
+                        module,
+                        entry_point: Some(entry),
+                        targets: &[Some(target)],
+                    }),
+                })
+                .map(|pipeline| (mode, pipeline))
+        };
+        let debug = [
+            diagnostic(DebugView::Normals, "normals")?,
+            diagnostic(DebugView::Overdraw, "overdraw")?,
+            diagnostic(DebugView::Wireframe, "wire")?,
+        ];
         let sky_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("3d sky"),
             bind_group_layouts: &[layouts.view, scene_layout],
@@ -532,6 +653,8 @@ impl Scene3d {
             return Err(RenderError::invalid("3d feature", "pipelines missing"));
         };
         Ok(Pipelines {
+            debug,
+            wire_layout,
             lit,
             sky,
             lit_ids,
@@ -785,7 +908,9 @@ impl RenderFeature for Scene3d {
             .pipelines
             .ok_or(RenderError::invalid("3d feature", "not initialized"))?;
         self.sync_materials(cx, pipelines.material_layout)?;
-
+        for (_, used) in self.wires.values_mut() {
+            *used = false;
+        }
         // A view per active camera, in id order.
         self.views.clear();
         let mut frame = cx.table().remove::<Frame3d>().unwrap_or_default();
@@ -836,7 +961,7 @@ impl RenderFeature for Scene3d {
                     index,
                     sky,
                     clear,
-                    id_view: camera.debug_view == DebugView::ObjectIds,
+                    mode: camera.debug_view,
                 });
             }
         }
@@ -921,6 +1046,7 @@ impl RenderFeature for Scene3d {
             i,
             &ViewEntry {
                 index: view_index,
+                mode,
                 sky,
                 ..
             },
@@ -978,7 +1104,36 @@ impl RenderFeature for Scene3d {
                         };
                         write_instance(chunk, instance, origin, object);
                     }
+                    let wire = if mode == DebugView::Wireframe {
+                        let group = match self.wires.entry(mesh.revision) {
+                            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                            std::collections::hash_map::Entry::Vacant(e) => e.insert((
+                                cx.device().create_bind_group(
+                                    pipelines.wire_layout,
+                                    &BindGroupDescriptor {
+                                        label: Some("wire mesh"),
+                                        entries: &[(0, mesh.vertices), (1, mesh.indices)].map(
+                                            |(binding, buffer)| BindGroupEntry {
+                                                binding,
+                                                resource: BindingResource::Buffer(BufferBinding {
+                                                    buffer,
+                                                    offset: 0,
+                                                    size: None,
+                                                }),
+                                            },
+                                        ),
+                                    },
+                                )?,
+                                true,
+                            )),
+                        };
+                        group.1 = true;
+                        Some(group.0)
+                    } else {
+                        None
+                    };
                     batches.push(Batch {
+                        wire,
                         vertices: mesh.vertices,
                         indices: mesh.indices,
                         index_format: mesh.index_format,
@@ -1017,6 +1172,12 @@ impl RenderFeature for Scene3d {
         counters.draws = counters.draws.saturating_add(draws);
         counters.instances = counters.instances.saturating_add(drawn);
         counters.triangles = counters.triangles.saturating_add(triangles);
+        self.wires.retain(|_, (group, used)| {
+            if !*used {
+                let _ = cx.device().destroy_bind_group(*group);
+            }
+            *used
+        });
         frame.pipelines = Some(pipelines);
         frame.scene_group = Some(slot.group);
         cx.table().insert(frame);
@@ -1072,10 +1233,51 @@ impl RenderFeature for Scene3d {
             }
             Ok(())
         });
+        let mut depth = depth;
         let mut color = color;
+        if !matches!(entry.mode, DebugView::None | DebugView::ObjectIds)
+            && let Some(pipelines) = self.pipelines
+            && let Some(&(_, pipeline)) =
+                pipelines.debug.iter().find(|(mode, _)| *mode == entry.mode)
+        {
+            let mut pass = graph.raster_pass("debug mesh");
+            color = pass.write_color(color, ColorLoad::Clear(LinearRgba::BLACK));
+            depth = pass.write_depth(depth, DepthLoad::Load);
+            pass.record(move |ctx, rp| {
+                let frame = ctx.data::<Frame3d>()?;
+                let missing = RenderError::missing_frame_data::<Frame3d>;
+                let draws = frame
+                    .views
+                    .iter()
+                    .take(frame.used)
+                    .find(|v| v.view == Some(index))
+                    .ok_or_else(missing)?;
+                let (group, offset) = ctx.view_bind_group();
+                rp.set_pipeline(pipeline);
+                rp.set_bind_group(0, group, &[offset]);
+                rp.set_bind_group(
+                    1,
+                    frame.scene_group.ok_or_else(missing)?,
+                    &[draws.scene_offset],
+                );
+                for batch in &draws.batches {
+                    rp.set_bind_group(2, batch.wire.unwrap_or(batch.material), &[]);
+                    rp.set_bind_group(3, ctx.draw_bind_group(), &[batch.offset]);
+                    if batch.wire.is_some() {
+                        rp.draw(0..batch.index_count, 0..batch.count);
+                    } else {
+                        rp.set_vertex_buffer(0, batch.vertices, 0, None);
+                        rp.set_index_buffer(batch.indices, batch.index_format, 0, None);
+                        rp.draw_indexed(0..batch.index_count, 0, 0..batch.count);
+                    }
+                }
+                Ok(())
+            });
+        }
+
         if let Some(ids) = ids {
             graph.set_slot::<SceneObjectIds>(ids);
-            if entry.id_view
+            if entry.mode == DebugView::ObjectIds
                 && let Some(pipelines) = self.pipelines
             {
                 // The object-id debug view replaces the lit image (DECISIONS.md #36).

@@ -28,6 +28,8 @@
 //! cargo run -p pragma_renderer --example views_pick -- --adapter warp --out target/views_pick
 //! ```
 //!
+//! `--diagnostics` cycles the perspective camera through three debug modes and checks one
+//! asynchronous HDR capture per mode. With `--out` it also saves raw RGBA16Float images.
 //! `--out DIR` writes screenshots (`DIR/<adapter>/shots/*.png`) and every frame resampled to
 //! 1120×630 for a video (`DIR/<adapter>/video/NNNN.png`); CI turns those into an MP4 and a GIF.
 // An example: small integer arithmetic, fixed arrays and pixel loops.
@@ -514,7 +516,7 @@ fn fnv(bytes: &[u8]) -> u64 {
     })
 }
 
-fn run(name: &str, workers: usize, out: Option<&Path>) -> Res<Run> {
+fn run(name: &str, workers: usize, out: Option<&Path>, diagnostics: bool) -> Res<Run> {
     let (_instance, adapter) = adapter(name)?;
     let gpu = adapter.info().backend != Backend::Null;
     let features: Vec<Box<dyn RenderFeature>> = vec![
@@ -630,6 +632,13 @@ fn run(name: &str, workers: usize, out: Option<&Path>) -> Res<Run> {
     let mut hovered: Option<u64> = None;
     let mut latency: Option<u64> = None;
     let mut selected: Option<u64> = None;
+    let modes = [
+        DebugView::Normals,
+        DebugView::Overdraw,
+        DebugView::Wireframe,
+    ];
+    let mut received = 0;
+    let mut timings = Vec::new();
     for frame in 0..FRAMES {
         let t = input.time() as f32;
         let mut commands = renderer.commands();
@@ -651,7 +660,20 @@ fn run(name: &str, workers: usize, out: Option<&Path>) -> Res<Run> {
                 Vec3::ONE,
             ),
         );
-        commands.update_camera(perspective, perspective_at(t));
+        let mut camera = perspective_at(t);
+        if diagnostics {
+            camera.debug_view = modes[(frame / 60) as usize];
+            if frame % 60 == 5 {
+                renderer.capture(pragma_renderer::core::ViewIndex(0))?;
+                if renderer
+                    .capture(pragma_renderer::core::ViewIndex(0))
+                    .is_ok()
+                {
+                    return Err("accepted duplicate capture".into());
+                }
+            }
+        }
+        commands.update_camera(perspective, camera);
         commands.update_camera(ids_camera, ids_at(t));
         // Slightly above the ground: coplanar with it, the grid would z-fight.
         commands.debug_grid(Grid {
@@ -700,7 +722,40 @@ fn run(name: &str, workers: usize, out: Option<&Path>) -> Res<Run> {
         )?;
         commands.set_ui(ui);
         renderer.apply(commands)?;
+        let start = std::time::Instant::now();
         let report = renderer.render(&pool, &input)?;
+        if frame >= 20 {
+            timings.push(start.elapsed().as_micros());
+        }
+        if diagnostics && let Some(image) = renderer.poll_capture() {
+            let image = image?;
+            if image.frame != received * 60 + 5
+                || image.pixels.len() != image.width as usize * image.height as usize * 8
+            {
+                return Err("wrong capture frame or extent".into());
+            }
+            if gpu
+                && !image
+                    .pixels
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .any(|p| p[..6].iter().any(|b| *b != 0))
+            {
+                return Err("empty capture".into());
+            }
+            if let Some(dir) = out {
+                std::fs::create_dir_all(dir)?;
+                std::fs::write(
+                    dir.join(format!(
+                        "{:?}-{}x{}.rgba16f",
+                        modes[received as usize], image.width, image.height
+                    )),
+                    image.pixels,
+                )?;
+            }
+            received += 1;
+        }
         if report.outcome != FrameOutcome::Presented
             && report.outcome != FrameOutcome::Skipped(SkipReason::Resized)
         {
@@ -797,6 +852,14 @@ fn run(name: &str, workers: usize, out: Option<&Path>) -> Res<Run> {
             return Err("no pick found an object".into());
         }
     }
+    if diagnostics && received != 3 {
+        return Err("missing capture".into());
+    }
+    timings.sort_unstable();
+    println!(
+        "render CPU median after warmup: {} us",
+        timings[timings.len() / 2]
+    );
     Ok(result)
 }
 
@@ -933,18 +996,21 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Res<()> {
 // -------------------------------------------------------------------------------------------
 
 struct Options {
+    diagnostics: bool,
     adapter: String,
     out: Option<PathBuf>,
 }
 
 fn options() -> Res<Options> {
     let mut options = Options {
+        diagnostics: false,
         adapter: "null".to_owned(),
         out: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--diagnostics" => options.diagnostics = true,
             "--adapter" => options.adapter = args.next().ok_or("--adapter needs a name")?,
             "--out" => options.out = Some(args.next().ok_or("--out needs a directory")?.into()),
             other => return Err(format!("unknown argument `{other}`").into()),
@@ -963,8 +1029,8 @@ fn main() -> ExitCode {
         );
         drop(adapter);
         let out = options.out.as_ref().map(|dir| dir.join(&options.adapter));
-        let one = run(&options.adapter, 1, out.as_deref())?;
-        let many = run(&options.adapter, 4, None)?;
+        let one = run(&options.adapter, 1, out.as_deref(), options.diagnostics)?;
+        let many = run(&options.adapter, 4, None, options.diagnostics)?;
         Ok((one, many))
     });
     match result {

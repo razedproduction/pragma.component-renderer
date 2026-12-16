@@ -29,13 +29,13 @@ of the core's pool and frame graph, so one engine has one scheduler.
 
 ## Status
 
-**0.0.1 — editor slices R1–R3.** The render core (renderer, render graph, features,
+**0.0.1 — editor slices R1–R3 and E4.** The render core (renderer, render graph, features,
 commands, assets, shaders, offscreen surfaces, views on render textures, the object-id target and
-asynchronous picking), the 3D slice (scene, cameras, a directional light, a simple lit material,
+asynchronous picking and HDR screenshots), the 3D slice (scene, cameras, a directional light, a simple lit material,
 the sky, debug lines and shapes, the infinite grid, primitive meshes, selection outlines, the
-object-id debug view) and the UI path (textured triangle lists with scissor rectangles after post,
+object-id, normals, overdraw and wireframe debug views) and the UI path (textured triangle lists with scissor rectangles after post,
 texture pages with partial updates) with their final API and simple internals, pulled ahead of
-M1–M4 for the editor (pragma.engine E1–E3). The headless `render_sim` example runs the whole frame
+M1–M4 for the editor (pragma.engine E1–E4). The headless `render_sim` example runs the whole frame
 on the null backend; `ui_path` (a UI layer over the scene) and `views_pick` (viewport panels on
 render textures, picking, outlines) render on WARP and lavapipe in CI, with images and videos. See the [roadmap](docs/roadmap.md) and the
 [architecture](docs/architecture.md).
@@ -121,3 +121,18 @@ GPU.
 ## License
 
 [MIT](LICENSE) © 2026 razed
+
+### Editor diagnostics (E4)
+
+Set a camera's `debug_view` to `DebugView::Normals`, `Overdraw` or `Wireframe`.
+The original depth and optional object IDs remain available for picking and outlines.
+Queue `renderer.capture(ViewIndex(0))?` before rendering the first view and call
+`renderer.poll_capture()` on later frames. The index follows view registration order,
+so keep that order stable until submission. One request may be outstanding, including
+an unread result. The limit is 16,777,216 pixels. The result holds the submitted frame
+number, dimensions and tightly packed linear RGBA16Float bytes before exposure and UI.
+Check for an error when the requested view has no rendered scene.
+
+Run `cargo run --release --example views_pick -- --adapter any --diagnostics --out target/e4`
+and `python tools/check_views.py target/e4/any` to check the three HDR images on a GPU.
+The example also compares picks, capture hashes and displayed pixels across worker counts.

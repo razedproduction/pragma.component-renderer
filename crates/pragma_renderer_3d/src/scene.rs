@@ -152,7 +152,7 @@ impl Exposure {
     }
 }
 
-/// What a camera's view shows instead of the lit scene (DECISIONS.md #36; more modes in E4).
+/// What a camera's view shows instead of the lit scene (DECISIONS.md #36).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum DebugView {
@@ -162,6 +162,12 @@ pub enum DebugView {
     /// The object-id target in false colors: every object id in its own color (a hash of the
     /// id), black where no pickable object was drawn. Gives the view an object-id target.
     ObjectIds,
+    /// World-space normals mapped from signed components to RGB.
+    Normals,
+    /// Add one eighth of white per front-facing fragment, ignoring depth.
+    Overdraw,
+    /// Visible triangle edges from screen-space barycentrics.
+    Wireframe,
 }
 
 /// What a camera shows where nothing was drawn.

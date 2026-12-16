@@ -6,6 +6,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- Editor E4 (decision #36). Per-camera world normals, additive overdraw and barycentric
+  wireframe, plus asynchronous HDR view screenshots via `Renderer::capture` and
+  `Renderer::poll_capture`. Run `views_pick --diagnostics` to exercise the three modes.
+
 - Editor slice R3 (stage E3 of pragma.engine, the editor), DECISIONS #57:
   - Views on render textures: `RenderTarget::Texture(TextureId)`, `RenderTextureDesc`,
     `RENDER_TEXTURE_FORMAT`, `SceneCommands::add_render_texture` and `resize_render_texture`
