@@ -1218,12 +1218,12 @@ fn upload_mesh(
     let vertices = device.create_buffer(&BufferDescriptor {
         label: Some("mesh vertices"),
         size: vertex_bytes.len() as u64,
-        usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+        usage: BufferUsages::VERTEX | BufferUsages::STORAGE | BufferUsages::COPY_DST,
     })?;
     let indices = match device.create_buffer(&BufferDescriptor {
         label: Some("mesh indices"),
         size: index_bytes.len() as u64,
-        usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
+        usage: BufferUsages::INDEX | BufferUsages::STORAGE | BufferUsages::COPY_DST,
     }) {
         Ok(indices) => indices,
         Err(err) => {

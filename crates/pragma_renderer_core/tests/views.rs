@@ -445,3 +445,33 @@ fn picking_keeps_capture_hashes_equal_across_workers() {
     };
     assert_eq!(run(1), run(4));
 }
+
+#[test]
+fn capture_recovers_from_missing_views_and_preserves_the_submitted_extent() {
+    use pragma_renderer_core::ViewIndex;
+    let mut world = World::new();
+    let texture = world.render_texture(17, 9);
+    world.views(vec![whole(RenderTarget::Texture(texture), false)]);
+    world.renderer.capture(ViewIndex(7)).unwrap();
+    assert!(world.renderer.capture(ViewIndex(0)).is_err());
+    let ordinary = world.frame().counters.passes;
+    assert!(world.renderer.poll_capture().unwrap().is_err());
+    world.renderer.capture(ViewIndex(0)).unwrap();
+    assert!(world.renderer.poll_capture().is_none());
+    assert_eq!(world.frame().counters.passes, ordinary + 1);
+    let next = world.render_texture(4, 4);
+    world.views(vec![whole(RenderTarget::Texture(next), true)]);
+    let image = (0..10)
+        .find_map(|_| {
+            world.frame();
+            world.renderer.poll_capture()
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (image.width, image.height, image.pixels.len()),
+        (17, 9, 17 * 9 * 8)
+    );
+    assert!(world.renderer.poll_capture().is_none());
+    world.renderer.capture(ViewIndex(0)).unwrap();
+}

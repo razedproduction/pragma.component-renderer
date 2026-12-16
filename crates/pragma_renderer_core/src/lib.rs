@@ -97,8 +97,8 @@ pub use pick::{OBJECT_ID_FORMAT, PickRequest, PickResult};
 /// The transform of every positioned object (DECISIONS.md #29): `pragma_math`'s.
 pub use pragma_math::LargeTransform;
 pub use renderer::{
-    OFFSCREEN_FORMAT, Renderer, RendererDescriptor, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT,
-    SurfaceDesc,
+    HdrImage, OFFSCREEN_FORMAT, Renderer, RendererDescriptor, SCENE_COLOR_FORMAT,
+    SCENE_DEPTH_FORMAT, SurfaceDesc,
 };
 pub use shader::{
     ComposedShader, FULLSCREEN_MODULE, ShaderError, ShaderLibrary, SourceMap, VIEW_MODULE,

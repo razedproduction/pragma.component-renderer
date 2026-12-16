@@ -319,6 +319,7 @@ pub struct Renderer {
     picks: Vec<QueuedPick>,
     /// Picks whose texel is being read back.
     in_flight: Vec<InFlightPick>,
+    screenshot: Option<Screenshot>,
     next_pick: u64,
     device: Device,
 }
@@ -419,6 +420,7 @@ impl Renderer {
             objects: ObjectTable::default(),
             picks: Vec::new(),
             in_flight: Vec::new(),
+            screenshot: None,
             next_pick: 0,
             device,
         };
@@ -854,6 +856,56 @@ impl Renderer {
         self.picks.len().saturating_add(self.in_flight.len())
     }
 
+    /// Queue the next submitted frame's HDR scene for a frame-local view index.
+    /// Call [`Self::poll_capture`] on subsequent frames. Only one request may be outstanding.
+    ///
+    /// # Errors
+    /// Returns an error if the previous request has not been consumed.
+    ///
+    /// ```
+    /// use pragma_renderer_core::{Renderer,RendererDescriptor,ViewIndex};
+    /// use pragma_renderer_core::pragma_rhi::{Instance,InstanceDescriptor};
+    /// let adapter=Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+    /// let mut renderer=Renderer::new(&adapter,&RendererDescriptor::default(),Vec::new())?;
+    /// renderer.capture(ViewIndex(0))?;
+    /// assert!(renderer.poll_capture().is_none());
+    /// # Ok::<(),Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn capture(&mut self, view: ViewIndex) -> Result<(), RenderError> {
+        if self.screenshot.is_some() {
+            return Err(RenderError::invalid("capture", "request pending"));
+        }
+        self.screenshot = Some(Screenshot::Queued(view));
+        Ok(())
+    }
+
+    /// Take the completed HDR image without waiting. Returns `None` while idle or pending,
+    /// and an error for an absent view, an oversized image or a failed transfer.
+    pub fn poll_capture(&mut self) -> Option<Result<HdrImage, RenderError>> {
+        let result = match self.screenshot.as_mut()? {
+            Screenshot::Queued(_) => return None,
+            Screenshot::Failed(_) => {
+                if let Some(Screenshot::Failed(err)) = self.screenshot.take() {
+                    return Some(Err(err));
+                } else {
+                    return None;
+                }
+            }
+            Screenshot::Reading(width, height, frame, readback) => self
+                .device
+                .poll_readback(readback)?
+                .map(|pixels| HdrImage {
+                    width: *width,
+                    height: *height,
+                    frame: *frame,
+                    pixels,
+                })
+                .map_err(RenderError::from),
+        };
+        self.screenshot = None;
+        Some(result)
+    }
+
     /// The texels of a render texture as the last frame that rendered it left them: rows of
     /// [`RENDER_TEXTURE_FORMAT`] texels (RGBA, sRGB-encoded), top row first, tightly packed.
     /// Waits for the GPU (a blocking readback for tools, tests and screenshots).
@@ -1083,6 +1135,29 @@ impl Renderer {
                 }
                 None => return Err(error.into()),
             }
+        }
+        if matches!(self.screenshot, Some(Screenshot::Queued(_))) {
+            self.screenshot = Some(
+                match plan.screenshot.and_then(|(id, w, h)| {
+                    Some((physical.get(id as usize).copied().flatten()?, w, h))
+                }) {
+                    None => Screenshot::Failed(RenderError::invalid(
+                        "capture",
+                        "missing scene or more than 16 megapixels",
+                    )),
+                    Some((texture, w, h)) => match self.device.read_texture_async(
+                        TexelCopyTextureInfo::new(texture),
+                        Extent3d {
+                            width: w,
+                            height: h,
+                            depth_or_array_layers: 1,
+                        },
+                    ) {
+                        Ok(readback) => Screenshot::Reading(w, h, input.frame(), readback),
+                        Err(err) => Screenshot::Failed(err.into()),
+                    },
+                },
+            );
         }
         self.start_picks(&plan, &physical, input, report);
         for (id, _) in acquired.drain(..) {
@@ -1467,6 +1542,7 @@ impl Renderer {
                 },
             });
         }
+        let mut screenshot = None;
         let mut reads: Vec<PickRead> = Vec::new();
         for (ordinal, frame_target) in (0u32..).zip(&targets) {
             let pipeline = self
@@ -1557,6 +1633,16 @@ impl Renderer {
                         Ok(())
                     });
                 }
+                if matches!(self.screenshot, Some(Screenshot::Queued(index)) if index == view.index())
+                    && let Ok(scene) = graph.slot::<SceneColor>()
+                    && scene.version() > 0
+                    && u64::from(width).saturating_mul(u64::from(height)) <= 16_777_216
+                {
+                    let mut pass = graph.transfer_pass("capture");
+                    pass.copy_from_texture(scene);
+                    pass.side_effects();
+                    screenshot = Some((scene.index, width, height));
+                }
                 // Picks on this view read their texel once the frame is submitted.
                 if picked
                     && let Ok(ids) = graph.slot::<SceneObjectIds>()
@@ -1605,7 +1691,14 @@ impl Renderer {
         }
         self.table.insert(output);
         Ok(match graph.compile_attributed() {
-            Ok(graph) => Ok((graph, PickPlan { reads, ..plan })),
+            Ok(graph) => Ok((
+                graph,
+                PickPlan {
+                    screenshot,
+                    reads,
+                    ..plan
+                },
+            )),
             Err((error, Some(feature))) => Err(FeatureFailure {
                 feature,
                 pass: None,
@@ -1951,6 +2044,7 @@ struct PickRead {
 struct PickPlan {
     assigned: Vec<(QueuedPick, Option<ViewIndex>)>,
     reads: Vec<PickRead>,
+    screenshot: Option<(u32, u32, u32)>,
 }
 
 impl PickPlan {
@@ -2094,4 +2188,22 @@ fn record_pass(
             }
         }
     }
+}
+
+/// A view's linear HDR scene before the output transform and surface overlays.
+#[derive(Debug)]
+pub struct HdrImage {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Submitted input frame.
+    pub frame: u64,
+    /// Tightly packed RGBA16Float rows, top first.
+    pub pixels: Vec<u8>,
+}
+enum Screenshot {
+    Queued(ViewIndex),
+    Reading(u32, u32, u64, pragma_rhi::PendingReadback),
+    Failed(RenderError),
 }
