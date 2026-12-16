@@ -24,7 +24,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 done in pragma.component-rhi first, as a minor release, before the milestone that uses it.
 
 **Editor first.** The ecosystem's first goal is a minimal working editor (pragma.engine `docs/roadmap.md`).
-The renderer's part is the [editor slice](#editor-slice) R1–R3, pulled ahead of the milestone
+The renderer's part is the [editor slice](#editor-slice) R1–R3 and E4, pulled ahead of the milestone
 order: the designed public API with simpler internals, and none of the breadth of M3–M6.
 
 ---
@@ -217,7 +217,7 @@ order: the designed public API with simpler internals, and none of the breadth o
 
 ## Editor slice
 
-Stages E1–E3 of pragma.engine `docs/roadmap.md`. Each item is the named milestone's item, done
+Stages E1–E4 of pragma.engine `docs/roadmap.md`. Each item is the named milestone's item, done
 earlier; the milestone stays open until its remaining items land.
 
 **R1 (E1, the sandbox)** ✅ (DECISIONS #53, #54)
@@ -252,7 +252,49 @@ earlier; the milestone stays open until its remaining items land.
 - [x] Selection outlines from the object-id target; the object-id debug view
 - [x] `views_pick` on WARP and lavapipe in CI with images and a video; `render_sim` with a render
       texture, outlines and picks
-- [ ] Later (E4): the other debug view modes, asynchronous screenshots
+**E4 (editor diagnostics, DECISIONS #36)**
+- [x] Per-camera normals, overdraw and barycentric wireframe with picking and outlines
+- [x] Asynchronous HDR scene screenshots by view
+
+#### Cloud review for Claude (2026-12-16)
+
+- Review [5497e5e through e5824ec](https://github.com/razedproduction/pragma.component-renderer/compare/5497e5efbab9e6c64d8eea972bd752c35ff39eb9...e5824ec812ba240d4e0041195ae4c5c652b720c3)
+  on `codex/renderer-e4`. Core capture and mesh buffer usage in a440c2f, diagnostics,
+  example and image checks in e5824ec. No new dependencies, unsafe sites or engine changes.
+- Public API adds `DebugView::{Normals, Overdraw, Wireframe}`, `Renderer::capture(ViewIndex)`,
+  `Renderer::poll_capture` and `HdrImage`. One outstanding request with explicit backpressure,
+  at most 16,777,216 pixels (128 MiB of tightly packed RGBA16Float). The next submitted
+  frame resolves the registration index. Polling consumes success or failure. No UI, file
+  encoding or blocking read in this API. Null tests cover duplicate requests, missing
+  views, recovery, odd row widths, changed extent, single consumption and graph pass count.
+- Engine E4 names these three modes. Material channels, mip level, cluster lighting,
+  shadow atlas/cascades and LOD remain in the broader #36 plan. Occlusion is M6.
+  Existing object IDs remain available. No change to M3 completion or replay scope.
+- Windows checks passed: fmt, workspace all-target/all-feature Clippy with warnings denied,
+  all-feature workspace tests and docs, cargo-hack each-feature Clippy, Rust 1.88 all-target
+  tests and doctests, cargo deny and workspace audit (warnings), render_sim and ui_path.
+- Vulkan GTX 650, release `views_pick --adapter any --diagnostics --out target/shots`:
+  180 frames matched across 1 and 4 workers including pixels, capture hashes and 177 picks
+  (135 hits). `python tools/check_views.py target/shots/any` checked ground normals,
+  additive coverage (4912 and 9824 before exposure), and sparse edges after resizing.
+  Perspective interpolation fixes a filled ground triangle crossing the near plane.
+  WARP and lavapipe were not run locally.
+- Ordinary release views_pick passed on null and Vulkan. Two paired GPU runs in
+  R3/E4/E4/R3 order matched all 360 frame records across revisions (passes, draws,
+  picks, selection, capture and pixel hashes). No baseline change. Median wall time
+  around render only, excluding surface reads, frames 20–179, in microseconds for
+  1/4 workers: R3 1215/1168, E4 1170/1110, E4 1151/1166, R3 1153/1139. Same timer
+  added to an archived R3 checkout. Small run-to-run fluctuations in both directions.
+  These are CPU call timings on one machine, with no GPU timestamps or startup
+  measurements. No additional ordinary passes or draws.
+- Review questions: Is a frame-local view index sufficient for editor integrations that
+  reorder cameras? Should later work expose a stable camera selector or a post-UI output?
+  Check the 32-byte vertex, u32 index and 128-byte instance contracts when changing
+  mesh packing. Wireframe requires whole mesh buffers to fit storage binding limits.
+  Overdraw counts front-facing opaque mesh fragments only. Diagnostic passes replay
+  geometry and preserve the original ID/depth pass. Debug shapes and outlines can
+  overlay their colors. Startup creates three extra pipelines, and mesh buffers have
+  storage usage even with diagnostics off.
 
 ## After 1.0
 
