@@ -10,9 +10,9 @@
 //! - **The render graph** ([`RenderGraphBuilder`]): raster, compute and transfer passes over
 //!   versioned virtual textures and buffers; ordering and lifetimes derived from the versions,
 //!   validation with typed [`RenderGraphError`]s, culling of passes nothing consumes, imported
-//!   resources, DOT and Mermaid export (DECISIONS.md #12). Built and validated every frame,
-//!   recorded in order. Transient storage is reused across disjoint lifetimes and frames.
-//!   Shape caching and parallel recording remain open in M1.
+//!   history resources, DOT and Mermaid export (DECISIONS.md #12). Declarations are refreshed
+//!   each frame. Cached schedules record in parallel and submit in registration order.
+//!   Transient storage is reused across disjoint lifetimes and frames.
 //! - **Render features** ([`RenderFeature`]): the extension point; features meet on blackboard
 //!   [`Slot`]s ([`SceneColor`], [`SceneDepth`], [`Output`]) and the bind group convention
 //!   ([`gpu::group`]), with criticality and quarantine (DECISIONS.md #13, #15).
@@ -83,8 +83,8 @@ pub use feature::{
     Criticality, ExtractContext, InitContext, OverlayTarget, PrepareContext, RenderFeature,
 };
 pub use frame::{
-    FrameCounters, FrameInput, FrameOutcome, FrameReport, MAX_WARNINGS, RenderWarning, SkipReason,
-    SurfaceOutcome,
+    FrameCounters, FrameInput, FrameOutcome, FrameReport, MAX_WARNINGS, ProfileSink,
+    RenderSettings, RenderWarning, SkipReason, SurfaceOutcome,
 };
 pub use gpu::{BindLayouts, ByteWriter, DRAW_WINDOW, FrameTable, Ring, RingAlloc, RingUse};
 pub use graph::{

@@ -1,10 +1,9 @@
 //! The render graph: passes over versioned virtual resources (DECISIONS.md #12).
 //!
-//! The graph is built and validated every frame. Passes record in registration order.
+//! Declarations are refreshed every frame. Matching shapes reuse the compiler result.
 //! Transients with matching descriptors and usage flags may share physical storage after
 //! their last live pass. Declare every access and initialize the contents you will read.
-//! Physical handles are valid only for the declaring pass. Shape caching and parallel
-//! recording remain open in M1.
+//! Physical handles are valid only for the declaring pass. Recording can overlap. Submission follows registration order.
 
 use std::any::TypeId;
 use std::fmt::Write as _;
@@ -37,6 +36,13 @@ use crate::{FrameInput, FrameTable, LinearRgba, RenderError, ViewDesc, ViewIndex
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum RenderGraphError {
+    /// History requires a dedicated pair of distinct matching views.
+    #[error("incompatible or repeated history pair for `{resource}`")]
+    #[non_exhaustive]
+    InvalidHistory {
+        /// History name.
+        resource: &'static str,
+    },
     /// A pass named a version of a resource that a later write has already superseded.
     #[error("pass `{pass}` uses a stale version of `{resource}` (another pass wrote it since)")]
     #[non_exhaustive]
@@ -417,6 +423,8 @@ pub(crate) struct BufferResource {
 /// # Ok::<(), pragma_renderer_core::RenderGraphError>(())
 /// ```
 pub struct RenderGraphBuilder {
+    pub(crate) previous: Vec<([TextureView; 2], TextureView)>,
+    histories: Vec<([TextureView; 2], GraphTexture)>,
     pub(crate) textures: Vec<TextureResource>,
     pub(crate) buffers: Vec<BufferResource>,
     pub(crate) passes: Vec<PassDecl>,
@@ -452,6 +460,8 @@ impl RenderGraphBuilder {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            previous: Vec::new(),
+            histories: Vec::new(),
             textures: Vec::new(),
             buffers: Vec::new(),
             passes: Vec::new(),
@@ -512,6 +522,63 @@ impl RenderGraphBuilder {
     /// contents are version 1. Writing an imported texture keeps a pass from being culled.
     pub fn import_texture(&mut self, name: &'static str, texture: ImportedTexture) -> GraphTexture {
         self.push_texture(name, texture.desc, Origin::Imported(texture))
+    }
+
+    /// Imports a feature-owned pair of persistent textures, in a stable order.
+    /// Returns the last submitted image (if present) and an uninitialized output.
+    /// Use dedicated, non-aliasing textures per view. Replacing the pair resets history.
+    /// Skipped submissions never rotate it. Omitting the pair from a submission resets it.
+    ///
+    /// # Errors
+    /// The two views must be distinct, have matching descriptors and usages,
+    /// and belong to just one history in this graph.
+    pub fn history_texture(
+        &mut self,
+        name: &'static str,
+        [a, b]: [ImportedTexture; 2],
+    ) -> Result<(Option<GraphTexture>, GraphTexture), RenderGraphError> {
+        let key = [a.view, b.view];
+        if a.view == b.view
+            || a.desc != b.desc
+            || a.usage != b.usage
+            || self
+                .histories
+                .iter()
+                .any(|(pair, _)| pair.iter().any(|v| key.contains(v)))
+        {
+            return Err(RenderGraphError::InvalidHistory { resource: name });
+        }
+        let prior = self
+            .previous
+            .iter()
+            .find(|(pair, _)| *pair == key)
+            .map(|(_, view)| *view);
+        let (old, new) = if prior == Some(a.view) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let previous = prior.map(|_| self.import_texture(name, old));
+        let mut output = self.import_texture(name, new);
+        // Keep imported writes live but disallow reading stale contents before initialization.
+        if let Some(t) = self.textures.get_mut(output.index as usize) {
+            t.current = 0;
+            output.version = 0;
+        }
+        self.histories.push((key, output));
+        Ok((previous, output))
+    }
+
+    pub(crate) fn submitted_histories(
+        &self,
+    ) -> impl Iterator<Item = ([TextureView; 2], TextureView)> + '_ {
+        self.histories.iter().filter_map(|&(key, output)| {
+            let t = self.textures.get(output.index as usize)?;
+            match t.origin {
+                Origin::Imported(image) if t.current > 0 => Some((key, image.view)),
+                _ => None,
+            }
+        })
     }
 
     fn push_texture(
@@ -598,6 +665,20 @@ impl RenderGraphBuilder {
             .find(|(id, _, _)| *id == TypeId::of::<S>())
             .map(|(_, _, texture)| *texture)
             .ok_or(RenderGraphError::MissingSlot { slot: S::NAME })
+    }
+
+    /// Resolves an optional producer's slot or lazily installs a neutral resource.
+    /// The fallback is shared by subsequent consumers in the same view.
+    pub fn slot_or_insert_with<S: Slot>(
+        &mut self,
+        fallback: impl FnOnce(&mut Self) -> GraphTexture,
+    ) -> GraphTexture {
+        if let Ok(value) = self.slot::<S>() {
+            return value;
+        }
+        let value = fallback(self);
+        self.set_slot::<S>(value);
+        value
     }
 
     /// Sets slot `S` to `texture`, usually the version a pass just wrote.

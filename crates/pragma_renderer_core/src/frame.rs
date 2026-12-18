@@ -22,13 +22,19 @@ pub struct FrameInput {
     frame: u64,
     time: f64,
     delta: f32,
+    decisions: Option<u64>,
 }
 
 impl FrameInput {
     /// Frame `frame` at `time` seconds, `delta` seconds after the previous one.
     #[must_use]
     pub const fn new(frame: u64, time: f64, delta: f32) -> Self {
-        Self { frame, time, delta }
+        Self {
+            frame,
+            time,
+            delta,
+            decisions: None,
+        }
     }
 
     /// Frame `frame` of a fixed clock of `delta` seconds per frame.
@@ -262,5 +268,90 @@ impl FrameReport {
     #[must_use]
     pub fn presented(&self) -> bool {
         self.outcome == FrameOutcome::Presented
+    }
+}
+
+impl FrameInput {
+    /// Seed for an effect instance and this frame, independent of pool scheduling.
+    #[must_use]
+    pub fn seed(&self, instance: u64) -> u64 {
+        let mut hash = crate::capture::Fnv::new();
+        hash.u64(instance);
+        hash.u64(self.frame);
+        hash.finish()
+    }
+
+    /// Attaches engine-defined decision bits (for example a quantized quality step).
+    /// Record the value with the frame and supply it unchanged on replay. The next
+    /// frame starts without decisions.
+    #[must_use]
+    pub const fn with_decisions(mut self, bits: u64) -> Self {
+        self.decisions = Some(bits);
+        self
+    }
+
+    /// Measured choices supplied by the engine for this frame.
+    #[must_use]
+    pub const fn decisions(&self) -> Option<u64> {
+        self.decisions
+    }
+}
+
+/// Feature-specific settings, keyed by their concrete type.
+///
+/// ```
+/// use pragma_renderer_core::RenderSettings;
+/// struct Shadows(u32);
+/// let mut settings=RenderSettings::default();
+/// settings.set(Shadows(4));
+/// assert_eq!(settings.get::<Shadows>().unwrap().0,4);
+/// ```
+#[derive(Default, Debug)]
+pub struct RenderSettings(crate::FrameTable);
+impl RenderSettings {
+    /// Replaces the settings of one feature. Use a distinct type per feature.
+    pub fn set<T: Send + Sync + 'static>(&mut self, value: T) {
+        self.0.insert(value);
+    }
+    /// Returns the configured value, or None to use the feature default.
+    #[must_use]
+    pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.0.get()
+    }
+}
+
+/// Receives synchronous scope events on the thread doing the work.
+/// Passes may overlap on different workers. Implementations should never block.
+///
+/// ```
+/// use pragma_renderer_core::ProfileSink;
+/// struct Log;
+/// impl ProfileSink for Log {
+///     fn begin(&self,name:&'static str){println!("enter {name}");}
+///     fn end(&self,name:&'static str){println!("leave {name}");}
+/// }
+/// ```
+pub trait ProfileSink: Send + Sync + 'static {
+    /// Enters a named scope.
+    fn begin(&self, name: &'static str);
+    /// Leaves the matching scope, including on an error path.
+    fn end(&self, name: &'static str);
+}
+
+pub(crate) type Sink = Option<std::sync::Arc<dyn ProfileSink>>;
+pub(crate) struct Scope(Sink, &'static str);
+impl Scope {
+    pub(crate) fn new(sink: &Sink, name: &'static str) -> Self {
+        if let Some(s) = sink {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.begin(name)));
+        }
+        Self(sink.clone(), name)
+    }
+}
+impl Drop for Scope {
+    fn drop(&mut self) {
+        if let Some(s) = &self.0 {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.end(self.1)));
+        }
     }
 }

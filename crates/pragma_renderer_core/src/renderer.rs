@@ -22,6 +22,7 @@ use crate::assets::{ApplyStats, AssetCommand};
 use crate::capture::Fnv;
 use crate::commands::Queues;
 use crate::feature::TargetInfo;
+use crate::frame::{Scope, Sink};
 use crate::gpu::RingSlot;
 use crate::graph::{
     ColorLoad, DepthLoad, GraphBinding, ImportedTexture, Origin, PassContext, PassKind, Recorder,
@@ -305,6 +306,9 @@ pub struct Renderer {
     view_offsets: Vec<u32>,
     targets: Vec<TargetInfo>,
     surfaces: IdTable<SurfaceId, SurfaceEntry>,
+    settings: crate::RenderSettings,
+    sink: Sink,
+    history: Vec<([TextureView; 2], TextureView)>,
     plans: Vec<Compiled>,
     pooled_textures: Vec<PooledTexture>,
     pooled_buffers: Vec<PooledBuffer>,
@@ -366,6 +370,23 @@ fn rhi_color(color: crate::LinearRgba) -> Color {
 }
 
 impl Renderer {
+    /// Installs a settings snapshot for subsequent frames.
+    ///
+    /// # Errors
+    /// Any feature can reject the update. The previous settings remain active.
+    pub fn apply_settings(&mut self, settings: crate::RenderSettings) -> Result<(), RenderError> {
+        for slot in &self.features {
+            guarded(|| slot.feature.validate_settings(&settings))?;
+        }
+        self.settings = settings;
+        Ok(())
+    }
+
+    /// Registers an observer or disables scope events with None.
+    pub fn set_profile_sink(&mut self, sink: Option<std::sync::Arc<dyn crate::ProfileSink>>) {
+        self.sink = sink;
+    }
+
     /// Creates the device on `adapter`, the renderer's shared GPU objects, and initializes
     /// `features` in order.
     ///
@@ -410,6 +431,9 @@ impl Renderer {
             view_offsets: Vec::new(),
             targets: Vec::new(),
             surfaces: IdTable::new(),
+            settings: Default::default(),
+            sink: None,
+            history: Vec::new(),
             plans: Vec::new(),
             pooled_textures: Vec::new(),
             pooled_buffers: Vec::new(),
@@ -518,6 +542,7 @@ impl Renderer {
             layouts: &self.layouts,
             assets: &self.assets,
         };
+        let _feature = Scope::new(&self.sink, slot.name);
         let feature = &mut slot.feature;
         guarded(|| feature.init(&mut cx))?;
         slot.quarantine = None;
@@ -1021,11 +1046,16 @@ impl Renderer {
         pool: &ThreadPool,
         input: &FrameInput,
     ) -> Result<FrameReport, RenderError> {
+        let _frame = Scope::new(&self.sink, "frame");
         let mut report = FrameReport::new(input.frame());
         let mut capture = Fnv::new();
         capture.u64(input.frame());
         capture.u64(input.time().to_bits());
         capture.u32(input.delta().to_bits());
+        if let Some(bits) = input.decisions() {
+            capture.str("decisions");
+            capture.u64(bits);
+        }
         let frame = self.device.begin_frame()?;
         self.frames = self.frames.wrapping_add(1);
         self.poll_picks(&mut report);
@@ -1045,6 +1075,7 @@ impl Renderer {
         let ended = self.device.end_frame();
         result?;
         ended?;
+        let _report = Scope::new(&self.sink, "report");
         for slot in &self.features {
             if slot.quarantine.is_some() && !report.quarantined.contains(&slot.name) {
                 report.quarantined.push(slot.name);
@@ -1063,9 +1094,18 @@ impl Renderer {
         capture: &mut Fnv,
         acquired: &mut Vec<(SurfaceId, TextureView)>,
     ) -> Result<(), RenderError> {
-        self.extract(report, capture)?;
-        self.prepare(frame, input, report, capture)?;
-        self.acquire(report, acquired)?;
+        {
+            let _stage = Scope::new(&self.sink, "extract");
+            self.extract(report, capture)?;
+        }
+        {
+            let _stage = Scope::new(&self.sink, "prepare");
+            self.prepare(frame, input, report, capture)?;
+        }
+        {
+            let _stage = Scope::new(&self.sink, "acquire");
+            self.acquire(report, acquired)?;
+        }
         let textures = self
             .views
             .iter()
@@ -1082,6 +1122,7 @@ impl Renderer {
         }
         // Build and compile; a failing optional feature is quarantined and the graph rebuilt
         // without it.
+        let graph_scope = Scope::new(&self.sink, "graph");
         let mut attempts = self.features.len().saturating_add(1);
         let (mut compiled, plan) = loop {
             match self.build_graph(acquired)? {
@@ -1107,6 +1148,8 @@ impl Renderer {
                 capture.str(&pass_label(pass));
             }
         }
+        drop(graph_scope);
+        let recording = Scope::new(&self.sink, "record");
         let (buffers, physical) = match self.record(pool, frame, input, &mut compiled)? {
             Ok(recorded) => recorded,
             Err(failure) => {
@@ -1114,6 +1157,8 @@ impl Renderer {
                 return self.skip_acquired(acquired, report, SkipReason::FeatureFailed);
             }
         };
+        drop(recording);
+        let _submit = Scope::new(&self.sink, "submit");
         for pass in &mut compiled.graph.builder.passes {
             pass.recorder = Recorder::None;
         }
@@ -1151,6 +1196,8 @@ impl Renderer {
                 None => return Err(error.into()),
             }
         }
+        self.history.clear();
+        self.history.extend(graph.builder.submitted_histories());
         if matches!(self.screenshot, Some(Screenshot::Queued(_))) {
             self.screenshot = Some(
                 match plan.screenshot.and_then(|(id, w, h)| {
@@ -1294,6 +1341,7 @@ impl Renderer {
                     capture,
                     feature: slot.name,
                 };
+                let _feature = Scope::new(&self.sink, slot.name);
                 let feature = &mut slot.feature;
                 guarded(|| feature.extract(&mut cx))
             };
@@ -1353,6 +1401,7 @@ impl Renderer {
             }
             let result = {
                 let mut cx = PrepareContext {
+                    settings: &self.settings,
                     device: &mut self.device,
                     frame,
                     input,
@@ -1367,6 +1416,7 @@ impl Renderer {
                     capture,
                     feature: slot.name,
                 };
+                let _feature = Scope::new(&self.sink, slot.name);
                 let feature = &mut slot.feature;
                 guarded(|| feature.prepare(&mut cx))
             };
@@ -1511,6 +1561,7 @@ impl Renderer {
         acquired: &[(SurfaceId, TextureView)],
     ) -> Result<Result<(Compiled, PickPlan), FeatureFailure>, RenderError> {
         let mut graph = RenderGraphBuilder::new();
+        graph.previous.clone_from(&self.history);
         let mut output = self.table.remove::<OutputFrame>().unwrap_or_default();
         output.pipelines.clear();
         let output_layout = self.output.layout;
@@ -1610,6 +1661,7 @@ impl Renderer {
                         continue;
                     }
                     graph.set_feature(Some(index));
+                    let _feature = Scope::new(&self.sink, slot.name);
                     let feature = &slot.feature;
                     if let Err(error) = guarded(|| feature.build(&mut graph, view)) {
                         self.table.insert(output);
@@ -1695,6 +1747,7 @@ impl Renderer {
                     continue;
                 }
                 graph.set_feature(Some(index));
+                let _feature = Scope::new(&self.sink, slot.name);
                 let feature = &slot.feature;
                 if let Err(error) = guarded(|| feature.build_overlay(&mut graph, &overlay)) {
                     self.table.insert(output);
@@ -1842,6 +1895,7 @@ impl Renderer {
         }
         let mut resources = pragma_rhi::pragma_core::graph::Resources::new();
         resources.insert(RecordingFrame {
+            sink: self.sink.clone(),
             passes: std::mem::take(&mut graph.builder.passes),
             table: std::mem::take(&mut self.table),
             views: std::mem::take(&mut self.views),
@@ -2326,6 +2380,7 @@ impl Compiled {
 }
 
 struct RecordingFrame {
+    sink: Sink,
     passes: Vec<crate::graph::PassDecl>,
     views: Vec<ViewDesc>,
     offsets: Vec<u32>,
@@ -2349,6 +2404,7 @@ impl RecordingFrame {
             .passes
             .get(index)
             .ok_or(RenderError::invalid("graph", "missing pass"))?;
+        let _pass = Scope::new(&self.sink, pass.name);
         let ctx = PassContext {
             pass,
             view: pass.view.and_then(|v| self.views.get(v.0 as usize)),

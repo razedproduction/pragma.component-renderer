@@ -71,6 +71,14 @@ pub trait RenderFeature: Send + 'static {
     /// [`Renderer::retry_feature`]: crate::Renderer::retry_feature
     fn name(&self) -> &'static str;
 
+    /// Checks a proposed settings snapshot before the renderer installs it.
+    ///
+    /// # Errors
+    /// Reject unsupported values with a feature-specific diagnostic.
+    fn validate_settings(&self, _settings: &crate::RenderSettings) -> Result<(), RenderError> {
+        Ok(())
+    }
+
     /// Whether a failure fails the frame or quarantines the feature.
     fn criticality(&self) -> Criticality;
 
@@ -274,6 +282,7 @@ impl ExtractContext<'_> {
 pub struct PrepareContext<'a> {
     pub(crate) device: &'a mut Device,
     pub(crate) frame: FrameInfo,
+    pub(crate) settings: &'a crate::RenderSettings,
     pub(crate) input: &'a FrameInput,
     pub(crate) assets: &'a Assets,
     pub(crate) layouts: &'a BindLayouts,
@@ -288,6 +297,12 @@ pub struct PrepareContext<'a> {
 }
 
 impl PrepareContext<'_> {
+    /// Typed configuration active for the whole frame.
+    #[must_use]
+    pub const fn settings(&self) -> &crate::RenderSettings {
+        self.settings
+    }
+
     /// The device: persistent GPU data (feature-owned uniform buffers, bind groups).
     pub fn device(&mut self) -> &mut Device {
         self.device

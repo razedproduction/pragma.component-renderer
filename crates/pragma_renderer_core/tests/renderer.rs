@@ -70,8 +70,20 @@ impl RenderFeature for Probe {
         }
         Ok(())
     }
+    fn validate_settings(
+        &self,
+        settings: &pragma_renderer_core::RenderSettings,
+    ) -> Result<(), RenderError> {
+        if settings.get::<u32>() == Some(&0) {
+            return Err(RenderError::invalid("probe", "zero"));
+        }
+        Ok(())
+    }
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        self.prepared.fetch_add(1, Ordering::SeqCst);
+        self.prepared.fetch_add(
+            cx.settings().get::<u32>().copied().unwrap_or(1),
+            Ordering::SeqCst,
+        );
         if self.fault == Fault::PrepareError {
             return Err(RenderError::invalid("probe", "fails on purpose"));
         }
@@ -818,4 +830,135 @@ fn transient_intervals_reuse_only_after_last_use_and_evict_after_idle_frames() {
     assert_eq!(seen[..3], seen[3..6]);
     assert_ne!(seen[0].0, seen[6].0);
     assert_ne!(seen[0].1, seen[6].1);
+}
+
+#[test]
+fn settings_are_atomic_and_profiling_is_observational() {
+    use pragma_renderer_core::{ProfileSink, RenderSettings};
+    #[derive(Default)]
+    struct Events(std::sync::Mutex<Vec<(&'static str, bool)>>);
+    impl ProfileSink for Events {
+        fn begin(&self, n: &'static str) {
+            self.0.lock().unwrap().push((n, true));
+        }
+        fn end(&self, n: &'static str) {
+            self.0.lock().unwrap().push((n, false));
+        }
+    }
+    let (mut world, count) = with_probe(Fault::None, Criticality::Essential);
+    world.surface(16, 8);
+    let mut settings = RenderSettings::default();
+    settings.set(3u32);
+    world.renderer.apply_settings(settings).unwrap();
+    let mut bad = RenderSettings::default();
+    bad.set(0u32);
+    assert!(world.renderer.apply_settings(bad).is_err());
+    let input = world.input.with_decisions(42);
+    assert_ne!(input.seed(1), input.seed(2));
+    assert_ne!(input.seed(1), input.next(0.1).seed(1));
+    assert_eq!(input.next(0.1).decisions(), None);
+    let events = Arc::new(Events::default());
+    world.renderer.set_profile_sink(Some(events.clone()));
+    let first = world.renderer.render(&world.pool, &input).unwrap();
+    world.renderer.set_profile_sink(None);
+    let second = world.renderer.render(&world.pool, &input).unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 6);
+    assert_eq!(first.capture_hash, second.capture_hash);
+    assert_ne!(first.capture_hash, world.frame().unwrap().capture_hash);
+    let log = events.0.lock().unwrap();
+    assert_eq!(log.first(), Some(&("frame", true)));
+    assert_eq!(log.last(), Some(&("frame", false)));
+    for name in [
+        "frame", "prepare", "graph", "record", "probe", "output", "submit", "report",
+    ] {
+        let begins = log.iter().filter(|&&e| e == (name, true)).count();
+        assert!(begins > 0);
+        assert_eq!(begins, log.iter().filter(|&&e| e == (name, false)).count());
+    }
+}
+
+#[derive(Default)]
+struct Temporal(Option<[pragma_renderer_core::ImportedTexture; 2]>);
+impl RenderFeature for Temporal {
+    fn name(&self) -> &'static str {
+        "temporal"
+    }
+    fn criticality(&self) -> Criticality {
+        Criticality::Essential
+    }
+    fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        use pragma_renderer_core::{ImportedTexture, TextureDesc, pragma_rhi::*};
+        let mut make = || -> Result<ImportedTexture, RenderError> {
+            let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
+            let format = TextureFormat::Rgba8Unorm;
+            let t = cx.device().create_texture(&TextureDescriptor {
+                size: Extent3d {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                usage,
+                format,
+                ..Default::default()
+            })?;
+            let view = cx.device().create_texture_view(t, &Default::default())?;
+            Ok(ImportedTexture {
+                view,
+                desc: TextureDesc::new(4, 4, format),
+                usage,
+            })
+        };
+        self.0 = Some([make()?, make()?]);
+        Ok(())
+    }
+    fn prepare(&mut self, _: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn build(&self, g: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+        struct Optional;
+        impl pragma_renderer_core::Slot for Optional {
+            const NAME: &'static str = "optional";
+        }
+        let pair = self.0.unwrap();
+        assert!(g.history_texture("bad", [pair[0]; 2]).is_err());
+        let (old, new) = g.history_texture("color", pair)?;
+        let fallback = g.slot_or_insert_with::<Optional>(|_| new);
+        assert_eq!(
+            fallback,
+            g.slot_or_insert_with::<Optional>(|_| panic!("duplicate fallback"))
+        );
+        let mut pass = g.raster_pass("accumulate");
+        if let Some(old) = old {
+            pass.sample(old);
+        }
+        let dst = pass.write_color(new, ColorLoad::Clear(Default::default()));
+        pass.record(move |ctx, _| {
+            // Frame 1 was skipped. The first submitted image remains the source.
+            let i = usize::from(ctx.input().frame() == 2 || ctx.input().frame() == 4);
+            assert_eq!(ctx.texture(dst)?, pair[i].view);
+            assert_eq!(old.is_some(), ctx.input().frame() != 0);
+            if let Some(old) = old {
+                assert_eq!(ctx.texture(old)?, pair[1 - i].view);
+            }
+            Ok(())
+        });
+        Ok(())
+    }
+}
+
+#[test]
+fn history_rotates_on_submission_and_rebinds_cached_views() {
+    let mut world =
+        World::new(vec![Box::new(Viewer(None)), Box::new(Temporal::default())]).unwrap();
+    let id = world.surface(16, 8);
+    assert!(world.frame().unwrap().presented());
+    null_surface(&mut world, id)
+        .simulate_surface_loss()
+        .unwrap();
+    assert!(!world.frame().unwrap().presented());
+    for hit in [false, true, true] {
+        let report = world.frame().unwrap();
+        assert!(report.presented());
+        assert_eq!(report.counters.graph_cache_hit, hit);
+    }
 }
