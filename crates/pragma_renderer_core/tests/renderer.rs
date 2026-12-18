@@ -687,3 +687,128 @@ fn primitive_meshes_are_valid_and_reject_bad_parameters() {
     assert!(MeshData::sphere(-1.0, 8, 4).is_err());
     assert!(MeshData::plane(Vec2::new(1.0, f32::INFINITY)).is_err());
 }
+
+type PhysicalPair = (
+    pragma_renderer_core::pragma_rhi::TextureView,
+    pragma_renderer_core::pragma_rhi::Buffer,
+);
+
+#[derive(Default)]
+struct PoolProbe {
+    active: std::sync::atomic::AtomicBool,
+    seen: std::sync::Mutex<Vec<PhysicalPair>>,
+}
+
+struct Scratch(Arc<PoolProbe>);
+
+impl RenderFeature for Scratch {
+    fn name(&self) -> &'static str {
+        "scratch"
+    }
+    fn criticality(&self) -> Criticality {
+        Criticality::Essential
+    }
+    fn init(&mut self, _: &mut InitContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn prepare(&mut self, _: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+
+    fn build(&self, graph: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+        use pragma_renderer_core::{BufferDesc, TextureDesc, pragma_rhi::TextureFormat};
+        if !self.0.active.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let mut pair = |name| {
+            (
+                graph.create_texture(name, TextureDesc::new(4, 4, TextureFormat::Rgba8Unorm)),
+                graph.create_buffer(name, BufferDesc { size: 64 }),
+            )
+        };
+        // Declare in reverse order. A remains live through B, then C may reuse A.
+        let c = pair("c");
+        let b = pair("b");
+        let a = pair("a");
+        let mut pass = graph.transfer_pass("start");
+        let ta = pass.copy_to_texture(a.0);
+        let ba = pass.copy_to_buffer(a.1);
+        let probe = self.0.clone();
+        pass.record(move |ctx, _| {
+            assert!(ctx.texture(a.0).is_err());
+            assert!(ctx.buffer(a.1).is_err());
+            probe
+                .seen
+                .lock()
+                .unwrap()
+                .push((ctx.texture(ta)?, ctx.buffer(ba)?));
+            Ok(())
+        });
+
+        let mut pass = graph.transfer_pass("overlap");
+        let tb = pass.copy_to_texture(b.0);
+        let bb = pass.copy_to_buffer(b.1);
+        let ta2 = pass.copy_to_texture(ta);
+        let ba2 = pass.copy_to_buffer(ba);
+        pass.side_effects();
+        let probe = self.0.clone();
+        pass.record(move |ctx, _| {
+            assert_eq!(ctx.texture(ta)?, ctx.texture(ta2)?);
+            assert_eq!(ctx.buffer(ba)?, ctx.buffer(ba2)?);
+            probe
+                .seen
+                .lock()
+                .unwrap()
+                .push((ctx.texture(tb)?, ctx.buffer(bb)?));
+            Ok(())
+        });
+
+        let mut pass = graph.transfer_pass("reuse");
+        let tc = pass.copy_to_texture(c.0);
+        let bc = pass.copy_to_buffer(c.1);
+        pass.side_effects();
+        let probe = self.0.clone();
+        pass.record(move |ctx, _| {
+            assert!(ctx.texture(ta2).is_err());
+            assert!(ctx.buffer(ba2).is_err());
+            probe
+                .seen
+                .lock()
+                .unwrap()
+                .push((ctx.texture(tc)?, ctx.buffer(bc)?));
+            Ok(())
+        });
+        Ok(())
+    }
+}
+
+#[test]
+fn transient_intervals_reuse_only_after_last_use_and_evict_after_idle_frames() {
+    let probe = Arc::new(PoolProbe::default());
+    let mut world = World::new(vec![
+        Box::new(Viewer(None)),
+        Box::new(Scratch(probe.clone())),
+    ])
+    .unwrap();
+    world.surface(16, 8);
+    probe.active.store(true, Ordering::Relaxed);
+    for _ in 0..2 {
+        assert!(world.frame().unwrap().presented());
+    }
+    probe.active.store(false, Ordering::Relaxed);
+    for _ in 0..10 {
+        assert!(world.frame().unwrap().presented());
+    }
+    probe.active.store(true, Ordering::Relaxed);
+    assert!(world.frame().unwrap().presented());
+    let seen = probe.seen.lock().unwrap();
+    assert_eq!(seen.len(), 9);
+    for frame in seen.as_chunks::<3>().0 {
+        assert_ne!(frame[0].0, frame[1].0);
+        assert_ne!(frame[0].1, frame[1].1);
+        assert_eq!(frame[0], frame[2]);
+    }
+    assert_eq!(seen[..3], seen[3..6]);
+    assert_ne!(seen[0].0, seen[6].0);
+    assert_ne!(seen[0].1, seen[6].1);
+}

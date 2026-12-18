@@ -25,7 +25,7 @@ use crate::feature::TargetInfo;
 use crate::gpu::RingSlot;
 use crate::graph::{
     ColorLoad, DepthLoad, GraphBinding, ImportedTexture, Origin, PassContext, PassKind, Recorder,
-    RenderGraph, RingBindings, TextureDesc, pass_label,
+    RenderGraph, Res, RingBindings, TextureDesc, pass_label,
 };
 use crate::pick::{InFlightPick, ObjectTable, QueuedPick};
 use crate::view::view_uniform;
@@ -137,7 +137,7 @@ struct PooledTexture {
     texture: Texture,
     view: TextureView,
     last_used: u64,
-    taken: bool,
+    busy_through: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -146,7 +146,7 @@ struct PooledBuffer {
     usage: BufferUsages,
     buffer: Buffer,
     last_used: u64,
-    taken: bool,
+    busy_through: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -1641,6 +1641,8 @@ impl Renderer {
                     let mut pass = graph.transfer_pass("capture");
                     pass.copy_from_texture(scene);
                     pass.side_effects();
+                    drop(pass);
+                    graph.retain_for_readback(scene);
                     screenshot = Some((scene.index, width, height));
                 }
                 // Picks on this view read their texel once the frame is submitted.
@@ -1652,6 +1654,7 @@ impl Renderer {
                     pass.copy_from_texture(ids);
                     pass.side_effects();
                     drop(pass);
+                    graph.retain_for_readback(ids);
                     let [vx, vy, _, _] = view.viewport_px();
                     for pick in plan.picks_of(view.index()) {
                         reads
@@ -1734,44 +1737,61 @@ impl Renderer {
     ) -> Result<Result<Recorded, FeatureFailure>, RenderError> {
         let now = self.frames;
         for pooled in &mut self.pooled_textures {
-            pooled.taken = false;
+            pooled.busy_through = None;
         }
         for pooled in &mut self.pooled_buffers {
-            pooled.taken = false;
+            pooled.busy_through = None;
         }
         let builder = &graph.builder;
-        let mut textures: Vec<Option<TextureView>> = Vec::with_capacity(builder.textures.len());
-        let mut physical: Vec<Option<Texture>> = Vec::with_capacity(builder.textures.len());
-        for (index, resource) in builder.textures.iter().enumerate() {
-            if !graph.is_live_texture(index) {
-                textures.push(None);
-                physical.push(None);
+        let mut textures = vec![None; builder.textures.len()];
+        let mut physical = vec![None; builder.textures.len()];
+        let mut buffers = vec![None; builder.buffers.len()];
+        // First use, not declaration order, determines the greedy interval assignment.
+        for &first in graph.order_indices() {
+            let Some(pass) = builder.passes.get(first) else {
                 continue;
-            }
-            let (texture, view) = match resource.origin {
-                Origin::Imported(imported) => (None, imported.view),
-                Origin::Transient => {
-                    let (texture, view) =
-                        self.transient_texture(resource.desc, resource.usage, resource.name, now)?;
-                    (Some(texture), view)
-                }
             };
-            textures.push(Some(view));
-            physical.push(texture);
-        }
-        let mut buffers: Vec<Option<Buffer>> = Vec::with_capacity(builder.buffers.len());
-        for (index, resource) in builder.buffers.iter().enumerate() {
-            if !graph.is_live_buffer(index) {
-                buffers.push(None);
-                continue;
-            }
-            let buffer = match resource.origin {
-                Origin::Imported((buffer, _)) => buffer,
-                Origin::Transient => {
-                    self.transient_buffer(resource.desc.size, resource.usage, resource.name, now)?
+            for res in pass.resources() {
+                match res {
+                    Res::Texture(t) => {
+                        let i = t as usize;
+                        let (Some(slot), Some(raw), Some(resource)) = (
+                            textures.get_mut(i),
+                            physical.get_mut(i),
+                            builder.textures.get(i),
+                        ) else {
+                            continue;
+                        };
+                        if slot.is_some() {
+                            continue;
+                        }
+                        *slot = Some(match resource.origin {
+                            Origin::Imported(imported) => imported.view,
+                            Origin::Transient => {
+                                let (texture, view) =
+                                    self.transient_texture(resource, first, now)?;
+                                *raw = Some(texture);
+                                view
+                            }
+                        });
+                    }
+                    Res::Buffer(b) => {
+                        let i = b as usize;
+                        let (Some(slot), Some(resource)) =
+                            (buffers.get_mut(i), builder.buffers.get(i))
+                        else {
+                            continue;
+                        };
+                        if slot.is_some() {
+                            continue;
+                        }
+                        *slot = Some(match resource.origin {
+                            Origin::Imported((buffer, _)) => buffer,
+                            Origin::Transient => self.transient_buffer(resource, first, now)?,
+                        });
+                    }
                 }
-            };
-            buffers.push(Some(buffer));
+            }
         }
         let ring_slot = self
             .ring_slots
@@ -1803,7 +1823,7 @@ impl Renderer {
                 .and_then(|v| self.view_offsets.get(v.0 as usize).copied())
                 .unwrap_or(0);
             let ctx = PassContext {
-                name: pass.name,
+                pass,
                 view,
                 view_offset,
                 input,
@@ -1833,20 +1853,23 @@ impl Renderer {
 
     fn transient_texture(
         &mut self,
-        desc: TextureDesc,
-        usage: TextureUsages,
-        name: &'static str,
+        resource: &crate::graph::TextureResource,
+        first: usize,
         now: u64,
     ) -> Result<(Texture, TextureView), RenderError> {
-        if let Some(pooled) = self
-            .pooled_textures
-            .iter_mut()
-            .find(|p| !p.taken && p.desc == desc && p.usage == usage)
-        {
-            pooled.taken = true;
+        let (name, usage) = (resource.name, resource.usage);
+        let desc = resource.desc;
+        let last = resource.last_pass;
+        if let Some(pooled) = self.pooled_textures.iter_mut().find(|p| {
+            p.busy_through.is_none_or(|end| end < first) && p.desc == desc && p.usage == usage
+        }) {
+            pooled.busy_through = Some(last);
             pooled.last_used = now;
             return Ok((pooled.texture, pooled.view));
         }
+        self.pooled_textures
+            .try_reserve(1)
+            .map_err(|_| RenderError::out_of_memory(1))?;
         let texture = self.device.create_texture(&TextureDescriptor {
             label: Some(name),
             size: Extent3d {
@@ -1868,50 +1891,47 @@ impl Renderer {
                 return Err(error.into());
             }
         };
-        self.pooled_textures
-            .try_reserve(1)
-            .map_err(|_| RenderError::out_of_memory(1))?;
         self.pooled_textures.push(PooledTexture {
             desc,
             usage,
             texture,
             view,
             last_used: now,
-            taken: true,
+            busy_through: Some(last),
         });
         Ok((texture, view))
     }
 
     fn transient_buffer(
         &mut self,
-        size: u64,
-        usage: BufferUsages,
-        name: &'static str,
+        resource: &crate::graph::BufferResource,
+        first: usize,
         now: u64,
     ) -> Result<Buffer, RenderError> {
-        if let Some(pooled) = self
-            .pooled_buffers
-            .iter_mut()
-            .find(|p| !p.taken && p.size == size && p.usage == usage)
-        {
-            pooled.taken = true;
+        let (name, usage) = (resource.name, resource.usage);
+        let size = resource.desc.size;
+        let last = resource.last_pass;
+        if let Some(pooled) = self.pooled_buffers.iter_mut().find(|p| {
+            p.busy_through.is_none_or(|end| end < first) && p.size == size && p.usage == usage
+        }) {
+            pooled.busy_through = Some(last);
             pooled.last_used = now;
             return Ok(pooled.buffer);
         }
+        self.pooled_buffers
+            .try_reserve(1)
+            .map_err(|_| RenderError::out_of_memory(1))?;
         let buffer = self.device.create_buffer(&BufferDescriptor {
             label: Some(name),
             size,
             usage,
         })?;
-        self.pooled_buffers
-            .try_reserve(1)
-            .map_err(|_| RenderError::out_of_memory(1))?;
         self.pooled_buffers.push(PooledBuffer {
             size,
             usage,
             buffer,
             last_used: now,
-            taken: true,
+            busy_through: Some(last),
         });
         Ok(buffer)
     }

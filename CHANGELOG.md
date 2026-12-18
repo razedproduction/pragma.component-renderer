@@ -4,6 +4,13 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ## [Unreleased]
 
+### Changed
+
+- The transient pool now shares matching textures and buffers across disjoint
+  pass intervals. Initialize transient contents before reading them. Passes
+  must declare each version they resolve through `PassContext::texture` or
+  `PassContext::buffer`. Undeclared versions return `UnknownResource`.
+
 ### Added
 
 - GPU skinning for Choreia (#58). `MeshData::with_skin` accepts four influences per

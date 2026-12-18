@@ -11,7 +11,8 @@
 //!   versioned virtual textures and buffers; ordering and lifetimes derived from the versions,
 //!   validation with typed [`RenderGraphError`]s, culling of passes nothing consumes, imported
 //!   resources, DOT and Mermaid export (DECISIONS.md #12). Built and validated every frame,
-//!   recorded in order; the shape cache, transient aliasing and parallel recording come in M1.
+//!   recorded in order. Transient storage is reused across disjoint lifetimes and frames.
+//!   Shape caching and parallel recording remain open in M1.
 //! - **Render features** ([`RenderFeature`]): the extension point; features meet on blackboard
 //!   [`Slot`]s ([`SceneColor`], [`SceneDepth`], [`Output`]) and the bind group convention
 //!   ([`gpu::group`]), with criticality and quarantine (DECISIONS.md #13, #15).
