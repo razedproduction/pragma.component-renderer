@@ -50,7 +50,7 @@ order: the designed public API with simpler internals, and none of the breadth o
       derived ordering, validation with typed `RenderGraphError`, pass culling, imported and
       history resources, DOT / Mermaid export
 - [ ] Compilation to `pragma_rhi::CommandGraph`, cached per shape; parallel recording
-- [ ] Transient pool: physical resources by descriptor, reuse across non-overlapping lifetimes
+- [x] Transient pool: physical resources by descriptor, reuse across non-overlapping lifetimes
       and frames, eviction
 - [ ] `RenderFeature`, the typed blackboard with fallback slots, criticality and quarantine
 - [ ] `SceneCommands` skeleton (reserved ids, apply at extract) for features to build on
@@ -61,8 +61,39 @@ order: the designed public API with simpler internals, and none of the breadth o
       (DECISIONS #52; the profiler itself is `pragma.plugins-profiler`)
 - [ ] Tests: graph compiler against an oracle (proptest), quarantine and skip paths, an
       allocation-free frame of a fixed shape
-- [ ] Example `render_sim`: a clear and a fullscreen pass to a null surface, capture hash equal
+- [x] Example `render_sim`: a clear and a fullscreen pass to a null surface, capture hash equal
       on 1 and N workers
+
+### M1 review — transient pool (2026-12-18)
+
+- Range `8a0d112..a28a671` on `codex/renderer-m1`, based on the local skinning
+  commit on top of E4. The separate debug-line changes on `origin/main` are outside this range.
+- The compiler counts only live accesses. First use assigns the first free physical
+  resource with identical descriptor and usages. A load and its write share storage.
+  Picks and HDR captures retain their source until submission. Imports bypass the pool.
+- API impact: unchanged signatures. Declare the exact texture and buffer versions
+  resolved by a recorder or receive `UnknownResource`. Never retain a physical handle
+  beyond the declaring pass. Transient contents require initialization.
+- Null regression: three virtual pairs use two physical texture/buffer pairs, with
+  overlapping versions kept distinct, stable handles next frame and fresh handles
+  after ten idle frames. A compiler test covers culled reads and post-submit lifetimes.
+  This measures resource counts only. No timing or memory bandwidth claim.
+- Verification exposed FXC X3500 on the wire vertex output. Commit `a28a671`
+  replaces a dynamically indexed store with a vector select. Windows CI now
+  runs `views_pick --adapter warp --quick-diagnostics` alongside the ordinary run.
+- Windows checks passed: fmt, workspace and each-feature Clippy, workspace tests,
+  docs, Rust 1.88 all targets and doctests, deny and workspace audit (existing
+  loom exception, zero unsafe sites). Null examples passed on one and four workers.
+  WARP passed ui_path (90 frames) and quick diagnostics (30 frames, half size,
+  three HDR captures, resize and picks). Vulkan GTX 650 passed ordinary and
+  diagnostic views_pick (180 frames each). Captures, pixels and pick answers
+  matched between worker counts on both completed views_pick configurations.
+- Gap: stopped full-size WARP runs after progress stalled at frame 119 before
+  resize. Investigate this separately. Linux and lavapipe were not run locally.
+- Open: shape caching, parallel recording, history management and allocation-free
+  steady state remain unverified. When switching to CommandGraph, how will submission
+  preserve the interval order for physically shared resources across independent passes?
+  No dependency, unsafe budget or golden baseline changes.
 
 ## M2 — GPU data, shaders, pipelines, assets (0.2.0)
 
@@ -252,7 +283,7 @@ earlier; the milestone stays open until its remaining items land.
 **R1 (E1, the sandbox)** ✅ (DECISIONS #53, #54)
 - [x] From M1: `Renderer`, surfaces, frames in flight, `render` → `FrameReport` with
       `FrameOutcome`; the render graph with its final API and simple internals (validation and
-      ordering; no compilation cache, no transient pool reuse, no parallel recording yet);
+      ordering; within-frame transient reuse landed later in M1);
       `SceneCommands` skeleton; `FrameInput`
 - [x] From M2: the bind group convention and the per-frame ring; `MeshId`, `TextureId`,
       validated `MeshData` / `ImageData`, uploads; asset commands with reserved ids; WGSL
