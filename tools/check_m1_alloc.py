@@ -32,15 +32,30 @@ def main() -> None:
         path = json.dumps(rhi.as_posix(), ensure_ascii=False)
         manifest += f"\n[patch.crates-io]\npragma_rhi = {{ path = {path} }}\n"
         (probe / "Cargo.toml").write_text(manifest, encoding="utf-8")
-        subprocess.run(
+        # A patch alone can leave Cargo using the older published lock entry.
+        # Resolve only the RHI in the disposable workspace, then verify its source.
+        subprocess.run(["cargo", "update", "-p", "pragma_rhi"], cwd=probe, check=True)
+        metadata = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--locked", "--format-version", "1"], cwd=probe
+        ))
+        packages = [p for p in metadata["packages"] if p["name"] == "pragma_rhi"]
+        if len(packages) != 1 or not Path(packages[0]["manifest_path"]).samefile(rhi / "Cargo.toml"):
+            raise SystemExit("Cargo did not resolve the requested local pragma_rhi checkout")
+        print(f"Testing pragma_rhi {packages[0]['version']} from {rhi}", flush=True)
+        result = subprocess.run(
             [
-                "cargo", "test", "--target-dir", str(target),
+                "cargo", "test", "--locked", "--target-dir", str(target),
                 "-p", "pragma_renderer_core", "--test", "alloc",
-                "--", "--ignored", "--nocapture",
+                "--", "--include-ignored", "--exact", "fixed_shape_clear", "--nocapture",
             ],
             cwd=probe,
-            check=True,
+            stdout=subprocess.PIPE,
+            text=True,
         )
+        print(result.stdout, end="")
+        result.check_returncode()
+        if "test result: ok. 1 passed;" not in result.stdout:
+            raise SystemExit("The fixed_shape_clear allocation test did not run")
 
 
 if __name__ == "__main__":
