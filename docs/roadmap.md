@@ -10,7 +10,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | Milestone | Version | Essence | Status |
 |---|---|---|---|
 | M0 | 0.0.1 | Repository foundation and design | ✅ |
-| M1 | 0.1.0 | Render core: renderer, frame loop, render graph, features, fault model | 🚧 (allocation gate open) |
+| M1 | 0.1.0 | Render core: renderer, frame loop, render graph, features, fault model | 🚧 (RHI release pending) |
 | M2 | 0.2.0 | GPU data, shaders, pipelines, assets, device-loss recovery | 🚧 (R1) |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 🚧 (R1) |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 🚧 (R2) |
@@ -60,9 +60,51 @@ order: the designed public API with simpler internals, and none of the breadth o
       stable names emitted to an optional `ProfileSink`, frame counters in `FrameReport`
       (DECISIONS #52; the profiler itself is `pragma.plugins-profiler`)
 - [x] Tests: graph compiler against an oracle (proptest), quarantine and skip paths
-- [ ] Tests: an allocation-free frame of a fixed shape
+- [x] Tests: an allocation-free frame of a fixed shape with the local RHI change
+- [ ] Verify the same gate with a published RHI dependency before closing M1
 - [x] Example `render_sim`: a clear and a fullscreen pass to a null surface, capture hash equal
       on 1 and N workers
+
+### M1 review — allocation follow-up (2026-12-19)
+
+- Renderer `d6121a7..4d3ebef`, branch `codex/renderer-m1`. RHI
+  `1f0ef4e..a812ed3`, branch `codex/rhi-renderer-m1`. This supersedes the
+  allocation findings below for local integration only.
+- Public API: `Renderer::render_into` clears an existing report and reuses its
+  vectors. `render` still returns a new owned report. Recycle declaration
+  storage, target lists and attachment scratch. Decisions #60 and #61 record
+  stats_alloc (isolated test only) and smallvec. The public RHI pin is unchanged.
+- Reproduce with `python tools/check_m1_alloc.py ../pragma.component-rhi`.
+  It copies the manifests and crates under target and applies a local Cargo
+  patch there. The integration test counts the whole process including workers
+  and fails on any allocation or reallocation during 16 complete render_into
+  calls after warmup. One 16x16 offscreen null surface, one live raster clear,
+  no views, no features, every frame presented and every plan a cache hit.
+  This is a fixed shape test. Draw-heavy paths and driver allocations are
+  outside its coverage.
+- Both 1 and 4 workers: zero allocations, reallocations and bytes with the local
+  RHI. The identical gate on crates.io 1.0.0 counts 208 allocations, 25,776
+  bytes and zero reallocations per 16 frames for either worker count.
+  `cargo test -p pragma_renderer_core --test alloc -- --ignored --nocapture`
+  therefore fails on the public pin. The ordinary suite explicitly ignores
+  this one gate. Local integration also passed all core tests and workspace
+  Clippy. The local RHI render_sim matched across 1 and 4 workers too.
+  No local unsafe code, path dependency or unpublished revision is
+  required to build the tracked workspace.
+- Release question for the owner: publish a compatible RHI minor containing
+  #31? Then raise the renderer minimum, refresh Cargo.lock, remove the two
+  private 1.0.0 fallback traits and enable the strict gate in normal CI.
+  Neither repository was published or tagged.
+- Windows on the tracked dependency passed fmt, workspace and each-feature
+  Clippy, tests, docs, Rust 1.88 all targets and doctests, deny and audit. Null
+  render_sim, ui_path and views_pick (180 frames) agreed across 1 and 4 workers. Quick WARP
+  diagnostics matched over 30 frames, full Vulkan GTX 650 diagnostics over
+  180 frames (177 picks answered, 135 hits, median render CPU after warmup
+  1244 and 1239 microseconds). No Linux or lavapipe run.
+- Full WARP again stopped advancing after frame 119. A temporary full-resolution
+  probe starting at 115 completed through 123 with equal hashes and picks
+  across worker counts. It skipped earlier scene history, so it only isolates
+  resize, and does not resolve the full-run issue.
 
 ### M1 review — cached recording and frame contracts (2026-12-18)
 
