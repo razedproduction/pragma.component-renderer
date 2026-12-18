@@ -1143,14 +1143,12 @@ impl Renderer {
         report.counters.graph_cache_hit = compiled.hit;
         report.counters.passes = u32::try_from(graph.order_indices().len()).unwrap_or(u32::MAX);
         report.counters.culled_passes = u32::try_from(graph.culled().count()).unwrap_or(u32::MAX);
-        for &index in graph.order_indices() {
-            if let Some(pass) = graph.builder.passes.get(index) {
-                capture.str(&pass_label(pass));
-            }
+        for label in compiled.commands.recordings() {
+            capture.str(label);
         }
         drop(graph_scope);
         let recording = Scope::new(&self.sink, "record");
-        let (buffers, physical) = match self.record(pool, frame, input, &mut compiled)? {
+        let buffers = match self.record(pool, frame, input, &mut compiled)? {
             Ok(recorded) => recorded,
             Err(failure) => {
                 self.fail_feature(failure, report)?;
@@ -1162,15 +1160,8 @@ impl Renderer {
         for pass in &mut compiled.graph.builder.passes {
             pass.recorder = Recorder::None;
         }
-        if self.plans.len() >= 8 {
-            self.plans.remove(0);
-        }
-        self.plans.push(compiled);
-        let graph = &self
-            .plans
-            .last()
-            .ok_or(RenderError::invalid("graph", "missing plan"))?
-            .graph;
+        let graph = &compiled.graph;
+        let physical = &compiled.physical;
         if let Err(error) = self.device.submit(buffers) {
             let failure = match &error {
                 RhiError::InvalidCommand {
@@ -1221,7 +1212,11 @@ impl Renderer {
                 },
             );
         }
-        self.start_picks(&plan, &physical, input, report);
+        self.start_picks(&plan, physical, input, report);
+        if self.plans.len() >= 8 {
+            self.plans.remove(0);
+        }
+        self.plans.push(compiled);
         for (id, _) in acquired.drain(..) {
             let Some(entry) = self.surfaces.get_mut(id) else {
                 continue;
@@ -1807,7 +1802,7 @@ impl Renderer {
         frame: FrameInfo,
         input: &FrameInput,
         compiled: &mut Compiled,
-    ) -> Result<Result<Recorded, FeatureFailure>, RenderError> {
+    ) -> Result<Result<Vec<CommandBuffer>, FeatureFailure>, RenderError> {
         let graph = &mut compiled.graph;
         let now = self.frames;
         for pooled in &mut self.pooled_textures {
@@ -1817,9 +1812,39 @@ impl Renderer {
             pooled.busy_through = None;
         }
         let builder = &graph.builder;
-        let mut textures = vec![None; builder.textures.len()];
-        let mut physical = vec![None; builder.textures.len()];
-        let mut buffers = vec![None; builder.buffers.len()];
+        let ring_slot = self
+            .ring_slots
+            .get(frame.slot)
+            .ok_or(RenderError::invalid("frame", "slot out of range"))?;
+        let ring = RingBindings {
+            buffer: ring_slot.buffer,
+            view_group: ring_slot.view_group,
+            draw_group: ring_slot.draw_group,
+        };
+        let resources = &mut compiled.resources;
+        if resources.is_empty() {
+            resources.insert(RecordingFrame {
+                sink: None,
+                passes: Vec::new(),
+                table: FrameTable::new(),
+                views: Vec::new(),
+                offsets: Vec::new(),
+                input: *input,
+                ring,
+                textures: vec![None; builder.textures.len()],
+                buffers: vec![None; builder.buffers.len()],
+                bindings: vec![Vec::new(); graph.order_indices().len()],
+                failure: Default::default(),
+            });
+        }
+        let missing = || RenderError::invalid("graph", "missing frame");
+        let data = resources.get_mut::<RecordingFrame>().ok_or_else(missing)?;
+        let textures = &mut data.textures;
+        let buffers = &mut data.buffers;
+        let physical = &mut compiled.physical;
+        textures.fill(None);
+        physical.fill(None);
+        buffers.fill(None);
         // First use, not declaration order, determines the greedy interval assignment.
         for &first in graph.order_indices() {
             let Some(pass) = builder.passes.get(first) else {
@@ -1867,59 +1892,34 @@ impl Renderer {
                 }
             }
         }
-        let ring_slot = self
-            .ring_slots
-            .get(frame.slot)
-            .ok_or(RenderError::invalid("frame", "slot out of range"))?;
-        let ring = RingBindings {
-            buffer: ring_slot.buffer,
-            view_group: ring_slot.view_group,
-            draw_group: ring_slot.draw_group,
-        };
-        let mut bindings = Vec::with_capacity(graph.order_indices().len());
-        for &index in graph.order_indices() {
-            let Some(pass) = builder.passes.get(index) else {
-                continue;
-            };
-            let mut groups = Vec::with_capacity(pass.bind_groups.len());
+        for (&index, groups) in graph.order_indices().iter().zip(&mut data.bindings) {
+            let pass = builder.passes.get(index).ok_or_else(missing)?;
+            groups.clear();
             for decl in &pass.bind_groups {
-                groups.push(self.bind_group(
-                    decl.layout,
-                    &decl.entries,
-                    &textures,
-                    &buffers,
-                    now,
-                )?);
+                groups.push(self.bind_group(decl.layout, &decl.entries, textures, buffers, now)?);
             }
-            bindings.push(groups);
         }
-        let mut resources = pragma_rhi::pragma_core::graph::Resources::new();
-        resources.insert(RecordingFrame {
-            sink: self.sink.clone(),
-            passes: std::mem::take(&mut graph.builder.passes),
-            table: std::mem::take(&mut self.table),
-            views: std::mem::take(&mut self.views),
-            offsets: std::mem::take(&mut self.view_offsets),
-            input: *input,
-            textures,
-            buffers,
-            bindings,
-            ring,
-            failure: Default::default(),
-        });
-        let result = compiled.commands.record(pool, &mut resources);
-        let data = resources
-            .remove::<RecordingFrame>()
-            .ok_or(RenderError::invalid("graph", "missing frame"))?;
-        self.table = data.table;
-        self.views = data.views;
-        self.view_offsets = data.offsets;
-        graph.builder.passes = data.passes;
+        // Lend owned frame inputs to the pool. Reclaim them before propagating any error.
+        data.sink = self.sink.clone();
+        data.input = *input;
+        data.ring = ring;
+        data.passes = std::mem::take(&mut graph.builder.passes);
+        data.table = std::mem::take(&mut self.table);
+        data.views = std::mem::take(&mut self.views);
+        data.offsets = std::mem::take(&mut self.view_offsets);
+        let result = compiled.commands.record(pool, resources);
+        let data = resources.get_mut::<RecordingFrame>().ok_or_else(missing)?;
+        data.sink = None;
+        self.table = std::mem::take(&mut data.table);
+        self.views = std::mem::take(&mut data.views);
+        self.view_offsets = std::mem::take(&mut data.offsets);
+        graph.builder.passes = std::mem::take(&mut data.passes);
         let command_buffers = result?;
         if let Some((index, error)) = data
             .failure
-            .into_inner()
+            .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
         {
             if let Some(pass) = graph.builder.passes.get(index)
                 && let Some(feature) = pass.feature
@@ -1932,7 +1932,7 @@ impl Renderer {
             }
             return Err(error);
         }
-        Ok(Ok((command_buffers, physical)))
+        Ok(Ok(command_buffers))
     }
 
     fn transient_texture(
@@ -2118,10 +2118,6 @@ impl Renderer {
         });
     }
 }
-
-/// A recorded frame: its command buffers and the physical texture of every transient graph
-/// texture (picks read from them after the submission).
-type Recorded = (Vec<CommandBuffer>, Vec<Option<Texture>>);
 
 /// A target of the frame: a render texture or an acquired surface.
 #[derive(Debug, Clone, Copy)]
@@ -2313,6 +2309,8 @@ enum Screenshot {
 }
 
 struct Compiled {
+    resources: pragma_rhi::pragma_core::graph::Resources,
+    physical: Vec<Option<Texture>>,
     graph: RenderGraph,
     commands: pragma_rhi::CommandGraph,
     hit: bool,
@@ -2372,6 +2370,8 @@ impl Compiled {
             ));
         }
         Ok(Self {
+            resources: pragma_rhi::pragma_core::graph::Resources::new(),
+            physical: vec![None; graph.builder.textures.len()],
             graph,
             commands,
             hit: false,
