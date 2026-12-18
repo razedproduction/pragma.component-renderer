@@ -153,11 +153,10 @@ fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), R
   validates the graph (cycles, reads of never-written resources, usage conflicts inside a pass
   such as sampling an attachment), culls passes whose outputs nobody consumes (unless marked as
   having side effects), computes resource lifetimes and assigns physical resources, and turns the
-  passes into a `pragma_rhi::CommandGraph` with `after` edges. A compiled graph is cached by shape
-  hash, so toggling a setting back and forth recompiles nothing; a frame of a known shape only
-  fills per-frame bindings (the swapchain view, ring offsets) into a frame table that every pass
-  reads.
-- **Parallel recording.** All passes record at once on the pool (a `CommandEncoder` is plain
+  passes into a `pragma_rhi::CommandGraph` with `after` edges. The renderer compares declarations against eight recent
+  shapes (#59). A hit reuses the compiled schedule and resource lifetimes. Features still
+  declare passes each frame to refresh closures, bindings and physical assignments.
+- **Parallel recording.** Independent passes can record concurrently on the pool (a `CommandEncoder` is plain
   data); the `CommandGraph` returns the buffers in topological order, which is the submission
   order. Barriers and layout transitions are wgpu's job; the graph checks what the RHI would
   reject at submission earlier and with a pass name.
@@ -190,7 +189,7 @@ pub trait RenderFeature: Send + 'static {
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError>;
     /// Per frame: CPU → GPU data of this feature, pipeline and asset polling.
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError>;
-    /// The passes of one view. Called only when the graph's shape changes.
+    /// The passes of one view. Refreshes frame-specific callbacks on cache hits.
     fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError>;
     /// The overlay stage of one surface, after all of its views: `Output` at native resolution
     /// (the UI path, overlay sprites). Nothing by default (R2, DECISIONS #56).

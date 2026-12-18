@@ -11,12 +11,20 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- Independent render passes can now record concurrently on the supplied pool.
+  Declare every access. GPU submission and error selection retain graph order.
+  The renderer caches eight compiled shapes and reuses their recording storage.
+
 - The transient pool now shares matching textures and buffers across disjoint
   pass intervals. Initialize transient contents before reading them. Passes
   must declare each version they resolve through `PassContext::texture` or
   `PassContext::buffer`. Undeclared versions return `UnknownResource`.
 
 ### Added
+
+- Texture history pairs, lazy blackboard fallbacks, typed feature settings,
+  optional profiling scopes, frame decision bits and seeds, and a graph cache
+  hit flag in frame counters.
 
 - GPU skinning for Choreia (#58). `MeshData::with_skin` accepts four influences per
   vertex. `Scene3dCommands::set_joint_palette` updates one instance. Lit draws,

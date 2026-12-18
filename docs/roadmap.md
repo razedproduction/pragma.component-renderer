@@ -10,7 +10,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | Milestone | Version | Essence | Status |
 |---|---|---|---|
 | M0 | 0.0.1 | Repository foundation and design | ✅ |
-| M1 | 0.1.0 | Render core: renderer, frame loop, render graph, features, fault model | 🚧 (R1) |
+| M1 | 0.1.0 | Render core: renderer, frame loop, render graph, features, fault model | 🚧 (allocation gate open) |
 | M2 | 0.2.0 | GPU data, shaders, pipelines, assets, device-loss recovery | 🚧 (R1) |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 🚧 (R1) |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 🚧 (R2) |
@@ -43,26 +43,71 @@ order: the designed public API with simpler internals, and none of the breadth o
 
 ## M1 — Render core (0.1.0)
 
-- [ ] `Renderer`: instance/adapter/device setup from the engine's choices, surfaces (several
+- [x] `Renderer`: instance/adapter/device setup from the engine's choices, surfaces (several
       windows), frames in flight, `render` → `FrameReport` with `FrameOutcome`; surface errors
       become skipped frames
-- [ ] Render graph: versioned virtual textures and buffers, raster / compute / transfer passes,
+- [x] Render graph: versioned virtual textures and buffers, raster / compute / transfer passes,
       derived ordering, validation with typed `RenderGraphError`, pass culling, imported and
       history resources, DOT / Mermaid export
-- [ ] Compilation to `pragma_rhi::CommandGraph`, cached per shape; parallel recording
+- [x] Compilation to `pragma_rhi::CommandGraph`, cached per shape; parallel recording
 - [x] Transient pool: physical resources by descriptor, reuse across non-overlapping lifetimes
       and frames, eviction
-- [ ] `RenderFeature`, the typed blackboard with fallback slots, criticality and quarantine
-- [ ] `SceneCommands` skeleton (reserved ids, apply at extract) for features to build on
-- [ ] Determinism contract (DECISIONS #42): `FrameInput` (time, delta, frame index), seeds, no
+- [x] `RenderFeature`, the typed blackboard with fallback slots, criticality and quarantine
+- [x] `SceneCommands` skeleton (reserved ids, apply at extract) for features to build on
+- [x] Determinism contract (DECISIONS #42): `FrameInput` (time, delta, frame index), seeds, no
       clock reads; measured decisions as recorded inputs
-- [ ] `RenderSettings` structure with typed per-feature settings (DECISIONS #34); scopes with
+- [x] `RenderSettings` structure with typed per-feature settings (DECISIONS #34); scopes with
       stable names emitted to an optional `ProfileSink`, frame counters in `FrameReport`
       (DECISIONS #52; the profiler itself is `pragma.plugins-profiler`)
-- [ ] Tests: graph compiler against an oracle (proptest), quarantine and skip paths, an
-      allocation-free frame of a fixed shape
+- [x] Tests: graph compiler against an oracle (proptest), quarantine and skip paths
+- [ ] Tests: an allocation-free frame of a fixed shape
 - [x] Example `render_sim`: a clear and a fullscreen pass to a null surface, capture hash equal
       on 1 and N workers
+
+### M1 review — cached recording and frame contracts (2026-12-18)
+
+- Range `114d05c..17660d2` on `codex/renderer-m1`. Retains E4, skinning, FXC
+  compatibility and the transient pool. No dependency, baseline or unsafe budget changes.
+- `0934ea5` and `3815e78` cache eight recently submitted shapes by structural
+  equality. Validation errors during declaration bypass reuse. Compiler results,
+  recording schedules and binding storage survive hits. Feature declarations,
+  closures, imported handles and physical pool assignments refresh each frame.
+  This preserves existing features that capture per-frame values in their callbacks.
+  The cache compares accesses, descriptors, imported usages, readback retention,
+  ownership, names, views, surface ordinals, pass kinds and roots.
+- Independent callbacks may overlap. Declare all dependencies and avoid side effects
+  that depend on callback order. The pinned core uses stable registration order
+  among ready tasks. Construction checks the actual RHI buffer order against every
+  live interval before accepting a plan. The first failing pass in submission order
+  wins. `17660d2` covers simultaneous compute failures and subsequent recovery.
+- `e7c978a` adds submitted texture history, lazy slot defaults, typed settings
+  validated before installation, scope events, per-instance seeds and optional
+  engine decision bits. History uses dedicated feature-owned pairs. No submission
+  leaves history intact. Omitting a pair from a successful submission resets it.
+  `FrameCounters::graph_cache_hit` reports reuse. The engine supplies measured
+  choices each frame. Stream persistence belongs to M2.
+- Existing null tests cover multiple surfaces, surface loss and recovery,
+  quarantine, reserved IDs, extract, graph oracle and exports. New regressions
+  cover cache reuse after shape switches and pool eviction, history across surface
+  loss, settings rejection, scope balance and capture equality with profiling.
+- Windows verification passed fmt, workspace and each-feature Clippy, workspace
+  tests and rustdoc, Rust 1.88 all targets and doctests, deny and workspace audit
+  (existing loom exception, zero unsafe sites). Null render_sim and ui_path passed
+  8 and 90 frames. Release views_pick passed on null (180), WARP quick diagnostics
+  (30) and Vulkan GTX 650 diagnostics (180). Capture hashes, pixel hashes and pick
+  answers agreed between 1 and 4 workers. Vulkan median render CPU after warmup
+  was 1843 / 2029 microseconds in this run. No speedup claim.
+- Full WARP again stopped advancing after frame 119 on the pre-storage-reuse
+  build. Stopped the process. The cause remains unknown. Linux and lavapipe
+  were not run locally.
+- **Open allocation gate.** In crates.io pragma_rhi 1.0.0, src/graph.rs
+  CommandGraph::record creates a new result Vec and reserves for all recordings.
+  src/commands.rs CommandEncoder::new owns a fresh label per task. Renderer
+  declarations, boxed callbacks, attachments and owned reports also allocate.
+  A nonempty fixed shape still allocates. What reusable recording/submission API
+  should the RHI expose under decision #18? How should the renderer recycle
+  returned report storage while callers retain old reports? No counting allocator
+  or temporary unsafe exception was introduced.
 
 ### M1 review — transient pool (2026-12-18)
 
