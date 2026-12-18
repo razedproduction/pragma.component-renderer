@@ -11,6 +11,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- The renderer requires `pragma_rhi` 1.1.0 or later within 1.x for reusable
+  command recording and borrowed submission.
+
 - Independent render passes can now record concurrently on the supplied pool.
   Declare every access. GPU submission and error selection retain graph order.
   The renderer caches eight compiled shapes and reuses their recording storage.
@@ -23,8 +26,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 ### Added
 
 - `Renderer::render_into` reuses a previous frame report. A strict null-backend
-  allocation test covers all threads with a local reusable RHI build. The
-  crates.io 1.0.0 fallback still allocates.
+  allocation test covers the calling thread and workers during warm clears.
 
 - Texture history pairs, lazy blackboard fallbacks, typed feature settings,
   optional profiling scopes, frame decision bits and seeds, and a graph cache

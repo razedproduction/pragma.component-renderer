@@ -1,5 +1,5 @@
 //! Whole-process allocation gate for a fixed shape, including recording workers.
-//! Run in isolation with `cargo test -p pragma_renderer_core --test alloc -- --ignored --nocapture`.
+//! Run in isolation with `cargo test -p pragma_renderer_core --test alloc -- --nocapture`.
 #![forbid(unsafe_code)]
 
 use pragma_renderer_core::pragma_rhi::{
@@ -12,7 +12,6 @@ use pragma_renderer_core::{FrameInput, Renderer, RendererDescriptor, SurfaceDesc
 static ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::INSTRUMENTED_SYSTEM;
 
 #[test]
-#[ignore = "requires the reusable RHI API after 1.0.0"]
 fn fixed_shape_clear() -> Result<(), Box<dyn std::error::Error>> {
     let mut zero = true;
     for workers in [1, 4] {

@@ -867,15 +867,16 @@ dependencies = [
 
 [[package]]
 name = "pragma_rhi"
-version = "1.0.0"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2b611a03a096ab583d7809f83e520718f4cfab6bcb03e69996e3165cd6480d6"
+checksum = "8b7107f61f1bed9b72cfc78c81e9757ec2779f0f4e7b1bc6498d93065c40504a"
 dependencies = [
  "bitflags",
  "naga",
  "pollster",
  "pragma_core",
  "raw-window-handle",
+ "smallvec",
  "thiserror",
  "wgpu",
 ]

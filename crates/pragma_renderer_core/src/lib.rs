@@ -1,8 +1,9 @@
 //! The foundation of the pragma renderer: the [`Renderer`], the render graph, render features,
 //! the frame loop, GPU data, shaders and assets.
 //!
-//! **Status: editor slices R1–R3** (roadmap): the final public API of the render core with simple
-//! internals. What is here:
+//! **M1 render core and editor slices R1–R3 and E4.** Use [`Renderer::render_into`]
+//! to reuse caller-owned report storage. The graph uses [`pragma_rhi::CommandGraph::record_into`]
+//! and [`pragma_rhi::Device::submit_ref`] from pragma_rhi 1.1.0.
 //!
 //! - **[`Renderer`]**: the `pragma_rhi` device, several window surfaces, frames in flight;
 //!   [`Renderer::render`] turns a [`FrameInput`] into a [`FrameReport`] with a

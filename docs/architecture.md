@@ -839,8 +839,10 @@ variants of `#[non_exhaustive]` enums — so it is a minor release (1.x) of `pra
 
 ## 14. Performance rules
 
-- **Zero heap allocations per steady-state frame** (no scene changes, no new shapes), checked by
-  a counting-allocator test like `pragma_core`'s `tests/alloc.rs`.
+- **Zero heap allocations per steady-state frame** (no scene changes, no new shapes) is the
+  target. M1 checks one fixed shape in `crates/pragma_renderer_core/tests/alloc.rs`: an
+  offscreen null clear using `Renderer::render_into`. The process-wide counter covers the
+  caller and recording workers. Other shapes need their own measurements.
 - **Parallel by default**: culling, sorting, per-view work and recording on the engine's pool;
   determinism kept by fixed chunking and ordered merges.
 - **Do work on change**: extract is O(changes), graph compilation per shape, cluster bounds per

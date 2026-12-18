@@ -1196,9 +1196,7 @@ impl Renderer {
         }
         let graph = &compiled.graph;
         let physical = &compiled.physical;
-        // The 1.0.0 fallback consumes the vector. The newer inherent method borrows it.
-        #[allow(clippy::unnecessary_mut_passed)]
-        if let Err(error) = self.device.submit_ref(&mut compiled.recorded) {
+        if let Err(error) = self.device.submit_ref(&compiled.recorded) {
             let failure = match &error {
                 RhiError::InvalidCommand {
                     label: Some(label), ..
@@ -2465,46 +2463,5 @@ impl RecordingFrame {
             ring: self.ring,
         };
         record_pass(pass, &ctx, &self.textures, encoder)
-    }
-}
-
-// Compatibility with crates.io 1.0.0. Rust selects the inherent methods when the
-// RHI provides them. Remove both fallbacks when the minimum RHI version advances.
-#[allow(dead_code)]
-trait LegacyRecording {
-    fn record_into(
-        &mut self,
-        pool: &ThreadPool,
-        resources: &mut pragma_rhi::pragma_core::graph::Resources,
-        out: &mut Vec<CommandBuffer>,
-    ) -> Result<(), RhiError>;
-}
-
-impl LegacyRecording for pragma_rhi::CommandGraph {
-    fn record_into(
-        &mut self,
-        pool: &ThreadPool,
-        resources: &mut pragma_rhi::pragma_core::graph::Resources,
-        out: &mut Vec<CommandBuffer>,
-    ) -> Result<(), RhiError> {
-        *out = self.record(pool, resources)?;
-        Ok(())
-    }
-}
-
-#[allow(dead_code)]
-trait LegacySubmission {
-    fn submit_ref(
-        &mut self,
-        buffers: &mut Vec<CommandBuffer>,
-    ) -> Result<pragma_rhi::SubmissionIndex, RhiError>;
-}
-
-impl LegacySubmission for Device {
-    fn submit_ref(
-        &mut self,
-        buffers: &mut Vec<CommandBuffer>,
-    ) -> Result<pragma_rhi::SubmissionIndex, RhiError> {
-        self.submit(std::mem::take(buffers))
     }
 }

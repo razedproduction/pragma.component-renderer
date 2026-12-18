@@ -29,7 +29,7 @@ of the core's pool and frame graph, so one engine has one scheduler.
 
 ## Status
 
-**0.0.1 — editor slices R1–R3 and E4.** The render core (renderer, render graph, features,
+**0.0.1 — M1 render core and editor slices R1–R3 and E4.** The render core (renderer, render graph, features,
 commands, assets, shaders, offscreen surfaces, views on render textures, the object-id target and
 asynchronous picking and HDR screenshots), the 3D slice (scene, cameras, a directional light, a simple lit material,
 the sky, debug lines and shapes, the infinite grid, primitive meshes, selection outlines, the
@@ -39,6 +39,15 @@ M1–M4 for the editor (pragma.engine E1–E4). The headless `render_sim` exampl
 on the null backend; `ui_path` (a UI layer over the scene) and `views_pick` (viewport panels on
 render textures, picking, outlines) render on WARP and lavapipe in CI, with images and videos. See the [roadmap](docs/roadmap.md) and the
 [architecture](docs/architecture.md).
+
+### Reusing frame storage
+
+The renderer uses `pragma_rhi` 1.1.0 from crates.io. Call `Renderer::render_into`
+with an existing report to reuse its storage. The normal test suite checks a
+warmed null frame with one offscreen clear on 1 and 4 workers. Run
+`cargo test --locked -p pragma_renderer_core --test alloc -- --nocapture`
+to see the process-wide counts. Draw-heavy frames and GPU drivers are outside
+this allocation guarantee.
 
 ### GPU skinning
 
