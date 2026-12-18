@@ -309,6 +309,9 @@ pub struct Renderer {
     settings: crate::RenderSettings,
     sink: Sink,
     history: Vec<([TextureView; 2], TextureView)>,
+    scratch_graph: RenderGraphBuilder,
+    acquired: Vec<(SurfaceId, TextureView)>,
+    frame_targets: Vec<FrameTarget>,
     plans: Vec<Compiled>,
     pooled_textures: Vec<PooledTexture>,
     pooled_buffers: Vec<PooledBuffer>,
@@ -434,6 +437,9 @@ impl Renderer {
             settings: Default::default(),
             sink: None,
             history: Vec::new(),
+            scratch_graph: RenderGraphBuilder::new(),
+            acquired: Vec::new(),
+            frame_targets: Vec::new(),
             plans: Vec::new(),
             pooled_textures: Vec::new(),
             pooled_buffers: Vec::new(),
@@ -1046,8 +1052,34 @@ impl Renderer {
         pool: &ThreadPool,
         input: &FrameInput,
     ) -> Result<FrameReport, RenderError> {
-        let _frame = Scope::new(&self.sink, "frame");
         let mut report = FrameReport::new(input.frame());
+        self.render_into(pool, input, &mut report)?;
+        Ok(report)
+    }
+
+    /// Renders the next frame using the storage of a previous report.
+    /// The report is cleared on entry and may be incomplete on error.
+    ///
+    /// # Errors
+    /// The same errors as [`Self::render`].
+    ///
+    /// ```
+    /// # use pragma_renderer_core::{Renderer, FrameInput, RenderError,pragma_rhi::pragma_core::jobs::ThreadPool};
+    /// # fn frames(renderer:&mut Renderer,pool:&ThreadPool)->Result<(),RenderError>{
+    /// let input=FrameInput::fixed(0,0.016);
+    /// let mut report=renderer.render(pool,&input)?;
+    /// renderer.render_into(pool,&input.next(0.016),&mut report)?;
+    /// assert_eq!(report.frame,1);
+    /// # Ok(()) }
+    /// ```
+    pub fn render_into(
+        &mut self,
+        pool: &ThreadPool,
+        input: &FrameInput,
+        report: &mut FrameReport,
+    ) -> Result<(), RenderError> {
+        let _frame = Scope::new(&self.sink, "frame");
+        report.reset(input.frame());
         let mut capture = Fnv::new();
         capture.u64(input.frame());
         capture.u64(input.time().to_bits());
@@ -1058,9 +1090,9 @@ impl Renderer {
         }
         let frame = self.device.begin_frame()?;
         self.frames = self.frames.wrapping_add(1);
-        self.poll_picks(&mut report);
-        let mut acquired = Vec::new();
-        let result = self.frame(pool, frame, input, &mut report, &mut capture, &mut acquired);
+        self.poll_picks(report);
+        let mut acquired = std::mem::take(&mut self.acquired);
+        let result = self.frame(pool, frame, input, report, &mut capture, &mut acquired);
         if result.is_err() {
             for (id, _) in &acquired {
                 if let Some(SurfaceEntry {
@@ -1072,6 +1104,8 @@ impl Renderer {
                 }
             }
         }
+        acquired.clear();
+        self.acquired = acquired;
         let ended = self.device.end_frame();
         result?;
         ended?;
@@ -1082,7 +1116,7 @@ impl Renderer {
             }
         }
         report.capture_hash = capture.finish();
-        Ok(report)
+        Ok(())
     }
 
     fn frame(
@@ -1148,8 +1182,8 @@ impl Renderer {
         }
         drop(graph_scope);
         let recording = Scope::new(&self.sink, "record");
-        let buffers = match self.record(pool, frame, input, &mut compiled)? {
-            Ok(recorded) => recorded,
+        match self.record(pool, frame, input, &mut compiled)? {
+            Ok(()) => {}
             Err(failure) => {
                 self.fail_feature(failure, report)?;
                 return self.skip_acquired(acquired, report, SkipReason::FeatureFailed);
@@ -1162,7 +1196,9 @@ impl Renderer {
         }
         let graph = &compiled.graph;
         let physical = &compiled.physical;
-        if let Err(error) = self.device.submit(buffers) {
+        // The 1.0.0 fallback consumes the vector. The newer inherent method borrows it.
+        #[allow(clippy::unnecessary_mut_passed)]
+        if let Err(error) = self.device.submit_ref(&mut compiled.recorded) {
             let failure = match &error {
                 RhiError::InvalidCommand {
                     label: Some(label), ..
@@ -1464,12 +1500,8 @@ impl Renderer {
         report: &mut FrameReport,
         acquired: &mut Vec<(SurfaceId, TextureView)>,
     ) -> Result<(), RenderError> {
-        let ids: Vec<SurfaceId> = self.surfaces.iter().map(|(id, _)| id).collect();
         let mut skipped = None;
-        for id in ids {
-            let Some(entry) = self.surfaces.get_mut(id) else {
-                continue;
-            };
+        for (id, entry) in self.surfaces.iter_mut() {
             if entry.config.width == 0 || entry.config.height == 0 {
                 report.surfaces.push(SurfaceOutcome {
                     surface: id,
@@ -1555,13 +1587,20 @@ impl Renderer {
         &mut self,
         acquired: &[(SurfaceId, TextureView)],
     ) -> Result<Result<(Compiled, PickPlan), FeatureFailure>, RenderError> {
-        let mut graph = RenderGraphBuilder::new();
+        let mut graph = std::mem::take(&mut self.scratch_graph);
         graph.previous.clone_from(&self.history);
-        let mut output = self.table.remove::<OutputFrame>().unwrap_or_default();
-        output.pipelines.clear();
         let output_layout = self.output.layout;
         let plan = self.plan_picks();
-        let mut targets: Vec<FrameTarget> = Vec::new();
+        if self.table.get::<OutputFrame>().is_none() {
+            self.table.insert(OutputFrame::default());
+        }
+        let output = self
+            .table
+            .get_mut::<OutputFrame>()
+            .ok_or(RenderError::invalid("output", "missing frame table entry"))?;
+        output.pipelines.clear();
+        let targets = &mut self.frame_targets;
+        targets.clear();
         for (id, gpu) in self.assets.render_textures() {
             let target = RenderTarget::Texture(id);
             if !self.views.iter().any(|view| view.target() == target) {
@@ -1605,7 +1644,7 @@ impl Renderer {
         }
         let mut screenshot = None;
         let mut reads: Vec<PickRead> = Vec::new();
-        for (ordinal, frame_target) in (0u32..).zip(&targets) {
+        for (ordinal, frame_target) in (0u32..).zip(targets.iter()) {
             let pipeline = self
                 .output
                 .pipeline(&mut self.device, frame_target.imported.desc.format)?;
@@ -1659,7 +1698,6 @@ impl Renderer {
                     let _feature = Scope::new(&self.sink, slot.name);
                     let feature = &slot.feature;
                     if let Err(error) = guarded(|| feature.build(&mut graph, view)) {
-                        self.table.insert(output);
                         return Ok(Err(FeatureFailure {
                             feature: index,
                             pass: None,
@@ -1745,7 +1783,6 @@ impl Renderer {
                 let _feature = Scope::new(&self.sink, slot.name);
                 let feature = &slot.feature;
                 if let Err(error) = guarded(|| feature.build_overlay(&mut graph, &overlay)) {
-                    self.table.insert(output);
                     return Ok(Err(FeatureFailure {
                         feature: index,
                         pass: None,
@@ -1755,7 +1792,7 @@ impl Renderer {
             }
             graph.set_feature(None);
         }
-        self.table.insert(output);
+
         let plan = PickPlan {
             screenshot,
             reads,
@@ -1763,7 +1800,8 @@ impl Renderer {
         };
         if let Some(i) = self.plans.iter().position(|p| p.graph.matches(&graph)) {
             let mut cached = self.plans.remove(i);
-            cached.graph.rebind(graph);
+            self.scratch_graph = cached.graph.rebind(graph);
+            self.scratch_graph.recycle();
             cached.hit = true;
             return Ok(Ok((cached, plan)));
         }
@@ -1802,7 +1840,7 @@ impl Renderer {
         frame: FrameInfo,
         input: &FrameInput,
         compiled: &mut Compiled,
-    ) -> Result<Result<Vec<CommandBuffer>, FeatureFailure>, RenderError> {
+    ) -> Result<Result<(), FeatureFailure>, RenderError> {
         let graph = &mut compiled.graph;
         let now = self.frames;
         for pooled in &mut self.pooled_textures {
@@ -1907,14 +1945,16 @@ impl Renderer {
         data.table = std::mem::take(&mut self.table);
         data.views = std::mem::take(&mut self.views);
         data.offsets = std::mem::take(&mut self.view_offsets);
-        let result = compiled.commands.record(pool, resources);
+        let result = compiled
+            .commands
+            .record_into(pool, resources, &mut compiled.recorded);
         let data = resources.get_mut::<RecordingFrame>().ok_or_else(missing)?;
         data.sink = None;
         self.table = std::mem::take(&mut data.table);
         self.views = std::mem::take(&mut data.views);
         self.view_offsets = std::mem::take(&mut data.offsets);
         graph.builder.passes = std::mem::take(&mut data.passes);
-        let command_buffers = result?;
+        result?;
         if let Some((index, error)) = data
             .failure
             .get_mut()
@@ -1932,7 +1972,7 @@ impl Renderer {
             }
             return Err(error);
         }
-        Ok(Ok(command_buffers))
+        Ok(Ok(()))
     }
 
     fn transient_texture(
@@ -2236,7 +2276,7 @@ fn record_pass(
         (Recorder::None, PassKind::Compute | PassKind::Transfer) => Ok(()),
         (recorder @ (Recorder::Raster(_) | Recorder::None), _) => {
             let missing = || RenderError::invalid("render pass", "attachment not live");
-            let mut colors = Vec::with_capacity(pass.colors.len());
+            let mut colors = smallvec::SmallVec::<[_; 1]>::with_capacity(pass.colors.len());
             for target in &pass.colors {
                 let view = textures
                     .get(target.texture as usize)
@@ -2309,6 +2349,7 @@ enum Screenshot {
 }
 
 struct Compiled {
+    recorded: Vec<CommandBuffer>,
     resources: pragma_rhi::pragma_core::graph::Resources,
     physical: Vec<Option<Texture>>,
     graph: RenderGraph,
@@ -2370,6 +2411,7 @@ impl Compiled {
             ));
         }
         Ok(Self {
+            recorded: Vec::new(),
             resources: pragma_rhi::pragma_core::graph::Resources::new(),
             physical: vec![None; graph.builder.textures.len()],
             graph,
@@ -2423,5 +2465,46 @@ impl RecordingFrame {
             ring: self.ring,
         };
         record_pass(pass, &ctx, &self.textures, encoder)
+    }
+}
+
+// Compatibility with crates.io 1.0.0. Rust selects the inherent methods when the
+// RHI provides them. Remove both fallbacks when the minimum RHI version advances.
+#[allow(dead_code)]
+trait LegacyRecording {
+    fn record_into(
+        &mut self,
+        pool: &ThreadPool,
+        resources: &mut pragma_rhi::pragma_core::graph::Resources,
+        out: &mut Vec<CommandBuffer>,
+    ) -> Result<(), RhiError>;
+}
+
+impl LegacyRecording for pragma_rhi::CommandGraph {
+    fn record_into(
+        &mut self,
+        pool: &ThreadPool,
+        resources: &mut pragma_rhi::pragma_core::graph::Resources,
+        out: &mut Vec<CommandBuffer>,
+    ) -> Result<(), RhiError> {
+        *out = self.record(pool, resources)?;
+        Ok(())
+    }
+}
+
+#[allow(dead_code)]
+trait LegacySubmission {
+    fn submit_ref(
+        &mut self,
+        buffers: &mut Vec<CommandBuffer>,
+    ) -> Result<pragma_rhi::SubmissionIndex, RhiError>;
+}
+
+impl LegacySubmission for Device {
+    fn submit_ref(
+        &mut self,
+        buffers: &mut Vec<CommandBuffer>,
+    ) -> Result<pragma_rhi::SubmissionIndex, RhiError> {
+        self.submit(std::mem::take(buffers))
     }
 }

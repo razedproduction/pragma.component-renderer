@@ -13,6 +13,7 @@ keywords = ["gamedev", "renderer", "rendering", "graphics", "pragma"]
 categories = ["game-development", "graphics", "rendering"]
 
 [workspace.dependencies]
+smallvec = "1.16.5"
 # Internal crates: exact versions (lockstep), as in pragma.core (DECISIONS.md #4).
 pragma_renderer_core = { path = "crates/pragma_renderer_core", version = "=0.0.1" }
 pragma_renderer_3d = { path = "crates/pragma_renderer_3d", version = "=0.0.1" }
@@ -33,6 +34,7 @@ pragma_math = { git = "https://github.com/razedproduction/pragma.component-math"
 thiserror = "2.0.21"
 
 # Dev / verification: the version pragma_math uses.
+stats_alloc = "=0.1.10"
 proptest = "1.12.0"
 
 [workspace.lints.rust]

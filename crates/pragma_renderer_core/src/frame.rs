@@ -256,6 +256,18 @@ impl FrameReport {
         }
     }
 
+    pub(crate) fn reset(&mut self, frame: u64) {
+        self.frame = frame;
+        self.outcome = FrameOutcome::Skipped(SkipReason::NoSurface);
+        self.counters = FrameCounters::default();
+        self.dropped_warnings = 0;
+        self.capture_hash = 0;
+        self.surfaces.clear();
+        self.warnings.clear();
+        self.quarantined.clear();
+        self.picks.clear();
+    }
+
     pub(crate) fn warn(&mut self, warning: RenderWarning) {
         if self.warnings.len() < MAX_WARNINGS && self.warnings.try_reserve(1).is_ok() {
             self.warnings.push(warning);

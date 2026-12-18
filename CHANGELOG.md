@@ -22,6 +22,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- `Renderer::render_into` reuses a previous frame report. A strict null-backend
+  allocation test covers all threads with a local reusable RHI build. The
+  crates.io 1.0.0 fallback still allocates.
+
 - Texture history pairs, lazy blackboard fallbacks, typed feature settings,
   optional profiling scopes, frame decision bits and seeds, and a graph cache
   hit flag in frame counters.

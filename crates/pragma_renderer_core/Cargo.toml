@@ -13,11 +13,13 @@ categories.workspace = true
 publish = false
 
 [dependencies]
+smallvec = { workspace = true }
 pragma_rhi = { workspace = true }
 pragma_math = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+stats_alloc = { workspace = true }
 proptest = { workspace = true }
 
 [lints]

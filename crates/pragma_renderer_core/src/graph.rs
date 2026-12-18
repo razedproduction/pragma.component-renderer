@@ -423,6 +423,8 @@ pub(crate) struct BufferResource {
 /// # Ok::<(), pragma_renderer_core::RenderGraphError>(())
 /// ```
 pub struct RenderGraphBuilder {
+    spare_passes: Vec<PassDecl>,
+    spare_producers: Vec<Vec<Option<usize>>>,
     pub(crate) previous: Vec<([TextureView; 2], TextureView)>,
     histories: Vec<([TextureView; 2], GraphTexture)>,
     pub(crate) textures: Vec<TextureResource>,
@@ -460,6 +462,8 @@ impl RenderGraphBuilder {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            spare_passes: Vec::new(),
+            spare_producers: Vec::new(),
             previous: Vec::new(),
             histories: Vec::new(),
             textures: Vec::new(),
@@ -471,6 +475,32 @@ impl RenderGraphBuilder {
             slots: Vec::new(),
             error: None,
         }
+    }
+
+    // Called only on a previously submitted shape, after its callbacks were released.
+    pub(crate) fn recycle(&mut self) {
+        self.spare_passes.clear();
+        std::mem::swap(&mut self.spare_passes, &mut self.passes);
+        self.spare_passes.reverse();
+        self.spare_producers.clear();
+        self.spare_producers
+            .extend(self.buffers.drain(..).rev().map(|r| r.producers));
+        self.spare_producers
+            .extend(self.textures.drain(..).rev().map(|r| r.producers));
+        self.previous.clear();
+        self.histories.clear();
+        self.slots.clear();
+        self.view = None;
+        self.surface = None;
+        self.feature = None;
+        self.error = None;
+    }
+
+    fn producer_slots(&mut self, current: u32) -> Vec<Option<usize>> {
+        let mut slots = self.spare_producers.pop().unwrap_or_default();
+        slots.clear();
+        slots.resize(current as usize + 1, None);
+        slots
     }
 
     pub(crate) fn begin_view(&mut self, view: Option<ViewIndex>) {
@@ -589,6 +619,7 @@ impl RenderGraphBuilder {
     ) -> GraphTexture {
         let current = u32::from(matches!(origin, Origin::Imported(_)));
         let index = u32::try_from(self.textures.len()).unwrap_or(u32::MAX);
+        let producers = self.producer_slots(current);
         self.textures.push(TextureResource {
             name,
             desc,
@@ -596,7 +627,7 @@ impl RenderGraphBuilder {
             usage: TextureUsages::empty(),
             last_pass: 0,
             current,
-            producers: vec![None; current as usize + 1],
+            producers,
         });
         GraphTexture {
             index,
@@ -633,6 +664,7 @@ impl RenderGraphBuilder {
     ) -> GraphBuffer {
         let current = u32::from(matches!(origin, Origin::Imported(_)));
         let index = u32::try_from(self.buffers.len()).unwrap_or(u32::MAX);
+        let producers = self.producer_slots(current);
         self.buffers.push(BufferResource {
             name,
             desc,
@@ -640,7 +672,7 @@ impl RenderGraphBuilder {
             usage: BufferUsages::empty(),
             last_pass: 0,
             current,
-            producers: vec![None; current as usize + 1],
+            producers,
         });
         GraphBuffer {
             index,
@@ -694,6 +726,21 @@ impl RenderGraphBuilder {
     }
 
     fn new_pass(&mut self, name: &'static str, kind: PassKind) -> PassDecl {
+        if let Some(mut pass) = self.spare_passes.pop() {
+            pass.name = name;
+            pass.view = self.view;
+            pass.surface = self.surface;
+            pass.feature = self.feature;
+            pass.kind = kind;
+            pass.reads.clear();
+            pass.writes.clear();
+            pass.colors.clear();
+            pass.depth = None;
+            pass.bind_groups.clear();
+            pass.side_effects = false;
+            pass.recorder = Recorder::None;
+            return pass;
+        }
         PassDecl {
             name,
             view: self.view,
@@ -1654,7 +1701,7 @@ impl RenderGraph {
             })
     }
 
-    pub(crate) fn rebind(&mut self, mut next: RenderGraphBuilder) {
+    pub(crate) fn rebind(&mut self, mut next: RenderGraphBuilder) -> RenderGraphBuilder {
         for (src, dst) in self.builder.textures.iter().zip(&mut next.textures) {
             dst.usage = src.usage;
             dst.last_pass = src.last_pass;
@@ -1663,6 +1710,30 @@ impl RenderGraph {
             dst.usage = src.usage;
             dst.last_pass = src.last_pass;
         }
-        self.builder = next;
+        std::mem::replace(&mut self.builder, next)
     }
+}
+
+#[test]
+fn matching_rejects_resizes_and_rebinding_preserves_order() -> Result<(), RenderGraphError> {
+    let build = |size| {
+        let mut graph = RenderGraphBuilder::new();
+        let data = graph.create_buffer("data", BufferDesc { size });
+        let mut pass = graph.compute_pass("fill");
+        let data = pass.write_buffer(data);
+        drop(pass);
+        let mut read = graph.transfer_pass("read");
+        read.copy_from_buffer(data);
+        read.side_effects();
+        drop(read);
+        graph
+    };
+    let mut plan = build(64).compile()?;
+    let same = build(64);
+    let resized = build(128);
+    assert!(!plan.matches(&resized));
+    assert!(plan.matches(&same));
+    plan.rebind(same);
+    assert_eq!(plan.order_indices(), [0, 1]);
+    Ok(())
 }
