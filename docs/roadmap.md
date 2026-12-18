@@ -146,7 +146,8 @@ order: the designed public API with simpler internals, and none of the breadth o
       the `Medium` and `High` PBR tiers
 - [ ] PBR tier `High`: multiple-scattering energy compensation, specular occlusion, clearcoat,
       anisotropy and sheen extensions (DECISIONS #19)
-- [ ] Skinned meshes (joint matrices from the engine); morph targets in compute (DECISIONS #41)
+- [x] Current-pose GPU skinning with joint matrices from the engine (#58)
+- [ ] Morph targets in compute (DECISIONS #41)
 - [ ] Local reflection probes captured at run time, clustered, with local SH ambient (DECISIONS #39)
 - [ ] SSAO (GTAO, half resolution) with normals from the depth prepass (DECISIONS #40)
 - [ ] Aerial perspective from the sky's tables (DECISIONS #38)
@@ -157,6 +158,34 @@ order: the designed public API with simpler internals, and none of the breadth o
 - [ ] Quality presets `Low` … `Ultra` and `apply_settings` without a stall (DECISIONS #34)
 - [ ] FXAA, bloom
 - [ ] `pragma_rhi`: stencil reference and blend constant
+
+### Current-pose skinning review (2026-12-18)
+
+- Range from `5ada9c9` on `codex/renderer-e4` through the local skinning change.
+  E4 stays in place. See #58 and architecture §6.6. No dependency or unsafe changes.
+- New API in core and 3D. Set four influences with `MeshData::with_skin`, then call
+  `Scene3dCommands::set_joint_palette` for each instance. External implementations
+  of the command trait need the new method. A short palette skips a draw and
+  reports a warning. A subsequent valid update restores it.
+- Passed fmt, strict Clippy, workspace tests and docs, 1.88 all targets and
+  doctests, feature Clippy, audit and deny. Null tests cover invalid input,
+  draw splitting at 256 slots, recovery, despawn, static replacement and
+  matching capture hashes with one and four workers. Ran `render_sim`,
+  `ui_path` and `views_pick`. The real-device `views_pick --adapter any --diagnostics`
+  replay matched captures, picks and pixels across 180 frames on one and four workers.
+- In the sibling engine, run
+  `cargo test --locked --manifest-path tests/choreia/Cargo.toml --test character -- --include-ignored --nocapture --test-threads=1`.
+  On Windows with a GTX 650 and Vulkan, the lit pass, normals, wireframe,
+  overdraw and object IDs each had zero pixels outside a two-level channel
+  tolerance against CPU-deformed geometry. The engine records 18 inspected frames.
+- Local measurement with
+  `cargo test --release --locked -p pragma_renderer_3d --test scene measure_palette_updates -- --ignored --nocapture`.
+  Median CPU time over 100 null frames after ten warm-ups with 128 instances,
+  one view and capture was 0.126 ms static, 2.398 ms at 64 joints and 9.835 ms
+  at 256. This includes command recording and the frame ring. There is no GPU
+  timing claim. Revisit copying palettes per view before crowd work.
+- Still open in M5 are history and morphs. Review whether larger skins should
+  use a separate storage binding. The current limit rejects them at import.
 
 ## M6 — Effects (0.6.0)
 

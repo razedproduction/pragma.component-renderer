@@ -23,6 +23,12 @@ use crate::{IdTable, LinearRgba, MaterialId, MeshId, RenderError, TextureId};
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum AssetError {
+    /// A weight is outside 0..=1 or the sum differs from one by more than 0.0001.
+    #[error("invalid skin weights at vertex {0}")]
+    InvalidWeights(usize),
+    /// The joint count or a vertex index exceeds the draw palette.
+    #[error("invalid joint palette or slot {0}")]
+    InvalidPalette(usize),
     /// A mesh without vertices or triangles.
     #[error("the mesh has no {0}")]
     Empty(&'static str),
@@ -102,6 +108,7 @@ pub enum AssetError {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshData {
+    skin: Option<Skin>,
     positions: Vec<Vec3>,
     normals: Vec<Vec3>,
     uvs: Vec<Vec2>,
@@ -110,7 +117,50 @@ pub struct MeshData {
     max: Vec3,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct Skin {
+    joints: Vec<[u16; 4]>,
+    weights: Vec<[f32; 4]>,
+}
+
 impl MeshData {
+    /// Maximum matrices per instance. A draw must fit in one storage window.
+    pub const MAX_JOINTS: usize = 256;
+
+    /// Attach four palette slots and weights per vertex in mesh order.
+    /// The draw needs a matrix for every referenced slot, including zero-weight lanes.
+    ///
+    /// # Errors
+    ///
+    /// Reject mismatched lengths, slots outside 0..256, non-finite or negative
+    /// weights and sums outside 1 ± 0.0001. Normalize accepted weights once.
+    pub fn with_skin(
+        mut self,
+        joints: Vec<[u16; 4]>,
+        mut weights: Vec<[f32; 4]>,
+    ) -> Result<Self, AssetError> {
+        check_attribute("joints", joints.len(), self.positions.len())?;
+        check_attribute("weights", weights.len(), self.positions.len())?;
+        if let Some(&slot) = joints
+            .iter()
+            .flatten()
+            .find(|&&j| usize::from(j) >= Self::MAX_JOINTS)
+        {
+            return Err(AssetError::InvalidPalette(usize::from(slot)));
+        }
+        for (i, lanes) in weights.iter_mut().enumerate() {
+            let sum = lanes.iter().sum::<f32>();
+            if !lanes.iter().all(|w| (0.0..=1.0).contains(w)) || (sum - 1.0).abs() > 0.0001 {
+                return Err(AssetError::InvalidWeights(i));
+            }
+            for w in lanes {
+                *w /= sum;
+            }
+        }
+        self.skin = Some(Skin { joints, weights });
+        Ok(self)
+    }
+
     /// A mesh of `positions` and counter-clockwise triangles `indices`; normals are computed.
     ///
     /// # Errors
@@ -146,6 +196,7 @@ impl MeshData {
         let normals = smooth_normals(&positions, &indices);
         let uvs = vec![Vec2::ZERO; positions.len()];
         Ok(Self {
+            skin: None,
             positions,
             normals,
             uvs,
@@ -401,19 +452,37 @@ impl MeshData {
         (self.min, self.max)
     }
 
-    /// The interleaved vertex bytes in [`GpuMesh::VERTEX_ATTRIBUTES`] layout.
+    /// Interleave the static attributes and any skin influences at upload.
     fn vertex_bytes(&self) -> Result<Vec<u8>, RenderError> {
-        let len = self
-            .positions
-            .len()
-            .saturating_mul(GpuMesh::VERTEX_STRIDE as usize);
+        let len = self.positions.len().saturating_mul(if self.skin.is_some() {
+            GpuMesh::SKIN_STRIDE
+        } else {
+            GpuMesh::VERTEX_STRIDE
+        } as usize);
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(len)
             .map_err(|_| RenderError::out_of_memory(len))?;
-        for ((p, n), uv) in self.positions.iter().zip(&self.normals).zip(&self.uvs) {
+        for (i, ((p, n), uv)) in self
+            .positions
+            .iter()
+            .zip(&self.normals)
+            .zip(&self.uvs)
+            .enumerate()
+        {
             for value in [p.x, p.y, p.z, n.x, n.y, n.z, uv.x, uv.y] {
                 bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            if let Some(skin) = &self.skin {
+                let Some((joints, weights)) = skin.joints.get(i).zip(skin.weights.get(i)) else {
+                    return Err(RenderError::invalid("mesh", "missing influences"));
+                };
+                for &j in joints {
+                    bytes.extend_from_slice(&u32::from(j).to_le_bytes());
+                }
+                for w in weights {
+                    bytes.extend_from_slice(&w.to_le_bytes());
+                }
             }
         }
         Ok(bytes)
@@ -445,6 +514,14 @@ impl MeshData {
         }
         for index in &self.indices {
             hash.u32(*index);
+        }
+        if let Some(skin) = &self.skin {
+            for (joints, weights) in skin.joints.iter().zip(&skin.weights) {
+                for &j in joints {
+                    hash.u32(u32::from(j));
+                }
+                hash.f32s(weights);
+            }
         }
         hash.finish()
     }
@@ -726,11 +803,13 @@ pub enum AssetState {
     Failed,
 }
 
-/// A mesh on the GPU: interleaved vertices in [`GpuMesh::VERTEX_ATTRIBUTES`] layout and
-/// 32-bit indices.
+/// A mesh on the GPU with 32-bit indices. Skinned vertices use
+/// [`GpuMesh::SKIN_ATTRIBUTES`], static ones use [`GpuMesh::VERTEX_ATTRIBUTES`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct GpuMesh {
+    /// Minimum palette length, zero for a static mesh. Bounds remain in bind space.
+    pub required_joints: u32,
     /// The vertex buffer.
     pub vertices: Buffer,
     /// The index buffer.
@@ -746,6 +825,24 @@ pub struct GpuMesh {
 }
 
 impl GpuMesh {
+    /// A static vertex followed by four unsigned slots and four linear weights.
+    pub const SKIN_STRIDE: u64 = 64;
+    /// Vertex layout when [required_joints](Self::required_joints) is positive.
+    pub const SKIN_ATTRIBUTES: [VertexAttribute; 5] = [
+        Self::VERTEX_ATTRIBUTES[0],
+        Self::VERTEX_ATTRIBUTES[1],
+        Self::VERTEX_ATTRIBUTES[2],
+        VertexAttribute {
+            format: VertexFormat::Uint32x4,
+            offset: 32,
+            shader_location: 3,
+        },
+        VertexAttribute {
+            format: VertexFormat::Float32x4,
+            offset: 48,
+            shader_location: 4,
+        },
+    ];
     /// Bytes per vertex: position, normal (3 × `f32` each) and texture coordinates (2 × `f32`).
     /// Compact formats come with the mesh pool (DECISIONS.md #44).
     pub const VERTEX_STRIDE: u64 = 32;
@@ -1244,6 +1341,11 @@ fn upload_mesh(
     let bytes = (vertex_bytes.len() as u64).saturating_add(index_bytes.len() as u64);
     Ok((
         GpuMesh {
+            required_joints: data
+                .skin
+                .as_ref()
+                .and_then(|skin| skin.joints.iter().flatten().max())
+                .map_or(0, |&j| u32::from(j).saturating_add(1)),
             vertices,
             indices,
             index_format: IndexFormat::Uint32,

@@ -379,6 +379,37 @@ per instance, applied before skinning in a compute pass into the mesh pool's scr
 DECISIONS #41); debug lines, boxes and spheres as an
 immediate per-frame list (M3).
 
+#### Current-pose skinning
+
+Decision #58 brings the current pose forward for Choreia. The engine keeps
+the glTF slot order. For each slot it multiplies the joint model matrix by
+the inverse bind. The resulting affine map takes a bind vertex into actor
+space. Root motion moves the actor through `MeshInstance::transform` once.
+Camera-relative translation stays in the existing large-world path.
+
+`MeshData::with_skin` appends four unsigned indices and four float weights
+to the 32-byte vertex at upload. All lanes must be in range, even at zero
+weight. The mesh records the highest slot plus one. Static vertices stay
+32 bytes. Mesh bounds describe the bind pose.
+
+`set_joint_palette` records a complete replacement for one instance. Extraction
+applies these updates after ordinary scene commands. The last update wins.
+The palette survives a transform or mesh update and goes away on despawn.
+A missing or short palette skips the instance and produces a frame warning.
+Supply a valid palette to resume drawing.
+
+Each group 3 window starts with 128 bytes per instance. The last column
+holds the object index and the palette offset in 64-byte units. Zero offset
+selects static geometry in the wireframe pass. The remaining records hold
+one contiguous palette per instance, limited to the prefix the mesh needs.
+A batch fits `floor(65536 / (128 + 64 × slots))` instances.
+
+The vertex shader blends four affine maps. It transforms the normal by the
+inverse transpose of the blended linear part before applying the instance
+normal matrix. For an absolute determinant at or below 1e-12 it keeps the
+bind normal. Wireframe pulls the same positions and influences by corner.
+History for motion vectors and morph targets remain in M5.
+
 ### 6.7 Dynamic sky and environment (M5, DECISIONS #23)
 
 A `Sky` feature for outdoor scenes with a moving sun, so time of day needs no intervention:

@@ -6,6 +6,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- GPU skinning for Choreia (#58). `MeshData::with_skin` accepts four influences per
+  vertex. `Scene3dCommands::set_joint_palette` updates one instance. Lit draws,
+  picking and the E4 debug views follow the same pose.
+
 - Editor E4 (decision #36). Per-camera world normals, additive overdraw and barycentric
   wireframe, plus asynchronous HDR view screenshots via `Renderer::capture` and
   `Renderer::poll_capture`. Run `views_pick --diagnostics` to exercise the three modes.

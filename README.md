@@ -40,6 +40,13 @@ on the null backend; `ui_path` (a UI layer over the scene) and `views_pick` (vie
 render textures, picking, outlines) render on WARP and lavapipe in CI, with images and videos. See the [roadmap](docs/roadmap.md) and the
 [architecture](docs/architecture.md).
 
+### GPU skinning
+
+Attach four joint slots and weights per vertex with `MeshData::with_skin`. Send
+`Scene3dCommands::set_joint_palette` for each instance when its pose changes.
+The [draw layout](docs/architecture.md#current-pose-skinning) covers spaces,
+limits and recovery. The sibling engine exercises this path in `tests/choreia`.
+
 ## Design at a glance
 
 - **Fault-tolerant.** Typed errors, no panics. Surface errors skip a frame; a pipeline that is

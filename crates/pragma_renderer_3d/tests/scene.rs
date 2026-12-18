@@ -315,3 +315,145 @@ fn projections_are_reversed_z() {
     assert!((Exposure::Ev100(15.0).factor() - 1.0 / (1.2 * 32_768.0)).abs() < 1e-12);
     assert_eq!(Exposure::Linear(0.5).factor(), 0.5);
 }
+
+#[test]
+fn skin_validation_and_draw_windows() {
+    use pragma_math::Affine3;
+    let tri = || MeshData::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0, 1, 2]).unwrap();
+    let weights = vec![[0.25; 4]; 3];
+    for invalid in [[0.; 4], [-0.5, 0.5, 0.5, 0.5], [f32::NAN; 4], [1.; 4]] {
+        assert!(tri().with_skin(vec![[0; 4]; 3], vec![invalid; 3]).is_err());
+    }
+    assert!(tri().with_skin(vec![[0; 4]; 2], weights.clone()).is_err());
+    assert!(tri().with_skin(vec![[0; 4]; 3], vec![]).is_err());
+    assert!(
+        tri()
+            .with_skin(vec![[0, 1, 2, 256]; 3], weights.clone())
+            .is_err()
+    );
+    let mut world = World::new();
+    let mut c = world.renderer.commands();
+    let _ = c.spawn_camera(world.camera());
+    let mesh = c.add_mesh(tri().with_skin(vec![[0, 1, 2, 255]; 3], weights).unwrap());
+    let ids = [(); 4].map(|_| {
+        c.spawn_mesh(MeshInstance::new(
+            mesh,
+            world.material,
+            LargeTransform::IDENTITY,
+        ))
+    });
+    c.set_joint_palette(ids[1], &[Affine3::IDENTITY; 255])
+        .unwrap();
+    world.renderer.apply(c).unwrap();
+    let report = world.frame();
+    assert_eq!(report.counters.instances, 0);
+    assert!(!report.warnings.is_empty());
+    world.apply(|c, _| {
+        for id in ids {
+            c.set_joint_palette(id, &[Affine3::IDENTITY; 256]).unwrap();
+            assert!(c.set_joint_palette(id, &[]).is_err());
+            assert!(c.set_joint_palette(id, &[Affine3::IDENTITY; 257]).is_err());
+            assert!(
+                c.set_joint_palette(id, &[Affine3::from_scale(Vec3::splat(f32::NAN))])
+                    .is_err()
+            );
+        }
+    });
+    let report = world.frame();
+    assert_eq!(report.counters.instances, 4);
+    assert_eq!(report.counters.draws, 2);
+    assert!(report.warnings.is_empty());
+    world.apply(|c, _| c.despawn_mesh(ids[0]));
+    assert_eq!(world.frame().counters.instances, 3);
+    world.apply(|c, _| {
+        c.set_joint_palette(ids[0], &[Affine3::IDENTITY]).unwrap();
+        c.replace_mesh(mesh, tri());
+    });
+    let report = world.frame();
+    assert_eq!(report.counters.instances, 3);
+    assert_eq!(report.counters.draws, 1);
+    assert!(!report.warnings.is_empty());
+}
+
+#[test]
+fn palette_capture_is_independent_of_workers() {
+    use pragma_math::Affine3;
+    let capture = |workers, angle| {
+        let mut world = World::new();
+        world.pool = ThreadPool::new(PoolConfig::default().with_workers(workers)).unwrap();
+        world.apply(|c, w| {
+            let _ = c.spawn_camera(w.camera());
+            let data = MeshData::cube(1.0)
+                .unwrap()
+                .with_skin(vec![[0; 4]; 24], vec![[1., 0., 0., 0.]; 24])
+                .unwrap();
+            c.replace_mesh(w.mesh, data);
+            for rotation in [0., angle] {
+                let id = c.spawn_mesh(MeshInstance::new(
+                    w.mesh,
+                    w.material,
+                    LargeTransform::IDENTITY,
+                ));
+                c.set_joint_palette(id, &[Affine3::from_rotation_z(rotation)])
+                    .unwrap();
+            }
+        });
+        let report = world.frame();
+        assert_eq!(report.counters.draws, 1);
+        assert_eq!(report.counters.instances, 2);
+        report.capture_hash
+    };
+    assert_eq!(capture(1, 1.), capture(4, 1.));
+    assert_ne!(capture(1, 0.), capture(1, 1.));
+}
+
+/// Local cost of recording, extracting and drawing the same 128 instances.
+/// The null device excludes shader time. The release median includes capture.
+#[test]
+#[ignore = "local timing run"]
+fn measure_palette_updates() {
+    use pragma_math::Affine3;
+    use std::time::Instant;
+    for joints in [0u16, 64, 256] {
+        let mut world = World::new();
+        let mut c = world.renderer.commands();
+        let _ = c.spawn_camera(world.camera());
+        let data = MeshData::cube(1.0).unwrap();
+        let data = if joints == 0 {
+            data
+        } else {
+            data.with_skin(vec![[joints - 1, 0, 1, 2]; 24], vec![[0.25; 4]; 24])
+                .unwrap()
+        };
+        c.replace_mesh(world.mesh, data);
+        let ids = [(); 128].map(|_| {
+            c.spawn_mesh(MeshInstance::new(
+                world.mesh,
+                world.material,
+                LargeTransform::IDENTITY,
+            ))
+        });
+        world.renderer.apply(c).unwrap();
+        let mut samples = Vec::new();
+        let mut matrices = vec![Affine3::IDENTITY; usize::from(joints)];
+        for tick in 0..110 {
+            matrices.fill(Affine3::from_rotation_x(tick as f32 * 0.01));
+            let start = Instant::now();
+            world.apply(|c, _| {
+                for &id in &ids {
+                    c.set_mesh_transform(id, LargeTransform::IDENTITY);
+                    if !matrices.is_empty() {
+                        c.set_joint_palette(id, &matrices).unwrap();
+                    }
+                }
+            });
+            let report = world.frame();
+            assert_eq!(report.counters.instances, 128);
+            if tick >= 10 {
+                samples.push(start.elapsed());
+            }
+        }
+        samples.sort_unstable();
+        println!("{joints} joints: {:?} median", samples[50]);
+    }
+}
