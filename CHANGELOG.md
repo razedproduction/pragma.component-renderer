@@ -4,6 +4,11 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ## [Unreleased]
 
+### Fixed
+
+- Wireframe diagnostics now build the full barycentric vector without a
+  dynamically indexed output store, which the DX12 FXC compiler rejected.
+
 ### Changed
 
 - The transient pool now shares matching textures and buffers across disjoint

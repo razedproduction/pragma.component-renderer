@@ -29,7 +29,8 @@
 //! ```
 //!
 //! `--diagnostics` cycles the perspective camera through three debug modes and checks one
-//! asynchronous HDR capture per mode. With `--out` it also saves raw RGBA16Float images.
+//! asynchronous HDR capture per mode. `--quick-diagnostics` runs the same capture checks
+//! over 30 frames at half resolution for software adapters. With `--out` it also saves raw RGBA16Float images.
 //! `--out DIR` writes screenshots (`DIR/<adapter>/shots/*.png`) and every frame resampled to
 //! 1120×630 for a video (`DIR/<adapter>/video/NNNN.png`); CI turns those into an MP4 and a GIF.
 // An example: small integer arithmetic, fixed arrays and pixel loops.
@@ -516,7 +517,15 @@ fn fnv(bytes: &[u8]) -> u64 {
     })
 }
 
-fn run(name: &str, workers: usize, out: Option<&Path>, diagnostics: bool) -> Res<Run> {
+fn run(options: &Options, workers: usize, out: Option<&Path>) -> Res<Run> {
+    let name = &options.adapter;
+    let diagnostics = options.diagnostics || options.quick;
+    let (initial, resized, frames) = if options.quick {
+        ((480, 270), (560, 315), 30)
+    } else {
+        (SIZE, RESIZED, FRAMES)
+    };
+    let period = frames / 3;
     let (_instance, adapter) = adapter(name)?;
     let gpu = adapter.info().backend != Backend::Null;
     let features: Vec<Box<dyn RenderFeature>> = vec![
@@ -527,12 +536,12 @@ fn run(name: &str, workers: usize, out: Option<&Path>, diagnostics: bool) -> Res
     ];
     let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), features)?;
     let window: SurfaceId = renderer.add_offscreen_surface(&SurfaceDesc {
-        width: SIZE.0,
-        height: SIZE.1,
+        width: initial.0,
+        height: initial.1,
         ..SurfaceDesc::default()
     })?;
     let target = RenderTarget::Surface(window);
-    let mut size = SIZE;
+    let mut size = initial;
     let mut panels = layout(size);
 
     let mut commands = renderer.commands();
@@ -639,12 +648,12 @@ fn run(name: &str, workers: usize, out: Option<&Path>, diagnostics: bool) -> Res
     ];
     let mut received = 0;
     let mut timings = Vec::new();
-    for frame in 0..FRAMES {
+    for frame in 0..frames {
         let t = input.time() as f32;
         let mut commands = renderer.commands();
-        if frame == RESIZE_AT {
+        if frame == 2 * period {
             // The window grows: the panels and their render textures follow.
-            size = RESIZED;
+            size = resized;
             renderer.resize_surface(window, size.0, size.1)?;
             panels = layout(size);
             for (texture, panel) in textures.iter().zip(&panels) {
@@ -662,8 +671,8 @@ fn run(name: &str, workers: usize, out: Option<&Path>, diagnostics: bool) -> Res
         );
         let mut camera = perspective_at(t);
         if diagnostics {
-            camera.debug_view = modes[(frame / 60) as usize];
-            if frame % 60 == 5 {
+            camera.debug_view = modes[(frame / period) as usize];
+            if frame % period == 5 {
                 renderer.capture(pragma_renderer::core::ViewIndex(0))?;
                 if renderer
                     .capture(pragma_renderer::core::ViewIndex(0))
@@ -729,7 +738,7 @@ fn run(name: &str, workers: usize, out: Option<&Path>, diagnostics: bool) -> Res
         }
         if diagnostics && let Some(image) = renderer.poll_capture() {
             let image = image?;
-            if image.frame != received * 60 + 5
+            if image.frame != received * period + 5
                 || image.pixels.len() != image.width as usize * image.height as usize * 8
             {
                 return Err("wrong capture frame or extent".into());
@@ -997,6 +1006,7 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Res<()> {
 
 struct Options {
     diagnostics: bool,
+    quick: bool,
     adapter: String,
     out: Option<PathBuf>,
 }
@@ -1004,12 +1014,14 @@ struct Options {
 fn options() -> Res<Options> {
     let mut options = Options {
         diagnostics: false,
+        quick: false,
         adapter: "null".to_owned(),
         out: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--quick-diagnostics" => options.quick = true,
             "--diagnostics" => options.diagnostics = true,
             "--adapter" => options.adapter = args.next().ok_or("--adapter needs a name")?,
             "--out" => options.out = Some(args.next().ok_or("--out needs a directory")?.into()),
@@ -1029,8 +1041,8 @@ fn main() -> ExitCode {
         );
         drop(adapter);
         let out = options.out.as_ref().map(|dir| dir.join(&options.adapter));
-        let one = run(&options.adapter, 1, out.as_deref(), options.diagnostics)?;
-        let many = run(&options.adapter, 4, None, options.diagnostics)?;
+        let one = run(&options, 1, out.as_deref())?;
+        let many = run(&options, 4, None)?;
         Ok((one, many))
     });
     match result {
@@ -1041,8 +1053,9 @@ fn main() -> ExitCode {
         {
             let found = one.picks.iter().filter(|(_, o)| o.is_some()).count();
             println!(
-                "{} picks answered, {found} found an object; capture and pixel hashes and pick answers of {FRAMES} frames: identical on 1 and 4 workers",
-                one.picks.len()
+                "{} picks answered, {found} found an object; capture and pixel hashes and pick answers of {} frames: identical on 1 and 4 workers",
+                one.picks.len(),
+                one.captures.len()
             );
             ExitCode::SUCCESS
         }

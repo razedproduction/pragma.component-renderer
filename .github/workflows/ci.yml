@@ -90,6 +90,10 @@ jobs:
       # Release: lavapipe and WARP rasterize three views per frame on the CPU.
       - name: views_pick (${{ matrix.adapter }})
         run: cargo run --release -p pragma_renderer --example views_pick -- --adapter ${{ matrix.adapter }} --out target/views_pick
+      # The ordinary scene never binds the wire pipeline. Exercise FXC and HDR readback.
+      - name: E4 diagnostic views on WARP
+        if: matrix.adapter == 'warp'
+        run: cargo run --release -p pragma_renderer --example views_pick -- --adapter warp --quick-diagnostics
       - name: views_pick video
         shell: bash
         run: |

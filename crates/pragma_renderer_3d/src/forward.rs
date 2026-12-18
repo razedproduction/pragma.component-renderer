@@ -91,7 +91,9 @@ struct Wire {
     let relative = records[2u*instance] * p;
     var out:Wire;
     out.clip=view.view_proj*relative;
-    out.bary[corner%3u]=1.0;
+    // DX12 FXC rejects a dynamically indexed store into a vector output.
+    let lane = corner % 3u;
+    out.bary = select(vec3<f32>(0.0), vec3<f32>(1.0), vec3<u32>(lane) == vec3<u32>(0u, 1u, 2u));
     return out;
 }
 @fragment fn wire(in:Wire)->@location(0) vec4<f32>{
