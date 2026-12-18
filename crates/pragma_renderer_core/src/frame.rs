@@ -110,6 +110,8 @@ pub struct SurfaceOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[non_exhaustive]
 pub struct FrameCounters {
+    /// Whether this frame reused a compiled graph and recording schedule.
+    pub graph_cache_hit: bool,
     /// Views rendered.
     pub views: u32,
     /// Graph passes recorded.

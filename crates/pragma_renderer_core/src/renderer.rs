@@ -305,6 +305,7 @@ pub struct Renderer {
     view_offsets: Vec<u32>,
     targets: Vec<TargetInfo>,
     surfaces: IdTable<SurfaceId, SurfaceEntry>,
+    plans: Vec<Compiled>,
     pooled_textures: Vec<PooledTexture>,
     pooled_buffers: Vec<PooledBuffer>,
     bind_groups: Vec<CachedGroup>,
@@ -409,6 +410,7 @@ impl Renderer {
             view_offsets: Vec::new(),
             targets: Vec::new(),
             surfaces: IdTable::new(),
+            plans: Vec::new(),
             pooled_textures: Vec::new(),
             pooled_buffers: Vec::new(),
             bind_groups: Vec::new(),
@@ -1008,8 +1010,7 @@ impl Renderer {
     /// Renders one frame: extract → prepare → graph → record → submit → present → report.
     ///
     /// Surface errors skip a surface (`FrameOutcome::Skipped`), never fail the frame; an
-    /// optional feature's failure quarantines it. `pool` is the engine's; this version records
-    /// on the calling thread (parallel recording joins with the compiled-graph cache, M1).
+    /// optional feature's failure quarantines it. `pool` is the engine's; independent passes record on it in parallel.
     ///
     /// # Errors
     ///
@@ -1020,7 +1021,6 @@ impl Renderer {
         pool: &ThreadPool,
         input: &FrameInput,
     ) -> Result<FrameReport, RenderError> {
-        let _ = pool;
         let mut report = FrameReport::new(input.frame());
         let mut capture = Fnv::new();
         capture.u64(input.frame());
@@ -1030,7 +1030,7 @@ impl Renderer {
         self.frames = self.frames.wrapping_add(1);
         self.poll_picks(&mut report);
         let mut acquired = Vec::new();
-        let result = self.frame(frame, input, &mut report, &mut capture, &mut acquired);
+        let result = self.frame(pool, frame, input, &mut report, &mut capture, &mut acquired);
         if result.is_err() {
             for (id, _) in &acquired {
                 if let Some(SurfaceEntry {
@@ -1056,6 +1056,7 @@ impl Renderer {
 
     fn frame(
         &mut self,
+        pool: &ThreadPool,
         frame: FrameInfo,
         input: &FrameInput,
         report: &mut FrameReport,
@@ -1082,7 +1083,7 @@ impl Renderer {
         // Build and compile; a failing optional feature is quarantined and the graph rebuilt
         // without it.
         let mut attempts = self.features.len().saturating_add(1);
-        let (graph, plan) = loop {
+        let (mut compiled, plan) = loop {
             match self.build_graph(acquired)? {
                 Ok(built) => break built,
                 Err(failure) => {
@@ -1097,6 +1098,8 @@ impl Renderer {
                 }
             }
         };
+        let graph = &compiled.graph;
+        report.counters.graph_cache_hit = compiled.hit;
         report.counters.passes = u32::try_from(graph.order_indices().len()).unwrap_or(u32::MAX);
         report.counters.culled_passes = u32::try_from(graph.culled().count()).unwrap_or(u32::MAX);
         for &index in graph.order_indices() {
@@ -1104,13 +1107,25 @@ impl Renderer {
                 capture.str(&pass_label(pass));
             }
         }
-        let (buffers, physical) = match self.record(frame, input, &graph)? {
+        let (buffers, physical) = match self.record(pool, frame, input, &mut compiled)? {
             Ok(recorded) => recorded,
             Err(failure) => {
                 self.fail_feature(failure, report)?;
                 return self.skip_acquired(acquired, report, SkipReason::FeatureFailed);
             }
         };
+        for pass in &mut compiled.graph.builder.passes {
+            pass.recorder = Recorder::None;
+        }
+        if self.plans.len() >= 8 {
+            self.plans.remove(0);
+        }
+        self.plans.push(compiled);
+        let graph = &self
+            .plans
+            .last()
+            .ok_or(RenderError::invalid("graph", "missing plan"))?
+            .graph;
         if let Err(error) = self.device.submit(buffers) {
             let failure = match &error {
                 RhiError::InvalidCommand {
@@ -1119,7 +1134,7 @@ impl Renderer {
                     .builder
                     .passes
                     .iter()
-                    .find(|pass| pass.name == label.as_str())
+                    .find(|pass| pass_label(pass) == *label)
                     .and_then(|pass| pass.feature)
                     .map(|feature| FeatureFailure {
                         feature,
@@ -1494,7 +1509,7 @@ impl Renderer {
     fn build_graph(
         &mut self,
         acquired: &[(SurfaceId, TextureView)],
-    ) -> Result<Result<(RenderGraph, PickPlan), FeatureFailure>, RenderError> {
+    ) -> Result<Result<(Compiled, PickPlan), FeatureFailure>, RenderError> {
         let mut graph = RenderGraphBuilder::new();
         let mut output = self.table.remove::<OutputFrame>().unwrap_or_default();
         output.pipelines.clear();
@@ -1693,15 +1708,19 @@ impl Renderer {
             graph.set_feature(None);
         }
         self.table.insert(output);
+        let plan = PickPlan {
+            screenshot,
+            reads,
+            ..plan
+        };
+        if let Some(i) = self.plans.iter().position(|p| p.graph.matches(&graph)) {
+            let mut cached = self.plans.remove(i);
+            cached.graph.rebind(graph);
+            cached.hit = true;
+            return Ok(Ok((cached, plan)));
+        }
         Ok(match graph.compile_attributed() {
-            Ok(graph) => Ok((
-                graph,
-                PickPlan {
-                    screenshot,
-                    reads,
-                    ..plan
-                },
-            )),
+            Ok(graph) => Ok((Compiled::new(graph)?, plan)),
             Err((error, Some(feature))) => Err(FeatureFailure {
                 feature,
                 pass: None,
@@ -1731,10 +1750,12 @@ impl Renderer {
     /// Stage 5: physical resources, bind groups and the recording of every live pass.
     fn record(
         &mut self,
+        pool: &ThreadPool,
         frame: FrameInfo,
         input: &FrameInput,
-        graph: &RenderGraph,
+        compiled: &mut Compiled,
     ) -> Result<Result<Recorded, FeatureFailure>, RenderError> {
+        let graph = &mut compiled.graph;
         let now = self.frames;
         for pooled in &mut self.pooled_textures {
             pooled.busy_through = None;
@@ -1802,7 +1823,7 @@ impl Renderer {
             view_group: ring_slot.view_group,
             draw_group: ring_slot.draw_group,
         };
-        let mut command_buffers = Vec::with_capacity(graph.order_indices().len());
+        let mut bindings = Vec::with_capacity(graph.order_indices().len());
         for &index in graph.order_indices() {
             let Some(pass) = builder.passes.get(index) else {
                 continue;
@@ -1817,36 +1838,45 @@ impl Renderer {
                     now,
                 )?);
             }
-            let view = pass.view.and_then(|v| self.views.get(v.0 as usize));
-            let view_offset = pass
-                .view
-                .and_then(|v| self.view_offsets.get(v.0 as usize).copied())
-                .unwrap_or(0);
-            let ctx = PassContext {
-                pass,
-                view,
-                view_offset,
-                input,
-                frame: &self.table,
-                textures: &textures,
-                buffers: &buffers,
-                bind_groups: &groups,
-                ring,
-            };
-            let label = pass_label(pass);
-            let mut encoder = CommandEncoder::new(Some(pass.name));
-            let result = guarded(|| record_pass(pass, &ctx, &textures, &mut encoder));
-            if let Err(error) = result {
-                return Ok(Err(match pass.feature {
-                    Some(feature) => FeatureFailure {
-                        feature,
-                        pass: Some(label),
-                        error,
-                    },
-                    None => return Err(error),
+            bindings.push(groups);
+        }
+        let mut resources = pragma_rhi::pragma_core::graph::Resources::new();
+        resources.insert(RecordingFrame {
+            passes: std::mem::take(&mut graph.builder.passes),
+            table: std::mem::take(&mut self.table),
+            views: std::mem::take(&mut self.views),
+            offsets: std::mem::take(&mut self.view_offsets),
+            input: *input,
+            textures,
+            buffers,
+            bindings,
+            ring,
+            failure: Default::default(),
+        });
+        let result = compiled.commands.record(pool, &mut resources);
+        let data = resources
+            .remove::<RecordingFrame>()
+            .ok_or(RenderError::invalid("graph", "missing frame"))?;
+        self.table = data.table;
+        self.views = data.views;
+        self.view_offsets = data.offsets;
+        graph.builder.passes = data.passes;
+        let command_buffers = result?;
+        if let Some((index, error)) = data
+            .failure
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            if let Some(pass) = graph.builder.passes.get(index)
+                && let Some(feature) = pass.feature
+            {
+                return Ok(Err(FeatureFailure {
+                    feature,
+                    pass: Some(pass_label(pass)),
+                    error,
                 }));
             }
-            command_buffers.push(encoder.finish());
+            return Err(error);
         }
         Ok(Ok((command_buffers, physical)))
     }
@@ -2226,4 +2256,116 @@ enum Screenshot {
     Queued(ViewIndex),
     Reading(u32, u32, u64, pragma_rhi::PendingReadback),
     Failed(RenderError),
+}
+
+struct Compiled {
+    graph: RenderGraph,
+    commands: pragma_rhi::CommandGraph,
+    hit: bool,
+}
+
+impl Compiled {
+    fn new(graph: RenderGraph) -> Result<Self, RenderError> {
+        let mut builder = pragma_rhi::CommandGraph::builder();
+        let labels: Vec<_> = graph.builder.passes.iter().map(pass_label).collect();
+        let mut deps = vec![Vec::new(); labels.len()];
+        for (from, to) in graph.edges() {
+            if let Some(list) = deps.get_mut(to)
+                && !list.contains(&from)
+            {
+                list.push(from);
+            }
+        }
+        for (slot, &index) in graph.order_indices().iter().enumerate() {
+            let name = labels
+                .get(index)
+                .ok_or(RenderError::invalid("graph", "missing pass"))?;
+            builder.record(
+                name,
+                |task| {
+                    deps.get(index)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|&i| labels.get(i))
+                        .fold(task.reads::<RecordingFrame>(), |t, name| t.after(name))
+                },
+                move |cx, encoder| {
+                    let frame = cx.read::<RecordingFrame>()?;
+                    if let Err(error) = guarded(|| frame.record(index, slot, encoder)) {
+                        // Preserve the first failure in submission order, even if it finishes last.
+                        let mut failure = frame
+                            .failure
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if failure.as_ref().is_none_or(|(i, _)| index < *i) {
+                            *failure = Some((index, error));
+                        }
+                    }
+                    Ok(())
+                },
+            );
+        }
+        let commands = builder.build()?;
+        // Pool intervals assume registration order, including unrelated passes sharing storage.
+        if !commands.recordings().eq(graph
+            .order_indices()
+            .iter()
+            .filter_map(|&i| labels.get(i).map(String::as_str)))
+        {
+            return Err(RenderError::invalid(
+                "graph",
+                "submission order differs from transient lifetimes",
+            ));
+        }
+        Ok(Self {
+            graph,
+            commands,
+            hit: false,
+        })
+    }
+}
+
+struct RecordingFrame {
+    passes: Vec<crate::graph::PassDecl>,
+    views: Vec<ViewDesc>,
+    offsets: Vec<u32>,
+    input: FrameInput,
+    table: FrameTable,
+    textures: Vec<Option<TextureView>>,
+    buffers: Vec<Option<Buffer>>,
+    bindings: Vec<Vec<BindGroup>>,
+    ring: RingBindings,
+    failure: std::sync::Mutex<Option<(usize, RenderError)>>,
+}
+
+impl RecordingFrame {
+    fn record(
+        &self,
+        index: usize,
+        slot: usize,
+        encoder: &mut CommandEncoder,
+    ) -> Result<(), RenderError> {
+        let pass = self
+            .passes
+            .get(index)
+            .ok_or(RenderError::invalid("graph", "missing pass"))?;
+        let ctx = PassContext {
+            pass,
+            view: pass.view.and_then(|v| self.views.get(v.0 as usize)),
+            view_offset: pass
+                .view
+                .and_then(|v| self.offsets.get(v.0 as usize).copied())
+                .unwrap_or(0),
+            input: &self.input,
+            frame: &self.table,
+            textures: &self.textures,
+            buffers: &self.buffers,
+            bind_groups: self
+                .bindings
+                .get(slot)
+                .ok_or(RenderError::invalid("graph", "missing bindings"))?,
+            ring: self.ring,
+        };
+        record_pass(pass, &ctx, &self.textures, encoder)
+    }
 }

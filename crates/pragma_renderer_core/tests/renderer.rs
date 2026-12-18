@@ -696,7 +696,7 @@ type PhysicalPair = (
 #[derive(Default)]
 struct PoolProbe {
     active: std::sync::atomic::AtomicBool,
-    seen: std::sync::Mutex<Vec<PhysicalPair>>,
+    seen: std::sync::Mutex<Vec<(u8, PhysicalPair)>>,
 }
 
 struct Scratch(Arc<PoolProbe>);
@@ -741,7 +741,7 @@ impl RenderFeature for Scratch {
                 .seen
                 .lock()
                 .unwrap()
-                .push((ctx.texture(ta)?, ctx.buffer(ba)?));
+                .push((0, (ctx.texture(ta)?, ctx.buffer(ba)?)));
             Ok(())
         });
 
@@ -759,7 +759,7 @@ impl RenderFeature for Scratch {
                 .seen
                 .lock()
                 .unwrap()
-                .push((ctx.texture(tb)?, ctx.buffer(bb)?));
+                .push((1, (ctx.texture(tb)?, ctx.buffer(bb)?)));
             Ok(())
         });
 
@@ -775,7 +775,7 @@ impl RenderFeature for Scratch {
                 .seen
                 .lock()
                 .unwrap()
-                .push((ctx.texture(tc)?, ctx.buffer(bc)?));
+                .push((2, (ctx.texture(tc)?, ctx.buffer(bc)?)));
             Ok(())
         });
         Ok(())
@@ -792,16 +792,23 @@ fn transient_intervals_reuse_only_after_last_use_and_evict_after_idle_frames() {
     .unwrap();
     world.surface(16, 8);
     probe.active.store(true, Ordering::Relaxed);
-    for _ in 0..2 {
-        assert!(world.frame().unwrap().presented());
+    for hit in [false, true] {
+        let report = world.frame().unwrap();
+        assert!(report.presented());
+        assert_eq!(report.counters.graph_cache_hit, hit);
     }
     probe.active.store(false, Ordering::Relaxed);
     for _ in 0..10 {
         assert!(world.frame().unwrap().presented());
     }
     probe.active.store(true, Ordering::Relaxed);
-    assert!(world.frame().unwrap().presented());
-    let seen = probe.seen.lock().unwrap();
+    assert!(world.frame().unwrap().counters.graph_cache_hit);
+    let mut samples = probe.seen.lock().unwrap();
+    // Independent recorders may finish in either order. Compare by pass within each frame.
+    for frame in samples.as_chunks_mut::<3>().0 {
+        frame.sort_by_key(|sample| sample.0);
+    }
+    let seen: Vec<_> = samples.iter().map(|sample| sample.1).collect();
     assert_eq!(seen.len(), 9);
     for frame in seen.as_chunks::<3>().0 {
         assert_ne!(frame[0].0, frame[1].0);

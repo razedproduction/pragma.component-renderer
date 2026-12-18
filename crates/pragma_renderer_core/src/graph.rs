@@ -310,7 +310,7 @@ enum Use {
     CopyDst,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Access {
     res: Res,
     /// The version read (`reads`) or the version produced (`writes`).
@@ -1533,4 +1533,55 @@ fn readback_outlives_the_graph_and_culled_reads_do_not_extend_lifetimes()
     assert_eq!(textures.next().map(|t| t.last_pass), Some(usize::MAX));
     assert_eq!(textures.next().map(|t| t.last_pass), Some(1));
     Ok(())
+}
+
+// Compare the complete compiler input, excluding per-frame bindings and callbacks.
+// An imported handle may rotate, but its permitted usages must still match.
+impl RenderGraph {
+    pub(crate) fn matches(&self, next: &RenderGraphBuilder) -> bool {
+        let old = &self.builder;
+        next.error.is_none()
+            && old.passes.len() == next.passes.len()
+            && old.passes.iter().zip(&next.passes).all(|(a, b)| {
+                a.name == b.name
+                    && a.feature == b.feature
+                    && a.view == b.view
+                    && a.surface == b.surface
+                    && a.kind == b.kind
+                    && a.side_effects == b.side_effects
+                    && a.reads == b.reads
+                    && a.writes == b.writes
+            })
+            && old.textures.len() == next.textures.len()
+            && old.textures.iter().zip(&next.textures).all(|(a, b)| {
+                a.desc == b.desc
+                    && (a.last_pass == usize::MAX) == (b.last_pass == usize::MAX)
+                    && match (a.origin, b.origin) {
+                        (Origin::Imported(x), Origin::Imported(y)) => x.usage == y.usage,
+                        (Origin::Transient, Origin::Transient) => true,
+                        _ => false,
+                    }
+            })
+            && old.buffers.len() == next.buffers.len()
+            && old.buffers.iter().zip(&next.buffers).all(|(a, b)| {
+                a.desc == b.desc
+                    && match (a.origin, b.origin) {
+                        (Origin::Imported((_, x)), Origin::Imported((_, y))) => x == y,
+                        (Origin::Transient, Origin::Transient) => true,
+                        _ => false,
+                    }
+            })
+    }
+
+    pub(crate) fn rebind(&mut self, mut next: RenderGraphBuilder) {
+        for (src, dst) in self.builder.textures.iter().zip(&mut next.textures) {
+            dst.usage = src.usage;
+            dst.last_pass = src.last_pass;
+        }
+        for (src, dst) in self.builder.buffers.iter().zip(&mut next.buffers) {
+            dst.usage = src.usage;
+            dst.last_pass = src.last_pass;
+        }
+        self.builder = next;
+    }
 }
