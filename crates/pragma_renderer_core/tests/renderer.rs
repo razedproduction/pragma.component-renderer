@@ -27,6 +27,7 @@ enum Fault {
     None,
     PrepareError,
     PanicInPass,
+    ConcurrentErrors,
     BadShader,
     Ring(u32),
 }
@@ -93,6 +94,18 @@ impl RenderFeature for Probe {
         Ok(())
     }
     fn build(&self, graph: &mut RenderGraphBuilder, _view: &ViewDesc) -> Result<(), RenderError> {
+        if self.fault == Fault::ConcurrentErrors {
+            for name in ["first", "second"] {
+                let mut pass = graph.compute_pass(name);
+                pass.side_effects();
+                pass.record(move |ctx, _| {
+                    if ctx.input().decisions() == Some(1) {
+                        return Err(RenderError::invalid(name, "concurrent failure"));
+                    }
+                    Ok(())
+                });
+            }
+        }
         let color = graph.slot::<SceneColor>()?;
         let mut pass = graph.raster_pass("probe");
         let color = pass.write_color(color, ColorLoad::Clear(LinearRgba::rgb(1.0, 1.0, 1.0)));
@@ -960,5 +973,20 @@ fn history_rotates_on_submission_and_rebinds_cached_views() {
         let report = world.frame().unwrap();
         assert!(report.presented());
         assert_eq!(report.counters.graph_cache_hit, hit);
+    }
+}
+
+#[test]
+fn cached_recording_reports_the_first_error_and_restores_frame_state() {
+    for workers in [1, 4] {
+        let (mut world, _) = with_probe(Fault::ConcurrentErrors, Criticality::Essential);
+        world.pool = ThreadPool::new(PoolConfig::default().with_workers(workers)).unwrap();
+        world.surface(16, 8);
+        assert!(world.frame().unwrap().presented());
+        world.input = world.input.with_decisions(1);
+        assert!(
+            matches!(world.frame(),Err(RenderError::Feature{pass:Some(name),..}) if name=="view0/first")
+        );
+        assert!(world.frame().unwrap().presented());
     }
 }
