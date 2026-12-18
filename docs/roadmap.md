@@ -65,6 +65,20 @@ order: the designed public API with simpler internals, and none of the breadth o
 - [x] Example `render_sim`: a clear and a fullscreen pass to a null surface, capture hash equal
       on 1 and N workers
 
+### M1 review — local RHI 1.1.0 verification (2026-12-19)
+
+- Renderer `2d120ea..dead725` changes the allocation test launcher only.
+  No renderer API, tracked lockfile or minimum dependency change.
+- `python tools/check_m1_alloc.py ../pragma.component-rhi` now updates the
+  copied lock entry, verifies the resolved RHI manifest via Cargo metadata,
+  runs the exact test with the temporary lockfile and fails if no test passed.
+- Tested the local 1.1.0 candidate and the unpacked Cargo package built from
+  `pragma.component-rhi` commit `63fd409`. Each run selected 1.1.0 and
+  reported one passed, zero ignored. Each measured 16 warm null clears with
+  zero allocations, reallocations or bytes at both 1 and 4 workers.
+- Still open: the owner has not published the candidate. Keep the public
+  gate pending and repeat the test against the registry after release.
+
 ### M1 review — allocation follow-up (2026-12-19)
 
 - Renderer `d6121a7..4d3ebef`, branch `codex/renderer-m1`. RHI
