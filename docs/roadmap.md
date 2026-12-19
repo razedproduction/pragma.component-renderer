@@ -229,15 +229,15 @@ order: the designed public API with simpler internals, and none of the breadth o
 
 ## M2 — GPU data, shaders, pipelines, assets (0.2.0)
 
-- [ ] Bind group convention (groups 0–3), per-frame ring with dynamic offsets
+- [x] Bind group convention (groups 0–3), per-frame ring with dynamic offsets
 - [ ] Offset allocator and mesh pool; resident scene buffers updated by dirty ranges
 - [ ] WGSL preprocessor: imports, defines, conditionals, source maps; built-in module library;
       hot reload with keep-on-error
 - [ ] Pipeline cache: async compilation, skip / fallback policy, prewarm with progress
 - [ ] Assets: `MeshId`, `TextureId`, `MaterialId`; validated `MeshData` / `ImageData`; async
       decode + upload; fallback textures; GPU mip generation; retention policy
-- [ ] Asset commands (DECISIONS #30): reserved ids, any thread, replace in place keeping the id
-- [ ] Large-world formats (DECISIONS #29): `f64` positions for every positioned object,
+- [x] Asset commands (DECISIONS #30): reserved ids, any thread, replace in place keeping the id
+- [x] Large-world formats (DECISIONS #29): `f64` positions for every positioned object,
       camera-relative `f32` uploads, reversed-Z `Depth32Float` with an infinite far plane
 - [ ] Binding budget and limits (DECISIONS #17): packing rules, mesh pool pages, limits computed
       from settings and requested from the adapter, degradation when missing
@@ -251,6 +251,57 @@ order: the designed public API with simpler internals, and none of the breadth o
 - [ ] Device-loss recovery: `Renderer::recover`, every renderer id valid afterwards (test with
       `simulate_device_loss`)
 - [ ] `pragma_rhi`: optional device features and compressed formats (BC, ASTC)
+
+### M2 interim review — upstream release required (2026-12-20)
+
+Range `9f3c764..c3c361a` on `codex/renderer-m2`. The workspace still resolves
+crates.io `pragma_rhi` 1.1.0, `pragma_core` / `pragma_jobs` 1.1.0 and
+`pragma_math` at `e0c633d022cf67d50edce38ee363773b3187c8c0`. No new dependencies,
+unsafe code, tags or publication. This is a partial milestone.
+
+| Criterion | Evidence and remaining work |
+|---|---|
+| Groups and ring | Existing gpu.rs groups 0–3, dynamic view and draw bindings, per-slot buffers. Ring overflow warning and multi-view draws exercised. |
+| Mesh and scene residency | Individual mesh buffers and per-view instance writes remain. Need offset allocation with oracle, pooled pages and dirty resident ranges. |
+| WGSL | Added ShaderDef, ShaderLibrary::compose_with / create_module_with, InitContext::shader_module_with and ShaderError::InvalidDirective. Typed boolean and integer conditions, nested branches, conditional imports and line mapping tested. Built-ins already exist. Dependent pipeline hot reload with rollback remains open. |
+| Pipelines | Built-ins still compile synchronously. Need executor cache, skip or fallback reporting and prewarm progress. |
+| Assets | Validated MeshData and ImageData, typed IDs and white/missing fallbacks exist. Need producer scheduling, asynchronous uploads, additional defaults, GPU mip generation, compressed image ingestion and retention policy. |
+| Asset commands | Existing Send + Sync command streams reserve IDs. Replacement now rejects stale generations before upload and preserves a ready GPU revision after a recoverable failure. Tests cover a delayed cross-thread replacement after removal and slot reuse, first-upload failure and successful replacement. |
+| Large worlds | Existing LargeTransform, camera and debug positions use f64. The new byte-level instance test preserves a 0.125 offset at 1e12. Reversed projection tests exercise infinite perspective, with Depth32Float and greater depth tests in the forward path. Scope is current positioned objects. |
+| Budget | Adapter requests take explicit limits only. Settings-derived requests, packed layouts, page limits and degradation remain open. |
+| Permutations | A fixture bounds composed sources to two across 32 uniform toggle combinations and two sample counts. Real per-material cache counts and enforcement remain open. |
+| Replay | M1 capture hashes and worker parity remain. No versioned FrameRecorder stream, asset resolver or recorded event replay yet. |
+| Compact formats | Existing static and skinned vertex streams remain. Need octahedral encoding, half UVs and tolerance-based position quantization. |
+| Upload optimization | Cache, overdraw and fetch ordering with attribute remapping and an oracle remain open. |
+| Recovery | Renderer::recover and ID-preserving simulated loss tests remain open. |
+| RHI | Local `pragma.component-rhi` range `a8954d3..ef35181` on `codex/rhi-renderer-m2` includes 1.2.0 candidate `91372e2`. BC1–7 and ASTC 4×4 LDR, optional feature queries and requests, block copies and null storage tested upstream. See its roadmap for the checks and WARP baseline. |
+
+**Release dependency.** Decision #18 and CONTRIBUTING require a minor RHI
+release before this renderer can require its new API. The owner controls publication.
+Review the ASTC subset and release candidate. An isolated workspace copy with a
+local Cargo patch resolved 1.2.0 and passed 22 renderer integration tests.
+The checked-in renderer does not yet request compression.
+
+**Allocation investigation.** Under concurrent builds the M1 test intermittently
+counted a 46-byte allocation on Windows with both RHI versions (5/20 failures
+on 1.1.0, 3/20 on the candidate). Adding 11 characters to the pool prefix changed
+it to 68 bytes. pragma_jobs 1.1.0 starts the debug watchdog after the worker
+startup barrier. Disabling only that observer in the test pool passed 60/60
+processes on each version. The process-wide stats_alloc counter, 1 and 4 workers,
+16 measured clears and zero allocation/reallocation assertions remain intact.
+
+**Windows verification.** Formatting, strict all-target Clippy, cargo-hack
+each-feature Clippy, all-feature workspace tests (124 passed including doctests,
+one local timing test ignored), docs, 1.88 all targets and doctests, audit
+(with warnings) and deny passed. A concurrent re-link hit LNK1104 while the
+example was running. The suite passed after it exited. Null render_sim,
+ui_path and views_pick matched across 1 and 4 workers (8, 90 and 180 frames).
+WARP ui_path matched for 90 frames and quick views_pick matched for 30.
+Full release WARP views_pick timed out at 240 seconds after frame 119,
+with no stderr, at the same resize boundary as M1. Cause unresolved.
+No golden changes. Vulkan and Linux were not rerun here. Upstream
+`cargo package --locked --offline` verified the local RHI candidate.
+Keep M2 open for review and the remaining implementation.
 
 ## M3 — 3D base (0.3.0)
 
