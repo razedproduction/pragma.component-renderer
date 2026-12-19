@@ -68,6 +68,7 @@ mod frame;
 pub mod gpu;
 mod graph;
 mod ids;
+mod mesh_pool;
 mod pick;
 mod renderer;
 mod shader;

@@ -1478,16 +1478,10 @@ impl Renderer {
         {
             report.warn(RenderWarning::RingGrew { bytes: capacity });
         }
-        if !self.ring.bytes().is_empty() {
-            self.device
-                .write_buffer(slot.buffer, 0, self.ring.bytes())?;
-        }
+        let uploaded = slot.sync(&mut self.device, self.ring.bytes())?;
         capture.bytes(self.ring.bytes());
         report.counters.ring_bytes = self.ring.used();
-        report.counters.upload_bytes = report
-            .counters
-            .upload_bytes
-            .saturating_add(self.ring.used());
+        report.counters.upload_bytes = report.counters.upload_bytes.saturating_add(uploaded);
         self.assets.collect_retired(&mut self.device)?;
         Ok(())
     }

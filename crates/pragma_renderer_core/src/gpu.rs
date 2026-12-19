@@ -223,6 +223,7 @@ impl Ring {
 /// The GPU side of one frame slot of the ring.
 #[derive(Debug)]
 pub(crate) struct RingSlot {
+    resident: Vec<u8>,
     pub(crate) buffer: Buffer,
     pub(crate) capacity: u64,
     pub(crate) view_group: BindGroup,
@@ -250,6 +251,7 @@ impl RingSlot {
         let groups = Self::groups(device, layouts, buffer);
         match groups {
             Ok((view_group, draw_group)) => Ok(Self {
+                resident: Vec::new(),
                 buffer,
                 capacity,
                 view_group,
@@ -260,6 +262,37 @@ impl RingSlot {
                 Err(err)
             }
         }
+    }
+
+    /// Keep a byte mirror per physical slot. Compare whole records and merge
+    /// adjacent changes. Invalidate the mirror if a partial update fails.
+    pub(crate) fn sync(&mut self, device: &mut Device, data: &[u8]) -> Result<u64, RenderError> {
+        let grow = data.len().saturating_sub(self.resident.len());
+        self.resident
+            .try_reserve(grow)
+            .map_err(|_| RenderError::out_of_memory(grow))?;
+        let mut uploaded = 0u64;
+        let mut begin = None;
+        let mut at = 0usize;
+        for chunk in data.chunks(64).chain(std::iter::once(&[][..])) {
+            let end = at.saturating_add(chunk.len());
+            if !chunk.is_empty() && self.resident.get(at..end) != Some(chunk) {
+                begin.get_or_insert(at);
+            } else if let Some(start) = begin.take() {
+                let bytes = data
+                    .get(start..at)
+                    .ok_or(RenderError::invalid("ring", "dirty range"))?;
+                if let Err(err) = device.write_buffer(self.buffer, start as u64, bytes) {
+                    self.resident.clear();
+                    return Err(err.into());
+                }
+                uploaded = uploaded.saturating_add(bytes.len() as u64);
+            }
+            at = end;
+        }
+        self.resident.clear();
+        self.resident.extend_from_slice(data);
+        Ok(uploaded)
     }
 
     fn groups(
@@ -457,4 +490,23 @@ impl FrameTable {
             .and_then(|old| old.downcast::<T>().ok())
             .map(|old| *old)
     }
+}
+
+#[test]
+fn resident_slot_merges_changed_records() -> Result<(), RenderError> {
+    use pragma_rhi::{DeviceDescriptor, Instance, InstanceDescriptor};
+    let adapter = Instance::new(&InstanceDescriptor::null())
+        .adapters()
+        .remove(0);
+    let mut device = adapter.request_device(&DeviceDescriptor::default())?;
+    let layouts = BindLayouts::new(&mut device)?;
+    let mut slot = RingSlot::new(&mut device, &layouts, DRAW_WINDOW)?;
+    let mut bytes = [0; 256];
+    assert_eq!(slot.sync(&mut device, &bytes)?, 256);
+    assert_eq!(slot.sync(&mut device, &bytes)?, 0);
+    bytes[70] = 1;
+    bytes[150] = 2;
+    assert_eq!(slot.sync(&mut device, &bytes)?, 128);
+    assert_eq!(slot.sync(&mut device, &bytes)?, 0);
+    Ok(())
 }

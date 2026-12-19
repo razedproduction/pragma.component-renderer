@@ -2,10 +2,9 @@
 
 use pragma_math::{Vec2, Vec3};
 use pragma_rhi::{
-    AddressMode, Buffer, BufferDescriptor, BufferUsages, Device, Extent3d, FilterMode, IndexFormat,
-    Sampler, SamplerDescriptor, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture,
-    TextureDescriptor, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
-    VertexAttribute, VertexFormat,
+    AddressMode, Buffer, Device, Extent3d, FilterMode, IndexFormat, Sampler, SamplerDescriptor,
+    TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureDescriptor, TextureFormat,
+    TextureUsages, TextureView, TextureViewDescriptor, VertexAttribute, VertexFormat,
 };
 
 use crate::{IdTable, LinearRgba, MaterialId, MeshId, RenderError, TextureId};
@@ -810,6 +809,14 @@ pub enum AssetState {
 pub struct GpuMesh {
     /// Minimum palette length, zero for a static mesh. Bounds remain in bind space.
     pub required_joints: u32,
+    /// Byte offset in the shared vertex page. Bind exactly [`Self::vertex_bytes`].
+    pub vertex_offset: u64,
+    /// Length of the vertex stream, in bytes.
+    pub vertex_bytes: u64,
+    /// Byte offset in the shared index page. Bind exactly [`Self::index_bytes`].
+    pub index_offset: u64,
+    /// Length of the index stream, in bytes.
+    pub index_bytes: u64,
     /// The vertex buffer.
     pub vertices: Buffer,
     /// The index buffer.
@@ -970,7 +977,6 @@ pub(crate) enum AssetCommand {
 #[derive(Debug, Clone, Copy)]
 enum Retired {
     Texture(Texture, TextureView),
-    Buffer(Buffer),
 }
 
 /// The renderer's assets: GPU copies of meshes and textures, materials, fallbacks and the
@@ -992,6 +998,7 @@ enum Retired {
 /// ```
 #[derive(Debug)]
 pub struct Assets {
+    pool: crate::mesh_pool::MeshPool,
     meshes: IdTable<MeshId, MeshEntry>,
     textures: IdTable<TextureId, TextureEntry>,
     materials: IdTable<MaterialId, MaterialEntry>,
@@ -1017,6 +1024,7 @@ impl Assets {
             ..SamplerDescriptor::default()
         })?;
         Ok(Self {
+            pool: Default::default(),
             meshes: IdTable::new(),
             textures: IdTable::new(),
             materials: IdTable::new(),
@@ -1134,20 +1142,21 @@ impl Assets {
             AssetCommand::ReplaceMesh(id, data) | AssetCommand::Mesh(id, data) => {
                 stats.capture.u64(data.content_hash());
                 let revision = self.next_revision();
-                let (state, gpu, failure) = match upload_mesh(device, &data, revision) {
-                    Ok((gpu, bytes)) => {
-                        stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
-                        (AssetState::Ready, Some(gpu), None)
-                    }
-                    Err(err) if is_fatal(&err) => return Err(err),
-                    Err(err) if self.mesh(id).is_some() => {
-                        stats
-                            .failures
-                            .push((<MeshId as crate::ObjectId>::KIND, err));
-                        return Ok(());
-                    }
-                    Err(err) => (AssetState::Failed, None, Some(err)),
-                };
+                let (state, gpu, failure) =
+                    match upload_mesh(&mut self.pool, device, &data, revision) {
+                        Ok((gpu, bytes)) => {
+                            stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
+                            (AssetState::Ready, Some(gpu), None)
+                        }
+                        Err(err) if is_fatal(&err) => return Err(err),
+                        Err(err) if self.mesh(id).is_some() => {
+                            stats
+                                .failures
+                                .push((<MeshId as crate::ObjectId>::KIND, err));
+                            return Ok(());
+                        }
+                        Err(err) => (AssetState::Failed, None, Some(err)),
+                    };
                 if let Some(old) = self.meshes.insert(id, MeshEntry { state, gpu })?
                     && let Some(old) = old.gpu
                 {
@@ -1285,8 +1294,8 @@ impl Assets {
     }
 
     fn retire_buffers(&mut self, mesh: GpuMesh) {
-        self.retire(Retired::Buffer(mesh.vertices));
-        self.retire(Retired::Buffer(mesh.indices));
+        self.pool.release(mesh.vertices, mesh.vertex_offset);
+        self.pool.release(mesh.indices, mesh.index_offset);
     }
 
     fn retire(&mut self, retired: Retired) {
@@ -1302,7 +1311,6 @@ impl Assets {
         let mut index = 0;
         while let Some(&retired) = self.retired.get(index) {
             let result = match retired {
-                Retired::Buffer(buffer) => device.destroy_buffer(buffer),
                 Retired::Texture(texture, view) => device
                     .destroy_texture_view(view)
                     .or_else(|err| match err {
@@ -1341,38 +1349,45 @@ fn is_fatal(err: &RenderError) -> bool {
 }
 
 fn upload_mesh(
+    pool: &mut crate::mesh_pool::MeshPool,
     device: &mut Device,
     data: &MeshData,
     revision: u64,
 ) -> Result<(GpuMesh, u64), RenderError> {
-    let vertex_bytes = data.vertex_bytes()?;
-    let index_bytes = data.index_bytes()?;
-    let vertices = device.create_buffer(&BufferDescriptor {
-        label: Some("mesh vertices"),
-        size: vertex_bytes.len() as u64,
-        usage: BufferUsages::VERTEX | BufferUsages::STORAGE | BufferUsages::COPY_DST,
-    })?;
-    let indices = match device.create_buffer(&BufferDescriptor {
-        label: Some("mesh indices"),
-        size: index_bytes.len() as u64,
-        usage: BufferUsages::INDEX | BufferUsages::STORAGE | BufferUsages::COPY_DST,
-    }) {
-        Ok(indices) => indices,
-        Err(err) => {
-            let _ = device.destroy_buffer(vertices);
-            return Err(err.into());
-        }
-    };
-    let uploaded = device
-        .upload_buffer(vertices, 0, &vertex_bytes)
-        .and_then(|()| device.upload_buffer(indices, 0, &index_bytes));
-    if let Err(err) = uploaded {
-        let _ = device.destroy_buffer(vertices);
-        let _ = device.destroy_buffer(indices);
-        return Err(err.into());
-    }
     let index_count = u32::try_from(data.indices().len())
         .map_err(|_| RenderError::invalid("mesh", "more than u32::MAX indices"))?;
+    let stride = if data.skin.is_some() {
+        GpuMesh::SKIN_STRIDE
+    } else {
+        GpuMesh::VERTEX_STRIDE
+    };
+    let vertex_len = (data.positions.len() as u64).saturating_mul(stride);
+    let index_len = u64::from(index_count).saturating_mul(4);
+    let max = device
+        .limits()
+        .max_buffer_size
+        .min(device.limits().max_storage_buffer_binding_size);
+    if vertex_len.max(index_len) > max {
+        return Err(RenderError::invalid("mesh", "stream exceeds page limit"));
+    }
+    let vertex_bytes = data.vertex_bytes()?;
+    let index_bytes = data.index_bytes()?;
+    let (vertices, vertex_offset) = pool.claim(device, stride, vertex_len)?;
+    let (indices, index_offset) = match pool.claim(device, 4, index_len) {
+        Ok(pair) => pair,
+        Err(err) => {
+            pool.release(vertices, vertex_offset);
+            return Err(err);
+        }
+    };
+    if let Err(err) = device
+        .upload_buffer(vertices, vertex_offset, &vertex_bytes)
+        .and_then(|()| device.upload_buffer(indices, index_offset, &index_bytes))
+    {
+        pool.release(vertices, vertex_offset);
+        pool.release(indices, index_offset);
+        return Err(err.into());
+    }
     let bytes = (vertex_bytes.len() as u64).saturating_add(index_bytes.len() as u64);
     Ok((
         GpuMesh {
@@ -1382,7 +1397,11 @@ fn upload_mesh(
                 .and_then(|skin| skin.joints.iter().flatten().max())
                 .map_or(0, |&j| u32::from(j).saturating_add(1)),
             vertices,
+            vertex_offset,
+            vertex_bytes: vertex_len,
             indices,
+            index_offset,
+            index_bytes: index_len,
             index_format: IndexFormat::Uint32,
             index_count,
             bounds: data.bounds(),

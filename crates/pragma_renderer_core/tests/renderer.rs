@@ -1098,3 +1098,29 @@ fn structural_variants_keep_imports_and_source_locations()
     }
     Ok(())
 }
+
+#[test]
+fn shared_mesh_pages_reuse_only_retired_ranges() {
+    let mut world = World::new(Vec::new()).unwrap();
+    let triangle = || MeshData::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0, 1, 2]).unwrap();
+    let mut commands = world.renderer.commands();
+    let a = commands.add_mesh(triangle());
+    let b = commands.add_mesh(triangle());
+    world.renderer.apply(commands).unwrap();
+    world.frame().unwrap();
+    let first = *world.renderer.assets().mesh(a).unwrap();
+    let second = *world.renderer.assets().mesh(b).unwrap();
+    assert_eq!(first.vertices, second.vertices);
+    assert_eq!(first.indices, second.indices);
+    assert!(second.vertex_offset >= first.vertex_bytes);
+    assert!(second.index_offset >= first.index_bytes);
+    let mut commands = world.renderer.commands();
+    commands.remove_mesh(a);
+    let c = commands.add_mesh(triangle());
+    world.renderer.apply(commands).unwrap();
+    world.frame().unwrap();
+    let third = world.renderer.assets().mesh(c).unwrap();
+    assert_eq!(third.vertex_offset, first.vertex_offset);
+    assert_eq!(third.index_offset, first.index_offset);
+    assert_eq!(world.renderer.assets().mesh(b), Some(&second));
+}

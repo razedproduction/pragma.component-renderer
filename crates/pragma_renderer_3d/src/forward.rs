@@ -90,7 +90,7 @@ struct Wire {
     }
     let relative = records[2u*instance] * p;
     var out:Wire;
-    out.clip=view.view_proj*relative;
+    out.clip=view.view_proj*vec4<f32>(relative.xyz,1.0);
     // DX12 FXC rejects a dynamically indexed store into a vector output.
     let lane = corner % 3u;
     out.bary = select(vec3<f32>(0.0), vec3<f32>(1.0), vec3<u32>(lane) == vec3<u32>(0u, 1u, 2u));
@@ -164,7 +164,7 @@ fn project(instance: u32, position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>)
     let data = records[2u*instance+1u];
     let relative = records[2u*instance] * vec4<f32>(position, 1.0);
     var out: VertexOut;
-    out.clip = view.view_proj * relative;
+    out.clip = view.view_proj * vec4<f32>(relative.xyz,1.0);
     out.position = relative.xyz;
     let normal_matrix = mat3x3<f32>(data[0].xyz, data[1].xyz, data[2].xyz);
     out.normal = normal_matrix * normal;
@@ -365,6 +365,10 @@ struct MaterialGpu {
 #[derive(Debug, Clone, Copy)]
 struct Batch {
     skinned: bool,
+    vertex_offset: u64,
+    vertex_bytes: u64,
+    index_offset: u64,
+    index_bytes: u64,
     vertices: Buffer,
     indices: Buffer,
     index_format: IndexFormat,
@@ -1220,7 +1224,7 @@ impl RenderFeature for Scene3d {
                         let Some(instance) = self.instances.get(id) else {
                             continue;
                         };
-                        write_instance(chunk, instance, origin, object, base);
+                        write_instance(chunk, instance, origin, object, base, mesh.bounds);
                         if joints != 0 {
                             let palette = self
                                 .palettes
@@ -1240,13 +1244,22 @@ impl RenderFeature for Scene3d {
                                     pipelines.wire_layout,
                                     &BindGroupDescriptor {
                                         label: Some("wire mesh"),
-                                        entries: &[(0, mesh.vertices), (1, mesh.indices)].map(
-                                            |(binding, buffer)| BindGroupEntry {
+                                        entries: &[
+                                            (
+                                                0,
+                                                mesh.vertices,
+                                                mesh.vertex_offset,
+                                                mesh.vertex_bytes,
+                                            ),
+                                            (1, mesh.indices, mesh.index_offset, mesh.index_bytes),
+                                        ]
+                                        .map(
+                                            |(binding, buffer, offset, bytes)| BindGroupEntry {
                                                 binding,
                                                 resource: BindingResource::Buffer(BufferBinding {
                                                     buffer,
-                                                    offset: 0,
-                                                    size: None,
+                                                    offset,
+                                                    size: NonZeroU64::new(bytes),
                                                 }),
                                             },
                                         ),
@@ -1263,6 +1276,10 @@ impl RenderFeature for Scene3d {
                     batches.push(Batch {
                         skinned: joints != 0,
                         wire,
+                        vertex_offset: mesh.vertex_offset,
+                        vertex_bytes: mesh.vertex_bytes,
+                        index_offset: mesh.index_offset,
+                        index_bytes: mesh.index_bytes,
                         vertices: mesh.vertices,
                         indices: mesh.indices,
                         index_format: mesh.index_format,
@@ -1360,8 +1377,18 @@ impl RenderFeature for Scene3d {
                 }
                 rp.set_bind_group(2, batch.material, &[]);
                 rp.set_bind_group(3, ctx.draw_bind_group(), &[batch.offset]);
-                rp.set_vertex_buffer(0, batch.vertices, 0, None);
-                rp.set_index_buffer(batch.indices, batch.index_format, 0, None);
+                rp.set_vertex_buffer(
+                    0,
+                    batch.vertices,
+                    batch.vertex_offset,
+                    Some(batch.vertex_bytes),
+                );
+                rp.set_index_buffer(
+                    batch.indices,
+                    batch.index_format,
+                    batch.index_offset,
+                    Some(batch.index_bytes),
+                );
                 rp.draw_indexed(0..batch.index_count, 0, 0..batch.count);
             }
             if draws.sky {
@@ -1412,8 +1439,18 @@ impl RenderFeature for Scene3d {
                     if batch.wire.is_some() {
                         rp.draw(0..batch.index_count, 0..batch.count);
                     } else {
-                        rp.set_vertex_buffer(0, batch.vertices, 0, None);
-                        rp.set_index_buffer(batch.indices, batch.index_format, 0, None);
+                        rp.set_vertex_buffer(
+                            0,
+                            batch.vertices,
+                            batch.vertex_offset,
+                            Some(batch.vertex_bytes),
+                        );
+                        rp.set_index_buffer(
+                            batch.indices,
+                            batch.index_format,
+                            batch.index_offset,
+                            Some(batch.index_bytes),
+                        );
                         rp.draw_indexed(0..batch.index_count, 0, 0..batch.count);
                     }
                 }
@@ -1455,6 +1492,7 @@ fn write_instance(
     origin: pragma_math::DVec3,
     object: u32,
     base: u32,
+    bounds: (Vec3, Vec3),
 ) {
     let model = instance.transform.relative_to(origin).to_mat4();
     let s = instance.transform.scale;
@@ -1466,14 +1504,24 @@ fn write_instance(
         Vec3::ZERO,
     );
     let mut w = ByteWriter::new(out);
-    w.mat4(model);
-    for column in [normal.x_axis, normal.y_axis, normal.z_axis] {
-        w.f32s(&[column.x, column.y, column.z, 0.0]);
+    // Affine transforms have an implicit last row. Pack the two local
+    // AABB corners into those lanes and reconstruct homogeneous w in WGSL.
+    for (column, bound) in [model.x_axis, model.y_axis, model.z_axis]
+        .into_iter()
+        .zip(bounds.0.to_array())
+    {
+        w.f32s(&[column.x, column.y, column.z, bound]);
+    }
+    w.f32s(&model.w_axis.to_array());
+    for (column, bound) in [normal.x_axis, normal.y_axis, normal.z_axis]
+        .into_iter()
+        .zip(bounds.1.to_array())
+    {
+        w.f32s(&[column.x, column.y, column.z, bound]);
     }
     w.u32(object);
     w.u32(base);
-    w.u32(0);
-    w.u32(0);
+    w.put(&instance.material.raw().to_bits().to_le_bytes());
 }
 
 #[test]
@@ -1491,7 +1539,7 @@ fn instance_upload_subtracts_the_view_before_narrowing() {
             LargeTransform::from_translation(origin + offset),
         );
         let mut bytes = [0; INSTANCE_SIZE as usize];
-        write_instance(&mut bytes, &instance, origin, 7, 0);
+        write_instance(&mut bytes, &instance, origin, 7, 0, (Vec3::ZERO, Vec3::ONE));
         bytes
     };
     let far = DVec3::new(1.0e12, -1.0e12, 1.0e12);
