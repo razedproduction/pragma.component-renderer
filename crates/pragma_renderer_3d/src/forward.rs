@@ -1475,3 +1475,27 @@ fn write_instance(
     w.u32(0);
     w.u32(0);
 }
+
+#[test]
+fn instance_upload_subtracts_the_view_before_narrowing() {
+    use pragma_math::{DVec3, LargeTransform};
+    use pragma_renderer_core::IdSpace;
+
+    let ids = IdSpace::new();
+    let mesh = ids.reserve();
+    let material = ids.reserve();
+    let upload = |origin: DVec3, offset: DVec3| {
+        let instance = MeshInstance::new(
+            mesh,
+            material,
+            LargeTransform::from_translation(origin + offset),
+        );
+        let mut bytes = [0; INSTANCE_SIZE as usize];
+        write_instance(&mut bytes, &instance, origin, 7, 0);
+        bytes
+    };
+    let far = DVec3::new(1.0e12, -1.0e12, 1.0e12);
+    let offset = DVec3::new(0.125, -0.25, 0.5);
+    assert_eq!(upload(far, offset), upload(DVec3::ZERO, offset));
+    assert_ne!(upload(far, offset), upload(far, DVec3::ZERO));
+}
