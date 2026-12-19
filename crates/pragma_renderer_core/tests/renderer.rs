@@ -1240,6 +1240,8 @@ fn compression_families_copy_whole_mip_blocks_and_degrade_without_support() {
             .iter()
             .any(|w| matches!(w, RenderWarning::AssetFailed { .. }))
     );
+    let missing = world.renderer.assets().texture_or_fallback(Some(texture));
+    assert_eq!((missing.width, missing.height), (2, 2));
     assert_eq!(
         world.renderer.assets().texture_state(texture),
         Some(AssetState::Failed)

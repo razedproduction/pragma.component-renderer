@@ -1151,10 +1151,36 @@ pub struct Assets {
 
 impl Assets {
     pub(crate) fn new(device: &mut Device) -> Result<Self, RenderError> {
-        let black = solid_texture(device, "black", [0, 0, 0, 255])?;
-        let flat_normal = solid_texture(device, "flat normal", [128, 128, 255, 255])?;
-        let white = solid_texture(device, "white", [255, 255, 255, 255])?;
-        let missing = solid_texture(device, "missing", [255, 0, 255, 255])?;
+        let black = fallback_texture(
+            device,
+            "black",
+            TextureFormat::Rgba8UnormSrgb,
+            1,
+            &[0, 0, 0, 255],
+        )?;
+        let flat_normal = fallback_texture(
+            device,
+            "flat normal",
+            TextureFormat::Rgba8Unorm,
+            1,
+            &[128, 128, 255, 255],
+        )?;
+        let white = fallback_texture(
+            device,
+            "white",
+            TextureFormat::Rgba8UnormSrgb,
+            1,
+            &[255, 255, 255, 255],
+        )?;
+        let missing = fallback_texture(
+            device,
+            "missing",
+            TextureFormat::Rgba8UnormSrgb,
+            2,
+            &[
+                255, 0, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 0, 255, 255,
+            ],
+        )?;
         let linear_repeat = device.create_sampler(&SamplerDescriptor {
             label: Some("linear repeat"),
             address_mode_u: AddressMode::Repeat,
@@ -1903,29 +1929,31 @@ fn upload_texture(
     ))
 }
 
-fn solid_texture(
+fn fallback_texture(
     device: &mut Device,
     label: &'static str,
-    texel: [u8; 4],
+    format: TextureFormat,
+    side: u32,
+    texels: &[u8],
 ) -> Result<GpuTexture, RenderError> {
     let texture = device.create_texture(&TextureDescriptor {
         label: Some(label),
         size: Extent3d {
-            width: 1,
-            height: 1,
+            width: side,
+            height: side,
             depth_or_array_layers: 1,
         },
-        format: TextureFormat::Rgba8UnormSrgb,
+        format,
         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         ..TextureDescriptor::default()
     })?;
     device.upload_texture(
         TexelCopyTextureInfo::new(texture),
-        &texel,
+        texels,
         TexelCopyBufferLayout::default(),
         Extent3d {
-            width: 1,
-            height: 1,
+            width: side,
+            height: side,
             depth_or_array_layers: 1,
         },
     )?;
@@ -1934,8 +1962,8 @@ fn solid_texture(
         texture,
         view,
         revision: 0,
-        width: 1,
-        height: 1,
+        width: side,
+        height: side,
     })
 }
 
