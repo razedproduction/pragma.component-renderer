@@ -60,21 +60,20 @@ fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(position.xy);
     let last = vec2<i32>(textureDimensions(ids)) - vec2<i32>(1);
     let own = group_at(pixel, last);
-    let radius = i32(outline.counts.y);
+    // Visit the same row-major neighborhood in one bounded loop. Nested
+    // loops with divergent continues stalled WARP at the views_pick resize.
+    // The upper bound is ceil(MAX_OUTLINE_WIDTH + 0.5).
+    let radius = i32(min(outline.counts.y, 9u));
+    let side = 2 * radius + 1;
     var best = 0u;
     var coverage = 0.0;
-    for (var dy = -radius; dy <= radius; dy = dy + 1) {
-        for (var dx = -radius; dx <= radius; dx = dx + 1) {
-            let group = group_at(pixel + vec2<i32>(dx, dy), last);
-            if (group == 0u || group == own) {
-                continue;
-            }
-            let distance = length(vec2<f32>(f32(dx), f32(dy)));
+    for (var i = 0; i < side * side; i = i + 1) {
+        let delta = vec2<i32>(i % side, i / side) - vec2<i32>(radius);
+        let group = group_at(pixel + delta, last);
+        if (group != 0u && group != own) {
+            let distance = length(vec2<f32>(delta));
             let a = clamp(outline.widths[group - 1u] + 0.5 - distance, 0.0, 1.0);
-            if (a <= 0.0) {
-                continue;
-            }
-            if (best == 0u || group < best || (group == best && a > coverage)) {
+            if (a > 0.0 && (best == 0u || group < best || (group == best && a > coverage))) {
                 best = group;
                 coverage = a;
             }
