@@ -10,7 +10,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | Milestone | Version | Essence | Status |
 |---|---|---|---|
 | M0 | 0.0.1 | Repository foundation and design | ✅ |
-| M1 | 0.1.0 | Render core: renderer, frame loop, render graph, features, fault model | 🚧 (RHI release pending) |
+| M1 | 0.1.0 | Render core: renderer, frame loop, render graph, features, fault model | ✅ |
 | M2 | 0.2.0 | GPU data, shaders, pipelines, assets, device-loss recovery | 🚧 (R1) |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 🚧 (R1) |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 🚧 (R2) |
@@ -60,10 +60,41 @@ order: the designed public API with simpler internals, and none of the breadth o
       stable names emitted to an optional `ProfileSink`, frame counters in `FrameReport`
       (DECISIONS #52; the profiler itself is `pragma.plugins-profiler`)
 - [x] Tests: graph compiler against an oracle (proptest), quarantine and skip paths
-- [x] Tests: an allocation-free frame of a fixed shape with the local RHI change
-- [ ] Verify the same gate with a published RHI dependency before closing M1
+- [x] Tests: an allocation-free frame of a fixed shape on published pragma_rhi 1.1.0
 - [x] Example `render_sim`: a clear and a fullscreen pass to a null surface, capture hash equal
       on 1 and N workers
+
+### M1 acceptance — published RHI 1.1.0 (2026-12-20)
+
+- Renderer `0b10009..9c4879e` on `codex/renderer-m1`. The implementation
+  reviews below cover earlier M1 work. This entry closes their release and
+  allocation questions. The local patch launcher is retired.
+- Decision #62 raises the minimum to crates.io `pragma_rhi` 1.1.0. Cargo
+  metadata resolves the registry package and its VCS record identifies
+  `fe5510f`. No local override, compatibility traits or renderer signature
+  changes. The renderer calls record_into and submit_ref directly.
+- `cargo test --locked -p pragma_renderer_core --test alloc -- --nocapture`
+  ran fixed_shape_clear once with zero ignored. Each of the 1 and 4 worker
+  runs measured 16 complete warm render_into calls. Zero allocations,
+  reallocations, deallocations and bytes across the process. The fixture
+  presents one offscreen 16x16 null clear with a reused report. Other
+  shapes, fresh reports and real drivers have separate allocation costs.
+- The existing CI workspace test command includes the dedicated integration
+  binary. No flag or second invocation is required. Windows workspace tests
+  passed 120 tests including doctests. Only the unrelated local skinning
+  timing run was ignored. The graph oracle, repeated shape reuse, error
+  ordering, transient eviction, texture history, settings, profiling,
+  multi-surface skips, commands, quarantine and recovery passed.
+- Windows checks passed fmt, workspace and each-feature Clippy, rustdoc,
+  Rust 1.88 all targets and doctests, deny and workspace audit. The MSRV
+  run also executed fixed_shape_clear. No unsafe sites or budget changes.
+- Null render_sim (8 frames), ui_path (90) and views_pick (180) agreed
+  across 1 and 4 workers. WARP ui_path (90), quick WARP views_pick (30)
+  and Vulkan GTX 650 diagnostic views_pick (180) also matched, including
+  pixels and applicable pick answers. No golden changes.
+- Remaining coverage gap outside the M1 null gate: full-size WARP views_pick
+  previously stalled after frame 119. The quick run does not resolve that
+  issue. Linux, lavapipe and hosted CI were not run in this session.
 
 ### M1 review — local RHI 1.1.0 verification (2026-12-19)
 
