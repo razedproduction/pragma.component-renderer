@@ -23,7 +23,14 @@ fn fixed_shape_clear() -> Result<(), Box<dyn std::error::Error>> {
             height: 16,
             ..Default::default()
         })?;
-        let pool = ThreadPool::new(PoolConfig::default().with_workers(workers))?;
+        // Worker startup is synchronized, but the optional debug watchdog starts
+        // afterwards. Its Windows thread name can allocate during measurement.
+        // Count the entire process, including every render worker, without that observer.
+        let pool = ThreadPool::new(
+            PoolConfig::default()
+                .with_workers(workers)
+                .with_watchdog(None),
+        )?;
         let mut input = FrameInput::fixed(0, 1.0 / 60.0);
         for _ in 0..8 {
             assert!(renderer.render(&pool, &input)?.presented());
