@@ -2,6 +2,7 @@
 
 use pragma_math::{Vec2, Vec3};
 
+mod mips;
 mod packing;
 use pragma_rhi::{
     AddressMode, Buffer, Device, Extent3d, FilterMode, IndexFormat, Sampler, SamplerDescriptor,
@@ -147,6 +148,7 @@ pub enum AssetError {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshData {
+    prepared: Option<(Vec<u8>, Vec<u8>)>,
     tangents: Option<Vec<[f32; 4]>>,
     position_tolerance: f32,
     uv_tolerance: f32,
@@ -168,6 +170,21 @@ struct Skin {
 }
 
 impl MeshData {
+    fn stride(&self, compact: bool) -> u64 {
+        match (compact, self.skin.is_some()) {
+            (true, false) => GpuMesh::VERTEX_STRIDE,
+            (true, true) => GpuMesh::SKIN_STRIDE,
+            (false, false) => GpuMesh::WIDE_STRIDE,
+            (false, true) => GpuMesh::WIDE_SKIN_STRIDE,
+        }
+    }
+
+    pub(crate) fn prepare_upload(mut self) -> Result<Self, RenderError> {
+        let compact = self.compact();
+        self.prepared = Some(self.pack(compact, self.stride(compact))?);
+        Ok(self)
+    }
+
     /// Selects the device-loss policy. Defaults to [`Retention::KeepCpuCopy`].
     #[must_use]
     pub fn with_retention(mut self, retention: Retention) -> Self {
@@ -248,6 +265,7 @@ impl MeshData {
         let uvs = vec![Vec2::ZERO; positions.len()];
         Ok(Self {
             retention: Retention::default(),
+            prepared: None,
             tangents: None,
             position_tolerance: 0.0005,
             uv_tolerance: 1.0 / 8192.0,
@@ -1064,9 +1082,13 @@ struct TextureEntry {
     render: Option<RenderTextureDesc>,
 }
 
+pub(crate) type Producer =
+    pragma_rhi::pragma_core::tasks::AsyncHandle<Result<AssetCommand, RenderError>>;
+
 /// An asset command, recorded by [`SceneCommands`](crate::SceneCommands).
 #[derive(Debug)]
 pub(crate) enum AssetCommand {
+    Produce(ReloadAsset, bool, Box<std::sync::Mutex<Producer>>),
     Mesh(MeshId, Box<MeshData>),
     ReplaceMesh(MeshId, Box<MeshData>),
     RemoveMesh(MeshId),
@@ -1106,6 +1128,8 @@ enum Retired {
 /// ```
 #[derive(Debug)]
 pub struct Assets {
+    generator: mips::Generator,
+    jobs: Vec<(ReloadAsset, Producer)>,
     pool: crate::mesh_pool::MeshPool,
     meshes: IdTable<MeshId, MeshEntry>,
     textures: IdTable<TextureId, TextureEntry>,
@@ -1136,6 +1160,8 @@ impl Assets {
             ..SamplerDescriptor::default()
         })?;
         Ok(Self {
+            generator: mips::Generator::new(device)?,
+            jobs: Vec::new(),
             pool: Default::default(),
             meshes: IdTable::new(),
             textures: IdTable::new(),
@@ -1277,7 +1303,8 @@ impl Assets {
                         .features()
                         .contains(source.format().texture_format().required_features()) =>
                 {
-                    Some(upload_texture(device, source, self.next_revision())?.0)
+                    let revision = self.next_revision();
+                    Some(upload_texture(&self.generator, device, source, revision)?.0)
                 }
                 (_, Some(desc)) if !desc.is_empty() && entry.state != AssetState::Failed => {
                     Some(create_render_texture(device, desc, self.next_revision())?)
@@ -1316,6 +1343,78 @@ impl Assets {
                     .filter(|(_, e)| e.render.is_none() && e.state == AssetState::Pending)
                     .map(|(id, _)| ReloadAsset::Texture(id)),
             )
+            .filter(|id| !self.jobs.iter().any(|(target, _)| target == id))
+    }
+
+    pub(crate) fn transfer_jobs(&mut self, old: &mut Self) {
+        self.jobs = std::mem::take(&mut old.jobs);
+    }
+
+    pub(crate) fn ready_mask(&self) -> u64 {
+        self.jobs.iter().enumerate().fold(0, |mask, (i, (_, job))| {
+            if job.is_finished() {
+                mask | 1u64.checked_shl(i as u32).unwrap_or_default()
+            } else {
+                mask
+            }
+        })
+    }
+
+    fn fail(&mut self, id: ReloadAsset, error: RenderError, stats: &mut ApplyStats) {
+        let kind = match id {
+            ReloadAsset::Mesh(id) => {
+                if let Some(e) = self.meshes.get_mut(id)
+                    && e.gpu.is_none()
+                {
+                    e.state = AssetState::Failed;
+                }
+                "mesh"
+            }
+            ReloadAsset::Texture(id) => {
+                if let Some(e) = self.textures.get_mut(id)
+                    && e.gpu.is_none()
+                {
+                    e.state = AssetState::Failed;
+                }
+                "texture"
+            }
+        };
+        stats.failures.push((kind, error));
+    }
+
+    pub(crate) fn complete(
+        &mut self,
+        mask: u64,
+        device: &mut Device,
+        ids: &crate::IdSpace,
+        stats: &mut ApplyStats,
+    ) -> Result<(), RenderError> {
+        if mask == 0 {
+            return Ok(());
+        }
+        if mask & !self.ready_mask() != 0 {
+            return Err(RenderError::invalid("asset completion", "job is not ready"));
+        }
+        let mut ready = mask;
+        let mut at = 0usize;
+        while ready != 0 {
+            if ready & 1 == 0 {
+                at = at.saturating_add(1);
+            } else {
+                let (id, mut task) = self.jobs.remove(at);
+                match task.poll_ready() {
+                    Some(Ok(Ok(command))) => self.apply(device, command, ids, stats)?,
+                    Some(Ok(Err(err))) => self.fail(id, err, stats),
+                    _ => self.fail(
+                        id,
+                        RenderError::invalid("asset producer", "task failed"),
+                        stats,
+                    ),
+                }
+            }
+            ready >>= 1;
+        }
+        Ok(())
     }
 
     fn next_revision(&mut self) -> u64 {
@@ -1333,11 +1432,75 @@ impl Assets {
         ids: &crate::IdSpace,
         stats: &mut ApplyStats,
     ) -> Result<(), RenderError> {
+        let target = match &command {
+            AssetCommand::Produce(id, ..) => Some(*id),
+            AssetCommand::ReplaceMesh(id, _) | AssetCommand::RemoveMesh(id) => {
+                Some(ReloadAsset::Mesh(*id))
+            }
+            AssetCommand::ReplaceTexture(id, _)
+            | AssetCommand::ReplaceRenderTexture(id, _)
+            | AssetCommand::RemoveTexture(id) => Some(ReloadAsset::Texture(*id)),
+            _ => None,
+        };
+        if let Some(target) = target {
+            self.jobs.retain(|(id, _)| *id != target);
+        }
         match command {
+            AssetCommand::Produce(target, replace, task) => {
+                let exists = match target {
+                    ReloadAsset::Mesh(id) => self.meshes.contains(id),
+                    ReloadAsset::Texture(id) => self.textures.contains(id),
+                };
+                if replace && !exists {
+                    stats.stale = stats.stale.saturating_add(1);
+                    return Ok(());
+                }
+                if !exists {
+                    match target {
+                        ReloadAsset::Mesh(id) => {
+                            self.meshes.insert(
+                                id,
+                                MeshEntry {
+                                    state: AssetState::Pending,
+                                    gpu: None,
+                                    source: None,
+                                },
+                            )?;
+                        }
+                        ReloadAsset::Texture(id) => {
+                            self.textures.insert(
+                                id,
+                                TextureEntry {
+                                    state: AssetState::Pending,
+                                    gpu: None,
+                                    source: None,
+                                    render: None,
+                                },
+                            )?;
+                        }
+                    }
+                }
+                if self.jobs.len() >= 64 {
+                    self.fail(
+                        target,
+                        RenderError::invalid("asset producer", "64 pending jobs"),
+                        stats,
+                    );
+                } else {
+                    self.jobs
+                        .try_reserve(1)
+                        .map_err(|_| RenderError::out_of_memory(1))?;
+                    self.jobs.push((
+                        target,
+                        task.into_inner()
+                            .map_err(|_| RenderError::invalid("asset producer", "poisoned task"))?,
+                    ));
+                }
+            }
             AssetCommand::ReplaceMesh(id, _) if self.meshes.get(id).is_none() => {
                 stats.stale = stats.stale.saturating_add(1);
             }
-            AssetCommand::ReplaceMesh(id, data) | AssetCommand::Mesh(id, data) => {
+            AssetCommand::ReplaceMesh(id, mut data) | AssetCommand::Mesh(id, mut data) => {
                 stats.capture.u64(data.content_hash());
                 let revision = self.next_revision();
                 let (state, gpu, failure) =
@@ -1355,6 +1518,7 @@ impl Assets {
                         }
                         Err(err) => (AssetState::Failed, None, Some(err)),
                     };
+                data.prepared = None;
                 if let Some(old) = self.meshes.insert(
                     id,
                     MeshEntry {
@@ -1389,20 +1553,21 @@ impl Assets {
             AssetCommand::ReplaceTexture(id, data) | AssetCommand::Texture(id, data) => {
                 stats.capture.u64(data.content_hash());
                 let revision = self.next_revision();
-                let (state, gpu, failure) = match upload_texture(device, &data, revision) {
-                    Ok((gpu, bytes)) => {
-                        stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
-                        (AssetState::Ready, Some(gpu), None)
-                    }
-                    Err(err) if is_fatal(&err) => return Err(err),
-                    Err(err) if self.texture(id).is_some() => {
-                        stats
-                            .failures
-                            .push((<TextureId as crate::ObjectId>::KIND, err));
-                        return Ok(());
-                    }
-                    Err(err) => (AssetState::Failed, None, Some(err)),
-                };
+                let (state, gpu, failure) =
+                    match upload_texture(&self.generator, device, &data, revision) {
+                        Ok((gpu, bytes)) => {
+                            stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
+                            (AssetState::Ready, Some(gpu), None)
+                        }
+                        Err(err) if is_fatal(&err) => return Err(err),
+                        Err(err) if self.texture(id).is_some() => {
+                            stats
+                                .failures
+                                .push((<TextureId as crate::ObjectId>::KIND, err));
+                            return Ok(());
+                        }
+                        Err(err) => (AssetState::Failed, None, Some(err)),
+                    };
                 if let Some(old) = self.textures.insert(
                     id,
                     TextureEntry {
@@ -1565,12 +1730,7 @@ fn upload_mesh(
     let index_count = u32::try_from(data.indices().len())
         .map_err(|_| RenderError::invalid("mesh", "more than u32::MAX indices"))?;
     let compact = data.compact();
-    let stride = match (compact, data.skin.is_some()) {
-        (true, false) => GpuMesh::VERTEX_STRIDE,
-        (true, true) => GpuMesh::SKIN_STRIDE,
-        (false, false) => GpuMesh::WIDE_STRIDE,
-        (false, true) => GpuMesh::WIDE_SKIN_STRIDE,
-    };
+    let stride = data.stride(compact);
     let vertex_len = (data.positions.len() as u64).saturating_mul(stride);
     let index_len = u64::from(index_count).saturating_mul(4);
     let max = device
@@ -1580,7 +1740,13 @@ fn upload_mesh(
     if vertex_len.max(index_len) > max {
         return Err(RenderError::invalid("mesh", "stream exceeds page limit"));
     }
-    let (vertex_bytes, index_bytes) = data.pack(compact, stride)?;
+    let built;
+    let (vertex_bytes, index_bytes) = if let Some(streams) = &data.prepared {
+        streams
+    } else {
+        built = data.pack(compact, stride)?;
+        &built
+    };
     let (vertices, vertex_offset) = pool.claim(device, stride, vertex_len)?;
     let (indices, index_offset) = match pool.claim(device, 4, index_len) {
         Ok(pair) => pair,
@@ -1590,8 +1756,8 @@ fn upload_mesh(
         }
     };
     if let Err(err) = device
-        .upload_buffer(vertices, vertex_offset, &vertex_bytes)
-        .and_then(|()| device.upload_buffer(indices, index_offset, &index_bytes))
+        .upload_buffer(vertices, vertex_offset, vertex_bytes)
+        .and_then(|()| device.upload_buffer(indices, index_offset, index_bytes))
     {
         pool.release(vertices, vertex_offset);
         pool.release(indices, index_offset);
@@ -1623,12 +1789,18 @@ fn upload_mesh(
 }
 
 fn upload_texture(
+    generator: &mips::Generator,
     device: &mut Device,
     data: &ImageData,
     revision: u64,
 ) -> Result<(GpuTexture, u64), RenderError> {
     let (width, height) = data.extent();
     let side = data.format().texture_format().block_side();
+    let levels = if data.mip_levels() == 1 && side == 1 {
+        32u32.saturating_sub(width.max(height).leading_zeros())
+    } else {
+        data.mip_levels()
+    };
     let texture = device.create_texture(&TextureDescriptor {
         label: Some("texture"),
         size: Extent3d {
@@ -1636,7 +1808,7 @@ fn upload_texture(
             height,
             depth_or_array_layers: 1,
         },
-        mip_level_count: data.mip_levels(),
+        mip_level_count: levels,
         format: data.format().texture_format(),
         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         ..TextureDescriptor::default()
@@ -1669,6 +1841,12 @@ fn upload_texture(
             return Err(err.into());
         }
         offset = end;
+    }
+    if levels > data.mip_levels()
+        && let Err(error) = generator.generate(device, texture, data, levels)
+    {
+        let _ = device.destroy_texture(texture);
+        return Err(error);
     }
     let view = match device.create_texture_view(texture, &TextureViewDescriptor::default()) {
         Ok(view) => view,

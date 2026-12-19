@@ -22,10 +22,25 @@ pub struct FrameInput {
     frame: u64,
     time: f64,
     delta: f32,
+    ready_assets: u64,
     decisions: Option<u64>,
 }
 
 impl FrameInput {
+    /// Applies a readiness snapshot from [`crate::Renderer::ready_assets`] to this
+    /// frame only. The default zero leaves all producers pending.
+    #[must_use]
+    pub const fn with_ready_assets(mut self, mask: u64) -> Self {
+        self.ready_assets = mask;
+        self
+    }
+
+    /// Producer completion bits for this frame.
+    #[must_use]
+    pub const fn ready_assets(&self) -> u64 {
+        self.ready_assets
+    }
+
     /// Frame `frame` at `time` seconds, `delta` seconds after the previous one.
     #[must_use]
     pub const fn new(frame: u64, time: f64, delta: f32) -> Self {
@@ -33,6 +48,7 @@ impl FrameInput {
             frame,
             time,
             delta,
+            ready_assets: 0,
             decisions: None,
         }
     }

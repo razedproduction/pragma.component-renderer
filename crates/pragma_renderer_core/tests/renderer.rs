@@ -1341,3 +1341,63 @@ fn prewarm_and_import_reload_publish_only_complete_batches() {
         .unwrap();
     ready(&mut world);
 }
+
+#[test]
+fn producers_install_only_on_the_selected_frame_and_preserve_good_revisions() {
+    use pragma_renderer_core::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
+    let mut world = World::new(Vec::new()).unwrap();
+    let executor = Executor::new(&world.pool, AsyncConfig::default()).unwrap();
+    let mut commands = world.renderer.commands();
+    let texture = commands.add_texture_async(&executor, || {
+        Ok(ImageData::new(ImageFormat::R8Unorm, 7, 3, vec![255; 21])?)
+    });
+    let mesh = commands.add_mesh_async(&executor, || Ok(MeshData::cube(1.0)?));
+    world.renderer.apply(commands).unwrap();
+    assert!(world.frame().unwrap().reload.is_empty());
+    assert_eq!(
+        world.renderer.assets().mesh_state(mesh),
+        Some(AssetState::Pending)
+    );
+    let await_mask = |world: &World, mask| {
+        for _ in 0..5000 {
+            if world.renderer.ready_assets() == mask {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("no producers completed");
+    };
+    await_mask(&world, 3);
+    world.frame().unwrap();
+    assert_eq!(
+        world.renderer.assets().texture_state(texture),
+        Some(AssetState::Pending)
+    );
+    world.input = world.input.with_ready_assets(3);
+    let report = world.frame().unwrap();
+    assert!(report.warnings.is_empty(), "{report:?}");
+    assert!(world.renderer.assets().mesh(mesh).is_some());
+    let first = *world.renderer.assets().texture(texture).unwrap();
+    assert_eq!(
+        world
+            .renderer
+            .device()
+            .texture_info(first.texture)
+            .unwrap()
+            .mip_level_count,
+        3
+    );
+    let mut commands = world.renderer.commands();
+    commands.replace_texture_async(texture, &executor, || {
+        Err(RenderError::invalid("decode", "bad data"))
+    });
+    world.renderer.apply(commands).unwrap();
+    world.frame().unwrap();
+    await_mask(&world, 1);
+    world.input = world.input.with_ready_assets(1);
+    assert!(matches!(
+        world.frame().unwrap().warnings.as_slice(),
+        [RenderWarning::AssetFailed { .. }]
+    ));
+    assert_eq!(world.renderer.assets().texture(texture), Some(&first));
+}

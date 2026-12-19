@@ -705,6 +705,7 @@ impl Renderer {
                 Err(error) => slot.quarantine = Some(error),
             }
         }
+        next.assets.transfer_jobs(&mut self.assets);
         next.features = std::mem::take(&mut self.features);
         next.ids = self.ids.clone();
         next.pending = std::mem::take(&mut self.pending);
@@ -734,6 +735,13 @@ impl Renderer {
     #[must_use]
     pub const fn device(&self) -> &Device {
         &self.device
+    }
+
+    /// Snapshot of producer completions for the next [`FrameInput::with_ready_assets`].
+    /// Sample once before rendering and record the mask with that input.
+    #[must_use]
+    pub fn ready_assets(&self) -> u64 {
+        self.assets.ready_mask()
     }
 
     /// The assets.
@@ -1372,7 +1380,7 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         {
             let _stage = Scope::new(&self.sink, "extract");
-            self.extract(report, capture)?;
+            self.extract(input, report, capture)?;
         }
         {
             let _stage = Scope::new(&self.sink, "prepare");
@@ -1569,7 +1577,12 @@ impl Renderer {
     }
 
     /// Stage 1: asset commands, then every feature's commands.
-    fn extract(&mut self, report: &mut FrameReport, capture: &mut Fnv) -> Result<(), RenderError> {
+    fn extract(
+        &mut self,
+        input: &FrameInput,
+        report: &mut FrameReport,
+        capture: &mut Fnv,
+    ) -> Result<(), RenderError> {
         if self.pending_dropped > 0 {
             report.warn(RenderWarning::CommandsDropped {
                 count: self.pending_dropped,
@@ -1577,6 +1590,16 @@ impl Renderer {
             self.pending_dropped = 0;
         }
         let mut stats = ApplyStats::default();
+        self.assets.complete(
+            input.ready_assets(),
+            &mut self.device,
+            &self.ids,
+            &mut stats,
+        )?;
+        if input.ready_assets() != 0 {
+            capture.str("asset completions");
+            capture.u64(input.ready_assets());
+        }
         let commands: Vec<AssetCommand> = self.pending.drain::<AssetCommand>().collect();
         for command in commands {
             self.assets

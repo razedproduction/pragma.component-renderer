@@ -236,6 +236,90 @@ impl SceneCommands {
         (self.ids, self.queues, self.dropped)
     }
 
+    /// Reserves an ID and produces mesh data on the engine blocking pool.
+    /// Pass [`crate::Renderer::ready_assets`] through [`crate::FrameInput::with_ready_assets`]
+    /// after extraction. Up to 64 producers may be pending per renderer.
+    #[must_use]
+    pub fn add_mesh_async(
+        &mut self,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+        produce: impl FnOnce() -> Result<MeshData, crate::RenderError> + Send + 'static,
+    ) -> MeshId {
+        let id = self.ids.reserve();
+        self.produce_mesh(id, false, executor, produce);
+        id
+    }
+
+    /// Produces a replacement without displacing the last ready revision.
+    pub fn replace_mesh_async(
+        &mut self,
+        id: MeshId,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+        produce: impl FnOnce() -> Result<MeshData, crate::RenderError> + Send + 'static,
+    ) {
+        self.produce_mesh(id, true, executor, produce);
+    }
+
+    fn produce_mesh(
+        &mut self,
+        id: MeshId,
+        replace: bool,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+        produce: impl FnOnce() -> Result<MeshData, crate::RenderError> + Send + 'static,
+    ) {
+        let task = executor.unblock(move || {
+            Ok(AssetCommand::ReplaceMesh(
+                id,
+                Box::new(produce()?.prepare_upload()?),
+            ))
+        });
+        self.push(AssetCommand::Produce(
+            crate::ReloadAsset::Mesh(id),
+            replace,
+            Box::new(std::sync::Mutex::new(task)),
+        ));
+    }
+
+    /// Reserves an ID and produces texture data on the engine blocking pool.
+    /// Pass [`crate::Renderer::ready_assets`] through [`crate::FrameInput::with_ready_assets`]
+    /// after extraction. Up to 64 producers may be pending per renderer.
+    #[must_use]
+    pub fn add_texture_async(
+        &mut self,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+        produce: impl FnOnce() -> Result<ImageData, crate::RenderError> + Send + 'static,
+    ) -> TextureId {
+        let id = self.ids.reserve();
+        self.produce_texture(id, false, executor, produce);
+        id
+    }
+
+    /// Produces a replacement without displacing the last ready revision.
+    pub fn replace_texture_async(
+        &mut self,
+        id: TextureId,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+        produce: impl FnOnce() -> Result<ImageData, crate::RenderError> + Send + 'static,
+    ) {
+        self.produce_texture(id, true, executor, produce);
+    }
+
+    fn produce_texture(
+        &mut self,
+        id: TextureId,
+        replace: bool,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+        produce: impl FnOnce() -> Result<ImageData, crate::RenderError> + Send + 'static,
+    ) {
+        let task =
+            executor.unblock(move || Ok(AssetCommand::ReplaceTexture(id, Box::new(produce()?))));
+        self.push(AssetCommand::Produce(
+            crate::ReloadAsset::Texture(id),
+            replace,
+            Box::new(std::sync::Mutex::new(task)),
+        ));
+    }
+
     /// Adds a mesh; it is uploaded at the next extract and drawn once ready.
     #[must_use = "the id is the only way to use the mesh"]
     pub fn add_mesh(&mut self, data: MeshData) -> MeshId {
