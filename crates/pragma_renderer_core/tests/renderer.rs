@@ -1271,6 +1271,7 @@ fn prewarm_and_import_reload_publish_only_complete_batches() {
                 label: None,
                 bind_group_layouts: &[],
             })?;
+            let targets = [Some(ColorTargetState::from(TextureFormat::Rgba8Unorm))];
             let desc = RenderPipelineDescriptor {
                 label: None,
                 layout,
@@ -1285,7 +1286,7 @@ fn prewarm_and_import_reload_publish_only_complete_batches() {
                 fragment: Some(FragmentState {
                     module,
                     entry_point: Some("fs"),
-                    targets: &[Some(ColorTargetState::from(TextureFormat::Rgba8Unorm))],
+                    targets: &targets,
                 }),
             };
             self.0 = Some(cache.register("surface", &[], &desc)?);
@@ -1307,6 +1308,7 @@ fn prewarm_and_import_reload_publish_only_complete_batches() {
     let executor = Executor::new(&world.pool, AsyncConfig::default()).unwrap();
     let keys = world.renderer.pipeline_keys().collect::<Vec<_>>();
     assert_eq!(keys.len(), 1);
+    world.renderer.start_recording();
     assert_eq!(world.frame().unwrap().counters.pipeline_skips, 1);
     assert_eq!(world.renderer.prewarm(&keys, &executor).unwrap().pending, 1);
     let ready = |w: &mut World| {
@@ -1321,6 +1323,22 @@ fn prewarm_and_import_reload_publish_only_complete_batches() {
         panic!("no completion");
     };
     ready(&mut world);
+    let bytes = world.renderer.finish_recording().unwrap().write().unwrap();
+    let recording = pragma_renderer_core::FrameRecorder::read(&bytes).unwrap();
+    assert_eq!(recording.prewarm_keys(), keys);
+    let mut replay = World::new(vec![Box::new(Cold(None))]).unwrap();
+    let _ = replay.surface(8, 8);
+    recording
+        .replay(&mut replay.renderer, &replay.pool, |r, frame| {
+            if frame
+                .events
+                .contains(&pragma_renderer_core::ReplayEvent::Prewarm(0))
+            {
+                r.prewarm(&keys, &executor)?;
+            }
+            Ok(())
+        })
+        .unwrap();
     assert!(
         world
             .renderer
@@ -1400,4 +1418,98 @@ fn producers_install_only_on_the_selected_frame_and_preserve_good_revisions() {
         [RenderWarning::AssetFailed { .. }]
     ));
     assert_eq!(world.renderer.assets().texture(texture), Some(&first));
+}
+
+#[test]
+fn binary_replay_roundtrips_resolved_commands_sizes_and_skips_and_stops_at_divergence() {
+    use pragma_renderer_core::{FrameRecorder, ReplayEvent};
+    let (mut live, _) = with_probe(Fault::None, Criticality::Essential);
+    let id = live.surface(16, 16);
+    live.renderer.start_recording();
+    live.renderer.record_input(b"cube").unwrap();
+    let mut commands = live.renderer.commands();
+    let _ = commands.add_mesh(MeshData::cube(1.0).unwrap());
+    live.renderer.apply(commands).unwrap();
+    live.input = live.input.with_decisions(11);
+    live.frame().unwrap();
+    live.renderer.resize_surface(id, 0, 0).unwrap();
+    live.frame().unwrap();
+    live.renderer.resize_surface(id, 16, 16).unwrap();
+    live.frame().unwrap();
+    let recording = live.renderer.finish_recording().unwrap();
+    let bytes = recording.write().unwrap();
+    let recording = FrameRecorder::read(&bytes).unwrap();
+    assert_eq!(recording.cut(1..3).unwrap().frames().len(), 2);
+    assert_eq!(recording.frames()[0].input.decisions(), Some(11));
+    assert_eq!(
+        recording.frames()[1].outcome,
+        FrameOutcome::Skipped(SkipReason::Minimized)
+    );
+    for n in 0..bytes.len() {
+        assert!(FrameRecorder::read(&bytes[..n]).is_err());
+    }
+    let mut damaged = bytes.clone();
+    damaged[4] = 99;
+    assert!(FrameRecorder::read(&damaged).is_err());
+    let mut trailing = bytes;
+    trailing.push(0);
+    assert!(FrameRecorder::read(&trailing).is_err());
+    for workers in [1, 4] {
+        let (mut other, _) = with_probe(Fault::None, Criticality::Essential);
+        other.surface(16, 16);
+        let pool = ThreadPool::new(PoolConfig::default().with_workers(workers)).unwrap();
+        recording
+            .replay(&mut other.renderer, &pool, |r, f| {
+                if f.events.contains(&ReplayEvent::Payload(b"cube".to_vec())) {
+                    let mut c = r.commands();
+                    let _ = c.add_mesh(MeshData::cube(1.0)?);
+                    r.apply(c)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    let (mut other, _) = with_probe(Fault::None, Criticality::Essential);
+    other.surface(16, 16);
+    assert!(matches!(
+        recording.replay(&mut other.renderer, &other.pool, |_, _| Ok(())),
+        Err(RenderError::ReplayDivergence { frame: 0, .. })
+    ));
+}
+
+#[test]
+fn replay_waits_for_selected_producers_only_at_recorded_boundaries() {
+    use pragma_renderer_core::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
+    let mut live = World::new(Vec::new()).unwrap();
+    let executor = Executor::new(&live.pool, AsyncConfig::default()).unwrap();
+    let issue = |r: &mut Renderer| {
+        let mut c = r.commands();
+        let _ = c.add_mesh_async(&executor, || Ok(MeshData::cube(1.0)?));
+        r.apply(c).unwrap();
+    };
+    live.renderer.start_recording();
+    issue(&mut live.renderer);
+    live.frame().unwrap();
+    for _ in 0..5000 {
+        if live.renderer.ready_assets() == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(live.renderer.ready_assets(), 1);
+    live.frame().unwrap();
+    live.input = live.input.with_ready_assets(1);
+    live.frame().unwrap();
+    let recording = live.renderer.finish_recording().unwrap();
+    let mut other = World::new(Vec::new()).unwrap();
+    let mut first = true;
+    recording
+        .replay(&mut other.renderer, &other.pool, |r, _| {
+            if first {
+                issue(r);
+                first = false;
+            }
+            Ok(())
+        })
+        .unwrap();
 }

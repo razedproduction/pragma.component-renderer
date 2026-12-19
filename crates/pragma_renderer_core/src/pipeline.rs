@@ -16,7 +16,7 @@ use pragma_rhi::{
 /// # }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PipelineKey(usize);
+pub struct PipelineKey(pub(crate) usize);
 
 /// Loading-screen progress. During a reload, pending entries still have an old pipeline.
 ///
@@ -341,17 +341,36 @@ impl PipelineCache {
         device: &mut Device,
         lib: &mut ShaderLibrary,
         report: &mut FrameReport,
+        recording: Option<&mut crate::FrameRecorder>,
+        replay: Option<&crate::RecordedFrame>,
     ) -> Result<(), RenderError> {
         if let Some(error) = self.diagnostic.take() {
             report.warn(RenderWarning::PipelineFailed { error });
         }
         let mut rollback = false;
-        for e in &mut self.entries {
+        let mut recording = recording;
+        for (index, e) in self.entries.iter_mut().enumerate() {
+            let key = index as u32;
             let Some(job) = &mut e.pending else { continue };
-            let Some(result) = device.poll_render_pipeline(job) else {
-                continue;
+            let result = if let Some(expected) = replay {
+                if !expected.events.contains(&crate::ReplayEvent::Pipeline(key)) {
+                    continue;
+                }
+                let pending = e
+                    .pending
+                    .take()
+                    .ok_or(RenderError::invalid("pipeline", "missing job"))?;
+                device.wait_render_pipeline(pending)
+            } else {
+                let Some(result) = device.poll_render_pipeline(job) else {
+                    continue;
+                };
+                e.pending = None;
+                result
             };
-            e.pending = None;
+            if let Some(record) = recording.as_deref_mut() {
+                record.events.push(crate::ReplayEvent::Pipeline(key));
+            }
             match result {
                 Ok(handle) => {
                     report.counters.pipeline_compiles =

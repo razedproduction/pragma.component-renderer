@@ -529,6 +529,11 @@ impl MeshData {
     /// A content hash, for the frame capture (architecture §15).
     pub(crate) fn content_hash(&self) -> u64 {
         let mut hash = crate::capture::Fnv::new();
+        hash.u32(self.retention as u32);
+        hash.u64(self.positions.len() as u64);
+        hash.u64(self.indices.len() as u64);
+        hash.u32(u32::from(self.tangents.is_some()));
+        hash.u32(u32::from(self.skin.is_some()));
         hash.f32s(&[self.position_tolerance, self.uv_tolerance]);
         hash.u32(u32::from(self.offline));
         for tangent in self.tangents.iter().flatten() {
@@ -794,6 +799,7 @@ impl ImageData {
         hash.u32(self.width);
         hash.u32(self.height);
         hash.u32(self.mip_levels);
+        hash.u32(self.retention as u32);
         hash.u32(self.format as u32);
         hash.bytes(&self.bytes);
         hash.finish()
@@ -1385,6 +1391,7 @@ impl Assets {
     pub(crate) fn complete(
         &mut self,
         mask: u64,
+        replay: bool,
         device: &mut Device,
         ids: &crate::IdSpace,
         stats: &mut ApplyStats,
@@ -1392,7 +1399,10 @@ impl Assets {
         if mask == 0 {
             return Ok(());
         }
-        if mask & !self.ready_mask() != 0 {
+        if (self.jobs.len() < 64
+            && mask.checked_shr(self.jobs.len() as u32).unwrap_or_default() != 0)
+            || (!replay && mask & !self.ready_mask() != 0)
+        {
             return Err(RenderError::invalid("asset completion", "job is not ready"));
         }
         let mut ready = mask;
@@ -1402,7 +1412,11 @@ impl Assets {
                 at = at.saturating_add(1);
             } else {
                 let (id, mut task) = self.jobs.remove(at);
-                match task.poll_ready() {
+                match if replay {
+                    Some(task.wait())
+                } else {
+                    task.poll_ready()
+                } {
                     Some(Ok(Ok(command))) => self.apply(device, command, ids, stats)?,
                     Some(Ok(Err(err))) => self.fail(id, err, stats),
                     _ => self.fail(
@@ -1432,6 +1446,28 @@ impl Assets {
         ids: &crate::IdSpace,
         stats: &mut ApplyStats,
     ) -> Result<(), RenderError> {
+        use crate::ObjectId as _;
+        let (tag, id) = match &command {
+            AssetCommand::Mesh(id, ..) => (0, id.raw()),
+            AssetCommand::ReplaceMesh(id, ..) => (1, id.raw()),
+            AssetCommand::RemoveMesh(id, ..) => (2, id.raw()),
+            AssetCommand::Texture(id, ..) => (3, id.raw()),
+            AssetCommand::ReplaceTexture(id, ..) => (4, id.raw()),
+            AssetCommand::RenderTexture(id, ..) => (5, id.raw()),
+            AssetCommand::ReplaceRenderTexture(id, ..) => (6, id.raw()),
+            AssetCommand::RemoveTexture(id, ..) => (7, id.raw()),
+            AssetCommand::Material(id, ..) => (8, id.raw()),
+            AssetCommand::ReplaceMaterial(id, ..) => (9, id.raw()),
+            AssetCommand::RemoveMaterial(id, ..) => (10, id.raw()),
+            AssetCommand::Produce(ReloadAsset::Mesh(id), replace, _) => {
+                (if *replace { 12 } else { 11 }, id.raw())
+            }
+            AssetCommand::Produce(ReloadAsset::Texture(id), replace, _) => {
+                (if *replace { 14 } else { 13 }, id.raw())
+            }
+        };
+        stats.capture.u32(tag);
+        stats.capture.u64(id.to_bits());
         let target = match &command {
             AssetCommand::Produce(id, ..) => Some(*id),
             AssetCommand::ReplaceMesh(id, _) | AssetCommand::RemoveMesh(id) => {

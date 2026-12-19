@@ -355,6 +355,8 @@ struct FeatureFailure {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct Renderer {
+    recording: Option<crate::FrameRecorder>,
+    replay: Option<crate::RecordedFrame>,
     pipelines: crate::PipelineCache,
     budget: BindingBudget,
     requested: BindingBudget,
@@ -438,6 +440,97 @@ fn rhi_color(color: crate::LinearRgba) -> Color {
 }
 
 impl Renderer {
+    /// Starts recording the next frame and subsequent successful frames.
+    /// Returns any previous capture.
+    pub fn start_recording(&mut self) -> Option<crate::FrameRecorder> {
+        self.recording.replace(crate::FrameRecorder::default())
+    }
+
+    /// Stores the engine's encoded commands, settings or resource reference for
+    /// the next frame. Does nothing while recording is off.
+    ///
+    /// # Errors
+    /// The payload exceeds the capture limit.
+    pub fn record_input(&mut self, bytes: &[u8]) -> Result<(), RenderError> {
+        if let Some(r) = &mut self.recording {
+            let pending = r.events.iter().fold(bytes.len(), |sum, e| match e {
+                crate::ReplayEvent::Payload(p) => sum.saturating_add(p.len()),
+                _ => sum,
+            });
+            if pending > 16 * 1024 * 1024 || r.events.len() >= 1_000_000 {
+                return Err(RenderError::invalid(
+                    "recording",
+                    "frame payload limit exceeded",
+                ));
+            }
+            r.events.push(crate::ReplayEvent::Payload(bytes.to_vec()));
+        }
+        Ok(())
+    }
+
+    /// Stops recording and returns all complete frames.
+    pub fn finish_recording(&mut self) -> Option<crate::FrameRecorder> {
+        self.recording.take()
+    }
+
+    pub(crate) fn replay_frame(
+        &mut self,
+        pool: &ThreadPool,
+        expected: &crate::RecordedFrame,
+    ) -> Result<(), RenderError> {
+        use crate::ReplayEvent as E;
+        if self.recording.is_some() {
+            return Err(RenderError::invalid("replay", "recording already active"));
+        }
+        for event in &expected.events {
+            if let E::Surface(id, w, h) = event {
+                self.resize_surface(*id, *w, *h)?;
+            }
+        }
+        self.replay = Some(expected.clone());
+        self.start_recording();
+        let report = self.render(pool, &expected.input);
+        self.replay = None;
+        let actual = self
+            .finish_recording()
+            .ok_or(RenderError::invalid("replay", "missing frame"))?;
+        let report = report?;
+        let observed = actual
+            .frames()
+            .first()
+            .ok_or(RenderError::invalid("replay", "missing output"))?;
+        let divergence = |stage: &str| RenderError::ReplayDivergence {
+            frame: expected.input.frame(),
+            stage: stage.to_owned(),
+        };
+        if expected.asset_hash != report.asset_hash {
+            return Err(divergence("assets"));
+        }
+        let boundary = |event: &&E| {
+            matches!(
+                event,
+                E::Requested(_) | E::Pass(_) | E::Outcome(_) | E::Quarantine(_) | E::Pipeline(_)
+            )
+        };
+        let mut observed = observed.events.iter().filter(boundary);
+        for event in expected.events.iter().filter(boundary) {
+            if observed.next() != Some(event) {
+                return Err(divergence(if let E::Pass(name) = event {
+                    name
+                } else {
+                    "events"
+                }));
+            }
+        }
+        if observed.next().is_some() || report.outcome != expected.outcome {
+            return Err(divergence("presentation"));
+        }
+        if report.capture_hash != expected.capture_hash {
+            return Err(divergence("draw stream"));
+        }
+        Ok(())
+    }
+
     /// Registered structural keys in registration order.
     pub fn pipeline_keys(&self) -> impl Iterator<Item = crate::PipelineKey> + '_ {
         self.pipelines.keys()
@@ -458,6 +551,10 @@ impl Renderer {
         keys: &[crate::PipelineKey],
         executor: &pragma_rhi::pragma_core::tasks::Executor,
     ) -> Result<crate::PrewarmProgress, RenderError> {
+        if let Some(r) = &mut self.recording {
+            r.events
+                .extend(keys.iter().map(|k| crate::ReplayEvent::Prewarm(k.0 as u32)));
+        }
         self.pipelines
             .prewarm(&mut self.device, &self.shaders, keys, executor)
     }
@@ -479,6 +576,12 @@ impl Renderer {
         source: &str,
         executor: &pragma_rhi::pragma_core::tasks::Executor,
     ) -> Result<(), RenderError> {
+        if let Some(r) = &mut self.recording {
+            r.events.push(crate::ReplayEvent::Shader(
+                name.to_owned(),
+                source.to_owned(),
+            ));
+        }
         let result = self
             .pipelines
             .reload(&mut self.device, &self.shaders, name, source, executor);
@@ -495,6 +598,9 @@ impl Renderer {
     pub fn apply_settings(&mut self, settings: crate::RenderSettings) -> Result<(), RenderError> {
         for slot in &self.features {
             guarded(|| slot.feature.validate_settings(&settings))?;
+        }
+        if let Some(r) = &mut self.recording {
+            r.events.push(crate::ReplayEvent::Settings);
         }
         self.settings = settings;
         Ok(())
@@ -563,6 +669,8 @@ impl Renderer {
             ring_slots.push(RingSlot::new(&mut device, &layouts, desc.ring_size)?);
         }
         let mut renderer = Self {
+            recording: None,
+            replay: None,
             pipelines: Default::default(),
             budget,
             requested,
@@ -705,6 +813,10 @@ impl Renderer {
                 Err(error) => slot.quarantine = Some(error),
             }
         }
+        next.recording = self.recording.take();
+        if let Some(r) = &mut next.recording {
+            r.events.push(crate::ReplayEvent::Recovery);
+        }
         next.assets.transfer_jobs(&mut self.assets);
         next.features = std::mem::take(&mut self.features);
         next.ids = self.ids.clone();
@@ -794,6 +906,9 @@ impl Renderer {
         let feature = &mut slot.feature;
         guarded(|| feature.init(&mut cx))?;
         slot.quarantine = None;
+        if let Some(r) = &mut self.recording {
+            r.events.push(crate::ReplayEvent::Retry(name.to_owned()));
+        }
         Ok(true)
     }
 
@@ -1330,8 +1445,13 @@ impl Renderer {
             capture.str("decisions");
             capture.u64(bits);
         }
-        self.pipelines
-            .poll(&mut self.device, &mut self.shaders, report)?;
+        self.pipelines.poll(
+            &mut self.device,
+            &mut self.shaders,
+            report,
+            self.recording.as_mut(),
+            self.replay.as_ref(),
+        )?;
         let frame = self.device.begin_frame()?;
         self.frames = self.frames.wrapping_add(1);
         if std::mem::take(&mut self.budget_warning) {
@@ -1366,6 +1486,14 @@ impl Renderer {
             }
         }
         report.capture_hash = capture.finish();
+        if let Some(record) = &mut self.recording {
+            record
+                .events
+                .extend(self.surfaces.iter().map(|(id, entry)| {
+                    crate::ReplayEvent::Surface(id, entry.config.width, entry.config.height)
+                }));
+            record.finish(*input, report)?;
+        }
         Ok(())
     }
 
@@ -1428,6 +1556,9 @@ impl Renderer {
         report.counters.passes = u32::try_from(graph.order_indices().len()).unwrap_or(u32::MAX);
         report.counters.culled_passes = u32::try_from(graph.culled().count()).unwrap_or(u32::MAX);
         for label in compiled.commands.recordings() {
+            if let Some(r) = &mut self.recording {
+                r.events.push(crate::ReplayEvent::Pass(label.to_owned()));
+            }
             capture.str(label);
         }
         drop(graph_scope);
@@ -1592,6 +1723,7 @@ impl Renderer {
         let mut stats = ApplyStats::default();
         self.assets.complete(
             input.ready_assets(),
+            self.replay.is_some(),
             &mut self.device,
             &self.ids,
             &mut stats,
@@ -1616,7 +1748,8 @@ impl Renderer {
                 .map_err(|_| RenderError::out_of_memory(1))?;
             report.reload.push(request);
         }
-        capture.u64(stats.capture.finish());
+        report.asset_hash = stats.capture.finish();
+        capture.u64(report.asset_hash);
         if stats.stale > 0 {
             report.warn(RenderWarning::StaleId {
                 kind: "asset",
@@ -1702,6 +1835,7 @@ impl Renderer {
             }
             let result = {
                 let mut cx = PrepareContext {
+                    recording: self.recording.as_mut(),
                     pipelines: &self.pipelines,
                     settings: &self.settings,
                     device: &mut self.device,
@@ -1767,6 +1901,32 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         let mut skipped = None;
         for (id, entry) in self.surfaces.iter_mut() {
+            if let Some(frame) = &self.replay
+                && let Some(reason) = frame.events.iter().find_map(|e| match e {
+                    crate::ReplayEvent::Outcome(SurfaceOutcome {
+                        surface,
+                        outcome: FrameOutcome::Skipped(reason),
+                    }) if *surface == id
+                        && matches!(
+                            reason,
+                            SkipReason::Timeout
+                                | SkipReason::Occluded
+                                | SkipReason::SurfaceLost
+                                | SkipReason::Resized
+                        ) =>
+                    {
+                        Some(*reason)
+                    }
+                    _ => None,
+                })
+            {
+                report.surfaces.push(SurfaceOutcome {
+                    surface: id,
+                    outcome: FrameOutcome::Skipped(reason),
+                });
+                skipped = Some(reason);
+                continue;
+            }
             if entry.config.width == 0 || entry.config.height == 0 {
                 report.surfaces.push(SurfaceOutcome {
                     surface: id,

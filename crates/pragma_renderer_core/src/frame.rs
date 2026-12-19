@@ -252,6 +252,8 @@ pub const MAX_WARNINGS: usize = 64;
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct FrameReport {
+    /// Hash of the asset batch extracted in this frame, for replay resolvers.
+    pub asset_hash: u64,
     /// Assets with [`crate::Retention::Reload`] still awaiting replacement.
     pub reload: Vec<crate::ReloadAsset>,
     /// The frame's index, from its [`FrameInput`].
@@ -288,6 +290,7 @@ impl FrameReport {
             warnings: Vec::new(),
             dropped_warnings: 0,
             quarantined: Vec::new(),
+            asset_hash: 0,
             capture_hash: 0,
             picks: Vec::new(),
         }
@@ -298,6 +301,7 @@ impl FrameReport {
         self.outcome = FrameOutcome::Skipped(SkipReason::NoSurface);
         self.counters = FrameCounters::default();
         self.dropped_warnings = 0;
+        self.asset_hash = 0;
         self.capture_hash = 0;
         self.surfaces.clear();
         self.warnings.clear();

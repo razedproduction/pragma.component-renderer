@@ -298,6 +298,7 @@ impl ExtractContext<'_> {
 /// the views.
 #[derive(Debug)]
 pub struct PrepareContext<'a> {
+    pub(crate) recording: Option<&'a mut crate::FrameRecorder>,
     pub(crate) pipelines: &'a crate::PipelineCache,
     pub(crate) device: &'a mut Device,
     pub(crate) frame: FrameInfo,
@@ -337,6 +338,12 @@ impl PrepareContext<'_> {
         key: crate::PipelineKey,
         fallback: Option<pragma_rhi::RenderPipeline>,
     ) -> Option<pragma_rhi::RenderPipeline> {
+        if let Some(r) = self.recording.as_mut() {
+            let event = crate::ReplayEvent::Requested(key.0 as u32);
+            if !r.events.contains(&event) {
+                r.events.push(event);
+            }
+        }
         if let Some(handle) = self.pipelines.ready(key) {
             return Some(handle);
         }

@@ -73,6 +73,8 @@ mod pick;
 mod pipeline;
 pub use pipeline::{PipelineCache, PipelineKey, PrewarmProgress};
 mod renderer;
+mod replay;
+pub use replay::{FrameRecorder, RecordedFrame, ReplayEvent};
 mod shader;
 mod view;
 
