@@ -1173,3 +1173,75 @@ fn loss_rebuilds_surfaces_and_assets_and_preserves_queued_work() {
     assert!(world.frame().unwrap().reload.is_empty());
     assert!(world.renderer.assets().texture(texture).is_some());
 }
+
+#[test]
+fn compression_families_copy_whole_mip_blocks_and_degrade_without_support() {
+    use pragma_renderer_core::{BindingBudget, ImageFormat::*, pragma_rhi::DeviceFeatures};
+    let mut world = World::new(Vec::new()).unwrap();
+    let mut commands = world.renderer.commands();
+    let mut ids = Vec::new();
+    for format in [
+        Bc1RgbaUnorm,
+        Bc1RgbaUnormSrgb,
+        Bc2RgbaUnorm,
+        Bc2RgbaUnormSrgb,
+        Bc3RgbaUnorm,
+        Bc3RgbaUnormSrgb,
+        Bc4RUnorm,
+        Bc4RSnorm,
+        Bc5RgUnorm,
+        Bc5RgSnorm,
+        Bc6hRgbUfloat,
+        Bc6hRgbFloat,
+        Bc7RgbaUnorm,
+        Bc7RgbaUnormSrgb,
+        Astc4x4Unorm,
+        Astc4x4UnormSrgb,
+    ] {
+        // 12×8, 6×4, 3×2, 1×1 consume 6 + 2 + 1 + 1 blocks.
+        let bytes = 10 * format.texel_size() as usize;
+        assert!(ImageData::with_mips(format, 12, 8, 4, vec![0; bytes - 1]).is_err());
+        assert!(ImageData::new(format, 3, 4, vec![0; format.texel_size() as usize]).is_err());
+        ids.push(
+            commands.add_texture(ImageData::with_mips(format, 12, 8, 4, vec![0; bytes]).unwrap()),
+        );
+    }
+    world.renderer.apply(commands).unwrap();
+    assert!(world.frame().unwrap().warnings.is_empty());
+    assert!(
+        ids.iter()
+            .all(|id| world.renderer.assets().texture(*id).is_some())
+    );
+    let adapter = world.instance.adapters().remove(0);
+    world.renderer = Renderer::new_with_budget(
+        &adapter,
+        &RendererDescriptor::default(),
+        vec![],
+        BindingBudget {
+            local_probes: u32::MAX,
+            material_extensions: u32::MAX,
+            compression: DeviceFeatures::empty(),
+        },
+    )
+    .unwrap();
+    let mut commands = world.renderer.commands();
+    let texture = commands.add_texture(ImageData::new(Bc7RgbaUnorm, 4, 4, vec![0; 16]).unwrap());
+    world.renderer.apply(commands).unwrap();
+    let report = world.frame().unwrap();
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| matches!(w, RenderWarning::BudgetReduced { .. }))
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| matches!(w, RenderWarning::AssetFailed { .. }))
+    );
+    assert_eq!(
+        world.renderer.assets().texture_state(texture),
+        Some(AssetState::Failed)
+    );
+}

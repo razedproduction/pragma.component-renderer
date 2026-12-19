@@ -23,7 +23,7 @@ pragma_renderer_vfx = { path = "crates/pragma_renderer_vfx", version = "=0.0.1" 
 
 # The hardware interface this component is built on (DECISIONS.md #2). pragma_core is reached
 # through `pragma_rhi::pragma_core`, so both are always the versions pragma_rhi is built with.
-pragma_rhi = "1.1.0"
+pragma_rhi = "1.2.0"
 
 # Unpublished siblings (public repositories): git dependencies pinned to a commit (`rev`), allowed
 # in `deny.toml` `[sources] allow-git` (DECISIONS.md #53, as pragma.engine DECISIONS #10-#12).

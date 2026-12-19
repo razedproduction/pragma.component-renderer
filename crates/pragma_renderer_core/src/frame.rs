@@ -146,6 +146,13 @@ pub struct FrameCounters {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum RenderWarning {
+    /// Optional settings exceeded adapter limits.
+    BudgetReduced {
+        /// Original preferences.
+        requested: crate::BindingBudget,
+        /// Available configuration.
+        enabled: crate::BindingBudget,
+    },
     /// A command named an id that is not live (removed, never added, or exhausted).
     StaleId {
         /// The id's kind.

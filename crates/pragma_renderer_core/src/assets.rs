@@ -617,17 +617,45 @@ pub enum ImageFormat {
     R8Unorm,
     /// 16-bit float RGBA, linear (HDR images).
     Rgba16Float,
+    /// Bc1RgbaUnorm compressed 4×4 blocks.
+    Bc1RgbaUnorm,
+    /// Bc1RgbaUnormSrgb compressed 4×4 blocks.
+    Bc1RgbaUnormSrgb,
+    /// Bc2RgbaUnorm compressed 4×4 blocks.
+    Bc2RgbaUnorm,
+    /// Bc2RgbaUnormSrgb compressed 4×4 blocks.
+    Bc2RgbaUnormSrgb,
+    /// Bc3RgbaUnorm compressed 4×4 blocks.
+    Bc3RgbaUnorm,
+    /// Bc3RgbaUnormSrgb compressed 4×4 blocks.
+    Bc3RgbaUnormSrgb,
+    /// Bc4RUnorm compressed 4×4 blocks.
+    Bc4RUnorm,
+    /// Bc4RSnorm compressed 4×4 blocks.
+    Bc4RSnorm,
+    /// Bc5RgUnorm compressed 4×4 blocks.
+    Bc5RgUnorm,
+    /// Bc5RgSnorm compressed 4×4 blocks.
+    Bc5RgSnorm,
+    /// Bc6hRgbUfloat compressed 4×4 blocks.
+    Bc6hRgbUfloat,
+    /// Bc6hRgbFloat compressed 4×4 blocks.
+    Bc6hRgbFloat,
+    /// Bc7RgbaUnorm compressed 4×4 blocks.
+    Bc7RgbaUnorm,
+    /// Bc7RgbaUnormSrgb compressed 4×4 blocks.
+    Bc7RgbaUnormSrgb,
+    /// Astc4x4Unorm compressed 4×4 blocks.
+    Astc4x4Unorm,
+    /// Astc4x4UnormSrgb compressed 4×4 blocks.
+    Astc4x4UnormSrgb,
 }
 
 impl ImageFormat {
-    /// Bytes per texel.
+    /// Bytes per block. Uncompressed formats have one texel per block.
     #[must_use]
     pub const fn texel_size(self) -> u32 {
-        match self {
-            Self::Rgba8UnormSrgb | Self::Rgba8Unorm => 4,
-            Self::R8Unorm => 1,
-            Self::Rgba16Float => 8,
-        }
+        self.texture_format().block_size()
     }
 
     /// The `pragma_rhi` format.
@@ -638,6 +666,22 @@ impl ImageFormat {
             Self::Rgba8Unorm => TextureFormat::Rgba8Unorm,
             Self::R8Unorm => TextureFormat::R8Unorm,
             Self::Rgba16Float => TextureFormat::Rgba16Float,
+            Self::Bc1RgbaUnorm => TextureFormat::Bc1RgbaUnorm,
+            Self::Bc1RgbaUnormSrgb => TextureFormat::Bc1RgbaUnormSrgb,
+            Self::Bc2RgbaUnorm => TextureFormat::Bc2RgbaUnorm,
+            Self::Bc2RgbaUnormSrgb => TextureFormat::Bc2RgbaUnormSrgb,
+            Self::Bc3RgbaUnorm => TextureFormat::Bc3RgbaUnorm,
+            Self::Bc3RgbaUnormSrgb => TextureFormat::Bc3RgbaUnormSrgb,
+            Self::Bc4RUnorm => TextureFormat::Bc4RUnorm,
+            Self::Bc4RSnorm => TextureFormat::Bc4RSnorm,
+            Self::Bc5RgUnorm => TextureFormat::Bc5RgUnorm,
+            Self::Bc5RgSnorm => TextureFormat::Bc5RgSnorm,
+            Self::Bc6hRgbUfloat => TextureFormat::Bc6hRgbUfloat,
+            Self::Bc6hRgbFloat => TextureFormat::Bc6hRgbFloat,
+            Self::Bc7RgbaUnorm => TextureFormat::Bc7RgbaUnorm,
+            Self::Bc7RgbaUnormSrgb => TextureFormat::Bc7RgbaUnormSrgb,
+            Self::Astc4x4Unorm => TextureFormat::Astc4x4Unorm,
+            Self::Astc4x4UnormSrgb => TextureFormat::Astc4x4UnormSrgb,
         }
     }
 }
@@ -702,7 +746,14 @@ impl ImageData {
         bytes: Vec<u8>,
     ) -> Result<Self, AssetError> {
         let max_levels = 32u32.saturating_sub(width.max(height).leading_zeros());
-        if width == 0 || height == 0 || mip_levels == 0 || mip_levels > max_levels {
+        let side = format.texture_format().block_side();
+        if !width.is_multiple_of(side)
+            || !height.is_multiple_of(side)
+            || width == 0
+            || height == 0
+            || mip_levels == 0
+            || mip_levels > max_levels
+        {
             return Err(AssetError::ImageExtent {
                 width,
                 height,
@@ -755,7 +806,7 @@ impl ImageData {
         hash.u32(self.width);
         hash.u32(self.height);
         hash.u32(self.mip_levels);
-        hash.u32(self.format.texel_size());
+        hash.u32(self.format as u32);
         hash.bytes(&self.bytes);
         hash.finish()
     }
@@ -770,8 +821,9 @@ fn level_extent(width: u32, height: u32, level: u32) -> (u32, u32) {
 
 fn level_bytes(format: ImageFormat, width: u32, height: u32, level: u32) -> u64 {
     let (w, h) = level_extent(width, height, level);
-    u64::from(w)
-        .saturating_mul(u64::from(h))
+    let side = format.texture_format().block_side();
+    u64::from(w.div_ceil(side))
+        .saturating_mul(u64::from(h.div_ceil(side)))
         .saturating_mul(u64::from(format.texel_size()))
 }
 
@@ -1057,6 +1109,8 @@ pub struct Assets {
     meshes: IdTable<MeshId, MeshEntry>,
     textures: IdTable<TextureId, TextureEntry>,
     materials: IdTable<MaterialId, MaterialEntry>,
+    black: GpuTexture,
+    flat_normal: GpuTexture,
     white: GpuTexture,
     missing: GpuTexture,
     linear_repeat: Sampler,
@@ -1066,6 +1120,8 @@ pub struct Assets {
 
 impl Assets {
     pub(crate) fn new(device: &mut Device) -> Result<Self, RenderError> {
+        let black = solid_texture(device, "black", [0, 0, 0, 255])?;
+        let flat_normal = solid_texture(device, "flat normal", [128, 128, 255, 255])?;
         let white = solid_texture(device, "white", [255, 255, 255, 255])?;
         let missing = solid_texture(device, "missing", [255, 0, 255, 255])?;
         let linear_repeat = device.create_sampler(&SamplerDescriptor {
@@ -1083,6 +1139,8 @@ impl Assets {
             meshes: IdTable::new(),
             textures: IdTable::new(),
             materials: IdTable::new(),
+            black,
+            flat_normal,
             white,
             missing,
             linear_repeat,
@@ -1163,6 +1221,18 @@ impl Assets {
         &self.white
     }
 
+    /// A black fallback for emissive inputs.
+    #[must_use]
+    pub const fn black(&self) -> &GpuTexture {
+        &self.black
+    }
+
+    /// A tangent-space +Z normal fallback.
+    #[must_use]
+    pub const fn flat_normal(&self) -> &GpuTexture {
+        &self.flat_normal
+    }
+
     /// The linear-filtering, repeating sampler.
     #[must_use]
     pub const fn linear_repeat_sampler(&self) -> Sampler {
@@ -1201,7 +1271,13 @@ impl Assets {
         }
         for (id, entry) in old.textures.iter() {
             let gpu = match (entry.source.as_deref(), entry.render) {
-                (Some(source), _) => Some(upload_texture(device, source, self.next_revision())?.0),
+                (Some(source), _)
+                    if device
+                        .features()
+                        .contains(source.format().texture_format().required_features()) =>
+                {
+                    Some(upload_texture(device, source, self.next_revision())?.0)
+                }
                 (_, Some(desc)) if !desc.is_empty() && entry.state != AssetState::Failed => {
                     Some(create_render_texture(device, desc, self.next_revision())?)
                 }
@@ -1548,6 +1624,7 @@ fn upload_texture(
     revision: u64,
 ) -> Result<(GpuTexture, u64), RenderError> {
     let (width, height) = data.extent();
+    let side = data.format().texture_format().block_side();
     let texture = device.create_texture(&TextureDescriptor {
         label: Some("texture"),
         size: Extent3d {
@@ -1578,8 +1655,8 @@ fn upload_texture(
             bytes,
             TexelCopyBufferLayout::default(),
             Extent3d {
-                width: w,
-                height: h,
+                width: w.div_ceil(side).saturating_mul(side),
+                height: h.div_ceil(side).saturating_mul(side),
                 depth_or_array_layers: 1,
             },
         );

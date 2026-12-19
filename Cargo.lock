@@ -867,9 +867,9 @@ dependencies = [
 
 [[package]]
 name = "pragma_rhi"
-version = "1.1.0"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b7107f61f1bed9b72cfc78c81e9757ec2779f0f4e7b1bc6498d93065c40504a"
+checksum = "d1c51c668f7082c3419f03ce102a778902160fe4f9ae21df544780100b597542"
 dependencies = [
  "bitflags",
  "naga",

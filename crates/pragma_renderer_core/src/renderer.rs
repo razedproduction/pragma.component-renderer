@@ -50,6 +50,66 @@ pub const OFFSCREEN_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 /// Frames a transient resource or a cached bind group survives unused before it is destroyed.
 const EVICT_AFTER_FRAMES: u64 = 8;
 
+/// Optional device requirements in addition to the baseline descriptor.
+/// Clustered items share a storage binding. Decals and impostors each use
+/// one texture array. Probe cube zero is reserved for the global environment.
+///
+/// ```
+/// use pragma_renderer_core::{BindingBudget, Renderer, RendererDescriptor, pragma_rhi::*};
+/// let adapter=Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+/// let budget=BindingBudget{local_probes:64,..BindingBudget::default()};
+/// let renderer=Renderer::new_with_budget(&adapter,&RendererDescriptor::default(),vec![],budget)?;
+/// assert!(renderer.binding_budget().local_probes<=64);
+/// # Ok::<(),pragma_renderer_core::RenderError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BindingBudget {
+    /// Local probe cubes, excluding the environment.
+    pub local_probes: u32,
+    /// Additional sampled textures beyond the base material budget of 16.
+    pub material_extensions: u32,
+    /// Compression families to enable where available.
+    pub compression: pragma_rhi::DeviceFeatures,
+}
+
+impl Default for BindingBudget {
+    fn default() -> Self {
+        Self {
+            local_probes: 0,
+            material_extensions: 0,
+            compression: pragma_rhi::DeviceFeatures::TEXTURE_COMPRESSION_BC
+                | pragma_rhi::DeviceFeatures::TEXTURE_COMPRESSION_ASTC,
+        }
+    }
+}
+
+impl BindingBudget {
+    fn negotiate(self, adapter: &Adapter, limits: &mut Limits) -> Self {
+        let caps = adapter.limits();
+        let layers = self
+            .local_probes
+            .saturating_add(1)
+            .saturating_mul(6)
+            .min(caps.max_texture_array_layers);
+        let sampled = self
+            .material_extensions
+            .saturating_add(16)
+            .min(caps.max_sampled_textures_per_shader_stage);
+        if self.local_probes > 0 {
+            limits.max_texture_array_layers = limits.max_texture_array_layers.max(layers);
+        }
+        if self.material_extensions > 0 {
+            limits.max_sampled_textures_per_shader_stage =
+                limits.max_sampled_textures_per_shader_stage.max(sampled);
+        }
+        Self {
+            local_probes: (layers / 6).saturating_sub(1),
+            material_extensions: sampled.saturating_sub(16),
+            compression: self.compression & adapter.features(),
+        }
+    }
+}
+
 /// How the renderer creates its device. A descriptor: build it with
 /// `..RendererDescriptor::default()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -295,6 +355,10 @@ struct FeatureFailure {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct Renderer {
+    budget: BindingBudget,
+    requested: BindingBudget,
+    base_limits: Option<Limits>,
+    budget_warning: bool,
     features: Vec<FeatureSlot>,
     ids: IdSpace,
     pending: Queues,
@@ -403,12 +467,37 @@ impl Renderer {
         desc: &RendererDescriptor<'_>,
         features: Vec<Box<dyn RenderFeature>>,
     ) -> Result<Self, RenderError> {
-        let mut device = adapter.request_device(&DeviceDescriptor {
-            label: desc.label,
-            required_limits: desc.required_limits.unwrap_or_default(),
-            frames_in_flight: desc.frames_in_flight,
-            ..DeviceDescriptor::default()
-        })?;
+        Self::new_with_budget(adapter, desc, features, BindingBudget::default())
+    }
+
+    /// The negotiated optional settings on the current device.
+    #[must_use]
+    pub const fn binding_budget(&self) -> BindingBudget {
+        self.budget
+    }
+
+    /// Creates a renderer with optional limits. Unsupported settings are reduced
+    /// and reported. Explicit required limits in the descriptor remain mandatory.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn new_with_budget(
+        adapter: &Adapter,
+        desc: &RendererDescriptor<'_>,
+        features: Vec<Box<dyn RenderFeature>>,
+        requested: BindingBudget,
+    ) -> Result<Self, RenderError> {
+        let mut limits = desc.required_limits.unwrap_or_default();
+        let budget = requested.negotiate(adapter, &mut limits);
+        let mut device = adapter.request_device_with_features(
+            &DeviceDescriptor {
+                label: desc.label,
+                required_limits: limits,
+                frames_in_flight: desc.frames_in_flight,
+                ..DeviceDescriptor::default()
+            },
+            budget.compression,
+        )?;
         let mut shaders = ShaderLibrary::new();
         let layouts = BindLayouts::new(&mut device)?;
         let assets = Assets::new(&mut device)?;
@@ -423,6 +512,11 @@ impl Renderer {
             ring_slots.push(RingSlot::new(&mut device, &layouts, desc.ring_size)?);
         }
         let mut renderer = Self {
+            budget,
+            requested,
+            base_limits: desc.required_limits,
+            budget_warning: budget.local_probes != requested.local_probes
+                || budget.material_extensions != requested.material_extensions,
             features: Vec::new(),
             ids: IdSpace::new(),
             pending: Queues::default(),
@@ -525,14 +619,14 @@ impl Renderer {
         }
         let desc = RendererDescriptor {
             frames_in_flight: self.device.frames_in_flight(),
-            required_limits: Some(*self.device.limits()),
+            required_limits: self.base_limits,
             ring_size: self
                 .ring_slots
                 .first()
                 .map_or(crate::DRAW_WINDOW, |slot| slot.capacity),
             ..Default::default()
         };
-        let mut next = Self::new(adapter, &desc, Vec::new())?;
+        let mut next = Self::new_with_budget(adapter, &desc, Vec::new(), self.requested)?;
         next.assets.restore(&mut next.device, &self.assets)?;
         next.shaders = self.shaders.clone();
         next.picks
@@ -1175,6 +1269,12 @@ impl Renderer {
         }
         let frame = self.device.begin_frame()?;
         self.frames = self.frames.wrapping_add(1);
+        if std::mem::take(&mut self.budget_warning) {
+            report.warn(RenderWarning::BudgetReduced {
+                requested: self.requested,
+                enabled: self.budget,
+            });
+        }
         self.poll_picks(report);
         let mut acquired = std::mem::take(&mut self.acquired);
         let result = self.frame(pool, frame, input, report, &mut capture, &mut acquired);
