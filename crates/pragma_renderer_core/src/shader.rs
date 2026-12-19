@@ -140,6 +140,9 @@ pub struct SourceMap {
 }
 
 impl SourceMap {
+    pub(crate) fn includes(&self, name: &str) -> bool {
+        self.modules.iter().any(|m| m == name)
+    }
     /// The module and its 1-based line of the composed source's 1-based `line`.
     #[must_use]
     pub fn locate(&self, line: u32) -> Option<(&str, u32)> {
@@ -219,6 +222,7 @@ fn fullscreen_position(vertex: u32) -> vec4<f32> {
 /// ```
 #[derive(Debug, Clone)]
 pub struct ShaderLibrary {
+    overrides: std::collections::HashSet<String>,
     modules: HashMap<String, String>,
 }
 
@@ -229,6 +233,13 @@ impl Default for ShaderLibrary {
 }
 
 impl ShaderLibrary {
+    pub(crate) fn override_module(&mut self, name: &str, source: &str) -> Result<(), ShaderError> {
+        self.overrides.remove(name);
+        self.add_module(name, source)?;
+        self.overrides.insert(name.to_owned());
+        Ok(())
+    }
+
     /// A library with the built-in modules ([`VIEW_MODULE`] as `pragma::view`,
     /// [`FULLSCREEN_MODULE`] as `pragma::fullscreen`).
     #[must_use]
@@ -239,7 +250,10 @@ impl ShaderLibrary {
             "pragma::fullscreen".to_owned(),
             FULLSCREEN_MODULE.to_owned(),
         );
-        Self { modules }
+        Self {
+            modules,
+            overrides: Default::default(),
+        }
     }
 
     /// Adds or replaces module `name`.
@@ -251,7 +265,9 @@ impl ShaderLibrary {
         if name.is_empty() || name.chars().any(char::is_whitespace) {
             return Err(ShaderError::InvalidName(name.to_owned()));
         }
-        self.modules.insert(name.to_owned(), source.to_owned());
+        if !self.overrides.contains(name) {
+            self.modules.insert(name.to_owned(), source.to_owned());
+        }
         Ok(())
     }
 

@@ -1245,3 +1245,99 @@ fn compression_families_copy_whole_mip_blocks_and_degrade_without_support() {
         Some(AssetState::Failed)
     );
 }
+
+#[test]
+fn prewarm_and_import_reload_publish_only_complete_batches() {
+    use pragma_renderer_core::{
+        PipelineKey,
+        pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor},
+        pragma_rhi::*,
+    };
+    struct Cold(Option<PipelineKey>);
+    impl RenderFeature for Cold {
+        fn name(&self) -> &'static str {
+            "cold"
+        }
+        fn criticality(&self) -> Criticality {
+            Criticality::Essential
+        }
+        fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+            cx.shaders()
+                .add_module("color", "fn value()->f32{return 0.1;}")?;
+            cx.shaders().add_module("surface","#import color\n@vertex fn vs()->@builtin(position) vec4<f32>{return vec4<f32>(0.0,0.0,0.0,1.0);}\n@fragment fn fs()->@location(0) vec4<f32>{return vec4<f32>(value());}")?;
+            let module = cx.shader_module("surface")?;
+            let (device, cache) = cx.pipeline_parts();
+            let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[],
+            })?;
+            let desc = RenderPipelineDescriptor {
+                label: None,
+                layout,
+                vertex: VertexState {
+                    module,
+                    entry_point: Some("vs"),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(FragmentState {
+                    module,
+                    entry_point: Some("fs"),
+                    targets: &[Some(ColorTargetState::from(TextureFormat::Rgba8Unorm))],
+                }),
+            };
+            self.0 = Some(cache.register("surface", &[], &desc)?);
+            assert_eq!(self.0, Some(cache.register("surface", &[], &desc)?));
+            Ok(())
+        }
+        fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+            if let Some(key) = self.0 {
+                let _ = cx.pipeline(key, None);
+            }
+            Ok(())
+        }
+        fn build(&self, _: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+            Ok(())
+        }
+    }
+    let mut world = World::new(vec![Box::new(Cold(None))]).unwrap();
+    let _ = world.surface(8, 8);
+    let executor = Executor::new(&world.pool, AsyncConfig::default()).unwrap();
+    let keys = world.renderer.pipeline_keys().collect::<Vec<_>>();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(world.frame().unwrap().counters.pipeline_skips, 1);
+    assert_eq!(world.renderer.prewarm(&keys, &executor).unwrap().pending, 1);
+    let ready = |w: &mut World| {
+        for _ in 0..1000 {
+            let report = w.frame().unwrap();
+            if w.renderer.prewarm_progress(&keys).ready == 1 {
+                assert_eq!(report.counters.pipeline_skips, 0);
+                return;
+            }
+            std::thread::yield_now();
+        }
+        panic!("no completion");
+    };
+    ready(&mut world);
+    assert!(
+        world
+            .renderer
+            .reload_shader_module("color", "broken", &executor)
+            .is_err()
+    );
+    let report = world.frame().unwrap();
+    assert_eq!(report.counters.pipeline_skips, 0);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| matches!(w, RenderWarning::PipelineFailed { .. }))
+    );
+    world
+        .renderer
+        .reload_shader_module("color", "fn value()->f32{return 0.2;}", &executor)
+        .unwrap();
+    ready(&mut world);
+}

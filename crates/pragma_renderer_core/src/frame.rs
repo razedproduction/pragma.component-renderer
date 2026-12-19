@@ -116,6 +116,12 @@ pub struct SurfaceOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[non_exhaustive]
 pub struct FrameCounters {
+    /// Completed background render pipeline jobs.
+    pub pipeline_compiles: u32,
+    /// Pipeline lookups that used the supplied fallback.
+    pub pipeline_fallbacks: u32,
+    /// Pipeline lookups that skipped unavailable work.
+    pub pipeline_skips: u32,
     /// Whether this frame reused a compiled graph and recording schedule.
     pub graph_cache_hit: bool,
     /// Views rendered.
@@ -146,6 +152,11 @@ pub struct FrameCounters {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum RenderWarning {
+    /// Compilation failed. Previously installed variants remain usable.
+    PipelineFailed {
+        /// Shader or device diagnostic.
+        error: crate::RenderError,
+    },
     /// Optional settings exceeded adapter limits.
     BudgetReduced {
         /// Original preferences.

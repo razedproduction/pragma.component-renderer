@@ -70,6 +70,8 @@ mod graph;
 mod ids;
 mod mesh_pool;
 mod pick;
+mod pipeline;
+pub use pipeline::{PipelineCache, PipelineKey, PrewarmProgress};
 mod renderer;
 mod shader;
 mod view;

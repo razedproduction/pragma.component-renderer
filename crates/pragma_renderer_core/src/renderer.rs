@@ -355,6 +355,7 @@ struct FeatureFailure {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct Renderer {
+    pipelines: crate::PipelineCache,
     budget: BindingBudget,
     requested: BindingBudget,
     base_limits: Option<Limits>,
@@ -437,6 +438,56 @@ fn rhi_color(color: crate::LinearRgba) -> Color {
 }
 
 impl Renderer {
+    /// Registered structural keys in registration order.
+    pub fn pipeline_keys(&self) -> impl Iterator<Item = crate::PipelineKey> + '_ {
+        self.pipelines.keys()
+    }
+
+    /// Number of registered pipeline variants for a shader root.
+    #[must_use]
+    pub fn pipeline_variants(&self, root: &str) -> usize {
+        self.pipelines.variants(root)
+    }
+
+    /// Starts cold jobs without blocking. Poll progress between frames.
+    ///
+    /// # Errors
+    /// Invalid keys, descriptors, shader source or an overlapping reload.
+    pub fn prewarm(
+        &mut self,
+        keys: &[crate::PipelineKey],
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+    ) -> Result<crate::PrewarmProgress, RenderError> {
+        self.pipelines
+            .prewarm(&mut self.device, &self.shaders, keys, executor)
+    }
+
+    /// Progress of a set of keys. Completed jobs are installed at frame entry.
+    #[must_use]
+    pub fn prewarm_progress(&self, keys: &[crate::PipelineKey]) -> crate::PrewarmProgress {
+        self.pipelines.progress(keys)
+    }
+
+    /// Recompiles all registered dependents on the engine executor. Commits the
+    /// complete batch together at frame entry. Failures retain previous handles.
+    ///
+    /// # Errors
+    /// Unknown or untracked module, busy registry, validation or scheduling failure.
+    pub fn reload_shader_module(
+        &mut self,
+        name: &str,
+        source: &str,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+    ) -> Result<(), RenderError> {
+        let result = self
+            .pipelines
+            .reload(&mut self.device, &self.shaders, name, source, executor);
+        if let Err(err) = &result {
+            self.pipelines.diagnostic(err.clone());
+        }
+        result
+    }
+
     /// Installs a settings snapshot for subsequent frames.
     ///
     /// # Errors
@@ -512,6 +563,7 @@ impl Renderer {
             ring_slots.push(RingSlot::new(&mut device, &layouts, desc.ring_size)?);
         }
         let mut renderer = Self {
+            pipelines: Default::default(),
             budget,
             requested,
             base_limits: desc.required_limits,
@@ -561,6 +613,7 @@ impl Renderer {
         let criticality = feature.criticality();
         let result = {
             let mut cx = InitContext {
+                pipelines: &mut self.pipelines,
                 device: &mut self.device,
                 shaders: &mut self.shaders,
                 layouts: &self.layouts,
@@ -634,6 +687,7 @@ impl Renderer {
             .map_err(|_| RenderError::out_of_memory(self.in_flight.len()))?;
         for slot in &mut self.features {
             let mut cx = InitContext {
+                pipelines: &mut next.pipelines,
                 device: &mut next.device,
                 shaders: &mut next.shaders,
                 layouts: &next.layouts,
@@ -722,6 +776,7 @@ impl Renderer {
             return Ok(false);
         };
         let mut cx = InitContext {
+            pipelines: &mut self.pipelines,
             device: &mut self.device,
             shaders: &mut self.shaders,
             layouts: &self.layouts,
@@ -1267,6 +1322,8 @@ impl Renderer {
             capture.str("decisions");
             capture.u64(bits);
         }
+        self.pipelines
+            .poll(&mut self.device, &mut self.shaders, report)?;
         let frame = self.device.begin_frame()?;
         self.frames = self.frames.wrapping_add(1);
         if std::mem::take(&mut self.budget_warning) {
@@ -1622,6 +1679,7 @@ impl Renderer {
             }
             let result = {
                 let mut cx = PrepareContext {
+                    pipelines: &self.pipelines,
                     settings: &self.settings,
                     device: &mut self.device,
                     frame,

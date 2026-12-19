@@ -186,6 +186,7 @@ pub(crate) struct TargetInfo {
 /// What [`RenderFeature::init`] gets: the device, the shader library and the renderer's layouts.
 #[derive(Debug)]
 pub struct InitContext<'a> {
+    pub(crate) pipelines: &'a mut crate::PipelineCache,
     pub(crate) device: &'a mut Device,
     pub(crate) shaders: &'a mut ShaderLibrary,
     pub(crate) layouts: &'a BindLayouts,
@@ -193,6 +194,11 @@ pub struct InitContext<'a> {
 }
 
 impl InitContext<'_> {
+    /// Device and pipeline registry for startup variants and deferred recipes.
+    pub fn pipeline_parts(&mut self) -> (&mut Device, &mut crate::PipelineCache) {
+        (self.device, self.pipelines)
+    }
+
     /// The device.
     pub fn device(&mut self) -> &mut Device {
         self.device
@@ -292,6 +298,7 @@ impl ExtractContext<'_> {
 /// the views.
 #[derive(Debug)]
 pub struct PrepareContext<'a> {
+    pub(crate) pipelines: &'a crate::PipelineCache,
     pub(crate) device: &'a mut Device,
     pub(crate) frame: FrameInfo,
     pub(crate) settings: &'a crate::RenderSettings,
@@ -313,6 +320,33 @@ impl PrepareContext<'_> {
     #[must_use]
     pub const fn settings(&self) -> &crate::RenderSettings {
         self.settings
+    }
+
+    /// Resolves a registered startup handle to the latest successful reload.
+    #[must_use]
+    pub fn current_pipeline(
+        &self,
+        handle: pragma_rhi::RenderPipeline,
+    ) -> pragma_rhi::RenderPipeline {
+        self.pipelines.current(handle)
+    }
+
+    /// Selects a prewarmed pipeline, a supplied fallback, or a skipped draw.
+    pub fn pipeline(
+        &mut self,
+        key: crate::PipelineKey,
+        fallback: Option<pragma_rhi::RenderPipeline>,
+    ) -> Option<pragma_rhi::RenderPipeline> {
+        if let Some(handle) = self.pipelines.ready(key) {
+            return Some(handle);
+        }
+        let counters = &mut self.report.counters;
+        if fallback.is_some() {
+            counters.pipeline_fallbacks = counters.pipeline_fallbacks.saturating_add(1);
+        } else {
+            counters.pipeline_skips = counters.pipeline_skips.saturating_add(1);
+        }
+        fallback.map(|p| self.current_pipeline(p))
     }
 
     /// The device: persistent GPU data (feature-owned uniform buffers, bind groups).

@@ -457,3 +457,28 @@ fn measure_palette_updates() {
         println!("{joints} joints: {:?} median", samples[50]);
     }
 }
+
+#[test]
+fn material_pipeline_count_and_recovery() {
+    let mut world = World::new();
+    world.apply(|c, w| {
+        let _ = c.spawn_camera(w.camera());
+        let _ = c.spawn_mesh(MeshInstance::new(
+            w.mesh,
+            w.material,
+            LargeTransform::IDENTITY,
+        ));
+    });
+    assert_eq!(world.frame().counters.instances, 1);
+    // Four layouts times two target sets and two diagnostic fragment entries.
+    assert_eq!(world.renderer.pipeline_variants("pragma::lit"), 16);
+    let adapter = Instance::new(&InstanceDescriptor::null())
+        .adapters()
+        .remove(0);
+    world.renderer.simulate_device_loss();
+    world.renderer.recover(&adapter).unwrap();
+    let report = world.frame();
+    assert!(report.warnings.is_empty());
+    assert_eq!(report.counters.instances, 1);
+    assert_eq!(world.renderer.pipeline_variants("pragma::lit"), 16);
+}

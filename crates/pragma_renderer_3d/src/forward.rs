@@ -507,7 +507,7 @@ impl Scene3d {
         cx.shaders().add_module("pragma::wire", WIRE_MODULE)?;
         let wire_module = cx.shader_module("pragma::wire")?;
         let layouts = *cx.layouts();
-        let device = cx.device();
+        let (device, cache) = cx.pipeline_parts();
         let scene_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("3d scene (group 1)"),
             entries: &[BindGroupLayoutEntry {
@@ -622,33 +622,37 @@ impl Scene3d {
                 });
             }
             let mut make = |skinned, compact| {
-                device.create_render_pipeline(&RenderPipelineDescriptor {
-                    label: Some(entry),
-                    layout: if wire {
-                        wire_pipeline_layout
-                    } else {
-                        lit_layout
-                    },
-                    vertex: vertex(module, wire, skinned, compact),
-                    primitive: PrimitiveState {
-                        cull_mode: Some(Face::Back),
-                        ..PrimitiveState::default()
-                    },
-                    depth_stencil: Some(depth_state(
-                        false,
-                        if additive {
-                            CompareFunction::Always
+                cache.startup(
+                    device,
+                    if wire { "pragma::wire" } else { "pragma::lit" },
+                    &RenderPipelineDescriptor {
+                        label: Some(entry),
+                        layout: if wire {
+                            wire_pipeline_layout
                         } else {
-                            CompareFunction::Equal
+                            lit_layout
                         },
-                    )),
-                    multisample: MultisampleState::default(),
-                    fragment: Some(FragmentState {
-                        module,
-                        entry_point: Some(entry),
-                        targets: &[Some(target)],
-                    }),
-                })
+                        vertex: vertex(module, wire, skinned, compact),
+                        primitive: PrimitiveState {
+                            cull_mode: Some(Face::Back),
+                            ..PrimitiveState::default()
+                        },
+                        depth_stencil: Some(depth_state(
+                            false,
+                            if additive {
+                                CompareFunction::Always
+                            } else {
+                                CompareFunction::Equal
+                            },
+                        )),
+                        multisample: MultisampleState::default(),
+                        fragment: Some(FragmentState {
+                            module,
+                            entry_point: Some(entry),
+                            targets: &[Some(target)],
+                        }),
+                    },
+                )
             };
             let compact = make(false, true)?;
             let family = if wire {
@@ -687,22 +691,26 @@ impl Scene3d {
             ("fs_ids", &[color_target, ids_target][..]),
         ] {
             let mut make = |skinned, compact| {
-                device.create_render_pipeline(&RenderPipelineDescriptor {
-                    label: Some("3d lit"),
-                    layout: lit_layout,
-                    vertex: vertex(lit_module, false, skinned, compact),
-                    primitive: PrimitiveState {
-                        cull_mode: Some(Face::Back),
-                        ..PrimitiveState::default()
+                cache.startup(
+                    device,
+                    "pragma::lit",
+                    &RenderPipelineDescriptor {
+                        label: Some("3d lit"),
+                        layout: lit_layout,
+                        vertex: vertex(lit_module, false, skinned, compact),
+                        primitive: PrimitiveState {
+                            cull_mode: Some(Face::Back),
+                            ..PrimitiveState::default()
+                        },
+                        depth_stencil: Some(depth_state(true, CompareFunction::Greater)),
+                        multisample: MultisampleState::default(),
+                        fragment: Some(FragmentState {
+                            module: lit_module,
+                            entry_point: Some(entry),
+                            targets,
+                        }),
                     },
-                    depth_stencil: Some(depth_state(true, CompareFunction::Greater)),
-                    multisample: MultisampleState::default(),
-                    fragment: Some(FragmentState {
-                        module: lit_module,
-                        entry_point: Some(entry),
-                        targets,
-                    }),
-                })
+                )
             };
             lit.push(Family {
                 compact: make(false, true)?,
@@ -710,23 +718,27 @@ impl Scene3d {
                 skin: make(true, true)?,
                 skin_wide: make(true, false)?,
             });
-            sky.push(device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some("3d sky"),
-                layout: sky_layout,
-                vertex: VertexState {
-                    module: sky_module,
-                    entry_point: Some("vs"),
-                    buffers: &[],
+            sky.push(cache.startup(
+                device,
+                "pragma::sky",
+                &RenderPipelineDescriptor {
+                    label: Some("3d sky"),
+                    layout: sky_layout,
+                    vertex: VertexState {
+                        module: sky_module,
+                        entry_point: Some("vs"),
+                        buffers: &[],
+                    },
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: Some(depth_state(false, CompareFunction::GreaterEqual)),
+                    multisample: MultisampleState::default(),
+                    fragment: Some(FragmentState {
+                        module: sky_module,
+                        entry_point: Some(entry),
+                        targets,
+                    }),
                 },
-                primitive: PrimitiveState::default(),
-                depth_stencil: Some(depth_state(false, CompareFunction::GreaterEqual)),
-                multisample: MultisampleState::default(),
-                fragment: Some(FragmentState {
-                    module: sky_module,
-                    entry_point: Some(entry),
-                    targets,
-                }),
-            })?);
+            )?);
         }
         let id_view_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("3d object id view (group 1)"),
@@ -744,23 +756,27 @@ impl Scene3d {
             label: Some("3d object id view"),
             bind_group_layouts: &[layouts.view, id_view_layout],
         })?;
-        let id_view = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("3d object id view"),
-            layout: id_view_pipeline_layout,
-            vertex: VertexState {
-                module: id_view_module,
-                entry_point: Some("vs"),
-                buffers: &[],
+        let id_view = cache.startup(
+            device,
+            "pragma::object_id_view",
+            &RenderPipelineDescriptor {
+                label: Some("3d object id view"),
+                layout: id_view_pipeline_layout,
+                vertex: VertexState {
+                    module: id_view_module,
+                    entry_point: Some("vs"),
+                    buffers: &[],
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                fragment: Some(FragmentState {
+                    module: id_view_module,
+                    entry_point: Some("fs"),
+                    targets: &[color_target],
+                }),
             },
-            primitive: PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            fragment: Some(FragmentState {
-                module: id_view_module,
-                entry_point: Some("fs"),
-                targets: &[color_target],
-            }),
-        })?;
+        )?;
         let (Some(&lit), Some(&lit_ids), Some(&sky), Some(&sky_ids)) =
             (lit.first(), lit.get(1), sky.first(), sky.get(1))
         else {
@@ -1050,9 +1066,29 @@ impl RenderFeature for Scene3d {
     }
 
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        let pipelines = self
+        let mut pipelines = self
             .pipelines
             .ok_or(RenderError::invalid("3d feature", "not initialized"))?;
+        for family in [&mut pipelines.lit, &mut pipelines.lit_ids]
+            .into_iter()
+            .chain(pipelines.debug.iter_mut().map(|(_, f)| f))
+        {
+            for handle in [
+                &mut family.compact,
+                &mut family.wide,
+                &mut family.skin,
+                &mut family.skin_wide,
+            ] {
+                *handle = cx.current_pipeline(*handle);
+            }
+        }
+        for handle in [
+            &mut pipelines.sky,
+            &mut pipelines.sky_ids,
+            &mut pipelines.id_view,
+        ] {
+            *handle = cx.current_pipeline(*handle);
+        }
         self.sync_materials(cx, pipelines.material_layout)?;
         for (_, used) in self.wires.values_mut() {
             *used = false;
@@ -1465,7 +1501,10 @@ impl RenderFeature for Scene3d {
         let mut color = color;
         if !matches!(entry.mode, DebugView::None | DebugView::ObjectIds)
             && let Some(pipelines) = self.pipelines
-            && let Some(&(_, family)) = pipelines.debug.iter().find(|(mode, _)| *mode == entry.mode)
+            && let Some(debug_index) = pipelines
+                .debug
+                .iter()
+                .position(|(mode, _)| *mode == entry.mode)
         {
             let mut pass = graph.raster_pass("debug mesh");
             color = pass.write_color(color, ColorLoad::Clear(LinearRgba::BLACK));
@@ -1480,6 +1519,13 @@ impl RenderFeature for Scene3d {
                     .find(|v| v.view == Some(index))
                     .ok_or_else(missing)?;
                 let (group, offset) = ctx.view_bind_group();
+                let (_, family) = frame
+                    .pipelines
+                    .ok_or_else(missing)?
+                    .debug
+                    .get(debug_index)
+                    .copied()
+                    .ok_or_else(missing)?;
                 rp.set_pipeline(family.compact);
                 rp.set_bind_group(0, group, &[offset]);
                 rp.set_bind_group(
@@ -1530,7 +1576,12 @@ impl RenderFeature for Scene3d {
                 color = pass.write_color(color, ColorLoad::Load);
                 pass.record(move |ctx, rp| {
                     let (view_group, view_offset) = ctx.view_bind_group();
-                    rp.set_pipeline(pipelines.id_view);
+                    rp.set_pipeline(
+                        ctx.data::<Frame3d>()?
+                            .pipelines
+                            .ok_or_else(RenderError::missing_frame_data::<Frame3d>)?
+                            .id_view,
+                    );
                     rp.set_bind_group(0, view_group, &[view_offset]);
                     rp.set_bind_group(1, ctx.bind_group(group)?, &[]);
                     rp.draw(0..3, 0..1);
