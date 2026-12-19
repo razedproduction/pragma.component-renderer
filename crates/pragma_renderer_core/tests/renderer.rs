@@ -392,7 +392,7 @@ fn assets_are_uploaded_replaced_and_removed_by_commands() {
     });
     world.renderer.apply(commands).unwrap();
     let report = world.frame().unwrap();
-    assert!(report.counters.upload_bytes >= 96 + 12 + 16);
+    assert!(report.counters.upload_bytes >= 60 + 12 + 16);
     let assets = world.renderer.assets();
     assert_eq!(assets.mesh_state(mesh), Some(AssetState::Ready));
     let first = assets.texture(texture).unwrap().revision;

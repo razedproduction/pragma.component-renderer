@@ -64,6 +64,19 @@ fn sky_radiance(direction: vec3<f32>) -> vec3<f32> {
 const DRAW_MODULE: &str = "
 @group(3) @binding(0) var<storage, read> records: array<mat4x4<f32>>;
 
+fn direction(encoded: vec2<f32>) -> vec3<f32> {
+    let z = 1.0 - abs(encoded.x) - abs(encoded.y);
+    let xy = select(encoded, (vec2<f32>(1.0)-abs(encoded.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), encoded >= vec2<f32>(0.0)), z < 0.0);
+    return normalize(vec3<f32>(xy,z));
+}
+fn local_position(instance:u32, packed:vec3<f32>) -> vec3<f32> {
+    let a=records[2u*instance];
+    let b=records[2u*instance+1u];
+    let lo=vec3<f32>(a[0].w,a[1].w,a[2].w);
+    let hi=vec3<f32>(b[0].w,b[1].w,b[2].w);
+    return lo+packed*(hi-lo);
+}
+
 fn skin(base: u32, j: vec4<u32>, w: vec4<f32>) -> mat4x4<f32> {
     return records[base+j.x]*w.x + records[base+j.y]*w.y
          + records[base+j.z]*w.z + records[base+j.w]*w.w;
@@ -73,7 +86,7 @@ fn skin(base: u32, j: vec4<u32>, w: vec4<f32>) -> mat4x4<f32> {
 // Pull the indexed position by corner so shared vertices have distinct barycentrics.
 const WIRE_MODULE: &str = "#import pragma::view
 #import pragma::draw3d
-@group(2) @binding(0) var<storage, read> vertices: array<f32>;
+@group(2) @binding(0) var<storage, read> vertices: array<u32>;
 @group(2) @binding(1) var<storage, read> indices: array<u32>;
 struct Wire {
     @builtin(position) clip: vec4<f32>,
@@ -81,11 +94,18 @@ struct Wire {
 }
 @vertex fn vs(@builtin(vertex_index) corner:u32,@builtin(instance_index) instance:u32)->Wire {
     let base = bitcast<u32>(records[2u*instance+1u][3].y);
-    let i = indices[corner] * select(8u, 16u, base != 0u);
-    var p = vec4<f32>(vertices[i], vertices[i+1u], vertices[i+2u], 1.0);
+    let compact=records[2u*instance][3].w == 1.0;
+    let words=select(7u,5u,compact);
+    let i = indices[corner] * (words+select(0u,3u,base!=0u));
+    var p=vec4<f32>(bitcast<vec3<f32>>(vec3<u32>(vertices[i],vertices[i+1u],vertices[i+2u])),1.0);
+    if compact {
+        p=vec4<f32>(unpack2x16unorm(vertices[i]),unpack2x16unorm(vertices[i+1u]).x,1.0);
+        if base!=0u { p=vec4<f32>(local_position(instance,p.xyz),1.0); }
+    }
     if base != 0u {
-        let j = bitcast<vec4<u32>>(vec4<f32>(vertices[i+8u], vertices[i+9u], vertices[i+10u], vertices[i+11u]));
-        let w = vec4<f32>(vertices[i+12u], vertices[i+13u], vertices[i+14u], vertices[i+15u]);
+        let q = vertices[i+words];
+        let j = vec4<u32>(q,q>>8u,q>>16u,q>>24u)&vec4<u32>(255u);
+        let w = vec4<f32>(unpack2x16unorm(vertices[i+words+1u]),unpack2x16unorm(vertices[i+words+2u]));
         p = vec4<f32>((skin(base, j, w) * p).xyz, 1.0);
     }
     let relative = records[2u*instance] * p;
@@ -126,25 +146,19 @@ struct VertexOut {
     @location(3) @interpolate(flat) object: u32,
 }
 
-@vertex
-fn vs(
-    @builtin(instance_index) instance: u32,
-    @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-) -> VertexOut {
-    return project(instance, position, normal, uv);
+@vertex fn vs(@builtin(instance_index) i:u32,@location(0) p:vec4<f32>,@location(1) n:vec2<f32>,@location(2) uv:vec2<f32>)->VertexOut {
+    return project(i,p.xyz,direction(n),uv);
 }
-
-@vertex
-fn vs_skin(
-    @builtin(instance_index) instance: u32,
-    @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) joints: vec4<u32>,
-    @location(4) weights: vec4<f32>,
-) -> VertexOut {
+@vertex fn vs_wide(@builtin(instance_index) i:u32,@location(0) p:vec3<f32>,@location(1) n:vec2<f32>,@location(2) uv:vec2<f32>)->VertexOut {
+    return project(i,p,direction(n),uv);
+}
+@vertex fn vs_skin(@builtin(instance_index) i:u32,@location(0) p:vec4<f32>,@location(1) n:vec2<f32>,@location(2) uv:vec2<f32>,@location(3) j:vec4<u32>,@location(4) w:vec4<f32>)->VertexOut {
+    return skinned(i,local_position(i,p.xyz),direction(n),uv,j,w);
+}
+@vertex fn vs_skin_wide(@builtin(instance_index) i:u32,@location(0) p:vec3<f32>,@location(1) n:vec2<f32>,@location(2) uv:vec2<f32>,@location(3) j:vec4<u32>,@location(4) w:vec4<f32>)->VertexOut {
+    return skinned(i,p,direction(n),uv,j,w);
+}
+fn skinned(instance:u32,position:vec3<f32>,normal:vec3<f32>,uv:vec2<f32>,joints:vec4<u32>,weights:vec4<f32>)->VertexOut {
     let base = bitcast<u32>(records[2u*instance+1u][3].y);
     let m = skin(base, joints, weights);
     // Inverse transpose of the blended linear map. Keep the sign for reflections.
@@ -334,17 +348,30 @@ fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 ";
 
 #[derive(Debug, Clone, Copy)]
-struct Pipelines {
-    debug: [(DebugView, RenderPipeline, RenderPipeline); 3],
+struct Family {
+    compact: RenderPipeline,
+    wide: RenderPipeline,
     skin: RenderPipeline,
-    skin_ids: RenderPipeline,
+    skin_wide: RenderPipeline,
+}
+impl Family {
+    const fn pick(self, compact: bool, skin: bool) -> RenderPipeline {
+        match (compact, skin) {
+            (true, false) => self.compact,
+            (true, true) => self.skin,
+            (false, false) => self.wide,
+            (false, true) => self.skin_wide,
+        }
+    }
+}
+#[derive(Debug, Clone, Copy)]
+struct Pipelines {
+    debug: [(DebugView, Family); 3],
     wire_layout: BindGroupLayout,
-    lit: RenderPipeline,
+    lit: Family,
     sky: RenderPipeline,
-    /// With the object-id target as a second color target.
-    lit_ids: RenderPipeline,
+    lit_ids: Family,
     sky_ids: RenderPipeline,
-    /// The object-id debug view.
     id_view: RenderPipeline,
     id_view_layout: BindGroupLayout,
     scene_layout: BindGroupLayout,
@@ -364,6 +391,7 @@ struct MaterialGpu {
 /// One instanced draw.
 #[derive(Debug, Clone, Copy)]
 struct Batch {
+    compact: bool,
     skinned: bool,
     vertex_offset: u64,
     vertex_bytes: u64,
@@ -553,16 +581,30 @@ impl Scene3d {
             step_mode: VertexStepMode::Vertex,
             attributes: &GpuMesh::SKIN_ATTRIBUTES,
         }];
-        let vertex = |module, wire: bool, skinned: bool| VertexState {
-            module,
-            entry_point: Some(if skinned && !wire { "vs_skin" } else { "vs" }),
-            buffers: if wire {
-                &[]
-            } else if skinned {
-                &skin_buffers
-            } else {
-                &buffers
-            },
+        let wide = [VertexBufferLayout {
+            array_stride: GpuMesh::WIDE_STRIDE,
+            step_mode: VertexStepMode::Vertex,
+            attributes: &GpuMesh::WIDE_ATTRIBUTES,
+        }];
+        let wide_skin = [VertexBufferLayout {
+            array_stride: GpuMesh::WIDE_SKIN_STRIDE,
+            step_mode: VertexStepMode::Vertex,
+            attributes: &GpuMesh::WIDE_SKIN_ATTRIBUTES,
+        }];
+        let vertex = |module, wire: bool, skinned: bool, compact: bool| {
+            let (entry, layout): (&str, &[VertexBufferLayout<'_>]) = match (wire, skinned, compact)
+            {
+                (true, _, _) => ("vs", &[]),
+                (_, false, true) => ("vs", &buffers),
+                (_, false, false) => ("vs_wide", &wide),
+                (_, true, true) => ("vs_skin", &skin_buffers),
+                (_, true, false) => ("vs_skin_wide", &wide_skin),
+            };
+            VertexState {
+                module,
+                entry_point: Some(entry),
+                buffers: layout,
+            }
         };
         let mut diagnostic = |mode, entry| {
             let wire = mode == DebugView::Wireframe;
@@ -579,7 +621,7 @@ impl Scene3d {
                     alpha: BlendComponent::REPLACE,
                 });
             }
-            let mut make = |skinned| {
+            let mut make = |skinned, compact| {
                 device.create_render_pipeline(&RenderPipelineDescriptor {
                     label: Some(entry),
                     layout: if wire {
@@ -587,7 +629,7 @@ impl Scene3d {
                     } else {
                         lit_layout
                     },
-                    vertex: vertex(module, wire, skinned),
+                    vertex: vertex(module, wire, skinned, compact),
                     primitive: PrimitiveState {
                         cull_mode: Some(Face::Back),
                         ..PrimitiveState::default()
@@ -608,8 +650,23 @@ impl Scene3d {
                     }),
                 })
             };
-            let pipeline = make(false)?;
-            Ok::<_, RenderError>((mode, pipeline, if wire { pipeline } else { make(true)? }))
+            let compact = make(false, true)?;
+            let family = if wire {
+                Family {
+                    compact,
+                    wide: compact,
+                    skin: compact,
+                    skin_wide: compact,
+                }
+            } else {
+                Family {
+                    compact,
+                    wide: make(false, false)?,
+                    skin: make(true, true)?,
+                    skin_wide: make(true, false)?,
+                }
+            };
+            Ok::<_, RenderError>((mode, family))
         };
         let debug = [
             diagnostic(DebugView::Normals, "normals")?,
@@ -623,17 +680,17 @@ impl Scene3d {
         let ids_target = Some(ColorTargetState::from(OBJECT_ID_FORMAT));
         let color_target = Some(ColorTargetState::from(SCENE_COLOR_FORMAT));
         let mut lit = Vec::with_capacity(2);
-        let mut skins = Vec::with_capacity(2);
+
         let mut sky = Vec::with_capacity(2);
         for (entry, targets) in [
             ("fs", &[color_target][..]),
             ("fs_ids", &[color_target, ids_target][..]),
         ] {
-            let mut make = |skinned| {
+            let mut make = |skinned, compact| {
                 device.create_render_pipeline(&RenderPipelineDescriptor {
                     label: Some("3d lit"),
                     layout: lit_layout,
-                    vertex: vertex(lit_module, false, skinned),
+                    vertex: vertex(lit_module, false, skinned, compact),
                     primitive: PrimitiveState {
                         cull_mode: Some(Face::Back),
                         ..PrimitiveState::default()
@@ -647,8 +704,12 @@ impl Scene3d {
                     }),
                 })
             };
-            lit.push(make(false)?);
-            skins.push(make(true)?);
+            lit.push(Family {
+                compact: make(false, true)?,
+                wide: make(false, false)?,
+                skin: make(true, true)?,
+                skin_wide: make(true, false)?,
+            });
             sky.push(device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some("3d sky"),
                 layout: sky_layout,
@@ -705,12 +766,7 @@ impl Scene3d {
         else {
             return Err(RenderError::invalid("3d feature", "pipelines missing"));
         };
-        let &[skin, skin_ids] = skins.as_slice() else {
-            return Err(RenderError::invalid("3d feature", "skin pipelines missing"));
-        };
         Ok(Pipelines {
-            skin,
-            skin_ids,
             debug,
             wire_layout,
             lit,
@@ -1225,7 +1281,15 @@ impl RenderFeature for Scene3d {
                         let Some(instance) = self.instances.get(id) else {
                             continue;
                         };
-                        write_instance(chunk, instance, origin, object, base, mesh.bounds);
+                        write_instance(
+                            chunk,
+                            instance,
+                            origin,
+                            object,
+                            base,
+                            mesh.bounds,
+                            mesh.compact,
+                        );
                         if joints != 0 {
                             let palette = self
                                 .palettes
@@ -1275,6 +1339,7 @@ impl RenderFeature for Scene3d {
                         None
                     };
                     batches.push(Batch {
+                        compact: mesh.compact,
                         skinned: joints != 0,
                         wire,
                         vertex_offset: mesh.vertex_offset,
@@ -1362,19 +1427,15 @@ impl RenderFeature for Scene3d {
             } else {
                 (pipelines.lit, pipelines.sky)
             };
-            let skin = if with_ids {
-                pipelines.skin_ids
-            } else {
-                pipelines.skin
-            };
-            rp.set_pipeline(lit);
+            let mut active = lit.compact;
+            rp.set_pipeline(active);
             rp.set_bind_group(0, view_group, &[view_offset]);
             rp.set_bind_group(1, scene_group, &[draws.scene_offset]);
-            let mut active_skin = false;
             for batch in &draws.batches {
-                if active_skin != batch.skinned {
-                    active_skin = batch.skinned;
-                    rp.set_pipeline(if active_skin { skin } else { lit });
+                let pipeline = lit.pick(batch.compact, batch.skinned);
+                if active != pipeline {
+                    active = pipeline;
+                    rp.set_pipeline(active);
                 }
                 rp.set_bind_group(2, batch.material, &[]);
                 rp.set_bind_group(3, ctx.draw_bind_group(), &[batch.offset]);
@@ -1404,10 +1465,7 @@ impl RenderFeature for Scene3d {
         let mut color = color;
         if !matches!(entry.mode, DebugView::None | DebugView::ObjectIds)
             && let Some(pipelines) = self.pipelines
-            && let Some(&(_, pipeline, skinned)) = pipelines
-                .debug
-                .iter()
-                .find(|(mode, _, _)| *mode == entry.mode)
+            && let Some(&(_, family)) = pipelines.debug.iter().find(|(mode, _)| *mode == entry.mode)
         {
             let mut pass = graph.raster_pass("debug mesh");
             color = pass.write_color(color, ColorLoad::Clear(LinearRgba::BLACK));
@@ -1422,18 +1480,19 @@ impl RenderFeature for Scene3d {
                     .find(|v| v.view == Some(index))
                     .ok_or_else(missing)?;
                 let (group, offset) = ctx.view_bind_group();
-                rp.set_pipeline(pipeline);
+                rp.set_pipeline(family.compact);
                 rp.set_bind_group(0, group, &[offset]);
                 rp.set_bind_group(
                     1,
                     frame.scene_group.ok_or_else(missing)?,
                     &[draws.scene_offset],
                 );
-                let mut active_skin = false;
+                let mut active = family.compact;
                 for batch in &draws.batches {
-                    if active_skin != batch.skinned {
-                        active_skin = batch.skinned;
-                        rp.set_pipeline(if active_skin { skinned } else { pipeline });
+                    let pipeline = family.pick(batch.compact, batch.skinned);
+                    if active != pipeline {
+                        active = pipeline;
+                        rp.set_pipeline(active);
                     }
                     rp.set_bind_group(2, batch.wire.unwrap_or(batch.material), &[]);
                     rp.set_bind_group(3, ctx.draw_bind_group(), &[batch.offset]);
@@ -1494,8 +1553,19 @@ fn write_instance(
     object: u32,
     base: u32,
     bounds: (Vec3, Vec3),
+    compact: bool,
 ) {
-    let model = instance.transform.relative_to(origin).to_mat4();
+    let mut transform = instance.transform;
+    if compact && base == 0 {
+        let lo = bounds.0;
+        transform.translation = transform.transform_point3(pragma_math::DVec3::new(
+            f64::from(lo.x),
+            f64::from(lo.y),
+            f64::from(lo.z),
+        ));
+        transform.scale *= bounds.1 - lo;
+    }
+    let model = transform.relative_to(origin).to_mat4();
     let s = instance.transform.scale;
     let inv = |v: f32| if v == 0.0 { 0.0 } else { 1.0 / v };
     // The inverse transpose of rotation · scale is rotation · scale⁻¹.
@@ -1513,7 +1583,12 @@ fn write_instance(
     {
         w.f32s(&[column.x, column.y, column.z, bound]);
     }
-    w.f32s(&model.w_axis.to_array());
+    w.f32s(&[
+        model.w_axis.x,
+        model.w_axis.y,
+        model.w_axis.z,
+        if compact { 1.0 } else { 0.0 },
+    ]);
     for (column, bound) in [normal.x_axis, normal.y_axis, normal.z_axis]
         .into_iter()
         .zip(bounds.1.to_array())
@@ -1540,7 +1615,15 @@ fn instance_upload_subtracts_the_view_before_narrowing() {
             LargeTransform::from_translation(origin + offset),
         );
         let mut bytes = [0; INSTANCE_SIZE as usize];
-        write_instance(&mut bytes, &instance, origin, 7, 0, (Vec3::ZERO, Vec3::ONE));
+        write_instance(
+            &mut bytes,
+            &instance,
+            origin,
+            7,
+            0,
+            (Vec3::ZERO, Vec3::ONE),
+            true,
+        );
         bytes
     };
     let far = DVec3::new(1.0e12, -1.0e12, 1.0e12);

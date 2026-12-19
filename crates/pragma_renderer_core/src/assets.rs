@@ -1,6 +1,8 @@
 //! Assets as decoded, validated data: meshes, images, materials; their GPU copies.
 
 use pragma_math::{Vec2, Vec3};
+
+mod packing;
 use pragma_rhi::{
     AddressMode, Buffer, Device, Extent3d, FilterMode, IndexFormat, Sampler, SamplerDescriptor,
     TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureDescriptor, TextureFormat,
@@ -57,6 +59,9 @@ pub enum ReloadAsset {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum AssetError {
+    /// Tangent directions must be nonzero and handedness must be ±1.
+    #[error("invalid tangent")]
+    InvalidTangent,
     /// A weight is outside 0..=1 or the sum differs from one by more than 0.0001.
     #[error("invalid skin weights at vertex {0}")]
     InvalidWeights(usize),
@@ -142,6 +147,10 @@ pub enum AssetError {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshData {
+    tangents: Option<Vec<[f32; 4]>>,
+    position_tolerance: f32,
+    uv_tolerance: f32,
+    offline: bool,
     retention: Retention,
     skin: Option<Skin>,
     positions: Vec<Vec3>,
@@ -239,6 +248,10 @@ impl MeshData {
         let uvs = vec![Vec2::ZERO; positions.len()];
         Ok(Self {
             retention: Retention::default(),
+            tangents: None,
+            position_tolerance: 0.0005,
+            uv_tolerance: 1.0 / 8192.0,
+            offline: false,
             skin: None,
             positions,
             normals,
@@ -495,57 +508,14 @@ impl MeshData {
         (self.min, self.max)
     }
 
-    /// Interleave the static attributes and any skin influences at upload.
-    fn vertex_bytes(&self) -> Result<Vec<u8>, RenderError> {
-        let len = self.positions.len().saturating_mul(if self.skin.is_some() {
-            GpuMesh::SKIN_STRIDE
-        } else {
-            GpuMesh::VERTEX_STRIDE
-        } as usize);
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(len)
-            .map_err(|_| RenderError::out_of_memory(len))?;
-        for (i, ((p, n), uv)) in self
-            .positions
-            .iter()
-            .zip(&self.normals)
-            .zip(&self.uvs)
-            .enumerate()
-        {
-            for value in [p.x, p.y, p.z, n.x, n.y, n.z, uv.x, uv.y] {
-                bytes.extend_from_slice(&value.to_le_bytes());
-            }
-            if let Some(skin) = &self.skin {
-                let Some((joints, weights)) = skin.joints.get(i).zip(skin.weights.get(i)) else {
-                    return Err(RenderError::invalid("mesh", "missing influences"));
-                };
-                for &j in joints {
-                    bytes.extend_from_slice(&u32::from(j).to_le_bytes());
-                }
-                for w in weights {
-                    bytes.extend_from_slice(&w.to_le_bytes());
-                }
-            }
-        }
-        Ok(bytes)
-    }
-
-    fn index_bytes(&self) -> Result<Vec<u8>, RenderError> {
-        let len = self.indices.len().saturating_mul(4);
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(len)
-            .map_err(|_| RenderError::out_of_memory(len))?;
-        for index in &self.indices {
-            bytes.extend_from_slice(&index.to_le_bytes());
-        }
-        Ok(bytes)
-    }
-
     /// A content hash, for the frame capture (architecture §15).
     pub(crate) fn content_hash(&self) -> u64 {
         let mut hash = crate::capture::Fnv::new();
+        hash.f32s(&[self.position_tolerance, self.uv_tolerance]);
+        hash.u32(u32::from(self.offline));
+        for tangent in self.tangents.iter().flatten() {
+            hash.f32s(tangent);
+        }
         for p in &self.positions {
             hash.f32s(&[p.x, p.y, p.z]);
         }
@@ -912,6 +882,10 @@ pub enum AssetState {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct GpuMesh {
+    /// True for bounds-relative UNORM positions and half UVs.
+    pub compact: bool,
+    /// Byte stride of each packed vertex.
+    pub stride: u64,
     /// Minimum palette length, zero for a static mesh. Bounds remain in bind space.
     pub required_joints: u32,
     /// Byte offset in the shared vertex page. Bind exactly [`Self::vertex_bytes`].
@@ -937,47 +911,74 @@ pub struct GpuMesh {
 }
 
 impl GpuMesh {
-    /// A static vertex followed by four unsigned slots and four linear weights.
-    pub const SKIN_STRIDE: u64 = 64;
-    /// Vertex layout when [required_joints](Self::required_joints) is positive.
-    pub const SKIN_ATTRIBUTES: [VertexAttribute; 5] = [
-        Self::VERTEX_ATTRIBUTES[0],
-        Self::VERTEX_ATTRIBUTES[1],
-        Self::VERTEX_ATTRIBUTES[2],
+    /// Position, normal, UV and tangent, in bytes.
+    pub const VERTEX_STRIDE: u64 = 20;
+    /// Compact vertex followed by u8 joints and UNORM16 weights.
+    pub const SKIN_STRIDE: u64 = 32;
+    /// Wide positions and UVs, retaining packed directions.
+    pub const WIDE_STRIDE: u64 = 28;
+    /// Wide layout with skin data.
+    pub const WIDE_SKIN_STRIDE: u64 = 40;
+    /// Compact vertex attributes. Tangent follows UV at byte 16.
+    pub const VERTEX_ATTRIBUTES: [VertexAttribute; 3] = [
         VertexAttribute {
-            format: VertexFormat::Uint32x4,
-            offset: 32,
-            shader_location: 3,
+            format: VertexFormat::Unorm16x4,
+            offset: 0,
+            shader_location: 0,
         },
         VertexAttribute {
-            format: VertexFormat::Float32x4,
-            offset: 48,
-            shader_location: 4,
+            format: VertexFormat::Snorm16x2,
+            offset: 8,
+            shader_location: 1,
+        },
+        VertexAttribute {
+            format: VertexFormat::Float16x2,
+            offset: 12,
+            shader_location: 2,
         },
     ];
-    /// Bytes per vertex: position, normal (3 × `f32` each) and texture coordinates (2 × `f32`).
-    /// Compact formats come with the mesh pool (DECISIONS.md #44).
-    pub const VERTEX_STRIDE: u64 = 32;
-
-    /// The vertex attributes: `@location(0)` position, `@location(1)` normal,
-    /// `@location(2)` texture coordinates.
-    pub const VERTEX_ATTRIBUTES: [VertexAttribute; 3] = [
+    /// Wide vertex attributes. Tangent follows UV at byte 24.
+    pub const WIDE_ATTRIBUTES: [VertexAttribute; 3] = [
         VertexAttribute {
             format: VertexFormat::Float32x3,
             offset: 0,
             shader_location: 0,
         },
         VertexAttribute {
-            format: VertexFormat::Float32x3,
+            format: VertexFormat::Snorm16x2,
             offset: 12,
             shader_location: 1,
         },
         VertexAttribute {
             format: VertexFormat::Float32x2,
-            offset: 24,
+            offset: 16,
             shader_location: 2,
         },
     ];
+    /// Compact skinned layout.
+    pub const SKIN_ATTRIBUTES: [VertexAttribute; 5] =
+        Self::with_joints(Self::VERTEX_ATTRIBUTES, Self::VERTEX_STRIDE);
+    /// Wide skinned layout.
+    pub const WIDE_SKIN_ATTRIBUTES: [VertexAttribute; 5] =
+        Self::with_joints(Self::WIDE_ATTRIBUTES, Self::WIDE_STRIDE);
+
+    const fn with_joints([p, n, uv]: [VertexAttribute; 3], offset: u64) -> [VertexAttribute; 5] {
+        [
+            p,
+            n,
+            uv,
+            VertexAttribute {
+                format: VertexFormat::Uint8x4,
+                offset,
+                shader_location: 3,
+            },
+            VertexAttribute {
+                format: VertexFormat::Unorm16x4,
+                offset: offset.saturating_add(4),
+                shader_location: 4,
+            },
+        ]
+    }
 }
 
 /// A texture on the GPU.
@@ -1563,10 +1564,12 @@ fn upload_mesh(
 ) -> Result<(GpuMesh, u64), RenderError> {
     let index_count = u32::try_from(data.indices().len())
         .map_err(|_| RenderError::invalid("mesh", "more than u32::MAX indices"))?;
-    let stride = if data.skin.is_some() {
-        GpuMesh::SKIN_STRIDE
-    } else {
-        GpuMesh::VERTEX_STRIDE
+    let compact = data.compact();
+    let stride = match (compact, data.skin.is_some()) {
+        (true, false) => GpuMesh::VERTEX_STRIDE,
+        (true, true) => GpuMesh::SKIN_STRIDE,
+        (false, false) => GpuMesh::WIDE_STRIDE,
+        (false, true) => GpuMesh::WIDE_SKIN_STRIDE,
     };
     let vertex_len = (data.positions.len() as u64).saturating_mul(stride);
     let index_len = u64::from(index_count).saturating_mul(4);
@@ -1577,8 +1580,7 @@ fn upload_mesh(
     if vertex_len.max(index_len) > max {
         return Err(RenderError::invalid("mesh", "stream exceeds page limit"));
     }
-    let vertex_bytes = data.vertex_bytes()?;
-    let index_bytes = data.index_bytes()?;
+    let (vertex_bytes, index_bytes) = data.pack(compact, stride)?;
     let (vertices, vertex_offset) = pool.claim(device, stride, vertex_len)?;
     let (indices, index_offset) = match pool.claim(device, 4, index_len) {
         Ok(pair) => pair,
@@ -1598,6 +1600,8 @@ fn upload_mesh(
     let bytes = (vertex_bytes.len() as u64).saturating_add(index_bytes.len() as u64);
     Ok((
         GpuMesh {
+            compact,
+            stride,
             required_joints: data
                 .skin
                 .as_ref()

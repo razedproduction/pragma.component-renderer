@@ -13,6 +13,7 @@ keywords = ["gamedev", "renderer", "rendering", "graphics", "pragma"]
 categories = ["game-development", "graphics", "rendering"]
 
 [workspace.dependencies]
+half = { version = "2.7.1", default-features = false }
 smallvec = "1.16.5"
 # Internal crates: exact versions (lockstep), as in pragma.core (DECISIONS.md #4).
 pragma_renderer_core = { path = "crates/pragma_renderer_core", version = "=0.0.1" }

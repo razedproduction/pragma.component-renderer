@@ -843,6 +843,7 @@ dependencies = [
 name = "pragma_renderer_core"
 version = "0.0.1"
 dependencies = [
+ "half",
  "pragma_math",
  "pragma_rhi",
  "proptest",

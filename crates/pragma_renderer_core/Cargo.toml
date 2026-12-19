@@ -13,6 +13,7 @@ categories.workspace = true
 publish = false
 
 [dependencies]
+half = { workspace = true }
 smallvec = { workspace = true }
 pragma_rhi = { workspace = true }
 pragma_math = { workspace = true }
