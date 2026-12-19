@@ -4,7 +4,17 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ## [Unreleased]
 
+### Added
+
+- Compose and compile WGSL variants with typed definitions, conditional imports
+  and source locations preserved across inactive branches.
+
 ### Fixed
+
+- A failed asset replacement retains the last ready revision. A delayed replacement
+  for a removed ID no longer displaces the next occupant of its slot.
+- Isolate the allocation test from asynchronous debug watchdog startup while
+  retaining the process-wide zero-allocation requirement.
 
 - Wireframe diagnostics now build the full barycentric vector without a
   dynamically indexed output store, which the DX12 FXC compiler rejected.

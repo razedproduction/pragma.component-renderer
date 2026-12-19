@@ -103,7 +103,8 @@ pub use renderer::{
     SCENE_DEPTH_FORMAT, SurfaceDesc,
 };
 pub use shader::{
-    ComposedShader, FULLSCREEN_MODULE, ShaderError, ShaderLibrary, SourceMap, VIEW_MODULE,
+    ComposedShader, FULLSCREEN_MODULE, ShaderDef, ShaderError, ShaderLibrary, SourceMap,
+    VIEW_MODULE,
 };
 pub use view::{RenderTarget, VIEW_UNIFORM_SIZE, ViewDesc, ViewIndex};
 

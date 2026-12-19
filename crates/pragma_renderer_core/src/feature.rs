@@ -212,6 +212,18 @@ impl InitContext<'_> {
         self.shaders.create_module(self.device, name)
     }
 
+    /// Compiles a structural variant using the feature's module registry.
+    ///
+    /// # Errors
+    /// See [`ShaderLibrary::create_module_with`].
+    pub fn shader_module_with(
+        &mut self,
+        name: &str,
+        defs: &[(&str, crate::ShaderDef)],
+    ) -> Result<ShaderModule, RenderError> {
+        self.shaders.create_module_with(self.device, name, defs)
+    }
+
     /// The layouts of the renderer-owned groups 0 and 3.
     #[must_use]
     pub const fn layouts(&self) -> &BindLayouts {

@@ -953,11 +953,15 @@ struct TextureEntry {
 #[derive(Debug)]
 pub(crate) enum AssetCommand {
     Mesh(MeshId, Box<MeshData>),
+    ReplaceMesh(MeshId, Box<MeshData>),
     RemoveMesh(MeshId),
     Texture(TextureId, Box<ImageData>),
+    ReplaceTexture(TextureId, Box<ImageData>),
     RenderTexture(TextureId, RenderTextureDesc),
+    ReplaceRenderTexture(TextureId, RenderTextureDesc),
     RemoveTexture(TextureId),
     Material(MaterialId, MaterialDesc),
+    ReplaceMaterial(MaterialId, MaterialDesc),
     RemoveMaterial(MaterialId),
 }
 
@@ -1114,8 +1118,8 @@ impl Assets {
     }
 
     /// Applies one asset command at the extract stage. Content failures are not possible
-    /// (the data was validated); GPU failures mark the asset `Failed` and come back as a
-    /// warning text.
+    /// (the data was validated); recoverable GPU errors produce a warning. A failed
+    /// replacement keeps the last ready revision. A first failure marks the asset `Failed`.
     pub(crate) fn apply(
         &mut self,
         device: &mut Device,
@@ -1124,7 +1128,10 @@ impl Assets {
         stats: &mut ApplyStats,
     ) -> Result<(), RenderError> {
         match command {
-            AssetCommand::Mesh(id, data) => {
+            AssetCommand::ReplaceMesh(id, _) if self.meshes.get(id).is_none() => {
+                stats.stale = stats.stale.saturating_add(1);
+            }
+            AssetCommand::ReplaceMesh(id, data) | AssetCommand::Mesh(id, data) => {
                 stats.capture.u64(data.content_hash());
                 let revision = self.next_revision();
                 let (state, gpu, failure) = match upload_mesh(device, &data, revision) {
@@ -1133,6 +1140,12 @@ impl Assets {
                         (AssetState::Ready, Some(gpu), None)
                     }
                     Err(err) if is_fatal(&err) => return Err(err),
+                    Err(err) if self.mesh(id).is_some() => {
+                        stats
+                            .failures
+                            .push((<MeshId as crate::ObjectId>::KIND, err));
+                        return Ok(());
+                    }
                     Err(err) => (AssetState::Failed, None, Some(err)),
                 };
                 if let Some(old) = self.meshes.insert(id, MeshEntry { state, gpu })?
@@ -1156,7 +1169,10 @@ impl Assets {
                     stats.stale = stats.stale.saturating_add(1);
                 }
             }
-            AssetCommand::Texture(id, data) => {
+            AssetCommand::ReplaceTexture(id, _) if self.textures.get(id).is_none() => {
+                stats.stale = stats.stale.saturating_add(1);
+            }
+            AssetCommand::ReplaceTexture(id, data) | AssetCommand::Texture(id, data) => {
                 stats.capture.u64(data.content_hash());
                 let revision = self.next_revision();
                 let (state, gpu, failure) = match upload_texture(device, &data, revision) {
@@ -1165,6 +1181,12 @@ impl Assets {
                         (AssetState::Ready, Some(gpu), None)
                     }
                     Err(err) if is_fatal(&err) => return Err(err),
+                    Err(err) if self.texture(id).is_some() => {
+                        stats
+                            .failures
+                            .push((<TextureId as crate::ObjectId>::KIND, err));
+                        return Ok(());
+                    }
                     Err(err) => (AssetState::Failed, None, Some(err)),
                 };
                 if let Some(old) = self.textures.insert(
@@ -1184,7 +1206,11 @@ impl Assets {
                         .push((<TextureId as crate::ObjectId>::KIND, err));
                 }
             }
-            AssetCommand::RenderTexture(id, desc) => {
+            AssetCommand::ReplaceRenderTexture(id, _) if self.textures.get(id).is_none() => {
+                stats.stale = stats.stale.saturating_add(1);
+            }
+            AssetCommand::ReplaceRenderTexture(id, desc)
+            | AssetCommand::RenderTexture(id, desc) => {
                 stats.capture.u32(desc.width);
                 stats.capture.u32(desc.height);
                 if self
@@ -1202,6 +1228,12 @@ impl Assets {
                     match create_render_texture(device, desc, revision) {
                         Ok(gpu) => (AssetState::Ready, Some(gpu), None),
                         Err(err) if is_fatal(&err) => return Err(err),
+                        Err(err) if self.texture(id).is_some() => {
+                            stats
+                                .failures
+                                .push((<TextureId as crate::ObjectId>::KIND, err));
+                            return Ok(());
+                        }
                         Err(err) => (AssetState::Failed, None, Some(err)),
                     }
                 };
@@ -1232,7 +1264,10 @@ impl Assets {
                     stats.stale = stats.stale.saturating_add(1);
                 }
             }
-            AssetCommand::Material(id, desc) => {
+            AssetCommand::ReplaceMaterial(id, _) if self.materials.get(id).is_none() => {
+                stats.stale = stats.stale.saturating_add(1);
+            }
+            AssetCommand::ReplaceMaterial(id, desc) | AssetCommand::Material(id, desc) => {
                 stats.capture.u64(desc.content_hash());
                 let revision = self.next_revision();
                 self.materials

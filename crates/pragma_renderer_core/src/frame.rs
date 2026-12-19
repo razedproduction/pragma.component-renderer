@@ -153,7 +153,7 @@ pub enum RenderWarning {
         /// How many commands this frame.
         count: u32,
     },
-    /// An asset's upload failed; fallbacks render instead.
+    /// An asset upload failed. The previous revision or a fallback remains visible.
     AssetFailed {
         /// The asset's kind.
         kind: &'static str,

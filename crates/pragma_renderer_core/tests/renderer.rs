@@ -990,3 +990,111 @@ fn cached_recording_reports_the_first_error_and_restores_frame_state() {
         assert!(world.frame().unwrap().presented());
     }
 }
+
+#[test]
+fn failed_reload_preserves_gpu_copy_and_stale_reload_cannot_displace_reused_slot() {
+    let mut world = World::new(Vec::new()).unwrap();
+    let image = || ImageData::new(ImageFormat::R8Unorm, 1, 1, vec![7]).unwrap();
+    let mut commands = world.renderer.commands();
+    let id = commands.add_texture(image());
+    world.renderer.apply(commands).unwrap();
+    world.frame().unwrap();
+    let first = *world.renderer.assets().texture(id).unwrap();
+    let width = world
+        .renderer
+        .device()
+        .limits()
+        .max_texture_dimension_2d
+        .saturating_add(1);
+    let mut commands = world.renderer.commands();
+    commands.replace_texture(
+        id,
+        ImageData::new(ImageFormat::R8Unorm, width, 1, vec![0; width as usize]).unwrap(),
+    );
+    world.renderer.apply(commands).unwrap();
+    let report = world.frame().unwrap();
+    assert!(matches!(
+        report.warnings[..],
+        [RenderWarning::AssetFailed { .. }]
+    ));
+    assert_eq!(world.renderer.assets().texture(id), Some(&first));
+    assert_eq!(
+        world.renderer.assets().texture_state(id),
+        Some(AssetState::Ready)
+    );
+
+    let mut delayed = world.renderer.commands();
+    let delayed = std::thread::spawn(move || {
+        delayed.replace_texture(id, image());
+        delayed
+    })
+    .join()
+    .unwrap();
+    let mut commands = world.renderer.commands();
+    commands.remove_texture(id);
+    world.renderer.apply(commands).unwrap();
+    world.frame().unwrap();
+    let mut commands = world.renderer.commands();
+    let next = commands.add_texture(image());
+    assert_ne!(id, next);
+    world.renderer.apply(commands).unwrap();
+    world.renderer.apply(delayed).unwrap();
+    let report = world.frame().unwrap();
+    assert!(matches!(
+        report.warnings[..],
+        [RenderWarning::StaleId { count: 1, .. }]
+    ));
+    assert!(world.renderer.assets().texture(next).is_some());
+    assert!(world.renderer.assets().texture(id).is_none());
+}
+
+// Structural variants must not depend on view-wide effect toggles.
+#[test]
+fn structural_variants_keep_imports_and_source_locations()
+-> Result<(), pragma_renderer_core::ShaderError> {
+    use pragma_renderer_core::{ShaderDef, ShaderError, ShaderLibrary};
+    let mut lib = ShaderLibrary::new();
+    lib.add_module(
+        "defs",
+        "#define SKIN false\n#ifdef SKIN\nconst PRESENT = true;\n#endif",
+    )?;
+    lib.add_module("main", "#import defs\n#if SKIN\n#import missing\n#else\n#if SAMPLES == 4\nconst MSAA = true;\n#else\nconst MSAA = false;\n#endif\n#endif")?;
+    let mut variants = std::collections::HashSet::new();
+    for samples in [1, 4] {
+        for mask in 0..32 {
+            let mut defs = vec![("SAMPLES", ShaderDef::Int(samples))];
+            for (shift, name) in ["FOG", "SSAO", "DECALS", "PROBES", "SHADOWS"]
+                .into_iter()
+                .enumerate()
+            {
+                defs.push((name, ShaderDef::Bool(mask & (1 << shift) != 0)));
+            }
+            let shader = lib.compose_with("main", &defs)?;
+            assert!(shader.source().contains("const PRESENT"));
+            let line = if samples == 4 { 6 } else { 8 };
+            assert_eq!(shader.map().locate(4 + line), Some(("main", line)));
+            assert!(
+                shader
+                    .source()
+                    .contains(&format!("const MSAA = {};", samples == 4))
+            );
+            variants.insert(shader.source().to_owned());
+        }
+    }
+    assert_eq!(variants.len(), 2);
+    for source in [
+        "#else",
+        "#endif",
+        "#if X",
+        "#if X\n#else\n#else\n#endif",
+        "#define X invalid",
+        "#define X true\n#if X == 1\n#endif",
+    ] {
+        lib.add_module("bad", source)?;
+        assert!(matches!(
+            lib.compose("bad"),
+            Err(ShaderError::InvalidDirective { .. })
+        ));
+    }
+    Ok(())
+}

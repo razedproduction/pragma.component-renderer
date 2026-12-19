@@ -1,7 +1,45 @@
-//! WGSL modules with imports (DECISIONS.md #16; defines, conditionals and hot reload later).
+//! WGSL modules with imports and typed structural conditions (DECISIONS.md #16).
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
+/// A structural shader setting. Keep view-wide effects in uniforms.
+///
+/// ```
+/// use pragma_renderer_core::{ShaderDef, ShaderLibrary};
+/// let mut library = ShaderLibrary::new();
+/// library.add_module("main", "#if SAMPLES == 4\nconst MULTI = true;\n#endif")?;
+/// let shader = library.compose_with("main", &[("SAMPLES", ShaderDef::Int(4))])?;
+/// assert!(shader.source().contains("const MULTI"));
+/// # Ok::<(), pragma_renderer_core::ShaderError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShaderDef {
+    /// A structural switch.
+    Bool(bool),
+    /// An integer such as a sample count.
+    Int(i32),
+}
+
+impl ShaderDef {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "true" => Some(Self::Bool(true)),
+            "false" => Some(Self::Bool(false)),
+            _ => value.parse().ok().map(Self::Int),
+        }
+    }
+
+    fn enabled(self) -> bool {
+        !matches!(self, Self::Bool(false) | Self::Int(0))
+    }
+}
+
+fn identifier(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i != 0 && b.is_ascii_digit()))
+}
 
 use pragma_rhi::{Device, RhiError, ShaderModule, ShaderModuleDescriptor, ShaderSource};
 
@@ -42,6 +80,17 @@ pub enum ShaderError {
     /// A module name that is empty or contains whitespace.
     #[error("invalid module name `{0}`")]
     InvalidName(String),
+    /// Malformed or unbalanced conditional, invalid definition or incompatible comparison.
+    #[error("{module}:{line}: invalid shader directive {text}")]
+    #[non_exhaustive]
+    InvalidDirective {
+        /// Source module.
+        module: String,
+        /// One-based source line.
+        line: u32,
+        /// Directive text.
+        text: String,
+    },
     /// A preprocessor directive this version does not support.
     #[error("{module}:{line}: unsupported directive `{directive}`")]
     #[non_exhaustive]
@@ -219,7 +268,31 @@ impl ShaderLibrary {
     /// [`ShaderError::UnknownModule`], [`ShaderError::ImportCycle`],
     /// [`ShaderError::UnsupportedDirective`].
     pub fn compose(&self, name: &str) -> Result<ComposedShader, ShaderError> {
+        self.compose_with(name, &[])
+    }
+
+    /// Composes with initial definitions. Imports share definitions in source order.
+    /// `#define NAME [true|false|integer]` defaults to true. Use `#ifdef NAME`
+    /// for presence and `#if NAME` for truth (undefined is false). Comparisons
+    /// support `==` and `!=` with a literal of the same type. Each module must
+    /// balance its own `#if`, optional `#else` and `#endif`.
+    ///
+    /// # Errors
+    /// Returns [`ShaderError`] for invalid names, directives, cycles or missing imports.
+    pub fn compose_with(
+        &self,
+        name: &str,
+        defs: &[(&str, ShaderDef)],
+    ) -> Result<ComposedShader, ShaderError> {
+        let mut definitions = HashMap::new();
+        for &(key, value) in defs {
+            if !identifier(key) {
+                return Err(ShaderError::InvalidName(key.to_owned()));
+            }
+            definitions.insert(key.to_owned(), value);
+        }
         let mut composer = Composer {
+            definitions,
             library: self,
             done: Vec::new(),
             active: Vec::new(),
@@ -251,7 +324,20 @@ impl ShaderLibrary {
         device: &mut Device,
         name: &str,
     ) -> Result<ShaderModule, RenderError> {
-        let composed = self.compose(name)?;
+        self.create_module_with(device, name, &[])
+    }
+
+    /// Compiles a variant with the definitions of [`Self::compose_with`].
+    ///
+    /// # Errors
+    /// Like [`Self::create_module`], including original source locations.
+    pub fn create_module_with(
+        &self,
+        device: &mut Device,
+        name: &str,
+        defs: &[(&str, ShaderDef)],
+    ) -> Result<ShaderModule, RenderError> {
+        let composed = self.compose_with(name, defs)?;
         device
             .create_shader_module(&ShaderModuleDescriptor {
                 label: Some(name),
@@ -284,6 +370,7 @@ impl ShaderLibrary {
 }
 
 struct Composer<'a> {
+    definitions: HashMap<String, ShaderDef>,
     library: &'a ShaderLibrary,
     done: Vec<&'a str>,
     active: Vec<&'a str>,
@@ -308,34 +395,96 @@ impl<'a> Composer<'a> {
             });
         }
         self.active.push(key);
-        // Imports first, in the order they appear.
+        let mut branches = Vec::new();
+        let mut enabled = true;
+        let mut lines = Vec::new();
         for (number, line) in (1u32..).zip(source.lines()) {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("#import") {
-                let target = rest.trim();
-                if target.is_empty() || !self.library.modules.contains_key(target) {
-                    return Err(ShaderError::UnknownModule {
+            let text = line.trim();
+            if !text.starts_with('#') {
+                lines.push(if enabled { line } else { "" });
+                continue;
+            }
+            lines.push("");
+            let invalid = || ShaderError::InvalidDirective {
+                module: key.clone(),
+                line: number,
+                text: text.to_owned(),
+            };
+            let mut words = text.split_whitespace();
+            let directive = words.next().unwrap_or("#");
+            let args = words.collect::<Vec<_>>();
+            match (directive, args.as_slice()) {
+                ("#if" | "#ifdef", [symbol, ..]) if identifier(symbol) => {
+                    let value = self.definitions.get(*symbol).copied();
+                    let take = match (directive, args.as_slice()) {
+                        ("#ifdef", [_]) => value.is_some(),
+                        ("#if", [_]) => value.is_some_and(ShaderDef::enabled),
+                        ("#if", [_, op @ ("==" | "!="), literal]) => {
+                            let expected = ShaderDef::parse(literal).ok_or_else(invalid)?;
+                            if enabled
+                                && value.is_some_and(|v| {
+                                    std::mem::discriminant(&v) != std::mem::discriminant(&expected)
+                                })
+                            {
+                                return Err(invalid());
+                            }
+                            value.is_some_and(|v| (v == expected) == (*op == "=="))
+                        }
+                        _ => return Err(invalid()),
+                    };
+                    branches.push((enabled, false, number));
+                    enabled &= take;
+                }
+                ("#else", []) => {
+                    let (parent, seen, _) = branches.last_mut().ok_or_else(invalid)?;
+                    if *seen {
+                        return Err(invalid());
+                    }
+                    *seen = true;
+                    enabled = *parent && !enabled;
+                }
+                ("#endif", []) => enabled = branches.pop().ok_or_else(invalid)?.0,
+                ("#if" | "#ifdef" | "#else" | "#endif", _) => return Err(invalid()),
+                _ if !enabled => (),
+                ("#define", [symbol, ..]) if identifier(symbol) => {
+                    let value = match args.as_slice() {
+                        [_] => ShaderDef::Bool(true),
+                        [_, literal] => ShaderDef::parse(literal).ok_or_else(invalid)?,
+                        _ => return Err(invalid()),
+                    };
+                    self.definitions.insert((*symbol).to_owned(), value);
+                }
+                ("#import", [target]) => {
+                    if !self.library.modules.contains_key(*target) {
+                        return Err(ShaderError::UnknownModule {
+                            module: key.clone(),
+                            line: number,
+                            name: (*target).to_owned(),
+                        });
+                    }
+                    self.visit(target)?;
+                }
+                ("#define" | "#import", _) => return Err(invalid()),
+                _ => {
+                    return Err(ShaderError::UnsupportedDirective {
                         module: key.clone(),
                         line: number,
-                        name: target.to_owned(),
+                        directive: directive.to_owned(),
                     });
                 }
-                self.visit(target)?;
-            } else if trimmed.starts_with('#') {
-                return Err(ShaderError::UnsupportedDirective {
-                    module: key.clone(),
-                    line: number,
-                    directive: trimmed.split_whitespace().next().unwrap_or("#").to_owned(),
-                });
             }
+        }
+        if let Some((_, _, line)) = branches.pop() {
+            return Err(ShaderError::InvalidDirective {
+                module: key.clone(),
+                line,
+                text: "missing #endif".to_owned(),
+            });
         }
         let module_index = u32::try_from(self.out.map.modules.len()).unwrap_or(u32::MAX);
         self.out.map.modules.push(key.clone());
-        for (number, line) in (1u32..).zip(source.lines()) {
-            // An import's line stays as an empty line, so line numbers inside a module hold.
-            if !line.trim().starts_with("#import") {
-                let _ = write!(self.out.source, "{line}");
-            }
+        for (number, line) in (1u32..).zip(lines) {
+            self.out.source.push_str(line);
             self.out.source.push('\n');
             self.out.map.lines.push((module_index, number));
         }
