@@ -307,6 +307,7 @@ pub struct UiRenderer {
     shared: Option<Shared>,
     pipelines: Vec<((TextureFormat, Kind), RenderPipeline)>,
     pages: IdTable<UiTextureId, Page>,
+    backups: IdTable<UiTextureId, (UiTextureDesc, Vec<u8>)>,
     /// Page commands drained at extract, applied with the device at prepare.
     pending: Vec<UiCommand>,
     /// The retained layers, sorted by (target, layer).
@@ -363,6 +364,7 @@ impl UiRenderer {
                         Err(error) if error.is_device_lost() => return Err(error),
                         Err(error) => {
                             cx.warn(format!("ui texture page {id:?} not created: {error}"));
+                            self.backups.remove(id);
                             if let Some(old) = self.pages.remove(id) {
                                 Self::destroy_page(cx.device(), old);
                             }
@@ -372,8 +374,25 @@ impl UiRenderer {
                     if let Some(old) = self.pages.insert(id, page)? {
                         Self::destroy_page(cx.device(), old);
                     }
+                    let len = (desc.width as usize)
+                        .checked_mul(desc.height as usize)
+                        .and_then(|n| n.checked_mul(desc.format.texel_size() as usize))
+                        .ok_or(RenderError::out_of_memory(usize::MAX))?;
+                    let mut pixels = Vec::new();
+                    pixels
+                        .try_reserve_exact(len)
+                        .map_err(|_| RenderError::out_of_memory(len))?;
+                    pixels.resize(len, 0);
+                    self.backups.insert(id, (desc, pixels))?;
                     if let Some(image) = initial {
-                        uploaded = uploaded.saturating_add(write_region(cx, page, 0, 0, &image)?);
+                        uploaded = uploaded.saturating_add(write_region(
+                            cx,
+                            page,
+                            0,
+                            0,
+                            &image,
+                            self.backups.get_mut(id),
+                        )?);
                     }
                 }
                 UiCommand::UpdateTexture {
@@ -383,11 +402,19 @@ impl UiRenderer {
                     image,
                 } => match self.pages.get(texture).copied() {
                     Some(page) => {
-                        uploaded = uploaded.saturating_add(write_region(cx, page, x, y, &image)?);
+                        uploaded = uploaded.saturating_add(write_region(
+                            cx,
+                            page,
+                            x,
+                            y,
+                            &image,
+                            self.backups.get_mut(texture),
+                        )?);
                     }
                     None => cx.warn(format!("update of unknown ui texture page {texture:?}")),
                 },
                 UiCommand::FreeTexture(texture) => {
+                    self.backups.remove(texture);
                     if let Some(page) = self.pages.remove(texture) {
                         Self::destroy_page(cx.device(), page);
                     }
@@ -579,6 +606,25 @@ impl RenderFeature for UiRenderer {
         });
         self.pipelines.clear();
         self.pages = IdTable::new();
+        for (id, (desc, pixels)) in self.backups.iter() {
+            let sampler = if desc.filter == UiFilter::Nearest {
+                nearest
+            } else {
+                linear
+            };
+            let page = create_page(device, page_layout, sampler, *desc, "restored ui texture")?;
+            device.upload_texture(
+                TexelCopyTextureInfo::new(page.texture),
+                pixels,
+                TexelCopyBufferLayout::default(),
+                Extent3d {
+                    width: desc.width,
+                    height: desc.height,
+                    depth_or_array_layers: 1,
+                },
+            )?;
+            self.pages.insert(id, page)?;
+        }
         self.assets.clear();
         Ok(())
     }
@@ -983,6 +1029,7 @@ fn write_region(
     x: u32,
     y: u32,
     image: &ImageData,
+    backup: Option<&mut (UiTextureDesc, Vec<u8>)>,
 ) -> Result<u64, RenderError> {
     let (width, height) = image.extent();
     let fits = x
@@ -1024,5 +1071,19 @@ fn write_region(
             depth_or_array_layers: 1,
         },
     )?;
+    let (_, pixels) = backup.ok_or(RenderError::invalid("UI", "missing page mirror"))?;
+    let bpp = page.desc.format.texel_size() as usize;
+    let pitch = (width as usize).saturating_mul(bpp);
+    for (row, data) in bytes.chunks(pitch).enumerate() {
+        let start = (y as usize)
+            .saturating_add(row)
+            .saturating_mul(page.desc.width as usize)
+            .saturating_add(x as usize)
+            .saturating_mul(bpp);
+        pixels
+            .get_mut(start..start.saturating_add(pitch))
+            .ok_or(RenderError::invalid("UI", "invalid page mirror"))?
+            .copy_from_slice(data);
+    }
     Ok(bytes.len() as u64)
 }

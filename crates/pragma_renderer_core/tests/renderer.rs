@@ -1124,3 +1124,52 @@ fn shared_mesh_pages_reuse_only_retired_ranges() {
     assert_eq!(third.index_offset, first.index_offset);
     assert_eq!(world.renderer.assets().mesh(b), Some(&second));
 }
+
+#[test]
+fn loss_rebuilds_surfaces_and_assets_and_preserves_queued_work() {
+    use pragma_renderer_core::{ReloadAsset, RenderTextureDesc, Retention};
+    let (mut world, _) = with_probe(Fault::None, Criticality::Essential);
+    let adapter = world.instance.adapters().remove(0);
+    let window = world.surface(32, 32);
+    let offscreen = world
+        .renderer
+        .add_offscreen_surface(&SurfaceDesc {
+            width: 4,
+            height: 4,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut commands = world.renderer.commands();
+    let image = || ImageData::new(ImageFormat::R8Unorm, 1, 1, vec![123]).unwrap();
+    let texture = commands.add_texture(image().with_retention(Retention::Reload));
+    let retained = commands.add_texture(image());
+    let target = commands.add_render_texture(RenderTextureDesc::new(8, 8));
+    let mesh = commands.add_mesh(MeshData::cube(1.0).unwrap());
+    let material = commands.add_material(MaterialDesc::default());
+    world.renderer.apply(commands).unwrap();
+    world.frame().unwrap();
+    let old = world.renderer.assets().mesh(mesh).unwrap().vertices;
+    assert!(world.renderer.recover(&adapter).is_err());
+    let mut pending = world.renderer.commands();
+    let queued = pending.add_texture(image());
+    world.renderer.apply(pending).unwrap();
+    world.renderer.simulate_device_loss();
+    assert!(world.frame().unwrap_err().is_device_lost());
+    world.renderer.recover(&adapter).unwrap();
+    let report = world.frame().unwrap();
+    assert!(report.presented());
+    assert_eq!(report.reload, [ReloadAsset::Texture(texture)]);
+    assert!(world.renderer.surface(window).is_some());
+    assert_eq!(world.renderer.read_surface(offscreen).unwrap().len(), 64);
+    let assets = world.renderer.assets();
+    assert!(assets.material(material).is_some());
+    assert_ne!(assets.mesh(mesh).unwrap().vertices, old);
+    assert!(assets.texture(retained).is_some());
+    assert!(assets.render_texture(target).is_some());
+    assert!(assets.texture(queued).is_some());
+    let mut commands = world.renderer.commands();
+    commands.replace_texture(texture, image());
+    world.renderer.apply(commands).unwrap();
+    assert!(world.frame().unwrap().reload.is_empty());
+    assert!(world.renderer.assets().texture(texture).is_some());
+}

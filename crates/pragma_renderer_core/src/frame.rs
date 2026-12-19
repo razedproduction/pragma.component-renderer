@@ -218,6 +218,8 @@ pub const MAX_WARNINGS: usize = 64;
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct FrameReport {
+    /// Assets with [`crate::Retention::Reload`] still awaiting replacement.
+    pub reload: Vec<crate::ReloadAsset>,
     /// The frame's index, from its [`FrameInput`].
     pub frame: u64,
     /// Presented, or skipped and why.
@@ -245,6 +247,7 @@ impl FrameReport {
     pub(crate) fn new(frame: u64) -> Self {
         Self {
             frame,
+            reload: Vec::new(),
             outcome: FrameOutcome::Skipped(SkipReason::NoSurface),
             surfaces: Vec::new(),
             counters: FrameCounters::default(),
@@ -265,6 +268,7 @@ impl FrameReport {
         self.surfaces.clear();
         self.warnings.clear();
         self.quarantined.clear();
+        self.reload.clear();
         self.picks.clear();
     }
 

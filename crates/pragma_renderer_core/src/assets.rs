@@ -9,6 +9,41 @@ use pragma_rhi::{
 
 use crate::{IdTable, LinearRgba, MaterialId, MeshId, RenderError, TextureId};
 
+/// How a mesh or image survives device loss.
+///
+/// ```
+/// use pragma_renderer_core::{ImageData, ImageFormat, Retention};
+/// let data = ImageData::new(ImageFormat::R8Unorm, 1, 1, vec![7])?.with_retention(Retention::Reload);
+/// # Ok::<(), pragma_renderer_core::AssetError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Retention {
+    /// Retain the decoded source and restore it automatically.
+    #[default]
+    KeepCpuCopy,
+    /// Discard the source after upload. The engine supplies it again at the same ID.
+    Reload,
+}
+
+/// An asset awaiting replacement after recovery.
+///
+/// ```
+/// # use pragma_renderer_core::{FrameReport, ReloadAsset};
+/// # fn reload(report:&FrameReport) {
+/// for asset in &report.reload {
+///     if let ReloadAsset::Texture(id) = asset { println!("reload {id:?}"); }
+/// }
+/// # }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReloadAsset {
+    /// Supply data with [`crate::SceneCommands::replace_mesh`].
+    Mesh(MeshId),
+    /// Supply data with [`crate::SceneCommands::replace_texture`].
+    Texture(TextureId),
+}
+
 /// Why asset data failed validation. Data is validated when it is built ([`MeshData::new`],
 /// [`ImageData::new`]), so a command that carries it cannot fail later for its content.
 ///
@@ -107,6 +142,7 @@ pub enum AssetError {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshData {
+    retention: Retention,
     skin: Option<Skin>,
     positions: Vec<Vec3>,
     normals: Vec<Vec3>,
@@ -123,6 +159,13 @@ struct Skin {
 }
 
 impl MeshData {
+    /// Selects the device-loss policy. Defaults to [`Retention::KeepCpuCopy`].
+    #[must_use]
+    pub fn with_retention(mut self, retention: Retention) -> Self {
+        self.retention = retention;
+        self
+    }
+
     /// Maximum matrices per instance. A draw must fit in one storage window.
     pub const MAX_JOINTS: usize = 256;
 
@@ -195,6 +238,7 @@ impl MeshData {
         let normals = smooth_normals(&positions, &indices);
         let uvs = vec![Vec2::ZERO; positions.len()];
         Ok(Self {
+            retention: Retention::default(),
             skin: None,
             positions,
             normals,
@@ -614,6 +658,7 @@ impl ImageFormat {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageData {
+    retention: Retention,
     format: ImageFormat,
     width: u32,
     height: u32,
@@ -622,6 +667,13 @@ pub struct ImageData {
 }
 
 impl ImageData {
+    /// Selects the device-loss policy. Defaults to [`Retention::KeepCpuCopy`].
+    #[must_use]
+    pub fn with_retention(mut self, retention: Retention) -> Self {
+        self.retention = retention;
+        self
+    }
+
     /// An image of one level.
     ///
     /// # Errors
@@ -665,6 +717,7 @@ impl ImageData {
             return Err(AssetError::ImageSize { expected, actual });
         }
         Ok(Self {
+            retention: Retention::default(),
             format,
             width,
             height,
@@ -944,12 +997,14 @@ pub struct MaterialEntry {
 
 #[derive(Debug)]
 struct MeshEntry {
+    source: Option<std::sync::Arc<MeshData>>,
     state: AssetState,
     gpu: Option<GpuMesh>,
 }
 
 #[derive(Debug)]
 struct TextureEntry {
+    source: Option<std::sync::Arc<ImageData>>,
     state: AssetState,
     gpu: Option<GpuTexture>,
     /// Set for a render texture.
@@ -1120,6 +1175,72 @@ impl Assets {
         (self.meshes.len(), self.textures.len(), self.materials.len())
     }
 
+    pub(crate) fn restore(&mut self, device: &mut Device, old: &Self) -> Result<(), RenderError> {
+        self.revisions = old.revisions;
+        for (id, entry) in old.meshes.iter() {
+            let gpu = match entry.source.as_deref() {
+                Some(source) => {
+                    let revision = self.next_revision();
+                    Some(upload_mesh(&mut self.pool, device, source, revision)?.0)
+                }
+                None => None,
+            };
+            let state = if gpu.is_none() && entry.state != AssetState::Failed {
+                AssetState::Pending
+            } else {
+                entry.state
+            };
+            self.meshes.insert(
+                id,
+                MeshEntry {
+                    source: entry.source.clone(),
+                    state,
+                    gpu,
+                },
+            )?;
+        }
+        for (id, entry) in old.textures.iter() {
+            let gpu = match (entry.source.as_deref(), entry.render) {
+                (Some(source), _) => Some(upload_texture(device, source, self.next_revision())?.0),
+                (_, Some(desc)) if !desc.is_empty() && entry.state != AssetState::Failed => {
+                    Some(create_render_texture(device, desc, self.next_revision())?)
+                }
+                _ => None,
+            };
+            let state = if gpu.is_none() && entry.state != AssetState::Failed {
+                AssetState::Pending
+            } else {
+                entry.state
+            };
+            self.textures.insert(
+                id,
+                TextureEntry {
+                    source: entry.source.clone(),
+                    render: entry.render,
+                    state,
+                    gpu,
+                },
+            )?;
+        }
+        for (id, entry) in old.materials.iter() {
+            self.materials.insert(id, *entry)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reload_requests(&self) -> impl Iterator<Item = ReloadAsset> + '_ {
+        self.meshes
+            .iter()
+            .filter(|(_, e)| e.state == AssetState::Pending)
+            .map(|(id, _)| ReloadAsset::Mesh(id))
+            .chain(
+                self.textures
+                    .iter()
+                    .filter(|(_, e)| e.render.is_none() && e.state == AssetState::Pending)
+                    .map(|(id, _)| ReloadAsset::Texture(id)),
+            )
+    }
+
     fn next_revision(&mut self) -> u64 {
         self.revisions = self.revisions.wrapping_add(1);
         self.revisions
@@ -1157,8 +1278,15 @@ impl Assets {
                         }
                         Err(err) => (AssetState::Failed, None, Some(err)),
                     };
-                if let Some(old) = self.meshes.insert(id, MeshEntry { state, gpu })?
-                    && let Some(old) = old.gpu
+                if let Some(old) = self.meshes.insert(
+                    id,
+                    MeshEntry {
+                        state,
+                        gpu,
+                        source: (data.retention == Retention::KeepCpuCopy && gpu.is_some())
+                            .then(|| std::sync::Arc::from(data)),
+                    },
+                )? && let Some(old) = old.gpu
                 {
                     self.retire_buffers(old);
                 }
@@ -1203,6 +1331,8 @@ impl Assets {
                     TextureEntry {
                         state,
                         gpu,
+                        source: (data.retention == Retention::KeepCpuCopy && gpu.is_some())
+                            .then(|| std::sync::Arc::from(data)),
                         render: None,
                     },
                 )? && let Some(old) = old.gpu
@@ -1251,6 +1381,7 @@ impl Assets {
                     TextureEntry {
                         state,
                         gpu,
+                        source: None,
                         render: Some(desc),
                     },
                 )? && let Some(old) = old.gpu

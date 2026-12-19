@@ -76,7 +76,7 @@ mod view;
 
 pub use assets::{
     AssetError, AssetState, Assets, GpuMesh, GpuTexture, ImageData, ImageFormat, MaterialDesc,
-    MaterialEntry, MeshData, RENDER_TEXTURE_FORMAT, RenderTextureDesc,
+    MaterialEntry, MeshData, RENDER_TEXTURE_FORMAT, ReloadAsset, RenderTextureDesc, Retention,
 };
 pub use color::LinearRgba;
 pub use commands::SceneCommands;

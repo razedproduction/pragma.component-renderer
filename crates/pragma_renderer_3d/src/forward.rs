@@ -910,6 +910,7 @@ impl RenderFeature for Scene3d {
 
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
         self.pipelines = Some(Self::create_pipelines(cx)?);
+        self.wires.clear();
         self.materials.clear();
         self.slots.clear();
         Ok(())

@@ -497,6 +497,91 @@ impl Renderer {
         Ok(())
     }
 
+    /// Simulates device loss for recovery tests on the null backend.
+    pub fn simulate_device_loss(&mut self) {
+        self.device.simulate_device_loss();
+    }
+
+    /// Rebuilds device-dependent state after device loss. IDs, pending commands,
+    /// settings and feature instances survive. Readbacks from the old device
+    /// cannot complete. Picks are rescheduled and pending screenshots fail.
+    ///
+    /// # Errors
+    /// Returns an error for a healthy device, unsupported limits, failed restoration
+    /// or an essential feature that fails to initialize. Recovery may be retried.
+    ///
+    /// ```
+    /// # use pragma_renderer_core::{Renderer,RendererDescriptor,RenderError,pragma_rhi::*};
+    /// let adapter=Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+    /// let mut renderer=Renderer::new(&adapter,&RendererDescriptor::default(),vec![])?;
+    /// renderer.simulate_device_loss();
+    /// renderer.recover(&adapter)?;
+    /// assert!(!renderer.device().is_lost());
+    /// # Ok::<(),RenderError>(())
+    /// ```
+    pub fn recover(&mut self, adapter: &Adapter) -> Result<(), RenderError> {
+        if !self.device.is_lost() {
+            return Err(RenderError::invalid("recover", "device is healthy"));
+        }
+        let desc = RendererDescriptor {
+            frames_in_flight: self.device.frames_in_flight(),
+            required_limits: Some(*self.device.limits()),
+            ring_size: self
+                .ring_slots
+                .first()
+                .map_or(crate::DRAW_WINDOW, |slot| slot.capacity),
+            ..Default::default()
+        };
+        let mut next = Self::new(adapter, &desc, Vec::new())?;
+        next.assets.restore(&mut next.device, &self.assets)?;
+        next.shaders = self.shaders.clone();
+        next.picks
+            .try_reserve(self.in_flight.len().saturating_add(self.picks.len()))
+            .map_err(|_| RenderError::out_of_memory(self.in_flight.len()))?;
+        for slot in &mut self.features {
+            let mut cx = InitContext {
+                device: &mut next.device,
+                shaders: &mut next.shaders,
+                layouts: &next.layouts,
+                assets: &next.assets,
+            };
+            match guarded(|| slot.feature.init(&mut cx)) {
+                Ok(()) => slot.quarantine = None,
+                Err(source) if slot.criticality == Criticality::Essential => {
+                    return Err(RenderError::Feature {
+                        feature: slot.name,
+                        pass: None,
+                        source: Box::new(source),
+                    });
+                }
+                Err(error) => slot.quarantine = Some(error),
+            }
+        }
+        next.features = std::mem::take(&mut self.features);
+        next.ids = self.ids.clone();
+        next.pending = std::mem::take(&mut self.pending);
+        next.pending_dropped = self.pending_dropped;
+        next.surfaces = std::mem::take(&mut self.surfaces);
+        for (_, surface) in next.surfaces.iter_mut() {
+            surface.dirty = true;
+            if let Presenter::Offscreen(target) = &mut surface.presenter {
+                *target = None;
+            }
+        }
+        next.settings = std::mem::take(&mut self.settings);
+        next.sink = self.sink.take();
+        next.frames = self.frames;
+        next.next_pick = self.next_pick;
+        next.picks
+            .extend(self.in_flight.drain(..).map(|read| read.pick));
+        next.picks.append(&mut self.picks);
+        if self.screenshot.is_some() {
+            next.screenshot = Some(Screenshot::Failed(RhiError::DeviceLost.into()));
+        }
+        *self = next;
+        Ok(())
+    }
+
     /// The device.
     #[must_use]
     pub const fn device(&self) -> &Device {
@@ -1344,6 +1429,13 @@ impl Renderer {
             .counters
             .upload_bytes
             .saturating_add(stats.upload_bytes);
+        for request in self.assets.reload_requests() {
+            report
+                .reload
+                .try_reserve(1)
+                .map_err(|_| RenderError::out_of_memory(1))?;
+            report.reload.push(request);
+        }
         capture.u64(stats.capture.finish());
         if stats.stale > 0 {
             report.warn(RenderWarning::StaleId {

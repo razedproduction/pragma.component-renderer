@@ -361,3 +361,32 @@ fn ui_commands_are_send_and_sync() {
     assert_send_sync::<UiFrame>();
     assert_send_sync::<pragma_renderer_core::SceneCommands>();
 }
+
+#[test]
+fn recovery_keeps_partially_updated_pages_and_retained_layers() {
+    let mut fixture = Fixture::new(1);
+    let mut commands = fixture.renderer.commands();
+    let page =
+        commands.create_ui_texture(UiTextureDesc::new(UiTextureFormat::Coverage, 8, 8), None);
+    commands.update_ui_texture(
+        page,
+        2,
+        3,
+        ImageData::new(ImageFormat::R8Unorm, 2, 2, vec![255; 4]).unwrap(),
+    );
+    let mut frame = UiFrame::new(fixture.target());
+    frame
+        .push_mesh(UiTexture::Page(page), None, &quad(0., 0., 16.), &QUAD)
+        .unwrap();
+    commands.set_ui(frame);
+    fixture.renderer.apply(commands).unwrap();
+    assert_eq!(fixture.frame().counters.ui_batches, 1);
+    let adapter = Instance::new(&InstanceDescriptor::null())
+        .adapters()
+        .remove(0);
+    fixture.renderer.simulate_device_loss();
+    fixture.renderer.recover(&adapter).unwrap();
+    let report = fixture.frame();
+    assert!(report.warnings.is_empty());
+    assert_eq!(report.counters.ui_batches, 1);
+}
