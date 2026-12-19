@@ -11,7 +11,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 |---|---|---|---|
 | M0 | 0.0.1 | Repository foundation and design | ✅ |
 | M1 | 0.1.0 | Render core: renderer, frame loop, render graph, features, fault model | ✅ |
-| M2 | 0.2.0 | GPU data, shaders, pipelines, assets, device-loss recovery | 🚧 (R1) |
+| M2 | 0.2.0 | GPU data, shaders, pipelines, assets, device-loss recovery | 🚧 (in review) |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 🚧 (R1) |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 🚧 (R2) |
 | M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, FXAA, bloom | 📋 |
@@ -230,27 +230,90 @@ order: the designed public API with simpler internals, and none of the breadth o
 ## M2 — GPU data, shaders, pipelines, assets (0.2.0)
 
 - [x] Bind group convention (groups 0–3), per-frame ring with dynamic offsets
-- [ ] Offset allocator and mesh pool; resident scene buffers updated by dirty ranges
-- [ ] WGSL preprocessor: imports, defines, conditionals, source maps; built-in module library;
+- [x] Offset allocator and mesh pool; resident scene buffers updated by dirty ranges
+- [x] WGSL preprocessor: imports, defines, conditionals, source maps; built-in module library;
       hot reload with keep-on-error
-- [ ] Pipeline cache: async compilation, skip / fallback policy, prewarm with progress
-- [ ] Assets: `MeshId`, `TextureId`, `MaterialId`; validated `MeshData` / `ImageData`; async
+- [x] Pipeline cache: async compilation, skip / fallback policy, prewarm with progress
+- [x] Assets: `MeshId`, `TextureId`, `MaterialId`; validated `MeshData` / `ImageData`; async
       decode + upload; fallback textures; GPU mip generation; retention policy
 - [x] Asset commands (DECISIONS #30): reserved ids, any thread, replace in place keeping the id
 - [x] Large-world formats (DECISIONS #29): `f64` positions for every positioned object,
       camera-relative `f32` uploads, reversed-Z `Depth32Float` with an infinite far plane
-- [ ] Binding budget and limits (DECISIONS #17): packing rules, mesh pool pages, limits computed
+- [x] Binding budget and limits (DECISIONS #17): packing rules, mesh pool pages, limits computed
       from settings and requested from the adapter, degradation when missing
-- [ ] Permutation policy (DECISIONS #16): defs vs uniform branches, a test bounding variant counts
-- [ ] `FrameRecorder` and replay (DECISIONS #42): versioned captures of inputs, recorded decisions
+- [x] Permutation policy (DECISIONS #16): defs vs uniform branches, a test bounding variant counts
+- [x] `FrameRecorder` and replay (DECISIONS #42): versioned captures of inputs, recorded decisions
       and run-time events, asset data or hashes with a resolver; per-frame capture hashes must match
-- [ ] Compact vertex formats chosen at upload: octahedral normals and tangents, `f16` UVs,
+- [x] Compact vertex formats chosen at upload: octahedral normals and tangents, `f16` UVs,
       bounds-relative 16-bit positions within a tolerance (DECISIONS #44)
-- [ ] Index and vertex order optimization at upload, own implementation with an oracle
+- [x] Index and vertex order optimization at upload, own implementation with an oracle
       (DECISIONS #45)
-- [ ] Device-loss recovery: `Renderer::recover`, every renderer id valid afterwards (test with
+- [x] Device-loss recovery: `Renderer::recover`, every renderer id valid afterwards (test with
       `simulate_device_loss`)
-- [ ] `pragma_rhi`: optional device features and compressed formats (BC, ASTC)
+- [x] `pragma_rhi`: optional device features and compressed formats (BC, ASTC)
+
+### M2 implementation review — 2026-12-20
+
+Review `9f3c764..521efc2` on `codex/renderer-m2` plus the documentation commit
+containing this review. The previous interim note below describes an older
+checkout. The lockfile resolves crates.io `pragma_rhi` 1.2.0 (published by
+the coordinator from `ef35181`), core/jobs/async 1.1.0 and math
+`e0c633d022cf67d50edce38ee363773b3187c8c0`. No local overrides. See decisions
+63–64 for the RHI and half dependencies. No new unsafe code, changes to
+unsafe budgets, golden updates, renderer publication or version bump.
+
+| Criterion | Implementation and evidence |
+|---|---|
+| Groups and ring | Existing groups 0–3 and aligned dynamic view/draw bindings. Frame-slot growth and multi-view rendering exercised. M1 process-wide zero-allocation checks retained for 16 warm clears on one and four workers. |
+| Mesh and scene residency | Checked first-fit offsets tested against a byte map. Shared pages reuse freed ranges and respect buffer and storage limits. Growth adds pages. Per-slot CPU mirrors coalesce dirty 64-byte chunks, tested for unchanged and changed spans. High-water pages stay resident. |
+| WGSL | Typed definitions, conditional imports, built-in modules and source maps. Import reload tests verify rejection and keeping the active version. A reload publishes the whole registered batch together. |
+| Pipeline cache | Structural recipes, executor compilation, prewarm progress, fallback or skip counters. Recorded cold requests yield prewarm lists. Required startup variants compile synchronously. WGSL composition and validation run on the calling thread. Reload covers registered roots, including forward lit, wire, sky and ID view. Standalone UI, output, outline and debug-line pipelines remain outside the registry. |
+| Assets | Validated inputs, up to 64 pending producers, selected completions via FrameInput, RHI staging on the device thread once dimensions and layout are known. Tests cover deferred success and failed replacements. White, black, linear flat normal and missing checker. GPU readback of generated mips on odd 5×3 R8, linear and sRGB RGBA8 and RGBA16F. Retain sources or request reload by ID. |
+| Commands | Reserved generational IDs, replacement in place, stale-command rejection and last-good retention. |
+| Large worlds | Camera-relative subtraction before narrowing, tested at large coordinates. Perspective projection tests cover reversed Z and infinity. Applies to existing positioned types. |
+| Binding budget | Device creation via BindingBudget requests extra material slots above 16 and six layers per local cube plus the environment. Tests request excessive limits and disable compression. Warn and clamp optional requests. Explicit device requirements remain hard constraints. Clustered item and array consumers belong to later milestones. |
+| Permutations | Structural recipes and uniform toggles. Material pipeline test checks 16 lit variants. Registration caps of 128 per root and 4096 total. |
+| Replay | Bounded little-endian v1 stream, read/write/cut, frame inputs, decisions, surface outcomes, events and tagged asset batch hashes. Tests cover truncation, divergence, 1/4 workers, asynchronous asset and pipeline boundaries. The application supplies serialized plugin commands and settings and resolves assets. Replay requires equivalent initial state. No general serialization of arbitrary plugin types. |
+| Compact formats | Breaking GpuMesh offsets and vertex layouts. Octahedral directions, compact UV and bounds-relative position when both tolerances pass, otherwise wide. 20/28 bytes plus 12 for skin. Tests cover thresholds and skin streams. |
+| Order optimization | Outside-in clusters, greedy local cache reuse and first-use vertex remap across streams. Wound-triangle multiset oracle and offline opt-out. No claim of universal overdraw reduction. |
+| Recovery | simulate_device_loss and recover tests cover surfaces, render textures, queued work, retained and reloadable assets, scene objects, cameras and partial UI pages. Reinitialize device resources in features. No physical device removal test. |
+| RHI | Separate `codex/rhi-renderer-m2` range `a8954d3..ef35181`, coordinator release note `c9720cd`. Tests exercise all 16 BC1–7 and ASTC 4×4 LDR variants, physical mip blocks and unsupported-device fallback. Compressed mip chains are supplied by callers. No ASTC hardware available locally. |
+
+**Compatibility.** Re-record captures across this change. Asset operations,
+IDs, retention and mesh inputs contribute to hashes. Packed layout and vertex
+order can also affect image results. Custom GPU consumers must honor page
+offsets and decode the chosen format. See README and CHANGELOG for API use.
+
+**Windows verification.** Stable fmt and strict all-target all-feature Clippy,
+12 cargo-hack checks, locked workspace tests (148 passed including doctests),
+rustdoc, Rust 1.88 all targets and doctests, deny and workspace audit passed.
+Audit reports zero unsafe occurrences and the existing Loom-only generator
+warning. Repeated after isolating cargo-hack's temporary manifest edits and
+a Windows link lock on the running example. The ignored release palette
+measurement also passed (0/64/256 joints, medians 179 µs / 4.25 ms / 21.74 ms
+under load, indicative only). Null render_sim, ui_path and views_pick matched
+across one and four workers for 8/90/180 frames. WARP ui_path matched for 90
+frames. Release views_pick matched on NVIDIA GTX 650 Vulkan for 180 frames
+(177 picks, 135 hits, median render CPU 1613/1606 µs) and WARP quick for 30
+(28 picks, four hits). Linux and lavapipe were not run.
+
+**Full-size WARP investigation.** Before the outline change, views_pick
+timed out at 300 seconds after frame 119. A temporary reduced sequence
+reproduced the stall inside read_surface after render returned on frame
+120 with a selection and hover. Without outlines the same resize completed.
+A bounded single loop visits the same pixels in the original order. All 180
+Vulkan frame lines (including picks, capture and pixels) matched the previous
+version, as did WARP quick and all 120 full-size WARP frames available
+before the fix. The full release WARP run with image output now completed
+180 frames on each worker count. Capture hashes, pixel hashes and all 177
+pick answers matched (135 hits, median render CPU 4840/5607 µs). This closes
+the M1 WARP verification gap. No baseline edits.
+
+**Review questions.** Confirm the renderer/application boundary for the
+resolver and the current set of hot-reloadable shader roots. API consumers
+must choose how to persist their plugin commands. The renderer does not
+write a durable driver cache. Physical loss, Linux software drivers and
+downstream engine integration remain outside this local verification.
 
 ### M2 interim review — upstream release required (2026-12-20)
 

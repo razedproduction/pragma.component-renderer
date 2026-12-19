@@ -6,11 +6,32 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- Negotiate binding limits and optional BC1–7 and ASTC 4×4 LDR through
+  crates.io `pragma_rhi` 1.2.0. Generate uncompressed mip levels on the GPU.
+- Schedule mesh and image producers, select ready jobs through frame input,
+  retain sources or request replacements, and recover after simulated device loss.
+- Prewarm structural pipeline variants, count skips and fallbacks, and reload
+  registered dependents as a batch while keeping working pipelines on failure.
+- Record and replay versioned frame streams with application payloads, resource
+  hashes, completion events, range selection and prewarm lists.
 - Compose and compile WGSL variants with typed definitions, conditional imports
   and source locations preserved across inactive branches.
 
+### Changed
+
+- **Breaking for custom GPU consumers.** `GpuMesh` now references ranges of
+  shared pages. Respect offsets, stride, position decoding and packed attributes.
+  Static strides are 20 or 28 bytes. Skin data adds 12 bytes. Upload remaps
+  triangle and vertex order unless the mesh opts out. Resident frame slots
+  upload dirty spans.
+- Frame capture hashes now include tagged asset operations, IDs, retention and
+  mesh packing inputs. Re-record captures across this change.
+
 ### Fixed
 
+- Sample the flat normal as linear data and use a magenta checker for failed textures.
+- Replace nested outline shader loops with one bounded traversal to avoid a WARP
+  readback stall at the full-size viewport resize.
 - A failed asset replacement retains the last ready revision. A delayed replacement
   for a removed ID no longer displaces the next occupant of its slot.
 - Isolate the allocation test from asynchronous debug watchdog startup while
@@ -21,8 +42,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
-- The renderer requires `pragma_rhi` 1.1.0 or later within 1.x for reusable
-  command recording and borrowed submission.
+- The renderer requires `pragma_rhi` 1.2.0 or later within 1.x for optional texture
+  compression, reusable command recording and borrowed submission.
 
 - Independent render passes can now record concurrently on the supplied pool.
   Declare every access. GPU submission and error selection retain graph order.

@@ -658,10 +658,10 @@ input (§3.1).
   formats** chosen at upload (DECISIONS #44): octahedral 16-bit normals and tangents, `f16` texture
   coordinates, 16-bit positions relative to the mesh's bounds within a tolerance (the scale folded
   into the object's transform), else `f32`; skinning and morph outputs in the scratch region stay
-  unquantized. Batches bind once; growth copies on the GPU and keeps offsets. This is also the
+  unquantized. Growth adds pages and preserves existing offsets. Vacated ranges are reused. This is also the
   layout multi-draw-indirect needs (§13).
 - **Resident scene buffers**: transforms, bounds and material ids of persistent objects in
-  storage buffers, updated by dirty ranges through the staging belt.
+  frame-slot storage buffers. A CPU mirror identifies adjacent dirty 64-byte chunks for writes.
 - **No per-frame heap allocation**: per-frame lists are `Vec`s cleared and reused; growth is
   amortized and goes through `try_reserve` → `RenderError::OutOfMemory`.
 
@@ -677,7 +677,7 @@ input (§3.1).
   impostor; position format), PBR tier, MSAA, debug view. Fog, SSAO, decals, probes and shadows
   on/off are uniform branches on view parameters. Variant counts per material type are reported and
   bounded by a test; prewarm lists come from recorded sessions (§12a).
-- **Hot reload**: `Renderer::reload_shader_module(name, source)` recompiles the dependent variants
+- **Hot reload**: `Renderer::reload_shader_module(name, source, executor)` recompiles the dependent variants
   in the background; the new pipelines replace the old ones when ready; on an error the old ones
   stay and the error goes to diagnostics.
 - **Pipeline cache that never stalls a frame** (DECISIONS #15): a `PipelineKey` (variant, vertex
@@ -685,7 +685,7 @@ input (§3.1).
   Compilation goes through `Device::compile_render_pipeline` on the executor and is installed by
   `poll_*` in `prepare`. A draw whose pipeline is not ready is skipped or drawn with the
   material's fallback (a simple unlit pipeline compiled at startup) — per material type, and
-  counted in the frame report. `Renderer::prewarm(keys)` compiles a known set behind a loading
+  counted in the frame report. `Renderer::prewarm(keys, executor)` compiles a known set behind a loading
   screen and reports progress. The RHI's own cache deduplicates identical descriptors.
 
 ## 11. Assets and residency (M2)
@@ -704,7 +704,10 @@ input (§3.1).
 - **Commands** (DECISIONS #30): assets are added, replaced in place (same id; the old data is
   drawn until the new is ready) and removed through commands from any thread.
 - **Asynchronous**: an asset command may carry a producer that runs on the
-  executor's blocking pool (decode, file I/O) and upload through `Device::upload_async`; the asset
+  executor's blocking pool (decode, file I/O). A producer can determine the size, format
+  and mesh layout, so the destination is allocated after production. A selected completion
+  stages data via `upload_buffer` or `upload_texture` on the device thread. These are also
+  the final operations used by `Device::upload_async` for known destinations. The asset
   is *Pending* → *Ready* or *Failed*. GPU mip generation (compute) for textures without mips.
 - **Fallbacks**: until a texture is ready (or if it failed), materials use a default (white,
   black, flat normal, or a magenta checker that makes a missing texture obvious); an object
@@ -771,7 +774,10 @@ live session ── FrameRecorder ──► capture (versioned: inputs + recorde
 ```
 
 - **Recording** hooks only the command boundary (§3.1), so it costs nothing per draw; it is off
-  by default. Asset data is stored or referenced by content hash with a resolver.
+  by default. A v1 capture references asset batches by content hash. The application
+  supplies its command and settings codec through `record_input` and the replay resolver.
+  Resolve reloads, retries and recovery from the recorded events. A cut needs the
+  corresponding starting state. Pipeline keys assume the same feature registration order.
 - **Replay** feeds the inputs back; asynchronous completions (pipelines, assets) happen at the
   frames recorded. Every replayed frame's capture hash (§15) must equal the recorded one — a
   divergence is a determinism bug, reported with the first differing frame and pass.
@@ -828,7 +834,7 @@ variants of `#[non_exhaustive]` enums — so it is a minor release (1.x) of `pra
 
 | Addition | Needed by | Notes |
 |---|---|---|
-| Optional device features (a new `request_device_with_features` or descriptor; `DeviceDescriptor` itself cannot gain a field before 2.0) + BC/ASTC texture formats | M2 (compressed textures) | the base runs without them |
+| Optional device features and BC1–7 / ASTC 4×4 LDR | M2, shipped in `pragma_rhi` 1.2.0 | the base runs without them |
 | `RenderPass::set_stencil_reference`, `set_blend_constant` | M5 | stencil masks, outlines, decals |
 | Timestamp queries | M8 (GPU timings per pass, dynamic resolution on GPU time; DECISIONS #32, #52) | the null backend returns zeros |
 | `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect` | M6 (GPU particles and GPU occlusion culling, DECISIONS #28, #50) | `BufferUsages::INDIRECT` already exists |

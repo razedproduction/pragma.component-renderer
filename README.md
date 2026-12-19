@@ -29,7 +29,7 @@ of the core's pool and frame graph, so one engine has one scheduler.
 
 ## Status
 
-**0.0.1 — M1 render core and editor slices R1–R3 and E4.** The render core (renderer, render graph, features,
+**0.0.1 (unpublished) — M2 in review, including editor slices R1–R3 and E4.** The render core (renderer, render graph, features,
 commands, assets, shaders, offscreen surfaces, views on render textures, the object-id target and
 asynchronous picking and HDR screenshots), the 3D slice (scene, cameras, a directional light, a simple lit material,
 the sky, debug lines and shapes, the infinite grid, primitive meshes, selection outlines, the
@@ -40,9 +40,32 @@ on the null backend; `ui_path` (a UI layer over the scene) and `views_pick` (vie
 render textures, picking, outlines) render on WARP and lavapipe in CI, with images and videos. See the [roadmap](docs/roadmap.md) and the
 [architecture](docs/architecture.md).
 
+### GPU assets and replay
+
+Use `Renderer::new_with_budget` to request extra material slots and local probes.
+Read `binding_budget()` before choosing texture data. BC1–7 and ASTC 4×4 LDR
+are optional. Supply compressed mip chains yourself. Single-level uncompressed
+images generate their mip chain on the GPU.
+
+Use `SceneCommands::add_mesh_async` or `add_texture_async` with the engine's
+executor for expensive producers. After submitting commands, sample
+`renderer.ready_assets()` once at the engine boundary and pass the mask through
+`FrameInput::with_ready_assets`. Without a selection completed jobs stay pending.
+Keep CPU copies for automatic device recovery or select `Retention::Reload`
+and replace the IDs listed in `FrameReport::reload` after `Renderer::recover`.
+
+Call `start_recording()` before applying inputs. Use `record_input` for serialized
+application commands and settings, then `finish_recording()`. Save the returned
+`FrameRecorder` with `write()`. To replay, initialize the same features and
+surfaces in the same order, read the stream, and supply a resolver that applies
+the original commands and settings at each boundary. The renderer compares
+asset and draw hashes and reports the first divergence. The integration tests
+in [renderer.rs](crates/pragma_renderer_core/tests/renderer.rs) exercise this
+with one and four workers and with asynchronous jobs.
+
 ### Reusing frame storage
 
-The renderer uses `pragma_rhi` 1.1.0 from crates.io. Call `Renderer::render_into`
+The renderer uses `pragma_rhi` 1.2.0 from crates.io. Call `Renderer::render_into`
 with an existing report to reuse its storage. The normal test suite checks a
 warmed null frame with one offscreen clear on 1 and 4 workers. Run
 `cargo test --locked -p pragma_renderer_core --test alloc -- --nocapture`
