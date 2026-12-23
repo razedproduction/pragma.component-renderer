@@ -19,6 +19,7 @@
 //! | `2d` | ✅ | `pragma_renderer_2d`: the UI path, sprites, batching, layers, 2D cameras | `d2` |
 //! | `post` | ✅ | `pragma_renderer_post`: HDR resolve, tonemapping, anti-aliasing, bloom | `post` |
 //! | `vfx` | ✅ | `pragma_renderer_vfx`: particles, trails, distortion | `vfx` |
+//! | `hot-reload` | | `pragma_renderer_core`: replaces shaders at run time with a developer's `slangc` | [`core`] |
 //!
 //! ```
 //! use pragma_renderer::RenderError;

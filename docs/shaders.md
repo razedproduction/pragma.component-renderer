@@ -1,0 +1,129 @@
+# Shaders
+
+The renderer's shaders are [Slang](https://shader-slang.org) modules, compiled to SPIR-V with one
+pinned `slangc` (DECISIONS #66, #67). The crates carry both the sources and the SPIR-V, so a game
+needs no compiler to build or run. This page is for two readers: who changes a shader of the
+renderer, and who writes shaders on top of it.
+
+## The tool
+
+`tools/shaders.py` needs Python 3.11 and nothing else.
+
+```bash
+python tools/shaders.py fetch               # the pinned slangc into target/slang (Linux and Windows, x86-64)
+python tools/shaders.py build [DIR...]      # compile; write SPIR-V, manifest.json and package.rs
+python tools/shaders.py check [DIR...]      # compile again; fail if the committed files differ
+python tools/shaders.py verify [DIR...]     # compare hashes only; needs no compiler
+```
+
+`--slangc PATH` or `PRAGMA_SLANGC` names another copy of the same version; any other version is
+refused, because it gives other bytes. `check --spirv-val` also runs `spirv-val` over the result.
+
+A **package** is a directory with a `shaders.toml`:
+
+```text
+shaders/
+  shaders.toml          crates to import from, extra variants
+  game/hologram.slang   module game::hologram, a root: it has [shader("...")] entry points
+  game/rim.slang        module game::rim, to import
+  compiled/*.spv        written by the tool, committed
+  manifest.json         written: compiler, arguments, hashes of every source and output
+  package.rs            written: the ShaderPackage expression to include!
+```
+
+```toml
+crates = ["pragma_renderer_core", "pragma_renderer_3d"]
+
+[[variant]]
+root = "game::hologram"
+defs = { SCANLINES = true }
+```
+
+Every root is compiled without definitions, and once more for each `[[variant]]`. The list is
+fixed at build time: the library finds a variant by its definitions and never makes a new one. Use
+a definition only for what changes bindings, vertex layout or structure; anything else is a branch
+on a uniform (DECISIONS #16).
+
+## Writing an extension
+
+`crates/pragma_renderer/examples/custom_shader` is a complete feature with its own shaders,
+built and run in CI. The steps:
+
+1. Write `shaders.toml` and the `.slang` files in your crate and run
+   `python tools/shaders.py build path/to/shaders`. The tool finds the renderer's modules through
+   `cargo metadata`, in the exact revision your workspace uses.
+2. Include the package: `static SHADERS: ShaderPackage = include!("../shaders/package.rs");`
+3. In `RenderFeature::init`, add the packages you import from and your own, then create the module
+   and register the pipeline:
+
+   ```rust,ignore
+   cx.shaders().add_package(&pragma_renderer::d3::SHADERS)?;
+   cx.shaders().add_package(&SHADERS)?;
+   let module = cx.shader_module_with("game::hologram", defs)?;
+   let (device, cache) = cx.pipeline_parts();
+   let pipeline = cache.startup_with(device, "game::hologram", defs, &descriptor)?;
+   ```
+
+4. In `prepare`, take `cx.current_pipeline(pipeline)`, so that a hot reload reaches you, and write
+   one `d3::object_record` per instance into the ring.
+5. In the pass, bind the view (group 0) and the records (group 3). Bind an empty group for a group
+   you do not use: a draw needs every group of its layout.
+
+SPIR-V fits only the sources it was compiled from. The package stores a hash of every module it
+imports; after an update of the renderer that changed one, creating the shader module fails with
+`ShaderError::Stale` instead of reading data at old offsets. Run `build` again.
+
+## The stable interface
+
+What is marked `public` in these modules follows the crate's semver. Everything else, and above
+all how data is laid out and bound, may change in any version. `ObjectRef` and `Material` may get
+more fields.
+
+| Module | Crate | Public |
+|---|---|---|
+| `pragma.view` | core | `View`, `view`, `clip_position`, `view_ray`, `display_referred` |
+| `pragma.fullscreen` | core | `fullscreen_position` |
+| `pragma.color` | core | `srgb_to_linear`, `linear_to_srgb` |
+| `pragma.scene3d` | 3d | `Scene`, `scene`, `sky_radiance` |
+| `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `load_material`, `pull_position` |
+
+`pragma.draw3d` is the only module that knows how objects, materials and meshes are stored; shaders
+reach that data through its functions, and Rust code through `object_record`. A later change of the
+layout changes these functions, and shaders compile again as they are.
+
+Not reachable from outside yet: `scene` (group 1), `load_material` (group 2), `pull_position` and
+the skinning functions read data that only `Scene3d` binds. Another feature can use them once
+materials have a public type (M3).
+
+## Rules for shaders
+
+- **`SV_VulkanVertexID` and `SV_VulkanInstanceID`**, never `SV_VertexID` or `SV_InstanceID`: those
+  subtract the first vertex and instance and need an optional device feature. The tool refuses
+  them.
+- **`column_major` on every matrix** in a buffer that Rust writes. In `mul(matrix, vector)` the
+  matrix comes first; `m[row][column]`. SPIR-V calls this layout `RowMajor`, because Slang names
+  rows columns there; the bytes are the ones Rust writes.
+- **No structure that ends in a runtime array.** Make two bindings, as `pragma/outline.slang`.
+- **`module` names** must not be the name of a variable you use: modules are called
+  `pragma_view`, imports go by path (`import pragma.view;`).
+- While DX12 goes through wgpu, SPIR-V passes naga and FXC. Do not index a vector you write or a
+  `column_major` matrix with a dynamic index; use `select` or a loop with a constant bound.
+  `pragma/wire.slang` shows one case.
+
+## Hot reload
+
+With the feature `hot-reload` a development build replaces a module while it runs:
+
+```rust,ignore
+let compiler = SlangCompiler::new("target/slang/bin/slangc")?;
+renderer.reload_shader_module(&compiler, "pragma::draw3d", new_source, &executor)?;
+```
+
+The renderer compiles every registered variant that imports the module, in the background, and
+switches all of them in one frame. If one fails, all old ones stay and the report has a
+`PipelineFailed` warning; `ShaderError::Compile` holds Slang's own message with file, line and
+column. A compiler that is missing or of another version is `CompilerMissing` or
+`CompilerVersion`. `slangc` is started directly, never through a shell; sources reach it as files.
+
+A reload lives in memory. Save the source and run `build` to keep it. The output pass and the UI
+path are not registered and keep their pipelines; the mip generator too.

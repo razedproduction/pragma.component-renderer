@@ -48,7 +48,7 @@ optional `pragma_renderer_ecs` bridge (M7) is the only crate that depends on `pr
 
 | Layer | Crate | Contents |
 |---|---|---|
-| 0 | `pragma_renderer_core` | `Renderer`, render graph, `RenderFeature`, blackboard, frame loop, transient pool, GPU data (uniform rings, mesh pool, allocators), shader preprocessor, pipeline cache, assets and asset commands, settings, profiling hooks (scope sink, counters), recording and replay, debug views |
+| 0 | `pragma_renderer_core` | `Renderer`, render graph, `RenderFeature`, blackboard, frame loop, transient pool, GPU data (uniform rings, mesh pool, allocators), shader library, pipeline cache, assets and asset commands, settings, profiling hooks (scope sink, counters), recording and replay, debug views |
 | 1 | `pragma_renderer_3d` | scene, views and cameras, visibility, batching, occlusion culling, depth prepass and motion vectors, clustered lighting, PBR materials, shadows, sky and IBL, fog, reflection probes, SSAO, skinning and morph targets, LOD, impostors and instance groups, clustered decals, debug lines |
 | 1 | `pragma_renderer_2d` | sprites, atlases, batching, sorting layers, 2D cameras, text quads, 2D lighting and shadows, the UI path (triangles + scissor, 9-slice, MSDF text) |
 | 1 | `pragma_renderer_post` | HDR scene color resolve, exposure and tonemapping, FXAA, temporal AA and upscaling (TAAU), bloom, the spatial upscaler, color grading and screen effects |
@@ -294,7 +294,7 @@ buffer paths can be added later as features writing the same slots (§13).
 
 ### 6.4 Materials
 
-A material is a *material type* (WGSL template + parameter layout + render state: opaque,
+A material is a *material type* (Slang template + parameter layout + render state: opaque,
 alpha-tested, transparent, double-sided, unlit) and a *material instance* (parameter values +
 textures). Built-in types: `Pbr`, `Unlit`. Instances of one type store parameters in one storage
 buffer indexed by material id; each instance has a cached bind group (group 2). Custom material
@@ -667,19 +667,24 @@ input (§3.1).
 
 ## 10. Shaders and pipelines (M2)
 
-- **WGSL with a small preprocessor** (DECISIONS #16): `#import pragma::view` (modules by name from
-  a registry: built-ins plus the engine's), `#define`, `#if`/`#ifdef`/`#else`/`#endif` over typed
-  shader defs. The output is one WGSL string plus a source map, so a naga error from
-  `pragma_rhi` (`RhiError::Shader` with line and column) is reported at the original module and
-  line. A *shader variant* is (template, defs); its key is a hash of both.
-- **Permutation policy** (DECISIONS #16): defs only for what changes bindings, vertex layout or
+- **Slang modules shipped as SPIR-V** (DECISIONS #66; guide: [`shaders.md`](shaders.md)). Each crate
+  has a `shaders/` directory with its modules, the compiled SPIR-V, a manifest of hashes and a
+  generated `package.rs`: the `ShaderPackage` that a feature adds to the `ShaderLibrary`. The
+  library maps a name and definitions to SPIR-V, knows which modules each root imports, and
+  refuses SPIR-V compiled from other sources than it holds. A *shader variant* is (root, defs),
+  from the fixed list of the package. `slangc` is a tool of developers and CI (DECISIONS #67).
+- **Data access** (DECISIONS #66): `pragma.draw3d` alone knows how objects, materials and meshes
+  are laid out; shaders call its functions, features outside `Scene3d` write `object_record`s.
+  Tests compare the offsets in the SPIR-V with the bytes Rust writes.
+- **Permutation policy** (DECISIONS #16, #66): defs only for what changes bindings, vertex layout or
   structure — material type, vertex layout class (static, skinned, morphed, instance group,
   impostor; position format), PBR tier, MSAA, debug view. Fog, SSAO, decals, probes and shadows
   on/off are uniform branches on view parameters. Variant counts per material type are reported and
   bounded by a test; prewarm lists come from recorded sessions (§12a).
-- **Hot reload**: `Renderer::reload_shader_module(name, source, executor)` recompiles the dependent variants
-  in the background; the new pipelines replace the old ones when ready; on an error the old ones
-  stay and the error goes to diagnostics.
+- **Hot reload** (feature `hot-reload`): `Renderer::reload_shader_module(compiler, name, source,
+  executor)` compiles the dependent variants with the developer's `slangc` in the background; the
+  new pipelines replace the old ones together when all are ready; on an error the old ones stay and
+  the error goes to diagnostics. The output pass, the UI path and the mip generator are outside.
 - **Pipeline cache that never stalls a frame** (DECISIONS #15): a `PipelineKey` (variant, vertex
   layout, render state, target formats, sample count) maps to Compiling / Ready / Failed.
   Compilation goes through `Device::compile_render_pipeline` on the executor and is installed by
@@ -873,8 +878,7 @@ variants of `#[non_exhaustive]` enums — so it is a minor release (1.x) of `pra
   DECISIONS #20, #26): scenes per feature (lit spheres, clustered lights, shadows, sprites and
   layers, tonemapping, 2D over 3D, TAA with motion, impostors against their meshes).
 - **Oracles** (proptest and cargo-fuzz with shared decoders): the graph compiler (order respects
-  every derived edge, culling, no two live virtual resources share a physical one), the shader
-  preprocessor (never panics, the source map is exact), the offset allocator (no overlap, full
+  every derived edge, culling, no two live virtual resources share a physical one), the offset allocator (no overlap, full
   coalescing), sorting and batching (same draws as a naive sort), the index optimizer (same
   triangles and winding), vertex quantization (error within its tolerance).
 - **Recovery tests**: device loss with assets pending, pipelines compiling and frames in flight;

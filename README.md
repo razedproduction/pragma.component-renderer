@@ -80,6 +80,14 @@ Attach four joint slots and weights per vertex with `MeshData::with_skin`. Send
 The [draw layout](docs/architecture.md#current-pose-skinning) covers spaces,
 limits and recovery. The sibling engine exercises this path in `tests/choreia`.
 
+### Writing shaders
+
+Shaders are [Slang](https://shader-slang.org) modules, and the crates ship the compiled SPIR-V:
+building or running a game needs no shader compiler. `pragma.view`, `pragma.draw3d` and the other
+modules are there for your own shaders to import, and the renderer's tool builds those as well.
+[docs/shaders.md](docs/shaders.md) has the steps, the stable interface and hot reload;
+[custom_shader](crates/pragma_renderer/examples/custom_shader/main.rs) is a complete feature.
+
 ## Design at a glance
 
 - **Fault-tolerant.** Typed errors, no panics. Surface errors skip a frame; a pipeline that is
