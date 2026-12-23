@@ -64,7 +64,9 @@ impl Choice {
             other => other.to_string(),
         };
         let instance = Instance::try_new(&desc, self.provider).map_err(named)?;
-        let adapters = instance.try_adapters().map_err(named)?;
+        let mut adapters = instance.try_adapters().map_err(named)?;
+        // `any` is a Vulkan one if there is, so that both providers draw with the same driver.
+        adapters.sort_by_key(|adapter| adapter.info().backend != Backend::Vulkan);
         let adapter = adapters
             .into_iter()
             .filter(|adapter| adapter.info().backend != Backend::Null)

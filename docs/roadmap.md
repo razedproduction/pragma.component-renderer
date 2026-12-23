@@ -622,31 +622,33 @@ a minute each; close other programs that draw.
 
 ```powershell
 cargo build --release -p pragma_renderer --all-features --examples
-$b = "target/release/examples"
+$b = "$PWD\target\release\examples"
 
 # Pictures: native against wgpu.
-& $b/pass_images --adapter any --out target/passes/native
-& $b/pass_images --adapter any --provider wgpu --out target/passes/wgpu
+& $b\pass_images.exe --adapter any --out target/passes/native
+& $b\pass_images.exe --adapter any --provider wgpu --out target/passes/wgpu
 python tools/compare_passes.py target/passes/wgpu target/passes/native
-& $b/ui_path --adapter any --out target/native
-& $b/ui_path --adapter any --provider wgpu --out target/wgpu
-& $b/views_pick --adapter any --lockstep --out target/native_views
-& $b/views_pick --adapter any --provider wgpu --lockstep --out target/wgpu_views
+& $b\ui_path.exe --adapter any --out target/native
+& $b\ui_path.exe --adapter any --provider wgpu --out target/wgpu
+& $b\views_pick.exe --adapter any --lockstep --out target/native_views
+& $b\views_pick.exe --adapter any --provider wgpu --lockstep --out target/wgpu_views
+
+# Equal hashes in the `frame` lines are equal pictures; otherwise compare the PNG files.
 
 # The shared device and an extension.
-& $b/shared_device --adapter any --out target/shared
-& $b/custom_shader --adapter any
+& $b\shared_device.exe --adapter any --out target/shared
+& $b\custom_shader.exe --adapter any
 
 # Frame times.
-& $b/frame_budget --adapter any
-& $b/frame_budget --adapter any --provider wgpu
-& $b/views_pick --adapter any --budget
-& $b/views_pick --adapter any --provider wgpu --budget
+& $b\frame_budget.exe --adapter any
+& $b\frame_budget.exe --adapter any --provider wgpu
+& $b\views_pick.exe --adapter any --budget
+& $b\views_pick.exe --adapter any --provider wgpu --budget
 
 # With the Vulkan SDK's layer: must end with "no message".
-python tools/validated.py -- $b/pass_images --adapter any --out target/passes/validated
-python tools/validated.py -- $b/views_pick --adapter any --lockstep
-python tools/validated.py -- $b/shared_device --adapter any
+python tools/validated.py -- $b\pass_images.exe --adapter any --out target/passes/validated
+python tools/validated.py -- $b\views_pick.exe --adapter any --lockstep
+python tools/validated.py -- $b\shared_device.exe --adapter any
 
 # Tests on the GPU.
 $env:PRAGMA_RENDERER_PROVIDER = "native"
