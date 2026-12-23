@@ -1270,7 +1270,7 @@ fn prewarm_publishes_completed_pipelines_and_replays() {
             };
             self.0 = Some(cache.register("test::surface", &[], &desc)?);
             assert_eq!(self.0, Some(cache.register("test::surface", &[], &desc)?));
-            Ok(())
+            cx.release_shader_module(module)
         }
         fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
             if let Some(key) = self.0 {
@@ -1289,7 +1289,11 @@ fn prewarm_publishes_completed_pipelines_and_replays() {
     assert_eq!(keys.len(), 1);
     world.renderer.start_recording();
     assert_eq!(world.frame().unwrap().counters.pipeline_skips, 1);
+    let modules = |w: &World| w.renderer.device().live(ResourceKind::ShaderModule);
+    let idle = modules(&world);
     assert_eq!(world.renderer.prewarm(&keys, &executor).unwrap().pending, 1);
+    // The module stays until its pipelines have arrived.
+    assert_eq!(modules(&world), idle + 1);
     let ready = |w: &mut World| {
         for _ in 0..1000 {
             let report = w.frame().unwrap();
@@ -1302,6 +1306,7 @@ fn prewarm_publishes_completed_pipelines_and_replays() {
         panic!("no completion");
     };
     ready(&mut world);
+    assert_eq!(modules(&world), idle);
     let bytes = world.renderer.finish_recording().unwrap().write().unwrap();
     let recording = pragma_renderer_core::FrameRecorder::read(&bytes).unwrap();
     assert_eq!(recording.prewarm_keys(), keys);

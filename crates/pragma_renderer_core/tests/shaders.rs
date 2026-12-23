@@ -545,12 +545,11 @@ mod reload {
             assert_eq!(other.pixels(), new);
 
             // A new device gets the reloaded version, not the package's.
-            if !gpu {
-                world.renderer.simulate_device_loss();
-                world.renderer.recover(&adapter).unwrap();
-                assert_eq!(world.renderer.shaders().source("test::color"), Some(GOOD));
-                world.frame();
-            }
+            world.renderer.simulate_device_loss();
+            world.renderer.recover(&adapter).unwrap();
+            assert_eq!(world.renderer.shaders().source("test::color"), Some(GOOD));
+            world.frame();
+            assert_eq!(world.pixels(), new);
         }
     }
 }

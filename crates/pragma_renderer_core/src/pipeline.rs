@@ -335,15 +335,22 @@ impl PipelineCache {
                 }
             }
         }
-        // A module stays while other pipelines of its variant are cold: a loading screen may
-        // start them over many frames.
+        self.release_unused(device)?;
+        result.map(|()| self.progress(keys))
+    }
+
+    /// Gives the modules back that no compiling and no cold pipeline needs. A pipeline that
+    /// arrives after its module was destroyed would stay in the RHI's cache for good. The cold
+    /// ones may be started over many frames of a loading screen.
+    fn release_unused(&mut self, device: &mut Device) -> Result<(), RenderError> {
         let entries = &self.entries;
         self.modules.release_all(device, None, |root, defs| {
-            !entries
-                .iter()
-                .any(|e| e.cold() && !e.failed && e.recipe.root == root && e.recipe.defs == defs)
-        })?;
-        result.map(|()| self.progress(keys))
+            !entries.iter().any(|e| {
+                (e.pending.is_some() || (e.cold() && !e.failed))
+                    && e.recipe.root == root
+                    && e.recipe.defs == defs
+            })
+        })
     }
 
     fn reloading(&self) -> bool {
@@ -436,30 +443,40 @@ impl PipelineCache {
             .map(|c| (c.root.clone(), c.defs.clone()))
             .collect();
         candidate.install(compiled);
-        let mut jobs = Vec::new();
-        for (root, defs) in &keys {
-            // The device's validation, also for a variant without a registered pipeline.
-            let module = self.modules.acquire(device, &candidate, root, defs, None)?;
-            let started = self
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| e.recipe.root == *root && e.recipe.defs == *defs)
-                .try_for_each(|(i, e)| {
-                    jobs.push((i, e.recipe.start(device, module, &state.executor)?));
-                    Ok::<_, RenderError>(())
-                });
-            self.modules
-                .release_all(device, None, |r, d| r == root && d == defs)?;
-            started?;
+        let jobs = self.start_dependents(device, &candidate, &keys, &state.executor);
+        if jobs.is_err() {
+            self.modules.release_all(device, None, |_, _| true)?;
         }
-        for (i, job) in jobs {
+        for (i, job) in jobs? {
             if let Some(e) = self.entries.get_mut(i) {
                 e.pending = Some(job);
             }
         }
         self.candidate = Some(candidate);
         Ok(())
+    }
+
+    /// Starts every registered pipeline of the variants `keys` with the shaders of `candidate`.
+    /// The modules stay until the reload ends.
+    #[cfg(feature = "hot-reload")]
+    fn start_dependents(
+        &mut self,
+        device: &mut Device,
+        candidate: &ShaderLibrary,
+        keys: &[(String, crate::shader::Defs)],
+        executor: &Executor,
+    ) -> Result<Vec<(usize, PendingRenderPipeline)>, RenderError> {
+        let mut jobs = Vec::new();
+        for (root, defs) in keys {
+            // The device's validation, also for a variant without a registered pipeline.
+            let module = self.modules.acquire(device, candidate, root, defs, None)?;
+            for (i, e) in self.entries.iter().enumerate() {
+                if e.recipe.root == *root && e.recipe.defs == *defs {
+                    jobs.push((i, e.recipe.start(device, module, executor)?));
+                }
+            }
+        }
+        Ok(jobs)
     }
 
     pub(crate) fn poll(
@@ -481,6 +498,7 @@ impl PipelineCache {
             Err(error) => report.warn(RenderWarning::PipelineFailed { error }),
         }
         let mut rollback = false;
+        let mut arrived = false;
         let mut recording = recording;
         for (index, e) in self.entries.iter_mut().enumerate() {
             let key = index as u32;
@@ -501,6 +519,7 @@ impl PipelineCache {
                 e.pending = None;
                 result
             };
+            arrived = true;
             if let Some(record) = recording.as_deref_mut() {
                 record.events.push(crate::ReplayEvent::Pipeline(key));
             }
@@ -546,6 +565,9 @@ impl PipelineCache {
                     }
                 }
             }
+            self.modules.release_all(device, None, |_, _| true)?;
+        } else if arrived && self.candidate.is_none() {
+            self.release_unused(device)?;
         }
         Ok(())
     }
