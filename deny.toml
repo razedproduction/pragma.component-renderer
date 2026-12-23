@@ -44,7 +44,9 @@ deny = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# Unpublished siblings, pinned by `rev` in Cargo.toml (DECISIONS.md #53).
+# Unpublished siblings, pinned by `rev` in Cargo.toml (DECISIONS.md #53), and `pragma_rhi` until
+# its 2.0 is published (DECISIONS.md #65).
 allow-git = [
+    "https://github.com/razedproduction/pragma.component-rhi",
     "https://github.com/razedproduction/pragma.component-math",
 ]

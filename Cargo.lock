@@ -541,9 +541,9 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "naga"
-version = "30.0.2"
+version = "30.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd0dd362bf26c0ffdd143df6da66a25d287e196eff482f117771010b207ad163"
+checksum = "a616d2fb8c89516ac2723a581f69d6c18576046bed761bd6b305e5618e6ae130"
 dependencies = [
  "arrayvec",
  "bit-set 0.10.0",
@@ -869,8 +869,7 @@ dependencies = [
 [[package]]
 name = "pragma_rhi"
 version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1c51c668f7082c3419f03ce102a778902160fe4f9ae21df544780100b597542"
+source = "git+https://github.com/razedproduction/pragma.component-rhi?rev=6398c77f6004f6f4218d4f02ab714de712768c6b#6398c77f6004f6f4218d4f02ab714de712768c6b"
 dependencies = [
  "bitflags",
  "naga",

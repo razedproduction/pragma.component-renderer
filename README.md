@@ -65,7 +65,8 @@ with one and four workers and with asynchronous jobs.
 
 ### Reusing frame storage
 
-The renderer uses `pragma_rhi` 1.2.0 from crates.io. Call `Renderer::render_into`
+The renderer uses `pragma_rhi` from a pinned git revision until its 2.0 is published
+(DECISIONS #65). Call `Renderer::render_into`
 with an existing report to reuse its storage. The normal test suite checks a
 warmed null frame with one offscreen clear on 1 and 4 workers. Run
 `cargo test --locked -p pragma_renderer_core --test alloc -- --nocapture`

@@ -2,8 +2,8 @@
 # Exceptions go into [allow], each with an entry in DECISIONS.md.
 # Checked by: python tools/audit_workspace.py .
 #
-# pragma.core and pragma.component-rhi (`pragma_rhi` from crates.io, which re-exports the
-# `pragma_core` it is built with) sit below every layer here (DECISIONS.md #2).
+# pragma.core and pragma.component-rhi (`pragma_rhi`, which re-exports the `pragma_core` it is
+# built with; a git revision for now, DECISIONS.md #65) sit below every layer here (#2).
 
 # Crates where unsafe is allowed. Empty (DECISIONS.md #6).
 unsafe_allowed = []
