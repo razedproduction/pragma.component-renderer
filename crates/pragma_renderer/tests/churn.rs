@@ -261,7 +261,7 @@ fn slangc_reloading_the_lit_shader_many_times_leaks_nothing() {
             .to_owned();
         let end = "return float4(color, 1.0);";
         assert!(shipped.contains(end));
-        let (mut live, mut middle) = (None, None);
+        let (mut live, mut middle, mut entries) = (None, None, None);
         let mut seen = std::collections::BTreeSet::from([world.pixels()]);
         for round in 1..=ROUNDS {
             let scale = 1.0 / f64::from(round + 1);
@@ -280,6 +280,9 @@ fn slangc_reloading_the_lit_shader_many_times_leaks_nothing() {
                 world.frame();
             }
             seen.insert(world.pixels());
+            // One that outlives its module would stay in the RHI's cache.
+            let cached = world.renderer.device().pipeline_cache_stats().entries;
+            assert_eq!(*entries.get_or_insert(cached), cached, "round {round}");
             assert_eq!(
                 *live.get_or_insert(world.live()),
                 world.live(),

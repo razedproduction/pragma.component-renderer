@@ -2569,7 +2569,13 @@ impl Renderer {
                     // A feature may bind what it does not own, a solver's buffer for one, after
                     // the owner destroyed it: that is the feature's failure, not the frame's.
                     Err(error) => match pass.feature {
-                        Some(feature) if !error.is_device_lost() => {
+                        Some(feature)
+                            if !error.is_device_lost()
+                                && !matches!(
+                                    error,
+                                    RenderError::Rhi(RhiError::OutOfMemory { .. })
+                                ) =>
+                        {
                             return Ok(Err(FeatureFailure {
                                 feature,
                                 pass: Some(pass_label(pass)),
