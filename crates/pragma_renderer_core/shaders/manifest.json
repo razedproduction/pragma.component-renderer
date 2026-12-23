@@ -1,0 +1,75 @@
+{
+  "compiler": {
+    "name": "slangc",
+    "version": "2026.24.2"
+  },
+  "arguments": [
+    "-target",
+    "spirv",
+    "-profile",
+    "spirv_1_5",
+    "-fvk-use-entrypoint-name",
+    "-warnings-as-errors",
+    "all"
+  ],
+  "modules": [
+    {
+      "name": "pragma::color",
+      "path": "pragma/color.slang",
+      "sha256": "e18d38eff351da7222865379971a2f75a6fb81a6a58a759bc1ab83927484494b"
+    },
+    {
+      "name": "pragma::fullscreen",
+      "path": "pragma/fullscreen.slang",
+      "sha256": "eb43dc966ad6960202a221f1d9ed65f08d278b73e14216ae313824d5e0c5aeb9"
+    },
+    {
+      "name": "pragma::mips",
+      "path": "pragma/mips.slang",
+      "sha256": "2094289819d53c4d23ab4b25e922fe53c4062a5eeaa9a4277491346019eeb411"
+    },
+    {
+      "name": "pragma::output",
+      "path": "pragma/output.slang",
+      "sha256": "480efbb1a4781b2300415545f992cab5c8af8cebd50c80596d7f57384d8a2eeb"
+    },
+    {
+      "name": "pragma::view",
+      "path": "pragma/view.slang",
+      "sha256": "b6278f2ca347c9afbbd6acf61a034ede3e664c93e8723162013cf69b46e672f2"
+    }
+  ],
+  "variants": [
+    {
+      "root": "pragma::mips",
+      "defs": {},
+      "modules": [
+        "pragma::color",
+        "pragma::mips"
+      ],
+      "entry_points": [
+        "compute rgba",
+        "compute gamma",
+        "compute hdr",
+        "compute mask"
+      ],
+      "file": "compiled/pragma.mips.spv",
+      "sha256": "a21a93489c4488d00dfead614a77bacd0a97943653a49f33e8e9971e8160c175"
+    },
+    {
+      "root": "pragma::output",
+      "defs": {},
+      "modules": [
+        "pragma::fullscreen",
+        "pragma::output",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.output.spv",
+      "sha256": "273afd730f44445c9587808fb3f8db37a48ddc8f3f6b98bc5e913e1bfc87f899"
+    }
+  ]
+}

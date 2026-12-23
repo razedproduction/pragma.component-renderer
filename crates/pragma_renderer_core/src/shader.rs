@@ -1,35 +1,143 @@
-//! WGSL modules with imports and typed structural conditions (DECISIONS.md #16).
+//! Slang modules and their precompiled SPIR-V (DECISIONS.md #66).
 
-use std::collections::HashMap;
-/// A structural shader setting. Keep view-wide effects in uniforms.
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::sync::Arc;
+
+use pragma_rhi::{Device, RhiError, ShaderModule, ShaderModuleDescriptor, ShaderSource};
+
+use crate::RenderError;
+
+/// The version of `slangc` every committed module is compiled with, and the only one a hot
+/// reload accepts (DECISIONS.md #67).
 ///
 /// ```
-/// use pragma_renderer_core::{ShaderDef, ShaderLibrary};
-/// let mut library = ShaderLibrary::new();
-/// library.add_module("main", "#if SAMPLES == 4\nconst MULTI = true;\n#endif")?;
-/// let shader = library.compose_with("main", &[("SAMPLES", ShaderDef::Int(4))])?;
-/// assert!(shader.source().contains("const MULTI"));
-/// # Ok::<(), pragma_renderer_core::ShaderError>(())
+/// assert_eq!(pragma_renderer_core::SLANG_VERSION.split('.').count(), 3);
+/// ```
+pub const SLANG_VERSION: &str = "2026.24.2";
+
+/// The value of a definition that a shader variant is compiled with, and with its name the key
+/// the variant is found by. Use definitions for structure (a vertex layout, a sample count);
+/// keep view-wide effects in uniforms (DECISIONS.md #66).
+///
+/// ```
+/// use pragma_renderer_core::{ShaderDef, ShaderError, ShaderLibrary};
+///
+/// // The variants are a fixed list, compiled ahead of time: others do not exist.
+/// let library = ShaderLibrary::new();
+/// assert!(library.has_variant("pragma::output", &[]));
+/// assert!(!library.has_variant("pragma::output", &[("SAMPLES", ShaderDef::Int(4))]));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ShaderDef {
-    /// A structural switch.
+    /// A structural switch: `NAME` is 1 or 0 in the shader.
     Bool(bool),
     /// An integer such as a sample count.
     Int(i32),
 }
 
-impl ShaderDef {
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "true" => Some(Self::Bool(true)),
-            "false" => Some(Self::Bool(false)),
-            _ => value.parse().ok().map(Self::Int),
+impl fmt::Display for ShaderDef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bool(value) => write!(f, "{}", u8::from(*value)),
+            Self::Int(value) => write!(f, "{value}"),
         }
     }
+}
 
-    fn enabled(self) -> bool {
-        !matches!(self, Self::Bool(false) | Self::Int(0))
+/// Why a shader is not available or a hot reload failed.
+///
+/// ```
+/// use pragma_renderer_core::{ShaderError, ShaderLibrary};
+/// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+///
+/// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+/// let mut device = adapter.request_device(&Default::default())?;
+/// let missing = ShaderLibrary::new().create_module(&mut device, "game::water");
+/// assert_eq!(
+///     missing.unwrap_err().to_string(),
+///     "unknown shader module `game::water`",
+/// );
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ShaderError {
+    /// A name that is not `segment::segment…` of ASCII identifiers. Names become file paths, so
+    /// nothing else is accepted.
+    #[error("invalid shader name `{0}`")]
+    InvalidName(String),
+    /// No package has this module.
+    #[error("unknown shader module `{0}`")]
+    UnknownModule(String),
+    /// The module exists, but not compiled with these definitions: add the variant to the
+    /// package's `shaders.toml`.
+    #[error("shader `{root}` has no compiled variant with [{defs}]")]
+    #[non_exhaustive]
+    UnknownVariant {
+        /// The module with the entry points.
+        root: String,
+        /// The definitions asked for, as `NAME=value`.
+        defs: String,
+    },
+    /// The SPIR-V was compiled from another text of a module than the library has: build the
+    /// package again with `tools/shaders.py`.
+    #[error("the compiled shader `{root}` does not match the source of `{module}`: build it again")]
+    #[non_exhaustive]
+    Stale {
+        /// The module with the entry points.
+        root: String,
+        /// The module that changed.
+        module: String,
+    },
+    /// The device rejected the SPIR-V.
+    #[error("shader `{root}` was rejected: {message}")]
+    #[non_exhaustive]
+    Rejected {
+        /// The module with the entry points.
+        root: String,
+        /// The device's message.
+        message: String,
+    },
+    /// Hot reload: there is no executable `slangc` at this path.
+    #[error("no Slang compiler at `{path}`")]
+    #[non_exhaustive]
+    CompilerMissing {
+        /// The path that was tried.
+        path: String,
+    },
+    /// Hot reload: the compiler is not the pinned version.
+    #[error("the Slang compiler is version `{found}`, not {SLANG_VERSION}")]
+    #[non_exhaustive]
+    CompilerVersion {
+        /// What it reported.
+        found: String,
+    },
+    /// Hot reload: the compiler could not run to its end.
+    #[error("the Slang compiler failed: {reason}")]
+    #[non_exhaustive]
+    CompilerFailed {
+        /// Why: an I/O error, a timeout, a missing output.
+        reason: String,
+    },
+    /// Hot reload: the source has errors.
+    #[error("shader `{root}` does not compile:\n{diagnostics}")]
+    #[non_exhaustive]
+    Compile {
+        /// The module with the entry points.
+        root: String,
+        /// `slangc`'s messages with file, line and column; `pragma/lit.slang` is `pragma::lit`.
+        diagnostics: String,
+    },
+}
+
+/// The module `a::b` is the file `a/b.slang`, imported as `a.b`.
+pub(crate) fn check_name(name: &str) -> Result<(), ShaderError> {
+    if name.split("::").all(identifier) {
+        Ok(())
+    } else {
+        Err(ShaderError::InvalidName(name.to_owned()))
     }
 }
 
@@ -41,189 +149,210 @@ fn identifier(name: &str) -> bool {
             .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i != 0 && b.is_ascii_digit()))
 }
 
-use pragma_rhi::{Device, RhiError, ShaderModule, ShaderModuleDescriptor, ShaderSource};
+/// 64-bit FNV-1a, as in `tools/shaders.py`: finds accidental mismatches, nothing more.
+pub(crate) fn source_hash(source: &str) -> u64 {
+    source.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
 
-use crate::RenderError;
+/// A root module compiled with one set of definitions, in a [`ShaderPackage`].
+#[derive(Clone, Copy)]
+pub struct ShaderVariant {
+    root: &'static str,
+    defs: &'static [(&'static str, ShaderDef)],
+    imports: &'static [(&'static str, u64)],
+    spirv: &'static [u8],
+}
 
-/// Why a WGSL module failed to compose or to compile.
+impl fmt::Debug for ShaderVariant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ShaderVariant")
+            .field("root", &self.root)
+            .field("defs", &self.defs)
+            .field("bytes", &self.spirv.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Slang modules with the SPIR-V compiled from them: what a crate with shaders embeds, and adds
+/// to the library in [`RenderFeature::init`](crate::RenderFeature::init) with
+/// [`ShaderLibrary::add_package`].
+///
+/// `tools/shaders.py build` writes the package as `package.rs` next to the sources; the
+/// guide is `docs/shaders.md`. Include it with only this type in scope:
+///
+/// ```ignore
+/// use pragma_renderer_core::ShaderPackage;
+///
+/// static SHADERS: ShaderPackage = include!("../shaders/package.rs");
+/// ```
+///
+/// The functions below are what the generated file calls:
 ///
 /// ```
-/// use pragma_renderer_core::{ShaderError, ShaderLibrary};
+/// use pragma_renderer_core::{ShaderError, ShaderLibrary, ShaderPackage};
 ///
+/// static SHADERS: ShaderPackage = ShaderPackage::new(&[("game::noise", "// Slang\n")], &[]);
 /// let mut library = ShaderLibrary::new();
-/// library.add_module("game::a", "#import game::b\n")?;
-/// library.add_module("game::b", "#import game::a\n")?;
-/// assert!(matches!(library.compose("game::a"), Err(ShaderError::ImportCycle { .. })));
+/// library.add_package(&SHADERS)?;
+/// assert_eq!(library.source("game::noise"), Some("// Slang\n"));
 /// # Ok::<(), ShaderError>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum ShaderError {
-    /// An `#import` names a module that is not in the library.
-    #[error("{module}:{line}: unknown module `{name}`")]
-    #[non_exhaustive]
-    UnknownModule {
-        /// The importing module.
-        module: String,
-        /// The line of the `#import`.
-        line: u32,
-        /// The missing module.
-        name: String,
-    },
-    /// Modules import each other in a cycle.
-    #[error("import cycle through `{module}`")]
-    #[non_exhaustive]
-    ImportCycle {
-        /// A module of the cycle.
-        module: String,
-    },
-    /// A module name that is empty or contains whitespace.
-    #[error("invalid module name `{0}`")]
-    InvalidName(String),
-    /// Malformed or unbalanced conditional, invalid definition or incompatible comparison.
-    #[error("{module}:{line}: invalid shader directive {text}")]
-    #[non_exhaustive]
-    InvalidDirective {
-        /// Source module.
-        module: String,
-        /// One-based source line.
-        line: u32,
-        /// Directive text.
-        text: String,
-    },
-    /// A preprocessor directive this version does not support.
-    #[error("{module}:{line}: unsupported directive `{directive}`")]
-    #[non_exhaustive]
-    UnsupportedDirective {
-        /// The module.
-        module: String,
-        /// The line.
-        line: u32,
-        /// The directive.
-        directive: String,
-    },
-    /// naga rejected the composed source; the location is mapped back to the original module
-    /// and line through the source map.
-    #[error("{}: {message}", .module.as_ref().map(|m| format!("{m}:{}:{}", .line, .column)).unwrap_or_else(|| "shader".to_owned()))]
-    #[non_exhaustive]
-    Compile {
-        /// The module the error is in, when naga gave a location.
-        module: Option<String>,
-        /// The line in that module (1-based; 0 without a location).
-        line: u32,
-        /// The column (1-based; 0 without a location).
-        column: u32,
-        /// naga's message.
-        message: String,
-    },
+#[derive(Debug, Clone, Copy)]
+pub struct ShaderPackage {
+    modules: &'static [(&'static str, &'static str)],
+    variants: &'static [ShaderVariant],
 }
 
-/// Where each line of a composed source came from.
+impl ShaderPackage {
+    /// Modules by name with their source, and the compiled variants of those with entry points.
+    #[must_use]
+    pub const fn new(
+        modules: &'static [(&'static str, &'static str)],
+        variants: &'static [ShaderVariant],
+    ) -> Self {
+        Self { modules, variants }
+    }
+
+    /// `root` compiled with `defs`. `imports` lists every module the SPIR-V was compiled from,
+    /// `root` included, with the FNV-1a hash of its source.
+    #[must_use]
+    pub const fn variant(
+        root: &'static str,
+        defs: &'static [(&'static str, ShaderDef)],
+        imports: &'static [(&'static str, u64)],
+        spirv: &'static [u8],
+    ) -> ShaderVariant {
+        ShaderVariant {
+            root,
+            defs,
+            imports,
+            spirv,
+        }
+    }
+
+    /// A [`ShaderDef::Bool`] in a variant's definitions.
+    #[must_use]
+    pub const fn flag(value: bool) -> ShaderDef {
+        ShaderDef::Bool(value)
+    }
+
+    /// A [`ShaderDef::Int`] in a variant's definitions.
+    #[must_use]
+    pub const fn int(value: i32) -> ShaderDef {
+        ShaderDef::Int(value)
+    }
+
+    /// The names of the modules.
+    pub fn modules(&self) -> impl Iterator<Item = &'static str> {
+        self.modules.iter().map(|&(name, _)| name)
+    }
+
+    /// The compiled variants: the module with the entry points, the definitions, the SPIR-V.
+    pub fn variants(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            &'static str,
+            &'static [(&'static str, ShaderDef)],
+            &'static [u8],
+        ),
+    > {
+        self.variants.iter().map(|v| (v.root, v.defs, v.spirv))
+    }
+}
+
+/// The renderer's own modules: `pragma::view`, `pragma::fullscreen`, `pragma::color` for other
+/// shaders to import, `pragma::output` and `pragma::mips` with entry points. Every
+/// [`ShaderLibrary`] starts with them.
+///
+/// ```
+/// assert!(pragma_renderer_core::SHADERS.modules().any(|name| name == "pragma::view"));
+/// ```
+pub static SHADERS: ShaderPackage = include!("../shaders/package.rs");
+
+/// Definitions sorted by name: a variant's key.
+pub(crate) type Defs = Vec<(String, ShaderDef)>;
+
+/// Sorts `defs` by name.
+///
+/// # Errors
+///
+/// [`RenderError::Invalid`] for a name given twice, [`ShaderError::InvalidName`].
+pub(crate) fn sorted_defs(defs: &[(&str, ShaderDef)]) -> Result<Defs, RenderError> {
+    let mut sorted: Defs = defs.iter().map(|&(n, v)| (n.to_owned(), v)).collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    if let Some((name, _)) = sorted.iter().find(|(name, _)| !identifier(name)) {
+        return Err(ShaderError::InvalidName(name.clone()).into());
+    }
+    if sorted.windows(2).any(|p| matches!(p, [a, b] if a.0 == b.0)) {
+        return Err(RenderError::invalid("shader", "duplicate definition"));
+    }
+    Ok(sorted)
+}
+
+/// A compiled variant in the library.
+#[derive(Clone)]
+pub(crate) struct Compiled {
+    pub(crate) root: String,
+    pub(crate) defs: Defs,
+    /// Every module it was compiled from, `root` included, with its source's hash.
+    pub(crate) imports: Vec<(String, u64)>,
+    pub(crate) spirv: Arc<[u32]>,
+}
+
+impl fmt::Debug for Compiled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Compiled")
+            .field("root", &self.root)
+            .field("defs", &self.defs)
+            .field("words", &self.spirv.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Compiled {
+    pub(crate) fn includes(&self, module: &str) -> bool {
+        self.imports.iter().any(|(name, _)| name == module)
+    }
+}
+
+/// SPIR-V words from the bytes of a file.
+pub(crate) fn words(bytes: &[u8]) -> Option<Arc<[u32]>> {
+    let (words, rest) = bytes.as_chunks::<4>();
+    let words: Arc<[u32]> = words.iter().map(|word| u32::from_le_bytes(*word)).collect();
+    (rest.is_empty() && words.first() == Some(&0x0723_0203)).then_some(words)
+}
+
+/// Shader modules by name: the Slang sources, which module depends on which, and the SPIR-V
+/// compiled from them ahead of time (DECISIONS.md #66).
+///
+/// A module `pragma::view` is the file `pragma/view.slang`, imported as `import pragma.view;`.
+/// Modules with entry points have compiled variants, one for each set of [`ShaderDef`]s in the
+/// package's `shaders.toml`. The library never compiles by itself: with the cargo feature
+/// `hot-reload`, `Renderer::reload_shader_module` runs a developer's `slangc`.
 ///
 /// ```
 /// use pragma_renderer_core::ShaderLibrary;
-///
-/// let mut library = ShaderLibrary::new();
-/// library.add_module("game::util", "fn one() -> f32 { return 1.0; }\n")?;
-/// library.add_module("game::main", "#import game::util\nfn two() -> f32 { return one() + one(); }\n")?;
-/// let composed = library.compose("game::main")?;
-/// // Line 1 is `one`, line 2 the import's (blank) line, line 3 `two`.
-/// assert_eq!(composed.map().locate(3), Some(("game::main", 2)));
-/// assert_eq!(composed.map().locate(1), Some(("game::util", 1)));
-/// # Ok::<(), pragma_renderer_core::ShaderError>(())
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SourceMap {
-    /// Per composed line (0-based): the module's index into `modules` and its 1-based line.
-    lines: Vec<(u32, u32)>,
-    modules: Vec<String>,
-}
-
-impl SourceMap {
-    pub(crate) fn includes(&self, name: &str) -> bool {
-        self.modules.iter().any(|m| m == name)
-    }
-    /// The module and its 1-based line of the composed source's 1-based `line`.
-    #[must_use]
-    pub fn locate(&self, line: u32) -> Option<(&str, u32)> {
-        let &(module, original) = self.lines.get(line.checked_sub(1)? as usize)?;
-        Some((self.modules.get(module as usize)?.as_str(), original))
-    }
-}
-
-/// A composed WGSL source and its source map.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ComposedShader {
-    source: String,
-    map: SourceMap,
-}
-
-impl ComposedShader {
-    /// The WGSL source: every imported module once, dependencies first.
-    #[must_use]
-    pub fn source(&self) -> &str {
-        &self.source
-    }
-
-    /// The source map.
-    #[must_use]
-    pub const fn map(&self) -> &SourceMap {
-        &self.map
-    }
-}
-
-/// The built-in module `pragma::view`: the frame and view uniform of bind group 0
-/// (DECISIONS.md #17). Every positioned value in it is camera-relative (DECISIONS.md #29).
-pub const VIEW_MODULE: &str = "// The frame and view uniform, bind group 0 (DECISIONS.md #17).
-struct View {
-    // Camera-relative: world positions minus the view's origin, in f32.
-    view_proj: mat4x4<f32>,
-    inverse_view_proj: mat4x4<f32>,
-    view: mat4x4<f32>,
-    projection: mat4x4<f32>,
-    // x, y, width, height of the viewport in pixels.
-    viewport: vec4<f32>,
-    // Seconds since the start, from FrameInput.
-    time: f32,
-    // Seconds since the previous frame.
-    delta: f32,
-    // Scene luminance (nits) to display value.
-    exposure: f32,
-    // FrameInput's frame index (low 32 bits).
-    frame: u32,
-}
-
-@group(0) @binding(0) var<uniform> view: View;
-";
-
-/// The built-in module `pragma::fullscreen`: a fullscreen triangle from the vertex index.
-pub const FULLSCREEN_MODULE: &str =
-    "// A triangle covering the viewport: draw(0..3, 0..1) without vertex buffers.
-fn fullscreen_position(vertex: u32) -> vec4<f32> {
-    let uv = vec2<f32>(f32((vertex << 1u) & 2u), f32(vertex & 2u));
-    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
-}
-";
-
-/// WGSL modules by name, composed by `#import` (DECISIONS.md #16).
-///
-/// A module is WGSL text whose lines `#import name` pull in other modules — each at most once,
-/// dependencies first — so features share structs and functions (`pragma::view`) instead of
-/// copying them. Composition keeps a [`SourceMap`], so a compile error from `pragma_rhi`'s naga
-/// names the original module and line. Defines, conditionals and hot reload join in M2.
-///
-/// ```
-/// use pragma_renderer_core::ShaderLibrary;
+/// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
 ///
 /// let library = ShaderLibrary::new();
-/// let composed = library.compose("pragma::view")?;
-/// assert!(composed.source().contains("var<uniform> view: View"));
-/// # Ok::<(), pragma_renderer_core::ShaderError>(())
+/// assert!(library.source("pragma::view").is_some_and(|s| s.contains("struct View")));
+///
+/// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+/// let mut device = adapter.request_device(&Default::default())?;
+/// let module = library.create_module(&mut device, "pragma::output")?;
+/// device.destroy_shader_module(module)?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone)]
 pub struct ShaderLibrary {
-    overrides: std::collections::HashSet<String>,
-    modules: HashMap<String, String>,
+    modules: HashMap<String, Cow<'static, str>>,
+    variants: Vec<Compiled>,
+    /// Modules replaced by a reload: packages added again (a feature's retry, a new device) do
+    /// not bring the old text and SPIR-V back.
+    overrides: HashSet<String>,
 }
 
 impl Default for ShaderLibrary {
@@ -233,42 +362,81 @@ impl Default for ShaderLibrary {
 }
 
 impl ShaderLibrary {
-    pub(crate) fn override_module(&mut self, name: &str, source: &str) -> Result<(), ShaderError> {
-        self.overrides.remove(name);
-        self.add_module(name, source)?;
-        self.overrides.insert(name.to_owned());
-        Ok(())
-    }
-
-    /// A library with the built-in modules ([`VIEW_MODULE`] as `pragma::view`,
-    /// [`FULLSCREEN_MODULE`] as `pragma::fullscreen`).
+    /// A library with the renderer's own modules ([`SHADERS`]).
     #[must_use]
     pub fn new() -> Self {
-        let mut modules = HashMap::new();
-        modules.insert("pragma::view".to_owned(), VIEW_MODULE.to_owned());
-        modules.insert(
-            "pragma::fullscreen".to_owned(),
-            FULLSCREEN_MODULE.to_owned(),
-        );
-        Self {
-            modules,
-            overrides: Default::default(),
-        }
+        let mut library = Self {
+            modules: HashMap::new(),
+            variants: Vec::new(),
+            overrides: HashSet::new(),
+        };
+        // The committed package is valid: `built_in_modules_are_complete` tests it. Were it not,
+        // `create_module` would report the missing module.
+        let _ = library.add_package(&SHADERS);
+        library
     }
 
-    /// Adds or replaces module `name`.
+    /// Adds or replaces the modules and variants of `package`, all or none.
+    ///
+    /// Add the packages it imports from too (`pragma_renderer_3d::SHADERS` for its modules); the
+    /// order does not matter. A module that a hot reload replaced keeps its new text and SPIR-V.
     ///
     /// # Errors
     ///
-    /// [`ShaderError::InvalidName`] for an empty name or one with whitespace.
-    pub fn add_module(&mut self, name: &str, source: &str) -> Result<(), ShaderError> {
-        if name.is_empty() || name.chars().any(char::is_whitespace) {
-            return Err(ShaderError::InvalidName(name.to_owned()));
+    /// [`ShaderError::InvalidName`]; [`ShaderError::Rejected`] for bytes that are not SPIR-V.
+    pub fn add_package(&mut self, package: &ShaderPackage) -> Result<(), ShaderError> {
+        for name in package.modules() {
+            check_name(name)?;
         }
-        if !self.overrides.contains(name) {
-            self.modules.insert(name.to_owned(), source.to_owned());
+        let mut compiled = Vec::with_capacity(package.variants.len());
+        for variant in package.variants {
+            check_name(variant.root)?;
+            let mut defs: Defs = Vec::with_capacity(variant.defs.len());
+            for &(name, value) in variant.defs {
+                if !identifier(name) {
+                    return Err(ShaderError::InvalidName(name.to_owned()));
+                }
+                defs.push((name.to_owned(), value));
+            }
+            defs.sort_by(|a, b| a.0.cmp(&b.0));
+            compiled.push(Compiled {
+                root: variant.root.to_owned(),
+                defs,
+                imports: variant
+                    .imports
+                    .iter()
+                    .map(|&(name, hash)| (name.to_owned(), hash))
+                    .collect(),
+                spirv: words(variant.spirv).ok_or_else(|| ShaderError::Rejected {
+                    root: variant.root.to_owned(),
+                    message: "not a SPIR-V module".to_owned(),
+                })?,
+            });
+        }
+        for &(name, source) in package.modules {
+            if !self.overrides.contains(name) {
+                self.modules.insert(name.to_owned(), Cow::Borrowed(source));
+            }
+        }
+        for new in compiled {
+            let reloaded = self.overrides.iter().any(|name| new.includes(name));
+            match self.position(&new.root, &new.defs) {
+                Some(_) if reloaded => {}
+                Some(at) => {
+                    if let Some(old) = self.variants.get_mut(at) {
+                        *old = new;
+                    }
+                }
+                None => self.variants.push(new),
+            }
         }
         Ok(())
+    }
+
+    fn position(&self, root: &str, defs: &[(String, ShaderDef)]) -> Option<usize> {
+        self.variants
+            .iter()
+            .position(|v| v.root == root && v.defs == defs)
     }
 
     /// Whether module `name` exists.
@@ -277,64 +445,33 @@ impl ShaderLibrary {
         self.modules.contains_key(name)
     }
 
-    /// Composes module `name` with everything it imports.
-    ///
-    /// # Errors
-    ///
-    /// [`ShaderError::UnknownModule`], [`ShaderError::ImportCycle`],
-    /// [`ShaderError::UnsupportedDirective`].
-    pub fn compose(&self, name: &str) -> Result<ComposedShader, ShaderError> {
-        self.compose_with(name, &[])
+    /// The Slang source of module `name`: the package's, or a hot reload's.
+    #[must_use]
+    pub fn source(&self, name: &str) -> Option<&str> {
+        self.modules.get(name).map(|source| &**source)
     }
 
-    /// Composes with initial definitions. Imports share definitions in source order.
-    /// `#define NAME [true|false|integer]` defaults to true. Use `#ifdef NAME`
-    /// for presence and `#if NAME` for truth (undefined is false). Comparisons
-    /// support `==` and `!=` with a literal of the same type. Each module must
-    /// balance its own `#if`, optional `#else` and `#endif`.
-    ///
-    /// # Errors
-    /// Returns [`ShaderError`] for invalid names, directives, cycles or missing imports.
-    pub fn compose_with(
-        &self,
-        name: &str,
-        defs: &[(&str, ShaderDef)],
-    ) -> Result<ComposedShader, ShaderError> {
-        let mut definitions = HashMap::new();
-        for &(key, value) in defs {
-            if !identifier(key) {
-                return Err(ShaderError::InvalidName(key.to_owned()));
-            }
-            definitions.insert(key.to_owned(), value);
-        }
-        let mut composer = Composer {
-            definitions,
-            library: self,
-            done: Vec::new(),
-            active: Vec::new(),
-            out: ComposedShader {
-                source: String::new(),
-                map: SourceMap::default(),
-            },
-        };
-        if !self.modules.contains_key(name) {
-            return Err(ShaderError::UnknownModule {
-                module: "<root>".to_owned(),
-                line: 0,
-                name: name.to_owned(),
-            });
-        }
-        composer.visit(name)?;
-        Ok(composer.out)
+    /// Whether `root` is compiled with exactly `defs`, in any order.
+    #[must_use]
+    pub fn has_variant(&self, root: &str, defs: &[(&str, ShaderDef)]) -> bool {
+        sorted_defs(defs).is_ok_and(|defs| self.position(root, &defs).is_some())
     }
 
-    /// Composes module `name` and creates a `pragma_rhi` shader module from it; naga's errors
-    /// are mapped to the original module and line.
+    /// The modules that `root` (compiled without definitions) consists of, itself included.
+    /// Empty for a module without entry points.
+    pub fn dependencies(&self, root: &str) -> impl Iterator<Item = &str> {
+        self.position(root, &[])
+            .and_then(|at| self.variants.get(at))
+            .into_iter()
+            .flat_map(|v| v.imports.iter().map(|(name, _)| name.as_str()))
+    }
+
+    /// Creates the device's shader module of `name`, compiled without definitions.
     ///
     /// # Errors
     ///
-    /// [`RenderError::Shader`] for composition and compile errors, [`RenderError::Rhi`] for
-    /// the device's other errors.
+    /// [`RenderError::Shader`] when it is unknown, does not match the sources in the library or
+    /// is rejected; [`RenderError::Rhi`] for the device's other errors.
     pub fn create_module(
         &self,
         device: &mut Device,
@@ -343,169 +480,142 @@ impl ShaderLibrary {
         self.create_module_with(device, name, &[])
     }
 
-    /// Compiles a variant with the definitions of [`Self::compose_with`].
+    /// Creates the device's shader module of the variant of `name` with `defs`.
     ///
     /// # Errors
-    /// Like [`Self::create_module`], including original source locations.
+    ///
+    /// As [`Self::create_module`]; [`ShaderError::UnknownVariant`] for definitions that are not
+    /// in the package's list.
     pub fn create_module_with(
         &self,
         device: &mut Device,
         name: &str,
         defs: &[(&str, ShaderDef)],
     ) -> Result<ShaderModule, RenderError> {
-        let composed = self.compose_with(name, defs)?;
+        let defs = sorted_defs(defs)?;
+        self.create_variant(device, name, &defs)
+    }
+
+    pub(crate) fn create_variant(
+        &self,
+        device: &mut Device,
+        root: &str,
+        defs: &[(String, ShaderDef)],
+    ) -> Result<ShaderModule, RenderError> {
+        if !self.contains(root) {
+            return Err(ShaderError::UnknownModule(root.to_owned()).into());
+        }
+        let Some(variant) = self
+            .position(root, defs)
+            .and_then(|at| self.variants.get(at))
+        else {
+            let defs: Vec<_> = defs.iter().map(|(n, v)| format!("{n}={v}")).collect();
+            return Err(ShaderError::UnknownVariant {
+                root: root.to_owned(),
+                defs: defs.join(", "),
+            }
+            .into());
+        };
+        for (module, hash) in &variant.imports {
+            let source = self
+                .source(module)
+                .ok_or_else(|| ShaderError::UnknownModule(module.clone()))?;
+            if source_hash(source) != *hash {
+                return Err(ShaderError::Stale {
+                    root: root.to_owned(),
+                    module: module.clone(),
+                }
+                .into());
+            }
+        }
         device
             .create_shader_module(&ShaderModuleDescriptor {
-                label: Some(name),
-                source: ShaderSource::Wgsl(composed.source()),
+                label: Some(root),
+                source: ShaderSource::SpirV(&variant.spirv),
             })
             .map_err(|err| match err {
-                RhiError::Shader {
-                    message, location, ..
-                } => {
-                    let located = location.and_then(|l| {
-                        composed
-                            .map()
-                            .locate(l.line)
-                            .map(|(module, line)| (module.to_owned(), line, l.column))
-                    });
-                    let (module, line, column) = match located {
-                        Some((module, line, column)) => (Some(module), line, column),
-                        None => (None, 0, 0),
-                    };
-                    RenderError::Shader(ShaderError::Compile {
-                        module,
-                        line,
-                        column,
-                        message,
-                    })
+                RhiError::Shader { message, .. } => ShaderError::Rejected {
+                    root: root.to_owned(),
+                    message,
                 }
-                other => RenderError::Rhi(other),
+                .into(),
+                other => other.into(),
             })
     }
 }
 
-struct Composer<'a> {
-    definitions: HashMap<String, ShaderDef>,
-    library: &'a ShaderLibrary,
-    done: Vec<&'a str>,
-    active: Vec<&'a str>,
-    out: ComposedShader,
+/// What a hot reload needs of the library.
+#[cfg(feature = "hot-reload")]
+impl ShaderLibrary {
+    /// The variants compiled from module `name`.
+    pub(crate) fn dependents(&self, name: &str) -> impl Iterator<Item = &Compiled> {
+        self.variants.iter().filter(move |v| v.includes(name))
+    }
+
+    pub(crate) fn sources(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.modules.iter().map(|(n, s)| (n.as_str(), &**s))
+    }
+
+    /// Replaces the text of module `name`; its dependents are stale until [`Self::install`].
+    pub(crate) fn override_module(&mut self, name: &str, source: &str) {
+        self.modules
+            .insert(name.to_owned(), Cow::Owned(source.to_owned()));
+        self.overrides.insert(name.to_owned());
+    }
+
+    pub(crate) fn install(&mut self, compiled: Vec<Compiled>) {
+        for new in compiled {
+            if let Some(at) = self.position(&new.root, &new.defs)
+                && let Some(old) = self.variants.get_mut(at)
+            {
+                *old = new;
+            }
+        }
+    }
 }
 
-impl<'a> Composer<'a> {
-    fn visit(&mut self, name: &str) -> Result<(), ShaderError> {
-        let Some((key, source)) = self.library.modules.get_key_value(name) else {
-            return Err(ShaderError::UnknownModule {
-                module: self.active.last().copied().unwrap_or("<root>").to_owned(),
-                line: 0,
-                name: name.to_owned(),
-            });
-        };
-        if self.done.contains(&key.as_str()) {
-            return Ok(());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn built_in_modules_are_complete() {
+        let mut library = ShaderLibrary::new();
+        assert_eq!(library.add_package(&SHADERS), Ok(()));
+        for name in SHADERS.modules() {
+            assert!(library.contains(name), "{name}");
         }
-        if self.active.contains(&key.as_str()) {
-            return Err(ShaderError::ImportCycle {
-                module: key.clone(),
-            });
+        assert_eq!(library.variants.len(), SHADERS.variants.len());
+        let mut dependencies: Vec<_> = library.dependencies("pragma::output").collect();
+        dependencies.sort_unstable();
+        assert_eq!(
+            dependencies,
+            ["pragma::fullscreen", "pragma::output", "pragma::view"]
+        );
+        assert_eq!(library.dependencies("pragma::view").count(), 0);
+    }
+
+    #[test]
+    fn names_are_paths_of_identifiers() {
+        for name in ["a", "pragma::view", "_x::y2"] {
+            assert_eq!(check_name(name), Ok(()));
         }
-        self.active.push(key);
-        let mut branches = Vec::new();
-        let mut enabled = true;
-        let mut lines = Vec::new();
-        for (number, line) in (1u32..).zip(source.lines()) {
-            let text = line.trim();
-            if !text.starts_with('#') {
-                lines.push(if enabled { line } else { "" });
-                continue;
-            }
-            lines.push("");
-            let invalid = || ShaderError::InvalidDirective {
-                module: key.clone(),
-                line: number,
-                text: text.to_owned(),
-            };
-            let mut words = text.split_whitespace();
-            let directive = words.next().unwrap_or("#");
-            let args = words.collect::<Vec<_>>();
-            match (directive, args.as_slice()) {
-                ("#if" | "#ifdef", [symbol, ..]) if identifier(symbol) => {
-                    let value = self.definitions.get(*symbol).copied();
-                    let take = match (directive, args.as_slice()) {
-                        ("#ifdef", [_]) => value.is_some(),
-                        ("#if", [_]) => value.is_some_and(ShaderDef::enabled),
-                        ("#if", [_, op @ ("==" | "!="), literal]) => {
-                            let expected = ShaderDef::parse(literal).ok_or_else(invalid)?;
-                            if enabled
-                                && value.is_some_and(|v| {
-                                    std::mem::discriminant(&v) != std::mem::discriminant(&expected)
-                                })
-                            {
-                                return Err(invalid());
-                            }
-                            value.is_some_and(|v| (v == expected) == (*op == "=="))
-                        }
-                        _ => return Err(invalid()),
-                    };
-                    branches.push((enabled, false, number));
-                    enabled &= take;
-                }
-                ("#else", []) => {
-                    let (parent, seen, _) = branches.last_mut().ok_or_else(invalid)?;
-                    if *seen {
-                        return Err(invalid());
-                    }
-                    *seen = true;
-                    enabled = *parent && !enabled;
-                }
-                ("#endif", []) => enabled = branches.pop().ok_or_else(invalid)?.0,
-                ("#if" | "#ifdef" | "#else" | "#endif", _) => return Err(invalid()),
-                _ if !enabled => (),
-                ("#define", [symbol, ..]) if identifier(symbol) => {
-                    let value = match args.as_slice() {
-                        [_] => ShaderDef::Bool(true),
-                        [_, literal] => ShaderDef::parse(literal).ok_or_else(invalid)?,
-                        _ => return Err(invalid()),
-                    };
-                    self.definitions.insert((*symbol).to_owned(), value);
-                }
-                ("#import", [target]) => {
-                    if !self.library.modules.contains_key(*target) {
-                        return Err(ShaderError::UnknownModule {
-                            module: key.clone(),
-                            line: number,
-                            name: (*target).to_owned(),
-                        });
-                    }
-                    self.visit(target)?;
-                }
-                ("#define" | "#import", _) => return Err(invalid()),
-                _ => {
-                    return Err(ShaderError::UnsupportedDirective {
-                        module: key.clone(),
-                        line: number,
-                        directive: directive.to_owned(),
-                    });
-                }
-            }
+        for name in [
+            "", "::", "a::", "a b", "../a", "a/b", "a::..::b", "2a", "a:b", "ä", "a;b", "a\nb",
+        ] {
+            assert_eq!(
+                check_name(name),
+                Err(ShaderError::InvalidName(name.to_owned()))
+            );
         }
-        if let Some((_, _, line)) = branches.pop() {
-            return Err(ShaderError::InvalidDirective {
-                module: key.clone(),
-                line,
-                text: "missing #endif".to_owned(),
-            });
-        }
-        let module_index = u32::try_from(self.out.map.modules.len()).unwrap_or(u32::MAX);
-        self.out.map.modules.push(key.clone());
-        for (number, line) in (1u32..).zip(lines) {
-            self.out.source.push_str(line);
-            self.out.source.push('\n');
-            self.out.map.lines.push((module_index, number));
-        }
-        self.active.pop();
-        self.done.push(key);
-        Ok(())
+    }
+
+    #[test]
+    fn spirv_bytes_are_checked() {
+        let good = [3, 2, 0x23, 7, 1, 0, 0, 0];
+        assert_eq!(words(&good).as_deref(), Some(&[0x0723_0203, 1][..]));
+        assert!(words(&good[..7]).is_none());
+        assert!(words(b"@fragment").is_none());
+        assert!(words(&[]).is_none());
     }
 }

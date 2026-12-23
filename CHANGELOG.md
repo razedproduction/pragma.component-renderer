@@ -14,11 +14,23 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   registered dependents as a batch while keeping working pipelines on failure.
 - Record and replay versioned frame streams with application payloads, resource
   hashes, completion events, range selection and prewarm lists.
-- Compose and compile WGSL variants with typed definitions, conditional imports
-  and source locations preserved across inactive branches.
+- Shaders as Slang modules with committed SPIR-V and a manifest of hashes;
+  `ShaderPackage` for the shaders of extensions; `tools/shaders.py` builds and checks
+  both with a pinned `slangc`. `docs/shaders.md` documents the stable modules.
+- `object_record` and `OBJECT_RECORD_SIZE` in `pragma_renderer_3d`: draw meshes from
+  another feature with the accessors of `pragma.draw3d`. Example `custom_shader`.
+- `PipelineCache::startup_with` for a variant, `Renderer::shaders`, `SHADERS` in the
+  core, 2D and 3D crates, and the feature `hot-reload` with `SlangCompiler`.
 
 ### Changed
 
+- **Breaking: shaders are SPIR-V built from Slang.** `ShaderLibrary` takes
+  `ShaderPackage`s through `add_package`; `add_module`, `compose`, `compose_with`,
+  `ComposedShader`, `SourceMap`, `VIEW_MODULE` and `FULLSCREEN_MODULE` are gone, and
+  variants come from a fixed list. `ShaderError` has new variants and is non-exhaustive.
+  `Renderer::reload_shader_module` needs the feature `hot-reload` and a `SlangCompiler`.
+  A replay of a stream with shader reloads needs Slang sources in it.
+- `pragma_rhi` comes from a pinned git revision until its 2.0 (decision #65).
 - **Breaking for custom GPU consumers.** `GpuMesh` now references ranges of
   shared pages. Respect offsets, stride, position decoding and packed attributes.
   Static strides are 20 or 28 bytes. Skin data adds 12 bytes. Upload remaps
@@ -29,6 +41,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Fixed
 
+- A transient graph texture that is only copied gets a usage that allows a view: the
+  newer RHI refuses one otherwise, and `PassContext::texture` promises it.
 - Sample the flat normal as linear data and use a magenta checker for failed textures.
 - Replace nested outline shader loops with one bounded traversal to avoid a WARP
   readback stall at the full-size viewport resize.

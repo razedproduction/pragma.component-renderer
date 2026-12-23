@@ -23,8 +23,9 @@
 //!   with dynamic offsets (DECISIONS.md #17).
 //! - **Assets**: [`MeshId`], [`TextureId`], [`MaterialId`]; validated [`MeshData`] and
 //!   [`ImageData`]; uploads; fallback textures (architecture §11).
-//! - **Shaders** ([`ShaderLibrary`]): WGSL modules composed by `#import`, with a source map
-//!   for compile errors (DECISIONS.md #16; defines, conditionals and hot reload come in M2).
+//! - **Shaders** ([`ShaderLibrary`]): Slang modules shipped with the SPIR-V compiled from them
+//!   ([`ShaderPackage`]); no compiler at run time. With the cargo feature `hot-reload`,
+//!   `Renderer::reload_shader_module` runs a developer's `slangc` (DECISIONS.md #66, #67).
 //! - **Views on render textures** ([`RenderTarget::Texture`],
 //!   [`SceneCommands::add_render_texture`]): texture assets that views render into before every
 //!   surface — the editor's viewport panels (DECISIONS.md #57).
@@ -76,6 +77,10 @@ mod renderer;
 mod replay;
 pub use replay::{FrameRecorder, RecordedFrame, ReplayEvent};
 mod shader;
+#[cfg(feature = "hot-reload")]
+mod slangc;
+#[cfg(feature = "hot-reload")]
+pub use slangc::SlangCompiler;
 mod view;
 
 pub use assets::{
@@ -108,8 +113,7 @@ pub use renderer::{
     SCENE_DEPTH_FORMAT, SurfaceDesc,
 };
 pub use shader::{
-    ComposedShader, FULLSCREEN_MODULE, ShaderDef, ShaderError, ShaderLibrary, SourceMap,
-    VIEW_MODULE,
+    SHADERS, SLANG_VERSION, ShaderDef, ShaderError, ShaderLibrary, ShaderPackage, ShaderVariant,
 };
 pub use view::{RenderTarget, VIEW_UNIFORM_SIZE, ViewDesc, ViewIndex};
 

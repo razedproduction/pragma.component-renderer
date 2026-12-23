@@ -65,7 +65,8 @@ with one and four workers and with asynchronous jobs.
 
 ### Reusing frame storage
 
-The renderer uses `pragma_rhi` 1.2.0 from crates.io. Call `Renderer::render_into`
+The renderer uses `pragma_rhi` from a pinned git revision until its 2.0 is published
+(DECISIONS #65). Call `Renderer::render_into`
 with an existing report to reuse its storage. The normal test suite checks a
 warmed null frame with one offscreen clear on 1 and 4 workers. Run
 `cargo test --locked -p pragma_renderer_core --test alloc -- --nocapture`
@@ -78,6 +79,14 @@ Attach four joint slots and weights per vertex with `MeshData::with_skin`. Send
 `Scene3dCommands::set_joint_palette` for each instance when its pose changes.
 The [draw layout](docs/architecture.md#current-pose-skinning) covers spaces,
 limits and recovery. The sibling engine exercises this path in `tests/choreia`.
+
+### Writing shaders
+
+Shaders are [Slang](https://shader-slang.org) modules, and the crates ship the compiled SPIR-V:
+building or running a game needs no shader compiler. `pragma.view`, `pragma.draw3d` and the other
+modules are there for your own shaders to import, and the renderer's tool builds those as well.
+[docs/shaders.md](docs/shaders.md) has the steps, the stable interface and hot reload;
+[custom_shader](crates/pragma_renderer/examples/custom_shader/main.rs) is a complete feature.
 
 ## Design at a glance
 

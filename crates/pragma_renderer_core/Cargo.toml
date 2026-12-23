@@ -12,6 +12,12 @@ categories.workspace = true
 # Unpublished until the API review (DECISIONS.md #4).
 publish = false
 
+[features]
+default = []
+# Development only: replace a shader while the application runs, with a developer's `slangc` as a
+# child process (DECISIONS.md #67). Without it the renderer has precompiled SPIR-V only.
+hot-reload = []
+
 [dependencies]
 half = { workspace = true }
 smallvec = { workspace = true }

@@ -1,0 +1,185 @@
+{
+  "compiler": {
+    "name": "slangc",
+    "version": "2026.24.2"
+  },
+  "arguments": [
+    "-target",
+    "spirv",
+    "-profile",
+    "spirv_1_5",
+    "-fvk-use-entrypoint-name",
+    "-warnings-as-errors",
+    "all"
+  ],
+  "modules": [
+    {
+      "name": "pragma::debug_lines",
+      "path": "pragma/debug_lines.slang",
+      "sha256": "2e52dd4acbda2298c6611e5cf798a38cb3aa56473f2fcc02dee4a01aa02cbbc8"
+    },
+    {
+      "name": "pragma::draw3d",
+      "path": "pragma/draw3d.slang",
+      "sha256": "448ad3f345c49dc0a4e73333427cd9edc8bfbcdc25ef8c44423b7a12b77cfe91"
+    },
+    {
+      "name": "pragma::fullscreen",
+      "sha256": "eb43dc966ad6960202a221f1d9ed65f08d278b73e14216ae313824d5e0c5aeb9"
+    },
+    {
+      "name": "pragma::grid",
+      "path": "pragma/grid.slang",
+      "sha256": "9f5490e076adc097952a0da1a115e3d103a2b7d0b96e6d71c055e0e0227bcf00"
+    },
+    {
+      "name": "pragma::lit",
+      "path": "pragma/lit.slang",
+      "sha256": "97769f07f506733c2202df7b73b34973ab6bc78f654fd36650af2116a473c06b"
+    },
+    {
+      "name": "pragma::object_id_view",
+      "path": "pragma/object_id_view.slang",
+      "sha256": "99bb36a13e9c97d91ae858b2e73c27fafd63c8fcb5cbc0d1e96ea8d9d05a2851"
+    },
+    {
+      "name": "pragma::outline",
+      "path": "pragma/outline.slang",
+      "sha256": "eea340ce780332d2c603b5af1c4213dd9c014679a77b2685a6c30e5a93b879d2"
+    },
+    {
+      "name": "pragma::scene3d",
+      "path": "pragma/scene3d.slang",
+      "sha256": "c44bd9d0828e1c2a01920ffe37af522a5bac5c833fa67c2ac216540610d1fc1c"
+    },
+    {
+      "name": "pragma::sky",
+      "path": "pragma/sky.slang",
+      "sha256": "f2be741efe81e04c3676d4219c3731fcd0554553184943d59d1f4f7bb13f342f"
+    },
+    {
+      "name": "pragma::view",
+      "sha256": "b6278f2ca347c9afbbd6acf61a034ede3e664c93e8723162013cf69b46e672f2"
+    },
+    {
+      "name": "pragma::wire",
+      "path": "pragma/wire.slang",
+      "sha256": "72ac3f1e86fa6c75b0e637ffa346b139e0ea518238d00f8c0b906d2bd2ba9b8a"
+    }
+  ],
+  "variants": [
+    {
+      "root": "pragma::debug_lines",
+      "defs": {},
+      "modules": [
+        "pragma::debug_lines",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.debug_lines.spv",
+      "sha256": "2db3daa68dfb9207b2f0e31dc63287ab1630bc1b59e5fbe1a2d3c99067261e76"
+    },
+    {
+      "root": "pragma::grid",
+      "defs": {},
+      "modules": [
+        "pragma::fullscreen",
+        "pragma::grid",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.grid.spv",
+      "sha256": "bf872ef7be03dd5e9b77589246d8428c0a8a56554b950fb08d1eb2aff9d10cc6"
+    },
+    {
+      "root": "pragma::lit",
+      "defs": {},
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lit",
+        "pragma::scene3d",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment normals",
+        "fragment overdraw",
+        "fragment fs",
+        "fragment fs_ids"
+      ],
+      "file": "compiled/pragma.lit.spv",
+      "sha256": "a2db5bd61d76951fd0f97097d7b4fa6bfbe2a42d177ecc3c1b57269dde122411"
+    },
+    {
+      "root": "pragma::object_id_view",
+      "defs": {},
+      "modules": [
+        "pragma::fullscreen",
+        "pragma::object_id_view",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.object_id_view.spv",
+      "sha256": "9c347b39c7aaf9b951d65adef380caafe739664ee7fffc8b163fb76413d2223f"
+    },
+    {
+      "root": "pragma::outline",
+      "defs": {},
+      "modules": [
+        "pragma::fullscreen",
+        "pragma::outline",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.outline.spv",
+      "sha256": "c963ace6efde468210ed7761558f420d97731fed585c9a516522f67b9743986c"
+    },
+    {
+      "root": "pragma::sky",
+      "defs": {},
+      "modules": [
+        "pragma::fullscreen",
+        "pragma::scene3d",
+        "pragma::sky",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_ids"
+      ],
+      "file": "compiled/pragma.sky.spv",
+      "sha256": "ba2339df3485eab90c7fc485a805de22da6e60657c57dd7041af0012b0ce8040"
+    },
+    {
+      "root": "pragma::wire",
+      "defs": {},
+      "modules": [
+        "pragma::draw3d",
+        "pragma::view",
+        "pragma::wire"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment wire"
+      ],
+      "file": "compiled/pragma.wire.spv",
+      "sha256": "3f91f00024800276b30b692f4b802c731fdfbb63baf7b2e823e1c0dcb3832d89"
+    }
+  ]
+}

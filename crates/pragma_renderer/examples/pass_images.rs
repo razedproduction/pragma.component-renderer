@@ -1,0 +1,944 @@
+//! Every pass of the renderer on its own, as raw images for a comparison between two builds,
+//! two adapters or two providers (roadmap S8a).
+//!
+//! Each scene isolates one pass or shader variant: the lit pass over the four vertex layouts with
+//! and without object ids, the sky, the diagnostic views, the object-id view, outlines, debug
+//! lines, the grid, the output pass over split viewports, the eight UI fragment entries on an
+//! sRGB and a plain target. For a 3D scene both
+//! the HDR scene color (before exposure) and the displayed surface are written; object ids are
+//! read back through [`Renderer::pick`].
+//!
+//! ```text
+//! cargo run --release -p pragma_renderer --example pass_images -- --adapter lavapipe --out target/passes/new
+//! python tools/compare_passes.py target/passes/reference target/passes/new
+//! ```
+//!
+//! `--adapter any` takes the first GPU. Files are raw texels named
+//! `<scene>.<width>x<height>.<format>`; `picks.txt` holds the pick answers.
+// An example: small integer arithmetic, fixed arrays and pixel loops.
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::too_many_lines
+)]
+
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
+
+use pragma_renderer::core::FrameInput;
+use pragma_renderer::core::{
+    Criticality, ImageData, ImageFormat, InitContext, LargeTransform, LinearRgba, MaterialDesc,
+    MeshData, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderTarget,
+    Renderer, RendererDescriptor, SceneCommands, SurfaceDesc, ViewDesc, ViewIndex,
+};
+use pragma_renderer::d2::{
+    UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc, UiTextureFormat, UiVertex,
+};
+use pragma_renderer::d3::{
+    Background, Camera, DebugCommands, DebugDraw, DebugLines, DebugShape, DebugView,
+    DirectionalLight, Grid, Light, MeshInstance, Outline, OutlineCommands, Scene3d,
+    Scene3dCommands, SelectionOutline,
+};
+use pragma_renderer::pragma_math::{Affine3, DVec3, Quat, Rect, Vec2, Vec3};
+use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+use pragma_renderer::pragma_rhi::{
+    Adapter, Backend, Backends, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry, BindingResource, BindingType, BufferBinding, BufferBindingType,
+    BufferDescriptor, BufferUsages, Color, ColorTargetState, CommandEncoder, DeviceType, Extent3d,
+    FilterMode, FragmentState, IndexFormat, Instance, InstanceDescriptor, MultisampleState,
+    PipelineLayoutDescriptor, PrimitiveState, RenderPassColorAttachment, RenderPassDescriptor,
+    RenderPipelineDescriptor, SamplerBindingType, SamplerDescriptor, ShaderStages,
+    TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor, TextureFormat,
+    TextureSampleType, TextureUsages, TextureViewDescriptor, TextureViewDimension,
+    VertexBufferLayout, VertexState, VertexStepMode,
+};
+
+type Res<T> = Result<T, Box<dyn Error>>;
+
+const SIZE: (u32, u32) = (320, 240);
+
+/// Which vertex layouts a scene draws with.
+#[derive(Clone, Copy, PartialEq)]
+struct Layout {
+    wide: bool,
+    skinned: bool,
+}
+
+const LAYOUTS: [(&str, Layout); 4] = [
+    (
+        "compact",
+        Layout {
+            wide: false,
+            skinned: false,
+        },
+    ),
+    (
+        "wide",
+        Layout {
+            wide: true,
+            skinned: false,
+        },
+    ),
+    (
+        "skin",
+        Layout {
+            wide: false,
+            skinned: true,
+        },
+    ),
+    (
+        "skin_wide",
+        Layout {
+            wide: true,
+            skinned: true,
+        },
+    ),
+];
+
+/// A pseudo-random byte sequence (an LCG): the same on every build.
+fn noise(count: usize, seed: u32) -> Vec<u8> {
+    let mut state = seed;
+    (0..count)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+fn features() -> Vec<Box<dyn RenderFeature>> {
+    vec![
+        Box::new(Scene3d::new()),
+        Box::new(SelectionOutline::new()),
+        Box::new(DebugLines::new()),
+        Box::new(UiRenderer::new()),
+    ]
+}
+
+/// The mesh with the vertex layout of the scene: two joints blended along y.
+fn mesh(data: MeshData, layout: Layout) -> Res<MeshData> {
+    let data = if layout.wide {
+        data.with_tolerances(0.0, 0.0)
+    } else {
+        data
+    };
+    if !layout.skinned {
+        return Ok(data);
+    }
+    let (min, max) = data.bounds();
+    let weights = data
+        .positions()
+        .iter()
+        .map(|p| {
+            let t = ((p.y - min.y) / (max.y - min.y).max(1e-3)).clamp(0.0, 1.0);
+            [1.0 - t, t, 0.0, 0.0]
+        })
+        .collect::<Vec<_>>();
+    let joints = vec![[0u16, 1, 0, 0]; weights.len()];
+    Ok(data.with_skin(joints, weights)?)
+}
+
+/// Cubes, spheres and a textured slab with different materials and object ids.
+fn objects(commands: &mut SceneCommands, layout: Layout) -> Res<()> {
+    let cube = commands.add_mesh(mesh(MeshData::cube(1.2)?, layout)?);
+    let sphere = commands.add_mesh(mesh(MeshData::sphere(0.8, 32, 16)?, layout)?);
+    let slab = commands.add_mesh(mesh(MeshData::cuboid(Vec3::new(9.0, 0.3, 7.0))?, layout)?);
+    let mut texels = noise(32 * 32 * 4, 7);
+    for t in texels.as_chunks_mut::<4>().0 {
+        t[3] = 255;
+    }
+    let texture =
+        commands.add_texture(ImageData::new(ImageFormat::Rgba8UnormSrgb, 32, 32, texels)?);
+    let mut material = |base: LinearRgba, metallic, roughness, emissive, unlit, textured| {
+        commands.add_material(MaterialDesc {
+            base_color: base,
+            metallic,
+            roughness,
+            emissive,
+            unlit,
+            base_color_texture: if textured { Some(texture) } else { None },
+        })
+    };
+    let black = LinearRgba::BLACK;
+    let materials = [
+        material(
+            LinearRgba::rgb(0.8, 0.1, 0.1),
+            0.0,
+            0.5,
+            black,
+            false,
+            false,
+        ),
+        material(
+            LinearRgba::rgb(0.95, 0.7, 0.2),
+            1.0,
+            0.25,
+            black,
+            false,
+            false,
+        ),
+        material(
+            LinearRgba::rgb(0.2, 0.5, 0.9),
+            0.3,
+            0.0,
+            LinearRgba::rgb(900.0, 100.0, 4000.0),
+            false,
+            false,
+        ),
+        material(LinearRgba::rgb(0.3, 0.9, 0.4), 0.0, 1.0, black, true, true),
+        material(LinearRgba::WHITE, 0.1, 0.8, black, false, true),
+    ];
+    let mut spawn =
+        |mesh, material: usize, at: [f64; 3], angle: f32, scale: Vec3, object: u64| -> Res<()> {
+            let id = commands.spawn_mesh(
+                MeshInstance::new(
+                    mesh,
+                    materials[material],
+                    LargeTransform::new(DVec3::from_array(at), Quat::from_rotation_y(angle), scale),
+                )
+                .with_object(object),
+            );
+            if layout.skinned {
+                let bend = Affine3::from_rotation_translation(
+                    Quat::from_rotation_z(0.35),
+                    Vec3::new(0.12, 0.08, -0.1),
+                );
+                commands.set_joint_palette(id, &[Affine3::IDENTITY, bend])?;
+            }
+            Ok(())
+        };
+    spawn(slab, 4, [0.0, -0.9, 0.0], 0.2, Vec3::ONE, 0)?;
+    spawn(cube, 0, [-2.2, 0.1, 0.4], 0.5, Vec3::ONE, 11)?;
+    spawn(sphere, 1, [-0.6, 0.2, 0.9], 0.0, Vec3::ONE, 12)?;
+    spawn(
+        sphere,
+        2,
+        [1.1, 0.4, 0.2],
+        1.0,
+        Vec3::new(1.0, 1.5, 0.7),
+        13,
+    )?;
+    spawn(cube, 3, [2.6, 0.2, -0.6], 0.9, Vec3::new(0.8, 1.3, 1.0), 14)?;
+    // A second instance of one batch, behind the others: overlap for the overdraw view.
+    spawn(cube, 0, [0.4, 0.5, -1.8], -0.4, Vec3::splat(1.4), 15)?;
+    let _ = commands.spawn_light(Light::Directional(DirectionalLight::default()));
+    Ok(())
+}
+
+fn camera(target: RenderTarget) -> Camera {
+    Camera {
+        position: DVec3::new(0.3, 2.4, 6.4),
+        rotation: Quat::from_rotation_x(-0.32),
+        background: Background::Color(LinearRgba::rgb(0.05, 0.06, 0.09)),
+        ..Camera::new(target)
+    }
+}
+
+/// Where the images go.
+struct Output<'a> {
+    dir: &'a Path,
+    picks: String,
+}
+
+impl Output<'_> {
+    fn save(&self, name: &str, (w, h): (u32, u32), format: &str, bytes: &[u8]) -> Res<()> {
+        std::fs::write(self.dir.join(format!("{name}.{w}x{h}.{format}")), bytes)?;
+        Ok(())
+    }
+}
+
+/// Renders one scene to an offscreen surface and writes its surface and HDR image.
+fn scene(
+    adapter: &Adapter,
+    pool: &ThreadPool,
+    out: &mut Output<'_>,
+    name: &str,
+    pick: bool,
+    setup: impl FnOnce(&mut SceneCommands, RenderTarget) -> Res<()>,
+    each: impl Fn(&mut SceneCommands),
+) -> Res<()> {
+    let mut renderer = Renderer::new(adapter, &RendererDescriptor::default(), features())?;
+    let surface = renderer.add_offscreen_surface(&SurfaceDesc {
+        width: SIZE.0,
+        height: SIZE.1,
+        ..SurfaceDesc::default()
+    })?;
+    let target = RenderTarget::Surface(surface);
+    let mut commands = renderer.commands();
+    setup(&mut commands, target)?;
+    renderer.apply(commands)?;
+    let mut input = FrameInput::fixed(0, 1.0 / 60.0);
+    let mut picks = Vec::new();
+    let mut saved = false;
+    renderer.capture(ViewIndex(0))?;
+    // The image of the third frame: enough frames for everything asynchronous to settle.
+    for frame in 0..8 {
+        let mut commands = renderer.commands();
+        each(&mut commands);
+        renderer.apply(commands)?;
+        if pick && frame == 0 {
+            for y in (4..SIZE.1).step_by(8) {
+                for x in (4..SIZE.0).step_by(8) {
+                    let _ = renderer.pick(target, x, y);
+                }
+            }
+        }
+        let report = renderer.render(pool, &input)?;
+        if !report.warnings.is_empty() || !report.quarantined.is_empty() {
+            return Err(format!("{name}: {:?} {:?}", report.warnings, report.quarantined).into());
+        }
+        picks.extend(
+            report
+                .picks
+                .iter()
+                .map(|p| (p.request.0, p.object.map_or(0, |o| o.get()))),
+        );
+        if frame == 2 {
+            out.save(name, SIZE, "rgba8", &renderer.read_surface(surface)?)?;
+        }
+        if !saved && let Some(image) = renderer.poll_capture() {
+            let image = image?;
+            out.save(name, (image.width, image.height), "rgba16f", &image.pixels)?;
+            saved = true;
+        }
+        input = input.next(1.0 / 60.0);
+    }
+    if !saved {
+        return Err(format!("{name}: no HDR image").into());
+    }
+    if pick {
+        picks.sort_unstable();
+        if picks.len() != (SIZE.0 / 8 * (SIZE.1 / 8)) as usize {
+            return Err(format!("{name}: {} picks answered", picks.len()).into());
+        }
+        let answers: Vec<_> = picks.iter().map(|(_, object)| object.to_string()).collect();
+        out.picks
+            .push_str(&format!("{name}: {}\n", answers.join(" ")));
+    }
+    renderer.wait_idle()?;
+    Ok(())
+}
+
+// -------------------------------------------------------------------------------------------
+// Shaders without a public path on an offscreen target: a feature that draws and reads
+// back with the device in its first `prepare`.
+
+/// A picture: name, size, format, texels.
+type Image = (String, (u32, u32), &'static str, Vec<u8>);
+type Images = Arc<Mutex<Vec<Image>>>;
+
+struct Probe {
+    images: Images,
+    ui: Option<pragma_renderer::pragma_rhi::ShaderModule>,
+    done: bool,
+}
+
+const UI_ENTRIES: [&str; 8] = [
+    "fs_srgb",
+    "fs_linear",
+    "fs_coverage",
+    "fs_straight",
+    "fs_srgb_encode",
+    "fs_linear_encode",
+    "fs_coverage_encode",
+    "fs_straight_encode",
+];
+
+impl RenderFeature for Probe {
+    fn name(&self) -> &'static str {
+        "probe"
+    }
+
+    fn criticality(&self) -> Criticality {
+        Criticality::Essential
+    }
+
+    fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        self.ui = Some(cx.shader_module("pragma::ui")?);
+        Ok(())
+    }
+
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        if std::mem::replace(&mut self.done, true) {
+            return Ok(());
+        }
+        let mut images = Vec::new();
+        self.ui_entries(cx, &mut images)?;
+        if let Ok(mut out) = self.images.lock() {
+            out.append(&mut images);
+        }
+        Ok(())
+    }
+
+    fn build(&self, _: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+        Ok(())
+    }
+}
+
+impl Probe {
+    /// Every UI fragment entry into an sRGB and a plain 8-bit target.
+    fn ui_entries(
+        &self,
+        cx: &mut PrepareContext<'_>,
+        images: &mut Vec<Image>,
+    ) -> Result<(), RenderError> {
+        let module = self.ui.ok_or(RenderError::invalid("probe", "no module"))?;
+        let device = cx.device();
+        let empty = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[],
+        })?;
+        let page_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                },
+            ],
+        })?;
+        let screen_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::VERTEX,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            }],
+        })?;
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[empty, empty, page_layout, screen_layout],
+        })?;
+        let empty_group = device.create_bind_group(
+            empty,
+            &BindGroupDescriptor {
+                label: None,
+                entries: &[],
+            },
+        )?;
+        let sampler = device.create_sampler(&SamplerDescriptor {
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..SamplerDescriptor::default()
+        })?;
+        // The page: every alpha with every color level, premultiplied and not.
+        let page_size = Extent3d {
+            width: 32,
+            height: 32,
+            depth_or_array_layers: 1,
+        };
+        let page = device.create_texture(&TextureDescriptor {
+            size: page_size,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            ..Default::default()
+        })?;
+        device.upload_texture(
+            TexelCopyTextureInfo::new(page),
+            &noise(32 * 32 * 4, 99),
+            TexelCopyBufferLayout {
+                bytes_per_row: Some(128),
+                ..Default::default()
+            },
+            page_size,
+        )?;
+        let page_view = device.create_texture_view(page, &TextureViewDescriptor::default())?;
+        let page_group = device.create_bind_group(
+            page_layout,
+            &BindGroupDescriptor {
+                label: None,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(page_view),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::Sampler(sampler),
+                    },
+                ],
+            },
+        )?;
+        let screen = device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        })?;
+        let transform: Vec<u8> = [2.0f32, -2.0, -1.0, 1.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        device.write_buffer(screen, 0, &transform)?;
+        let screen_group = device.create_bind_group(
+            screen_layout,
+            &BindGroupDescriptor {
+                label: None,
+                entries: &[BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: screen,
+                        offset: 0,
+                        size: None,
+                    }),
+                }],
+            },
+        )?;
+        // Four corners with different alphas, one of them additive (alpha 0 with color).
+        let corners = [
+            ([0.0, 0.0], [255u8, 255, 255, 255]),
+            ([1.0, 0.0], [120, 40, 10, 160]),
+            ([1.0, 1.0], [30, 60, 90, 0]),
+            ([0.0, 1.0], [0, 128, 200, 220]),
+        ];
+        let mut vertices = Vec::new();
+        for ([x, y], color) in corners {
+            vertices.extend(UiVertex::new(Vec2::new(x, y), Vec2::new(x, y), color).to_bytes());
+        }
+        let vertex_buffer = device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: vertices.len() as u64,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+        })?;
+        device.write_buffer(vertex_buffer, 0, &vertices)?;
+        let indices: Vec<u8> = [0u32, 1, 2, 0, 2, 3]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let index_buffer = device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: indices.len() as u64,
+            usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
+        })?;
+        device.write_buffer(index_buffer, 0, &indices)?;
+        let size = Extent3d {
+            width: 128,
+            height: 128,
+            depth_or_array_layers: 1,
+        };
+        for (format, suffix) in [
+            (TextureFormat::Rgba8UnormSrgb, "srgb"),
+            (TextureFormat::Rgba8Unorm, "plain"),
+        ] {
+            for entry in UI_ENTRIES {
+                let texture = device.create_texture(&TextureDescriptor {
+                    size,
+                    format,
+                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+                    ..Default::default()
+                })?;
+                let view =
+                    device.create_texture_view(texture, &TextureViewDescriptor::default())?;
+                let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+                    label: None,
+                    layout,
+                    vertex: VertexState {
+                        module,
+                        entry_point: Some("vs"),
+                        buffers: &[VertexBufferLayout {
+                            array_stride: UiVertex::SIZE,
+                            step_mode: VertexStepMode::Vertex,
+                            attributes: &UiVertex::ATTRIBUTES,
+                        }],
+                    },
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: MultisampleState::default(),
+                    fragment: Some(FragmentState {
+                        module,
+                        entry_point: Some(entry),
+                        targets: &[Some(ColorTargetState::from(format))],
+                    }),
+                })?;
+                let mut encoder = CommandEncoder::new(None);
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(RenderPassColorAttachment::clear(
+                        view,
+                        Color::TRANSPARENT,
+                    ))],
+                    ..Default::default()
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, empty_group, &[]);
+                pass.set_bind_group(1, empty_group, &[]);
+                pass.set_bind_group(2, page_group, &[]);
+                pass.set_bind_group(3, screen_group, &[]);
+                pass.set_vertex_buffer(0, vertex_buffer, 0, None);
+                pass.set_index_buffer(index_buffer, IndexFormat::Uint32, 0, None);
+                pass.draw_indexed(0..6, 0, 0..1);
+                pass.end();
+                device.submit([encoder.finish()])?;
+                let bytes = device.read_texture(TexelCopyTextureInfo::new(texture), size)?;
+                images.push((format!("ui_{entry}_{suffix}"), (128, 128), "rgba8", bytes));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The probed images: every UI fragment entry.
+fn probe(adapter: &Adapter, pool: &ThreadPool, out: &Output<'_>) -> Res<()> {
+    let images: Images = Arc::default();
+    let probe = Probe {
+        images: Arc::clone(&images),
+        ui: None,
+        done: false,
+    };
+    let mut renderer = Renderer::new(
+        adapter,
+        &RendererDescriptor::default(),
+        vec![Box::new(UiRenderer::new()), Box::new(probe)],
+    )?;
+    let _ = renderer.add_offscreen_surface(&SurfaceDesc {
+        width: 8,
+        height: 8,
+        ..SurfaceDesc::default()
+    })?;
+    let report = renderer.render(pool, &FrameInput::fixed(0, 1.0 / 60.0))?;
+    if !report.warnings.is_empty() || !report.quarantined.is_empty() {
+        return Err(format!("probe: {:?} {:?}", report.warnings, report.quarantined).into());
+    }
+    renderer.wait_idle()?;
+    for (name, size, kind, bytes) in images.lock().map_err(|_| "poisoned")?.iter() {
+        out.save(name, *size, kind, bytes)?;
+    }
+    Ok(())
+}
+
+// -------------------------------------------------------------------------------------------
+
+/// The four page kinds and the white texel through the UI path.
+fn ui(commands: &mut SceneCommands, target: RenderTarget) -> Res<()> {
+    let _ = commands.spawn_camera(camera(target));
+    let texels = |seed| noise(16 * 16 * 4, seed);
+    // Premultiplied pages: no channel above its alpha.
+    let premultiplied = |seed| {
+        let mut texels = texels(seed);
+        for t in texels.as_chunks_mut::<4>().0 {
+            for c in 0..3 {
+                t[c] = t[c].min(t[3]);
+            }
+        }
+        texels
+    };
+    let mut page = |format: UiTextureFormat, bytes: Vec<u8>| -> Res<UiTexture> {
+        let image = ImageData::new(format.image_format(), 16, 16, bytes)?;
+        Ok(UiTexture::Page(commands.create_ui_texture(
+            UiTextureDesc::new(format, 16, 16).with_filter(UiFilter::Linear),
+            Some(image),
+        )))
+    };
+    let pages = [
+        page(UiTextureFormat::Rgba8Srgb, premultiplied(21))?,
+        page(UiTextureFormat::Rgba8Linear, premultiplied(22))?,
+        page(UiTextureFormat::Coverage, noise(256, 23))?,
+        UiTexture::White,
+    ];
+    let asset = commands.add_texture(ImageData::new(
+        ImageFormat::Rgba8UnormSrgb,
+        16,
+        16,
+        texels(24),
+    )?);
+    let mut frame = UiFrame::new(target).with_layout_size(SIZE.0, SIZE.1);
+    let textures = pages.into_iter().chain([UiTexture::Asset(asset)]);
+    for (i, texture) in textures.enumerate() {
+        let min = Vec2::new(6.0 + 62.0 * i as f32, 20.0 + 9.5 * i as f32);
+        let rect = Rect::from_min_size(min, Vec2::new(58.3, 150.0));
+        let quad = [
+            (rect.min, Vec2::ZERO, [255u8, 255, 255, 255]),
+            (
+                Vec2::new(rect.max.x, rect.min.y),
+                Vec2::new(1.0, 0.0),
+                [110, 60, 20, 180],
+            ),
+            (rect.max, Vec2::ONE, [40, 40, 90, 0]),
+            (
+                Vec2::new(rect.min.x, rect.max.y),
+                Vec2::new(0.0, 1.0),
+                [10, 90, 120, 130],
+            ),
+        ]
+        .map(|(p, uv, c)| UiVertex::new(p, uv, c));
+        frame.push_mesh(texture, None, &quad, &[0, 1, 2, 0, 2, 3])?;
+    }
+    commands.set_ui(frame);
+    Ok(())
+}
+
+fn shapes(commands: &mut SceneCommands) {
+    for (depth_test, shift) in [(true, 0.0), (false, 0.7)] {
+        let at = |x: f64, y: f64, z: f64| DVec3::new(x + shift, y + shift * 0.5, z);
+        for (shape, color) in [
+            (
+                DebugShape::Line {
+                    from: at(-3.0, 0.0, 1.0),
+                    to: at(3.0, 1.0, -1.0),
+                },
+                [1.0, 0.2, 0.1, 1.0],
+            ),
+            (
+                DebugShape::Arrow {
+                    from: at(-2.0, 1.5, 0.0),
+                    to: at(0.5, 0.2, 1.5),
+                },
+                [0.2, 1.0, 0.3, 0.7],
+            ),
+            (
+                DebugShape::Box {
+                    center: at(-1.0, 0.3, 0.5),
+                    half_extents: Vec3::new(0.9, 0.7, 0.6),
+                    rotation: Quat::from_rotation_y(0.6),
+                },
+                [0.2, 0.4, 1.0, 1.0],
+            ),
+            (
+                DebugShape::Sphere {
+                    center: at(1.2, 0.5, 0.0),
+                    radius: 1.1,
+                },
+                [1.0, 1.0, 0.2, 0.5],
+            ),
+        ] {
+            let [r, g, b, a] = color;
+            commands.debug(DebugDraw {
+                shape,
+                color: LinearRgba::new(r, g, b, a),
+                depth_test,
+            });
+        }
+    }
+}
+
+fn run(options: &Options) -> Res<()> {
+    let instance = Instance::new(&InstanceDescriptor {
+        backends: Backends::VULKAN | Backends::DX12,
+        ..InstanceDescriptor::default()
+    });
+    let adapter = instance
+        .adapters()
+        .into_iter()
+        .filter(|a| a.info().backend != Backend::Null)
+        .find(|a| options.adapter == "any" || software_name(a) == Some(options.adapter.as_str()))
+        .ok_or_else(|| format!("the `{}` adapter is not present", options.adapter))?;
+    println!(
+        "adapter: {:?} {}",
+        adapter.info().backend,
+        adapter.info().name
+    );
+    let pool = ThreadPool::new(PoolConfig::default().with_workers(options.workers))?;
+    std::fs::create_dir_all(&options.out)?;
+    let mut out = Output {
+        dir: &options.out,
+        picks: String::new(),
+    };
+    let nothing = |_: &mut SceneCommands| {};
+
+    for (name, layout) in LAYOUTS {
+        for (suffix, object_ids) in [("", false), ("_ids", true)] {
+            scene(
+                &adapter,
+                &pool,
+                &mut out,
+                &format!("lit_{name}{suffix}"),
+                object_ids,
+                |c, target| {
+                    objects(c, layout)?;
+                    let _ = c.spawn_camera(Camera {
+                        object_ids,
+                        ..camera(target)
+                    });
+                    Ok(())
+                },
+                nothing,
+            )?;
+        }
+        for (mode, debug_view) in [
+            ("normals", DebugView::Normals),
+            ("overdraw", DebugView::Overdraw),
+            ("wire", DebugView::Wireframe),
+            ("id_view", DebugView::ObjectIds),
+        ] {
+            scene(
+                &adapter,
+                &pool,
+                &mut out,
+                &format!("{mode}_{name}"),
+                false,
+                |c, target| {
+                    objects(c, layout)?;
+                    let _ = c.spawn_camera(Camera {
+                        debug_view,
+                        ..camera(target)
+                    });
+                    Ok(())
+                },
+                nothing,
+            )?;
+        }
+    }
+    for (name, object_ids) in [("sky", false), ("sky_ids", true)] {
+        scene(
+            &adapter,
+            &pool,
+            &mut out,
+            name,
+            false,
+            |c, target| {
+                let _ = c.spawn_camera(Camera {
+                    background: Background::Sky,
+                    object_ids,
+                    ..camera(target)
+                });
+                Ok(())
+            },
+            nothing,
+        )?;
+    }
+    let compact = LAYOUTS[0].1;
+    scene(
+        &adapter,
+        &pool,
+        &mut out,
+        "outline",
+        true,
+        |c, target| {
+            objects(c, compact)?;
+            let _ = c.spawn_camera(Camera {
+                object_ids: true,
+                ..camera(target)
+            });
+            for (group, objects, color, width) in [
+                (0, vec![11], [1.0, 0.5, 0.05, 1.0], 3.0),
+                (1, vec![12, 15], [1.0, 1.0, 1.0, 0.6], 1.5),
+                (2, vec![13], [0.1, 0.9, 0.4, 0.9], 8.0),
+                (3, vec![14], [0.9, 0.1, 0.9, 1.0], 0.4),
+            ] {
+                let [r, g, b, a] = color;
+                c.set_outline(
+                    group,
+                    Outline::new(objects, LinearRgba::new(r, g, b, a)).with_width(width),
+                );
+            }
+            Ok(())
+        },
+        nothing,
+    )?;
+    scene(
+        &adapter,
+        &pool,
+        &mut out,
+        "debug_lines",
+        false,
+        |c, target| {
+            objects(c, compact)?;
+            let _ = c.spawn_camera(camera(target));
+            Ok(())
+        },
+        shapes,
+    )?;
+    scene(
+        &adapter,
+        &pool,
+        &mut out,
+        "grid",
+        false,
+        |c, target| {
+            objects(c, compact)?;
+            let _ = c.spawn_camera(camera(target));
+            Ok(())
+        },
+        |c| {
+            c.debug_grid(Grid {
+                height: -0.6,
+                ..Grid::default()
+            })
+        },
+    )?;
+    // The output pass with a viewport offset: two cameras side by side over the sky.
+    scene(
+        &adapter,
+        &pool,
+        &mut out,
+        "split",
+        false,
+        |c, target| {
+            objects(c, compact)?;
+            for (order, x) in [(0, 0.0), (1, 0.5)] {
+                let _ = c.spawn_camera(Camera {
+                    viewport: Some(Rect::from_min_size(Vec2::new(x, 0.1), Vec2::new(0.5, 0.8))),
+                    background: Background::Sky,
+                    order,
+                    ..camera(target)
+                });
+            }
+            Ok(())
+        },
+        nothing,
+    )?;
+    scene(&adapter, &pool, &mut out, "ui", false, ui, nothing)?;
+    probe(&adapter, &pool, &out)?;
+    std::fs::write(options.out.join("picks.txt"), &out.picks)?;
+    Ok(())
+}
+
+fn software_name(adapter: &Adapter) -> Option<&'static str> {
+    let info = adapter.info();
+    match (info.backend, info.device_type) {
+        (Backend::Dx12, DeviceType::Cpu) => Some("warp"),
+        (Backend::Vulkan, DeviceType::Cpu) if info.name.contains("llvmpipe") => Some("lavapipe"),
+        _ => None,
+    }
+}
+
+struct Options {
+    adapter: String,
+    workers: usize,
+    out: PathBuf,
+}
+
+fn options() -> Res<Options> {
+    let mut options = Options {
+        adapter: "any".to_owned(),
+        workers: 4,
+        out: "target/passes".into(),
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--adapter" => options.adapter = value()?,
+            "--workers" => options.workers = value()?.parse()?,
+            "--out" => options.out = value()?.into(),
+            other => return Err(format!("unknown argument `{other}`").into()),
+        }
+    }
+    Ok(options)
+}
+
+fn main() -> ExitCode {
+    match options().and_then(|options| run(&options)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("pass_images: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}

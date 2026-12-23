@@ -1,0 +1,2 @@
+# The renderer core's shaders: every file with an entry point, no variants (tools/shaders.py).
+crates = []

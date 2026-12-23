@@ -1,0 +1,6 @@
+# Shaders of the core's own tests (tools/shaders.py).
+crates = ["pragma_renderer_core"]
+
+[[variant]]
+root = "test::surface"
+defs = { SAMPLES = 4, SKIN = true }

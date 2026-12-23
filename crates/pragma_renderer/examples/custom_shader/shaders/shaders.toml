@@ -1,0 +1,6 @@
+# An extension's shaders: modules of the renderer's crates and an own one (docs/shaders.md).
+crates = ["pragma_renderer_core", "pragma_renderer_3d"]
+
+[[variant]]
+root = "game::hologram"
+defs = { SCANLINES = true }

@@ -277,3 +277,45 @@ pub(crate) fn view_uniform(
     cursor.u32((input.frame() & 0xffff_ffff) as u32);
     bytes
 }
+
+#[cfg(test)]
+#[path = "../tests/support/spirv.rs"]
+#[allow(clippy::arithmetic_side_effects)]
+mod spirv;
+
+/// `View` of `pragma::view` reads what `view_uniform` writes, by the offsets and matrix layouts
+/// in the compiled SPIR-V.
+#[test]
+fn the_view_struct_matches_the_upload() {
+    use spirv::{members, read};
+    let mut view = ViewDesc::new(
+        RenderTarget::Surface(crate::IdSpace::new().reserve()),
+        DVec3::ZERO,
+        Quat::from_rotation_y(0.5),
+        Mat4::from_cols_array(core::array::from_fn(|i| 1.0 + i as f32)),
+    );
+    view.viewport_px = [1, 2, 3, 4];
+    view.exposure = 0.5;
+    let input = crate::FrameInput::fixed(7, 0.25);
+    let bytes = view_uniform(&view, &input);
+    let output = crate::SHADERS
+        .variants()
+        .find_map(|(root, _, spirv)| (root == "pragma::output").then_some(spirv))
+        .unwrap();
+    let layout = members(output, "View");
+    let end = layout.last().map(|m| m.offset + 4);
+    assert_eq!(end, Some(VIEW_UNIFORM_SIZE as usize));
+    let matrix = |name| core::array::from_fn(|lane| read(&bytes, &layout, name, lane));
+    assert_eq!(matrix("projection"), view.projection.to_cols_array());
+    assert_eq!(matrix("view_proj"), view.view_projection().to_cols_array());
+    assert_eq!(matrix("view"), view.view_matrix().to_cols_array());
+    let value = |name, lane| read(&bytes, &layout, name, lane);
+    assert_eq!(
+        [0, 1, 2, 3].map(|i| value("viewport", i)),
+        [1.0, 2.0, 3.0, 4.0]
+    );
+    assert_eq!(value("time", 0), input.time() as f32);
+    assert_eq!(value("delta", 0), 0.25);
+    assert_eq!(value("exposure", 0), 0.5);
+    assert_eq!(value("frame", 0).to_bits(), 7);
+}

@@ -204,21 +204,21 @@ impl InitContext<'_> {
         self.device
     }
 
-    /// The shader library, to add the feature's modules.
+    /// The shader library, to add the feature's [`ShaderPackage`](crate::ShaderPackage).
     pub fn shaders(&mut self) -> &mut ShaderLibrary {
         self.shaders
     }
 
-    /// Composes module `name` and creates its shader module.
+    /// Creates the shader module of `name` from its precompiled SPIR-V.
     ///
     /// # Errors
     ///
-    /// [`RenderError::Shader`] with the original module and line.
+    /// See [`ShaderLibrary::create_module`].
     pub fn shader_module(&mut self, name: &str) -> Result<ShaderModule, RenderError> {
         self.shaders.create_module(self.device, name)
     }
 
-    /// Compiles a structural variant using the feature's module registry.
+    /// Creates the shader module of a structural variant of `name`.
     ///
     /// # Errors
     /// See [`ShaderLibrary::create_module_with`].

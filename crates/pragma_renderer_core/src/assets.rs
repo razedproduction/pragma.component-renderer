@@ -1150,7 +1150,10 @@ pub struct Assets {
 }
 
 impl Assets {
-    pub(crate) fn new(device: &mut Device) -> Result<Self, RenderError> {
+    pub(crate) fn new(
+        device: &mut Device,
+        shaders: &crate::ShaderLibrary,
+    ) -> Result<Self, RenderError> {
         let black = fallback_texture(
             device,
             "black",
@@ -1192,7 +1195,7 @@ impl Assets {
             ..SamplerDescriptor::default()
         })?;
         Ok(Self {
-            generator: mips::Generator::new(device)?,
+            generator: mips::Generator::new(device, shaders)?,
             jobs: Vec::new(),
             pool: Default::default(),
             meshes: IdTable::new(),

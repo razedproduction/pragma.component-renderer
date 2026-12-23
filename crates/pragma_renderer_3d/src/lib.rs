@@ -59,13 +59,15 @@
 //! ```
 #![forbid(unsafe_code)]
 
+use pragma_renderer_core::ShaderPackage;
+
 mod debug;
 mod forward;
 mod outline;
 mod scene;
 
 pub use debug::{DebugCommands, DebugDraw, DebugLines, DebugShape, Grid};
-pub use forward::Scene3d;
+pub use forward::{OBJECT_RECORD_SIZE, Scene3d, object_record};
 pub use outline::{
     MAX_OUTLINE_WIDTH, OUTLINE_GROUPS, Outline, OutlineCommand, OutlineCommands, SelectionOutline,
 };
@@ -73,6 +75,19 @@ pub use scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
     Light, LightId, MeshInstance, MeshInstanceId, Projection, Scene3dCommands, Sky,
 };
+
+/// The shader modules of the 3D path. `pragma::scene3d` and `pragma::draw3d` are for other shaders
+/// to import: add this package next to an own one that does (`docs/shaders.md`).
+///
+/// ```
+/// use pragma_renderer_core::ShaderLibrary;
+///
+/// let mut library = ShaderLibrary::new();
+/// library.add_package(&pragma_renderer_3d::SHADERS)?;
+/// assert!(library.dependencies("pragma::lit").any(|name| name == "pragma::draw3d"));
+/// # Ok::<(), pragma_renderer_core::ShaderError>(())
+/// ```
+pub static SHADERS: ShaderPackage = include!("../shaders/package.rs");
 
 /// The renderer core this crate is built on.
 pub use pragma_renderer_core;

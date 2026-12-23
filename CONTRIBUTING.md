@@ -2,8 +2,8 @@
 
 ## Before a PR
 
-`pragma_math` is an unpublished sibling pinned by git revision (DECISIONS #53); its repository is
-public, and cargo fetches it like any git dependency.
+`pragma_math` (DECISIONS #53) and, until its 2.0, `pragma_rhi` (DECISIONS #65) are pinned by git
+revision; their repositories are public, and cargo fetches them like any git dependency.
 
 ```bash
 cargo fmt --all
@@ -15,11 +15,21 @@ python tools/audit_workspace.py .
 cargo deny check
 ```
 
+After a change to a `.slang` file, compile it and commit the output with it
+([docs/shaders.md](docs/shaders.md), DECISIONS #66, #67):
+
+```bash
+python tools/shaders.py fetch                 # once: the pinned slangc
+python tools/shaders.py build
+```
+
 CI also runs, and you may want to locally when touching features or dependencies:
 
 ```bash
 cargo hack clippy --workspace --each-feature --no-dev-deps -- -D warnings
 cargo +1.88 test --workspace --all-features --all-targets   # MSRV
+python tools/shaders.py check --spirv-val                    # the committed SPIR-V is reproducible
+PRAGMA_SLANGC=target/slang/bin/slangc cargo test -p pragma_renderer_core --all-features slangc_ -- --ignored
 ```
 
 Golden images (from M3), fuzzing, benchmarks with the bench gate and semver checks (M8) join this

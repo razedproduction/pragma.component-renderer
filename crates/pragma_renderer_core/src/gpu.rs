@@ -366,7 +366,7 @@ impl RingSlot {
     }
 }
 
-/// Writes little-endian values into a byte slice in order, the way WGSL lays out uniform and
+/// Writes little-endian values into a byte slice in order, the way std140 and std430 lay out uniform and
 /// storage structs of `f32`, `u32`, vectors and matrices; stops silently at the slice's end (sizes
 /// come from the callers' constants).
 ///

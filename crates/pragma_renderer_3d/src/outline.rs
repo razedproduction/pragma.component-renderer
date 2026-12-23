@@ -20,73 +20,12 @@ pub const OUTLINE_GROUPS: usize = 4;
 /// The widest outline in pixels.
 pub const MAX_OUTLINE_WIDTH: f32 = 8.0;
 
-/// The outline buffer's header: 4 colors, the widths, the table length.
+/// The outline buffer's header, `OutlineHead` in `pragma::outline`: 4 colors, the widths, the
+/// table length.
 const HEADER: u64 = 16 * 4 + 16 + 16;
 
-const OUTLINE_MODULE: &str = "#import pragma::view
-#import pragma::fullscreen
-
-struct Outline {
-    // Display-referred colors of the groups; alpha is the opacity.
-    colors: array<vec4<f32>, 4>,
-    // The width of each group in pixels.
-    widths: vec4<f32>,
-    // x: the length of `groups`; y: the search radius in pixels.
-    counts: vec4<u32>,
-    // Object index -> group + 1 (0: not outlined).
-    groups: array<u32>,
-}
-
-@group(1) @binding(0) var ids: texture_2d<u32>;
-@group(1) @binding(1) var<storage, read> outline: Outline;
-
-@vertex
-fn vs(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
-    return fullscreen_position(vertex);
-}
-
-fn group_at(pixel: vec2<i32>, last: vec2<i32>) -> u32 {
-    let id = textureLoad(ids, clamp(pixel, vec2<i32>(0), last), 0).x;
-    if (id == 0u || id >= outline.counts.x) {
-        return 0u;
-    }
-    return outline.groups[id];
-}
-
-// A pixel next to (within the width of) an outlined object, and not of the same group itself,
-// gets the group's color; the edge is anti-aliased by distance. Lower groups win.
-@fragment
-fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(position.xy);
-    let last = vec2<i32>(textureDimensions(ids)) - vec2<i32>(1);
-    let own = group_at(pixel, last);
-    // Visit the same row-major neighborhood in one bounded loop. Nested
-    // loops with divergent continues stalled WARP at the views_pick resize.
-    // The upper bound is ceil(MAX_OUTLINE_WIDTH + 0.5).
-    let radius = i32(min(outline.counts.y, 9u));
-    let side = 2 * radius + 1;
-    var best = 0u;
-    var coverage = 0.0;
-    for (var i = 0; i < side * side; i = i + 1) {
-        let delta = vec2<i32>(i % side, i / side) - vec2<i32>(radius);
-        let group = group_at(pixel + delta, last);
-        if (group != 0u && group != own) {
-            let distance = length(vec2<f32>(delta));
-            let a = clamp(outline.widths[group - 1u] + 0.5 - distance, 0.0, 1.0);
-            if (a > 0.0 && (best == 0u || group < best || (group == best && a > coverage))) {
-                best = group;
-                coverage = a;
-            }
-        }
-    }
-    if (best == 0u) {
-        discard;
-    }
-    let color = outline.colors[best - 1u];
-    // Display-referred: undo the exposure the output pass applies.
-    return vec4<f32>(color.rgb / max(view.exposure, 1e-20), color.a * coverage);
-}
-";
+/// Where the table starts in the buffer: its own binding, so aligned for any device.
+const TABLE_OFFSET: u64 = 256;
 
 /// One outline group: objects (by the stable ids of
 /// [`MeshInstance::object`](crate::MeshInstance::object)) drawn with a colored contour around
@@ -206,8 +145,8 @@ pub struct SelectionOutline {
     groups: [Option<Outline>; OUTLINE_GROUPS],
     pipeline: Option<Pipeline>,
     slots: Vec<Option<OutlineSlot>>,
-    /// This frame's buffer, when any group has objects.
-    current: Option<OutlineSlot>,
+    /// This frame's buffer and pipeline, when any group has objects.
+    current: Option<(OutlineSlot, Pipeline)>,
     bytes: Vec<u8>,
     /// Outgrown buffers, destroyed once nothing uses them.
     retired: Vec<Buffer>,
@@ -249,7 +188,7 @@ impl SelectionOutline {
         }
         let size = size
             .max(existing.map_or(0, |e| e.size.saturating_mul(2)))
-            .max(256);
+            .max(512);
         let device = cx.device();
         let buffer = device.create_buffer(&BufferDescriptor {
             label: Some("outline"),
@@ -278,10 +217,10 @@ impl RenderFeature for SelectionOutline {
     }
 
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
-        cx.shaders().add_module("pragma::outline", OUTLINE_MODULE)?;
+        cx.shaders().add_package(&crate::SHADERS)?;
         let module = cx.shader_module("pragma::outline")?;
         let layouts = *cx.layouts();
-        let device = cx.device();
+        let (device, cache) = cx.pipeline_parts();
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("outline (group 1)"),
             entries: &[
@@ -300,7 +239,16 @@ impl RenderFeature for SelectionOutline {
                     ty: BindingType::Buffer {
                         ty: BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(HEADER.saturating_add(16)),
+                        min_binding_size: NonZeroU64::new(HEADER),
+                    },
+                },
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(4),
                     },
                 },
             ],
@@ -309,27 +257,31 @@ impl RenderFeature for SelectionOutline {
             label: Some("outline"),
             bind_group_layouts: &[layouts.view, layout],
         })?;
-        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("outline"),
-            layout: pipeline_layout,
-            vertex: VertexState {
-                module,
-                entry_point: Some("vs"),
-                buffers: &[],
+        let pipeline = cache.startup(
+            device,
+            "pragma::outline",
+            &RenderPipelineDescriptor {
+                label: Some("outline"),
+                layout: pipeline_layout,
+                vertex: VertexState {
+                    module,
+                    entry_point: Some("vs"),
+                    buffers: &[],
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                fragment: Some(FragmentState {
+                    module,
+                    entry_point: Some("fs"),
+                    targets: &[Some(ColorTargetState {
+                        format: SCENE_COLOR_FORMAT,
+                        blend: Some(BlendState::ALPHA_BLENDING),
+                        write_mask: ColorWrites::ALL,
+                    })],
+                }),
             },
-            primitive: PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            fragment: Some(FragmentState {
-                module,
-                entry_point: Some("fs"),
-                targets: &[Some(ColorTargetState {
-                    format: SCENE_COLOR_FORMAT,
-                    blend: Some(BlendState::ALPHA_BLENDING),
-                    write_mask: ColorWrites::ALL,
-                })],
-            }),
-        })?;
+        )?;
         self.pipeline = Some(Pipeline { pipeline, layout });
         self.slots.clear();
         Ok(())
@@ -424,9 +376,13 @@ impl RenderFeature for SelectionOutline {
             widths.iter().copied().fold(0.0, f32::max) + 0.5,
         ) as u32;
         let len = u32::try_from(table.len()).unwrap_or(u32::MAX);
-        let size = HEADER.saturating_add(u64::from(len).saturating_mul(4));
+        let table_size = u64::from(len).saturating_mul(4);
+        // Header and table without the gap between them in the buffer.
         self.bytes.clear();
-        self.bytes.resize(usize::try_from(size).unwrap_or(0), 0);
+        self.bytes.resize(
+            usize::try_from(HEADER.saturating_add(table_size)).unwrap_or(0),
+            0,
+        );
         let mut w = ByteWriter::new(&mut self.bytes);
         for color in colors {
             w.f32s(&color.to_array());
@@ -439,16 +395,22 @@ impl RenderFeature for SelectionOutline {
             w.u32(*value);
         }
         let frame_slot = cx.frame().slot;
-        let slot = self.slot(cx, frame_slot, size)?;
-        cx.device().write_buffer(slot.buffer, 0, &self.bytes)?;
+        let slot = self.slot(cx, frame_slot, TABLE_OFFSET.saturating_add(table_size))?;
+        if let Some((header, table)) = self.bytes.split_at_checked(HEADER as usize) {
+            cx.device().write_buffer(slot.buffer, 0, header)?;
+            cx.device().write_buffer(slot.buffer, TABLE_OFFSET, table)?;
+        }
         cx.capture(&self.bytes);
         self.table = table;
-        self.current = Some(slot);
+        self.current = self.pipeline.map(|p| {
+            let pipeline = cx.current_pipeline(p.pipeline);
+            (slot, Pipeline { pipeline, ..p })
+        });
         Ok(())
     }
 
     fn build(&self, graph: &mut RenderGraphBuilder, _view: &ViewDesc) -> Result<(), RenderError> {
-        let (Some(slot), Some(pipeline)) = (self.current, self.pipeline) else {
+        let Some((slot, pipeline)) = self.current else {
             return Ok(());
         };
         let Ok(ids) = graph.slot::<SceneObjectIds>() else {
@@ -468,6 +430,14 @@ impl RenderFeature for SelectionOutline {
                     GraphBinding::ExternalBuffer(BufferBinding {
                         buffer: slot.buffer,
                         offset: 0,
+                        size: NonZeroU64::new(HEADER),
+                    }),
+                ),
+                (
+                    2,
+                    GraphBinding::ExternalBuffer(BufferBinding {
+                        buffer: slot.buffer,
+                        offset: TABLE_OFFSET,
                         size: None,
                     }),
                 ),

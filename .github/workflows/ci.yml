@@ -44,6 +44,8 @@ jobs:
       # Views on render textures, picking and outlines on the null backend: capture hashes and
       # pick answers equal on 1 and 4 workers.
       - run: cargo run -p pragma_renderer --example views_pick
+      # A feature with its own shaders, through the public API only.
+      - run: cargo run -p pragma_renderer --example custom_shader
 
   gpu-media:
     name: R2 and R3 examples on ${{ matrix.adapter }} (images, videos)
@@ -74,6 +76,12 @@ jobs:
       # and 4 workers; screenshots and every frame as PNG.
       - name: ui_path (${{ matrix.adapter }})
         run: cargo run -p pragma_renderer --example ui_path -- --adapter ${{ matrix.adapter }} --out target/ui_path
+      # An extension's own shaders in the picture; equal on 1 and 4 workers.
+      - name: custom_shader (${{ matrix.adapter }})
+        run: cargo run -p pragma_renderer --example custom_shader -- --adapter any
+      # The first vertex and instance in shaders, mips against a CPU oracle, every shipped variant.
+      - name: shader tests (${{ matrix.adapter }})
+        run: cargo test -p pragma_renderer_core -p pragma_renderer --all-features --lib --test shaders
       - name: video
         shell: bash
         run: |
@@ -121,6 +129,28 @@ jobs:
         with:
           name: renderer-r3-media
           pattern: renderer-r3-media-*
+
+  shaders:
+    name: Shaders (Slang to SPIR-V)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      # The hashes first: they need no compiler.
+      - run: python tools/shaders.py verify
+      # The same bytes from the pinned slangc (DECISIONS.md #67), accepted by spirv-val.
+      - run: python tools/shaders.py fetch
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends spirv-tools libvulkan1 mesa-vulkan-drivers
+      - run: python tools/shaders.py check --spirv-val
+      # Hot reload with the real compiler.
+      - run: cargo test -p pragma_renderer_core --all-features slangc_ -- --ignored
+        env:
+          PRAGMA_SLANGC: ${{ github.workspace }}/target/slang/bin/slangc
 
   features:
     name: Each feature of the facade
