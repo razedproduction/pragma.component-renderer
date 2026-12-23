@@ -12,6 +12,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | M0 | 0.0.1 | Repository foundation and design | ✅ |
 | M1 | 0.1.0 | Render core: renderer, frame loop, render graph, features, fault model | ✅ |
 | M2 | 0.2.0 | GPU data, shaders, pipelines, assets, device-loss recovery | 🚧 (in review) |
+| S8a | — | Shaders in Slang and SPIR-V, first stage of the native Vulkan provider | 🚧 (in review) |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 🚧 (R1) |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 🚧 (R2) |
 | M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, FXAA, bloom | 📋 |
@@ -384,6 +385,101 @@ with no stderr, at the same resize boundary as M1. Cause unresolved.
 No golden changes. Vulkan and Linux were not rerun here. Upstream
 `cargo package --locked --offline` verified the local RHI candidate.
 Keep M2 open for review and the remaining implementation.
+
+## S8a — Slang and SPIR-V shaders
+
+First stage of the move to the native Vulkan provider: the shaders change, the backend does not,
+so a changed picture can only come from the shaders. S8b switches the provider, S8c the data and
+draw path.
+
+- [x] `pragma_rhi` pinned to `6398c77` (DECISIONS #65)
+- [x] All 36 entry points and the shared modules in Slang; no WGSL left in the crates
+- [x] Committed SPIR-V with a manifest; `tools/shaders.py`; a CI job that compiles again and
+      compares (DECISIONS #66, #67)
+- [x] `ShaderLibrary` on packages; hot reload through the developer's `slangc`
+- [x] Extension sample `custom_shader`, public API only
+- [x] Object and material data behind the functions of `pragma.draw3d`
+- [x] Every pass within one 8-bit step of `main` on lavapipe
+- [ ] WARP jobs in CI
+- [ ] GTX 650 acceptance
+
+### S8a implementation review — 2026-12-23
+
+Range `0e2bc68..` the commit with this record, on `codex/renderer-s8a-slang`.
+
+**API impact.** Breaking in `pragma_renderer_core`: `ShaderLibrary::add_module`, `compose` and
+`compose_with`, `ComposedShader`, `SourceMap`, `VIEW_MODULE` and `FULLSCREEN_MODULE` are gone;
+`ShaderError` has other variants and is non-exhaustive; `reload_shader_module` needs the feature
+`hot-reload` and takes a `SlangCompiler`. New: `ShaderPackage`, `ShaderVariant`, `SHADERS` in
+three crates, `ShaderLibrary::{add_package, has_variant, source, dependencies}`,
+`Renderer::shaders`, `PipelineCache::startup_with`, `object_record`. No layout, binding group or
+stream format changed, except inside `Scene3d`: the outline's head and table are two bindings, and
+the wire view's buffers have bindings 3 and 4.
+
+**Pictures.** Reference: `main` at `0e2bc68`, captured before any change; the same lavapipe (llvmpipe,
+LLVM 20.1.2) and the same tools for both. Tolerance: one step of 8 bits, and for `rgba16f` the
+same size in the value the output pass would write. Object ids and picks: equal exactly.
+
+| Pass | Texels | Differ | Largest, in 8-bit steps |
+|---|---:|---:|---:|
+| Lit, compact (with and without ids), HDR | 76 800 | 2 | 0.0295 |
+| Lit, wide (with and without ids), HDR | 76 800 | 1 | 0.0303 |
+| Lit, skinned compact and wide (with and without ids), HDR | 76 800 | 3 | 0.0438 |
+| Debug lines, grid, outline over the lit scene, HDR | 76 800 | 2 | 0.0295 |
+| Split viewports, HDR | 30 720 | 2 | 0.0535 |
+| All of the above after the output pass, `rgba8` | 76 800 | 0 | 0 |
+| Sky, normals, overdraw, wire, object-id view: HDR and `rgba8` | 76 800 | 0 | 0 |
+| UI path; 8 fragment entries on an sRGB and a plain target | | 0 | 0 |
+| Mips, `r8`, `rgba8`, `rgba8` sRGB, `rgba16f`: 100 levels | 53 964 | 0 | 0 |
+
+| Example | Images | Differ | Most pixels in one | Largest step | Captures, picks |
+|---|---:|---:|---:|---:|---|
+| `ui_path` | 95 | 23 | 4 of 360 000 | 1 | equal to `main` |
+| `views_pick` | 189 | 42 | 3 of 705 600 | 1 | equal, 177 picks, 135 hits |
+| `views_pick --diagnostics` | 189 | 1 | 1 | 1 | equal |
+
+No difference is above one step. Those there are lie in lit pixels only: the two compilers order
+the same arithmetic differently, and a value next to a rounding border falls on the other side.
+Therefore pixel hashes on software adapters change for 22 of 90 frames of `ui_path` and 41 of 180
+of `views_pick`: an intentional change of baseline. Capture hashes do not change. On one and four
+workers every hash and picture is identical. The pictures were also looked at.
+
+**Checks run, Linux container.** `fmt`; Clippy with `-D warnings`, all targets and features; Clippy
+per feature with cargo-hack; workspace tests with doctests; the ignored `slangc` tests; rustdoc; tests
+and doctests on 1.88; cargo-deny; the audit; `tools/shaders.py build`, `check --spirv-val` and
+`verify`; `render_sim`, `ui_path`, `views_pick` and `custom_shader` on Null and, except
+`render_sim`, on lavapipe. All pass. New tests: struct offsets and matrix layouts in the SPIR-V
+against the bytes Rust writes; `draw(6..9, 5..6)` sees vertex 6 and instance 5; mips against a CPU
+filter; reload (a broken source keeps the working version, a fixed one replaces both variants in
+one frame, replay and device recovery keep it, a missing, wrong or failing compiler is reported).
+An extension in a workspace of its own compiled to the same bytes and builds.
+
+**naga and FXC.** The port needed one rewrite: `mask` in `mips.slang` wrote a vector through a
+dynamic index, and now builds the vector whole. The FXC workaround of the wire view stays, because
+WARP did not run here. naga cannot index a `column_major` matrix with a dynamic index; no
+shader does. For every access to such a matrix it loads all of it, which costs nothing visible on
+lavapipe and disappears with naga. naga 30.0.1 translates all 36 entry points to HLSL for shader
+model 5.1; whether FXC takes the result is for the WARP jobs.
+
+**Native provider.** A cheap check outside the repository: with the RHI's `native` feature on
+lavapipe, `create_shader_module` admits every module here, the sample's and the tests' too. No
+pipeline was made of them.
+
+**RHI findings**, no bug among them. The RHI requires `naga =30.0.1`, so a consumer whose lockfile has
+30.0.2 must resolve again. A view of a texture that can only be copied is an error now (migration
+L-23); the graph gives such a transient `TEXTURE_BINDING` as well, because
+`PassContext::texture` promises a view.
+
+**Gaps.** Hot reload does not reach the output pass, the UI path and the mip generator, as before.
+Another feature can use the object functions of `pragma.draw3d`, not `load_material`, `scene` or
+skinning: only `Scene3d` binds that data. The tool is a file of the repository, not of a crate. No
+Slang archive is pinned for macOS or ARM.
+
+**Not run:** WARP and Windows (CI), any real GPU.
+
+**Open questions.** Should `Scene3d` offer the scene and material groups to other features before
+materials get a public type in M3? May the wire workaround go once a WARP run without it passes, or
+should it stay until DX12 leaves?
 
 ## M3 — 3D base (0.3.0)
 
