@@ -13,7 +13,8 @@
 //! python tools/compare_passes.py target/passes/reference target/passes/new
 //! ```
 //!
-//! `--adapter any` takes the first GPU. Files are raw texels named
+//! `--adapter any` takes the first GPU, through native Vulkan; `--provider wgpu` takes the wgpu
+//! provider (cargo feature `wgpu`). Files are raw texels named
 //! `<scene>.<width>x<height>.<format>`; `picks.txt` holds the pick answers.
 // An example: small integer arithmetic, fixed arrays and pixel loops.
 #![allow(
@@ -23,11 +24,15 @@
     clippy::too_many_lines
 )]
 
+#[path = "support/adapter.rs"]
+mod adapter;
+
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
+use adapter::Choice;
 use pragma_renderer::core::FrameInput;
 use pragma_renderer::core::{
     Criticality, ImageData, ImageFormat, InitContext, LargeTransform, LinearRgba, MaterialDesc,
@@ -45,13 +50,12 @@ use pragma_renderer::d3::{
 use pragma_renderer::pragma_math::{Affine3, DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::{
-    Adapter, Backend, Backends, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor,
-    BindGroupLayoutEntry, BindingResource, BindingType, BufferBinding, BufferBindingType,
-    BufferDescriptor, BufferUsages, Color, ColorTargetState, CommandEncoder, DeviceType, Extent3d,
-    FilterMode, FragmentState, IndexFormat, Instance, InstanceDescriptor, MultisampleState,
-    PipelineLayoutDescriptor, PrimitiveState, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor, TextureFormat,
+    Adapter, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntry,
+    BindingResource, BindingType, BufferBinding, BufferBindingType, BufferDescriptor, BufferUsages,
+    Color, ColorTargetState, CommandEncoder, Extent3d, FilterMode, FragmentState, IndexFormat,
+    MultisampleState, PipelineLayoutDescriptor, PrimitiveState, RenderPassColorAttachment,
+    RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, SamplerDescriptor,
+    ShaderStages, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor, TextureFormat,
     TextureSampleType, TextureUsages, TextureViewDescriptor, TextureViewDimension,
     VertexBufferLayout, VertexState, VertexStepMode,
 };
@@ -728,21 +732,8 @@ fn shapes(commands: &mut SceneCommands) {
 }
 
 fn run(options: &Options) -> Res<()> {
-    let instance = Instance::new(&InstanceDescriptor {
-        backends: Backends::VULKAN | Backends::DX12,
-        ..InstanceDescriptor::default()
-    });
-    let adapter = instance
-        .adapters()
-        .into_iter()
-        .filter(|a| a.info().backend != Backend::Null)
-        .find(|a| options.adapter == "any" || software_name(a) == Some(options.adapter.as_str()))
-        .ok_or_else(|| format!("the `{}` adapter is not present", options.adapter))?;
-    println!(
-        "adapter: {:?} {}",
-        adapter.info().backend,
-        adapter.info().name
-    );
+    let (_instance, adapter) = options.gpu.open()?;
+    println!("{}", options.gpu.describe(&adapter));
     let pool = ThreadPool::new(PoolConfig::default().with_workers(options.workers))?;
     std::fs::create_dir_all(&options.out)?;
     let mut out = Output {
@@ -899,32 +890,25 @@ fn run(options: &Options) -> Res<()> {
     Ok(())
 }
 
-fn software_name(adapter: &Adapter) -> Option<&'static str> {
-    let info = adapter.info();
-    match (info.backend, info.device_type) {
-        (Backend::Dx12, DeviceType::Cpu) => Some("warp"),
-        (Backend::Vulkan, DeviceType::Cpu) if info.name.contains("llvmpipe") => Some("lavapipe"),
-        _ => None,
-    }
-}
-
 struct Options {
-    adapter: String,
+    gpu: Choice,
     workers: usize,
     out: PathBuf,
 }
 
 fn options() -> Res<Options> {
     let mut options = Options {
-        adapter: "any".to_owned(),
+        gpu: Choice::new("any"),
         workers: 4,
         out: "target/passes".into(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        if options.gpu.accept(&arg, &mut args)? {
+            continue;
+        }
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
-            "--adapter" => options.adapter = value()?,
             "--workers" => options.workers = value()?.parse()?,
             "--out" => options.out = value()?.into(),
             other => return Err(format!("unknown argument `{other}`").into()),

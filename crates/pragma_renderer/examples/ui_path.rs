@@ -21,8 +21,11 @@
 //! ```text
 //! cargo run -p pragma_renderer --example ui_path                              # null backend
 //! cargo run -p pragma_renderer --example ui_path -- --adapter lavapipe --out target/ui_path
-//! cargo run -p pragma_renderer --example ui_path -- --adapter warp --out target/ui_path
+//! cargo run -p pragma_renderer --example ui_path --features wgpu -- --provider wgpu --adapter warp --out target/ui_path
 //! ```
+//!
+//! The GPU is reached through native Vulkan; `--provider wgpu` takes the wgpu provider instead (cargo
+//! feature `wgpu`). `--adapter any` is the first adapter there is.
 //!
 //! `--out DIR` writes screenshots (`DIR/<adapter>/shots/*.png`) and every frame resampled to
 //! 800×450 for a video (`DIR/<adapter>/video/NNNN.png`); CI turns those into an MP4 and a GIF.
@@ -34,10 +37,14 @@
     clippy::too_many_lines
 )]
 
+#[path = "support/adapter.rs"]
+mod adapter;
+
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use adapter::Choice;
 use pragma_renderer::core::{
     FrameInput, FrameOutcome, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
     MeshData, RenderFeature, RenderTarget, Renderer, RendererDescriptor, SceneCommands, SkipReason,
@@ -53,9 +60,6 @@ use pragma_renderer::d3::{
 };
 use pragma_renderer::pragma_math::{DVec3, Quat, Rect, Vec2, Vec3, scalar};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
-use pragma_renderer::pragma_rhi::{
-    Adapter, Backend, Backends, DeviceType, Instance, InstanceDescriptor,
-};
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
@@ -464,34 +468,6 @@ fn build_ui(
 // -------------------------------------------------------------------------------------------
 // The run.
 
-/// The golden-style name of a software adapter.
-fn software_name(adapter: &Adapter) -> Option<&'static str> {
-    let info = adapter.info();
-    match (info.backend, info.device_type) {
-        (Backend::Dx12, DeviceType::Cpu) => Some("warp"),
-        (Backend::Vulkan, DeviceType::Cpu) if info.name.contains("llvmpipe") => Some("lavapipe"),
-        (Backend::Null, _) => Some("null"),
-        _ => None,
-    }
-}
-
-fn adapter(name: &str) -> Res<(Instance, Adapter)> {
-    let instance = if name == "null" {
-        Instance::new(&InstanceDescriptor::null())
-    } else {
-        Instance::new(&InstanceDescriptor {
-            backends: Backends::VULKAN | Backends::DX12,
-            ..InstanceDescriptor::default()
-        })
-    };
-    let adapter = instance
-        .adapters()
-        .into_iter()
-        .find(|a| name == "any" || software_name(a) == Some(name))
-        .ok_or_else(|| format!("the `{name}` adapter is not present"))?;
-    Ok((instance, adapter))
-}
-
 /// One run's per-frame capture hashes and pixel hashes; frames go to `sink`.
 struct Run {
     captures: Vec<u64>,
@@ -504,8 +480,8 @@ fn fnv(bytes: &[u8]) -> u64 {
     })
 }
 
-fn run(name: &str, workers: usize, out: Option<&Path>) -> Res<Run> {
-    let (_instance, adapter) = adapter(name)?;
+fn run(gpu: &Choice, workers: usize, out: Option<&Path>) -> Res<Run> {
+    let (_instance, adapter) = gpu.open()?;
     let features: Vec<Box<dyn RenderFeature>> = vec![
         Box::new(Scene3d::new()),
         Box::new(DebugLines::new()),
@@ -772,19 +748,21 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Res<()> {
 // -------------------------------------------------------------------------------------------
 
 struct Options {
-    adapter: String,
+    gpu: Choice,
     out: Option<PathBuf>,
 }
 
 fn options() -> Res<Options> {
     let mut options = Options {
-        adapter: "null".to_owned(),
+        gpu: Choice::new("null"),
         out: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        if options.gpu.accept(&arg, &mut args)? {
+            continue;
+        }
         match arg.as_str() {
-            "--adapter" => options.adapter = args.next().ok_or("--adapter needs a name")?,
             "--out" => options.out = Some(args.next().ok_or("--out needs a directory")?.into()),
             other => return Err(format!("unknown argument `{other}`").into()),
         }
@@ -794,16 +772,15 @@ fn options() -> Res<Options> {
 
 fn main() -> ExitCode {
     let result = options().and_then(|options| {
-        let (_, adapter) = adapter(&options.adapter)?;
-        println!(
-            "adapter: {:?} {}",
-            adapter.info().backend,
-            adapter.info().name
-        );
+        let (_, adapter) = options.gpu.open()?;
+        println!("{}", options.gpu.describe(&adapter));
         drop(adapter);
-        let out = options.out.as_ref().map(|dir| dir.join(&options.adapter));
-        let one = run(&options.adapter, 1, out.as_deref())?;
-        let many = run(&options.adapter, 4, None)?;
+        let out = options
+            .out
+            .as_ref()
+            .map(|dir| dir.join(&options.gpu.adapter));
+        let one = run(&options.gpu, 1, out.as_deref())?;
+        let many = run(&options.gpu, 4, None)?;
         Ok((one, many))
     });
     match result {

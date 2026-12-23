@@ -875,10 +875,22 @@ dependencies = [
  "naga",
  "pollster",
  "pragma_core",
+ "pragma_rhi_vk",
  "raw-window-handle",
  "smallvec",
  "thiserror",
  "wgpu",
+]
+
+[[package]]
+name = "pragma_rhi_vk"
+version = "1.2.0"
+source = "git+https://github.com/razedproduction/pragma.component-rhi?rev=6398c77f6004f6f4218d4f02ab714de712768c6b#6398c77f6004f6f4218d4f02ab714de712768c6b"
+dependencies = [
+ "ash",
+ "naga",
+ "raw-window-handle",
+ "thiserror",
 ]
 
 [[package]]
