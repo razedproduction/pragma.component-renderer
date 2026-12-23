@@ -1,0 +1,2 @@
+# The solver's kernel and the surface that reads its states (docs/shaders.md).
+crates = ["pragma_renderer_core"]

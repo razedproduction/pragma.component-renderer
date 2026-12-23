@@ -1,0 +1,66 @@
+{
+  "compiler": {
+    "name": "slangc",
+    "version": "2026.24.2"
+  },
+  "arguments": [
+    "-target",
+    "spirv",
+    "-profile",
+    "spirv_1_5",
+    "-fvk-use-entrypoint-name",
+    "-warnings-as-errors",
+    "all"
+  ],
+  "modules": [
+    {
+      "name": "demo::heights",
+      "path": "demo/heights.slang",
+      "sha256": "a5ce473aaa65ca3badf44812fdd1151e0dedcfbfcd115fa44e09f9b8ac05894c"
+    },
+    {
+      "name": "demo::ripple",
+      "path": "demo/ripple.slang",
+      "sha256": "d167784aa7746995dd821b840c33f7edbef29686a568c102239edc5618dcb6c0"
+    },
+    {
+      "name": "demo::surface",
+      "path": "demo/surface.slang",
+      "sha256": "9d7024342ab1254f88e7946058eaf549eaf6f3d3f13dae8378246d05c4c050ce"
+    },
+    {
+      "name": "pragma::view",
+      "sha256": "b6278f2ca347c9afbbd6acf61a034ede3e664c93e8723162013cf69b46e672f2"
+    }
+  ],
+  "variants": [
+    {
+      "root": "demo::ripple",
+      "defs": {},
+      "modules": [
+        "demo::heights",
+        "demo::ripple"
+      ],
+      "entry_points": [
+        "compute step"
+      ],
+      "file": "compiled/demo.ripple.spv",
+      "sha256": "4842e80ffcebd1a6e2a6aebc79d9deca7b04af4512c202df241de7a164019472"
+    },
+    {
+      "root": "demo::surface",
+      "defs": {},
+      "modules": [
+        "demo::heights",
+        "demo::surface",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/demo.surface.spv",
+      "sha256": "b2118d0a05403aa1619b05eaf2c47a165c484b04cac04e54ec25baa70ba2d573"
+    }
+  ]
+}
