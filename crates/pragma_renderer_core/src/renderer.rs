@@ -1531,9 +1531,9 @@ impl Renderer {
                         readback,
                     });
                 }
-                // The device reads only so many at a time (each takes a memory allocation of its
-                // own on native Vulkan): the next frame, once some of these are done.
-                Some(Err(RhiError::LimitExceeded { .. } | RhiError::OutOfMemory { .. }))
+                // The device has no more allocations for reads: the next frame, once some of
+                // these are done.
+                Some(Err(RhiError::LimitExceeded { .. }))
                     if !self.in_flight.is_empty() && self.picks.try_reserve(1).is_ok() =>
                 {
                     self.picks.push(*pick);

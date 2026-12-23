@@ -66,6 +66,8 @@ pub struct Budget {
     half: u64,
     cpu: Series,
     submit: Series,
+    record: Series,
+    queue: Series,
     gpu: Series,
     interval: Series,
     last: Option<Instant>,
@@ -95,6 +97,8 @@ impl Budget {
             half: measured(adapter),
             cpu: Series::default(),
             submit: Series::default(),
+            record: Series::default(),
+            queue: Series::default(),
             gpu: Series::default(),
             interval: Series::default(),
             last: None,
@@ -143,7 +147,14 @@ impl Budget {
             if !measured || self.times.frame().is_none() || self.times.passes().is_empty() {
                 continue;
             }
-            self.submit.push(self.times.cpu().total);
+            let cpu = self.times.cpu();
+            self.submit.push(cpu.total);
+            if let Some(time) = cpu.record {
+                self.record.push(time);
+            }
+            if let Some(time) = cpu.queue {
+                self.queue.push(time);
+            }
             let mut sum = Duration::ZERO;
             let complete = self.times.passes().iter().all(|pass| match pass.time {
                 PassTime::Measured(time) => {
@@ -171,6 +182,8 @@ impl Budget {
         }
         self.cpu.line(name, "CPU render()");
         self.submit.line(name, "  of it submit");
+        self.record.line(name, "    of it record");
+        self.queue.line(name, "    of it queue");
         self.gpu.line(name, "GPU passes");
         self.interval.line(name, "frame to frame");
     }

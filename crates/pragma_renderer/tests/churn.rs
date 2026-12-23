@@ -66,6 +66,11 @@ fn resident() -> Option<u64> {
         .checked_mul(4096)
 }
 
+/// Device memory in use, where the provider tells (native does since S11, Null never).
+fn device_memory(renderer: &Renderer) -> Option<u64> {
+    renderer.device().memory_report().map(|m| m.allocated)
+}
+
 struct Content {
     mesh: MeshId,
     texture: TextureId,
@@ -170,7 +175,7 @@ fn assert_bounded(what: &str, middle: Option<u64>, end: Option<u64>) {
 fn replacing_the_content_in_every_frame_leaks_nothing() {
     for adapter in adapters() {
         let mut world = World::new(&adapter);
-        let (mut most, mut middle) = ([0; 10], None);
+        let (mut most, mut middle, mut device) = ([0; 10], None, None);
         // The first half shows how much is alive at once. A pool may still
         // grow by a buffer or two later (seen on a GTX 650); a leak goes past that at once.
         for step in 0..1200 {
@@ -180,6 +185,7 @@ fn replacing_the_content_in_every_frame_leaks_nothing() {
             if step < 600 {
                 most = std::array::from_fn(|i| most[i].max(live[i]));
                 middle = resident();
+                device = device.max(device_memory(&world.renderer));
             } else {
                 assert!(
                     (0..10).all(|i| live[i] <= most[i] + 2),
@@ -189,6 +195,7 @@ fn replacing_the_content_in_every_frame_leaks_nothing() {
         }
         println!("at most {most:?} of {KINDS:?}");
         assert_bounded("replacing content", middle, resident());
+        assert_bounded("device memory", device, device_memory(&world.renderer));
     }
 }
 

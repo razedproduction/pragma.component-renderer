@@ -50,7 +50,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   variants come from a fixed list. `ShaderError` has new variants and is non-exhaustive.
   `Renderer::reload_shader_module` needs the feature `hot-reload` and a `SlangCompiler`.
   A replay of a stream with shader reloads needs Slang sources in it.
-- `pragma_rhi` comes from a pinned git revision until its 2.0 (decision #65).
+- `pragma_rhi` comes from a pinned git revision until its 2.0 (decision #65), now its stage S11: on
+  native Vulkan pipelines compile in the background (decision #72).
 - **Breaking for custom GPU consumers.** `GpuMesh` now references ranges of
   shared pages. Respect offsets, stride, position decoding and packed attributes.
   Static strides are 20 or 28 bytes. Skin data adds 12 bytes. Upload remaps

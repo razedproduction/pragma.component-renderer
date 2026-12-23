@@ -380,6 +380,21 @@ fn surface_errors_skip_frames_never_fail_them() {
     );
     assert!(world.frame().unwrap().presented());
 
+    // The window is gone: nothing but a new one for the same id helps.
+    null_surface(&mut world, window)
+        .simulate_window_loss()
+        .unwrap();
+    assert!(!world.frame().unwrap().presented());
+    for _ in 0..2 {
+        assert_eq!(
+            world.frame().unwrap().outcome,
+            FrameOutcome::Skipped(SkipReason::WindowGone)
+        );
+    }
+    let new = world.instance.create_null_surface(64, 8).unwrap();
+    drop(world.renderer.replace_surface(window, new).unwrap());
+    assert!(world.frame().unwrap().presented());
+
     // Minimized.
     world.renderer.resize_surface(window, 0, 0).unwrap();
     assert_eq!(
