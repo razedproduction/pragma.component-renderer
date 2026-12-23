@@ -147,7 +147,9 @@ fn objects(commands: &mut SceneCommands, layout: Layout) -> Res<()> {
     let sphere = commands.add_mesh(mesh(MeshData::sphere(0.8, 32, 16)?, layout)?);
     let slab = commands.add_mesh(mesh(MeshData::cuboid(Vec3::new(9.0, 0.3, 7.0))?, layout)?);
     let mut texels = noise(32 * 32 * 4, 7);
-    texels.chunks_exact_mut(4).for_each(|t| t[3] = 255);
+    for t in texels.as_chunks_mut::<4>().0 {
+        t[3] = 255;
+    }
     let texture =
         commands.add_texture(ImageData::new(ImageFormat::Rgba8UnormSrgb, 32, 32, texels)?);
     let mut material = |base: LinearRgba, metallic, roughness, emissive, unlit, textured| {
@@ -324,7 +326,9 @@ fn scene(
 // Shaders without a public path on an offscreen target: a feature that draws and reads
 // back with the device in its first `prepare`.
 
-type Images = Arc<Mutex<Vec<(String, (u32, u32), &'static str, Vec<u8>)>>>;
+/// A picture: name, size, format, texels.
+type Image = (String, (u32, u32), &'static str, Vec<u8>);
+type Images = Arc<Mutex<Vec<Image>>>;
 
 struct Probe {
     images: Images,
@@ -379,7 +383,7 @@ impl Probe {
     fn ui_entries(
         &self,
         cx: &mut PrepareContext<'_>,
-        images: &mut Vec<(String, (u32, u32), &'static str, Vec<u8>)>,
+        images: &mut Vec<Image>,
     ) -> Result<(), RenderError> {
         let module = self.ui.ok_or(RenderError::invalid("probe", "no module"))?;
         let device = cx.device();
@@ -627,7 +631,7 @@ fn ui(commands: &mut SceneCommands, target: RenderTarget) -> Res<()> {
     // Premultiplied pages: no channel above its alpha.
     let premultiplied = |seed| {
         let mut texels = texels(seed);
-        for t in texels.chunks_exact_mut(4) {
+        for t in texels.as_chunks_mut::<4>().0 {
             for c in 0..3 {
                 t[c] = t[c].min(t[3]);
             }
