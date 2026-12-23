@@ -14,6 +14,10 @@ publish = false
 
 [features]
 default = []
+# The direct Vulkan provider of pragma_rhi: `Provider::Native` (DECISIONS.md #68).
+native = ["pragma_rhi/native"]
+# The wgpu provider (Vulkan and D3D12), the reference until gate V6. Off by default.
+wgpu = ["pragma_rhi/wgpu"]
 # Development only: replace a shader while the application runs, with a developer's `slangc` as a
 # child process (DECISIONS.md #67). Without it the renderer has precompiled SPIR-V only.
 hot-reload = []

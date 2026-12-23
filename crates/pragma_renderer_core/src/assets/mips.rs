@@ -74,14 +74,16 @@ impl Generator {
                 entry_point: Some(entry),
             })
         };
-        Ok(Self {
+        let generator = Self {
             empty,
             layout,
             rgba: make("rgba")?,
             gamma: make("gamma")?,
             hdr: make("hdr")?,
             mask: make("mask")?,
-        })
+        };
+        device.destroy_shader_module(module)?;
+        Ok(generator)
     }
 
     pub(super) fn generate(
@@ -209,15 +211,17 @@ impl Generator {
     }
 }
 
+#[cfg(test)]
+#[allow(clippy::panic)]
+#[path = "../../tests/support/gpu.rs"]
+mod gpu;
+#[cfg(test)]
+use pragma_rhi as rhi;
+
 #[test]
 fn gpu_mips_preserve_uniform_texels_on_odd_extents() -> Result<(), RenderError> {
-    use pragma_rhi::{
-        Backend, DeviceDescriptor, Instance, InstanceDescriptor, TextureDescriptor, TextureUsages,
-    };
-    for adapter in Instance::new(&InstanceDescriptor::default()).adapters() {
-        if adapter.info().backend == Backend::Null {
-            continue;
-        }
+    use pragma_rhi::{DeviceDescriptor, TextureDescriptor, TextureUsages};
+    for adapter in gpu::gpu_adapters() {
         let mut device = adapter.request_device(&DeviceDescriptor::default())?;
         let generator = Generator::new(&mut device, &crate::ShaderLibrary::new())?;
         for (format, pixel) in [
@@ -273,9 +277,7 @@ fn gpu_mips_preserve_uniform_texels_on_odd_extents() -> Result<(), RenderError> 
 /// format. 8-bit values may differ by the one step that rounding a half allows; `f16` by one ulp.
 #[test]
 fn gpu_mips_match_a_box_filter() -> Result<(), RenderError> {
-    use pragma_rhi::{
-        Backend, DeviceDescriptor, Instance, InstanceDescriptor, TextureDescriptor, TextureUsages,
-    };
+    use pragma_rhi::{DeviceDescriptor, TextureDescriptor, TextureUsages};
     let encode = |v: f64| {
         if v <= 0.003_130_8 {
             v * 12.92
@@ -290,10 +292,7 @@ fn gpu_mips_match_a_box_filter() -> Result<(), RenderError> {
             ((v + 0.055) / 1.055).powf(2.4)
         }
     };
-    for adapter in Instance::new(&InstanceDescriptor::default()).adapters() {
-        if adapter.info().backend == Backend::Null {
-            continue;
-        }
+    for adapter in gpu::gpu_adapters() {
         let mut device = adapter.request_device(&DeviceDescriptor::default())?;
         let generator = Generator::new(&mut device, &crate::ShaderLibrary::new())?;
         for (format, channels) in [

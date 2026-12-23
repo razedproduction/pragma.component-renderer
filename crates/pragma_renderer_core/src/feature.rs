@@ -191,6 +191,7 @@ pub struct InitContext<'a> {
     pub(crate) shaders: &'a mut ShaderLibrary,
     pub(crate) layouts: &'a BindLayouts,
     pub(crate) assets: &'a Assets,
+    pub(crate) feature: &'static str,
 }
 
 impl InitContext<'_> {
@@ -209,16 +210,19 @@ impl InitContext<'_> {
         self.shaders
     }
 
-    /// Creates the shader module of `name` from its precompiled SPIR-V.
+    /// The shader module of `name` from its precompiled SPIR-V. The module is shared: every
+    /// feature and pipeline of this variant uses the same one, and none destroys it. Give it
+    /// back with [`Self::release_shader_module`] when the pipelines are made; a feature that
+    /// makes more of them later keeps it.
     ///
     /// # Errors
     ///
     /// See [`ShaderLibrary::create_module`].
     pub fn shader_module(&mut self, name: &str) -> Result<ShaderModule, RenderError> {
-        self.shaders.create_module(self.device, name)
+        self.shader_module_with(name, &[])
     }
 
-    /// Creates the shader module of a structural variant of `name`.
+    /// The shared shader module of a structural variant of `name`: as [`Self::shader_module`].
     ///
     /// # Errors
     /// See [`ShaderLibrary::create_module_with`].
@@ -227,7 +231,26 @@ impl InitContext<'_> {
         name: &str,
         defs: &[(&str, crate::ShaderDef)],
     ) -> Result<ShaderModule, RenderError> {
-        self.shaders.create_module_with(self.device, name, defs)
+        self.pipelines.modules.acquire(
+            self.device,
+            self.shaders,
+            name,
+            &crate::shader::sorted_defs(defs)?,
+            Some(self.feature),
+        )
+    }
+
+    /// Gives back a module of [`Self::shader_module`], once for each time it was handed out.
+    /// The last user's release destroys it; pipelines made from it stay valid. What a feature
+    /// does not give back is released when its `init` runs again.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::Invalid`] for a module this feature does not hold.
+    pub fn release_shader_module(&mut self, module: ShaderModule) -> Result<(), RenderError> {
+        self.pipelines
+            .modules
+            .release(self.device, module, Some(self.feature))
     }
 
     /// The layouts of the renderer-owned groups 0 and 3.
@@ -301,6 +324,7 @@ pub struct PrepareContext<'a> {
     pub(crate) recording: Option<&'a mut crate::FrameRecorder>,
     pub(crate) pipelines: &'a crate::PipelineCache,
     pub(crate) device: &'a mut Device,
+    pub(crate) epoch: u64,
     pub(crate) frame: FrameInfo,
     pub(crate) settings: &'a crate::RenderSettings,
     pub(crate) input: &'a FrameInput,
@@ -354,6 +378,14 @@ impl PrepareContext<'_> {
             counters.pipeline_skips = counters.pipeline_skips.saturating_add(1);
         }
         fallback.map(|p| self.current_pipeline(p))
+    }
+
+    /// Counts the devices of this renderer: as [`Renderer::device_epoch`].
+    ///
+    /// [`Renderer::device_epoch`]: crate::Renderer::device_epoch
+    #[must_use]
+    pub const fn device_epoch(&self) -> u64 {
+        self.epoch
     }
 
     /// The device: persistent GPU data (feature-owned uniform buffers, bind groups).

@@ -4,8 +4,9 @@
 //! Each scene isolates one pass or shader variant: the lit pass over the four vertex layouts with
 //! and without object ids, the sky, the diagnostic views, the object-id view, outlines, debug
 //! lines, the grid, the output pass over split viewports, the eight UI fragment entries on an
-//! sRGB and a plain target. For a 3D scene both
-//! the HDR scene color (before exposure) and the displayed surface are written; object ids are
+//! sRGB and a plain target. The `models` scenes show well-known models: the Utah teapot and
+//! Suzanne in several materials on a textured floor that runs into the distance. For a 3D scene
+//! both the HDR scene color (before exposure) and the displayed surface are written; object ids are
 //! read back through [`Renderer::pick`].
 //!
 //! ```text
@@ -13,7 +14,9 @@
 //! python tools/compare_passes.py target/passes/reference target/passes/new
 //! ```
 //!
-//! `--adapter any` takes the first GPU. Files are raw texels named
+//! `--adapter any` takes the first GPU, through native Vulkan; `--provider wgpu` takes the wgpu
+//! provider (cargo feature `wgpu`). `--minimum-limits` creates the devices with the least that the
+//! renderer accepts: the pictures have to be the same. Files are raw texels named
 //! `<scene>.<width>x<height>.<format>`; `picks.txt` holds the pick answers.
 // An example: small integer arithmetic, fixed arrays and pixel loops.
 #![allow(
@@ -23,16 +26,23 @@
     clippy::too_many_lines
 )]
 
+#[path = "support/adapter.rs"]
+mod adapter;
+#[path = "support/models/mod.rs"]
+mod models;
+
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
+use adapter::Choice;
 use pragma_renderer::core::FrameInput;
 use pragma_renderer::core::{
-    Criticality, ImageData, ImageFormat, InitContext, LargeTransform, LinearRgba, MaterialDesc,
-    MeshData, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderTarget,
-    Renderer, RendererDescriptor, SceneCommands, SurfaceDesc, ViewDesc, ViewIndex,
+    Criticality, DeviceRequirements, ImageData, ImageFormat, InitContext, LargeTransform,
+    LinearRgba, MaterialDesc, MeshData, PrepareContext, RenderError, RenderFeature,
+    RenderGraphBuilder, RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands,
+    SurfaceDesc, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d2::{
     UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc, UiTextureFormat, UiVertex,
@@ -45,13 +55,12 @@ use pragma_renderer::d3::{
 use pragma_renderer::pragma_math::{Affine3, DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::{
-    Adapter, Backend, Backends, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor,
-    BindGroupLayoutEntry, BindingResource, BindingType, BufferBinding, BufferBindingType,
-    BufferDescriptor, BufferUsages, Color, ColorTargetState, CommandEncoder, DeviceType, Extent3d,
-    FilterMode, FragmentState, IndexFormat, Instance, InstanceDescriptor, MultisampleState,
-    PipelineLayoutDescriptor, PrimitiveState, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor, TextureFormat,
+    Adapter, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntry,
+    BindingResource, BindingType, BufferBinding, BufferBindingType, BufferDescriptor, BufferUsages,
+    Color, ColorTargetState, CommandEncoder, Extent3d, FilterMode, FragmentState, IndexFormat,
+    Limits, MultisampleState, PipelineLayoutDescriptor, PrimitiveState, RenderPassColorAttachment,
+    RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, SamplerDescriptor,
+    ShaderStages, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor, TextureFormat,
     TextureSampleType, TextureUsages, TextureViewDescriptor, TextureViewDimension,
     VertexBufferLayout, VertexState, VertexStepMode,
 };
@@ -59,6 +68,8 @@ use pragma_renderer::pragma_rhi::{
 type Res<T> = Result<T, Box<dyn Error>>;
 
 const SIZE: (u32, u32) = (320, 240);
+/// The models: large enough to look at.
+const LARGE: (u32, u32) = (960, 540);
 
 /// Which vertex layouts a scene draws with.
 #[derive(Clone, Copy, PartialEq)]
@@ -228,6 +239,84 @@ fn objects(commands: &mut SceneCommands, layout: Layout) -> Res<()> {
     Ok(())
 }
 
+/// Teapots and Suzannes in rough, metal and textured materials, one behind the other, on a
+/// checkered floor whose far end needs the smallest mips.
+fn famous(commands: &mut SceneCommands) -> Res<()> {
+    let (teapot, suzanne) = (models::teapot(12)?, models::suzanne()?);
+    models::check("teapot", &teapot)?;
+    models::check("suzanne", &suzanne)?;
+    let teapot = commands.add_mesh(teapot);
+    let suzanne = commands.add_mesh(suzanne);
+    // 400 by 400 with the texture repeated every 4.
+    let corners = [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)];
+    let floor = MeshData::new(
+        corners
+            .map(|(x, z)| Vec3::new(x * 200.0, 0.0, z * 200.0))
+            .into(),
+        vec![0, 1, 2, 0, 2, 3],
+    )?
+    .with_normals(vec![Vec3::Y; 4])?
+    .with_uvs(corners.map(|(x, z)| Vec2::new(x * 50.0, z * 50.0)).into())?;
+    let floor = commands.add_mesh(floor);
+    let mut checker = |side: usize, dark: [u8; 3], light: [u8; 3]| -> Res<_> {
+        let grain = noise(256 * 256, 5);
+        let texels = (0..256 * 256)
+            .flat_map(|i| {
+                let odd = (i % 256 / side + i / 256 / side) % 2 == 1;
+                let [r, g, b] = if odd { dark } else { light };
+                let grain = grain[i] / 8;
+                [r - grain, g - grain, b - grain, 255]
+            })
+            .collect();
+        let image = ImageData::new(ImageFormat::Rgba8UnormSrgb, 256, 256, texels)?;
+        Ok(commands.add_texture(image))
+    };
+    let tiles = checker(64, [70, 80, 95], [205, 200, 190])?;
+    let squares = checker(32, [170, 60, 40], [235, 225, 200])?;
+    let mut material = |rgb: [f32; 3], metallic, roughness, base_color_texture| {
+        commands.add_material(MaterialDesc {
+            base_color: LinearRgba::rgb(rgb[0], rgb[1], rgb[2]),
+            metallic,
+            roughness,
+            base_color_texture,
+            ..MaterialDesc::default()
+        })
+    };
+    let ground = material([1.0; 3], 0.0, 0.9, Some(tiles));
+    let rough = material([0.55, 0.6, 0.5], 0.0, 0.85, None);
+    let glazed = material([0.1, 0.25, 0.6], 0.0, 0.2, None);
+    let metal = material([0.95, 0.65, 0.3], 1.0, 0.3, None);
+    let textured = material([1.0; 3], 0.0, 0.5, Some(squares));
+    let mut spawn = |mesh, material, at: [f64; 3], turn: f32, scale: f32, object| {
+        let place = LargeTransform::new(
+            DVec3::from_array(at),
+            Quat::from_rotation_y(turn),
+            Vec3::splat(scale),
+        );
+        let _ = commands.spawn_mesh(MeshInstance::new(mesh, material, place).with_object(object));
+    };
+    spawn(floor, ground, [0.0; 3], 0.0, 1.0, 0);
+    spawn(teapot, metal, [-3.6, 0.0, 0.6], -0.5, 1.0, 21);
+    spawn(suzanne, rough, [0.1, 1.0, 1.6], 0.25, 1.05, 22);
+    spawn(teapot, textured, [3.7, 0.0, 0.2], 0.6, 1.0, 23);
+    // Behind them, partly covered.
+    spawn(suzanne, metal, [-1.6, 1.9, -3.4], 0.5, 2.0, 24);
+    spawn(teapot, glazed, [2.0, 0.0, -4.6], 2.6, 1.2, 25);
+    spawn(suzanne, textured, [7.2, 1.0, -5.0], -0.5, 1.1, 26);
+    spawn(teapot, rough, [-9.0, 0.0, -9.0], 0.0, 1.0, 27);
+    let _ = commands.spawn_light(Light::Directional(DirectionalLight::default()));
+    Ok(())
+}
+
+fn famous_camera(target: RenderTarget) -> Camera {
+    Camera {
+        position: DVec3::new(0.4, 3.4, 9.5),
+        rotation: Quat::from_rotation_x(-0.2),
+        background: Background::Sky,
+        ..Camera::new(target)
+    }
+}
+
 fn camera(target: RenderTarget) -> Camera {
     Camera {
         position: DVec3::new(0.3, 2.4, 6.4),
@@ -241,6 +330,8 @@ fn camera(target: RenderTarget) -> Camera {
 struct Output<'a> {
     dir: &'a Path,
     picks: String,
+    limits: Option<Limits>,
+    size: (u32, u32),
 }
 
 impl Output<'_> {
@@ -260,10 +351,15 @@ fn scene(
     setup: impl FnOnce(&mut SceneCommands, RenderTarget) -> Res<()>,
     each: impl Fn(&mut SceneCommands),
 ) -> Res<()> {
-    let mut renderer = Renderer::new(adapter, &RendererDescriptor::default(), features())?;
+    let desc = RendererDescriptor {
+        required_limits: out.limits,
+        ..RendererDescriptor::default()
+    };
+    let mut renderer = Renderer::new(adapter, &desc, features())?;
+    let size = out.size;
     let surface = renderer.add_offscreen_surface(&SurfaceDesc {
-        width: SIZE.0,
-        height: SIZE.1,
+        width: size.0,
+        height: size.1,
         ..SurfaceDesc::default()
     })?;
     let target = RenderTarget::Surface(surface);
@@ -280,14 +376,16 @@ fn scene(
         each(&mut commands);
         renderer.apply(commands)?;
         if pick && frame == 0 {
-            for y in (4..SIZE.1).step_by(8) {
-                for x in (4..SIZE.0).step_by(8) {
+            for y in (4..size.1).step_by(8) {
+                for x in (4..size.0).step_by(8) {
                     let _ = renderer.pick(target, x, y);
                 }
             }
         }
         let report = renderer.render(pool, &input)?;
-        if !report.warnings.is_empty() || !report.quarantined.is_empty() {
+        let reduced = |w: &RenderWarning| matches!(w, RenderWarning::LimitsReduced { .. });
+        let expected = out.limits.is_some() && report.warnings.iter().all(reduced);
+        if !(report.warnings.is_empty() || expected) || !report.quarantined.is_empty() {
             return Err(format!("{name}: {:?} {:?}", report.warnings, report.quarantined).into());
         }
         picks.extend(
@@ -297,7 +395,7 @@ fn scene(
                 .map(|p| (p.request.0, p.object.map_or(0, |o| o.get()))),
         );
         if frame == 2 {
-            out.save(name, SIZE, "rgba8", &renderer.read_surface(surface)?)?;
+            out.save(name, size, "rgba8", &renderer.read_surface(surface)?)?;
         }
         if !saved && let Some(image) = renderer.poll_capture() {
             let image = image?;
@@ -311,7 +409,7 @@ fn scene(
     }
     if pick {
         picks.sort_unstable();
-        if picks.len() != (SIZE.0 / 8 * (SIZE.1 / 8)) as usize {
+        if picks.len() != (size.0 / 8 * (size.1 / 8)) as usize {
             return Err(format!("{name}: {} picks answered", picks.len()).into());
         }
         let answers: Vec<_> = picks.iter().map(|(_, object)| object.to_string()).collect();
@@ -728,26 +826,22 @@ fn shapes(commands: &mut SceneCommands) {
 }
 
 fn run(options: &Options) -> Res<()> {
-    let instance = Instance::new(&InstanceDescriptor {
-        backends: Backends::VULKAN | Backends::DX12,
-        ..InstanceDescriptor::default()
-    });
-    let adapter = instance
-        .adapters()
-        .into_iter()
-        .filter(|a| a.info().backend != Backend::Null)
-        .find(|a| options.adapter == "any" || software_name(a) == Some(options.adapter.as_str()))
-        .ok_or_else(|| format!("the `{}` adapter is not present", options.adapter))?;
-    println!(
-        "adapter: {:?} {}",
-        adapter.info().backend,
-        adapter.info().name
-    );
+    let (_instance, adapter) = options.gpu.open()?;
+    println!("{}", options.gpu.describe(&adapter));
     let pool = ThreadPool::new(PoolConfig::default().with_workers(options.workers))?;
     std::fs::create_dir_all(&options.out)?;
     let mut out = Output {
         dir: &options.out,
         picks: String::new(),
+        limits: options.minimum_limits.then(|| {
+            let mut limits = DeviceRequirements::minimum().limits;
+            // A mesh has to fit into a binding, and the teapot is larger than the base needs.
+            limits.max_storage_buffer_binding_size = 1 << 20;
+            // And the HDR image that is read back into a buffer.
+            limits.max_buffer_size = 16 << 20;
+            limits
+        }),
+        size: SIZE,
     };
     let nothing = |_: &mut SceneCommands| {};
 
@@ -894,37 +988,67 @@ fn run(options: &Options) -> Res<()> {
         nothing,
     )?;
     scene(&adapter, &pool, &mut out, "ui", false, ui, nothing)?;
+    out.size = LARGE;
+    for (name, debug_view, outlined) in [
+        ("models", DebugView::None, false),
+        ("models_outline", DebugView::None, true),
+        ("models_normals", DebugView::Normals, false),
+        ("models_wire", DebugView::Wireframe, false),
+    ] {
+        scene(
+            &adapter,
+            &pool,
+            &mut out,
+            name,
+            outlined,
+            |c, target| {
+                famous(c)?;
+                let _ = c.spawn_camera(Camera {
+                    debug_view,
+                    object_ids: outlined,
+                    ..famous_camera(target)
+                });
+                if outlined {
+                    let orange = LinearRgba::rgb(1.0, 0.5, 0.05);
+                    let green = LinearRgba::new(0.1, 0.9, 0.4, 0.9);
+                    c.set_outline(0, Outline::new(vec![21, 24], orange).with_width(3.0));
+                    c.set_outline(1, Outline::new(vec![25], green).with_width(5.0));
+                }
+                Ok(())
+            },
+            nothing,
+        )?;
+    }
     probe(&adapter, &pool, &out)?;
     std::fs::write(options.out.join("picks.txt"), &out.picks)?;
     Ok(())
 }
 
-fn software_name(adapter: &Adapter) -> Option<&'static str> {
-    let info = adapter.info();
-    match (info.backend, info.device_type) {
-        (Backend::Dx12, DeviceType::Cpu) => Some("warp"),
-        (Backend::Vulkan, DeviceType::Cpu) if info.name.contains("llvmpipe") => Some("lavapipe"),
-        _ => None,
-    }
-}
-
 struct Options {
-    adapter: String,
+    gpu: Choice,
     workers: usize,
+    minimum_limits: bool,
     out: PathBuf,
 }
 
 fn options() -> Res<Options> {
     let mut options = Options {
-        adapter: "any".to_owned(),
+        gpu: Choice::new("any"),
         workers: 4,
+        minimum_limits: false,
         out: "target/passes".into(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        if options.gpu.accept(&arg, &mut args)? {
+            continue;
+        }
+        if arg == "--minimum-limits" {
+            options.minimum_limits = true;
+            continue;
+        }
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
-            "--adapter" => options.adapter = value()?,
             "--workers" => options.workers = value()?.parse()?,
             "--out" => options.out = value()?.into(),
             other => return Err(format!("unknown argument `{other}`").into()),

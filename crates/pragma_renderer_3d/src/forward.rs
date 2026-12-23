@@ -461,6 +461,9 @@ impl Scene3d {
                 }),
             },
         )?;
+        for module in [lit_module, sky_module, id_view_module, wire_module] {
+            cx.release_shader_module(module)?;
+        }
         let (Some(&lit), Some(&lit_ids), Some(&sky), Some(&sky_ids)) =
             (lit.first(), lit.get(1), sky.first(), sky.get(1))
         else {

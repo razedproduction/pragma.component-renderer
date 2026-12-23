@@ -407,6 +407,8 @@ impl RenderFeature for DebugLines {
                 }),
             },
         )?;
+        cx.release_shader_module(lines)?;
+        cx.release_shader_module(grid_module)?;
         self.pipelines = Some(DebugPipelines {
             lines_depth,
             lines_overlay,

@@ -25,12 +25,22 @@
 //! ```text
 //! cargo run -p pragma_renderer --example views_pick                              # null backend
 //! cargo run -p pragma_renderer --example views_pick -- --adapter lavapipe --out target/views_pick
-//! cargo run -p pragma_renderer --example views_pick -- --adapter warp --out target/views_pick
+//! cargo run -p pragma_renderer --example views_pick --features wgpu -- --provider wgpu --adapter warp --out target/views_pick
 //! ```
 //!
 //! `--diagnostics` cycles the perspective camera through three debug modes and checks one
 //! asynchronous HDR capture per mode. `--quick-diagnostics` runs the same capture checks
 //! over 30 frames at half resolution for software adapters. With `--out` it also saves raw RGBA16Float images.
+//! The GPU is reached through native Vulkan; `--provider wgpu` takes the wgpu provider instead (cargo
+//! feature `wgpu`). `--adapter any` is the first adapter there is.
+//!
+//! `--lockstep` waits for the GPU after every frame and uses each pick's answer three frames after
+//! it was asked, whatever the speed of the provider. The outlines and the label then change in the
+//! same frames, so the hashes of two providers can be compared.
+//!
+//! `--budget` measures the frames instead (CPU and GPU time, `support/budget.rs`), without
+//! reading pixels back. `frame_budget` measures another scene in the same way.
+//!
 //! `--out DIR` writes screenshots (`DIR/<adapter>/shots/*.png`) and every frame resampled to
 //! 1120×630 for a video (`DIR/<adapter>/video/NNNN.png`); CI turns those into an MP4 and a GIF.
 // An example: small integer arithmetic, fixed arrays and pixel loops.
@@ -41,10 +51,18 @@
     clippy::too_many_lines
 )]
 
+#[path = "support/adapter.rs"]
+mod adapter;
+#[path = "support/budget.rs"]
+mod budget;
+
+use std::collections::VecDeque;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use adapter::Choice;
+use budget::Budget;
 use pragma_renderer::core::{
     FrameInput, FrameOutcome, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
     MeshData, PickResult, RenderFeature, RenderTarget, RenderTextureDesc, Renderer,
@@ -59,10 +77,8 @@ use pragma_renderer::d3::{
     MeshInstance, Outline, OutlineCommands, Projection, Scene3d, Scene3dCommands, SelectionOutline,
 };
 use pragma_renderer::pragma_math::{DVec3, Quat, Rect, Vec2, Vec3, scalar};
+use pragma_renderer::pragma_rhi::Backend;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
-use pragma_renderer::pragma_rhi::{
-    Adapter, Backend, Backends, DeviceType, Instance, InstanceDescriptor,
-};
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
@@ -518,15 +534,16 @@ fn fnv(bytes: &[u8]) -> u64 {
 }
 
 fn run(options: &Options, workers: usize, out: Option<&Path>) -> Res<Run> {
-    let name = &options.adapter;
     let diagnostics = options.diagnostics || options.quick;
+    let (_instance, adapter) = options.gpu.open()?;
     let (initial, resized, frames) = if options.quick {
         ((480, 270), (560, 315), 30)
+    } else if options.budget {
+        (SIZE, SIZE, Budget::total(&adapter))
     } else {
         (SIZE, RESIZED, FRAMES)
     };
     let period = frames / 3;
-    let (_instance, adapter) = adapter(name)?;
     let gpu = adapter.info().backend != Backend::Null;
     let features: Vec<Box<dyn RenderFeature>> = vec![
         Box::new(Scene3d::new()),
@@ -534,7 +551,13 @@ fn run(options: &Options, workers: usize, out: Option<&Path>) -> Res<Run> {
         Box::new(DebugLines::new()),
         Box::new(UiRenderer::new()),
     ];
-    let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), features)?;
+    let (mut budget, mut renderer) = if options.budget {
+        let (budget, renderer) = Budget::start("views_pick", &adapter, features)?;
+        (Some(budget), renderer)
+    } else {
+        let desc = RendererDescriptor::default();
+        (None, Renderer::new(&adapter, &desc, features)?)
+    };
     let window: SurfaceId = renderer.add_offscreen_surface(&SurfaceDesc {
         width: initial.0,
         height: initial.1,
@@ -640,6 +663,7 @@ fn run(options: &Options, workers: usize, out: Option<&Path>) -> Res<Run> {
     let mut newest: Option<PickResult> = None;
     let mut hovered: Option<u64> = None;
     let mut latency: Option<u64> = None;
+    let mut waiting = VecDeque::new();
     let mut selected: Option<u64> = None;
     let modes = [
         DebugView::Normals,
@@ -708,7 +732,7 @@ fn run(options: &Options, workers: usize, out: Option<&Path>) -> Res<Run> {
             None => commands.clear_outline(1),
         }
         // Ask for the object under the cursor; the answer comes in a later frame.
-        let position = cursor(frame, &panels);
+        let position = cursor(frame % FRAMES, &panels);
         if let Some((panel, x, y)) = hit(position, &panels) {
             let request = renderer.pick(RenderTarget::Texture(textures[panel]), x, y);
             asked.push((request.0, frame));
@@ -732,9 +756,15 @@ fn run(options: &Options, workers: usize, out: Option<&Path>) -> Res<Run> {
         commands.set_ui(ui);
         renderer.apply(commands)?;
         let start = std::time::Instant::now();
-        let report = renderer.render(&pool, &input)?;
+        let report = match &mut budget {
+            Some(budget) => budget.render(&mut renderer, &pool, &input)?,
+            None => renderer.render(&pool, &input)?,
+        };
         if frame >= 20 {
             timings.push(start.elapsed().as_micros());
+        }
+        if options.lockstep {
+            renderer.wait_idle()?;
         }
         if diagnostics && let Some(image) = renderer.poll_capture() {
             let image = image?;
@@ -777,7 +807,20 @@ fn run(options: &Options, workers: usize, out: Option<&Path>) -> Res<Run> {
             )
             .into());
         }
-        for pick in &report.picks {
+        waiting.extend(report.picks.iter().copied());
+        let mut answers = Vec::new();
+        while let Some(pick) = waiting.front().copied() {
+            let age = asked
+                .iter()
+                .find(|(r, _)| *r == pick.request.0)
+                .map_or(0, |(_, f)| frame - f);
+            if options.lockstep && age < LOCKSTEP_LATENCY {
+                break;
+            }
+            answers.push(pick);
+            waiting.pop_front();
+        }
+        for pick in &answers {
             result
                 .picks
                 .push((pick.request.0, pick.object.map(|o| o.get())));
@@ -792,6 +835,10 @@ fn run(options: &Options, workers: usize, out: Option<&Path>) -> Res<Run> {
                 .find(|(r, _)| *r == pick.request.0)
                 .map(|(_, f)| frame - f);
         }
+        if budget.is_some() {
+            input = input.next(DELTA);
+            continue;
+        }
         let texels = renderer.read_surface(window)?;
         let c = report.counters;
         if workers == 1 {
@@ -802,8 +849,7 @@ fn run(options: &Options, workers: usize, out: Option<&Path>) -> Res<Run> {
                 c.views,
                 c.passes,
                 c.draws,
-                report
-                    .picks
+                answers
                     .iter()
                     .map(|p| (p.request.0, p.object.map(|o| o.get())))
                     .collect::<Vec<_>>(),
@@ -854,6 +900,10 @@ fn run(options: &Options, workers: usize, out: Option<&Path>) -> Res<Run> {
         input = input.next(DELTA);
     }
     renderer.wait_idle()?;
+    if let Some(budget) = budget {
+        budget.print();
+        return Ok(result);
+    }
     if gpu {
         // On a GPU the cursor must have found objects.
         let found = result.picks.iter().filter(|(_, o)| o.is_some()).count();
@@ -881,37 +931,6 @@ impl CloneTo for Camera {
     fn clone_to(self, target: RenderTarget) -> Self {
         Self { target, ..self }
     }
-}
-
-// -------------------------------------------------------------------------------------------
-// Adapters.
-
-/// The golden-style name of a software adapter.
-fn software_name(adapter: &Adapter) -> Option<&'static str> {
-    let info = adapter.info();
-    match (info.backend, info.device_type) {
-        (Backend::Dx12, DeviceType::Cpu) => Some("warp"),
-        (Backend::Vulkan, DeviceType::Cpu) if info.name.contains("llvmpipe") => Some("lavapipe"),
-        (Backend::Null, _) => Some("null"),
-        _ => None,
-    }
-}
-
-fn adapter(name: &str) -> Res<(Instance, Adapter)> {
-    let instance = if name == "null" {
-        Instance::new(&InstanceDescriptor::null())
-    } else {
-        Instance::new(&InstanceDescriptor {
-            backends: Backends::VULKAN | Backends::DX12,
-            ..InstanceDescriptor::default()
-        })
-    };
-    let adapter = instance
-        .adapters()
-        .into_iter()
-        .find(|a| name == "any" || software_name(a) == Some(name))
-        .ok_or_else(|| format!("the `{name}` adapter is not present"))?;
-    Ok((instance, adapter))
 }
 
 // -------------------------------------------------------------------------------------------
@@ -1004,26 +1023,38 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Res<()> {
 
 // -------------------------------------------------------------------------------------------
 
+/// With `--lockstep` an answer is used this many frames after its question: later than any
+/// provider needs once the frame before is finished.
+const LOCKSTEP_LATENCY: u64 = 3;
+
 struct Options {
+    budget: bool,
     diagnostics: bool,
     quick: bool,
-    adapter: String,
+    lockstep: bool,
+    gpu: Choice,
     out: Option<PathBuf>,
 }
 
 fn options() -> Res<Options> {
     let mut options = Options {
+        budget: false,
         diagnostics: false,
         quick: false,
-        adapter: "null".to_owned(),
+        lockstep: false,
+        gpu: Choice::new("null"),
         out: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        if options.gpu.accept(&arg, &mut args)? {
+            continue;
+        }
         match arg.as_str() {
             "--quick-diagnostics" => options.quick = true,
+            "--lockstep" => options.lockstep = true,
+            "--budget" => options.budget = true,
             "--diagnostics" => options.diagnostics = true,
-            "--adapter" => options.adapter = args.next().ok_or("--adapter needs a name")?,
             "--out" => options.out = Some(args.next().ok_or("--out needs a directory")?.into()),
             other => return Err(format!("unknown argument `{other}`").into()),
         }
@@ -1033,20 +1064,24 @@ fn options() -> Res<Options> {
 
 fn main() -> ExitCode {
     let result = options().and_then(|options| {
-        let (_, adapter) = adapter(&options.adapter)?;
-        println!(
-            "adapter: {:?} {}",
-            adapter.info().backend,
-            adapter.info().name
-        );
+        let (_, adapter) = options.gpu.open()?;
+        println!("{}", options.gpu.describe(&adapter));
         drop(adapter);
-        let out = options.out.as_ref().map(|dir| dir.join(&options.adapter));
+        if options.budget {
+            run(&options, 4, None)?;
+            return Ok(None);
+        }
+        let out = options
+            .out
+            .as_ref()
+            .map(|dir| dir.join(&options.gpu.adapter));
         let one = run(&options, 1, out.as_deref())?;
         let many = run(&options, 4, None)?;
-        Ok((one, many))
+        Ok(Some((one, many)))
     });
     match result {
-        Ok((one, many))
+        Ok(None) => ExitCode::SUCCESS,
+        Ok(Some((one, many)))
             if one.captures == many.captures
                 && one.pixels == many.pixels
                 && one.picks == many.picks =>
@@ -1059,7 +1094,7 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Ok((one, many)) => {
+        Ok(Some((one, many))) => {
             eprintln!(
                 "views_pick: runs DIFFER between 1 and 4 workers (captures equal: {}, pixels equal: {}, picks equal: {})",
                 one.captures == many.captures,

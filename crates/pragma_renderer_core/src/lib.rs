@@ -70,11 +70,13 @@ pub mod gpu;
 mod graph;
 mod ids;
 mod mesh_pool;
+mod modules;
 mod pick;
 mod pipeline;
 pub use pipeline::{PipelineCache, PipelineKey, PrewarmProgress};
 mod renderer;
 mod replay;
+mod requirements;
 pub use replay::{FrameRecorder, RecordedFrame, ReplayEvent};
 mod shader;
 #[cfg(feature = "hot-reload")]
@@ -112,6 +114,7 @@ pub use renderer::{
     BindingBudget, HdrImage, OFFSCREEN_FORMAT, Renderer, RendererDescriptor, SCENE_COLOR_FORMAT,
     SCENE_DEPTH_FORMAT, SurfaceDesc,
 };
+pub use requirements::{DeviceRequirements, ReducedLimit};
 pub use shader::{
     SHADERS, SLANG_VERSION, ShaderDef, ShaderError, ShaderLibrary, ShaderPackage, ShaderVariant,
 };

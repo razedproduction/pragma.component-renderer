@@ -13,7 +13,12 @@ categories.workspace = true
 publish = false
 
 [features]
-default = ["3d", "2d", "post", "vfx"]
+default = ["native", "3d", "2d", "post", "vfx"]
+# The direct Vulkan provider of pragma_rhi (DECISIONS.md #68).
+native = ["pragma_renderer_core/native"]
+# The wgpu provider (Vulkan and D3D12), the reference until gate V6. Nothing builds wgpu
+# without this feature.
+wgpu = ["pragma_renderer_core/wgpu"]
 # Scenes, views, culling, clustered forward+ PBR lighting, shadows.
 3d = ["dep:pragma_renderer_3d"]
 # The UI path, sprites, batching, layers, 2D cameras.

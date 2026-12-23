@@ -43,6 +43,18 @@ pub enum RenderError {
     /// The hardware interface rejected an operation; device loss and out-of-memory included.
     #[error(transparent)]
     Rhi(#[from] RhiError),
+    /// The device offers less than the renderer's own passes need
+    /// ([`DeviceRequirements::minimum`](crate::DeviceRequirements::minimum)).
+    #[error("the device is too small: `{limit}` is {available}, the renderer needs {required}")]
+    #[non_exhaustive]
+    UnsupportedDevice {
+        /// The field of [`Limits`](pragma_rhi::Limits).
+        limit: &'static str,
+        /// What the renderer needs: at least, for an offset alignment at most.
+        required: u64,
+        /// What there is.
+        available: u64,
+    },
     /// The render graph of a frame is invalid (a feature declared its passes wrongly).
     #[error(transparent)]
     Graph(#[from] RenderGraphError),

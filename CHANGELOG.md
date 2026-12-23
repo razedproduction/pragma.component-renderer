@@ -19,11 +19,31 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   both with a pinned `slangc`. `docs/shaders.md` documents the stable modules.
 - `object_record` and `OBJECT_RECORD_SIZE` in `pragma_renderer_3d`: draw meshes from
   another feature with the accessors of `pragma.draw3d`. Example `custom_shader`.
+- One device for the renderer and others, such as a GPU solver whose buffers a feature
+  reads: `Renderer::{from_device, device_mut, device_epoch, recover_with_device,
+  release_external_buffer}`, `PrepareContext::device_epoch` and `DeviceRequirements` to join what
+  each needs (decision #70). Example `shared_device`.
+- `RenderError::UnsupportedDevice` names the limit a device lacks;
+  `RenderWarning::LimitsReduced` lists what is below WebGPU's defaults (decision #69).
+- `SkipReason::WindowGone`: the window of a surface was destroyed.
+- `InitContext::release_shader_module` (decision #71).
+- Example `frame_budget` and `views_pick --budget`: CPU and GPU times of whole frames in the same
+  form for every provider. `views_pick --lockstep` compares providers. `pass_images` shows
+  the Utah teapot and Suzanne. `tools/validated.py` runs a command under the validation layer.
 - `PipelineCache::startup_with` for a variant, `Renderer::shaders`, `SHADERS` in the
   core, 2D and 3D crates, and the feature `hot-reload` with `SlangCompiler`.
 
 ### Changed
 
+- **Breaking: native Vulkan by default.** The features `native` (default) and `wgpu`
+  choose what is built; without `wgpu`, `Provider::Wgpu` and D3D12 are not there. Create the
+  instance with `Instance::try_new(&desc, Provider::Native)` (decision #68).
+- Without `required_limits` the renderer asks for WebGPU's default limits only as far as the
+  adapter has them, so smaller devices start.
+- `InitContext::shader_module` returns one shared module for each variant. Do not destroy
+  it: release it. The cap on registered pipelines is 8192.
+- A surface is configured with the window's size when it differs from the one asked for; a
+  surface without a size is skipped as `Minimized`.
 - **Breaking: shaders are SPIR-V built from Slang.** `ShaderLibrary` takes
   `ShaderPackage`s through `add_package`; `add_module`, `compose`, `compose_with`,
   `ComposedShader`, `SourceMap`, `VIEW_MODULE` and `FULLSCREEN_MODULE` are gone, and
@@ -41,6 +61,12 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Fixed
 
+- A pipeline that arrived after its shader module was destroyed stayed in the RHI's cache: every
+  hot reload and prewarm kept memory.
+- A bind group that cannot be made, such as one of a dead foreign buffer, fails its feature, not
+  the frame.
+- A pick that the device refuses because too many reads are pending is asked again in a later
+  frame instead of being answered with nothing.
 - A transient graph texture that is only copied gets a usage that allows a view: the
   newer RHI refuses one otherwise, and `PassContext::texture` promises it.
 - Sample the flat normal as linear data and use a magenta checker for failed textures.

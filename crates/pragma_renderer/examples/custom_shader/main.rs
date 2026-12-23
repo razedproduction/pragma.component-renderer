@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! python tools/shaders.py build crates/pragma_renderer/examples/custom_shader/shaders
-//! cargo run -p pragma_renderer --example custom_shader -- [--adapter null|any] [--out DIR]
+//! cargo run -p pragma_renderer --example custom_shader -- [--adapter null|any] [--provider native|wgpu] [--out DIR]
 //! ```
 //!
 //! It renders on one and on four workers and fails if a capture hash or a pixel differs, or if
@@ -15,10 +15,14 @@
 // An example: arithmetic on small constants.
 #![allow(clippy::arithmetic_side_effects)]
 
+#[path = "../support/adapter.rs"]
+mod adapter;
+
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use adapter::Choice;
 use pragma_renderer::core::{
     ColorLoad, Criticality, DepthLoad, ExtractContext, FrameInput, GpuMesh, InitContext,
     LargeTransform, LinearRgba, MaterialDesc, MeshData, PrepareContext, RenderError, RenderFeature,
@@ -32,9 +36,8 @@ use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::{
     Adapter, Backend, BindGroup, BindGroupDescriptor, BindGroupLayoutDescriptor, BlendComponent,
     BlendFactor, BlendOperation, BlendState, ColorTargetState, CompareFunction, DepthStencilState,
-    FragmentState, Instance, InstanceDescriptor, MultisampleState, PipelineLayoutDescriptor,
-    PrimitiveState, RenderPipeline, RenderPipelineDescriptor, VertexBufferLayout, VertexState,
-    VertexStepMode,
+    FragmentState, MultisampleState, PipelineLayoutDescriptor, PrimitiveState, RenderPipeline,
+    RenderPipelineDescriptor, VertexBufferLayout, VertexState, VertexStepMode,
 };
 
 type Res<T> = Result<T, Box<dyn Error>>;
@@ -161,7 +164,8 @@ impl RenderFeature for Holograms {
                 }),
             },
         )?);
-        Ok(())
+        // No more pipelines: the last user's release frees the module.
+        cx.release_shader_module(module)
     }
 
     fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
@@ -295,18 +299,10 @@ fn differing(a: &[u8], b: &[u8]) -> usize {
     a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b).count()
 }
 
-fn sample(null: bool, out: Option<PathBuf>) -> Res<()> {
-    let descriptor = if null {
-        InstanceDescriptor::null()
-    } else {
-        InstanceDescriptor::default()
-    };
-    let adapter = Instance::new(&descriptor)
-        .adapters()
-        .into_iter()
-        .find(|a| null || a.info().backend != Backend::Null)
-        .ok_or("no GPU adapter")?;
-    println!("{}", adapter.info().name);
+fn sample(gpu: &Choice, out: Option<PathBuf>) -> Res<()> {
+    let (_instance, adapter) = gpu.open()?;
+    let null = adapter.info().backend == Backend::Null;
+    println!("{}", gpu.describe(&adapter));
     let (_, plain) = run(&adapter, 4, None)?;
     let mut pictures = vec![("scene", plain)];
     for (name, scanlines) in [("hologram", false), ("scanlines", true)] {
@@ -337,20 +333,23 @@ fn sample(null: bool, out: Option<PathBuf>) -> Res<()> {
     Ok(())
 }
 
-fn main() -> ExitCode {
-    let (mut null, mut out) = (true, None);
+fn options() -> Res<(Choice, Option<PathBuf>)> {
+    let (mut gpu, mut out) = (Choice::new("null"), None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        match (arg.as_str(), args.next()) {
-            ("--adapter", Some(name)) if name == "null" || name == "any" => null = name == "null",
-            ("--out", Some(dir)) => out = Some(PathBuf::from(dir)),
-            _ => {
-                eprintln!("custom_shader [--adapter null|any] [--out DIR]");
-                return ExitCode::FAILURE;
-            }
+        if gpu.accept(&arg, &mut args)? {
+            continue;
+        }
+        match arg.as_str() {
+            "--out" => out = Some(args.next().ok_or("--out needs a directory")?.into()),
+            other => return Err(format!("unknown argument `{other}`").into()),
         }
     }
-    match sample(null, out) {
+    Ok((gpu, out))
+}
+
+fn main() -> ExitCode {
+    match options().and_then(|(gpu, out)| sample(&gpu, out)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("custom_shader: {error}");

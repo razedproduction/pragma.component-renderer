@@ -106,16 +106,20 @@ pub enum SkipReason {
     NoSurface,
     /// The window changed; the surface was configured again.
     Resized,
-    /// The swapchain was lost; configured again, or waiting for a new surface.
+    /// The swapchain was lost; it is configured again.
     SurfaceLost,
     /// The window is occluded.
     Occluded,
     /// Acquiring the next image timed out.
     Timeout,
-    /// The surface has a zero size (a minimized window).
+    /// The surface or its window has no area (a minimized window).
     Minimized,
     /// An optional feature failed while recording; it is quarantined from the next frame.
     FeatureFailed,
+    /// The window no longer exists. The surface is left alone until
+    /// [`Renderer::replace_surface`](crate::Renderer::replace_surface) gives it one of a living
+    /// window, or [`Renderer::remove_surface`](crate::Renderer::remove_surface).
+    WindowGone,
 }
 
 /// The outcome of one surface.
@@ -179,6 +183,13 @@ pub enum RenderWarning {
         requested: crate::BindingBudget,
         /// Available configuration.
         enabled: crate::BindingBudget,
+    },
+    /// The device has limits below WebGPU's defaults (reported by the first frame of the device).
+    /// The renderer works; content made for the defaults may not fit: an asset over a limit is
+    /// an [`AssetFailed`](Self::AssetFailed), a feature that needs more is quarantined.
+    LimitsReduced {
+        /// The limits.
+        limits: Vec<crate::ReducedLimit>,
     },
     /// A command named an id that is not live (removed, never added, or exhausted).
     StaleId {

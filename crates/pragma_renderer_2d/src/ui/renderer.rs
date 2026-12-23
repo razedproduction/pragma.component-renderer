@@ -396,6 +396,7 @@ impl RenderFeature for UiRenderer {
 
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
         cx.shaders().add_package(&crate::SHADERS)?;
+        // Kept: a target of another format needs more pipelines.
         let module = cx.shader_module("pragma::ui")?;
         let draw_layout = cx.layouts().draw;
         let device = cx.device();

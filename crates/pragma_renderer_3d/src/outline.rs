@@ -282,6 +282,7 @@ impl RenderFeature for SelectionOutline {
                 }),
             },
         )?;
+        cx.release_shader_module(module)?;
         self.pipeline = Some(Pipeline { pipeline, layout });
         self.slots.clear();
         Ok(())

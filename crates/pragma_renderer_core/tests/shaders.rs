@@ -10,7 +10,10 @@
     clippy::arithmetic_side_effects
 )]
 
-use pragma_renderer_core::pragma_rhi::*;
+#[path = "support/gpu.rs"]
+mod gpu;
+
+use pragma_renderer_core::pragma_rhi::{self as rhi, *};
 use pragma_renderer_core::{RenderError, ShaderDef, ShaderError, ShaderLibrary, ShaderPackage};
 
 /// The modules of `tests/shaders`.
@@ -140,10 +143,7 @@ fn spirv_from_other_sources_is_refused() {
 fn shader_indices_include_the_first_vertex_and_instance() {
     let mut library = ShaderLibrary::new();
     library.add_package(&SHADERS).unwrap();
-    for adapter in Instance::new(&InstanceDescriptor::default()).adapters() {
-        if adapter.info().backend == Backend::Null {
-            continue;
-        }
+    for adapter in gpu::gpu_adapters() {
         let mut device = adapter
             .request_device(&DeviceDescriptor::default())
             .unwrap();
@@ -496,7 +496,7 @@ mod reload {
     fn slangc_reload_keeps_the_old_version_until_every_dependent_is_new() {
         let path = std::env::var_os("PRAGMA_SLANGC").expect("PRAGMA_SLANGC");
         let compiler = SlangCompiler::new(path).unwrap();
-        let mut adapters = Instance::new(&InstanceDescriptor::default()).adapters();
+        let mut adapters = gpu::gpu_adapters();
         adapters.extend(Instance::new(&InstanceDescriptor::null()).adapters());
         for adapter in adapters {
             let gpu = adapter.info().backend != Backend::Null;
@@ -545,12 +545,11 @@ mod reload {
             assert_eq!(other.pixels(), new);
 
             // A new device gets the reloaded version, not the package's.
-            if !gpu {
-                world.renderer.simulate_device_loss();
-                world.renderer.recover(&adapter).unwrap();
-                assert_eq!(world.renderer.shaders().source("test::color"), Some(GOOD));
-                world.frame();
-            }
+            world.renderer.simulate_device_loss();
+            world.renderer.recover(&adapter).unwrap();
+            assert_eq!(world.renderer.shaders().source("test::color"), Some(GOOD));
+            world.frame();
+            assert_eq!(world.pixels(), new);
         }
     }
 }

@@ -509,6 +509,189 @@ so do `ui_path` and quick `views_pick` on WARP, and `custom_shader` on the GTX 6
 every object. It does so with the WGSL shaders and with `pragma_rhi` 1.2.0 from crates.io too, and
 not on Vulkan. The cause is not known; DX12 leaves in V6.
 
+## S8b — Native Vulkan
+
+Second stage: the provider changes, the picture does not. S8c changes the data and draw path.
+
+- [x] Native Vulkan by default, wgpu a feature and an option until V6; a build without wgpu
+      (DECISIONS #68)
+- [x] Limits from the adapter, a stated minimum, a typed refusal below it (DECISIONS #69)
+- [x] One device for the renderer and other users, proved by `shared_device` (DECISIONS #70)
+- [x] One shader module for each variant (DECISIONS #71)
+- [x] Surfaces by the RHI's L-33
+- [x] The Utah teapot and Suzanne in `pass_images`
+- [x] Whole-frame measurements, the same for both providers
+- [x] Every pass, the UI and the views equal to wgpu on lavapipe
+- [ ] The new CI jobs green on GitHub
+- [x] GTX 650 acceptance
+
+### S8b implementation review — 2026-12-23
+
+Range `baac7cc..` the commit with this record, on `codex/renderer-s8b-native`. The review of the whole
+change was the author's own.
+
+**API impact.** Breaking: the crates build no provider without the feature `native` (the facade's
+default) or `wgpu`; `InitContext::shader_module` returns a shared module that must not be destroyed.
+New: `Renderer::{from_device, recover_with_device, device_mut, device_epoch, release_external_buffer}`,
+`PrepareContext::device_epoch`, `DeviceRequirements`, `ReducedLimit`,
+`InitContext::release_shader_module`, `RenderError::UnsupportedDevice`,
+`RenderWarning::LimitsReduced`, `SkipReason::WindowGone`. `Renderer::new` is unchanged. No layout, bind
+group or draw changed.
+
+**Pictures.** The same lavapipe (llvmpipe, LLVM 20.1.2) for all. Tolerance allowed: one step of 8 bits.
+Needed: none.
+
+| Compared with native | Images | Differ | Largest step | Picks |
+|---|---:|---:|---:|---|
+| `pass_images`, wgpu | 86 | 0 | 0 | equal |
+| `pass_images`, `main` at `baac7cc` on wgpu (without the new models) | 78 | 0 | 0 | equal |
+| `pass_images`, native with the minimum limits and one worker | 86 | 0 | 0 | equal |
+| `ui_path`, wgpu and `main` | 95 | 0 | 0 | |
+| `views_pick --lockstep`, wgpu | 189 | 0 | 0 | 176, 134 hits, equal |
+| `views_pick --lockstep --diagnostics`, wgpu | 192 | 0 | 0 | 176, 134 hits, equal |
+
+Capture and pixel hashes of all 90 and 180 frames are equal too, between the providers and on one
+and four workers. Without `--lockstep` the two providers answer a pick after a different number of
+frames, so the hover outline and its label change in other frames; that is timing, not drawing.
+The pictures of the models were looked at: outward normals, a closed spout and handle, a smooth
+lid, mips on the floor.
+
+**Validation.** Khronos layer with synchronization checks, no message: `ui_path`, `views_pick` (also
+with diagnostics), `pass_images` (also with minimum limits), `custom_shader`, `shared_device`,
+`frame_budget`, the shader, mip, core and churn tests, hot reload included. `tools/validated.py` fails
+when a message comes or when the checks were not on; both were tried.
+
+**Limits.** On Null: the defaults, Vulkan's guaranteed minimum (9 limits lower) and the renderer's own
+minimum render; three limits below it are refused by name; content above a limit fails alone.
+
+**Creation, on lavapipe.** Medians of 5; `frame_budget` prints them.
+
+| | Before, native | After, native | Before, wgpu | After, wgpu |
+|---|---:|---:|---:|---:|
+| Create a renderer with all features | 79 ms | 73 ms | 77 ms | 74 ms |
+| Prewarm 96 lit pipelines, calling thread | 454 ms | 206 ms | 93 ms | 3 ms |
+
+What is left on native is the driver compiling on the calling thread (finding 1).
+
+**Frames, on lavapipe**: only a proof that the measurement works, not of speed.
+
+| Median | Native | wgpu |
+|---|---:|---:|
+| `frame_budget`, 2000 batches: CPU `render()` / GPU | 5.7 / 62.9 ms | 4.8 / 66.7 ms |
+| `views_pick --budget`: CPU `render()` / GPU | 0.75 / 53.1 ms | 53.4 / 50.2 ms |
+
+wgpu's CPU time in `views_pick` contains a wait for the GPU.
+
+**Long runs**, on native, wgpu and Null: 1200 frames that each replace mesh, material, texture and render
+texture; 24 renderers created and dropped; 16 device losses (160 in a separate run); 12 reloads of the lit
+shader (40 before the fix). Live objects do not grow and memory levels off. The reloads
+found a leak of 13 MiB each, older than this stage and on both providers: finding 2, fixed on our
+side.
+
+**Device loss.** Simulated on native 16 times: the same picture and the same live objects afterwards.
+`shared_device` loses the device while the solver uses it and shows the same pictures again.
+
+**Surfaces.** On Null: every surface error, a changed size, no size. In a real window under Xvfb,
+Xlib and Xcb, native with validation, in a program outside of the repository: resizes the renderer
+was told of and not, 40 in a row, a destroyed window (`WindowGone`), a new window for the same id,
+a device loss. A resize costs one skipped frame. `Occluded`, `Timeout` and a real minimize were not seen there.
+
+**Checks run, Linux container.** `fmt`; Clippy with `-D warnings`, all targets and features, for
+Linux and for `x86_64-pc-windows-gnu`; Clippy per feature with cargo-hack; 187 tests with doctests; the
+workspace tests without wgpu; the ignored `slangc` tests; rustdoc; tests and doctests on 1.88;
+cargo-deny; the audit; `tools/shaders.py check --spirv-val` and `verify`. All pass.
+
+**RHI findings:** [`rhi-findings-s8b.md`](rhi-findings-s8b.md), six, five of them with a program. Two are bugs: pipelines
+compile on the calling thread on native, and a pipeline that arrives after its module is cached for good.
+
+**Gaps.** The new CI jobs have not run: the workflow starts for pull requests and `main` only. Out of
+memory is not trimmed and retried, as before (DECISIONS #15). The contents of foreign buffers are
+not in a capture (DECISIONS #70). Suzanne is CC0, the teapot's table comes from freeglut (MIT):
+[sources](../crates/pragma_renderer/examples/support/models/README.md).
+
+**Not run in the container:** Windows, WARP, any real GPU.
+
+**Questions.**
+- Should RHI finding 1 be fixed before S8c? Until then prewarming belongs on a loading screen.
+- The job "Native Vulkan on lavapipe (validated)" has to be made required in the repository's settings.
+
+### S8b acceptance on Windows — 2026-12-24
+
+GTX 650, Windows 10, `e614f15` and the test change below. Native against wgpu on Vulkan:
+
+| | Images | Differ | Picks, hashes |
+|---|---:|---:|---|
+| `pass_images`, teapot and Suzanne included | 86 | 0 | equal |
+| `ui_path` | 95 | 0 | equal |
+| `views_pick --lockstep` | 189 | 0 | equal |
+
+Synchronization validation reports nothing for `pass_images`, `views_pick`, `ui_path`,
+`shared_device` and `custom_shader`. Format, Clippy, the workspace tests on native, the core tests
+on wgpu, rustdoc, the shader hashes and the audit pass. `pass_images` runs on WARP.
+
+Medians of two runs, in milliseconds:
+
+| | Native | wgpu |
+|---|---:|---:|
+| 2000 batches: CPU `render()` | 6.5 | 7.1 to 7.8 |
+| 2000 batches: GPU | 1.9 to 2.2 | 2.0 to 3.6 |
+| `views_pick`: CPU `render()` | 0.54 | 1.11 |
+| `views_pick`: GPU | **9.51** | **8.09** |
+| Create a renderer | 102 | 138 to 143 |
+| 96 lit pipelines: calling thread / all ready | 13.5 / 14.4 | 5.7 / 28 |
+
+**Finding 6, for the RHI: texel loads cost more on native.** Three passes of `views_pick` take 17% more
+GPU time. The native provider guards every texel load with a branch (`ReadZeroSkipWrite`), and the
+outline loads up to 361 texels for a pixel. With `Restrict` in a temporary copy of the RHI the
+frame took 8.61 ms and every picture was the same. The rest of the difference is not explained.
+
+**Changed here.** `replacing_the_content_in_every_frame_leaks_nothing` failed: 11 live buffers after a
+maximum of 10. No leak: 4000 frames stay at 11. The test allows two more now.
+
+**Not done:** a real window (resize, minimize, close by hand), for the engine's first use.
+
+### S8b acceptance on the GTX 650: commands
+
+PowerShell, from the root of the repository. `frame_budget` and `views_pick --budget` take less than
+a minute each; close other programs that draw.
+
+```powershell
+cargo build --release -p pragma_renderer --all-features --examples
+$b = "$PWD\target\release\examples"
+
+# Pictures: native against wgpu.
+& $b\pass_images.exe --adapter any --out target/passes/native
+& $b\pass_images.exe --adapter any --provider wgpu --out target/passes/wgpu
+python tools/compare_passes.py target/passes/wgpu target/passes/native
+& $b\ui_path.exe --adapter any --out target/native
+& $b\ui_path.exe --adapter any --provider wgpu --out target/wgpu
+& $b\views_pick.exe --adapter any --lockstep --out target/native_views
+& $b\views_pick.exe --adapter any --provider wgpu --lockstep --out target/wgpu_views
+
+# Equal hashes in the `frame` lines are equal pictures; otherwise compare the PNG files.
+
+# The shared device and an extension.
+& $b\shared_device.exe --adapter any --out target/shared
+& $b\custom_shader.exe --adapter any
+
+# Frame times.
+& $b\frame_budget.exe --adapter any
+& $b\frame_budget.exe --adapter any --provider wgpu
+& $b\views_pick.exe --adapter any --budget
+& $b\views_pick.exe --adapter any --provider wgpu --budget
+
+# With the Vulkan SDK's layer: must end with "no message".
+python tools/validated.py -- $b\pass_images.exe --adapter any --out target/passes/validated
+python tools/validated.py -- $b\views_pick.exe --adapter any --lockstep
+python tools/validated.py -- $b\shared_device.exe --adapter any
+
+# Tests on the GPU.
+$env:PRAGMA_RENDERER_PROVIDER = "native"
+cargo test --release --workspace --all-features
+```
+
+Also by hand in the engine's window, once it takes this revision: resize, minimize and restore, close.
+
 ## M3 — 3D base (0.3.0)
 
 - [ ] Scene: mesh instances, lights, cameras; SoA tables, bounds, render layers
