@@ -27,6 +27,7 @@ enum Fault {
     None,
     PrepareError,
     PanicInPass,
+    ConcurrentErrors,
     BadShader,
     Ring(u32),
 }
@@ -70,8 +71,20 @@ impl RenderFeature for Probe {
         }
         Ok(())
     }
+    fn validate_settings(
+        &self,
+        settings: &pragma_renderer_core::RenderSettings,
+    ) -> Result<(), RenderError> {
+        if settings.get::<u32>() == Some(&0) {
+            return Err(RenderError::invalid("probe", "zero"));
+        }
+        Ok(())
+    }
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        self.prepared.fetch_add(1, Ordering::SeqCst);
+        self.prepared.fetch_add(
+            cx.settings().get::<u32>().copied().unwrap_or(1),
+            Ordering::SeqCst,
+        );
         if self.fault == Fault::PrepareError {
             return Err(RenderError::invalid("probe", "fails on purpose"));
         }
@@ -81,6 +94,18 @@ impl RenderFeature for Probe {
         Ok(())
     }
     fn build(&self, graph: &mut RenderGraphBuilder, _view: &ViewDesc) -> Result<(), RenderError> {
+        if self.fault == Fault::ConcurrentErrors {
+            for name in ["first", "second"] {
+                let mut pass = graph.compute_pass(name);
+                pass.side_effects();
+                pass.record(move |ctx, _| {
+                    if ctx.input().decisions() == Some(1) {
+                        return Err(RenderError::invalid(name, "concurrent failure"));
+                    }
+                    Ok(())
+                });
+            }
+        }
         let color = graph.slot::<SceneColor>()?;
         let mut pass = graph.raster_pass("probe");
         let color = pass.write_color(color, ColorLoad::Clear(LinearRgba::rgb(1.0, 1.0, 1.0)));
@@ -367,7 +392,7 @@ fn assets_are_uploaded_replaced_and_removed_by_commands() {
     });
     world.renderer.apply(commands).unwrap();
     let report = world.frame().unwrap();
-    assert!(report.counters.upload_bytes >= 96 + 12 + 16);
+    assert!(report.counters.upload_bytes >= 60 + 12 + 16);
     let assets = world.renderer.assets();
     assert_eq!(assets.mesh_state(mesh), Some(AssetState::Ready));
     let first = assets.texture(texture).unwrap().revision;
@@ -686,4 +711,807 @@ fn primitive_meshes_are_valid_and_reject_bad_parameters() {
     assert!(MeshData::sphere(1.0, 8, 1).is_err());
     assert!(MeshData::sphere(-1.0, 8, 4).is_err());
     assert!(MeshData::plane(Vec2::new(1.0, f32::INFINITY)).is_err());
+}
+
+type PhysicalPair = (
+    pragma_renderer_core::pragma_rhi::TextureView,
+    pragma_renderer_core::pragma_rhi::Buffer,
+);
+
+#[derive(Default)]
+struct PoolProbe {
+    active: std::sync::atomic::AtomicBool,
+    seen: std::sync::Mutex<Vec<(u8, PhysicalPair)>>,
+}
+
+struct Scratch(Arc<PoolProbe>);
+
+impl RenderFeature for Scratch {
+    fn name(&self) -> &'static str {
+        "scratch"
+    }
+    fn criticality(&self) -> Criticality {
+        Criticality::Essential
+    }
+    fn init(&mut self, _: &mut InitContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn prepare(&mut self, _: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+
+    fn build(&self, graph: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+        use pragma_renderer_core::{BufferDesc, TextureDesc, pragma_rhi::TextureFormat};
+        if !self.0.active.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let mut pair = |name| {
+            (
+                graph.create_texture(name, TextureDesc::new(4, 4, TextureFormat::Rgba8Unorm)),
+                graph.create_buffer(name, BufferDesc { size: 64 }),
+            )
+        };
+        // Declare in reverse order. A remains live through B, then C may reuse A.
+        let c = pair("c");
+        let b = pair("b");
+        let a = pair("a");
+        let mut pass = graph.transfer_pass("start");
+        let ta = pass.copy_to_texture(a.0);
+        let ba = pass.copy_to_buffer(a.1);
+        let probe = self.0.clone();
+        pass.record(move |ctx, _| {
+            assert!(ctx.texture(a.0).is_err());
+            assert!(ctx.buffer(a.1).is_err());
+            probe
+                .seen
+                .lock()
+                .unwrap()
+                .push((0, (ctx.texture(ta)?, ctx.buffer(ba)?)));
+            Ok(())
+        });
+
+        let mut pass = graph.transfer_pass("overlap");
+        let tb = pass.copy_to_texture(b.0);
+        let bb = pass.copy_to_buffer(b.1);
+        let ta2 = pass.copy_to_texture(ta);
+        let ba2 = pass.copy_to_buffer(ba);
+        pass.side_effects();
+        let probe = self.0.clone();
+        pass.record(move |ctx, _| {
+            assert_eq!(ctx.texture(ta)?, ctx.texture(ta2)?);
+            assert_eq!(ctx.buffer(ba)?, ctx.buffer(ba2)?);
+            probe
+                .seen
+                .lock()
+                .unwrap()
+                .push((1, (ctx.texture(tb)?, ctx.buffer(bb)?)));
+            Ok(())
+        });
+
+        let mut pass = graph.transfer_pass("reuse");
+        let tc = pass.copy_to_texture(c.0);
+        let bc = pass.copy_to_buffer(c.1);
+        pass.side_effects();
+        let probe = self.0.clone();
+        pass.record(move |ctx, _| {
+            assert!(ctx.texture(ta2).is_err());
+            assert!(ctx.buffer(ba2).is_err());
+            probe
+                .seen
+                .lock()
+                .unwrap()
+                .push((2, (ctx.texture(tc)?, ctx.buffer(bc)?)));
+            Ok(())
+        });
+        Ok(())
+    }
+}
+
+#[test]
+fn transient_intervals_reuse_only_after_last_use_and_evict_after_idle_frames() {
+    let probe = Arc::new(PoolProbe::default());
+    let mut world = World::new(vec![
+        Box::new(Viewer(None)),
+        Box::new(Scratch(probe.clone())),
+    ])
+    .unwrap();
+    world.surface(16, 8);
+    probe.active.store(true, Ordering::Relaxed);
+    for hit in [false, true] {
+        let report = world.frame().unwrap();
+        assert!(report.presented());
+        assert_eq!(report.counters.graph_cache_hit, hit);
+    }
+    probe.active.store(false, Ordering::Relaxed);
+    for _ in 0..10 {
+        assert!(world.frame().unwrap().presented());
+    }
+    probe.active.store(true, Ordering::Relaxed);
+    assert!(world.frame().unwrap().counters.graph_cache_hit);
+    let mut samples = probe.seen.lock().unwrap();
+    // Independent recorders may finish in either order. Compare by pass within each frame.
+    for frame in samples.as_chunks_mut::<3>().0 {
+        frame.sort_by_key(|sample| sample.0);
+    }
+    let seen: Vec<_> = samples.iter().map(|sample| sample.1).collect();
+    assert_eq!(seen.len(), 9);
+    for frame in seen.as_chunks::<3>().0 {
+        assert_ne!(frame[0].0, frame[1].0);
+        assert_ne!(frame[0].1, frame[1].1);
+        assert_eq!(frame[0], frame[2]);
+    }
+    assert_eq!(seen[..3], seen[3..6]);
+    assert_ne!(seen[0].0, seen[6].0);
+    assert_ne!(seen[0].1, seen[6].1);
+}
+
+#[test]
+fn settings_are_atomic_and_profiling_is_observational() {
+    use pragma_renderer_core::{ProfileSink, RenderSettings};
+    #[derive(Default)]
+    struct Events(std::sync::Mutex<Vec<(&'static str, bool)>>);
+    impl ProfileSink for Events {
+        fn begin(&self, n: &'static str) {
+            self.0.lock().unwrap().push((n, true));
+        }
+        fn end(&self, n: &'static str) {
+            self.0.lock().unwrap().push((n, false));
+        }
+    }
+    let (mut world, count) = with_probe(Fault::None, Criticality::Essential);
+    world.surface(16, 8);
+    let mut settings = RenderSettings::default();
+    settings.set(3u32);
+    world.renderer.apply_settings(settings).unwrap();
+    let mut bad = RenderSettings::default();
+    bad.set(0u32);
+    assert!(world.renderer.apply_settings(bad).is_err());
+    let input = world.input.with_decisions(42);
+    assert_ne!(input.seed(1), input.seed(2));
+    assert_ne!(input.seed(1), input.next(0.1).seed(1));
+    assert_eq!(input.next(0.1).decisions(), None);
+    let events = Arc::new(Events::default());
+    world.renderer.set_profile_sink(Some(events.clone()));
+    let first = world.renderer.render(&world.pool, &input).unwrap();
+    world.renderer.set_profile_sink(None);
+    let second = world.renderer.render(&world.pool, &input).unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 6);
+    assert_eq!(first.capture_hash, second.capture_hash);
+    assert_ne!(first.capture_hash, world.frame().unwrap().capture_hash);
+    let log = events.0.lock().unwrap();
+    assert_eq!(log.first(), Some(&("frame", true)));
+    assert_eq!(log.last(), Some(&("frame", false)));
+    for name in [
+        "frame", "prepare", "graph", "record", "probe", "output", "submit", "report",
+    ] {
+        let begins = log.iter().filter(|&&e| e == (name, true)).count();
+        assert!(begins > 0);
+        assert_eq!(begins, log.iter().filter(|&&e| e == (name, false)).count());
+    }
+}
+
+#[derive(Default)]
+struct Temporal(Option<[pragma_renderer_core::ImportedTexture; 2]>);
+impl RenderFeature for Temporal {
+    fn name(&self) -> &'static str {
+        "temporal"
+    }
+    fn criticality(&self) -> Criticality {
+        Criticality::Essential
+    }
+    fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        use pragma_renderer_core::{ImportedTexture, TextureDesc, pragma_rhi::*};
+        let mut make = || -> Result<ImportedTexture, RenderError> {
+            let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
+            let format = TextureFormat::Rgba8Unorm;
+            let t = cx.device().create_texture(&TextureDescriptor {
+                size: Extent3d {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                usage,
+                format,
+                ..Default::default()
+            })?;
+            let view = cx.device().create_texture_view(t, &Default::default())?;
+            Ok(ImportedTexture {
+                view,
+                desc: TextureDesc::new(4, 4, format),
+                usage,
+            })
+        };
+        self.0 = Some([make()?, make()?]);
+        Ok(())
+    }
+    fn prepare(&mut self, _: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn build(&self, g: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+        struct Optional;
+        impl pragma_renderer_core::Slot for Optional {
+            const NAME: &'static str = "optional";
+        }
+        let pair = self.0.unwrap();
+        assert!(g.history_texture("bad", [pair[0]; 2]).is_err());
+        let (old, new) = g.history_texture("color", pair)?;
+        let fallback = g.slot_or_insert_with::<Optional>(|_| new);
+        assert_eq!(
+            fallback,
+            g.slot_or_insert_with::<Optional>(|_| panic!("duplicate fallback"))
+        );
+        let mut pass = g.raster_pass("accumulate");
+        if let Some(old) = old {
+            pass.sample(old);
+        }
+        let dst = pass.write_color(new, ColorLoad::Clear(Default::default()));
+        pass.record(move |ctx, _| {
+            // Frame 1 was skipped. The first submitted image remains the source.
+            let i = usize::from(ctx.input().frame() == 2 || ctx.input().frame() == 4);
+            assert_eq!(ctx.texture(dst)?, pair[i].view);
+            assert_eq!(old.is_some(), ctx.input().frame() != 0);
+            if let Some(old) = old {
+                assert_eq!(ctx.texture(old)?, pair[1 - i].view);
+            }
+            Ok(())
+        });
+        Ok(())
+    }
+}
+
+#[test]
+fn history_rotates_on_submission_and_rebinds_cached_views() {
+    let mut world =
+        World::new(vec![Box::new(Viewer(None)), Box::new(Temporal::default())]).unwrap();
+    let id = world.surface(16, 8);
+    assert!(world.frame().unwrap().presented());
+    null_surface(&mut world, id)
+        .simulate_surface_loss()
+        .unwrap();
+    assert!(!world.frame().unwrap().presented());
+    for hit in [false, true, true] {
+        let report = world.frame().unwrap();
+        assert!(report.presented());
+        assert_eq!(report.counters.graph_cache_hit, hit);
+    }
+}
+
+#[test]
+fn cached_recording_reports_the_first_error_and_restores_frame_state() {
+    for workers in [1, 4] {
+        let (mut world, _) = with_probe(Fault::ConcurrentErrors, Criticality::Essential);
+        world.pool = ThreadPool::new(PoolConfig::default().with_workers(workers)).unwrap();
+        world.surface(16, 8);
+        assert!(world.frame().unwrap().presented());
+        world.input = world.input.with_decisions(1);
+        assert!(
+            matches!(world.frame(),Err(RenderError::Feature{pass:Some(name),..}) if name=="view0/first")
+        );
+        assert!(world.frame().unwrap().presented());
+    }
+}
+
+#[test]
+fn failed_reload_preserves_gpu_copy_and_stale_reload_cannot_displace_reused_slot() {
+    let mut world = World::new(Vec::new()).unwrap();
+    let image = || ImageData::new(ImageFormat::R8Unorm, 1, 1, vec![7]).unwrap();
+    let mut commands = world.renderer.commands();
+    let id = commands.add_texture(image());
+    world.renderer.apply(commands).unwrap();
+    world.frame().unwrap();
+    let first = *world.renderer.assets().texture(id).unwrap();
+    let width = world
+        .renderer
+        .device()
+        .limits()
+        .max_texture_dimension_2d
+        .saturating_add(1);
+    let mut commands = world.renderer.commands();
+    commands.replace_texture(
+        id,
+        ImageData::new(ImageFormat::R8Unorm, width, 1, vec![0; width as usize]).unwrap(),
+    );
+    world.renderer.apply(commands).unwrap();
+    let report = world.frame().unwrap();
+    assert!(matches!(
+        report.warnings[..],
+        [RenderWarning::AssetFailed { .. }]
+    ));
+    assert_eq!(world.renderer.assets().texture(id), Some(&first));
+    assert_eq!(
+        world.renderer.assets().texture_state(id),
+        Some(AssetState::Ready)
+    );
+
+    let mut delayed = world.renderer.commands();
+    let delayed = std::thread::spawn(move || {
+        delayed.replace_texture(id, image());
+        delayed
+    })
+    .join()
+    .unwrap();
+    let mut commands = world.renderer.commands();
+    commands.remove_texture(id);
+    world.renderer.apply(commands).unwrap();
+    world.frame().unwrap();
+    let mut commands = world.renderer.commands();
+    let next = commands.add_texture(image());
+    assert_ne!(id, next);
+    world.renderer.apply(commands).unwrap();
+    world.renderer.apply(delayed).unwrap();
+    let report = world.frame().unwrap();
+    assert!(matches!(
+        report.warnings[..],
+        [RenderWarning::StaleId { count: 1, .. }]
+    ));
+    assert!(world.renderer.assets().texture(next).is_some());
+    assert!(world.renderer.assets().texture(id).is_none());
+}
+
+// Structural variants must not depend on view-wide effect toggles.
+#[test]
+fn structural_variants_keep_imports_and_source_locations()
+-> Result<(), pragma_renderer_core::ShaderError> {
+    use pragma_renderer_core::{ShaderDef, ShaderError, ShaderLibrary};
+    let mut lib = ShaderLibrary::new();
+    lib.add_module(
+        "defs",
+        "#define SKIN false\n#ifdef SKIN\nconst PRESENT = true;\n#endif",
+    )?;
+    lib.add_module("main", "#import defs\n#if SKIN\n#import missing\n#else\n#if SAMPLES == 4\nconst MSAA = true;\n#else\nconst MSAA = false;\n#endif\n#endif")?;
+    let mut variants = std::collections::HashSet::new();
+    for samples in [1, 4] {
+        for mask in 0..32 {
+            let mut defs = vec![("SAMPLES", ShaderDef::Int(samples))];
+            for (shift, name) in ["FOG", "SSAO", "DECALS", "PROBES", "SHADOWS"]
+                .into_iter()
+                .enumerate()
+            {
+                defs.push((name, ShaderDef::Bool(mask & (1 << shift) != 0)));
+            }
+            let shader = lib.compose_with("main", &defs)?;
+            assert!(shader.source().contains("const PRESENT"));
+            let line = if samples == 4 { 6 } else { 8 };
+            assert_eq!(shader.map().locate(4 + line), Some(("main", line)));
+            assert!(
+                shader
+                    .source()
+                    .contains(&format!("const MSAA = {};", samples == 4))
+            );
+            variants.insert(shader.source().to_owned());
+        }
+    }
+    assert_eq!(variants.len(), 2);
+    for source in [
+        "#else",
+        "#endif",
+        "#if X",
+        "#if X\n#else\n#else\n#endif",
+        "#define X invalid",
+        "#define X true\n#if X == 1\n#endif",
+    ] {
+        lib.add_module("bad", source)?;
+        assert!(matches!(
+            lib.compose("bad"),
+            Err(ShaderError::InvalidDirective { .. })
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_mesh_pages_reuse_only_retired_ranges() {
+    let mut world = World::new(Vec::new()).unwrap();
+    let triangle = || MeshData::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0, 1, 2]).unwrap();
+    let mut commands = world.renderer.commands();
+    let a = commands.add_mesh(triangle());
+    let b = commands.add_mesh(triangle());
+    world.renderer.apply(commands).unwrap();
+    world.frame().unwrap();
+    let first = *world.renderer.assets().mesh(a).unwrap();
+    let second = *world.renderer.assets().mesh(b).unwrap();
+    assert_eq!(first.vertices, second.vertices);
+    assert_eq!(first.indices, second.indices);
+    assert!(second.vertex_offset >= first.vertex_bytes);
+    assert!(second.index_offset >= first.index_bytes);
+    let mut commands = world.renderer.commands();
+    commands.remove_mesh(a);
+    let c = commands.add_mesh(triangle());
+    world.renderer.apply(commands).unwrap();
+    world.frame().unwrap();
+    let third = world.renderer.assets().mesh(c).unwrap();
+    assert_eq!(third.vertex_offset, first.vertex_offset);
+    assert_eq!(third.index_offset, first.index_offset);
+    assert_eq!(world.renderer.assets().mesh(b), Some(&second));
+}
+
+#[test]
+fn loss_rebuilds_surfaces_and_assets_and_preserves_queued_work() {
+    use pragma_renderer_core::{ReloadAsset, RenderTextureDesc, Retention};
+    let (mut world, _) = with_probe(Fault::None, Criticality::Essential);
+    let adapter = world.instance.adapters().remove(0);
+    let window = world.surface(32, 32);
+    let offscreen = world
+        .renderer
+        .add_offscreen_surface(&SurfaceDesc {
+            width: 4,
+            height: 4,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut commands = world.renderer.commands();
+    let image = || ImageData::new(ImageFormat::R8Unorm, 1, 1, vec![123]).unwrap();
+    let texture = commands.add_texture(image().with_retention(Retention::Reload));
+    let retained = commands.add_texture(image());
+    let target = commands.add_render_texture(RenderTextureDesc::new(8, 8));
+    let mesh = commands.add_mesh(MeshData::cube(1.0).unwrap());
+    let material = commands.add_material(MaterialDesc::default());
+    world.renderer.apply(commands).unwrap();
+    world.frame().unwrap();
+    let old = world.renderer.assets().mesh(mesh).unwrap().vertices;
+    assert!(world.renderer.recover(&adapter).is_err());
+    let mut pending = world.renderer.commands();
+    let queued = pending.add_texture(image());
+    world.renderer.apply(pending).unwrap();
+    world.renderer.simulate_device_loss();
+    assert!(world.frame().unwrap_err().is_device_lost());
+    world.renderer.recover(&adapter).unwrap();
+    let report = world.frame().unwrap();
+    assert!(report.presented());
+    assert_eq!(report.reload, [ReloadAsset::Texture(texture)]);
+    assert!(world.renderer.surface(window).is_some());
+    assert_eq!(world.renderer.read_surface(offscreen).unwrap().len(), 64);
+    let assets = world.renderer.assets();
+    assert!(assets.material(material).is_some());
+    assert_ne!(assets.mesh(mesh).unwrap().vertices, old);
+    assert!(assets.texture(retained).is_some());
+    assert!(assets.render_texture(target).is_some());
+    assert!(assets.texture(queued).is_some());
+    let mut commands = world.renderer.commands();
+    commands.replace_texture(texture, image());
+    world.renderer.apply(commands).unwrap();
+    assert!(world.frame().unwrap().reload.is_empty());
+    assert!(world.renderer.assets().texture(texture).is_some());
+}
+
+#[test]
+fn compression_families_copy_whole_mip_blocks_and_degrade_without_support() {
+    use pragma_renderer_core::{BindingBudget, ImageFormat::*, pragma_rhi::DeviceFeatures};
+    let mut world = World::new(Vec::new()).unwrap();
+    let mut commands = world.renderer.commands();
+    let mut ids = Vec::new();
+    for format in [
+        Bc1RgbaUnorm,
+        Bc1RgbaUnormSrgb,
+        Bc2RgbaUnorm,
+        Bc2RgbaUnormSrgb,
+        Bc3RgbaUnorm,
+        Bc3RgbaUnormSrgb,
+        Bc4RUnorm,
+        Bc4RSnorm,
+        Bc5RgUnorm,
+        Bc5RgSnorm,
+        Bc6hRgbUfloat,
+        Bc6hRgbFloat,
+        Bc7RgbaUnorm,
+        Bc7RgbaUnormSrgb,
+        Astc4x4Unorm,
+        Astc4x4UnormSrgb,
+    ] {
+        // 12×8, 6×4, 3×2, 1×1 consume 6 + 2 + 1 + 1 blocks.
+        let bytes = 10 * format.texel_size() as usize;
+        assert!(ImageData::with_mips(format, 12, 8, 4, vec![0; bytes - 1]).is_err());
+        assert!(ImageData::new(format, 3, 4, vec![0; format.texel_size() as usize]).is_err());
+        ids.push(
+            commands.add_texture(ImageData::with_mips(format, 12, 8, 4, vec![0; bytes]).unwrap()),
+        );
+    }
+    world.renderer.apply(commands).unwrap();
+    assert!(world.frame().unwrap().warnings.is_empty());
+    assert!(
+        ids.iter()
+            .all(|id| world.renderer.assets().texture(*id).is_some())
+    );
+    let adapter = world.instance.adapters().remove(0);
+    world.renderer = Renderer::new_with_budget(
+        &adapter,
+        &RendererDescriptor::default(),
+        vec![],
+        BindingBudget {
+            local_probes: u32::MAX,
+            material_extensions: u32::MAX,
+            compression: DeviceFeatures::empty(),
+        },
+    )
+    .unwrap();
+    let mut commands = world.renderer.commands();
+    let texture = commands.add_texture(ImageData::new(Bc7RgbaUnorm, 4, 4, vec![0; 16]).unwrap());
+    world.renderer.apply(commands).unwrap();
+    let report = world.frame().unwrap();
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| matches!(w, RenderWarning::BudgetReduced { .. }))
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| matches!(w, RenderWarning::AssetFailed { .. }))
+    );
+    let missing = world.renderer.assets().texture_or_fallback(Some(texture));
+    assert_eq!((missing.width, missing.height), (2, 2));
+    assert_eq!(
+        world.renderer.assets().texture_state(texture),
+        Some(AssetState::Failed)
+    );
+}
+
+#[test]
+fn prewarm_and_import_reload_publish_only_complete_batches() {
+    use pragma_renderer_core::{
+        PipelineKey,
+        pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor},
+        pragma_rhi::*,
+    };
+    struct Cold(Option<PipelineKey>);
+    impl RenderFeature for Cold {
+        fn name(&self) -> &'static str {
+            "cold"
+        }
+        fn criticality(&self) -> Criticality {
+            Criticality::Essential
+        }
+        fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+            cx.shaders()
+                .add_module("color", "fn value()->f32{return 0.1;}")?;
+            cx.shaders().add_module("surface","#import color\n@vertex fn vs()->@builtin(position) vec4<f32>{return vec4<f32>(0.0,0.0,0.0,1.0);}\n@fragment fn fs()->@location(0) vec4<f32>{return vec4<f32>(value());}")?;
+            let module = cx.shader_module("surface")?;
+            let (device, cache) = cx.pipeline_parts();
+            let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[],
+            })?;
+            let targets = [Some(ColorTargetState::from(TextureFormat::Rgba8Unorm))];
+            let desc = RenderPipelineDescriptor {
+                label: None,
+                layout,
+                vertex: VertexState {
+                    module,
+                    entry_point: Some("vs"),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(FragmentState {
+                    module,
+                    entry_point: Some("fs"),
+                    targets: &targets,
+                }),
+            };
+            self.0 = Some(cache.register("surface", &[], &desc)?);
+            assert_eq!(self.0, Some(cache.register("surface", &[], &desc)?));
+            Ok(())
+        }
+        fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+            if let Some(key) = self.0 {
+                let _ = cx.pipeline(key, None);
+            }
+            Ok(())
+        }
+        fn build(&self, _: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+            Ok(())
+        }
+    }
+    let mut world = World::new(vec![Box::new(Cold(None))]).unwrap();
+    let _ = world.surface(8, 8);
+    let executor = Executor::new(&world.pool, AsyncConfig::default()).unwrap();
+    let keys = world.renderer.pipeline_keys().collect::<Vec<_>>();
+    assert_eq!(keys.len(), 1);
+    world.renderer.start_recording();
+    assert_eq!(world.frame().unwrap().counters.pipeline_skips, 1);
+    assert_eq!(world.renderer.prewarm(&keys, &executor).unwrap().pending, 1);
+    let ready = |w: &mut World| {
+        for _ in 0..1000 {
+            let report = w.frame().unwrap();
+            if w.renderer.prewarm_progress(&keys).ready == 1 {
+                assert_eq!(report.counters.pipeline_skips, 0);
+                return;
+            }
+            std::thread::yield_now();
+        }
+        panic!("no completion");
+    };
+    ready(&mut world);
+    let bytes = world.renderer.finish_recording().unwrap().write().unwrap();
+    let recording = pragma_renderer_core::FrameRecorder::read(&bytes).unwrap();
+    assert_eq!(recording.prewarm_keys(), keys);
+    let mut replay = World::new(vec![Box::new(Cold(None))]).unwrap();
+    let _ = replay.surface(8, 8);
+    recording
+        .replay(&mut replay.renderer, &replay.pool, |r, frame| {
+            if frame
+                .events
+                .contains(&pragma_renderer_core::ReplayEvent::Prewarm(0))
+            {
+                r.prewarm(&keys, &executor)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert!(
+        world
+            .renderer
+            .reload_shader_module("color", "broken", &executor)
+            .is_err()
+    );
+    let report = world.frame().unwrap();
+    assert_eq!(report.counters.pipeline_skips, 0);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| matches!(w, RenderWarning::PipelineFailed { .. }))
+    );
+    world
+        .renderer
+        .reload_shader_module("color", "fn value()->f32{return 0.2;}", &executor)
+        .unwrap();
+    ready(&mut world);
+}
+
+#[test]
+fn producers_install_only_on_the_selected_frame_and_preserve_good_revisions() {
+    use pragma_renderer_core::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
+    let mut world = World::new(Vec::new()).unwrap();
+    let executor = Executor::new(&world.pool, AsyncConfig::default()).unwrap();
+    let mut commands = world.renderer.commands();
+    let texture = commands.add_texture_async(&executor, || {
+        Ok(ImageData::new(ImageFormat::R8Unorm, 7, 3, vec![255; 21])?)
+    });
+    let mesh = commands.add_mesh_async(&executor, || Ok(MeshData::cube(1.0)?));
+    world.renderer.apply(commands).unwrap();
+    assert!(world.frame().unwrap().reload.is_empty());
+    assert_eq!(
+        world.renderer.assets().mesh_state(mesh),
+        Some(AssetState::Pending)
+    );
+    let await_mask = |world: &World, mask| {
+        for _ in 0..5000 {
+            if world.renderer.ready_assets() == mask {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("no producers completed");
+    };
+    await_mask(&world, 3);
+    world.frame().unwrap();
+    assert_eq!(
+        world.renderer.assets().texture_state(texture),
+        Some(AssetState::Pending)
+    );
+    world.input = world.input.with_ready_assets(3);
+    let report = world.frame().unwrap();
+    assert!(report.warnings.is_empty(), "{report:?}");
+    assert!(world.renderer.assets().mesh(mesh).is_some());
+    let first = *world.renderer.assets().texture(texture).unwrap();
+    assert_eq!(
+        world
+            .renderer
+            .device()
+            .texture_info(first.texture)
+            .unwrap()
+            .mip_level_count,
+        3
+    );
+    let mut commands = world.renderer.commands();
+    commands.replace_texture_async(texture, &executor, || {
+        Err(RenderError::invalid("decode", "bad data"))
+    });
+    world.renderer.apply(commands).unwrap();
+    world.frame().unwrap();
+    await_mask(&world, 1);
+    world.input = world.input.with_ready_assets(1);
+    assert!(matches!(
+        world.frame().unwrap().warnings.as_slice(),
+        [RenderWarning::AssetFailed { .. }]
+    ));
+    assert_eq!(world.renderer.assets().texture(texture), Some(&first));
+}
+
+#[test]
+fn binary_replay_roundtrips_resolved_commands_sizes_and_skips_and_stops_at_divergence() {
+    use pragma_renderer_core::{FrameRecorder, ReplayEvent};
+    let (mut live, _) = with_probe(Fault::None, Criticality::Essential);
+    let id = live.surface(16, 16);
+    live.renderer.start_recording();
+    live.renderer.record_input(b"cube").unwrap();
+    let mut commands = live.renderer.commands();
+    let _ = commands.add_mesh(MeshData::cube(1.0).unwrap());
+    live.renderer.apply(commands).unwrap();
+    live.input = live.input.with_decisions(11);
+    live.frame().unwrap();
+    live.renderer.resize_surface(id, 0, 0).unwrap();
+    live.frame().unwrap();
+    live.renderer.resize_surface(id, 16, 16).unwrap();
+    live.frame().unwrap();
+    let recording = live.renderer.finish_recording().unwrap();
+    let bytes = recording.write().unwrap();
+    let recording = FrameRecorder::read(&bytes).unwrap();
+    assert_eq!(recording.cut(1..3).unwrap().frames().len(), 2);
+    assert_eq!(recording.frames()[0].input.decisions(), Some(11));
+    assert_eq!(
+        recording.frames()[1].outcome,
+        FrameOutcome::Skipped(SkipReason::Minimized)
+    );
+    for n in 0..bytes.len() {
+        assert!(FrameRecorder::read(&bytes[..n]).is_err());
+    }
+    let mut damaged = bytes.clone();
+    damaged[4] = 99;
+    assert!(FrameRecorder::read(&damaged).is_err());
+    let mut trailing = bytes;
+    trailing.push(0);
+    assert!(FrameRecorder::read(&trailing).is_err());
+    for workers in [1, 4] {
+        let (mut other, _) = with_probe(Fault::None, Criticality::Essential);
+        other.surface(16, 16);
+        let pool = ThreadPool::new(PoolConfig::default().with_workers(workers)).unwrap();
+        recording
+            .replay(&mut other.renderer, &pool, |r, f| {
+                if f.events.contains(&ReplayEvent::Payload(b"cube".to_vec())) {
+                    let mut c = r.commands();
+                    let _ = c.add_mesh(MeshData::cube(1.0)?);
+                    r.apply(c)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    let (mut other, _) = with_probe(Fault::None, Criticality::Essential);
+    other.surface(16, 16);
+    assert!(matches!(
+        recording.replay(&mut other.renderer, &other.pool, |_, _| Ok(())),
+        Err(RenderError::ReplayDivergence { frame: 0, .. })
+    ));
+}
+
+#[test]
+fn replay_waits_for_selected_producers_only_at_recorded_boundaries() {
+    use pragma_renderer_core::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
+    let mut live = World::new(Vec::new()).unwrap();
+    let executor = Executor::new(&live.pool, AsyncConfig::default()).unwrap();
+    let issue = |r: &mut Renderer| {
+        let mut c = r.commands();
+        let _ = c.add_mesh_async(&executor, || Ok(MeshData::cube(1.0)?));
+        r.apply(c).unwrap();
+    };
+    live.renderer.start_recording();
+    issue(&mut live.renderer);
+    live.frame().unwrap();
+    for _ in 0..5000 {
+        if live.renderer.ready_assets() == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(live.renderer.ready_assets(), 1);
+    live.frame().unwrap();
+    live.input = live.input.with_ready_assets(1);
+    live.frame().unwrap();
+    let recording = live.renderer.finish_recording().unwrap();
+    let mut other = World::new(Vec::new()).unwrap();
+    let mut first = true;
+    recording
+        .replay(&mut other.renderer, &other.pool, |r, _| {
+            if first {
+                issue(r);
+                first = false;
+            }
+            Ok(())
+        })
+        .unwrap();
 }

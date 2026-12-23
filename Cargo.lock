@@ -843,9 +843,12 @@ dependencies = [
 name = "pragma_renderer_core"
 version = "0.0.1"
 dependencies = [
+ "half",
  "pragma_math",
  "pragma_rhi",
  "proptest",
+ "smallvec",
+ "stats_alloc",
  "thiserror",
 ]
 
@@ -865,15 +868,16 @@ dependencies = [
 
 [[package]]
 name = "pragma_rhi"
-version = "1.0.0"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2b611a03a096ab583d7809f83e520718f4cfab6bcb03e69996e3165cd6480d6"
+checksum = "d1c51c668f7082c3419f03ce102a778902160fe4f9ae21df544780100b597542"
 dependencies = [
  "bitflags",
  "naga",
  "pollster",
  "pragma_core",
  "raw-window-handle",
+ "smallvec",
  "thiserror",
  "wgpu",
 ]
@@ -1172,6 +1176,12 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "stats_alloc"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c0e04424e733e69714ca1bbb9204c1a57f09f5493439520f9f68c132ad25eec"
 
 [[package]]
 name = "syn"

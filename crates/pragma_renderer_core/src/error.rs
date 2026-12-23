@@ -32,6 +32,14 @@ use crate::shader::ShaderError;
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum RenderError {
+    /// Replay did not reproduce a recorded frame.
+    #[error("replay diverged at frame {frame}, stage {stage}")]
+    ReplayDivergence {
+        /// Original input frame index.
+        frame: u64,
+        /// Pass or boundary where the divergence was detected.
+        stage: String,
+    },
     /// The hardware interface rejected an operation; device loss and out-of-memory included.
     #[error(transparent)]
     Rhi(#[from] RhiError),

@@ -1,8 +1,9 @@
 //! The 3D scene's objects and the commands that change them (DECISIONS.md #11, #29).
 
-use pragma_math::{DVec3, Mat4, Quat, Rect, Vec3, scalar};
+use pragma_math::{Affine3, DVec3, Mat4, Quat, Rect, Vec3, scalar};
 use pragma_renderer_core::{
-    LargeTransform, LinearRgba, MaterialId, MeshId, RenderTarget, SceneCommands, define_id,
+    AssetError, LargeTransform, LinearRgba, MaterialId, MeshData, MeshId, RenderTarget,
+    SceneCommands, define_id,
 };
 
 define_id!(
@@ -152,7 +153,7 @@ impl Exposure {
     }
 }
 
-/// What a camera's view shows instead of the lit scene (DECISIONS.md #36; more modes in E4).
+/// What a camera's view shows instead of the lit scene (DECISIONS.md #36).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum DebugView {
@@ -162,6 +163,12 @@ pub enum DebugView {
     /// The object-id target in false colors: every object id in its own color (a hash of the
     /// id), black where no pickable object was drawn. Gives the view an object-id target.
     ObjectIds,
+    /// World-space normals mapped from signed components to RGB.
+    Normals,
+    /// Add one eighth of white per front-facing fragment, ignoring depth.
+    Overdraw,
+    /// Visible triangle edges from screen-space barycentrics.
+    Wireframe,
 }
 
 /// What a camera shows where nothing was drawn.
@@ -320,6 +327,12 @@ pub enum Command3d {
     Environment(Environment),
 }
 
+// Keep matrix data in a contiguous queue. Ordinary scene commands stay small.
+pub(crate) enum PaletteCommand {
+    Begin(MeshInstanceId, usize),
+    Joint(Affine3),
+}
+
 /// The 3D scene's commands on [`SceneCommands`]: ids are reserved at once, the changes apply at
 /// the next frame's extract stage.
 ///
@@ -346,6 +359,29 @@ pub trait Scene3dCommands {
     fn spawn_mesh(&mut self, instance: MeshInstance) -> MeshInstanceId;
     /// Replaces a mesh instance's every property.
     fn update_mesh(&mut self, id: MeshInstanceId, instance: MeshInstance);
+    /// Replace the instance's retained palette after mesh commands for this frame.
+    /// Each matrix maps bind vertices into model space (joint model × inverse bind).
+    /// The instance transform places that model in the world. Static meshes ignore it.
+    /// A missing or short palette skips the draw with a warning. Despawn releases it.
+    ///
+    /// ```
+    /// use pragma_math::Affine3;
+    /// use pragma_renderer_core::{IdSpace, SceneCommands};
+    /// use pragma_renderer_3d::Scene3dCommands;
+    /// let ids = IdSpace::new();
+    /// let mut commands = SceneCommands::new(&ids);
+    /// commands.set_joint_palette(ids.reserve(), &[Affine3::IDENTITY])?;
+    /// # Ok::<(), pragma_renderer_core::AssetError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Empty, oversized or non-finite palettes leave the previous command intact.
+    fn set_joint_palette(
+        &mut self,
+        id: MeshInstanceId,
+        matrices: &[Affine3],
+    ) -> Result<(), AssetError>;
     /// Moves a mesh instance.
     fn set_mesh_transform(&mut self, id: MeshInstanceId, transform: LargeTransform);
     /// Removes a mesh instance.
@@ -369,6 +405,24 @@ pub trait Scene3dCommands {
 }
 
 impl Scene3dCommands for SceneCommands {
+    fn set_joint_palette(
+        &mut self,
+        id: MeshInstanceId,
+        matrices: &[Affine3],
+    ) -> Result<(), AssetError> {
+        if !(1..=MeshData::MAX_JOINTS).contains(&matrices.len()) {
+            return Err(AssetError::InvalidPalette(matrices.len()));
+        }
+        if !matrices.iter().all(|m| m.is_finite()) {
+            return Err(AssetError::NotFinite("joint palette"));
+        }
+        self.push(PaletteCommand::Begin(id, matrices.len()));
+        for &matrix in matrices {
+            self.push(PaletteCommand::Joint(matrix));
+        }
+        Ok(())
+    }
+
     fn spawn_mesh(&mut self, instance: MeshInstance) -> MeshInstanceId {
         let id = self.reserve();
         self.push(Command3d::Mesh(id, instance));

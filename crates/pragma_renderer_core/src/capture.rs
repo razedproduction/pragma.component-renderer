@@ -7,8 +7,10 @@
 /// four independent lanes, each step a bijection of its lane, folded into the state at the end:
 /// byte-at-a-time FNV costs a dependent multiply per byte, about 1.7 ms for the megabyte of debug
 /// lines in pragma.engine's sandbox, which this makes about 30 times cheaper. Any change of the
-/// input still changes the hash; the values differ from byte-wise FNV-1a (they are compared within
-/// a run and between runs of one build, never stored).
+/// input still changes the hash; the values differ from byte-wise FNV-1a.
+///
+/// Recorded frame streams store these values and replay compares them (`replay.rs`), so the
+/// algorithm is part of the stream format: changing it needs a new version in the stream's magic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Fnv(u64);
 
@@ -93,6 +95,14 @@ mod tests {
         // The published 64-bit FNV-1a of "a" and of "foobar".
         assert_eq!(hash(b"a"), 0xaf63_dc4c_8601_ec8c);
         assert_eq!(hash(b"foobar"), 0x8594_4171_f739_67e8);
+    }
+
+    #[test]
+    fn long_inputs_keep_the_value_stored_in_recorded_streams() {
+        // Computed independently from the description above. A new value makes recorded streams
+        // diverge: bump the version in `replay.rs` with it.
+        let bytes: Vec<u8> = (0..1000u32).map(|i| (i * 7) as u8).collect();
+        assert_eq!(hash(&bytes), 0x1537_d42a_6f0f_5631);
     }
 
     #[test]

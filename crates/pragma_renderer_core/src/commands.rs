@@ -236,6 +236,90 @@ impl SceneCommands {
         (self.ids, self.queues, self.dropped)
     }
 
+    /// Reserves an ID and produces mesh data on the engine blocking pool.
+    /// Pass [`crate::Renderer::ready_assets`] through [`crate::FrameInput::with_ready_assets`]
+    /// after extraction. Up to 64 producers may be pending per renderer.
+    #[must_use]
+    pub fn add_mesh_async(
+        &mut self,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+        produce: impl FnOnce() -> Result<MeshData, crate::RenderError> + Send + 'static,
+    ) -> MeshId {
+        let id = self.ids.reserve();
+        self.produce_mesh(id, false, executor, produce);
+        id
+    }
+
+    /// Produces a replacement without displacing the last ready revision.
+    pub fn replace_mesh_async(
+        &mut self,
+        id: MeshId,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+        produce: impl FnOnce() -> Result<MeshData, crate::RenderError> + Send + 'static,
+    ) {
+        self.produce_mesh(id, true, executor, produce);
+    }
+
+    fn produce_mesh(
+        &mut self,
+        id: MeshId,
+        replace: bool,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+        produce: impl FnOnce() -> Result<MeshData, crate::RenderError> + Send + 'static,
+    ) {
+        let task = executor.unblock(move || {
+            Ok(AssetCommand::ReplaceMesh(
+                id,
+                Box::new(produce()?.prepare_upload()?),
+            ))
+        });
+        self.push(AssetCommand::Produce(
+            crate::ReloadAsset::Mesh(id),
+            replace,
+            Box::new(std::sync::Mutex::new(task)),
+        ));
+    }
+
+    /// Reserves an ID and produces texture data on the engine blocking pool.
+    /// Pass [`crate::Renderer::ready_assets`] through [`crate::FrameInput::with_ready_assets`]
+    /// after extraction. Up to 64 producers may be pending per renderer.
+    #[must_use]
+    pub fn add_texture_async(
+        &mut self,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+        produce: impl FnOnce() -> Result<ImageData, crate::RenderError> + Send + 'static,
+    ) -> TextureId {
+        let id = self.ids.reserve();
+        self.produce_texture(id, false, executor, produce);
+        id
+    }
+
+    /// Produces a replacement without displacing the last ready revision.
+    pub fn replace_texture_async(
+        &mut self,
+        id: TextureId,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+        produce: impl FnOnce() -> Result<ImageData, crate::RenderError> + Send + 'static,
+    ) {
+        self.produce_texture(id, true, executor, produce);
+    }
+
+    fn produce_texture(
+        &mut self,
+        id: TextureId,
+        replace: bool,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+        produce: impl FnOnce() -> Result<ImageData, crate::RenderError> + Send + 'static,
+    ) {
+        let task =
+            executor.unblock(move || Ok(AssetCommand::ReplaceTexture(id, Box::new(produce()?))));
+        self.push(AssetCommand::Produce(
+            crate::ReloadAsset::Texture(id),
+            replace,
+            Box::new(std::sync::Mutex::new(task)),
+        ));
+    }
+
     /// Adds a mesh; it is uploaded at the next extract and drawn once ready.
     #[must_use = "the id is the only way to use the mesh"]
     pub fn add_mesh(&mut self, data: MeshData) -> MeshId {
@@ -247,7 +331,7 @@ impl SceneCommands {
     /// Replaces the data of `mesh` in place: the id stays, objects using it draw the new data
     /// from the frame it is ready (DECISIONS.md #30).
     pub fn replace_mesh(&mut self, mesh: MeshId, data: MeshData) {
-        self.push(AssetCommand::Mesh(mesh, Box::new(data)));
+        self.push(AssetCommand::ReplaceMesh(mesh, Box::new(data)));
     }
 
     /// Removes `mesh`; objects still using it are not drawn.
@@ -265,7 +349,7 @@ impl SceneCommands {
 
     /// Replaces the data of `texture` in place.
     pub fn replace_texture(&mut self, texture: TextureId, data: ImageData) {
-        self.push(AssetCommand::Texture(texture, Box::new(data)));
+        self.push(AssetCommand::ReplaceTexture(texture, Box::new(data)));
     }
 
     /// Adds a **render texture** (DECISIONS.md #57): a texture asset that views render into,
@@ -296,7 +380,7 @@ impl SceneCommands {
     /// [`GpuTexture::revision`](crate::GpuTexture::revision). A zero size keeps the id without
     /// a GPU texture. On an image texture it turns it into a render texture.
     pub fn resize_render_texture(&mut self, texture: TextureId, width: u32, height: u32) {
-        self.push(AssetCommand::RenderTexture(
+        self.push(AssetCommand::ReplaceRenderTexture(
             texture,
             RenderTextureDesc::new(width, height),
         ));
@@ -317,7 +401,7 @@ impl SceneCommands {
 
     /// Replaces the parameters of `material` in place.
     pub fn replace_material(&mut self, material: MaterialId, desc: MaterialDesc) {
-        self.push(AssetCommand::Material(material, desc));
+        self.push(AssetCommand::ReplaceMaterial(material, desc));
     }
 
     /// Removes `material`; objects still using it are not drawn.

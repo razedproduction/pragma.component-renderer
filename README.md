@@ -29,16 +29,55 @@ of the core's pool and frame graph, so one engine has one scheduler.
 
 ## Status
 
-**0.0.1 — editor slices R1–R3.** The render core (renderer, render graph, features,
+**0.0.1 (unpublished) — M2 in review, including editor slices R1–R3 and E4.** The render core (renderer, render graph, features,
 commands, assets, shaders, offscreen surfaces, views on render textures, the object-id target and
-asynchronous picking), the 3D slice (scene, cameras, a directional light, a simple lit material,
+asynchronous picking and HDR screenshots), the 3D slice (scene, cameras, a directional light, a simple lit material,
 the sky, debug lines and shapes, the infinite grid, primitive meshes, selection outlines, the
-object-id debug view) and the UI path (textured triangle lists with scissor rectangles after post,
+object-id, normals, overdraw and wireframe debug views) and the UI path (textured triangle lists with scissor rectangles after post,
 texture pages with partial updates) with their final API and simple internals, pulled ahead of
-M1–M4 for the editor (pragma.engine E1–E3). The headless `render_sim` example runs the whole frame
+M1–M4 for the editor (pragma.engine E1–E4). The headless `render_sim` example runs the whole frame
 on the null backend; `ui_path` (a UI layer over the scene) and `views_pick` (viewport panels on
 render textures, picking, outlines) render on WARP and lavapipe in CI, with images and videos. See the [roadmap](docs/roadmap.md) and the
 [architecture](docs/architecture.md).
+
+### GPU assets and replay
+
+Use `Renderer::new_with_budget` to request extra material slots and local probes.
+Read `binding_budget()` before choosing texture data. BC1–7 and ASTC 4×4 LDR
+are optional. Supply compressed mip chains yourself. Single-level uncompressed
+images generate their mip chain on the GPU.
+
+Use `SceneCommands::add_mesh_async` or `add_texture_async` with the engine's
+executor for expensive producers. After submitting commands, sample
+`renderer.ready_assets()` once at the engine boundary and pass the mask through
+`FrameInput::with_ready_assets`. Without a selection completed jobs stay pending.
+Keep CPU copies for automatic device recovery or select `Retention::Reload`
+and replace the IDs listed in `FrameReport::reload` after `Renderer::recover`.
+
+Call `start_recording()` before applying inputs. Use `record_input` for serialized
+application commands and settings, then `finish_recording()`. Save the returned
+`FrameRecorder` with `write()`. To replay, initialize the same features and
+surfaces in the same order, read the stream, and supply a resolver that applies
+the original commands and settings at each boundary. The renderer compares
+asset and draw hashes and reports the first divergence. The integration tests
+in [renderer.rs](crates/pragma_renderer_core/tests/renderer.rs) exercise this
+with one and four workers and with asynchronous jobs.
+
+### Reusing frame storage
+
+The renderer uses `pragma_rhi` 1.2.0 from crates.io. Call `Renderer::render_into`
+with an existing report to reuse its storage. The normal test suite checks a
+warmed null frame with one offscreen clear on 1 and 4 workers. Run
+`cargo test --locked -p pragma_renderer_core --test alloc -- --nocapture`
+to see the process-wide counts. Draw-heavy frames and GPU drivers are outside
+this allocation guarantee.
+
+### GPU skinning
+
+Attach four joint slots and weights per vertex with `MeshData::with_skin`. Send
+`Scene3dCommands::set_joint_palette` for each instance when its pose changes.
+The [draw layout](docs/architecture.md#current-pose-skinning) covers spaces,
+limits and recovery. The sibling engine exercises this path in `tests/choreia`.
 
 ## Design at a glance
 
@@ -121,3 +160,18 @@ GPU.
 ## License
 
 [MIT](LICENSE) © 2026 razed
+
+### Editor diagnostics (E4)
+
+Set a camera's `debug_view` to `DebugView::Normals`, `Overdraw` or `Wireframe`.
+The original depth and optional object IDs remain available for picking and outlines.
+Queue `renderer.capture(ViewIndex(0))?` before rendering the first view and call
+`renderer.poll_capture()` on later frames. The index follows view registration order,
+so keep that order stable until submission. One request may be outstanding, including
+an unread result. The limit is 16,777,216 pixels. The result holds the submitted frame
+number, dimensions and tightly packed linear RGBA16Float bytes before exposure and UI.
+Check for an error when the requested view has no rendered scene.
+
+Run `cargo run --release --example views_pick -- --adapter any --diagnostics --out target/e4`
+and `python tools/check_views.py target/e4/any` to check the three HDR images on a GPU.
+The example also compares picks, capture hashes and displayed pixels across worker counts.

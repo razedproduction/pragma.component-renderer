@@ -1,9 +1,9 @@
 //! The render graph: passes over versioned virtual resources (DECISIONS.md #12).
 //!
-//! This is the final API with simple internals (roadmap, editor slice R1): the graph is built
-//! and validated every frame, passes run in registration order and record on the render
-//! thread, and every virtual resource has its own physical one. The compilation cache, transient
-//! aliasing and parallel recording replace the internals in M1 without changing this API.
+//! Declarations are refreshed every frame. Matching shapes reuse the compiler result.
+//! Transients with matching descriptors and usage flags may share physical storage after
+//! their last live pass. Declare every access and initialize the contents you will read.
+//! Physical handles are valid only for the declaring pass. Recording can overlap. Submission follows registration order.
 
 use std::any::TypeId;
 use std::fmt::Write as _;
@@ -36,6 +36,13 @@ use crate::{FrameInput, FrameTable, LinearRgba, RenderError, ViewDesc, ViewIndex
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum RenderGraphError {
+    /// History requires a dedicated pair of distinct matching views.
+    #[error("incompatible or repeated history pair for `{resource}`")]
+    #[non_exhaustive]
+    InvalidHistory {
+        /// History name.
+        resource: &'static str,
+    },
     /// A pass named a version of a resource that a later write has already superseded.
     #[error("pass `{pass}` uses a stale version of `{resource}` (another pass wrote it since)")]
     #[non_exhaustive]
@@ -78,8 +85,8 @@ pub enum RenderGraphError {
         /// The slot's name.
         slot: &'static str,
     },
-    /// A handle of another graph or of a resource of the wrong kind.
-    #[error("pass `{pass}` uses a handle that is not a resource of this graph")]
+    /// An unknown handle or a version the recording pass did not declare.
+    #[error("pass `{pass}` uses an unknown or undeclared resource version")]
     #[non_exhaustive]
     UnknownResource {
         /// The pass.
@@ -289,7 +296,7 @@ pub enum PassKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Res {
+pub(crate) enum Res {
     Texture(u32),
     Buffer(u32),
 }
@@ -309,7 +316,7 @@ enum Use {
     CopyDst,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Access {
     res: Res,
     /// The version read (`reads`) or the version produced (`writes`).
@@ -353,11 +360,25 @@ pub(crate) enum Origin<T> {
     Imported(T),
 }
 
+impl PassDecl {
+    pub(crate) fn resources(&self) -> impl Iterator<Item = Res> + '_ {
+        self.reads.iter().chain(&self.writes).map(|a| a.res)
+    }
+
+    fn declares(&self, res: Res, version: u32) -> bool {
+        self.reads
+            .iter()
+            .chain(&self.writes)
+            .any(|a| a.res == res && a.version == version)
+    }
+}
+
 pub(crate) struct TextureResource {
     pub(crate) name: &'static str,
     pub(crate) desc: TextureDesc,
     pub(crate) origin: Origin<ImportedTexture>,
     pub(crate) usage: TextureUsages,
+    pub(crate) last_pass: usize,
     current: u32,
     producers: Vec<Option<usize>>,
 }
@@ -367,6 +388,7 @@ pub(crate) struct BufferResource {
     pub(crate) desc: BufferDesc,
     pub(crate) origin: Origin<(Buffer, BufferUsages)>,
     pub(crate) usage: BufferUsages,
+    pub(crate) last_pass: usize,
     current: u32,
     producers: Vec<Option<usize>>,
 }
@@ -401,6 +423,10 @@ pub(crate) struct BufferResource {
 /// # Ok::<(), pragma_renderer_core::RenderGraphError>(())
 /// ```
 pub struct RenderGraphBuilder {
+    spare_passes: Vec<PassDecl>,
+    spare_producers: Vec<Vec<Option<usize>>>,
+    pub(crate) previous: Vec<([TextureView; 2], TextureView)>,
+    histories: Vec<([TextureView; 2], GraphTexture)>,
     pub(crate) textures: Vec<TextureResource>,
     pub(crate) buffers: Vec<BufferResource>,
     pub(crate) passes: Vec<PassDecl>,
@@ -436,6 +462,10 @@ impl RenderGraphBuilder {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            spare_passes: Vec::new(),
+            spare_producers: Vec::new(),
+            previous: Vec::new(),
+            histories: Vec::new(),
             textures: Vec::new(),
             buffers: Vec::new(),
             passes: Vec::new(),
@@ -447,10 +477,43 @@ impl RenderGraphBuilder {
         }
     }
 
+    // Called only on a previously submitted shape, after its callbacks were released.
+    pub(crate) fn recycle(&mut self) {
+        self.spare_passes.clear();
+        std::mem::swap(&mut self.spare_passes, &mut self.passes);
+        self.spare_passes.reverse();
+        self.spare_producers.clear();
+        self.spare_producers
+            .extend(self.buffers.drain(..).rev().map(|r| r.producers));
+        self.spare_producers
+            .extend(self.textures.drain(..).rev().map(|r| r.producers));
+        self.previous.clear();
+        self.histories.clear();
+        self.slots.clear();
+        self.view = None;
+        self.surface = None;
+        self.feature = None;
+        self.error = None;
+    }
+
+    fn producer_slots(&mut self, current: u32) -> Vec<Option<usize>> {
+        let mut slots = self.spare_producers.pop().unwrap_or_default();
+        slots.clear();
+        slots.resize(current as usize + 1, None);
+        slots
+    }
+
     pub(crate) fn begin_view(&mut self, view: Option<ViewIndex>) {
         self.view = view;
         self.surface = None;
         self.slots.clear();
+    }
+
+    // The RHI copies picks and screenshots after all graph passes have run.
+    pub(crate) fn retain_for_readback(&mut self, texture: GraphTexture) {
+        if let Some(resource) = self.textures.get_mut(texture.index as usize) {
+            resource.last_pass = usize::MAX;
+        }
     }
 
     pub(crate) fn begin_surface(&mut self, surface: u32) {
@@ -491,6 +554,63 @@ impl RenderGraphBuilder {
         self.push_texture(name, texture.desc, Origin::Imported(texture))
     }
 
+    /// Imports a feature-owned pair of persistent textures, in a stable order.
+    /// Returns the last submitted image (if present) and an uninitialized output.
+    /// Use dedicated, non-aliasing textures per view. Replacing the pair resets history.
+    /// Skipped submissions never rotate it. Omitting the pair from a submission resets it.
+    ///
+    /// # Errors
+    /// The two views must be distinct, have matching descriptors and usages,
+    /// and belong to just one history in this graph.
+    pub fn history_texture(
+        &mut self,
+        name: &'static str,
+        [a, b]: [ImportedTexture; 2],
+    ) -> Result<(Option<GraphTexture>, GraphTexture), RenderGraphError> {
+        let key = [a.view, b.view];
+        if a.view == b.view
+            || a.desc != b.desc
+            || a.usage != b.usage
+            || self
+                .histories
+                .iter()
+                .any(|(pair, _)| pair.iter().any(|v| key.contains(v)))
+        {
+            return Err(RenderGraphError::InvalidHistory { resource: name });
+        }
+        let prior = self
+            .previous
+            .iter()
+            .find(|(pair, _)| *pair == key)
+            .map(|(_, view)| *view);
+        let (old, new) = if prior == Some(a.view) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let previous = prior.map(|_| self.import_texture(name, old));
+        let mut output = self.import_texture(name, new);
+        // Keep imported writes live but disallow reading stale contents before initialization.
+        if let Some(t) = self.textures.get_mut(output.index as usize) {
+            t.current = 0;
+            output.version = 0;
+        }
+        self.histories.push((key, output));
+        Ok((previous, output))
+    }
+
+    pub(crate) fn submitted_histories(
+        &self,
+    ) -> impl Iterator<Item = ([TextureView; 2], TextureView)> + '_ {
+        self.histories.iter().filter_map(|&(key, output)| {
+            let t = self.textures.get(output.index as usize)?;
+            match t.origin {
+                Origin::Imported(image) if t.current > 0 => Some((key, image.view)),
+                _ => None,
+            }
+        })
+    }
+
     fn push_texture(
         &mut self,
         name: &'static str,
@@ -499,13 +619,15 @@ impl RenderGraphBuilder {
     ) -> GraphTexture {
         let current = u32::from(matches!(origin, Origin::Imported(_)));
         let index = u32::try_from(self.textures.len()).unwrap_or(u32::MAX);
+        let producers = self.producer_slots(current);
         self.textures.push(TextureResource {
             name,
             desc,
             origin,
             usage: TextureUsages::empty(),
+            last_pass: 0,
             current,
-            producers: vec![None; current as usize + 1],
+            producers,
         });
         GraphTexture {
             index,
@@ -542,13 +664,15 @@ impl RenderGraphBuilder {
     ) -> GraphBuffer {
         let current = u32::from(matches!(origin, Origin::Imported(_)));
         let index = u32::try_from(self.buffers.len()).unwrap_or(u32::MAX);
+        let producers = self.producer_slots(current);
         self.buffers.push(BufferResource {
             name,
             desc,
             origin,
             usage: BufferUsages::empty(),
+            last_pass: 0,
             current,
-            producers: vec![None; current as usize + 1],
+            producers,
         });
         GraphBuffer {
             index,
@@ -575,6 +699,20 @@ impl RenderGraphBuilder {
             .ok_or(RenderGraphError::MissingSlot { slot: S::NAME })
     }
 
+    /// Resolves an optional producer's slot or lazily installs a neutral resource.
+    /// The fallback is shared by subsequent consumers in the same view.
+    pub fn slot_or_insert_with<S: Slot>(
+        &mut self,
+        fallback: impl FnOnce(&mut Self) -> GraphTexture,
+    ) -> GraphTexture {
+        if let Ok(value) = self.slot::<S>() {
+            return value;
+        }
+        let value = fallback(self);
+        self.set_slot::<S>(value);
+        value
+    }
+
     /// Sets slot `S` to `texture`, usually the version a pass just wrote.
     pub fn set_slot<S: Slot>(&mut self, texture: GraphTexture) {
         match self
@@ -588,6 +726,21 @@ impl RenderGraphBuilder {
     }
 
     fn new_pass(&mut self, name: &'static str, kind: PassKind) -> PassDecl {
+        if let Some(mut pass) = self.spare_passes.pop() {
+            pass.name = name;
+            pass.view = self.view;
+            pass.surface = self.surface;
+            pass.feature = self.feature;
+            pass.kind = kind;
+            pass.reads.clear();
+            pass.writes.clear();
+            pass.colors.clear();
+            pass.depth = None;
+            pass.bind_groups.clear();
+            pass.side_effects = false;
+            pass.recorder = Recorder::None;
+            return pass;
+        }
         PassDecl {
             name,
             view: self.view,
@@ -726,6 +879,7 @@ impl RenderGraphBuilder {
                             ));
                         }
                         texture.usage |= usage;
+                        texture.last_pass = texture.last_pass.max(i);
                     }
                     Res::Buffer(b) => {
                         let Some(buffer) = self.buffers.get_mut(b as usize) else {
@@ -744,6 +898,7 @@ impl RenderGraphBuilder {
                             ));
                         }
                         buffer.usage |= usage;
+                        buffer.last_pass = i;
                     }
                 }
             }
@@ -1249,20 +1404,6 @@ impl RenderGraph {
         &self.order
     }
 
-    pub(crate) fn is_live_texture(&self, index: usize) -> bool {
-        self.builder
-            .textures
-            .get(index)
-            .is_some_and(|t| !t.usage.is_empty())
-    }
-
-    pub(crate) fn is_live_buffer(&self, index: usize) -> bool {
-        self.builder
-            .buffers
-            .get(index)
-            .is_some_and(|b| !b.usage.is_empty())
-    }
-
     /// Whether pass `a` (by registration index) must run before pass `b`: a derived edge.
     #[must_use]
     pub fn depends_on(&self, later: usize, earlier: usize) -> bool {
@@ -1369,7 +1510,7 @@ pub(crate) struct RingBindings {
 /// What a pass closure sees while recording: the physical resources of its graph handles, its
 /// bind groups, the view, the frame's data and the per-frame ring's bind groups.
 pub struct PassContext<'a> {
-    pub(crate) name: &'static str,
+    pub(crate) pass: &'a PassDecl,
     pub(crate) view: Option<&'a ViewDesc>,
     pub(crate) view_offset: u32,
     pub(crate) input: &'a FrameInput,
@@ -1383,7 +1524,7 @@ pub struct PassContext<'a> {
 impl std::fmt::Debug for PassContext<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PassContext")
-            .field("pass", &self.name)
+            .field("pass", &self.pass.name)
             .field("view", &self.view.map(ViewDesc::index))
             .finish_non_exhaustive()
     }
@@ -1393,7 +1534,7 @@ impl PassContext<'_> {
     /// The pass's name.
     #[must_use]
     pub const fn name(&self) -> &'static str {
-        self.name
+        self.pass.name
     }
 
     /// The view of the pass, if it belongs to one.
@@ -1412,8 +1553,14 @@ impl PassContext<'_> {
     ///
     /// # Errors
     ///
-    /// [`RenderGraphError::UnknownResource`] for a handle of no live texture.
+    /// [`RenderGraphError::UnknownResource`] if this pass did not declare this texture version.
     pub fn texture(&self, texture: GraphTexture) -> Result<TextureView, RenderError> {
+        if !self
+            .pass
+            .declares(Res::Texture(texture.index), texture.version)
+        {
+            return Err(self.unknown());
+        }
         self.textures
             .get(texture.index as usize)
             .copied()
@@ -1425,8 +1572,14 @@ impl PassContext<'_> {
     ///
     /// # Errors
     ///
-    /// [`RenderGraphError::UnknownResource`] for a handle of no live buffer.
+    /// [`RenderGraphError::UnknownResource`] if this pass did not declare this buffer version.
     pub fn buffer(&self, buffer: GraphBuffer) -> Result<Buffer, RenderError> {
+        if !self
+            .pass
+            .declares(Res::Buffer(buffer.index), buffer.version)
+        {
+            return Err(self.unknown());
+        }
         self.buffers
             .get(buffer.index as usize)
             .copied()
@@ -1436,7 +1589,7 @@ impl PassContext<'_> {
 
     fn unknown(&self) -> RenderError {
         RenderError::Graph(RenderGraphError::UnknownResource {
-            pass: self.name.to_owned(),
+            pass: self.pass.name.to_owned(),
         })
     }
 
@@ -1483,4 +1636,104 @@ impl PassContext<'_> {
             type_name: std::any::type_name::<T>(),
         })
     }
+}
+
+#[test]
+fn readback_outlives_the_graph_and_culled_reads_do_not_extend_lifetimes()
+-> Result<(), RenderGraphError> {
+    let mut graph = RenderGraphBuilder::new();
+    let desc = TextureDesc::new(4, 4, TextureFormat::Rgba8Unorm);
+    let pinned = graph.create_texture("pinned", desc);
+    let scratch = graph.create_texture("scratch", desc);
+    let mut write = graph.transfer_pass("write");
+    let pinned = write.copy_to_texture(pinned);
+    let scratch = write.copy_to_texture(scratch);
+    drop(write);
+    let mut read = graph.transfer_pass("read");
+    read.copy_from_texture(pinned);
+    read.copy_from_texture(scratch);
+    read.side_effects();
+    drop(read);
+    graph.retain_for_readback(pinned);
+    graph.transfer_pass("unused").copy_from_texture(scratch);
+    let compiled = graph.compile()?;
+    let mut textures = compiled.builder.textures.iter();
+    assert_eq!(textures.next().map(|t| t.last_pass), Some(usize::MAX));
+    assert_eq!(textures.next().map(|t| t.last_pass), Some(1));
+    Ok(())
+}
+
+// Compare the complete compiler input, excluding per-frame bindings and callbacks.
+// An imported handle may rotate, but its permitted usages must still match.
+impl RenderGraph {
+    pub(crate) fn matches(&self, next: &RenderGraphBuilder) -> bool {
+        let old = &self.builder;
+        next.error.is_none()
+            && old.passes.len() == next.passes.len()
+            && old.passes.iter().zip(&next.passes).all(|(a, b)| {
+                a.name == b.name
+                    && a.feature == b.feature
+                    && a.view == b.view
+                    && a.surface == b.surface
+                    && a.kind == b.kind
+                    && a.side_effects == b.side_effects
+                    && a.reads == b.reads
+                    && a.writes == b.writes
+            })
+            && old.textures.len() == next.textures.len()
+            && old.textures.iter().zip(&next.textures).all(|(a, b)| {
+                a.desc == b.desc
+                    && (a.last_pass == usize::MAX) == (b.last_pass == usize::MAX)
+                    && match (a.origin, b.origin) {
+                        (Origin::Imported(x), Origin::Imported(y)) => x.usage == y.usage,
+                        (Origin::Transient, Origin::Transient) => true,
+                        _ => false,
+                    }
+            })
+            && old.buffers.len() == next.buffers.len()
+            && old.buffers.iter().zip(&next.buffers).all(|(a, b)| {
+                a.desc == b.desc
+                    && match (a.origin, b.origin) {
+                        (Origin::Imported((_, x)), Origin::Imported((_, y))) => x == y,
+                        (Origin::Transient, Origin::Transient) => true,
+                        _ => false,
+                    }
+            })
+    }
+
+    pub(crate) fn rebind(&mut self, mut next: RenderGraphBuilder) -> RenderGraphBuilder {
+        for (src, dst) in self.builder.textures.iter().zip(&mut next.textures) {
+            dst.usage = src.usage;
+            dst.last_pass = src.last_pass;
+        }
+        for (src, dst) in self.builder.buffers.iter().zip(&mut next.buffers) {
+            dst.usage = src.usage;
+            dst.last_pass = src.last_pass;
+        }
+        std::mem::replace(&mut self.builder, next)
+    }
+}
+
+#[test]
+fn matching_rejects_resizes_and_rebinding_preserves_order() -> Result<(), RenderGraphError> {
+    let build = |size| {
+        let mut graph = RenderGraphBuilder::new();
+        let data = graph.create_buffer("data", BufferDesc { size });
+        let mut pass = graph.compute_pass("fill");
+        let data = pass.write_buffer(data);
+        drop(pass);
+        let mut read = graph.transfer_pass("read");
+        read.copy_from_buffer(data);
+        read.side_effects();
+        drop(read);
+        graph
+    };
+    let mut plan = build(64).compile()?;
+    let same = build(64);
+    let resized = build(128);
+    assert!(!plan.matches(&resized));
+    assert!(plan.matches(&same));
+    plan.rebind(same);
+    assert_eq!(plan.order_indices(), [0, 1]);
+    Ok(())
 }

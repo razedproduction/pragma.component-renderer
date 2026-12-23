@@ -1,8 +1,9 @@
 //! The foundation of the pragma renderer: the [`Renderer`], the render graph, render features,
 //! the frame loop, GPU data, shaders and assets.
 //!
-//! **Status: editor slices R1–R3** (roadmap): the final public API of the render core with simple
-//! internals. What is here:
+//! **M1 render core and editor slices R1–R3 and E4.** Use [`Renderer::render_into`]
+//! to reuse caller-owned report storage. The graph uses [`pragma_rhi::CommandGraph::record_into`]
+//! and [`pragma_rhi::Device::submit_ref`] from pragma_rhi 1.1.0.
 //!
 //! - **[`Renderer`]**: the `pragma_rhi` device, several window surfaces, frames in flight;
 //!   [`Renderer::render`] turns a [`FrameInput`] into a [`FrameReport`] with a
@@ -10,8 +11,9 @@
 //! - **The render graph** ([`RenderGraphBuilder`]): raster, compute and transfer passes over
 //!   versioned virtual textures and buffers; ordering and lifetimes derived from the versions,
 //!   validation with typed [`RenderGraphError`]s, culling of passes nothing consumes, imported
-//!   resources, DOT and Mermaid export (DECISIONS.md #12). Built and validated every frame,
-//!   recorded in order; the shape cache, transient aliasing and parallel recording come in M1.
+//!   history resources, DOT and Mermaid export (DECISIONS.md #12). Declarations are refreshed
+//!   each frame. Cached schedules record in parallel and submit in registration order.
+//!   Transient storage is reused across disjoint lifetimes and frames.
 //! - **Render features** ([`RenderFeature`]): the extension point; features meet on blackboard
 //!   [`Slot`]s ([`SceneColor`], [`SceneDepth`], [`Output`]) and the bind group convention
 //!   ([`gpu::group`]), with criticality and quarantine (DECISIONS.md #13, #15).
@@ -66,14 +68,19 @@ mod frame;
 pub mod gpu;
 mod graph;
 mod ids;
+mod mesh_pool;
 mod pick;
+mod pipeline;
+pub use pipeline::{PipelineCache, PipelineKey, PrewarmProgress};
 mod renderer;
+mod replay;
+pub use replay::{FrameRecorder, RecordedFrame, ReplayEvent};
 mod shader;
 mod view;
 
 pub use assets::{
     AssetError, AssetState, Assets, GpuMesh, GpuTexture, ImageData, ImageFormat, MaterialDesc,
-    MaterialEntry, MeshData, RENDER_TEXTURE_FORMAT, RenderTextureDesc,
+    MaterialEntry, MeshData, RENDER_TEXTURE_FORMAT, ReloadAsset, RenderTextureDesc, Retention,
 };
 pub use color::LinearRgba;
 pub use commands::SceneCommands;
@@ -82,8 +89,8 @@ pub use feature::{
     Criticality, ExtractContext, InitContext, OverlayTarget, PrepareContext, RenderFeature,
 };
 pub use frame::{
-    FrameCounters, FrameInput, FrameOutcome, FrameReport, MAX_WARNINGS, RenderWarning, SkipReason,
-    SurfaceOutcome,
+    FrameCounters, FrameInput, FrameOutcome, FrameReport, MAX_WARNINGS, ProfileSink,
+    RenderSettings, RenderWarning, SkipReason, SurfaceOutcome,
 };
 pub use gpu::{BindLayouts, ByteWriter, DRAW_WINDOW, FrameTable, Ring, RingAlloc, RingUse};
 pub use graph::{
@@ -97,11 +104,12 @@ pub use pick::{OBJECT_ID_FORMAT, PickRequest, PickResult};
 /// The transform of every positioned object (DECISIONS.md #29): `pragma_math`'s.
 pub use pragma_math::LargeTransform;
 pub use renderer::{
-    OFFSCREEN_FORMAT, Renderer, RendererDescriptor, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT,
-    SurfaceDesc,
+    BindingBudget, HdrImage, OFFSCREEN_FORMAT, Renderer, RendererDescriptor, SCENE_COLOR_FORMAT,
+    SCENE_DEPTH_FORMAT, SurfaceDesc,
 };
 pub use shader::{
-    ComposedShader, FULLSCREEN_MODULE, ShaderError, ShaderLibrary, SourceMap, VIEW_MODULE,
+    ComposedShader, FULLSCREEN_MODULE, ShaderDef, ShaderError, ShaderLibrary, SourceMap,
+    VIEW_MODULE,
 };
 pub use view::{RenderTarget, VIEW_UNIFORM_SIZE, ViewDesc, ViewIndex};
 

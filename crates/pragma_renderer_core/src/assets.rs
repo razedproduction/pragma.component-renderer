@@ -1,14 +1,51 @@
 //! Assets as decoded, validated data: meshes, images, materials; their GPU copies.
 
 use pragma_math::{Vec2, Vec3};
+
+mod mips;
+mod packing;
 use pragma_rhi::{
-    AddressMode, Buffer, BufferDescriptor, BufferUsages, Device, Extent3d, FilterMode, IndexFormat,
-    Sampler, SamplerDescriptor, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture,
-    TextureDescriptor, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
-    VertexAttribute, VertexFormat,
+    AddressMode, Buffer, Device, Extent3d, FilterMode, IndexFormat, Sampler, SamplerDescriptor,
+    TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureDescriptor, TextureFormat,
+    TextureUsages, TextureView, TextureViewDescriptor, VertexAttribute, VertexFormat,
 };
 
 use crate::{IdTable, LinearRgba, MaterialId, MeshId, RenderError, TextureId};
+
+/// How a mesh or image survives device loss.
+///
+/// ```
+/// use pragma_renderer_core::{ImageData, ImageFormat, Retention};
+/// let data = ImageData::new(ImageFormat::R8Unorm, 1, 1, vec![7])?.with_retention(Retention::Reload);
+/// # Ok::<(), pragma_renderer_core::AssetError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Retention {
+    /// Retain the decoded source and restore it automatically.
+    #[default]
+    KeepCpuCopy,
+    /// Discard the source after upload. The engine supplies it again at the same ID.
+    Reload,
+}
+
+/// An asset awaiting replacement after recovery.
+///
+/// ```
+/// # use pragma_renderer_core::{FrameReport, ReloadAsset};
+/// # fn reload(report:&FrameReport) {
+/// for asset in &report.reload {
+///     if let ReloadAsset::Texture(id) = asset { println!("reload {id:?}"); }
+/// }
+/// # }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReloadAsset {
+    /// Supply data with [`crate::SceneCommands::replace_mesh`].
+    Mesh(MeshId),
+    /// Supply data with [`crate::SceneCommands::replace_texture`].
+    Texture(TextureId),
+}
 
 /// Why asset data failed validation. Data is validated when it is built ([`MeshData::new`],
 /// [`ImageData::new`]), so a command that carries it cannot fail later for its content.
@@ -23,6 +60,15 @@ use crate::{IdTable, LinearRgba, MaterialId, MeshId, RenderError, TextureId};
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum AssetError {
+    /// Tangent directions must be nonzero and handedness must be ±1.
+    #[error("invalid tangent")]
+    InvalidTangent,
+    /// A weight is outside 0..=1 or the sum differs from one by more than 0.0001.
+    #[error("invalid skin weights at vertex {0}")]
+    InvalidWeights(usize),
+    /// The joint count or a vertex index exceeds the draw palette.
+    #[error("invalid joint palette or slot {0}")]
+    InvalidPalette(usize),
     /// A mesh without vertices or triangles.
     #[error("the mesh has no {0}")]
     Empty(&'static str),
@@ -102,6 +148,13 @@ pub enum AssetError {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshData {
+    prepared: Option<(Vec<u8>, Vec<u8>)>,
+    tangents: Option<Vec<[f32; 4]>>,
+    position_tolerance: f32,
+    uv_tolerance: f32,
+    offline: bool,
+    retention: Retention,
+    skin: Option<Skin>,
     positions: Vec<Vec3>,
     normals: Vec<Vec3>,
     uvs: Vec<Vec2>,
@@ -110,7 +163,72 @@ pub struct MeshData {
     max: Vec3,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct Skin {
+    joints: Vec<[u16; 4]>,
+    weights: Vec<[f32; 4]>,
+}
+
 impl MeshData {
+    fn stride(&self, compact: bool) -> u64 {
+        match (compact, self.skin.is_some()) {
+            (true, false) => GpuMesh::VERTEX_STRIDE,
+            (true, true) => GpuMesh::SKIN_STRIDE,
+            (false, false) => GpuMesh::WIDE_STRIDE,
+            (false, true) => GpuMesh::WIDE_SKIN_STRIDE,
+        }
+    }
+
+    pub(crate) fn prepare_upload(mut self) -> Result<Self, RenderError> {
+        let compact = self.compact();
+        self.prepared = Some(self.pack(compact, self.stride(compact))?);
+        Ok(self)
+    }
+
+    /// Selects the device-loss policy. Defaults to [`Retention::KeepCpuCopy`].
+    #[must_use]
+    pub fn with_retention(mut self, retention: Retention) -> Self {
+        self.retention = retention;
+        self
+    }
+
+    /// Maximum matrices per instance. A draw must fit in one storage window.
+    pub const MAX_JOINTS: usize = 256;
+
+    /// Attach four palette slots and weights per vertex in mesh order.
+    /// The draw needs a matrix for every referenced slot, including zero-weight lanes.
+    ///
+    /// # Errors
+    ///
+    /// Reject mismatched lengths, slots outside 0..256, non-finite or negative
+    /// weights and sums outside 1 ± 0.0001. Normalize accepted weights once.
+    pub fn with_skin(
+        mut self,
+        joints: Vec<[u16; 4]>,
+        mut weights: Vec<[f32; 4]>,
+    ) -> Result<Self, AssetError> {
+        check_attribute("joints", joints.len(), self.positions.len())?;
+        check_attribute("weights", weights.len(), self.positions.len())?;
+        if let Some(&slot) = joints
+            .iter()
+            .flatten()
+            .find(|&&j| usize::from(j) >= Self::MAX_JOINTS)
+        {
+            return Err(AssetError::InvalidPalette(usize::from(slot)));
+        }
+        for (i, lanes) in weights.iter_mut().enumerate() {
+            let sum = lanes.iter().sum::<f32>();
+            if !lanes.iter().all(|w| (0.0..=1.0).contains(w)) || (sum - 1.0).abs() > 0.0001 {
+                return Err(AssetError::InvalidWeights(i));
+            }
+            for w in lanes {
+                *w /= sum;
+            }
+        }
+        self.skin = Some(Skin { joints, weights });
+        Ok(self)
+    }
+
     /// A mesh of `positions` and counter-clockwise triangles `indices`; normals are computed.
     ///
     /// # Errors
@@ -146,6 +264,13 @@ impl MeshData {
         let normals = smooth_normals(&positions, &indices);
         let uvs = vec![Vec2::ZERO; positions.len()];
         Ok(Self {
+            retention: Retention::default(),
+            prepared: None,
+            tangents: None,
+            position_tolerance: 0.0005,
+            uv_tolerance: 1.0 / 8192.0,
+            offline: false,
+            skin: None,
             positions,
             normals,
             uvs,
@@ -401,39 +526,19 @@ impl MeshData {
         (self.min, self.max)
     }
 
-    /// The interleaved vertex bytes in [`GpuMesh::VERTEX_ATTRIBUTES`] layout.
-    fn vertex_bytes(&self) -> Result<Vec<u8>, RenderError> {
-        let len = self
-            .positions
-            .len()
-            .saturating_mul(GpuMesh::VERTEX_STRIDE as usize);
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(len)
-            .map_err(|_| RenderError::out_of_memory(len))?;
-        for ((p, n), uv) in self.positions.iter().zip(&self.normals).zip(&self.uvs) {
-            for value in [p.x, p.y, p.z, n.x, n.y, n.z, uv.x, uv.y] {
-                bytes.extend_from_slice(&value.to_le_bytes());
-            }
-        }
-        Ok(bytes)
-    }
-
-    fn index_bytes(&self) -> Result<Vec<u8>, RenderError> {
-        let len = self.indices.len().saturating_mul(4);
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(len)
-            .map_err(|_| RenderError::out_of_memory(len))?;
-        for index in &self.indices {
-            bytes.extend_from_slice(&index.to_le_bytes());
-        }
-        Ok(bytes)
-    }
-
     /// A content hash, for the frame capture (architecture §15).
     pub(crate) fn content_hash(&self) -> u64 {
         let mut hash = crate::capture::Fnv::new();
+        hash.u32(self.retention as u32);
+        hash.u64(self.positions.len() as u64);
+        hash.u64(self.indices.len() as u64);
+        hash.u32(u32::from(self.tangents.is_some()));
+        hash.u32(u32::from(self.skin.is_some()));
+        hash.f32s(&[self.position_tolerance, self.uv_tolerance]);
+        hash.u32(u32::from(self.offline));
+        for tangent in self.tangents.iter().flatten() {
+            hash.f32s(tangent);
+        }
         for p in &self.positions {
             hash.f32s(&[p.x, p.y, p.z]);
         }
@@ -445,6 +550,14 @@ impl MeshData {
         }
         for index in &self.indices {
             hash.u32(*index);
+        }
+        if let Some(skin) = &self.skin {
+            for (joints, weights) in skin.joints.iter().zip(&skin.weights) {
+                for &j in joints {
+                    hash.u32(u32::from(j));
+                }
+                hash.f32s(weights);
+            }
         }
         hash.finish()
     }
@@ -497,17 +610,45 @@ pub enum ImageFormat {
     R8Unorm,
     /// 16-bit float RGBA, linear (HDR images).
     Rgba16Float,
+    /// Bc1RgbaUnorm compressed 4×4 blocks.
+    Bc1RgbaUnorm,
+    /// Bc1RgbaUnormSrgb compressed 4×4 blocks.
+    Bc1RgbaUnormSrgb,
+    /// Bc2RgbaUnorm compressed 4×4 blocks.
+    Bc2RgbaUnorm,
+    /// Bc2RgbaUnormSrgb compressed 4×4 blocks.
+    Bc2RgbaUnormSrgb,
+    /// Bc3RgbaUnorm compressed 4×4 blocks.
+    Bc3RgbaUnorm,
+    /// Bc3RgbaUnormSrgb compressed 4×4 blocks.
+    Bc3RgbaUnormSrgb,
+    /// Bc4RUnorm compressed 4×4 blocks.
+    Bc4RUnorm,
+    /// Bc4RSnorm compressed 4×4 blocks.
+    Bc4RSnorm,
+    /// Bc5RgUnorm compressed 4×4 blocks.
+    Bc5RgUnorm,
+    /// Bc5RgSnorm compressed 4×4 blocks.
+    Bc5RgSnorm,
+    /// Bc6hRgbUfloat compressed 4×4 blocks.
+    Bc6hRgbUfloat,
+    /// Bc6hRgbFloat compressed 4×4 blocks.
+    Bc6hRgbFloat,
+    /// Bc7RgbaUnorm compressed 4×4 blocks.
+    Bc7RgbaUnorm,
+    /// Bc7RgbaUnormSrgb compressed 4×4 blocks.
+    Bc7RgbaUnormSrgb,
+    /// Astc4x4Unorm compressed 4×4 blocks.
+    Astc4x4Unorm,
+    /// Astc4x4UnormSrgb compressed 4×4 blocks.
+    Astc4x4UnormSrgb,
 }
 
 impl ImageFormat {
-    /// Bytes per texel.
+    /// Bytes per block. Uncompressed formats have one texel per block.
     #[must_use]
     pub const fn texel_size(self) -> u32 {
-        match self {
-            Self::Rgba8UnormSrgb | Self::Rgba8Unorm => 4,
-            Self::R8Unorm => 1,
-            Self::Rgba16Float => 8,
-        }
+        self.texture_format().block_size()
     }
 
     /// The `pragma_rhi` format.
@@ -518,6 +659,22 @@ impl ImageFormat {
             Self::Rgba8Unorm => TextureFormat::Rgba8Unorm,
             Self::R8Unorm => TextureFormat::R8Unorm,
             Self::Rgba16Float => TextureFormat::Rgba16Float,
+            Self::Bc1RgbaUnorm => TextureFormat::Bc1RgbaUnorm,
+            Self::Bc1RgbaUnormSrgb => TextureFormat::Bc1RgbaUnormSrgb,
+            Self::Bc2RgbaUnorm => TextureFormat::Bc2RgbaUnorm,
+            Self::Bc2RgbaUnormSrgb => TextureFormat::Bc2RgbaUnormSrgb,
+            Self::Bc3RgbaUnorm => TextureFormat::Bc3RgbaUnorm,
+            Self::Bc3RgbaUnormSrgb => TextureFormat::Bc3RgbaUnormSrgb,
+            Self::Bc4RUnorm => TextureFormat::Bc4RUnorm,
+            Self::Bc4RSnorm => TextureFormat::Bc4RSnorm,
+            Self::Bc5RgUnorm => TextureFormat::Bc5RgUnorm,
+            Self::Bc5RgSnorm => TextureFormat::Bc5RgSnorm,
+            Self::Bc6hRgbUfloat => TextureFormat::Bc6hRgbUfloat,
+            Self::Bc6hRgbFloat => TextureFormat::Bc6hRgbFloat,
+            Self::Bc7RgbaUnorm => TextureFormat::Bc7RgbaUnorm,
+            Self::Bc7RgbaUnormSrgb => TextureFormat::Bc7RgbaUnormSrgb,
+            Self::Astc4x4Unorm => TextureFormat::Astc4x4Unorm,
+            Self::Astc4x4UnormSrgb => TextureFormat::Astc4x4UnormSrgb,
         }
     }
 }
@@ -538,6 +695,7 @@ impl ImageFormat {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageData {
+    retention: Retention,
     format: ImageFormat,
     width: u32,
     height: u32,
@@ -546,6 +704,13 @@ pub struct ImageData {
 }
 
 impl ImageData {
+    /// Selects the device-loss policy. Defaults to [`Retention::KeepCpuCopy`].
+    #[must_use]
+    pub fn with_retention(mut self, retention: Retention) -> Self {
+        self.retention = retention;
+        self
+    }
+
     /// An image of one level.
     ///
     /// # Errors
@@ -574,7 +739,14 @@ impl ImageData {
         bytes: Vec<u8>,
     ) -> Result<Self, AssetError> {
         let max_levels = 32u32.saturating_sub(width.max(height).leading_zeros());
-        if width == 0 || height == 0 || mip_levels == 0 || mip_levels > max_levels {
+        let side = format.texture_format().block_side();
+        if !width.is_multiple_of(side)
+            || !height.is_multiple_of(side)
+            || width == 0
+            || height == 0
+            || mip_levels == 0
+            || mip_levels > max_levels
+        {
             return Err(AssetError::ImageExtent {
                 width,
                 height,
@@ -589,6 +761,7 @@ impl ImageData {
             return Err(AssetError::ImageSize { expected, actual });
         }
         Ok(Self {
+            retention: Retention::default(),
             format,
             width,
             height,
@@ -626,7 +799,8 @@ impl ImageData {
         hash.u32(self.width);
         hash.u32(self.height);
         hash.u32(self.mip_levels);
-        hash.u32(self.format.texel_size());
+        hash.u32(self.retention as u32);
+        hash.u32(self.format as u32);
         hash.bytes(&self.bytes);
         hash.finish()
     }
@@ -641,8 +815,9 @@ fn level_extent(width: u32, height: u32, level: u32) -> (u32, u32) {
 
 fn level_bytes(format: ImageFormat, width: u32, height: u32, level: u32) -> u64 {
     let (w, h) = level_extent(width, height, level);
-    u64::from(w)
-        .saturating_mul(u64::from(h))
+    let side = format.texture_format().block_side();
+    u64::from(w.div_ceil(side))
+        .saturating_mul(u64::from(h.div_ceil(side)))
         .saturating_mul(u64::from(format.texel_size()))
 }
 
@@ -726,11 +901,25 @@ pub enum AssetState {
     Failed,
 }
 
-/// A mesh on the GPU: interleaved vertices in [`GpuMesh::VERTEX_ATTRIBUTES`] layout and
-/// 32-bit indices.
+/// A mesh on the GPU with 32-bit indices. Skinned vertices use
+/// [`GpuMesh::SKIN_ATTRIBUTES`], static ones use [`GpuMesh::VERTEX_ATTRIBUTES`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct GpuMesh {
+    /// True for bounds-relative UNORM positions and half UVs.
+    pub compact: bool,
+    /// Byte stride of each packed vertex.
+    pub stride: u64,
+    /// Minimum palette length, zero for a static mesh. Bounds remain in bind space.
+    pub required_joints: u32,
+    /// Byte offset in the shared vertex page. Bind exactly [`Self::vertex_bytes`].
+    pub vertex_offset: u64,
+    /// Length of the vertex stream, in bytes.
+    pub vertex_bytes: u64,
+    /// Byte offset in the shared index page. Bind exactly [`Self::index_bytes`].
+    pub index_offset: u64,
+    /// Length of the index stream, in bytes.
+    pub index_bytes: u64,
     /// The vertex buffer.
     pub vertices: Buffer,
     /// The index buffer.
@@ -746,29 +935,74 @@ pub struct GpuMesh {
 }
 
 impl GpuMesh {
-    /// Bytes per vertex: position, normal (3 × `f32` each) and texture coordinates (2 × `f32`).
-    /// Compact formats come with the mesh pool (DECISIONS.md #44).
-    pub const VERTEX_STRIDE: u64 = 32;
-
-    /// The vertex attributes: `@location(0)` position, `@location(1)` normal,
-    /// `@location(2)` texture coordinates.
+    /// Position, normal, UV and tangent, in bytes.
+    pub const VERTEX_STRIDE: u64 = 20;
+    /// Compact vertex followed by u8 joints and UNORM16 weights.
+    pub const SKIN_STRIDE: u64 = 32;
+    /// Wide positions and UVs, retaining packed directions.
+    pub const WIDE_STRIDE: u64 = 28;
+    /// Wide layout with skin data.
+    pub const WIDE_SKIN_STRIDE: u64 = 40;
+    /// Compact vertex attributes. Tangent follows UV at byte 16.
     pub const VERTEX_ATTRIBUTES: [VertexAttribute; 3] = [
+        VertexAttribute {
+            format: VertexFormat::Unorm16x4,
+            offset: 0,
+            shader_location: 0,
+        },
+        VertexAttribute {
+            format: VertexFormat::Snorm16x2,
+            offset: 8,
+            shader_location: 1,
+        },
+        VertexAttribute {
+            format: VertexFormat::Float16x2,
+            offset: 12,
+            shader_location: 2,
+        },
+    ];
+    /// Wide vertex attributes. Tangent follows UV at byte 24.
+    pub const WIDE_ATTRIBUTES: [VertexAttribute; 3] = [
         VertexAttribute {
             format: VertexFormat::Float32x3,
             offset: 0,
             shader_location: 0,
         },
         VertexAttribute {
-            format: VertexFormat::Float32x3,
+            format: VertexFormat::Snorm16x2,
             offset: 12,
             shader_location: 1,
         },
         VertexAttribute {
             format: VertexFormat::Float32x2,
-            offset: 24,
+            offset: 16,
             shader_location: 2,
         },
     ];
+    /// Compact skinned layout.
+    pub const SKIN_ATTRIBUTES: [VertexAttribute; 5] =
+        Self::with_joints(Self::VERTEX_ATTRIBUTES, Self::VERTEX_STRIDE);
+    /// Wide skinned layout.
+    pub const WIDE_SKIN_ATTRIBUTES: [VertexAttribute; 5] =
+        Self::with_joints(Self::WIDE_ATTRIBUTES, Self::WIDE_STRIDE);
+
+    const fn with_joints([p, n, uv]: [VertexAttribute; 3], offset: u64) -> [VertexAttribute; 5] {
+        [
+            p,
+            n,
+            uv,
+            VertexAttribute {
+                format: VertexFormat::Uint8x4,
+                offset,
+                shader_location: 3,
+            },
+            VertexAttribute {
+                format: VertexFormat::Unorm16x4,
+                offset: offset.saturating_add(4),
+                shader_location: 4,
+            },
+        ]
+    }
 }
 
 /// A texture on the GPU.
@@ -840,27 +1074,37 @@ pub struct MaterialEntry {
 
 #[derive(Debug)]
 struct MeshEntry {
+    source: Option<std::sync::Arc<MeshData>>,
     state: AssetState,
     gpu: Option<GpuMesh>,
 }
 
 #[derive(Debug)]
 struct TextureEntry {
+    source: Option<std::sync::Arc<ImageData>>,
     state: AssetState,
     gpu: Option<GpuTexture>,
     /// Set for a render texture.
     render: Option<RenderTextureDesc>,
 }
 
+pub(crate) type Producer =
+    pragma_rhi::pragma_core::tasks::AsyncHandle<Result<AssetCommand, RenderError>>;
+
 /// An asset command, recorded by [`SceneCommands`](crate::SceneCommands).
 #[derive(Debug)]
 pub(crate) enum AssetCommand {
+    Produce(ReloadAsset, bool, Box<std::sync::Mutex<Producer>>),
     Mesh(MeshId, Box<MeshData>),
+    ReplaceMesh(MeshId, Box<MeshData>),
     RemoveMesh(MeshId),
     Texture(TextureId, Box<ImageData>),
+    ReplaceTexture(TextureId, Box<ImageData>),
     RenderTexture(TextureId, RenderTextureDesc),
+    ReplaceRenderTexture(TextureId, RenderTextureDesc),
     RemoveTexture(TextureId),
     Material(MaterialId, MaterialDesc),
+    ReplaceMaterial(MaterialId, MaterialDesc),
     RemoveMaterial(MaterialId),
 }
 
@@ -869,7 +1113,6 @@ pub(crate) enum AssetCommand {
 #[derive(Debug, Clone, Copy)]
 enum Retired {
     Texture(Texture, TextureView),
-    Buffer(Buffer),
 }
 
 /// The renderer's assets: GPU copies of meshes and textures, materials, fallbacks and the
@@ -891,9 +1134,14 @@ enum Retired {
 /// ```
 #[derive(Debug)]
 pub struct Assets {
+    generator: mips::Generator,
+    jobs: Vec<(ReloadAsset, Producer)>,
+    pool: crate::mesh_pool::MeshPool,
     meshes: IdTable<MeshId, MeshEntry>,
     textures: IdTable<TextureId, TextureEntry>,
     materials: IdTable<MaterialId, MaterialEntry>,
+    black: GpuTexture,
+    flat_normal: GpuTexture,
     white: GpuTexture,
     missing: GpuTexture,
     linear_repeat: Sampler,
@@ -903,8 +1151,36 @@ pub struct Assets {
 
 impl Assets {
     pub(crate) fn new(device: &mut Device) -> Result<Self, RenderError> {
-        let white = solid_texture(device, "white", [255, 255, 255, 255])?;
-        let missing = solid_texture(device, "missing", [255, 0, 255, 255])?;
+        let black = fallback_texture(
+            device,
+            "black",
+            TextureFormat::Rgba8UnormSrgb,
+            1,
+            &[0, 0, 0, 255],
+        )?;
+        let flat_normal = fallback_texture(
+            device,
+            "flat normal",
+            TextureFormat::Rgba8Unorm,
+            1,
+            &[128, 128, 255, 255],
+        )?;
+        let white = fallback_texture(
+            device,
+            "white",
+            TextureFormat::Rgba8UnormSrgb,
+            1,
+            &[255, 255, 255, 255],
+        )?;
+        let missing = fallback_texture(
+            device,
+            "missing",
+            TextureFormat::Rgba8UnormSrgb,
+            2,
+            &[
+                255, 0, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 0, 255, 255,
+            ],
+        )?;
         let linear_repeat = device.create_sampler(&SamplerDescriptor {
             label: Some("linear repeat"),
             address_mode_u: AddressMode::Repeat,
@@ -916,9 +1192,14 @@ impl Assets {
             ..SamplerDescriptor::default()
         })?;
         Ok(Self {
+            generator: mips::Generator::new(device)?,
+            jobs: Vec::new(),
+            pool: Default::default(),
             meshes: IdTable::new(),
             textures: IdTable::new(),
             materials: IdTable::new(),
+            black,
+            flat_normal,
             white,
             missing,
             linear_repeat,
@@ -999,6 +1280,18 @@ impl Assets {
         &self.white
     }
 
+    /// A black fallback for emissive inputs.
+    #[must_use]
+    pub const fn black(&self) -> &GpuTexture {
+        &self.black
+    }
+
+    /// A tangent-space +Z normal fallback.
+    #[must_use]
+    pub const fn flat_normal(&self) -> &GpuTexture {
+        &self.flat_normal
+    }
+
     /// The linear-filtering, repeating sampler.
     #[must_use]
     pub const fn linear_repeat_sampler(&self) -> Sampler {
@@ -1011,14 +1304,167 @@ impl Assets {
         (self.meshes.len(), self.textures.len(), self.materials.len())
     }
 
+    pub(crate) fn restore(&mut self, device: &mut Device, old: &Self) -> Result<(), RenderError> {
+        self.revisions = old.revisions;
+        for (id, entry) in old.meshes.iter() {
+            let gpu = match entry.source.as_deref() {
+                Some(source) => {
+                    let revision = self.next_revision();
+                    Some(upload_mesh(&mut self.pool, device, source, revision)?.0)
+                }
+                None => None,
+            };
+            let state = if gpu.is_none() && entry.state != AssetState::Failed {
+                AssetState::Pending
+            } else {
+                entry.state
+            };
+            self.meshes.insert(
+                id,
+                MeshEntry {
+                    source: entry.source.clone(),
+                    state,
+                    gpu,
+                },
+            )?;
+        }
+        for (id, entry) in old.textures.iter() {
+            let gpu = match (entry.source.as_deref(), entry.render) {
+                (Some(source), _)
+                    if device
+                        .features()
+                        .contains(source.format().texture_format().required_features()) =>
+                {
+                    let revision = self.next_revision();
+                    Some(upload_texture(&self.generator, device, source, revision)?.0)
+                }
+                (_, Some(desc)) if !desc.is_empty() && entry.state != AssetState::Failed => {
+                    Some(create_render_texture(device, desc, self.next_revision())?)
+                }
+                _ => None,
+            };
+            let state = if gpu.is_none() && entry.state != AssetState::Failed {
+                AssetState::Pending
+            } else {
+                entry.state
+            };
+            self.textures.insert(
+                id,
+                TextureEntry {
+                    source: entry.source.clone(),
+                    render: entry.render,
+                    state,
+                    gpu,
+                },
+            )?;
+        }
+        for (id, entry) in old.materials.iter() {
+            self.materials.insert(id, *entry)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reload_requests(&self) -> impl Iterator<Item = ReloadAsset> + '_ {
+        self.meshes
+            .iter()
+            .filter(|(_, e)| e.state == AssetState::Pending)
+            .map(|(id, _)| ReloadAsset::Mesh(id))
+            .chain(
+                self.textures
+                    .iter()
+                    .filter(|(_, e)| e.render.is_none() && e.state == AssetState::Pending)
+                    .map(|(id, _)| ReloadAsset::Texture(id)),
+            )
+            .filter(|id| !self.jobs.iter().any(|(target, _)| target == id))
+    }
+
+    pub(crate) fn transfer_jobs(&mut self, old: &mut Self) {
+        self.jobs = std::mem::take(&mut old.jobs);
+    }
+
+    pub(crate) fn ready_mask(&self) -> u64 {
+        self.jobs.iter().enumerate().fold(0, |mask, (i, (_, job))| {
+            if job.is_finished() {
+                mask | 1u64.checked_shl(i as u32).unwrap_or_default()
+            } else {
+                mask
+            }
+        })
+    }
+
+    fn fail(&mut self, id: ReloadAsset, error: RenderError, stats: &mut ApplyStats) {
+        let kind = match id {
+            ReloadAsset::Mesh(id) => {
+                if let Some(e) = self.meshes.get_mut(id)
+                    && e.gpu.is_none()
+                {
+                    e.state = AssetState::Failed;
+                }
+                "mesh"
+            }
+            ReloadAsset::Texture(id) => {
+                if let Some(e) = self.textures.get_mut(id)
+                    && e.gpu.is_none()
+                {
+                    e.state = AssetState::Failed;
+                }
+                "texture"
+            }
+        };
+        stats.failures.push((kind, error));
+    }
+
+    pub(crate) fn complete(
+        &mut self,
+        mask: u64,
+        replay: bool,
+        device: &mut Device,
+        ids: &crate::IdSpace,
+        stats: &mut ApplyStats,
+    ) -> Result<(), RenderError> {
+        if mask == 0 {
+            return Ok(());
+        }
+        if (self.jobs.len() < 64
+            && mask.checked_shr(self.jobs.len() as u32).unwrap_or_default() != 0)
+            || (!replay && mask & !self.ready_mask() != 0)
+        {
+            return Err(RenderError::invalid("asset completion", "job is not ready"));
+        }
+        let mut ready = mask;
+        let mut at = 0usize;
+        while ready != 0 {
+            if ready & 1 == 0 {
+                at = at.saturating_add(1);
+            } else {
+                let (id, mut task) = self.jobs.remove(at);
+                match if replay {
+                    Some(task.wait())
+                } else {
+                    task.poll_ready()
+                } {
+                    Some(Ok(Ok(command))) => self.apply(device, command, ids, stats)?,
+                    Some(Ok(Err(err))) => self.fail(id, err, stats),
+                    _ => self.fail(
+                        id,
+                        RenderError::invalid("asset producer", "task failed"),
+                        stats,
+                    ),
+                }
+            }
+            ready >>= 1;
+        }
+        Ok(())
+    }
+
     fn next_revision(&mut self) -> u64 {
         self.revisions = self.revisions.wrapping_add(1);
         self.revisions
     }
 
     /// Applies one asset command at the extract stage. Content failures are not possible
-    /// (the data was validated); GPU failures mark the asset `Failed` and come back as a
-    /// warning text.
+    /// (the data was validated); recoverable GPU errors produce a warning. A failed
+    /// replacement keeps the last ready revision. A first failure marks the asset `Failed`.
     pub(crate) fn apply(
         &mut self,
         device: &mut Device,
@@ -1026,20 +1472,124 @@ impl Assets {
         ids: &crate::IdSpace,
         stats: &mut ApplyStats,
     ) -> Result<(), RenderError> {
+        use crate::ObjectId as _;
+        let (tag, id) = match &command {
+            AssetCommand::Mesh(id, ..) => (0, id.raw()),
+            AssetCommand::ReplaceMesh(id, ..) => (1, id.raw()),
+            AssetCommand::RemoveMesh(id, ..) => (2, id.raw()),
+            AssetCommand::Texture(id, ..) => (3, id.raw()),
+            AssetCommand::ReplaceTexture(id, ..) => (4, id.raw()),
+            AssetCommand::RenderTexture(id, ..) => (5, id.raw()),
+            AssetCommand::ReplaceRenderTexture(id, ..) => (6, id.raw()),
+            AssetCommand::RemoveTexture(id, ..) => (7, id.raw()),
+            AssetCommand::Material(id, ..) => (8, id.raw()),
+            AssetCommand::ReplaceMaterial(id, ..) => (9, id.raw()),
+            AssetCommand::RemoveMaterial(id, ..) => (10, id.raw()),
+            AssetCommand::Produce(ReloadAsset::Mesh(id), replace, _) => {
+                (if *replace { 12 } else { 11 }, id.raw())
+            }
+            AssetCommand::Produce(ReloadAsset::Texture(id), replace, _) => {
+                (if *replace { 14 } else { 13 }, id.raw())
+            }
+        };
+        stats.capture.u32(tag);
+        stats.capture.u64(id.to_bits());
+        let target = match &command {
+            AssetCommand::Produce(id, ..) => Some(*id),
+            AssetCommand::ReplaceMesh(id, _) | AssetCommand::RemoveMesh(id) => {
+                Some(ReloadAsset::Mesh(*id))
+            }
+            AssetCommand::ReplaceTexture(id, _)
+            | AssetCommand::ReplaceRenderTexture(id, _)
+            | AssetCommand::RemoveTexture(id) => Some(ReloadAsset::Texture(*id)),
+            _ => None,
+        };
+        if let Some(target) = target {
+            self.jobs.retain(|(id, _)| *id != target);
+        }
         match command {
-            AssetCommand::Mesh(id, data) => {
+            AssetCommand::Produce(target, replace, task) => {
+                let exists = match target {
+                    ReloadAsset::Mesh(id) => self.meshes.contains(id),
+                    ReloadAsset::Texture(id) => self.textures.contains(id),
+                };
+                if replace && !exists {
+                    stats.stale = stats.stale.saturating_add(1);
+                    return Ok(());
+                }
+                if !exists {
+                    match target {
+                        ReloadAsset::Mesh(id) => {
+                            self.meshes.insert(
+                                id,
+                                MeshEntry {
+                                    state: AssetState::Pending,
+                                    gpu: None,
+                                    source: None,
+                                },
+                            )?;
+                        }
+                        ReloadAsset::Texture(id) => {
+                            self.textures.insert(
+                                id,
+                                TextureEntry {
+                                    state: AssetState::Pending,
+                                    gpu: None,
+                                    source: None,
+                                    render: None,
+                                },
+                            )?;
+                        }
+                    }
+                }
+                if self.jobs.len() >= 64 {
+                    self.fail(
+                        target,
+                        RenderError::invalid("asset producer", "64 pending jobs"),
+                        stats,
+                    );
+                } else {
+                    self.jobs
+                        .try_reserve(1)
+                        .map_err(|_| RenderError::out_of_memory(1))?;
+                    self.jobs.push((
+                        target,
+                        task.into_inner()
+                            .map_err(|_| RenderError::invalid("asset producer", "poisoned task"))?,
+                    ));
+                }
+            }
+            AssetCommand::ReplaceMesh(id, _) if self.meshes.get(id).is_none() => {
+                stats.stale = stats.stale.saturating_add(1);
+            }
+            AssetCommand::ReplaceMesh(id, mut data) | AssetCommand::Mesh(id, mut data) => {
                 stats.capture.u64(data.content_hash());
                 let revision = self.next_revision();
-                let (state, gpu, failure) = match upload_mesh(device, &data, revision) {
-                    Ok((gpu, bytes)) => {
-                        stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
-                        (AssetState::Ready, Some(gpu), None)
-                    }
-                    Err(err) if is_fatal(&err) => return Err(err),
-                    Err(err) => (AssetState::Failed, None, Some(err)),
-                };
-                if let Some(old) = self.meshes.insert(id, MeshEntry { state, gpu })?
-                    && let Some(old) = old.gpu
+                let (state, gpu, failure) =
+                    match upload_mesh(&mut self.pool, device, &data, revision) {
+                        Ok((gpu, bytes)) => {
+                            stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
+                            (AssetState::Ready, Some(gpu), None)
+                        }
+                        Err(err) if is_fatal(&err) => return Err(err),
+                        Err(err) if self.mesh(id).is_some() => {
+                            stats
+                                .failures
+                                .push((<MeshId as crate::ObjectId>::KIND, err));
+                            return Ok(());
+                        }
+                        Err(err) => (AssetState::Failed, None, Some(err)),
+                    };
+                data.prepared = None;
+                if let Some(old) = self.meshes.insert(
+                    id,
+                    MeshEntry {
+                        state,
+                        gpu,
+                        source: (data.retention == Retention::KeepCpuCopy && gpu.is_some())
+                            .then(|| std::sync::Arc::from(data)),
+                    },
+                )? && let Some(old) = old.gpu
                 {
                     self.retire_buffers(old);
                 }
@@ -1059,22 +1609,34 @@ impl Assets {
                     stats.stale = stats.stale.saturating_add(1);
                 }
             }
-            AssetCommand::Texture(id, data) => {
+            AssetCommand::ReplaceTexture(id, _) if self.textures.get(id).is_none() => {
+                stats.stale = stats.stale.saturating_add(1);
+            }
+            AssetCommand::ReplaceTexture(id, data) | AssetCommand::Texture(id, data) => {
                 stats.capture.u64(data.content_hash());
                 let revision = self.next_revision();
-                let (state, gpu, failure) = match upload_texture(device, &data, revision) {
-                    Ok((gpu, bytes)) => {
-                        stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
-                        (AssetState::Ready, Some(gpu), None)
-                    }
-                    Err(err) if is_fatal(&err) => return Err(err),
-                    Err(err) => (AssetState::Failed, None, Some(err)),
-                };
+                let (state, gpu, failure) =
+                    match upload_texture(&self.generator, device, &data, revision) {
+                        Ok((gpu, bytes)) => {
+                            stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
+                            (AssetState::Ready, Some(gpu), None)
+                        }
+                        Err(err) if is_fatal(&err) => return Err(err),
+                        Err(err) if self.texture(id).is_some() => {
+                            stats
+                                .failures
+                                .push((<TextureId as crate::ObjectId>::KIND, err));
+                            return Ok(());
+                        }
+                        Err(err) => (AssetState::Failed, None, Some(err)),
+                    };
                 if let Some(old) = self.textures.insert(
                     id,
                     TextureEntry {
                         state,
                         gpu,
+                        source: (data.retention == Retention::KeepCpuCopy && gpu.is_some())
+                            .then(|| std::sync::Arc::from(data)),
                         render: None,
                     },
                 )? && let Some(old) = old.gpu
@@ -1087,7 +1649,11 @@ impl Assets {
                         .push((<TextureId as crate::ObjectId>::KIND, err));
                 }
             }
-            AssetCommand::RenderTexture(id, desc) => {
+            AssetCommand::ReplaceRenderTexture(id, _) if self.textures.get(id).is_none() => {
+                stats.stale = stats.stale.saturating_add(1);
+            }
+            AssetCommand::ReplaceRenderTexture(id, desc)
+            | AssetCommand::RenderTexture(id, desc) => {
                 stats.capture.u32(desc.width);
                 stats.capture.u32(desc.height);
                 if self
@@ -1105,6 +1671,12 @@ impl Assets {
                     match create_render_texture(device, desc, revision) {
                         Ok(gpu) => (AssetState::Ready, Some(gpu), None),
                         Err(err) if is_fatal(&err) => return Err(err),
+                        Err(err) if self.texture(id).is_some() => {
+                            stats
+                                .failures
+                                .push((<TextureId as crate::ObjectId>::KIND, err));
+                            return Ok(());
+                        }
                         Err(err) => (AssetState::Failed, None, Some(err)),
                     }
                 };
@@ -1113,6 +1685,7 @@ impl Assets {
                     TextureEntry {
                         state,
                         gpu,
+                        source: None,
                         render: Some(desc),
                     },
                 )? && let Some(old) = old.gpu
@@ -1135,7 +1708,10 @@ impl Assets {
                     stats.stale = stats.stale.saturating_add(1);
                 }
             }
-            AssetCommand::Material(id, desc) => {
+            AssetCommand::ReplaceMaterial(id, _) if self.materials.get(id).is_none() => {
+                stats.stale = stats.stale.saturating_add(1);
+            }
+            AssetCommand::ReplaceMaterial(id, desc) | AssetCommand::Material(id, desc) => {
                 stats.capture.u64(desc.content_hash());
                 let revision = self.next_revision();
                 self.materials
@@ -1153,8 +1729,8 @@ impl Assets {
     }
 
     fn retire_buffers(&mut self, mesh: GpuMesh) {
-        self.retire(Retired::Buffer(mesh.vertices));
-        self.retire(Retired::Buffer(mesh.indices));
+        self.pool.release(mesh.vertices, mesh.vertex_offset);
+        self.pool.release(mesh.indices, mesh.index_offset);
     }
 
     fn retire(&mut self, retired: Retired) {
@@ -1170,7 +1746,6 @@ impl Assets {
         let mut index = 0;
         while let Some(&retired) = self.retired.get(index) {
             let result = match retired {
-                Retired::Buffer(buffer) => device.destroy_buffer(buffer),
                 Retired::Texture(texture, view) => device
                     .destroy_texture_view(view)
                     .or_else(|err| match err {
@@ -1209,43 +1784,63 @@ fn is_fatal(err: &RenderError) -> bool {
 }
 
 fn upload_mesh(
+    pool: &mut crate::mesh_pool::MeshPool,
     device: &mut Device,
     data: &MeshData,
     revision: u64,
 ) -> Result<(GpuMesh, u64), RenderError> {
-    let vertex_bytes = data.vertex_bytes()?;
-    let index_bytes = data.index_bytes()?;
-    let vertices = device.create_buffer(&BufferDescriptor {
-        label: Some("mesh vertices"),
-        size: vertex_bytes.len() as u64,
-        usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-    })?;
-    let indices = match device.create_buffer(&BufferDescriptor {
-        label: Some("mesh indices"),
-        size: index_bytes.len() as u64,
-        usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
-    }) {
-        Ok(indices) => indices,
-        Err(err) => {
-            let _ = device.destroy_buffer(vertices);
-            return Err(err.into());
-        }
-    };
-    let uploaded = device
-        .upload_buffer(vertices, 0, &vertex_bytes)
-        .and_then(|()| device.upload_buffer(indices, 0, &index_bytes));
-    if let Err(err) = uploaded {
-        let _ = device.destroy_buffer(vertices);
-        let _ = device.destroy_buffer(indices);
-        return Err(err.into());
-    }
     let index_count = u32::try_from(data.indices().len())
         .map_err(|_| RenderError::invalid("mesh", "more than u32::MAX indices"))?;
+    let compact = data.compact();
+    let stride = data.stride(compact);
+    let vertex_len = (data.positions.len() as u64).saturating_mul(stride);
+    let index_len = u64::from(index_count).saturating_mul(4);
+    let max = device
+        .limits()
+        .max_buffer_size
+        .min(device.limits().max_storage_buffer_binding_size);
+    if vertex_len.max(index_len) > max {
+        return Err(RenderError::invalid("mesh", "stream exceeds page limit"));
+    }
+    let built;
+    let (vertex_bytes, index_bytes) = if let Some(streams) = &data.prepared {
+        streams
+    } else {
+        built = data.pack(compact, stride)?;
+        &built
+    };
+    let (vertices, vertex_offset) = pool.claim(device, stride, vertex_len)?;
+    let (indices, index_offset) = match pool.claim(device, 4, index_len) {
+        Ok(pair) => pair,
+        Err(err) => {
+            pool.release(vertices, vertex_offset);
+            return Err(err);
+        }
+    };
+    if let Err(err) = device
+        .upload_buffer(vertices, vertex_offset, vertex_bytes)
+        .and_then(|()| device.upload_buffer(indices, index_offset, index_bytes))
+    {
+        pool.release(vertices, vertex_offset);
+        pool.release(indices, index_offset);
+        return Err(err.into());
+    }
     let bytes = (vertex_bytes.len() as u64).saturating_add(index_bytes.len() as u64);
     Ok((
         GpuMesh {
+            compact,
+            stride,
+            required_joints: data
+                .skin
+                .as_ref()
+                .and_then(|skin| skin.joints.iter().flatten().max())
+                .map_or(0, |&j| u32::from(j).saturating_add(1)),
             vertices,
+            vertex_offset,
+            vertex_bytes: vertex_len,
             indices,
+            index_offset,
+            index_bytes: index_len,
             index_format: IndexFormat::Uint32,
             index_count,
             bounds: data.bounds(),
@@ -1256,11 +1851,18 @@ fn upload_mesh(
 }
 
 fn upload_texture(
+    generator: &mips::Generator,
     device: &mut Device,
     data: &ImageData,
     revision: u64,
 ) -> Result<(GpuTexture, u64), RenderError> {
     let (width, height) = data.extent();
+    let side = data.format().texture_format().block_side();
+    let levels = if data.mip_levels() == 1 && side == 1 {
+        32u32.saturating_sub(width.max(height).leading_zeros())
+    } else {
+        data.mip_levels()
+    };
     let texture = device.create_texture(&TextureDescriptor {
         label: Some("texture"),
         size: Extent3d {
@@ -1268,7 +1870,7 @@ fn upload_texture(
             height,
             depth_or_array_layers: 1,
         },
-        mip_level_count: data.mip_levels(),
+        mip_level_count: levels,
         format: data.format().texture_format(),
         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         ..TextureDescriptor::default()
@@ -1291,8 +1893,8 @@ fn upload_texture(
             bytes,
             TexelCopyBufferLayout::default(),
             Extent3d {
-                width: w,
-                height: h,
+                width: w.div_ceil(side).saturating_mul(side),
+                height: h.div_ceil(side).saturating_mul(side),
                 depth_or_array_layers: 1,
             },
         );
@@ -1301,6 +1903,12 @@ fn upload_texture(
             return Err(err.into());
         }
         offset = end;
+    }
+    if levels > data.mip_levels()
+        && let Err(error) = generator.generate(device, texture, data, levels)
+    {
+        let _ = device.destroy_texture(texture);
+        return Err(error);
     }
     let view = match device.create_texture_view(texture, &TextureViewDescriptor::default()) {
         Ok(view) => view,
@@ -1321,29 +1929,31 @@ fn upload_texture(
     ))
 }
 
-fn solid_texture(
+fn fallback_texture(
     device: &mut Device,
     label: &'static str,
-    texel: [u8; 4],
+    format: TextureFormat,
+    side: u32,
+    texels: &[u8],
 ) -> Result<GpuTexture, RenderError> {
     let texture = device.create_texture(&TextureDescriptor {
         label: Some(label),
         size: Extent3d {
-            width: 1,
-            height: 1,
+            width: side,
+            height: side,
             depth_or_array_layers: 1,
         },
-        format: TextureFormat::Rgba8UnormSrgb,
+        format,
         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         ..TextureDescriptor::default()
     })?;
     device.upload_texture(
         TexelCopyTextureInfo::new(texture),
-        &texel,
+        texels,
         TexelCopyBufferLayout::default(),
         Extent3d {
-            width: 1,
-            height: 1,
+            width: side,
+            height: side,
             depth_or_array_layers: 1,
         },
     )?;
@@ -1352,8 +1962,8 @@ fn solid_texture(
         texture,
         view,
         revision: 0,
-        width: 1,
-        height: 1,
+        width: side,
+        height: side,
     })
 }
 

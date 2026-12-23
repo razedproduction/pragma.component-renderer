@@ -10,8 +10,8 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | Milestone | Version | Essence | Status |
 |---|---|---|---|
 | M0 | 0.0.1 | Repository foundation and design | ✅ |
-| M1 | 0.1.0 | Render core: renderer, frame loop, render graph, features, fault model | 🚧 (R1) |
-| M2 | 0.2.0 | GPU data, shaders, pipelines, assets, device-loss recovery | 🚧 (R1) |
+| M1 | 0.1.0 | Render core: renderer, frame loop, render graph, features, fault model | ✅ |
+| M2 | 0.2.0 | GPU data, shaders, pipelines, assets, device-loss recovery | 🚧 (in review) |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 🚧 (R1) |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 🚧 (R2) |
 | M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, FXAA, bloom | 📋 |
@@ -24,7 +24,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 done in pragma.component-rhi first, as a minor release, before the milestone that uses it.
 
 **Editor first.** The ecosystem's first goal is a minimal working editor (pragma.engine `docs/roadmap.md`).
-The renderer's part is the [editor slice](#editor-slice) R1–R3, pulled ahead of the milestone
+The renderer's part is the [editor slice](#editor-slice) R1–R3 and E4, pulled ahead of the milestone
 order: the designed public API with simpler internals, and none of the breadth of M3–M6.
 
 ---
@@ -43,51 +43,347 @@ order: the designed public API with simpler internals, and none of the breadth o
 
 ## M1 — Render core (0.1.0)
 
-- [ ] `Renderer`: instance/adapter/device setup from the engine's choices, surfaces (several
+- [x] `Renderer`: instance/adapter/device setup from the engine's choices, surfaces (several
       windows), frames in flight, `render` → `FrameReport` with `FrameOutcome`; surface errors
       become skipped frames
-- [ ] Render graph: versioned virtual textures and buffers, raster / compute / transfer passes,
+- [x] Render graph: versioned virtual textures and buffers, raster / compute / transfer passes,
       derived ordering, validation with typed `RenderGraphError`, pass culling, imported and
       history resources, DOT / Mermaid export
-- [ ] Compilation to `pragma_rhi::CommandGraph`, cached per shape; parallel recording
-- [ ] Transient pool: physical resources by descriptor, reuse across non-overlapping lifetimes
+- [x] Compilation to `pragma_rhi::CommandGraph`, cached per shape; parallel recording
+- [x] Transient pool: physical resources by descriptor, reuse across non-overlapping lifetimes
       and frames, eviction
-- [ ] `RenderFeature`, the typed blackboard with fallback slots, criticality and quarantine
-- [ ] `SceneCommands` skeleton (reserved ids, apply at extract) for features to build on
-- [ ] Determinism contract (DECISIONS #42): `FrameInput` (time, delta, frame index), seeds, no
+- [x] `RenderFeature`, the typed blackboard with fallback slots, criticality and quarantine
+- [x] `SceneCommands` skeleton (reserved ids, apply at extract) for features to build on
+- [x] Determinism contract (DECISIONS #42): `FrameInput` (time, delta, frame index), seeds, no
       clock reads; measured decisions as recorded inputs
-- [ ] `RenderSettings` structure with typed per-feature settings (DECISIONS #34); scopes with
+- [x] `RenderSettings` structure with typed per-feature settings (DECISIONS #34); scopes with
       stable names emitted to an optional `ProfileSink`, frame counters in `FrameReport`
       (DECISIONS #52; the profiler itself is `pragma.plugins-profiler`)
-- [ ] Tests: graph compiler against an oracle (proptest), quarantine and skip paths, an
-      allocation-free frame of a fixed shape
-- [ ] Example `render_sim`: a clear and a fullscreen pass to a null surface, capture hash equal
+- [x] Tests: graph compiler against an oracle (proptest), quarantine and skip paths
+- [x] Tests: an allocation-free frame of a fixed shape on published pragma_rhi 1.1.0
+- [x] Example `render_sim`: a clear and a fullscreen pass to a null surface, capture hash equal
       on 1 and N workers
+
+### M1 acceptance — published RHI 1.1.0 (2026-12-20)
+
+- Renderer `0b10009..9c4879e` on `codex/renderer-m1`. The implementation
+  reviews below cover earlier M1 work. This entry closes their release and
+  allocation questions. The local patch launcher is retired.
+- Decision #62 raises the minimum to crates.io `pragma_rhi` 1.1.0. Cargo
+  metadata resolves the registry package and its VCS record identifies
+  `fe5510f`. No local override, compatibility traits or renderer signature
+  changes. The renderer calls record_into and submit_ref directly.
+- `cargo test --locked -p pragma_renderer_core --test alloc -- --nocapture`
+  ran fixed_shape_clear once with zero ignored. Each of the 1 and 4 worker
+  runs measured 16 complete warm render_into calls. Zero allocations,
+  reallocations, deallocations and bytes across the process. The fixture
+  presents one offscreen 16x16 null clear with a reused report. Other
+  shapes, fresh reports and real drivers have separate allocation costs.
+- The existing CI workspace test command includes the dedicated integration
+  binary. No flag or second invocation is required. Windows workspace tests
+  passed 120 tests including doctests. Only the unrelated local skinning
+  timing run was ignored. The graph oracle, repeated shape reuse, error
+  ordering, transient eviction, texture history, settings, profiling,
+  multi-surface skips, commands, quarantine and recovery passed.
+- Windows checks passed fmt, workspace and each-feature Clippy, rustdoc,
+  Rust 1.88 all targets and doctests, deny and workspace audit. The MSRV
+  run also executed fixed_shape_clear. No unsafe sites or budget changes.
+- Null render_sim (8 frames), ui_path (90) and views_pick (180) agreed
+  across 1 and 4 workers. WARP ui_path (90), quick WARP views_pick (30)
+  and Vulkan GTX 650 diagnostic views_pick (180) also matched, including
+  pixels and applicable pick answers. No golden changes.
+- Remaining coverage gap outside the M1 null gate: full-size WARP views_pick
+  previously stalled after frame 119. The quick run does not resolve that
+  issue. Linux, lavapipe and hosted CI were not run in this session.
+
+### M1 review — local RHI 1.1.0 verification (2026-12-19)
+
+- Renderer `2d120ea..dead725` changes the allocation test launcher only.
+  No renderer API, tracked lockfile or minimum dependency change.
+- `python tools/check_m1_alloc.py ../pragma.component-rhi` now updates the
+  copied lock entry, verifies the resolved RHI manifest via Cargo metadata,
+  runs the exact test with the temporary lockfile and fails if no test passed.
+- Tested the local 1.1.0 candidate and the unpacked Cargo package built from
+  `pragma.component-rhi` commit `63fd409`. Each run selected 1.1.0 and
+  reported one passed, zero ignored. Each measured 16 warm null clears with
+  zero allocations, reallocations or bytes at both 1 and 4 workers.
+- Still open: the owner has not published the candidate. Keep the public
+  gate pending and repeat the test against the registry after release.
+
+### M1 review — allocation follow-up (2026-12-19)
+
+- Renderer `d6121a7..4d3ebef`, branch `codex/renderer-m1`. RHI
+  `1f0ef4e..a812ed3`, branch `codex/rhi-renderer-m1`. This supersedes the
+  allocation findings below for local integration only.
+- Public API: `Renderer::render_into` clears an existing report and reuses its
+  vectors. `render` still returns a new owned report. Recycle declaration
+  storage, target lists and attachment scratch. Decisions #60 and #61 record
+  stats_alloc (isolated test only) and smallvec. The public RHI pin is unchanged.
+- Reproduce with `python tools/check_m1_alloc.py ../pragma.component-rhi`.
+  It copies the manifests and crates under target and applies a local Cargo
+  patch there. The integration test counts the whole process including workers
+  and fails on any allocation or reallocation during 16 complete render_into
+  calls after warmup. One 16x16 offscreen null surface, one live raster clear,
+  no views, no features, every frame presented and every plan a cache hit.
+  This is a fixed shape test. Draw-heavy paths and driver allocations are
+  outside its coverage.
+- Both 1 and 4 workers: zero allocations, reallocations and bytes with the local
+  RHI. The identical gate on crates.io 1.0.0 counts 208 allocations, 25,776
+  bytes and zero reallocations per 16 frames for either worker count.
+  `cargo test -p pragma_renderer_core --test alloc -- --ignored --nocapture`
+  therefore fails on the public pin. The ordinary suite explicitly ignores
+  this one gate. Local integration also passed all core tests and workspace
+  Clippy. The local RHI render_sim matched across 1 and 4 workers too.
+  No local unsafe code, path dependency or unpublished revision is
+  required to build the tracked workspace.
+- Release question for the owner: publish a compatible RHI minor containing
+  #31? Then raise the renderer minimum, refresh Cargo.lock, remove the two
+  private 1.0.0 fallback traits and enable the strict gate in normal CI.
+  Neither repository was published or tagged.
+- Windows on the tracked dependency passed fmt, workspace and each-feature
+  Clippy, tests, docs, Rust 1.88 all targets and doctests, deny and audit. Null
+  render_sim, ui_path and views_pick (180 frames) agreed across 1 and 4 workers. Quick WARP
+  diagnostics matched over 30 frames, full Vulkan GTX 650 diagnostics over
+  180 frames (177 picks answered, 135 hits, median render CPU after warmup
+  1244 and 1239 microseconds). No Linux or lavapipe run.
+- Full WARP again stopped advancing after frame 119. A temporary full-resolution
+  probe starting at 115 completed through 123 with equal hashes and picks
+  across worker counts. It skipped earlier scene history, so it only isolates
+  resize, and does not resolve the full-run issue.
+
+### M1 review — cached recording and frame contracts (2026-12-18)
+
+- Range `114d05c..17660d2` on `codex/renderer-m1`. Retains E4, skinning, FXC
+  compatibility and the transient pool. No dependency, baseline or unsafe budget changes.
+- `0934ea5` and `3815e78` cache eight recently submitted shapes by structural
+  equality. Validation errors during declaration bypass reuse. Compiler results,
+  recording schedules and binding storage survive hits. Feature declarations,
+  closures, imported handles and physical pool assignments refresh each frame.
+  This preserves existing features that capture per-frame values in their callbacks.
+  The cache compares accesses, descriptors, imported usages, readback retention,
+  ownership, names, views, surface ordinals, pass kinds and roots.
+- Independent callbacks may overlap. Declare all dependencies and avoid side effects
+  that depend on callback order. The pinned core uses stable registration order
+  among ready tasks. Construction checks the actual RHI buffer order against every
+  live interval before accepting a plan. The first failing pass in submission order
+  wins. `17660d2` covers simultaneous compute failures and subsequent recovery.
+- `e7c978a` adds submitted texture history, lazy slot defaults, typed settings
+  validated before installation, scope events, per-instance seeds and optional
+  engine decision bits. History uses dedicated feature-owned pairs. No submission
+  leaves history intact. Omitting a pair from a successful submission resets it.
+  `FrameCounters::graph_cache_hit` reports reuse. The engine supplies measured
+  choices each frame. Stream persistence belongs to M2.
+- Existing null tests cover multiple surfaces, surface loss and recovery,
+  quarantine, reserved IDs, extract, graph oracle and exports. New regressions
+  cover cache reuse after shape switches and pool eviction, history across surface
+  loss, settings rejection, scope balance and capture equality with profiling.
+- Windows verification passed fmt, workspace and each-feature Clippy, workspace
+  tests and rustdoc, Rust 1.88 all targets and doctests, deny and workspace audit
+  (existing loom exception, zero unsafe sites). Null render_sim and ui_path passed
+  8 and 90 frames. Release views_pick passed on null (180), WARP quick diagnostics
+  (30) and Vulkan GTX 650 diagnostics (180). Capture hashes, pixel hashes and pick
+  answers agreed between 1 and 4 workers. Vulkan median render CPU after warmup
+  was 1843 / 2029 microseconds in this run. No speedup claim.
+- Full WARP again stopped advancing after frame 119 on the pre-storage-reuse
+  build. Stopped the process. The cause remains unknown. Linux and lavapipe
+  were not run locally.
+- **Open allocation gate.** In crates.io pragma_rhi 1.0.0, src/graph.rs
+  CommandGraph::record creates a new result Vec and reserves for all recordings.
+  src/commands.rs CommandEncoder::new owns a fresh label per task. Renderer
+  declarations, boxed callbacks, attachments and owned reports also allocate.
+  A nonempty fixed shape still allocates. What reusable recording/submission API
+  should the RHI expose under decision #18? How should the renderer recycle
+  returned report storage while callers retain old reports? No counting allocator
+  or temporary unsafe exception was introduced.
+
+### M1 review — transient pool (2026-12-18)
+
+- Range `8a0d112..a28a671` on `codex/renderer-m1`, based on the local skinning
+  commit on top of E4. The separate debug-line changes on `origin/main` are outside this range.
+- The compiler counts only live accesses. First use assigns the first free physical
+  resource with identical descriptor and usages. A load and its write share storage.
+  Picks and HDR captures retain their source until submission. Imports bypass the pool.
+- API impact: unchanged signatures. Declare the exact texture and buffer versions
+  resolved by a recorder or receive `UnknownResource`. Never retain a physical handle
+  beyond the declaring pass. Transient contents require initialization.
+- Null regression: three virtual pairs use two physical texture/buffer pairs, with
+  overlapping versions kept distinct, stable handles next frame and fresh handles
+  after ten idle frames. A compiler test covers culled reads and post-submit lifetimes.
+  This measures resource counts only. No timing or memory bandwidth claim.
+- Verification exposed FXC X3500 on the wire vertex output. Commit `a28a671`
+  replaces a dynamically indexed store with a vector select. Windows CI now
+  runs `views_pick --adapter warp --quick-diagnostics` alongside the ordinary run.
+- Windows checks passed: fmt, workspace and each-feature Clippy, workspace tests,
+  docs, Rust 1.88 all targets and doctests, deny and workspace audit (existing
+  loom exception, zero unsafe sites). Null examples passed on one and four workers.
+  WARP passed ui_path (90 frames) and quick diagnostics (30 frames, half size,
+  three HDR captures, resize and picks). Vulkan GTX 650 passed ordinary and
+  diagnostic views_pick (180 frames each). Captures, pixels and pick answers
+  matched between worker counts on both completed views_pick configurations.
+- Gap: stopped full-size WARP runs after progress stalled at frame 119 before
+  resize. Investigate this separately. Linux and lavapipe were not run locally.
+- Open: shape caching, parallel recording, history management and allocation-free
+  steady state remain unverified. When switching to CommandGraph, how will submission
+  preserve the interval order for physically shared resources across independent passes?
+  No dependency, unsafe budget or golden baseline changes.
 
 ## M2 — GPU data, shaders, pipelines, assets (0.2.0)
 
-- [ ] Bind group convention (groups 0–3), per-frame ring with dynamic offsets
-- [ ] Offset allocator and mesh pool; resident scene buffers updated by dirty ranges
-- [ ] WGSL preprocessor: imports, defines, conditionals, source maps; built-in module library;
+- [x] Bind group convention (groups 0–3), per-frame ring with dynamic offsets
+- [x] Offset allocator and mesh pool; resident scene buffers updated by dirty ranges
+- [x] WGSL preprocessor: imports, defines, conditionals, source maps; built-in module library;
       hot reload with keep-on-error
-- [ ] Pipeline cache: async compilation, skip / fallback policy, prewarm with progress
-- [ ] Assets: `MeshId`, `TextureId`, `MaterialId`; validated `MeshData` / `ImageData`; async
+- [x] Pipeline cache: async compilation, skip / fallback policy, prewarm with progress
+- [x] Assets: `MeshId`, `TextureId`, `MaterialId`; validated `MeshData` / `ImageData`; async
       decode + upload; fallback textures; GPU mip generation; retention policy
-- [ ] Asset commands (DECISIONS #30): reserved ids, any thread, replace in place keeping the id
-- [ ] Large-world formats (DECISIONS #29): `f64` positions for every positioned object,
+- [x] Asset commands (DECISIONS #30): reserved ids, any thread, replace in place keeping the id
+- [x] Large-world formats (DECISIONS #29): `f64` positions for every positioned object,
       camera-relative `f32` uploads, reversed-Z `Depth32Float` with an infinite far plane
-- [ ] Binding budget and limits (DECISIONS #17): packing rules, mesh pool pages, limits computed
+- [x] Binding budget and limits (DECISIONS #17): packing rules, mesh pool pages, limits computed
       from settings and requested from the adapter, degradation when missing
-- [ ] Permutation policy (DECISIONS #16): defs vs uniform branches, a test bounding variant counts
-- [ ] `FrameRecorder` and replay (DECISIONS #42): versioned captures of inputs, recorded decisions
+- [x] Permutation policy (DECISIONS #16): defs vs uniform branches, a test bounding variant counts
+- [x] `FrameRecorder` and replay (DECISIONS #42): versioned captures of inputs, recorded decisions
       and run-time events, asset data or hashes with a resolver; per-frame capture hashes must match
-- [ ] Compact vertex formats chosen at upload: octahedral normals and tangents, `f16` UVs,
+- [x] Compact vertex formats chosen at upload: octahedral normals and tangents, `f16` UVs,
       bounds-relative 16-bit positions within a tolerance (DECISIONS #44)
-- [ ] Index and vertex order optimization at upload, own implementation with an oracle
+- [x] Index and vertex order optimization at upload, own implementation with an oracle
       (DECISIONS #45)
-- [ ] Device-loss recovery: `Renderer::recover`, every renderer id valid afterwards (test with
+- [x] Device-loss recovery: `Renderer::recover`, every renderer id valid afterwards (test with
       `simulate_device_loss`)
-- [ ] `pragma_rhi`: optional device features and compressed formats (BC, ASTC)
+- [x] `pragma_rhi`: optional device features and compressed formats (BC, ASTC)
+
+### M2 implementation review — 2026-12-20
+
+Review `9f3c764..521efc2` on `codex/renderer-m2` plus the documentation commit
+containing this review. The previous interim note below describes an older
+checkout. The lockfile resolves crates.io `pragma_rhi` 1.2.0 (published by
+the coordinator from `ef35181`), core/jobs/async 1.1.0 and math
+`e0c633d022cf67d50edce38ee363773b3187c8c0`. No local overrides. See decisions
+63–64 for the RHI and half dependencies. No new unsafe code, changes to
+unsafe budgets, golden updates, renderer publication or version bump.
+
+| Criterion | Implementation and evidence |
+|---|---|
+| Groups and ring | Existing groups 0–3 and aligned dynamic view/draw bindings. Frame-slot growth and multi-view rendering exercised. M1 process-wide zero-allocation checks retained for 16 warm clears on one and four workers. |
+| Mesh and scene residency | Checked first-fit offsets tested against a byte map. Shared pages reuse freed ranges and respect buffer and storage limits. Growth adds pages. Per-slot CPU mirrors coalesce dirty 64-byte chunks, tested for unchanged and changed spans. High-water pages stay resident. |
+| WGSL | Typed definitions, conditional imports, built-in modules and source maps. Import reload tests verify rejection and keeping the active version. A reload publishes the whole registered batch together. |
+| Pipeline cache | Structural recipes, executor compilation, prewarm progress, fallback or skip counters. Recorded cold requests yield prewarm lists. Required startup variants compile synchronously. WGSL composition and validation run on the calling thread. Reload covers registered roots, including forward lit, wire, sky and ID view. Standalone UI, output, outline and debug-line pipelines remain outside the registry. |
+| Assets | Validated inputs, up to 64 pending producers, selected completions via FrameInput, RHI staging on the device thread once dimensions and layout are known. Tests cover deferred success and failed replacements. White, black, linear flat normal and missing checker. GPU readback of generated mips on odd 5×3 R8, linear and sRGB RGBA8 and RGBA16F. Retain sources or request reload by ID. |
+| Commands | Reserved generational IDs, replacement in place, stale-command rejection and last-good retention. |
+| Large worlds | Camera-relative subtraction before narrowing, tested at large coordinates. Perspective projection tests cover reversed Z and infinity. Applies to existing positioned types. |
+| Binding budget | Device creation via BindingBudget requests extra material slots above 16 and six layers per local cube plus the environment. Tests request excessive limits and disable compression. Warn and clamp optional requests. Explicit device requirements remain hard constraints. Clustered item and array consumers belong to later milestones. |
+| Permutations | Structural recipes and uniform toggles. Material pipeline test checks 16 lit variants. Registration caps of 128 per root and 4096 total. |
+| Replay | Bounded little-endian v1 stream, read/write/cut, frame inputs, decisions, surface outcomes, events and tagged asset batch hashes. Tests cover truncation, divergence, 1/4 workers, asynchronous asset and pipeline boundaries. The application supplies serialized plugin commands and settings and resolves assets. Replay requires equivalent initial state. No general serialization of arbitrary plugin types. |
+| Compact formats | Breaking GpuMesh offsets and vertex layouts. Octahedral directions, compact UV and bounds-relative position when both tolerances pass, otherwise wide. 20/28 bytes plus 12 for skin. Tests cover thresholds and skin streams. |
+| Order optimization | Outside-in clusters, greedy local cache reuse and first-use vertex remap across streams. Wound-triangle multiset oracle and offline opt-out. No claim of universal overdraw reduction. |
+| Recovery | simulate_device_loss and recover tests cover surfaces, render textures, queued work, retained and reloadable assets, scene objects, cameras and partial UI pages. Reinitialize device resources in features. No physical device removal test. |
+| RHI | Separate `codex/rhi-renderer-m2` range `a8954d3..ef35181`, coordinator release note `c9720cd`. Tests exercise all 16 BC1–7 and ASTC 4×4 LDR variants, physical mip blocks and unsupported-device fallback. Compressed mip chains are supplied by callers. No ASTC hardware available locally. |
+
+**Compatibility.** Re-record captures across this change. Asset operations,
+IDs, retention and mesh inputs contribute to hashes. Packed layout and vertex
+order can also affect image results. Custom GPU consumers must honor page
+offsets and decode the chosen format. See README and CHANGELOG for API use.
+
+**Windows verification.** Stable fmt and strict all-target all-feature Clippy,
+12 cargo-hack checks, locked workspace tests (148 passed including doctests),
+rustdoc, Rust 1.88 all targets and doctests, deny and workspace audit passed.
+Audit reports zero unsafe occurrences and the existing Loom-only generator
+warning. Repeated after isolating cargo-hack's temporary manifest edits and
+a Windows link lock on the running example. The ignored release palette
+measurement also passed (0/64/256 joints, medians 179 µs / 4.25 ms / 21.74 ms
+under load, indicative only). Null render_sim, ui_path and views_pick matched
+across one and four workers for 8/90/180 frames. WARP ui_path matched for 90
+frames. Release views_pick matched on NVIDIA GTX 650 Vulkan for 180 frames
+(177 picks, 135 hits, median render CPU 1613/1606 µs) and WARP quick for 30
+(28 picks, four hits). Linux and lavapipe were not run.
+
+**Full-size WARP investigation.** Before the outline change, views_pick
+timed out at 300 seconds after frame 119. A temporary reduced sequence
+reproduced the stall inside read_surface after render returned on frame
+120 with a selection and hover. Without outlines the same resize completed.
+A bounded single loop visits the same pixels in the original order. All 180
+Vulkan frame lines (including picks, capture and pixels) matched the previous
+version, as did WARP quick and all 120 full-size WARP frames available
+before the fix. The full release WARP run with image output now completed
+180 frames on each worker count. Capture hashes, pixel hashes and all 177
+pick answers matched (135 hits, median render CPU 4840/5607 µs). This closes
+the M1 WARP verification gap. No baseline edits.
+
+**Review questions.** Confirm the renderer/application boundary for the
+resolver and the current set of hot-reloadable shader roots. API consumers
+must choose how to persist their plugin commands. The renderer does not
+write a durable driver cache. Physical loss, Linux software drivers and
+downstream engine integration remain outside this local verification.
+
+### M2 merge with main — 2026-12-23
+
+`main` (`0c6a5d8`: debug lines written straight into the ring, faster capture hash) is merged
+into `codex/renderer-m2` as `ed7c0bf`, without conflicts.
+
+- **Hash and recorded streams.** `main` documented the capture hash as never stored, but the M2
+  frame streams store it and replay compares it. The documentation now says that the algorithm
+  is part of the stream format, and a test pins the value of a long input. The stream version
+  stays 1, because no release or `main` revision has written one. Streams recorded on this
+  branch before the merge must be recorded again.
+- **Windows checks on the merge.** Formatting, strict Clippy for all targets and features, 152
+  workspace tests with doctests (one ignored measurement), rustdoc and the workspace audit
+  against `main` passed. `render_sim`, `ui_path` and `views_pick` match on one and four workers
+  on Null. After the hash change: formatting, and Clippy and capture tests of the core crate.
+- **GTX 650, Vulkan, release.** `ui_path` (90 frames) and `views_pick` (180 frames, 177 picks,
+  135 hits) give equal capture and pixel hashes and pick answers on one and four workers.
+- **Not run locally:** WARP, lavapipe, Linux, MSRV, each-feature Clippy and `cargo-deny` on the
+  merged tree. CI runs them on the pull request.
+
+### M2 interim review — upstream release required (2026-12-20)
+
+Range `9f3c764..c3c361a` on `codex/renderer-m2`. The workspace still resolves
+crates.io `pragma_rhi` 1.1.0, `pragma_core` / `pragma_jobs` 1.1.0 and
+`pragma_math` at `e0c633d022cf67d50edce38ee363773b3187c8c0`. No new dependencies,
+unsafe code, tags or publication. This is a partial milestone.
+
+| Criterion | Evidence and remaining work |
+|---|---|
+| Groups and ring | Existing gpu.rs groups 0–3, dynamic view and draw bindings, per-slot buffers. Ring overflow warning and multi-view draws exercised. |
+| Mesh and scene residency | Individual mesh buffers and per-view instance writes remain. Need offset allocation with oracle, pooled pages and dirty resident ranges. |
+| WGSL | Added ShaderDef, ShaderLibrary::compose_with / create_module_with, InitContext::shader_module_with and ShaderError::InvalidDirective. Typed boolean and integer conditions, nested branches, conditional imports and line mapping tested. Built-ins already exist. Dependent pipeline hot reload with rollback remains open. |
+| Pipelines | Built-ins still compile synchronously. Need executor cache, skip or fallback reporting and prewarm progress. |
+| Assets | Validated MeshData and ImageData, typed IDs and white/missing fallbacks exist. Need producer scheduling, asynchronous uploads, additional defaults, GPU mip generation, compressed image ingestion and retention policy. |
+| Asset commands | Existing Send + Sync command streams reserve IDs. Replacement now rejects stale generations before upload and preserves a ready GPU revision after a recoverable failure. Tests cover a delayed cross-thread replacement after removal and slot reuse, first-upload failure and successful replacement. |
+| Large worlds | Existing LargeTransform, camera and debug positions use f64. The new byte-level instance test preserves a 0.125 offset at 1e12. Reversed projection tests exercise infinite perspective, with Depth32Float and greater depth tests in the forward path. Scope is current positioned objects. |
+| Budget | Adapter requests take explicit limits only. Settings-derived requests, packed layouts, page limits and degradation remain open. |
+| Permutations | A fixture bounds composed sources to two across 32 uniform toggle combinations and two sample counts. Real per-material cache counts and enforcement remain open. |
+| Replay | M1 capture hashes and worker parity remain. No versioned FrameRecorder stream, asset resolver or recorded event replay yet. |
+| Compact formats | Existing static and skinned vertex streams remain. Need octahedral encoding, half UVs and tolerance-based position quantization. |
+| Upload optimization | Cache, overdraw and fetch ordering with attribute remapping and an oracle remain open. |
+| Recovery | Renderer::recover and ID-preserving simulated loss tests remain open. |
+| RHI | Local `pragma.component-rhi` range `a8954d3..ef35181` on `codex/rhi-renderer-m2` includes 1.2.0 candidate `91372e2`. BC1–7 and ASTC 4×4 LDR, optional feature queries and requests, block copies and null storage tested upstream. See its roadmap for the checks and WARP baseline. |
+
+**Release dependency.** Decision #18 and CONTRIBUTING require a minor RHI
+release before this renderer can require its new API. The owner controls publication.
+Review the ASTC subset and release candidate. An isolated workspace copy with a
+local Cargo patch resolved 1.2.0 and passed 22 renderer integration tests.
+The checked-in renderer does not yet request compression.
+
+**Allocation investigation.** Under concurrent builds the M1 test intermittently
+counted a 46-byte allocation on Windows with both RHI versions (5/20 failures
+on 1.1.0, 3/20 on the candidate). Adding 11 characters to the pool prefix changed
+it to 68 bytes. pragma_jobs 1.1.0 starts the debug watchdog after the worker
+startup barrier. Disabling only that observer in the test pool passed 60/60
+processes on each version. The process-wide stats_alloc counter, 1 and 4 workers,
+16 measured clears and zero allocation/reallocation assertions remain intact.
+
+**Windows verification.** Formatting, strict all-target Clippy, cargo-hack
+each-feature Clippy, all-feature workspace tests (124 passed including doctests,
+one local timing test ignored), docs, 1.88 all targets and doctests, audit
+(with warnings) and deny passed. A concurrent re-link hit LNK1104 while the
+example was running. The suite passed after it exited. Null render_sim,
+ui_path and views_pick matched across 1 and 4 workers (8, 90 and 180 frames).
+WARP ui_path matched for 90 frames and quick views_pick matched for 30.
+Full release WARP views_pick timed out at 240 seconds after frame 119,
+with no stderr, at the same resize boundary as M1. Cause unresolved.
+No golden changes. Vulkan and Linux were not rerun here. Upstream
+`cargo package --locked --offline` verified the local RHI candidate.
+Keep M2 open for review and the remaining implementation.
 
 ## M3 — 3D base (0.3.0)
 
@@ -146,7 +442,8 @@ order: the designed public API with simpler internals, and none of the breadth o
       the `Medium` and `High` PBR tiers
 - [ ] PBR tier `High`: multiple-scattering energy compensation, specular occlusion, clearcoat,
       anisotropy and sheen extensions (DECISIONS #19)
-- [ ] Skinned meshes (joint matrices from the engine); morph targets in compute (DECISIONS #41)
+- [x] Current-pose GPU skinning with joint matrices from the engine (#58)
+- [ ] Morph targets in compute (DECISIONS #41)
 - [ ] Local reflection probes captured at run time, clustered, with local SH ambient (DECISIONS #39)
 - [ ] SSAO (GTAO, half resolution) with normals from the depth prepass (DECISIONS #40)
 - [ ] Aerial perspective from the sky's tables (DECISIONS #38)
@@ -157,6 +454,34 @@ order: the designed public API with simpler internals, and none of the breadth o
 - [ ] Quality presets `Low` … `Ultra` and `apply_settings` without a stall (DECISIONS #34)
 - [ ] FXAA, bloom
 - [ ] `pragma_rhi`: stencil reference and blend constant
+
+### Current-pose skinning review (2026-12-18)
+
+- Range from `5ada9c9` on `codex/renderer-e4` through the local skinning change.
+  E4 stays in place. See #58 and architecture §6.6. No dependency or unsafe changes.
+- New API in core and 3D. Set four influences with `MeshData::with_skin`, then call
+  `Scene3dCommands::set_joint_palette` for each instance. External implementations
+  of the command trait need the new method. A short palette skips a draw and
+  reports a warning. A subsequent valid update restores it.
+- Passed fmt, strict Clippy, workspace tests and docs, 1.88 all targets and
+  doctests, feature Clippy, audit and deny. Null tests cover invalid input,
+  draw splitting at 256 slots, recovery, despawn, static replacement and
+  matching capture hashes with one and four workers. Ran `render_sim`,
+  `ui_path` and `views_pick`. The real-device `views_pick --adapter any --diagnostics`
+  replay matched captures, picks and pixels across 180 frames on one and four workers.
+- In the sibling engine, run
+  `cargo test --locked --manifest-path tests/choreia/Cargo.toml --test character -- --include-ignored --nocapture --test-threads=1`.
+  On Windows with a GTX 650 and Vulkan, the lit pass, normals, wireframe,
+  overdraw and object IDs each had zero pixels outside a two-level channel
+  tolerance against CPU-deformed geometry. The engine records 18 inspected frames.
+- Local measurement with
+  `cargo test --release --locked -p pragma_renderer_3d --test scene measure_palette_updates -- --ignored --nocapture`.
+  Median CPU time over 100 null frames after ten warm-ups with 128 instances,
+  one view and capture was 0.126 ms static, 2.398 ms at 64 joints and 9.835 ms
+  at 256. This includes command recording and the frame ring. There is no GPU
+  timing claim. Revisit copying palettes per view before crowd work.
+- Still open in M5 are history and morphs. Review whether larger skins should
+  use a separate storage binding. The current limit rejects them at import.
 
 ## M6 — Effects (0.6.0)
 
@@ -217,13 +542,13 @@ order: the designed public API with simpler internals, and none of the breadth o
 
 ## Editor slice
 
-Stages E1–E3 of pragma.engine `docs/roadmap.md`. Each item is the named milestone's item, done
+Stages E1–E4 of pragma.engine `docs/roadmap.md`. Each item is the named milestone's item, done
 earlier; the milestone stays open until its remaining items land.
 
 **R1 (E1, the sandbox)** ✅ (DECISIONS #53, #54)
 - [x] From M1: `Renderer`, surfaces, frames in flight, `render` → `FrameReport` with
       `FrameOutcome`; the render graph with its final API and simple internals (validation and
-      ordering; no compilation cache, no transient pool reuse, no parallel recording yet);
+      ordering; within-frame transient reuse landed later in M1);
       `SceneCommands` skeleton; `FrameInput`
 - [x] From M2: the bind group convention and the per-frame ring; `MeshId`, `TextureId`,
       validated `MeshData` / `ImageData`, uploads; asset commands with reserved ids; WGSL
@@ -252,7 +577,49 @@ earlier; the milestone stays open until its remaining items land.
 - [x] Selection outlines from the object-id target; the object-id debug view
 - [x] `views_pick` on WARP and lavapipe in CI with images and a video; `render_sim` with a render
       texture, outlines and picks
-- [ ] Later (E4): the other debug view modes, asynchronous screenshots
+**E4 (editor diagnostics, DECISIONS #36)**
+- [x] Per-camera normals, overdraw and barycentric wireframe with picking and outlines
+- [x] Asynchronous HDR scene screenshots by view
+
+#### Cloud review for Claude (2026-12-16)
+
+- Review [5497e5e through e5824ec](https://github.com/razedproduction/pragma.component-renderer/compare/5497e5efbab9e6c64d8eea972bd752c35ff39eb9...e5824ec812ba240d4e0041195ae4c5c652b720c3)
+  on `codex/renderer-e4`. Core capture and mesh buffer usage in a440c2f, diagnostics,
+  example and image checks in e5824ec. No new dependencies, unsafe sites or engine changes.
+- Public API adds `DebugView::{Normals, Overdraw, Wireframe}`, `Renderer::capture(ViewIndex)`,
+  `Renderer::poll_capture` and `HdrImage`. One outstanding request with explicit backpressure,
+  at most 16,777,216 pixels (128 MiB of tightly packed RGBA16Float). The next submitted
+  frame resolves the registration index. Polling consumes success or failure. No UI, file
+  encoding or blocking read in this API. Null tests cover duplicate requests, missing
+  views, recovery, odd row widths, changed extent, single consumption and graph pass count.
+- Engine E4 names these three modes. Material channels, mip level, cluster lighting,
+  shadow atlas/cascades and LOD remain in the broader #36 plan. Occlusion is M6.
+  Existing object IDs remain available. No change to M3 completion or replay scope.
+- Windows checks passed: fmt, workspace all-target/all-feature Clippy with warnings denied,
+  all-feature workspace tests and docs, cargo-hack each-feature Clippy, Rust 1.88 all-target
+  tests and doctests, cargo deny and workspace audit (warnings), render_sim and ui_path.
+- Vulkan GTX 650, release `views_pick --adapter any --diagnostics --out target/shots`:
+  180 frames matched across 1 and 4 workers including pixels, capture hashes and 177 picks
+  (135 hits). `python tools/check_views.py target/shots/any` checked ground normals,
+  additive coverage (4912 and 9824 before exposure), and sparse edges after resizing.
+  Perspective interpolation fixes a filled ground triangle crossing the near plane.
+  WARP and lavapipe were not run locally.
+- Ordinary release views_pick passed on null and Vulkan. Two paired GPU runs in
+  R3/E4/E4/R3 order matched all 360 frame records across revisions (passes, draws,
+  picks, selection, capture and pixel hashes). No baseline change. Median wall time
+  around render only, excluding surface reads, frames 20–179, in microseconds for
+  1/4 workers: R3 1215/1168, E4 1170/1110, E4 1151/1166, R3 1153/1139. Same timer
+  added to an archived R3 checkout. Small run-to-run fluctuations in both directions.
+  These are CPU call timings on one machine, with no GPU timestamps or startup
+  measurements. No additional ordinary passes or draws.
+- Review questions: Is a frame-local view index sufficient for editor integrations that
+  reorder cameras? Should later work expose a stable camera selector or a post-UI output?
+  Check the 32-byte vertex, u32 index and 128-byte instance contracts when changing
+  mesh packing. Wireframe requires whole mesh buffers to fit storage binding limits.
+  Overdraw counts front-facing opaque mesh fragments only. Diagnostic passes replay
+  geometry and preserve the original ID/depth pass. Debug shapes and outlines can
+  overlay their colors. Startup creates three extra pipelines, and mesh buffers have
+  storage usage even with diagnostics off.
 
 #### Debug lines performance (E4, pragma.engine's sandbox; review record, 2026-12-16)
 

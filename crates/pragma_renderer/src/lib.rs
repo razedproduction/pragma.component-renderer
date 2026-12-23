@@ -1,7 +1,7 @@
 //! A fast, fault-tolerant, extensible 3D and 2D renderer for game engines and frameworks built
 //! on [`pragma_core`](https://docs.rs/pragma_core) and [`pragma_rhi`](https://docs.rs/pragma_rhi).
 //!
-//! **Status: editor slices R1–R3.** The render core (renderer, render graph, features,
+//! **M1 render core and editor slices R1–R3 and E4.** The render core (renderer, render graph, features,
 //! commands, assets, shaders, offscreen surfaces, views on render textures, the object-id target
 //! and asynchronous picking), the 3D slice (scene, cameras, a directional light, a simple lit
 //! material, the sky, debug lines and shapes, the infinite grid, selection outlines) and the UI

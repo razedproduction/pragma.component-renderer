@@ -22,10 +22,11 @@ use crate::assets::{ApplyStats, AssetCommand};
 use crate::capture::Fnv;
 use crate::commands::Queues;
 use crate::feature::TargetInfo;
+use crate::frame::{Scope, Sink};
 use crate::gpu::RingSlot;
 use crate::graph::{
     ColorLoad, DepthLoad, GraphBinding, ImportedTexture, Origin, PassContext, PassKind, Recorder,
-    RenderGraph, RingBindings, TextureDesc, pass_label,
+    RenderGraph, Res, RingBindings, TextureDesc, pass_label,
 };
 use crate::pick::{InFlightPick, ObjectTable, QueuedPick};
 use crate::view::view_uniform;
@@ -48,6 +49,66 @@ pub const OFFSCREEN_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 
 /// Frames a transient resource or a cached bind group survives unused before it is destroyed.
 const EVICT_AFTER_FRAMES: u64 = 8;
+
+/// Optional device requirements in addition to the baseline descriptor.
+/// Clustered items share a storage binding. Decals and impostors each use
+/// one texture array. Probe cube zero is reserved for the global environment.
+///
+/// ```
+/// use pragma_renderer_core::{BindingBudget, Renderer, RendererDescriptor, pragma_rhi::*};
+/// let adapter=Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+/// let budget=BindingBudget{local_probes:64,..BindingBudget::default()};
+/// let renderer=Renderer::new_with_budget(&adapter,&RendererDescriptor::default(),vec![],budget)?;
+/// assert!(renderer.binding_budget().local_probes<=64);
+/// # Ok::<(),pragma_renderer_core::RenderError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BindingBudget {
+    /// Local probe cubes, excluding the environment.
+    pub local_probes: u32,
+    /// Additional sampled textures beyond the base material budget of 16.
+    pub material_extensions: u32,
+    /// Compression families to enable where available.
+    pub compression: pragma_rhi::DeviceFeatures,
+}
+
+impl Default for BindingBudget {
+    fn default() -> Self {
+        Self {
+            local_probes: 0,
+            material_extensions: 0,
+            compression: pragma_rhi::DeviceFeatures::TEXTURE_COMPRESSION_BC
+                | pragma_rhi::DeviceFeatures::TEXTURE_COMPRESSION_ASTC,
+        }
+    }
+}
+
+impl BindingBudget {
+    fn negotiate(self, adapter: &Adapter, limits: &mut Limits) -> Self {
+        let caps = adapter.limits();
+        let layers = self
+            .local_probes
+            .saturating_add(1)
+            .saturating_mul(6)
+            .min(caps.max_texture_array_layers);
+        let sampled = self
+            .material_extensions
+            .saturating_add(16)
+            .min(caps.max_sampled_textures_per_shader_stage);
+        if self.local_probes > 0 {
+            limits.max_texture_array_layers = limits.max_texture_array_layers.max(layers);
+        }
+        if self.material_extensions > 0 {
+            limits.max_sampled_textures_per_shader_stage =
+                limits.max_sampled_textures_per_shader_stage.max(sampled);
+        }
+        Self {
+            local_probes: (layers / 6).saturating_sub(1),
+            material_extensions: sampled.saturating_sub(16),
+            compression: self.compression & adapter.features(),
+        }
+    }
+}
 
 /// How the renderer creates its device. A descriptor: build it with
 /// `..RendererDescriptor::default()`.
@@ -137,7 +198,7 @@ struct PooledTexture {
     texture: Texture,
     view: TextureView,
     last_used: u64,
-    taken: bool,
+    busy_through: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -146,7 +207,7 @@ struct PooledBuffer {
     usage: BufferUsages,
     buffer: Buffer,
     last_used: u64,
-    taken: bool,
+    busy_through: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -294,6 +355,13 @@ struct FeatureFailure {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct Renderer {
+    recording: Option<crate::FrameRecorder>,
+    replay: Option<crate::RecordedFrame>,
+    pipelines: crate::PipelineCache,
+    budget: BindingBudget,
+    requested: BindingBudget,
+    base_limits: Option<Limits>,
+    budget_warning: bool,
     features: Vec<FeatureSlot>,
     ids: IdSpace,
     pending: Queues,
@@ -305,6 +373,13 @@ pub struct Renderer {
     view_offsets: Vec<u32>,
     targets: Vec<TargetInfo>,
     surfaces: IdTable<SurfaceId, SurfaceEntry>,
+    settings: crate::RenderSettings,
+    sink: Sink,
+    history: Vec<([TextureView; 2], TextureView)>,
+    scratch_graph: RenderGraphBuilder,
+    acquired: Vec<(SurfaceId, TextureView)>,
+    frame_targets: Vec<FrameTarget>,
+    plans: Vec<Compiled>,
     pooled_textures: Vec<PooledTexture>,
     pooled_buffers: Vec<PooledBuffer>,
     bind_groups: Vec<CachedGroup>,
@@ -319,6 +394,7 @@ pub struct Renderer {
     picks: Vec<QueuedPick>,
     /// Picks whose texel is being read back.
     in_flight: Vec<InFlightPick>,
+    screenshot: Option<Screenshot>,
     next_pick: u64,
     device: Device,
 }
@@ -364,6 +440,177 @@ fn rhi_color(color: crate::LinearRgba) -> Color {
 }
 
 impl Renderer {
+    /// Starts recording the next frame and subsequent successful frames.
+    /// Returns any previous capture.
+    pub fn start_recording(&mut self) -> Option<crate::FrameRecorder> {
+        self.recording.replace(crate::FrameRecorder::default())
+    }
+
+    /// Stores the engine's encoded commands, settings or resource reference for
+    /// the next frame. Does nothing while recording is off.
+    ///
+    /// # Errors
+    /// The payload exceeds the capture limit.
+    pub fn record_input(&mut self, bytes: &[u8]) -> Result<(), RenderError> {
+        if let Some(r) = &mut self.recording {
+            let pending = r.events.iter().fold(bytes.len(), |sum, e| match e {
+                crate::ReplayEvent::Payload(p) => sum.saturating_add(p.len()),
+                _ => sum,
+            });
+            if pending > 16 * 1024 * 1024 || r.events.len() >= 1_000_000 {
+                return Err(RenderError::invalid(
+                    "recording",
+                    "frame payload limit exceeded",
+                ));
+            }
+            r.events.push(crate::ReplayEvent::Payload(bytes.to_vec()));
+        }
+        Ok(())
+    }
+
+    /// Stops recording and returns all complete frames.
+    pub fn finish_recording(&mut self) -> Option<crate::FrameRecorder> {
+        self.recording.take()
+    }
+
+    pub(crate) fn replay_frame(
+        &mut self,
+        pool: &ThreadPool,
+        expected: &crate::RecordedFrame,
+    ) -> Result<(), RenderError> {
+        use crate::ReplayEvent as E;
+        if self.recording.is_some() {
+            return Err(RenderError::invalid("replay", "recording already active"));
+        }
+        for event in &expected.events {
+            if let E::Surface(id, w, h) = event {
+                self.resize_surface(*id, *w, *h)?;
+            }
+        }
+        self.replay = Some(expected.clone());
+        self.start_recording();
+        let report = self.render(pool, &expected.input);
+        self.replay = None;
+        let actual = self
+            .finish_recording()
+            .ok_or(RenderError::invalid("replay", "missing frame"))?;
+        let report = report?;
+        let observed = actual
+            .frames()
+            .first()
+            .ok_or(RenderError::invalid("replay", "missing output"))?;
+        let divergence = |stage: &str| RenderError::ReplayDivergence {
+            frame: expected.input.frame(),
+            stage: stage.to_owned(),
+        };
+        if expected.asset_hash != report.asset_hash {
+            return Err(divergence("assets"));
+        }
+        let boundary = |event: &&E| {
+            matches!(
+                event,
+                E::Requested(_) | E::Pass(_) | E::Outcome(_) | E::Quarantine(_) | E::Pipeline(_)
+            )
+        };
+        let mut observed = observed.events.iter().filter(boundary);
+        for event in expected.events.iter().filter(boundary) {
+            if observed.next() != Some(event) {
+                return Err(divergence(if let E::Pass(name) = event {
+                    name
+                } else {
+                    "events"
+                }));
+            }
+        }
+        if observed.next().is_some() || report.outcome != expected.outcome {
+            return Err(divergence("presentation"));
+        }
+        if report.capture_hash != expected.capture_hash {
+            return Err(divergence("draw stream"));
+        }
+        Ok(())
+    }
+
+    /// Registered structural keys in registration order.
+    pub fn pipeline_keys(&self) -> impl Iterator<Item = crate::PipelineKey> + '_ {
+        self.pipelines.keys()
+    }
+
+    /// Number of registered pipeline variants for a shader root.
+    #[must_use]
+    pub fn pipeline_variants(&self, root: &str) -> usize {
+        self.pipelines.variants(root)
+    }
+
+    /// Starts cold jobs without blocking. Poll progress between frames.
+    ///
+    /// # Errors
+    /// Invalid keys, descriptors, shader source or an overlapping reload.
+    pub fn prewarm(
+        &mut self,
+        keys: &[crate::PipelineKey],
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+    ) -> Result<crate::PrewarmProgress, RenderError> {
+        if let Some(r) = &mut self.recording {
+            r.events
+                .extend(keys.iter().map(|k| crate::ReplayEvent::Prewarm(k.0 as u32)));
+        }
+        self.pipelines
+            .prewarm(&mut self.device, &self.shaders, keys, executor)
+    }
+
+    /// Progress of a set of keys. Completed jobs are installed at frame entry.
+    #[must_use]
+    pub fn prewarm_progress(&self, keys: &[crate::PipelineKey]) -> crate::PrewarmProgress {
+        self.pipelines.progress(keys)
+    }
+
+    /// Recompiles all registered dependents on the engine executor. Commits the
+    /// complete batch together at frame entry. Failures retain previous handles.
+    ///
+    /// # Errors
+    /// Unknown or untracked module, busy registry, validation or scheduling failure.
+    pub fn reload_shader_module(
+        &mut self,
+        name: &str,
+        source: &str,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+    ) -> Result<(), RenderError> {
+        if let Some(r) = &mut self.recording {
+            r.events.push(crate::ReplayEvent::Shader(
+                name.to_owned(),
+                source.to_owned(),
+            ));
+        }
+        let result = self
+            .pipelines
+            .reload(&mut self.device, &self.shaders, name, source, executor);
+        if let Err(err) = &result {
+            self.pipelines.diagnostic(err.clone());
+        }
+        result
+    }
+
+    /// Installs a settings snapshot for subsequent frames.
+    ///
+    /// # Errors
+    /// Any feature can reject the update. The previous settings remain active.
+    pub fn apply_settings(&mut self, settings: crate::RenderSettings) -> Result<(), RenderError> {
+        for slot in &self.features {
+            guarded(|| slot.feature.validate_settings(&settings))?;
+        }
+        if let Some(r) = &mut self.recording {
+            r.events.push(crate::ReplayEvent::Settings);
+        }
+        self.settings = settings;
+        Ok(())
+    }
+
+    /// Registers an observer or disables scope events with None.
+    pub fn set_profile_sink(&mut self, sink: Option<std::sync::Arc<dyn crate::ProfileSink>>) {
+        self.sink = sink;
+    }
+
     /// Creates the device on `adapter`, the renderer's shared GPU objects, and initializes
     /// `features` in order.
     ///
@@ -377,12 +624,37 @@ impl Renderer {
         desc: &RendererDescriptor<'_>,
         features: Vec<Box<dyn RenderFeature>>,
     ) -> Result<Self, RenderError> {
-        let mut device = adapter.request_device(&DeviceDescriptor {
-            label: desc.label,
-            required_limits: desc.required_limits.unwrap_or_default(),
-            frames_in_flight: desc.frames_in_flight,
-            ..DeviceDescriptor::default()
-        })?;
+        Self::new_with_budget(adapter, desc, features, BindingBudget::default())
+    }
+
+    /// The negotiated optional settings on the current device.
+    #[must_use]
+    pub const fn binding_budget(&self) -> BindingBudget {
+        self.budget
+    }
+
+    /// Creates a renderer with optional limits. Unsupported settings are reduced
+    /// and reported. Explicit required limits in the descriptor remain mandatory.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn new_with_budget(
+        adapter: &Adapter,
+        desc: &RendererDescriptor<'_>,
+        features: Vec<Box<dyn RenderFeature>>,
+        requested: BindingBudget,
+    ) -> Result<Self, RenderError> {
+        let mut limits = desc.required_limits.unwrap_or_default();
+        let budget = requested.negotiate(adapter, &mut limits);
+        let mut device = adapter.request_device_with_features(
+            &DeviceDescriptor {
+                label: desc.label,
+                required_limits: limits,
+                frames_in_flight: desc.frames_in_flight,
+                ..DeviceDescriptor::default()
+            },
+            budget.compression,
+        )?;
         let mut shaders = ShaderLibrary::new();
         let layouts = BindLayouts::new(&mut device)?;
         let assets = Assets::new(&mut device)?;
@@ -397,6 +669,14 @@ impl Renderer {
             ring_slots.push(RingSlot::new(&mut device, &layouts, desc.ring_size)?);
         }
         let mut renderer = Self {
+            recording: None,
+            replay: None,
+            pipelines: Default::default(),
+            budget,
+            requested,
+            base_limits: desc.required_limits,
+            budget_warning: budget.local_probes != requested.local_probes
+                || budget.material_extensions != requested.material_extensions,
             features: Vec::new(),
             ids: IdSpace::new(),
             pending: Queues::default(),
@@ -408,6 +688,13 @@ impl Renderer {
             view_offsets: Vec::new(),
             targets: Vec::new(),
             surfaces: IdTable::new(),
+            settings: Default::default(),
+            sink: None,
+            history: Vec::new(),
+            scratch_graph: RenderGraphBuilder::new(),
+            acquired: Vec::new(),
+            frame_targets: Vec::new(),
+            plans: Vec::new(),
             pooled_textures: Vec::new(),
             pooled_buffers: Vec::new(),
             bind_groups: Vec::new(),
@@ -419,6 +706,7 @@ impl Renderer {
             objects: ObjectTable::default(),
             picks: Vec::new(),
             in_flight: Vec::new(),
+            screenshot: None,
             next_pick: 0,
             device,
         };
@@ -433,6 +721,7 @@ impl Renderer {
         let criticality = feature.criticality();
         let result = {
             let mut cx = InitContext {
+                pipelines: &mut self.pipelines,
                 device: &mut self.device,
                 shaders: &mut self.shaders,
                 layouts: &self.layouts,
@@ -463,10 +752,108 @@ impl Renderer {
         Ok(())
     }
 
+    /// Simulates device loss for recovery tests on the null backend.
+    pub fn simulate_device_loss(&mut self) {
+        self.device.simulate_device_loss();
+    }
+
+    /// Rebuilds device-dependent state after device loss. IDs, pending commands,
+    /// settings and feature instances survive. Readbacks from the old device
+    /// cannot complete. Picks are rescheduled and pending screenshots fail.
+    ///
+    /// # Errors
+    /// Returns an error for a healthy device, unsupported limits, failed restoration
+    /// or an essential feature that fails to initialize. Recovery may be retried.
+    ///
+    /// ```
+    /// # use pragma_renderer_core::{Renderer,RendererDescriptor,RenderError,pragma_rhi::*};
+    /// let adapter=Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+    /// let mut renderer=Renderer::new(&adapter,&RendererDescriptor::default(),vec![])?;
+    /// renderer.simulate_device_loss();
+    /// renderer.recover(&adapter)?;
+    /// assert!(!renderer.device().is_lost());
+    /// # Ok::<(),RenderError>(())
+    /// ```
+    pub fn recover(&mut self, adapter: &Adapter) -> Result<(), RenderError> {
+        if !self.device.is_lost() {
+            return Err(RenderError::invalid("recover", "device is healthy"));
+        }
+        let desc = RendererDescriptor {
+            frames_in_flight: self.device.frames_in_flight(),
+            required_limits: self.base_limits,
+            ring_size: self
+                .ring_slots
+                .first()
+                .map_or(crate::DRAW_WINDOW, |slot| slot.capacity),
+            ..Default::default()
+        };
+        let mut next = Self::new_with_budget(adapter, &desc, Vec::new(), self.requested)?;
+        next.assets.restore(&mut next.device, &self.assets)?;
+        next.shaders = self.shaders.clone();
+        next.picks
+            .try_reserve(self.in_flight.len().saturating_add(self.picks.len()))
+            .map_err(|_| RenderError::out_of_memory(self.in_flight.len()))?;
+        for slot in &mut self.features {
+            let mut cx = InitContext {
+                pipelines: &mut next.pipelines,
+                device: &mut next.device,
+                shaders: &mut next.shaders,
+                layouts: &next.layouts,
+                assets: &next.assets,
+            };
+            match guarded(|| slot.feature.init(&mut cx)) {
+                Ok(()) => slot.quarantine = None,
+                Err(source) if slot.criticality == Criticality::Essential => {
+                    return Err(RenderError::Feature {
+                        feature: slot.name,
+                        pass: None,
+                        source: Box::new(source),
+                    });
+                }
+                Err(error) => slot.quarantine = Some(error),
+            }
+        }
+        next.recording = self.recording.take();
+        if let Some(r) = &mut next.recording {
+            r.events.push(crate::ReplayEvent::Recovery);
+        }
+        next.assets.transfer_jobs(&mut self.assets);
+        next.features = std::mem::take(&mut self.features);
+        next.ids = self.ids.clone();
+        next.pending = std::mem::take(&mut self.pending);
+        next.pending_dropped = self.pending_dropped;
+        next.surfaces = std::mem::take(&mut self.surfaces);
+        for (_, surface) in next.surfaces.iter_mut() {
+            surface.dirty = true;
+            if let Presenter::Offscreen(target) = &mut surface.presenter {
+                *target = None;
+            }
+        }
+        next.settings = std::mem::take(&mut self.settings);
+        next.sink = self.sink.take();
+        next.frames = self.frames;
+        next.next_pick = self.next_pick;
+        next.picks
+            .extend(self.in_flight.drain(..).map(|read| read.pick));
+        next.picks.append(&mut self.picks);
+        if self.screenshot.is_some() {
+            next.screenshot = Some(Screenshot::Failed(RhiError::DeviceLost.into()));
+        }
+        *self = next;
+        Ok(())
+    }
+
     /// The device.
     #[must_use]
     pub const fn device(&self) -> &Device {
         &self.device
+    }
+
+    /// Snapshot of producer completions for the next [`FrameInput::with_ready_assets`].
+    /// Sample once before rendering and record the mask with that input.
+    #[must_use]
+    pub fn ready_assets(&self) -> u64 {
+        self.assets.ready_mask()
     }
 
     /// The assets.
@@ -509,14 +896,19 @@ impl Renderer {
             return Ok(false);
         };
         let mut cx = InitContext {
+            pipelines: &mut self.pipelines,
             device: &mut self.device,
             shaders: &mut self.shaders,
             layouts: &self.layouts,
             assets: &self.assets,
         };
+        let _feature = Scope::new(&self.sink, slot.name);
         let feature = &mut slot.feature;
         guarded(|| feature.init(&mut cx))?;
         slot.quarantine = None;
+        if let Some(r) = &mut self.recording {
+            r.events.push(crate::ReplayEvent::Retry(name.to_owned()));
+        }
         Ok(true)
     }
 
@@ -854,6 +1246,56 @@ impl Renderer {
         self.picks.len().saturating_add(self.in_flight.len())
     }
 
+    /// Queue the next submitted frame's HDR scene for a frame-local view index.
+    /// Call [`Self::poll_capture`] on subsequent frames. Only one request may be outstanding.
+    ///
+    /// # Errors
+    /// Returns an error if the previous request has not been consumed.
+    ///
+    /// ```
+    /// use pragma_renderer_core::{Renderer,RendererDescriptor,ViewIndex};
+    /// use pragma_renderer_core::pragma_rhi::{Instance,InstanceDescriptor};
+    /// let adapter=Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+    /// let mut renderer=Renderer::new(&adapter,&RendererDescriptor::default(),Vec::new())?;
+    /// renderer.capture(ViewIndex(0))?;
+    /// assert!(renderer.poll_capture().is_none());
+    /// # Ok::<(),Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn capture(&mut self, view: ViewIndex) -> Result<(), RenderError> {
+        if self.screenshot.is_some() {
+            return Err(RenderError::invalid("capture", "request pending"));
+        }
+        self.screenshot = Some(Screenshot::Queued(view));
+        Ok(())
+    }
+
+    /// Take the completed HDR image without waiting. Returns `None` while idle or pending,
+    /// and an error for an absent view, an oversized image or a failed transfer.
+    pub fn poll_capture(&mut self) -> Option<Result<HdrImage, RenderError>> {
+        let result = match self.screenshot.as_mut()? {
+            Screenshot::Queued(_) => return None,
+            Screenshot::Failed(_) => {
+                if let Some(Screenshot::Failed(err)) = self.screenshot.take() {
+                    return Some(Err(err));
+                } else {
+                    return None;
+                }
+            }
+            Screenshot::Reading(width, height, frame, readback) => self
+                .device
+                .poll_readback(readback)?
+                .map(|pixels| HdrImage {
+                    width: *width,
+                    height: *height,
+                    frame: *frame,
+                    pixels,
+                })
+                .map_err(RenderError::from),
+        };
+        self.screenshot = None;
+        Some(result)
+    }
+
     /// The texels of a render texture as the last frame that rendered it left them: rows of
     /// [`RENDER_TEXTURE_FORMAT`] texels (RGBA, sRGB-encoded), top row first, tightly packed.
     /// Waits for the GPU (a blocking readback for tools, tests and screenshots).
@@ -956,8 +1398,7 @@ impl Renderer {
     /// Renders one frame: extract → prepare → graph → record → submit → present → report.
     ///
     /// Surface errors skip a surface (`FrameOutcome::Skipped`), never fail the frame; an
-    /// optional feature's failure quarantines it. `pool` is the engine's; this version records
-    /// on the calling thread (parallel recording joins with the compiled-graph cache, M1).
+    /// optional feature's failure quarantines it. `pool` is the engine's; independent passes record on it in parallel.
     ///
     /// # Errors
     ///
@@ -968,17 +1409,60 @@ impl Renderer {
         pool: &ThreadPool,
         input: &FrameInput,
     ) -> Result<FrameReport, RenderError> {
-        let _ = pool;
         let mut report = FrameReport::new(input.frame());
+        self.render_into(pool, input, &mut report)?;
+        Ok(report)
+    }
+
+    /// Renders the next frame using the storage of a previous report.
+    /// The report is cleared on entry and may be incomplete on error.
+    ///
+    /// # Errors
+    /// The same errors as [`Self::render`].
+    ///
+    /// ```
+    /// # use pragma_renderer_core::{Renderer, FrameInput, RenderError,pragma_rhi::pragma_core::jobs::ThreadPool};
+    /// # fn frames(renderer:&mut Renderer,pool:&ThreadPool)->Result<(),RenderError>{
+    /// let input=FrameInput::fixed(0,0.016);
+    /// let mut report=renderer.render(pool,&input)?;
+    /// renderer.render_into(pool,&input.next(0.016),&mut report)?;
+    /// assert_eq!(report.frame,1);
+    /// # Ok(()) }
+    /// ```
+    pub fn render_into(
+        &mut self,
+        pool: &ThreadPool,
+        input: &FrameInput,
+        report: &mut FrameReport,
+    ) -> Result<(), RenderError> {
+        let _frame = Scope::new(&self.sink, "frame");
+        report.reset(input.frame());
         let mut capture = Fnv::new();
         capture.u64(input.frame());
         capture.u64(input.time().to_bits());
         capture.u32(input.delta().to_bits());
+        if let Some(bits) = input.decisions() {
+            capture.str("decisions");
+            capture.u64(bits);
+        }
+        self.pipelines.poll(
+            &mut self.device,
+            &mut self.shaders,
+            report,
+            self.recording.as_mut(),
+            self.replay.as_ref(),
+        )?;
         let frame = self.device.begin_frame()?;
         self.frames = self.frames.wrapping_add(1);
-        self.poll_picks(&mut report);
-        let mut acquired = Vec::new();
-        let result = self.frame(frame, input, &mut report, &mut capture, &mut acquired);
+        if std::mem::take(&mut self.budget_warning) {
+            report.warn(RenderWarning::BudgetReduced {
+                requested: self.requested,
+                enabled: self.budget,
+            });
+        }
+        self.poll_picks(report);
+        let mut acquired = std::mem::take(&mut self.acquired);
+        let result = self.frame(pool, frame, input, report, &mut capture, &mut acquired);
         if result.is_err() {
             for (id, _) in &acquired {
                 if let Some(SurfaceEntry {
@@ -990,29 +1474,50 @@ impl Renderer {
                 }
             }
         }
+        acquired.clear();
+        self.acquired = acquired;
         let ended = self.device.end_frame();
         result?;
         ended?;
+        let _report = Scope::new(&self.sink, "report");
         for slot in &self.features {
             if slot.quarantine.is_some() && !report.quarantined.contains(&slot.name) {
                 report.quarantined.push(slot.name);
             }
         }
         report.capture_hash = capture.finish();
-        Ok(report)
+        if let Some(record) = &mut self.recording {
+            record
+                .events
+                .extend(self.surfaces.iter().map(|(id, entry)| {
+                    crate::ReplayEvent::Surface(id, entry.config.width, entry.config.height)
+                }));
+            record.finish(*input, report)?;
+        }
+        Ok(())
     }
 
     fn frame(
         &mut self,
+        pool: &ThreadPool,
         frame: FrameInfo,
         input: &FrameInput,
         report: &mut FrameReport,
         capture: &mut Fnv,
         acquired: &mut Vec<(SurfaceId, TextureView)>,
     ) -> Result<(), RenderError> {
-        self.extract(report, capture)?;
-        self.prepare(frame, input, report, capture)?;
-        self.acquire(report, acquired)?;
+        {
+            let _stage = Scope::new(&self.sink, "extract");
+            self.extract(input, report, capture)?;
+        }
+        {
+            let _stage = Scope::new(&self.sink, "prepare");
+            self.prepare(frame, input, report, capture)?;
+        }
+        {
+            let _stage = Scope::new(&self.sink, "acquire");
+            self.acquire(report, acquired)?;
+        }
         let textures = self
             .views
             .iter()
@@ -1029,8 +1534,9 @@ impl Renderer {
         }
         // Build and compile; a failing optional feature is quarantined and the graph rebuilt
         // without it.
+        let graph_scope = Scope::new(&self.sink, "graph");
         let mut attempts = self.features.len().saturating_add(1);
-        let (graph, plan) = loop {
+        let (mut compiled, plan) = loop {
             match self.build_graph(acquired)? {
                 Ok(built) => break built,
                 Err(failure) => {
@@ -1045,21 +1551,33 @@ impl Renderer {
                 }
             }
         };
+        let graph = &compiled.graph;
+        report.counters.graph_cache_hit = compiled.hit;
         report.counters.passes = u32::try_from(graph.order_indices().len()).unwrap_or(u32::MAX);
         report.counters.culled_passes = u32::try_from(graph.culled().count()).unwrap_or(u32::MAX);
-        for &index in graph.order_indices() {
-            if let Some(pass) = graph.builder.passes.get(index) {
-                capture.str(&pass_label(pass));
+        for label in compiled.commands.recordings() {
+            if let Some(r) = &mut self.recording {
+                r.events.push(crate::ReplayEvent::Pass(label.to_owned()));
             }
+            capture.str(label);
         }
-        let (buffers, physical) = match self.record(frame, input, &graph)? {
-            Ok(recorded) => recorded,
+        drop(graph_scope);
+        let recording = Scope::new(&self.sink, "record");
+        match self.record(pool, frame, input, &mut compiled)? {
+            Ok(()) => {}
             Err(failure) => {
                 self.fail_feature(failure, report)?;
                 return self.skip_acquired(acquired, report, SkipReason::FeatureFailed);
             }
         };
-        if let Err(error) = self.device.submit(buffers) {
+        drop(recording);
+        let _submit = Scope::new(&self.sink, "submit");
+        for pass in &mut compiled.graph.builder.passes {
+            pass.recorder = Recorder::None;
+        }
+        let graph = &compiled.graph;
+        let physical = &compiled.physical;
+        if let Err(error) = self.device.submit_ref(&compiled.recorded) {
             let failure = match &error {
                 RhiError::InvalidCommand {
                     label: Some(label), ..
@@ -1067,7 +1585,7 @@ impl Renderer {
                     .builder
                     .passes
                     .iter()
-                    .find(|pass| pass.name == label.as_str())
+                    .find(|pass| pass_label(pass) == *label)
                     .and_then(|pass| pass.feature)
                     .map(|feature| FeatureFailure {
                         feature,
@@ -1084,7 +1602,36 @@ impl Renderer {
                 None => return Err(error.into()),
             }
         }
-        self.start_picks(&plan, &physical, input, report);
+        self.history.clear();
+        self.history.extend(graph.builder.submitted_histories());
+        if matches!(self.screenshot, Some(Screenshot::Queued(_))) {
+            self.screenshot = Some(
+                match plan.screenshot.and_then(|(id, w, h)| {
+                    Some((physical.get(id as usize).copied().flatten()?, w, h))
+                }) {
+                    None => Screenshot::Failed(RenderError::invalid(
+                        "capture",
+                        "missing scene or more than 16 megapixels",
+                    )),
+                    Some((texture, w, h)) => match self.device.read_texture_async(
+                        TexelCopyTextureInfo::new(texture),
+                        Extent3d {
+                            width: w,
+                            height: h,
+                            depth_or_array_layers: 1,
+                        },
+                    ) {
+                        Ok(readback) => Screenshot::Reading(w, h, input.frame(), readback),
+                        Err(err) => Screenshot::Failed(err.into()),
+                    },
+                },
+            );
+        }
+        self.start_picks(&plan, physical, input, report);
+        if self.plans.len() >= 8 {
+            self.plans.remove(0);
+        }
+        self.plans.push(compiled);
         for (id, _) in acquired.drain(..) {
             let Some(entry) = self.surfaces.get_mut(id) else {
                 continue;
@@ -1161,7 +1708,12 @@ impl Renderer {
     }
 
     /// Stage 1: asset commands, then every feature's commands.
-    fn extract(&mut self, report: &mut FrameReport, capture: &mut Fnv) -> Result<(), RenderError> {
+    fn extract(
+        &mut self,
+        input: &FrameInput,
+        report: &mut FrameReport,
+        capture: &mut Fnv,
+    ) -> Result<(), RenderError> {
         if self.pending_dropped > 0 {
             report.warn(RenderWarning::CommandsDropped {
                 count: self.pending_dropped,
@@ -1169,6 +1721,17 @@ impl Renderer {
             self.pending_dropped = 0;
         }
         let mut stats = ApplyStats::default();
+        self.assets.complete(
+            input.ready_assets(),
+            self.replay.is_some(),
+            &mut self.device,
+            &self.ids,
+            &mut stats,
+        )?;
+        if input.ready_assets() != 0 {
+            capture.str("asset completions");
+            capture.u64(input.ready_assets());
+        }
         let commands: Vec<AssetCommand> = self.pending.drain::<AssetCommand>().collect();
         for command in commands {
             self.assets
@@ -1178,7 +1741,15 @@ impl Renderer {
             .counters
             .upload_bytes
             .saturating_add(stats.upload_bytes);
-        capture.u64(stats.capture.finish());
+        for request in self.assets.reload_requests() {
+            report
+                .reload
+                .try_reserve(1)
+                .map_err(|_| RenderError::out_of_memory(1))?;
+            report.reload.push(request);
+        }
+        report.asset_hash = stats.capture.finish();
+        capture.u64(report.asset_hash);
         if stats.stale > 0 {
             report.warn(RenderWarning::StaleId {
                 kind: "asset",
@@ -1204,6 +1775,7 @@ impl Renderer {
                     capture,
                     feature: slot.name,
                 };
+                let _feature = Scope::new(&self.sink, slot.name);
                 let feature = &mut slot.feature;
                 guarded(|| feature.extract(&mut cx))
             };
@@ -1263,6 +1835,9 @@ impl Renderer {
             }
             let result = {
                 let mut cx = PrepareContext {
+                    recording: self.recording.as_mut(),
+                    pipelines: &self.pipelines,
+                    settings: &self.settings,
                     device: &mut self.device,
                     frame,
                     input,
@@ -1277,6 +1852,7 @@ impl Renderer {
                     capture,
                     feature: slot.name,
                 };
+                let _feature = Scope::new(&self.sink, slot.name);
                 let feature = &mut slot.feature;
                 guarded(|| feature.prepare(&mut cx))
             };
@@ -1309,16 +1885,10 @@ impl Renderer {
         {
             report.warn(RenderWarning::RingGrew { bytes: capacity });
         }
-        if !self.ring.bytes().is_empty() {
-            self.device
-                .write_buffer(slot.buffer, 0, self.ring.bytes())?;
-        }
+        let uploaded = slot.sync(&mut self.device, self.ring.bytes())?;
         capture.bytes(self.ring.bytes());
         report.counters.ring_bytes = self.ring.used();
-        report.counters.upload_bytes = report
-            .counters
-            .upload_bytes
-            .saturating_add(self.ring.used());
+        report.counters.upload_bytes = report.counters.upload_bytes.saturating_add(uploaded);
         self.assets.collect_retired(&mut self.device)?;
         Ok(())
     }
@@ -1329,12 +1899,34 @@ impl Renderer {
         report: &mut FrameReport,
         acquired: &mut Vec<(SurfaceId, TextureView)>,
     ) -> Result<(), RenderError> {
-        let ids: Vec<SurfaceId> = self.surfaces.iter().map(|(id, _)| id).collect();
         let mut skipped = None;
-        for id in ids {
-            let Some(entry) = self.surfaces.get_mut(id) else {
+        for (id, entry) in self.surfaces.iter_mut() {
+            if let Some(frame) = &self.replay
+                && let Some(reason) = frame.events.iter().find_map(|e| match e {
+                    crate::ReplayEvent::Outcome(SurfaceOutcome {
+                        surface,
+                        outcome: FrameOutcome::Skipped(reason),
+                    }) if *surface == id
+                        && matches!(
+                            reason,
+                            SkipReason::Timeout
+                                | SkipReason::Occluded
+                                | SkipReason::SurfaceLost
+                                | SkipReason::Resized
+                        ) =>
+                    {
+                        Some(*reason)
+                    }
+                    _ => None,
+                })
+            {
+                report.surfaces.push(SurfaceOutcome {
+                    surface: id,
+                    outcome: FrameOutcome::Skipped(reason),
+                });
+                skipped = Some(reason);
                 continue;
-            };
+            }
             if entry.config.width == 0 || entry.config.height == 0 {
                 report.surfaces.push(SurfaceOutcome {
                     surface: id,
@@ -1419,13 +2011,21 @@ impl Renderer {
     fn build_graph(
         &mut self,
         acquired: &[(SurfaceId, TextureView)],
-    ) -> Result<Result<(RenderGraph, PickPlan), FeatureFailure>, RenderError> {
-        let mut graph = RenderGraphBuilder::new();
-        let mut output = self.table.remove::<OutputFrame>().unwrap_or_default();
-        output.pipelines.clear();
+    ) -> Result<Result<(Compiled, PickPlan), FeatureFailure>, RenderError> {
+        let mut graph = std::mem::take(&mut self.scratch_graph);
+        graph.previous.clone_from(&self.history);
         let output_layout = self.output.layout;
         let plan = self.plan_picks();
-        let mut targets: Vec<FrameTarget> = Vec::new();
+        if self.table.get::<OutputFrame>().is_none() {
+            self.table.insert(OutputFrame::default());
+        }
+        let output = self
+            .table
+            .get_mut::<OutputFrame>()
+            .ok_or(RenderError::invalid("output", "missing frame table entry"))?;
+        output.pipelines.clear();
+        let targets = &mut self.frame_targets;
+        targets.clear();
         for (id, gpu) in self.assets.render_textures() {
             let target = RenderTarget::Texture(id);
             if !self.views.iter().any(|view| view.target() == target) {
@@ -1467,8 +2067,9 @@ impl Renderer {
                 },
             });
         }
+        let mut screenshot = None;
         let mut reads: Vec<PickRead> = Vec::new();
-        for (ordinal, frame_target) in (0u32..).zip(&targets) {
+        for (ordinal, frame_target) in (0u32..).zip(targets.iter()) {
             let pipeline = self
                 .output
                 .pipeline(&mut self.device, frame_target.imported.desc.format)?;
@@ -1519,9 +2120,9 @@ impl Renderer {
                         continue;
                     }
                     graph.set_feature(Some(index));
+                    let _feature = Scope::new(&self.sink, slot.name);
                     let feature = &slot.feature;
                     if let Err(error) = guarded(|| feature.build(&mut graph, view)) {
-                        self.table.insert(output);
                         return Ok(Err(FeatureFailure {
                             feature: index,
                             pass: None,
@@ -1557,6 +2158,18 @@ impl Renderer {
                         Ok(())
                     });
                 }
+                if matches!(self.screenshot, Some(Screenshot::Queued(index)) if index == view.index())
+                    && let Ok(scene) = graph.slot::<SceneColor>()
+                    && scene.version() > 0
+                    && u64::from(width).saturating_mul(u64::from(height)) <= 16_777_216
+                {
+                    let mut pass = graph.transfer_pass("capture");
+                    pass.copy_from_texture(scene);
+                    pass.side_effects();
+                    drop(pass);
+                    graph.retain_for_readback(scene);
+                    screenshot = Some((scene.index, width, height));
+                }
                 // Picks on this view read their texel once the frame is submitted.
                 if picked
                     && let Ok(ids) = graph.slot::<SceneObjectIds>()
@@ -1566,6 +2179,7 @@ impl Renderer {
                     pass.copy_from_texture(ids);
                     pass.side_effects();
                     drop(pass);
+                    graph.retain_for_readback(ids);
                     let [vx, vy, _, _] = view.viewport_px();
                     for pick in plan.picks_of(view.index()) {
                         reads
@@ -1591,9 +2205,9 @@ impl Renderer {
                     continue;
                 }
                 graph.set_feature(Some(index));
+                let _feature = Scope::new(&self.sink, slot.name);
                 let feature = &slot.feature;
                 if let Err(error) = guarded(|| feature.build_overlay(&mut graph, &overlay)) {
-                    self.table.insert(output);
                     return Ok(Err(FeatureFailure {
                         feature: index,
                         pass: None,
@@ -1603,9 +2217,21 @@ impl Renderer {
             }
             graph.set_feature(None);
         }
-        self.table.insert(output);
+
+        let plan = PickPlan {
+            screenshot,
+            reads,
+            ..plan
+        };
+        if let Some(i) = self.plans.iter().position(|p| p.graph.matches(&graph)) {
+            let mut cached = self.plans.remove(i);
+            self.scratch_graph = cached.graph.rebind(graph);
+            self.scratch_graph.recycle();
+            cached.hit = true;
+            return Ok(Ok((cached, plan)));
+        }
         Ok(match graph.compile_attributed() {
-            Ok(graph) => Ok((graph, PickPlan { reads, ..plan })),
+            Ok(graph) => Ok((Compiled::new(graph)?, plan)),
             Err((error, Some(feature))) => Err(FeatureFailure {
                 feature,
                 pass: None,
@@ -1635,51 +2261,20 @@ impl Renderer {
     /// Stage 5: physical resources, bind groups and the recording of every live pass.
     fn record(
         &mut self,
+        pool: &ThreadPool,
         frame: FrameInfo,
         input: &FrameInput,
-        graph: &RenderGraph,
-    ) -> Result<Result<Recorded, FeatureFailure>, RenderError> {
+        compiled: &mut Compiled,
+    ) -> Result<Result<(), FeatureFailure>, RenderError> {
+        let graph = &mut compiled.graph;
         let now = self.frames;
         for pooled in &mut self.pooled_textures {
-            pooled.taken = false;
+            pooled.busy_through = None;
         }
         for pooled in &mut self.pooled_buffers {
-            pooled.taken = false;
+            pooled.busy_through = None;
         }
         let builder = &graph.builder;
-        let mut textures: Vec<Option<TextureView>> = Vec::with_capacity(builder.textures.len());
-        let mut physical: Vec<Option<Texture>> = Vec::with_capacity(builder.textures.len());
-        for (index, resource) in builder.textures.iter().enumerate() {
-            if !graph.is_live_texture(index) {
-                textures.push(None);
-                physical.push(None);
-                continue;
-            }
-            let (texture, view) = match resource.origin {
-                Origin::Imported(imported) => (None, imported.view),
-                Origin::Transient => {
-                    let (texture, view) =
-                        self.transient_texture(resource.desc, resource.usage, resource.name, now)?;
-                    (Some(texture), view)
-                }
-            };
-            textures.push(Some(view));
-            physical.push(texture);
-        }
-        let mut buffers: Vec<Option<Buffer>> = Vec::with_capacity(builder.buffers.len());
-        for (index, resource) in builder.buffers.iter().enumerate() {
-            if !graph.is_live_buffer(index) {
-                buffers.push(None);
-                continue;
-            }
-            let buffer = match resource.origin {
-                Origin::Imported((buffer, _)) => buffer,
-                Origin::Transient => {
-                    self.transient_buffer(resource.desc.size, resource.usage, resource.name, now)?
-                }
-            };
-            buffers.push(Some(buffer));
-        }
         let ring_slot = self
             .ring_slots
             .get(frame.slot)
@@ -1689,71 +2284,141 @@ impl Renderer {
             view_group: ring_slot.view_group,
             draw_group: ring_slot.draw_group,
         };
-        let mut command_buffers = Vec::with_capacity(graph.order_indices().len());
-        for &index in graph.order_indices() {
-            let Some(pass) = builder.passes.get(index) else {
+        let resources = &mut compiled.resources;
+        if resources.is_empty() {
+            resources.insert(RecordingFrame {
+                sink: None,
+                passes: Vec::new(),
+                table: FrameTable::new(),
+                views: Vec::new(),
+                offsets: Vec::new(),
+                input: *input,
+                ring,
+                textures: vec![None; builder.textures.len()],
+                buffers: vec![None; builder.buffers.len()],
+                bindings: vec![Vec::new(); graph.order_indices().len()],
+                failure: Default::default(),
+            });
+        }
+        let missing = || RenderError::invalid("graph", "missing frame");
+        let data = resources.get_mut::<RecordingFrame>().ok_or_else(missing)?;
+        let textures = &mut data.textures;
+        let buffers = &mut data.buffers;
+        let physical = &mut compiled.physical;
+        textures.fill(None);
+        physical.fill(None);
+        buffers.fill(None);
+        // First use, not declaration order, determines the greedy interval assignment.
+        for &first in graph.order_indices() {
+            let Some(pass) = builder.passes.get(first) else {
                 continue;
             };
-            let mut groups = Vec::with_capacity(pass.bind_groups.len());
-            for decl in &pass.bind_groups {
-                groups.push(self.bind_group(
-                    decl.layout,
-                    &decl.entries,
-                    &textures,
-                    &buffers,
-                    now,
-                )?);
+            for res in pass.resources() {
+                match res {
+                    Res::Texture(t) => {
+                        let i = t as usize;
+                        let (Some(slot), Some(raw), Some(resource)) = (
+                            textures.get_mut(i),
+                            physical.get_mut(i),
+                            builder.textures.get(i),
+                        ) else {
+                            continue;
+                        };
+                        if slot.is_some() {
+                            continue;
+                        }
+                        *slot = Some(match resource.origin {
+                            Origin::Imported(imported) => imported.view,
+                            Origin::Transient => {
+                                let (texture, view) =
+                                    self.transient_texture(resource, first, now)?;
+                                *raw = Some(texture);
+                                view
+                            }
+                        });
+                    }
+                    Res::Buffer(b) => {
+                        let i = b as usize;
+                        let (Some(slot), Some(resource)) =
+                            (buffers.get_mut(i), builder.buffers.get(i))
+                        else {
+                            continue;
+                        };
+                        if slot.is_some() {
+                            continue;
+                        }
+                        *slot = Some(match resource.origin {
+                            Origin::Imported((buffer, _)) => buffer,
+                            Origin::Transient => self.transient_buffer(resource, first, now)?,
+                        });
+                    }
+                }
             }
-            let view = pass.view.and_then(|v| self.views.get(v.0 as usize));
-            let view_offset = pass
-                .view
-                .and_then(|v| self.view_offsets.get(v.0 as usize).copied())
-                .unwrap_or(0);
-            let ctx = PassContext {
-                name: pass.name,
-                view,
-                view_offset,
-                input,
-                frame: &self.table,
-                textures: &textures,
-                buffers: &buffers,
-                bind_groups: &groups,
-                ring,
-            };
-            let label = pass_label(pass);
-            let mut encoder = CommandEncoder::new(Some(pass.name));
-            let result = guarded(|| record_pass(pass, &ctx, &textures, &mut encoder));
-            if let Err(error) = result {
-                return Ok(Err(match pass.feature {
-                    Some(feature) => FeatureFailure {
-                        feature,
-                        pass: Some(label),
-                        error,
-                    },
-                    None => return Err(error),
+        }
+        for (&index, groups) in graph.order_indices().iter().zip(&mut data.bindings) {
+            let pass = builder.passes.get(index).ok_or_else(missing)?;
+            groups.clear();
+            for decl in &pass.bind_groups {
+                groups.push(self.bind_group(decl.layout, &decl.entries, textures, buffers, now)?);
+            }
+        }
+        // Lend owned frame inputs to the pool. Reclaim them before propagating any error.
+        data.sink = self.sink.clone();
+        data.input = *input;
+        data.ring = ring;
+        data.passes = std::mem::take(&mut graph.builder.passes);
+        data.table = std::mem::take(&mut self.table);
+        data.views = std::mem::take(&mut self.views);
+        data.offsets = std::mem::take(&mut self.view_offsets);
+        let result = compiled
+            .commands
+            .record_into(pool, resources, &mut compiled.recorded);
+        let data = resources.get_mut::<RecordingFrame>().ok_or_else(missing)?;
+        data.sink = None;
+        self.table = std::mem::take(&mut data.table);
+        self.views = std::mem::take(&mut data.views);
+        self.view_offsets = std::mem::take(&mut data.offsets);
+        graph.builder.passes = std::mem::take(&mut data.passes);
+        result?;
+        if let Some((index, error)) = data
+            .failure
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            if let Some(pass) = graph.builder.passes.get(index)
+                && let Some(feature) = pass.feature
+            {
+                return Ok(Err(FeatureFailure {
+                    feature,
+                    pass: Some(pass_label(pass)),
+                    error,
                 }));
             }
-            command_buffers.push(encoder.finish());
+            return Err(error);
         }
-        Ok(Ok((command_buffers, physical)))
+        Ok(Ok(()))
     }
 
     fn transient_texture(
         &mut self,
-        desc: TextureDesc,
-        usage: TextureUsages,
-        name: &'static str,
+        resource: &crate::graph::TextureResource,
+        first: usize,
         now: u64,
     ) -> Result<(Texture, TextureView), RenderError> {
-        if let Some(pooled) = self
-            .pooled_textures
-            .iter_mut()
-            .find(|p| !p.taken && p.desc == desc && p.usage == usage)
-        {
-            pooled.taken = true;
+        let (name, usage) = (resource.name, resource.usage);
+        let desc = resource.desc;
+        let last = resource.last_pass;
+        if let Some(pooled) = self.pooled_textures.iter_mut().find(|p| {
+            p.busy_through.is_none_or(|end| end < first) && p.desc == desc && p.usage == usage
+        }) {
+            pooled.busy_through = Some(last);
             pooled.last_used = now;
             return Ok((pooled.texture, pooled.view));
         }
+        self.pooled_textures
+            .try_reserve(1)
+            .map_err(|_| RenderError::out_of_memory(1))?;
         let texture = self.device.create_texture(&TextureDescriptor {
             label: Some(name),
             size: Extent3d {
@@ -1775,50 +2440,47 @@ impl Renderer {
                 return Err(error.into());
             }
         };
-        self.pooled_textures
-            .try_reserve(1)
-            .map_err(|_| RenderError::out_of_memory(1))?;
         self.pooled_textures.push(PooledTexture {
             desc,
             usage,
             texture,
             view,
             last_used: now,
-            taken: true,
+            busy_through: Some(last),
         });
         Ok((texture, view))
     }
 
     fn transient_buffer(
         &mut self,
-        size: u64,
-        usage: BufferUsages,
-        name: &'static str,
+        resource: &crate::graph::BufferResource,
+        first: usize,
         now: u64,
     ) -> Result<Buffer, RenderError> {
-        if let Some(pooled) = self
-            .pooled_buffers
-            .iter_mut()
-            .find(|p| !p.taken && p.size == size && p.usage == usage)
-        {
-            pooled.taken = true;
+        let (name, usage) = (resource.name, resource.usage);
+        let size = resource.desc.size;
+        let last = resource.last_pass;
+        if let Some(pooled) = self.pooled_buffers.iter_mut().find(|p| {
+            p.busy_through.is_none_or(|end| end < first) && p.size == size && p.usage == usage
+        }) {
+            pooled.busy_through = Some(last);
             pooled.last_used = now;
             return Ok(pooled.buffer);
         }
+        self.pooled_buffers
+            .try_reserve(1)
+            .map_err(|_| RenderError::out_of_memory(1))?;
         let buffer = self.device.create_buffer(&BufferDescriptor {
             label: Some(name),
             size,
             usage,
         })?;
-        self.pooled_buffers
-            .try_reserve(1)
-            .map_err(|_| RenderError::out_of_memory(1))?;
         self.pooled_buffers.push(PooledBuffer {
             size,
             usage,
             buffer,
             last_used: now,
-            taken: true,
+            busy_through: Some(last),
         });
         Ok(buffer)
     }
@@ -1922,10 +2584,6 @@ impl Renderer {
     }
 }
 
-/// A recorded frame: its command buffers and the physical texture of every transient graph
-/// texture (picks read from them after the submission).
-type Recorded = (Vec<CommandBuffer>, Vec<Option<Texture>>);
-
 /// A target of the frame: a render texture or an acquired surface.
 #[derive(Debug, Clone, Copy)]
 struct FrameTarget {
@@ -1951,6 +2609,7 @@ struct PickRead {
 struct PickPlan {
     assigned: Vec<(QueuedPick, Option<ViewIndex>)>,
     reads: Vec<PickRead>,
+    screenshot: Option<(u32, u32, u32)>,
 }
 
 impl PickPlan {
@@ -2042,7 +2701,7 @@ fn record_pass(
         (Recorder::None, PassKind::Compute | PassKind::Transfer) => Ok(()),
         (recorder @ (Recorder::Raster(_) | Recorder::None), _) => {
             let missing = || RenderError::invalid("render pass", "attachment not live");
-            let mut colors = Vec::with_capacity(pass.colors.len());
+            let mut colors = smallvec::SmallVec::<[_; 1]>::with_capacity(pass.colors.len());
             for target in &pass.colors {
                 let view = textures
                     .get(target.texture as usize)
@@ -2093,5 +2752,143 @@ fn record_pass(
                 _ => Ok(()),
             }
         }
+    }
+}
+
+/// A view's linear HDR scene before the output transform and surface overlays.
+#[derive(Debug)]
+pub struct HdrImage {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Submitted input frame.
+    pub frame: u64,
+    /// Tightly packed RGBA16Float rows, top first.
+    pub pixels: Vec<u8>,
+}
+enum Screenshot {
+    Queued(ViewIndex),
+    Reading(u32, u32, u64, pragma_rhi::PendingReadback),
+    Failed(RenderError),
+}
+
+struct Compiled {
+    recorded: Vec<CommandBuffer>,
+    resources: pragma_rhi::pragma_core::graph::Resources,
+    physical: Vec<Option<Texture>>,
+    graph: RenderGraph,
+    commands: pragma_rhi::CommandGraph,
+    hit: bool,
+}
+
+impl Compiled {
+    fn new(graph: RenderGraph) -> Result<Self, RenderError> {
+        let mut builder = pragma_rhi::CommandGraph::builder();
+        let labels: Vec<_> = graph.builder.passes.iter().map(pass_label).collect();
+        let mut deps = vec![Vec::new(); labels.len()];
+        for (from, to) in graph.edges() {
+            if let Some(list) = deps.get_mut(to)
+                && !list.contains(&from)
+            {
+                list.push(from);
+            }
+        }
+        for (slot, &index) in graph.order_indices().iter().enumerate() {
+            let name = labels
+                .get(index)
+                .ok_or(RenderError::invalid("graph", "missing pass"))?;
+            builder.record(
+                name,
+                |task| {
+                    deps.get(index)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|&i| labels.get(i))
+                        .fold(task.reads::<RecordingFrame>(), |t, name| t.after(name))
+                },
+                move |cx, encoder| {
+                    let frame = cx.read::<RecordingFrame>()?;
+                    if let Err(error) = guarded(|| frame.record(index, slot, encoder)) {
+                        // Preserve the first failure in submission order, even if it finishes last.
+                        let mut failure = frame
+                            .failure
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if failure.as_ref().is_none_or(|(i, _)| index < *i) {
+                            *failure = Some((index, error));
+                        }
+                    }
+                    Ok(())
+                },
+            );
+        }
+        let commands = builder.build()?;
+        // Pool intervals assume registration order, including unrelated passes sharing storage.
+        if !commands.recordings().eq(graph
+            .order_indices()
+            .iter()
+            .filter_map(|&i| labels.get(i).map(String::as_str)))
+        {
+            return Err(RenderError::invalid(
+                "graph",
+                "submission order differs from transient lifetimes",
+            ));
+        }
+        Ok(Self {
+            recorded: Vec::new(),
+            resources: pragma_rhi::pragma_core::graph::Resources::new(),
+            physical: vec![None; graph.builder.textures.len()],
+            graph,
+            commands,
+            hit: false,
+        })
+    }
+}
+
+struct RecordingFrame {
+    sink: Sink,
+    passes: Vec<crate::graph::PassDecl>,
+    views: Vec<ViewDesc>,
+    offsets: Vec<u32>,
+    input: FrameInput,
+    table: FrameTable,
+    textures: Vec<Option<TextureView>>,
+    buffers: Vec<Option<Buffer>>,
+    bindings: Vec<Vec<BindGroup>>,
+    ring: RingBindings,
+    failure: std::sync::Mutex<Option<(usize, RenderError)>>,
+}
+
+impl RecordingFrame {
+    fn record(
+        &self,
+        index: usize,
+        slot: usize,
+        encoder: &mut CommandEncoder,
+    ) -> Result<(), RenderError> {
+        let pass = self
+            .passes
+            .get(index)
+            .ok_or(RenderError::invalid("graph", "missing pass"))?;
+        let _pass = Scope::new(&self.sink, pass.name);
+        let ctx = PassContext {
+            pass,
+            view: pass.view.and_then(|v| self.views.get(v.0 as usize)),
+            view_offset: pass
+                .view
+                .and_then(|v| self.offsets.get(v.0 as usize).copied())
+                .unwrap_or(0),
+            input: &self.input,
+            frame: &self.table,
+            textures: &self.textures,
+            buffers: &self.buffers,
+            bind_groups: self
+                .bindings
+                .get(slot)
+                .ok_or(RenderError::invalid("graph", "missing bindings"))?,
+            ring: self.ring,
+        };
+        record_pass(pass, &ctx, &self.textures, encoder)
     }
 }

@@ -13,6 +13,8 @@ keywords = ["gamedev", "renderer", "rendering", "graphics", "pragma"]
 categories = ["game-development", "graphics", "rendering"]
 
 [workspace.dependencies]
+half = { version = "2.7.1", default-features = false }
+smallvec = "1.16.5"
 # Internal crates: exact versions (lockstep), as in pragma.core (DECISIONS.md #4).
 pragma_renderer_core = { path = "crates/pragma_renderer_core", version = "=0.0.1" }
 pragma_renderer_3d = { path = "crates/pragma_renderer_3d", version = "=0.0.1" }
@@ -22,7 +24,7 @@ pragma_renderer_vfx = { path = "crates/pragma_renderer_vfx", version = "=0.0.1" 
 
 # The hardware interface this component is built on (DECISIONS.md #2). pragma_core is reached
 # through `pragma_rhi::pragma_core`, so both are always the versions pragma_rhi is built with.
-pragma_rhi = "1.0.0"
+pragma_rhi = "1.2.0"
 
 # Unpublished siblings (public repositories): git dependencies pinned to a commit (`rev`), allowed
 # in `deny.toml` `[sources] allow-git` (DECISIONS.md #53, as pragma.engine DECISIONS #10-#12).
@@ -33,6 +35,7 @@ pragma_math = { git = "https://github.com/razedproduction/pragma.component-math"
 thiserror = "2.0.21"
 
 # Dev / verification: the version pragma_math uses.
+stats_alloc = "=0.1.10"
 proptest = "1.12.0"
 
 [workspace.lints.rust]

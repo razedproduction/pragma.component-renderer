@@ -22,13 +22,35 @@ pub struct FrameInput {
     frame: u64,
     time: f64,
     delta: f32,
+    ready_assets: u64,
+    decisions: Option<u64>,
 }
 
 impl FrameInput {
+    /// Applies a readiness snapshot from [`crate::Renderer::ready_assets`] to this
+    /// frame only. The default zero leaves all producers pending.
+    #[must_use]
+    pub const fn with_ready_assets(mut self, mask: u64) -> Self {
+        self.ready_assets = mask;
+        self
+    }
+
+    /// Producer completion bits for this frame.
+    #[must_use]
+    pub const fn ready_assets(&self) -> u64 {
+        self.ready_assets
+    }
+
     /// Frame `frame` at `time` seconds, `delta` seconds after the previous one.
     #[must_use]
     pub const fn new(frame: u64, time: f64, delta: f32) -> Self {
-        Self { frame, time, delta }
+        Self {
+            frame,
+            time,
+            delta,
+            ready_assets: 0,
+            decisions: None,
+        }
     }
 
     /// Frame `frame` of a fixed clock of `delta` seconds per frame.
@@ -110,6 +132,14 @@ pub struct SurfaceOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[non_exhaustive]
 pub struct FrameCounters {
+    /// Completed background render pipeline jobs.
+    pub pipeline_compiles: u32,
+    /// Pipeline lookups that used the supplied fallback.
+    pub pipeline_fallbacks: u32,
+    /// Pipeline lookups that skipped unavailable work.
+    pub pipeline_skips: u32,
+    /// Whether this frame reused a compiled graph and recording schedule.
+    pub graph_cache_hit: bool,
     /// Views rendered.
     pub views: u32,
     /// Graph passes recorded.
@@ -138,6 +168,18 @@ pub struct FrameCounters {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum RenderWarning {
+    /// Compilation failed. Previously installed variants remain usable.
+    PipelineFailed {
+        /// Shader or device diagnostic.
+        error: crate::RenderError,
+    },
+    /// Optional settings exceeded adapter limits.
+    BudgetReduced {
+        /// Original preferences.
+        requested: crate::BindingBudget,
+        /// Available configuration.
+        enabled: crate::BindingBudget,
+    },
     /// A command named an id that is not live (removed, never added, or exhausted).
     StaleId {
         /// The id's kind.
@@ -145,7 +187,7 @@ pub enum RenderWarning {
         /// How many commands this frame.
         count: u32,
     },
-    /// An asset's upload failed; fallbacks render instead.
+    /// An asset upload failed. The previous revision or a fallback remains visible.
     AssetFailed {
         /// The asset's kind.
         kind: &'static str,
@@ -210,6 +252,10 @@ pub const MAX_WARNINGS: usize = 64;
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct FrameReport {
+    /// Hash of the asset batch extracted in this frame, for replay resolvers.
+    pub asset_hash: u64,
+    /// Assets with [`crate::Retention::Reload`] still awaiting replacement.
+    pub reload: Vec<crate::ReloadAsset>,
     /// The frame's index, from its [`FrameInput`].
     pub frame: u64,
     /// Presented, or skipped and why.
@@ -237,15 +283,31 @@ impl FrameReport {
     pub(crate) fn new(frame: u64) -> Self {
         Self {
             frame,
+            reload: Vec::new(),
             outcome: FrameOutcome::Skipped(SkipReason::NoSurface),
             surfaces: Vec::new(),
             counters: FrameCounters::default(),
             warnings: Vec::new(),
             dropped_warnings: 0,
             quarantined: Vec::new(),
+            asset_hash: 0,
             capture_hash: 0,
             picks: Vec::new(),
         }
+    }
+
+    pub(crate) fn reset(&mut self, frame: u64) {
+        self.frame = frame;
+        self.outcome = FrameOutcome::Skipped(SkipReason::NoSurface);
+        self.counters = FrameCounters::default();
+        self.dropped_warnings = 0;
+        self.asset_hash = 0;
+        self.capture_hash = 0;
+        self.surfaces.clear();
+        self.warnings.clear();
+        self.quarantined.clear();
+        self.reload.clear();
+        self.picks.clear();
     }
 
     pub(crate) fn warn(&mut self, warning: RenderWarning) {
@@ -260,5 +322,90 @@ impl FrameReport {
     #[must_use]
     pub fn presented(&self) -> bool {
         self.outcome == FrameOutcome::Presented
+    }
+}
+
+impl FrameInput {
+    /// Seed for an effect instance and this frame, independent of pool scheduling.
+    #[must_use]
+    pub fn seed(&self, instance: u64) -> u64 {
+        let mut hash = crate::capture::Fnv::new();
+        hash.u64(instance);
+        hash.u64(self.frame);
+        hash.finish()
+    }
+
+    /// Attaches engine-defined decision bits (for example a quantized quality step).
+    /// Record the value with the frame and supply it unchanged on replay. The next
+    /// frame starts without decisions.
+    #[must_use]
+    pub const fn with_decisions(mut self, bits: u64) -> Self {
+        self.decisions = Some(bits);
+        self
+    }
+
+    /// Measured choices supplied by the engine for this frame.
+    #[must_use]
+    pub const fn decisions(&self) -> Option<u64> {
+        self.decisions
+    }
+}
+
+/// Feature-specific settings, keyed by their concrete type.
+///
+/// ```
+/// use pragma_renderer_core::RenderSettings;
+/// struct Shadows(u32);
+/// let mut settings=RenderSettings::default();
+/// settings.set(Shadows(4));
+/// assert_eq!(settings.get::<Shadows>().unwrap().0,4);
+/// ```
+#[derive(Default, Debug)]
+pub struct RenderSettings(crate::FrameTable);
+impl RenderSettings {
+    /// Replaces the settings of one feature. Use a distinct type per feature.
+    pub fn set<T: Send + Sync + 'static>(&mut self, value: T) {
+        self.0.insert(value);
+    }
+    /// Returns the configured value, or None to use the feature default.
+    #[must_use]
+    pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.0.get()
+    }
+}
+
+/// Receives synchronous scope events on the thread doing the work.
+/// Passes may overlap on different workers. Implementations should never block.
+///
+/// ```
+/// use pragma_renderer_core::ProfileSink;
+/// struct Log;
+/// impl ProfileSink for Log {
+///     fn begin(&self,name:&'static str){println!("enter {name}");}
+///     fn end(&self,name:&'static str){println!("leave {name}");}
+/// }
+/// ```
+pub trait ProfileSink: Send + Sync + 'static {
+    /// Enters a named scope.
+    fn begin(&self, name: &'static str);
+    /// Leaves the matching scope, including on an error path.
+    fn end(&self, name: &'static str);
+}
+
+pub(crate) type Sink = Option<std::sync::Arc<dyn ProfileSink>>;
+pub(crate) struct Scope(Sink, &'static str);
+impl Scope {
+    pub(crate) fn new(sink: &Sink, name: &'static str) -> Self {
+        if let Some(s) = sink {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.begin(name)));
+        }
+        Self(sink.clone(), name)
+    }
+}
+impl Drop for Scope {
+    fn drop(&mut self) {
+        if let Some(s) = &self.0 {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.end(self.1)));
+        }
     }
 }

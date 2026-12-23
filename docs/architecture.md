@@ -153,11 +153,10 @@ fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), R
   validates the graph (cycles, reads of never-written resources, usage conflicts inside a pass
   such as sampling an attachment), culls passes whose outputs nobody consumes (unless marked as
   having side effects), computes resource lifetimes and assigns physical resources, and turns the
-  passes into a `pragma_rhi::CommandGraph` with `after` edges. A compiled graph is cached by shape
-  hash, so toggling a setting back and forth recompiles nothing; a frame of a known shape only
-  fills per-frame bindings (the swapchain view, ring offsets) into a frame table that every pass
-  reads.
-- **Parallel recording.** All passes record at once on the pool (a `CommandEncoder` is plain
+  passes into a `pragma_rhi::CommandGraph` with `after` edges. The renderer compares declarations against eight recent
+  shapes (#59). A hit reuses the compiled schedule and resource lifetimes. Features still
+  declare passes each frame to refresh closures, bindings and physical assignments.
+- **Parallel recording.** Independent passes can record concurrently on the pool (a `CommandEncoder` is plain
   data); the `CommandGraph` returns the buffers in topological order, which is the submission
   order. Barriers and layout transitions are wgpu's job; the graph checks what the RHI would
   reject at submission earlier and with a pass name.
@@ -190,7 +189,7 @@ pub trait RenderFeature: Send + 'static {
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError>;
     /// Per frame: CPU → GPU data of this feature, pipeline and asset polling.
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError>;
-    /// The passes of one view. Called only when the graph's shape changes.
+    /// The passes of one view. Refreshes frame-specific callbacks on cache hits.
     fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError>;
     /// The overlay stage of one surface, after all of its views: `Output` at native resolution
     /// (the UI path, overlay sprites). Nothing by default (R2, DECISIONS #56).
@@ -378,6 +377,37 @@ for motion vectors, M5); morph targets (sparse deltas, weights
 per instance, applied before skinning in a compute pass into the mesh pool's scratch region, M5,
 DECISIONS #41); debug lines, boxes and spheres as an
 immediate per-frame list (M3).
+
+#### Current-pose skinning
+
+Decision #58 brings the current pose forward for Choreia. The engine keeps
+the glTF slot order. For each slot it multiplies the joint model matrix by
+the inverse bind. The resulting affine map takes a bind vertex into actor
+space. Root motion moves the actor through `MeshInstance::transform` once.
+Camera-relative translation stays in the existing large-world path.
+
+`MeshData::with_skin` appends four unsigned indices and four float weights
+to the 32-byte vertex at upload. All lanes must be in range, even at zero
+weight. The mesh records the highest slot plus one. Static vertices stay
+32 bytes. Mesh bounds describe the bind pose.
+
+`set_joint_palette` records a complete replacement for one instance. Extraction
+applies these updates after ordinary scene commands. The last update wins.
+The palette survives a transform or mesh update and goes away on despawn.
+A missing or short palette skips the instance and produces a frame warning.
+Supply a valid palette to resume drawing.
+
+Each group 3 window starts with 128 bytes per instance. The last column
+holds the object index and the palette offset in 64-byte units. Zero offset
+selects static geometry in the wireframe pass. The remaining records hold
+one contiguous palette per instance, limited to the prefix the mesh needs.
+A batch fits `floor(65536 / (128 + 64 × slots))` instances.
+
+The vertex shader blends four affine maps. It transforms the normal by the
+inverse transpose of the blended linear part before applying the instance
+normal matrix. For an absolute determinant at or below 1e-12 it keeps the
+bind normal. Wireframe pulls the same positions and influences by corner.
+History for motion vectors and morph targets remain in M5.
 
 ### 6.7 Dynamic sky and environment (M5, DECISIONS #23)
 
@@ -628,10 +658,10 @@ input (§3.1).
   formats** chosen at upload (DECISIONS #44): octahedral 16-bit normals and tangents, `f16` texture
   coordinates, 16-bit positions relative to the mesh's bounds within a tolerance (the scale folded
   into the object's transform), else `f32`; skinning and morph outputs in the scratch region stay
-  unquantized. Batches bind once; growth copies on the GPU and keeps offsets. This is also the
+  unquantized. Growth adds pages and preserves existing offsets. Vacated ranges are reused. This is also the
   layout multi-draw-indirect needs (§13).
 - **Resident scene buffers**: transforms, bounds and material ids of persistent objects in
-  storage buffers, updated by dirty ranges through the staging belt.
+  frame-slot storage buffers. A CPU mirror identifies adjacent dirty 64-byte chunks for writes.
 - **No per-frame heap allocation**: per-frame lists are `Vec`s cleared and reused; growth is
   amortized and goes through `try_reserve` → `RenderError::OutOfMemory`.
 
@@ -647,7 +677,7 @@ input (§3.1).
   impostor; position format), PBR tier, MSAA, debug view. Fog, SSAO, decals, probes and shadows
   on/off are uniform branches on view parameters. Variant counts per material type are reported and
   bounded by a test; prewarm lists come from recorded sessions (§12a).
-- **Hot reload**: `Renderer::reload_shader_module(name, source)` recompiles the dependent variants
+- **Hot reload**: `Renderer::reload_shader_module(name, source, executor)` recompiles the dependent variants
   in the background; the new pipelines replace the old ones when ready; on an error the old ones
   stay and the error goes to diagnostics.
 - **Pipeline cache that never stalls a frame** (DECISIONS #15): a `PipelineKey` (variant, vertex
@@ -655,7 +685,7 @@ input (§3.1).
   Compilation goes through `Device::compile_render_pipeline` on the executor and is installed by
   `poll_*` in `prepare`. A draw whose pipeline is not ready is skipped or drawn with the
   material's fallback (a simple unlit pipeline compiled at startup) — per material type, and
-  counted in the frame report. `Renderer::prewarm(keys)` compiles a known set behind a loading
+  counted in the frame report. `Renderer::prewarm(keys, executor)` compiles a known set behind a loading
   screen and reports progress. The RHI's own cache deduplicates identical descriptors.
 
 ## 11. Assets and residency (M2)
@@ -674,7 +704,10 @@ input (§3.1).
 - **Commands** (DECISIONS #30): assets are added, replaced in place (same id; the old data is
   drawn until the new is ready) and removed through commands from any thread.
 - **Asynchronous**: an asset command may carry a producer that runs on the
-  executor's blocking pool (decode, file I/O) and upload through `Device::upload_async`; the asset
+  executor's blocking pool (decode, file I/O). A producer can determine the size, format
+  and mesh layout, so the destination is allocated after production. A selected completion
+  stages data via `upload_buffer` or `upload_texture` on the device thread. These are also
+  the final operations used by `Device::upload_async` for known destinations. The asset
   is *Pending* → *Ready* or *Failed*. GPU mip generation (compute) for textures without mips.
 - **Fallbacks**: until a texture is ready (or if it failed), materials use a default (white,
   black, flat normal, or a magenta checker that makes a missing texture obvious); an object
@@ -741,7 +774,10 @@ live session ── FrameRecorder ──► capture (versioned: inputs + recorde
 ```
 
 - **Recording** hooks only the command boundary (§3.1), so it costs nothing per draw; it is off
-  by default. Asset data is stored or referenced by content hash with a resolver.
+  by default. A v1 capture references asset batches by content hash. The application
+  supplies its command and settings codec through `record_input` and the replay resolver.
+  Resolve reloads, retries and recovery from the recorded events. A cut needs the
+  corresponding starting state. Pipeline keys assume the same feature registration order.
 - **Replay** feeds the inputs back; asynchronous completions (pipelines, assets) happen at the
   frames recorded. Every replayed frame's capture hash (§15) must equal the recorded one — a
   divergence is a determinism bug, reported with the first differing frame and pass.
@@ -754,7 +790,16 @@ live session ── FrameRecorder ──► capture (versioned: inputs + recorde
 - **Debug view modes** per view: overdraw, lights per cluster, shadow atlas and cascades, LOD
   levels, albedo / normals / roughness / metallic, wireframe (barycentric, no RHI polygon mode),
   mip levels, occlusion-culled objects (M6). Each mode is a graph shape: free when off.
+  E4 replays opaque mesh batches only on diagnostic views. Normals and wireframe test
+  against the original depth. Overdraw adds 1/8 per front-facing fragment without depth
+  rejection. Wireframe pulls the u32 indices and packed 32-byte vertices from storage
+  bindings using a non-indexed draw. Each corner receives a distinct barycentric basis
+  vector, with perspective interpolation and derivative smoothing across clipped triangles.
+  ID and depth writes stay in the original opaque pass. Debug shapes and outlines follow.
 - **Screenshots**: `capture(view)` → an asynchronous readback of the output or the HDR scene.
+  E4 selects the HDR scene. A graph transfer marks the final scene texture as a copy
+  source. After submission the renderer starts an RHI readback and retains one pending
+  handle until polled. It never uses the blocking surface reader on this path.
 - **Picking**: an optional object-id target from the depth prepass; `pick(view, x, y)` answers
   asynchronously. Implemented in R3 (DECISIONS #57) as `Renderer::pick(target, x, y)` over the
   `SceneObjectIds` slot (`R32Uint` indices into a per-frame table of stable `u64` object ids),
@@ -789,7 +834,7 @@ variants of `#[non_exhaustive]` enums — so it is a minor release (1.x) of `pra
 
 | Addition | Needed by | Notes |
 |---|---|---|
-| Optional device features (a new `request_device_with_features` or descriptor; `DeviceDescriptor` itself cannot gain a field before 2.0) + BC/ASTC texture formats | M2 (compressed textures) | the base runs without them |
+| Optional device features and BC1–7 / ASTC 4×4 LDR | M2, shipped in `pragma_rhi` 1.2.0 | the base runs without them |
 | `RenderPass::set_stencil_reference`, `set_blend_constant` | M5 | stencil masks, outlines, decals |
 | Timestamp queries | M8 (GPU timings per pass, dynamic resolution on GPU time; DECISIONS #32, #52) | the null backend returns zeros |
 | `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect` | M6 (GPU particles and GPU occlusion culling, DECISIONS #28, #50) | `BufferUsages::INDIRECT` already exists |
@@ -800,8 +845,10 @@ variants of `#[non_exhaustive]` enums — so it is a minor release (1.x) of `pra
 
 ## 14. Performance rules
 
-- **Zero heap allocations per steady-state frame** (no scene changes, no new shapes), checked by
-  a counting-allocator test like `pragma_core`'s `tests/alloc.rs`.
+- **Zero heap allocations per steady-state frame** (no scene changes, no new shapes) is the
+  target. M1 checks one fixed shape in `crates/pragma_renderer_core/tests/alloc.rs`: an
+  offscreen null clear using `Renderer::render_into`. The process-wide counter covers the
+  caller and recording workers. Other shapes need their own measurements.
 - **Parallel by default**: culling, sorting, per-view work and recording on the engine's pool;
   determinism kept by fixed chunking and ordered merges.
 - **Do work on change**: extract is O(changes), graph compilation per shape, cluster bounds per

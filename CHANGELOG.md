@@ -6,6 +6,71 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- Negotiate binding limits and optional BC1–7 and ASTC 4×4 LDR through
+  crates.io `pragma_rhi` 1.2.0. Generate uncompressed mip levels on the GPU.
+- Schedule mesh and image producers, select ready jobs through frame input,
+  retain sources or request replacements, and recover after simulated device loss.
+- Prewarm structural pipeline variants, count skips and fallbacks, and reload
+  registered dependents as a batch while keeping working pipelines on failure.
+- Record and replay versioned frame streams with application payloads, resource
+  hashes, completion events, range selection and prewarm lists.
+- Compose and compile WGSL variants with typed definitions, conditional imports
+  and source locations preserved across inactive branches.
+
+### Changed
+
+- **Breaking for custom GPU consumers.** `GpuMesh` now references ranges of
+  shared pages. Respect offsets, stride, position decoding and packed attributes.
+  Static strides are 20 or 28 bytes. Skin data adds 12 bytes. Upload remaps
+  triangle and vertex order unless the mesh opts out. Resident frame slots
+  upload dirty spans.
+- Frame capture hashes now include tagged asset operations, IDs, retention and
+  mesh packing inputs. Re-record captures across this change.
+
+### Fixed
+
+- Sample the flat normal as linear data and use a magenta checker for failed textures.
+- Replace nested outline shader loops with one bounded traversal to avoid a WARP
+  readback stall at the full-size viewport resize.
+- A failed asset replacement retains the last ready revision. A delayed replacement
+  for a removed ID no longer displaces the next occupant of its slot.
+- Isolate the allocation test from asynchronous debug watchdog startup while
+  retaining the process-wide zero-allocation requirement.
+
+- Wireframe diagnostics now build the full barycentric vector without a
+  dynamically indexed output store, which the DX12 FXC compiler rejected.
+
+### Changed
+
+- The renderer requires `pragma_rhi` 1.2.0 or later within 1.x for optional texture
+  compression, reusable command recording and borrowed submission.
+
+- Independent render passes can now record concurrently on the supplied pool.
+  Declare every access. GPU submission and error selection retain graph order.
+  The renderer caches eight compiled shapes and reuses their recording storage.
+
+- The transient pool now shares matching textures and buffers across disjoint
+  pass intervals. Initialize transient contents before reading them. Passes
+  must declare each version they resolve through `PassContext::texture` or
+  `PassContext::buffer`. Undeclared versions return `UnknownResource`.
+
+### Added
+
+- `Renderer::render_into` reuses a previous frame report. A strict null-backend
+  allocation test covers the calling thread and workers during warm clears.
+
+- Texture history pairs, lazy blackboard fallbacks, typed feature settings,
+  optional profiling scopes, frame decision bits and seeds, and a graph cache
+  hit flag in frame counters.
+
+- GPU skinning for Choreia (#58). `MeshData::with_skin` accepts four influences per
+  vertex. `Scene3dCommands::set_joint_palette` updates one instance. Lit draws,
+  picking and the E4 debug views follow the same pose.
+
+- Editor E4 (decision #36). Per-camera world normals, additive overdraw and barycentric
+  wireframe, plus asynchronous HDR view screenshots via `Renderer::capture` and
+  `Renderer::poll_capture`. Run `views_pick --diagnostics` to exercise the three modes.
+
 - Editor slice R3 (stage E3 of pragma.engine, the editor), DECISIONS #57:
   - Views on render textures: `RenderTarget::Texture(TextureId)`, `RenderTextureDesc`,
     `RENDER_TEXTURE_FORMAT`, `SceneCommands::add_render_texture` and `resize_render_texture`
@@ -66,8 +131,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   `DebugDraw` of capsules needed 720 MB and failed the feature with `OutOfMemory`).
 - The frame capture hash reads long inputs (the ring, uploads) a 64-bit word at a time in four
   lanes instead of byte by byte: hashing the sandbox's 1 MB ring took 1.7 ms. Hashes of inputs of
-  32 bytes or more differ from the byte-wise FNV-1a of before; they are compared within a run and
-  between runs of one build only.
+  32 bytes or more differ from the byte-wise FNV-1a of before. Recorded frame streams store these
+  hashes, so the algorithm is part of the stream format from now on.
 
 - The 3D path's instance data carries the object index (the normal matrix as three columns);
   its lit and sky pipelines have variants with the object-id target (DECISIONS #57).
