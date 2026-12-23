@@ -11,6 +11,7 @@ runs from the root of this repository, for the SPIR-V file it reads.
 | 3 | On native each pending `read_texture_async` takes a memory allocation of its own, so about 4095 are possible (`maxMemoryAllocationCount`), then `OutOfMemory { bytes: 256 }` | gap | Picks that are refused are asked again in the next frame. `LimitExceeded`, or a shared readback pool, would say what is wrong |
 | 4 | Null cannot simulate a window that is gone, `Lost` from `configure_surface` (L-33) | gap | That path is tested with a real window only, outside of the repository |
 | 5 | On native `memory_report()` is `None` and `PassTimes` has no CPU part | gap | The churn tests watch the memory of the process; `frame_budget` prints GPU time and its own CPU time |
+| 6 | Every texel load is guarded with a branch (`image_load: ReadZeroSkipWrite` in `admit.rs`). On a GTX 650 `views_pick` takes 9.51 ms of GPU time, 8.09 ms through wgpu, and 8.61 ms with `Restrict`, the same pictures | performance | Outlines, and every later shader that loads many texels |
 
 Output:
 

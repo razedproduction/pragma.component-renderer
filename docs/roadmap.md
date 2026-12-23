@@ -523,7 +523,7 @@ Second stage: the provider changes, the picture does not. S8c changes the data a
 - [x] Whole-frame measurements, the same for both providers
 - [x] Every pass, the UI and the views equal to wgpu on lavapipe
 - [ ] The new CI jobs green on GitHub
-- [ ] GTX 650 acceptance
+- [x] GTX 650 acceptance
 
 ### S8b implementation review — 2026-12-23
 
@@ -601,7 +601,7 @@ Linux and for `x86_64-pc-windows-gnu`; Clippy per feature with cargo-hack; 187 t
 workspace tests without wgpu; the ignored `slangc` tests; rustdoc; tests and doctests on 1.88;
 cargo-deny; the audit; `tools/shaders.py check --spirv-val` and `verify`. All pass.
 
-**RHI findings:** [`rhi-findings-s8b.md`](rhi-findings-s8b.md), five, with a program. Two are bugs: pipelines
+**RHI findings:** [`rhi-findings-s8b.md`](rhi-findings-s8b.md), six, five of them with a program. Two are bugs: pipelines
 compile on the calling thread on native, and a pipeline that arrives after its module is cached for good.
 
 **Gaps.** The new CI jobs have not run: the workflow starts for pull requests and `main` only. Out of
@@ -615,7 +615,42 @@ not in a capture (DECISIONS #70). Suzanne is CC0, the teapot's table comes from 
 - Should RHI finding 1 be fixed before S8c? Until then prewarming belongs on a loading screen.
 - The job "Native Vulkan on lavapipe (validated)" has to be made required in the repository's settings.
 
-### S8b acceptance on the GTX 650
+### S8b acceptance on Windows — 2026-12-24
+
+GTX 650, Windows 10, `e614f15` and the test change below. Native against wgpu on Vulkan:
+
+| | Images | Differ | Picks, hashes |
+|---|---:|---:|---|
+| `pass_images`, teapot and Suzanne included | 86 | 0 | equal |
+| `ui_path` | 95 | 0 | equal |
+| `views_pick --lockstep` | 189 | 0 | equal |
+
+Synchronization validation reports nothing for `pass_images`, `views_pick`, `ui_path`,
+`shared_device` and `custom_shader`. Format, Clippy, the workspace tests on native, the core tests
+on wgpu, rustdoc, the shader hashes and the audit pass. `pass_images` runs on WARP.
+
+Medians of two runs, in milliseconds:
+
+| | Native | wgpu |
+|---|---:|---:|
+| 2000 batches: CPU `render()` | 6.5 | 7.1 to 7.8 |
+| 2000 batches: GPU | 1.9 to 2.2 | 2.0 to 3.6 |
+| `views_pick`: CPU `render()` | 0.54 | 1.11 |
+| `views_pick`: GPU | **9.51** | **8.09** |
+| Create a renderer | 102 | 138 to 143 |
+| 96 lit pipelines: calling thread / all ready | 13.5 / 14.4 | 5.7 / 28 |
+
+**Finding 6, for the RHI: texel loads cost more on native.** Three passes of `views_pick` take 17% more
+GPU time. The native provider guards every texel load with a branch (`ReadZeroSkipWrite`), and the
+outline loads up to 361 texels for a pixel. With `Restrict` in a temporary copy of the RHI the
+frame took 8.61 ms and every picture was the same. The rest of the difference is not explained.
+
+**Changed here.** `replacing_the_content_in_every_frame_leaks_nothing` failed: 11 live buffers after a
+maximum of 10. No leak: 4000 frames stay at 11. The test allows two more now.
+
+**Not done:** a real window (resize, minimize, close by hand), for the engine's first use.
+
+### S8b acceptance on the GTX 650: commands
 
 PowerShell, from the root of the repository. `frame_budget` and `views_pick --budget` take less than
 a minute each; close other programs that draw.
