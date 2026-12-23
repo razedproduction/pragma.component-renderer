@@ -164,7 +164,8 @@ impl RenderFeature for Holograms {
                 }),
             },
         )?);
-        Ok(())
+        // No more pipelines: the last user's release frees the module.
+        cx.release_shader_module(module)
     }
 
     fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {

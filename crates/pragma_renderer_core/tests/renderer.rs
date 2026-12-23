@@ -339,7 +339,35 @@ fn surface_errors_skip_frames_never_fail_them() {
         world.frame().unwrap().outcome,
         FrameOutcome::Skipped(SkipReason::Resized)
     );
-    world.renderer.resize_surface(window, 64, 8).unwrap();
+    // Nobody told the renderer the size: it asked the window (migration L-33).
+    assert!(world.frame().unwrap().presented());
+
+    // Minimized and restored behind its back: no frame is acquired or configured in between.
+    null_surface(&mut world, window)
+        .set_null_size(0, 0)
+        .unwrap();
+    for _ in 0..3 {
+        assert_eq!(
+            world.frame().unwrap().outcome,
+            FrameOutcome::Skipped(SkipReason::Minimized)
+        );
+    }
+    null_surface(&mut world, window)
+        .set_null_size(48, 24)
+        .unwrap();
+    assert_eq!(
+        world.frame().unwrap().outcome,
+        FrameOutcome::Skipped(SkipReason::Resized)
+    );
+    assert!(world.frame().unwrap().presented());
+    let shown = null_surface(&mut world, window).null_presented();
+    assert_eq!(shown.map(<[u8]>::len), Some(48 * 24 * 4));
+    null_surface(&mut world, window)
+        .set_null_size(64, 8)
+        .unwrap();
+    // A size told to the renderer that the window does not have yet: the window's is used.
+    world.renderer.resize_surface(window, 80, 8).unwrap();
+    assert!(!world.frame().unwrap().presented());
     assert!(world.frame().unwrap().presented());
 
     // Lost and recovered.

@@ -7,14 +7,13 @@ use pragma_rhi::{
     Adapter, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, Buffer,
     BufferBinding, BufferDescriptor, BufferUsages, Color, ColorTargetState, CommandBuffer,
-    CommandEncoder, ComputePassDescriptor, Device, DeviceDescriptor, Extent3d, FragmentState,
-    FrameInfo, Limits, LoadOp, MultisampleState, Operations, Origin3d, PipelineLayout,
-    PipelineLayoutDescriptor, PresentMode, PrimitiveState, RenderPassColorAttachment,
-    RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline,
-    RenderPipelineDescriptor, RhiError, ShaderModule, ShaderStages, StoreOp, Surface,
-    SurfaceConfiguration, SurfaceError, TexelCopyTextureInfo, Texture, TextureDescriptor,
-    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
-    TextureViewDimension, VertexState,
+    CommandEncoder, ComputePassDescriptor, Device, Extent3d, FragmentState, FrameInfo, Limits,
+    LoadOp, MultisampleState, Operations, Origin3d, PipelineLayout, PipelineLayoutDescriptor,
+    PresentMode, PrimitiveState, RenderPassColorAttachment, RenderPassDepthStencilAttachment,
+    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, RhiError, ShaderModule,
+    ShaderStages, StoreOp, Surface, SurfaceConfiguration, SurfaceError, TexelCopyTextureInfo,
+    Texture, TextureDescriptor, TextureFormat, TextureSampleType, TextureUsages, TextureView,
+    TextureViewDescriptor, TextureViewDimension, VertexState,
 };
 
 use crate::assets::RENDER_TEXTURE_USAGE;
@@ -84,8 +83,8 @@ impl Default for BindingBudget {
 }
 
 impl BindingBudget {
-    fn negotiate(self, adapter: &Adapter, limits: &mut Limits) -> Self {
-        let caps = adapter.limits();
+    /// What of the budget is there.
+    pub(crate) fn negotiate(self, caps: &Limits, features: pragma_rhi::DeviceFeatures) -> Self {
         let layers = self
             .local_probes
             .saturating_add(1)
@@ -95,17 +94,23 @@ impl BindingBudget {
             .material_extensions
             .saturating_add(16)
             .min(caps.max_sampled_textures_per_shader_stage);
-        if self.local_probes > 0 {
-            limits.max_texture_array_layers = limits.max_texture_array_layers.max(layers);
-        }
-        if self.material_extensions > 0 {
-            limits.max_sampled_textures_per_shader_stage =
-                limits.max_sampled_textures_per_shader_stage.max(sampled);
-        }
         Self {
             local_probes: (layers / 6).saturating_sub(1),
             material_extensions: sampled.saturating_sub(16),
-            compression: self.compression & adapter.features(),
+            compression: self.compression & features,
+        }
+    }
+
+    /// Raises `limits` to what a negotiated budget needs.
+    pub(crate) fn raise(self, limits: &mut Limits) {
+        if self.local_probes > 0 {
+            let layers = self.local_probes.saturating_add(1).saturating_mul(6);
+            limits.max_texture_array_layers = limits.max_texture_array_layers.max(layers);
+        }
+        if self.material_extensions > 0 {
+            limits.max_sampled_textures_per_shader_stage = limits
+                .max_sampled_textures_per_shader_stage
+                .max(self.material_extensions.saturating_add(16));
         }
     }
 }
@@ -120,7 +125,9 @@ pub struct RendererDescriptor<'a> {
     /// [`MAX_FRAMES_IN_FLIGHT`](pragma_rhi::MAX_FRAMES_IN_FLIGHT); fixed for the device's life
     /// (DECISIONS.md #34).
     pub frames_in_flight: u32,
-    /// The limits to request; WebGPU's defaults when `None` (DECISIONS.md #17).
+    /// The limits to request, all of them mandatory. `None` asks for WebGPU's defaults where the
+    /// adapter has them and for what it has where it has less, which the first frame reports
+    /// ([`RenderWarning::LimitsReduced`], DECISIONS.md #69).
     pub required_limits: Option<Limits>,
     /// The initial size of each frame slot's ring in bytes; it grows when a frame needs more.
     pub ring_size: u64,
@@ -182,6 +189,8 @@ struct SurfaceEntry {
     config: SurfaceConfiguration,
     /// The surface must be configured before the next acquire (resized, lost, minimized).
     dirty: bool,
+    /// The window no longer exists: only a new surface helps.
+    gone: bool,
 }
 
 struct FeatureSlot {
@@ -232,8 +241,10 @@ impl OutputPipelines {
         device: &mut Device,
         shaders: &ShaderLibrary,
         layouts: &BindLayouts,
+        modules: &mut crate::modules::ShaderModules,
     ) -> Result<Self, RenderError> {
-        let module = shaders.create_module(device, "pragma::output")?;
+        // Kept: a surface of another format needs one more pipeline.
+        let module = modules.acquire(device, shaders, "pragma::output", &[], Some("output"))?;
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("pragma output (group 1)"),
             entries: &[BindGroupLayoutEntry {
@@ -342,6 +353,10 @@ pub struct Renderer {
     requested: BindingBudget,
     base_limits: Option<Limits>,
     budget_warning: bool,
+    /// Limits below WebGPU's, until the first frame reports them.
+    reduced_limits: Vec<crate::ReducedLimit>,
+    /// Counts devices, from 0.
+    epoch: u64,
     features: Vec<FeatureSlot>,
     ids: IdSpace,
     pending: Queues,
@@ -589,9 +604,14 @@ impl Renderer {
                 source.to_owned(),
             ));
         }
-        let result = self
-            .pipelines
-            .reload(&self.shaders, compiler, name, source, executor);
+        let result = self.pipelines.reload(
+            &self.device,
+            &self.shaders,
+            compiler,
+            name,
+            source,
+            executor,
+        );
         if let Err(err) = &result {
             self.pipelines.diagnostic(err.clone());
         }
@@ -650,28 +670,64 @@ impl Renderer {
     /// and reported. Explicit required limits in the descriptor remain mandatory.
     ///
     /// # Errors
-    /// As [`Self::new`].
+    /// [`RenderError::UnsupportedDevice`] when the adapter has less than the renderer needs,
+    /// and as [`Self::new`].
     pub fn new_with_budget(
         adapter: &Adapter,
         desc: &RendererDescriptor<'_>,
         features: Vec<Box<dyn RenderFeature>>,
         requested: BindingBudget,
     ) -> Result<Self, RenderError> {
-        let mut limits = desc.required_limits.unwrap_or_default();
-        let budget = requested.negotiate(adapter, &mut limits);
-        let mut device = adapter.request_device_with_features(
-            &DeviceDescriptor {
-                label: desc.label,
-                required_limits: limits,
-                frames_in_flight: desc.frames_in_flight,
-                ..DeviceDescriptor::default()
-            },
-            budget.compression,
-        )?;
+        let device = crate::DeviceRequirements::renderer(adapter, desc, requested)?
+            .request(adapter, desc)?;
+        Self::from_device(device, desc, features, requested)
+    }
+
+    /// Creates a renderer on a device the application made, to share it with other users such
+    /// as a GPU solver whose buffers the renderer reads (DECISIONS.md #70). The renderer owns
+    /// the device from here on; the others reach it between frames with [`Self::device_mut`].
+    ///
+    /// Join what every user needs with [`DeviceRequirements`](crate::DeviceRequirements). Of
+    /// `desc`, `label`, `frames_in_flight` and `required_limits` are the device's already and
+    /// are ignored; [`Self::recover`] asks for `required_limits` when it creates a device.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::UnsupportedDevice`] when the device lacks what the renderer needs, and as
+    /// [`Self::new`]. The device is dropped: create the renderer before the others' resources.
+    ///
+    /// ```
+    /// use pragma_renderer_core::pragma_rhi::{BufferDescriptor, BufferUsages, Instance, InstanceDescriptor};
+    /// use pragma_renderer_core::{BindingBudget, DeviceRequirements, Renderer, RendererDescriptor};
+    ///
+    /// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+    /// let (desc, budget) = (RendererDescriptor::default(), BindingBudget::default());
+    /// let device = DeviceRequirements::renderer(&adapter, &desc, budget)?.request(&adapter, &desc)?;
+    /// let mut renderer = Renderer::from_device(device, &desc, Vec::new(), budget)?;
+    ///
+    /// // The solver's own buffer, on the same device.
+    /// let height = renderer.device_mut().create_buffer(&BufferDescriptor {
+    ///     label: Some("height"),
+    ///     size: 1024,
+    ///     usage: BufferUsages::STORAGE,
+    /// })?;
+    /// renderer.release_external_buffer(height);
+    /// renderer.device_mut().destroy_buffer(height)?;
+    /// # Ok::<(), pragma_renderer_core::RenderError>(())
+    /// ```
+    pub fn from_device(
+        mut device: Device,
+        desc: &RendererDescriptor<'_>,
+        features: Vec<Box<dyn RenderFeature>>,
+        requested: BindingBudget,
+    ) -> Result<Self, RenderError> {
+        crate::requirements::check_minimum(device.limits())?;
+        let budget = requested.negotiate(device.limits(), device.features());
         let shaders = ShaderLibrary::new();
+        let mut pipelines = crate::PipelineCache::default();
         let layouts = BindLayouts::new(&mut device)?;
         let assets = Assets::new(&mut device, &shaders)?;
-        let output = OutputPipelines::new(&mut device, &shaders, &layouts)?;
+        let output = OutputPipelines::new(&mut device, &shaders, &layouts, &mut pipelines.modules)?;
         let limits = device.limits();
         let alignment = limits
             .min_uniform_buffer_offset_alignment
@@ -684,12 +740,14 @@ impl Renderer {
         let mut renderer = Self {
             recording: None,
             replay: None,
-            pipelines: Default::default(),
+            pipelines,
             budget,
             requested,
             base_limits: desc.required_limits,
             budget_warning: budget.local_probes != requested.local_probes
                 || budget.material_extensions != requested.material_extensions,
+            reduced_limits: crate::requirements::reduced(device.limits()),
+            epoch: 0,
             features: Vec::new(),
             ids: IdSpace::new(),
             pending: Queues::default(),
@@ -729,19 +787,35 @@ impl Renderer {
         Ok(renderer)
     }
 
+    /// Runs `init`, again or for the first time: modules held from before, and those of a failed
+    /// one, are given back.
+    fn init_feature(
+        &mut self,
+        feature: &mut dyn RenderFeature,
+        name: &'static str,
+    ) -> Result<(), RenderError> {
+        let modules = &mut self.pipelines.modules;
+        modules.release_all(&mut self.device, Some(name), |_, _| true)?;
+        let mut cx = InitContext {
+            pipelines: &mut self.pipelines,
+            device: &mut self.device,
+            shaders: &mut self.shaders,
+            layouts: &self.layouts,
+            assets: &self.assets,
+            feature: name,
+        };
+        let result = guarded(|| feature.init(&mut cx));
+        if result.is_err() {
+            let modules = &mut self.pipelines.modules;
+            modules.release_all(&mut self.device, Some(name), |_, _| true)?;
+        }
+        result
+    }
+
     fn add_feature(&mut self, mut feature: Box<dyn RenderFeature>) -> Result<(), RenderError> {
         let name = feature.name();
         let criticality = feature.criticality();
-        let result = {
-            let mut cx = InitContext {
-                pipelines: &mut self.pipelines,
-                device: &mut self.device,
-                shaders: &mut self.shaders,
-                layouts: &self.layouts,
-                assets: &self.assets,
-            };
-            guarded(|| feature.init(&mut cx))
-        };
+        let result = self.init_feature(&mut *feature, name);
         let quarantine = match result {
             Ok(()) => None,
             Err(error) if criticality == Criticality::Essential => {
@@ -794,27 +868,63 @@ impl Renderer {
         let desc = RendererDescriptor {
             frames_in_flight: self.device.frames_in_flight(),
             required_limits: self.base_limits,
+            ..Default::default()
+        };
+        let device = crate::DeviceRequirements::renderer(adapter, &desc, self.requested)?
+            .request(adapter, &desc)?;
+        self.recover_with_device(device)
+    }
+
+    /// As [`Self::recover`], on a device the application made: for a device that others share,
+    /// with the joint requirements it was made with at first ([`Self::from_device`]). Whoever
+    /// else uses the device creates its resources again afterwards, through
+    /// [`Self::device_mut`]; [`Self::device_epoch`] tells that it has to.
+    ///
+    /// Features initialize here, before the others have buffers again: a feature forgets the
+    /// foreign handles it was given in `init`, and draws without them until it gets new ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::recover`], and [`RenderError::UnsupportedDevice`]. The new device is dropped,
+    /// and recovery may be tried again with another.
+    ///
+    /// ```
+    /// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+    /// use pragma_renderer_core::{BindingBudget, DeviceRequirements, Renderer, RendererDescriptor};
+    ///
+    /// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+    /// let (desc, budget) = (RendererDescriptor::default(), BindingBudget::default());
+    /// let needs = DeviceRequirements::renderer(&adapter, &desc, budget)?;
+    /// let mut renderer = Renderer::from_device(needs.request(&adapter, &desc)?, &desc, vec![], budget)?;
+    /// renderer.simulate_device_loss();
+    /// renderer.recover_with_device(needs.request(&adapter, &desc)?)?;
+    /// assert_eq!(renderer.device_epoch(), 1);
+    /// # Ok::<(), pragma_renderer_core::RenderError>(())
+    /// ```
+    pub fn recover_with_device(&mut self, device: Device) -> Result<(), RenderError> {
+        if !self.device.is_lost() {
+            return Err(RenderError::invalid("recover", "device is healthy"));
+        }
+        if device.is_lost() {
+            return Err(RhiError::DeviceLost.into());
+        }
+        let desc = RendererDescriptor {
+            required_limits: self.base_limits,
             ring_size: self
                 .ring_slots
                 .first()
                 .map_or(crate::DRAW_WINDOW, |slot| slot.capacity),
             ..Default::default()
         };
-        let mut next = Self::new_with_budget(adapter, &desc, Vec::new(), self.requested)?;
+        let mut next = Self::from_device(device, &desc, Vec::new(), self.requested)?;
+        next.epoch = self.epoch.saturating_add(1);
         next.assets.restore(&mut next.device, &self.assets)?;
         next.shaders = self.shaders.clone();
         next.picks
             .try_reserve(self.in_flight.len().saturating_add(self.picks.len()))
             .map_err(|_| RenderError::out_of_memory(self.in_flight.len()))?;
         for slot in &mut self.features {
-            let mut cx = InitContext {
-                pipelines: &mut next.pipelines,
-                device: &mut next.device,
-                shaders: &mut next.shaders,
-                layouts: &next.layouts,
-                assets: &next.assets,
-            };
-            match guarded(|| slot.feature.init(&mut cx)) {
+            match next.init_feature(&mut *slot.feature, slot.name) {
                 Ok(()) => slot.quarantine = None,
                 Err(source) if slot.criticality == Criticality::Essential => {
                     return Err(RenderError::Feature {
@@ -862,6 +972,44 @@ impl Renderer {
         &self.device
     }
 
+    /// The device, for other users of it: between frames they create their resources and submit
+    /// their work here (DECISIONS.md #70). There is one queue. What is submitted before
+    /// [`Self::render`] runs before that frame's passes and is visible to them; what is
+    /// submitted after it runs after them. Give each user only this borrow, once per frame.
+    ///
+    /// Every user destroys what it made, never what the renderer or another made, and submits
+    /// outside of `begin_frame` and `end_frame`, which are the renderer's. A `DeviceLost` here
+    /// is the renderer's too: recover it, then create the resources again.
+    pub const fn device_mut(&mut self) -> &mut Device {
+        &mut self.device
+    }
+
+    /// How many times the renderer was recovered. A user of [`Self::device_mut`] keeps the value
+    /// next to its handles: when it differs, the handles are of a lost device.
+    #[must_use]
+    pub const fn device_epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Forgets the bind groups that the graph made for a buffer it does not own
+    /// ([`GraphBinding::ExternalBuffer`]). The owner calls this right before it destroys the
+    /// buffer, which is refused while a bind group refers to it; the device then keeps the
+    /// memory until frames in flight are done with it. Groups that a feature made itself are
+    /// the feature's to destroy first.
+    pub fn release_external_buffer(&mut self, buffer: Buffer) {
+        let device = &mut self.device;
+        self.bind_groups.retain(|cached| {
+            let refers = |e: &BindGroupEntry| {
+                matches!(e.resource, BindingResource::Buffer(b) if b.buffer == buffer)
+            };
+            let forget = cached.entries.iter().any(refers);
+            if forget {
+                let _ = device.destroy_bind_group(cached.group);
+            }
+            !forget
+        });
+    }
+
     /// Snapshot of producer completions for the next [`FrameInput::with_ready_assets`].
     /// Sample once before rendering and record the mask with that input.
     #[must_use]
@@ -901,24 +1049,24 @@ impl Renderer {
     ///
     /// The error of `init` when it fails again (the feature stays quarantined).
     pub fn retry_feature(&mut self, name: &str) -> Result<bool, RenderError> {
-        let Some(slot) = self
+        let Some(index) = self
             .features
-            .iter_mut()
-            .find(|slot| slot.name == name && slot.quarantine.is_some())
+            .iter()
+            .position(|slot| slot.name == name && slot.quarantine.is_some())
         else {
             return Ok(false);
         };
-        let mut cx = InitContext {
-            pipelines: &mut self.pipelines,
-            device: &mut self.device,
-            shaders: &mut self.shaders,
-            layouts: &self.layouts,
-            assets: &self.assets,
+        // Out of the list for the call, and back in its place whatever `init` returned.
+        let mut slot = self.features.remove(index);
+        let result = {
+            let _feature = Scope::new(&self.sink, slot.name);
+            self.init_feature(&mut *slot.feature, slot.name)
         };
-        let _feature = Scope::new(&self.sink, slot.name);
-        let feature = &mut slot.feature;
-        guarded(|| feature.init(&mut cx))?;
-        slot.quarantine = None;
+        if result.is_ok() {
+            slot.quarantine = None;
+        }
+        self.features.insert(index, slot);
+        result?;
         if let Some(r) = &mut self.recording {
             r.events.push(crate::ReplayEvent::Retry(name.to_owned()));
         }
@@ -985,6 +1133,7 @@ impl Renderer {
                 presenter: Presenter::Window(surface),
                 config,
                 dirty: minimized,
+                gone: false,
             },
         )?;
         Ok(id)
@@ -1034,6 +1183,7 @@ impl Renderer {
                 presenter: Presenter::Offscreen(None),
                 config,
                 dirty: true,
+                gone: false,
             },
         )?;
         Ok(id)
@@ -1078,7 +1228,9 @@ impl Renderer {
             .read_texture(TexelCopyTextureInfo::new(offscreen.texture), size)?)
     }
 
-    /// Resizes a surface (the window's new inner size); a zero size marks it minimized.
+    /// Resizes a surface (the window's new inner size); a zero size marks it minimized, until
+    /// the next call with a size. Where the platform tells the window's size, the renderer
+    /// follows it on its own too: a missed resize costs a skipped frame, not the picture.
     ///
     /// # Errors
     ///
@@ -1101,7 +1253,8 @@ impl Renderer {
         Ok(())
     }
 
-    /// Replaces a lost surface by a new one of the same window.
+    /// Replaces a surface by a new one: of the same window, or of a living window after
+    /// [`SkipReason::WindowGone`].
     ///
     /// # Errors
     ///
@@ -1122,6 +1275,7 @@ impl Renderer {
             ));
         };
         entry.dirty = true;
+        entry.gone = false;
         Ok(std::mem::replace(old, new))
     }
 
@@ -1344,33 +1498,32 @@ impl Renderer {
         input: &FrameInput,
         report: &mut FrameReport,
     ) {
+        self.picks.clear();
         for (pick, _) in &plan.assigned {
             let Some(read) = plan.reads.iter().find(|r| r.pick.request == pick.request) else {
                 report.picks.push(unanswered(*pick, input.frame()));
                 continue;
             };
             let source = physical.get(read.texture as usize).copied().flatten();
-            let started = source.and_then(|texture| {
-                self.device
-                    .read_texture_async(
-                        TexelCopyTextureInfo {
-                            origin: Origin3d {
-                                x: read.x,
-                                y: read.y,
-                                z: 0,
-                            },
-                            ..TexelCopyTextureInfo::new(texture)
+            let started = source.map(|texture| {
+                self.device.read_texture_async(
+                    TexelCopyTextureInfo {
+                        origin: Origin3d {
+                            x: read.x,
+                            y: read.y,
+                            z: 0,
                         },
-                        Extent3d {
-                            width: 1,
-                            height: 1,
-                            depth_or_array_layers: 1,
-                        },
-                    )
-                    .ok()
+                        ..TexelCopyTextureInfo::new(texture)
+                    },
+                    Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                )
             });
             match started {
-                Some(readback) if self.in_flight.try_reserve(1).is_ok() => {
+                Some(Ok(readback)) if self.in_flight.try_reserve(1).is_ok() => {
                     self.in_flight.push(InFlightPick {
                         pick: *pick,
                         frame: input.frame(),
@@ -1378,10 +1531,16 @@ impl Renderer {
                         readback,
                     });
                 }
+                // The device reads only so many at a time (each takes a memory allocation of its
+                // own on native Vulkan): the next frame, once some of these are done.
+                Some(Err(RhiError::LimitExceeded { .. } | RhiError::OutOfMemory { .. }))
+                    if !self.in_flight.is_empty() && self.picks.try_reserve(1).is_ok() =>
+                {
+                    self.picks.push(*pick);
+                }
                 _ => report.picks.push(unanswered(*pick, input.frame())),
             }
         }
-        self.picks.clear();
     }
 
     /// Answers the picks whose readback completed.
@@ -1473,6 +1632,11 @@ impl Renderer {
                 enabled: self.budget,
             });
         }
+        if !self.reduced_limits.is_empty() {
+            report.warn(RenderWarning::LimitsReduced {
+                limits: std::mem::take(&mut self.reduced_limits),
+            });
+        }
         self.poll_picks(report);
         let mut acquired = std::mem::take(&mut self.acquired);
         let result = self.frame(pool, frame, input, report, &mut capture, &mut acquired);
@@ -1502,8 +1666,12 @@ impl Renderer {
         if let Some(record) = &mut self.recording {
             record
                 .events
-                .extend(self.surfaces.iter().map(|(id, entry)| {
-                    crate::ReplayEvent::Surface(id, entry.config.width, entry.config.height)
+                .extend(self.targets.iter().filter_map(|t| match t.target {
+                    // As the frame was prepared: acquiring may have found another size.
+                    RenderTarget::Surface(id) => {
+                        Some(crate::ReplayEvent::Surface(id, t.width, t.height))
+                    }
+                    RenderTarget::Texture(_) => None,
                 }));
             record.finish(*input, report)?;
         }
@@ -1852,6 +2020,7 @@ impl Renderer {
                     pipelines: &self.pipelines,
                     settings: &self.settings,
                     device: &mut self.device,
+                    epoch: self.epoch,
                     frame,
                     input,
                     assets: &self.assets,
@@ -1926,6 +2095,8 @@ impl Renderer {
                                 | SkipReason::Occluded
                                 | SkipReason::SurfaceLost
                                 | SkipReason::Resized
+                                | SkipReason::Minimized
+                                | SkipReason::WindowGone
                         ) =>
                     {
                         Some(*reason)
@@ -1967,24 +2138,34 @@ impl Renderer {
             let Presenter::Window(surface) = &mut entry.presenter else {
                 continue;
             };
-            if entry.dirty {
-                match self.device.configure_surface(surface, &entry.config) {
-                    Ok(()) => entry.dirty = false,
-                    Err(RhiError::Surface(error)) => {
-                        let reason = skip_reason(error);
-                        report.warn(RenderWarning::Surface {
-                            surface: id,
-                            reason,
-                        });
-                        report.surfaces.push(SurfaceOutcome {
-                            surface: id,
-                            outcome: FrameOutcome::Skipped(reason),
-                        });
-                        skipped = Some(reason);
-                        continue;
-                    }
-                    Err(error) => return Err(error.into()),
+            let mut skip = |reason, report: &mut FrameReport| {
+                report.surfaces.push(SurfaceOutcome {
+                    surface: id,
+                    outcome: FrameOutcome::Skipped(reason),
+                });
+                skipped = Some(reason);
+            };
+            if entry.gone {
+                skip(SkipReason::WindowGone, report);
+                continue;
+            }
+            if entry.dirty
+                && let Some(reason) = configure(
+                    &mut self.device,
+                    surface,
+                    &mut entry.config,
+                    &mut entry.dirty,
+                    &mut entry.gone,
+                )?
+            {
+                if reason != SkipReason::Resized && reason != SkipReason::Minimized {
+                    report.warn(RenderWarning::Surface {
+                        surface: id,
+                        reason,
+                    });
                 }
+                skip(reason, report);
+                continue;
             }
             match self.device.acquire_frame(surface) {
                 Ok(frame) => {
@@ -1994,19 +2175,30 @@ impl Renderer {
                     acquired.push((id, frame.view));
                 }
                 Err(RhiError::Surface(error)) => {
-                    let reason = skip_reason(error);
+                    let mut reason = skip_reason(error);
                     if matches!(error, SurfaceError::Outdated | SurfaceError::Lost) {
                         // Configure again now, so the next frame can acquire.
-                        entry.dirty = self
-                            .device
-                            .configure_surface(surface, &entry.config)
-                            .is_err();
+                        entry.dirty = true;
+                        let again = configure(
+                            &mut self.device,
+                            surface,
+                            &mut entry.config,
+                            &mut entry.dirty,
+                            &mut entry.gone,
+                        )?;
+                        if let Some(found @ (SkipReason::Minimized | SkipReason::WindowGone)) =
+                            again
+                        {
+                            reason = found;
+                        }
                     }
-                    report.surfaces.push(SurfaceOutcome {
-                        surface: id,
-                        outcome: FrameOutcome::Skipped(reason),
-                    });
-                    skipped = Some(reason);
+                    if entry.gone {
+                        report.warn(RenderWarning::Surface {
+                            surface: id,
+                            reason,
+                        });
+                    }
+                    skip(reason, report);
                 }
                 Err(error) => return Err(error.into()),
             }
@@ -2372,7 +2564,21 @@ impl Renderer {
             let pass = builder.passes.get(index).ok_or_else(missing)?;
             groups.clear();
             for decl in &pass.bind_groups {
-                groups.push(self.bind_group(decl.layout, &decl.entries, textures, buffers, now)?);
+                match self.bind_group(decl.layout, &decl.entries, textures, buffers, now) {
+                    Ok(group) => groups.push(group),
+                    // A feature may bind what it does not own, a solver's buffer for one, after
+                    // the owner destroyed it: that is the feature's failure, not the frame's.
+                    Err(error) => match pass.feature {
+                        Some(feature) if !error.is_device_lost() => {
+                            return Ok(Err(FeatureFailure {
+                                feature,
+                                pass: Some(pass_label(pass)),
+                                error,
+                            }));
+                        }
+                        _ => return Err(error),
+                    },
+                }
             }
         }
         // Lend owned frame inputs to the pool. Reclaim them before propagating any error.
@@ -2694,6 +2900,39 @@ fn create_offscreen(
 fn destroy_offscreen(device: &mut Device, offscreen: Offscreen) {
     let _ = device.destroy_texture_view(offscreen.view);
     let _ = device.destroy_texture(offscreen.texture);
+}
+
+/// Configures a window surface, at the window's size where the platform tells it (migration
+/// L-33). Returns why the surface cannot render in this frame, if so: also when the size
+/// changed, since the frame was prepared for the old one.
+fn configure(
+    device: &mut Device,
+    surface: &mut Surface,
+    config: &mut SurfaceConfiguration,
+    dirty: &mut bool,
+    gone: &mut bool,
+) -> Result<Option<SkipReason>, RenderError> {
+    let window = device.surface_capabilities(surface).current_size;
+    if let Some((0, _) | (_, 0)) = window {
+        // No swapchain fits it. The next frame looks again.
+        return Ok(Some(SkipReason::Minimized));
+    }
+    let resized = window.is_some_and(|size| size != (config.width, config.height));
+    if let Some((width, height)) = window {
+        (config.width, config.height) = (width, height);
+    }
+    match device.configure_surface(surface, config) {
+        Ok(()) => {
+            *dirty = false;
+            Ok(resized.then_some(SkipReason::Resized))
+        }
+        Err(RhiError::Surface(SurfaceError::Lost)) => {
+            *gone = true;
+            Ok(Some(SkipReason::WindowGone))
+        }
+        Err(RhiError::Surface(error)) => Ok(Some(skip_reason(error))),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn skip_reason(error: SurfaceError) -> SkipReason {

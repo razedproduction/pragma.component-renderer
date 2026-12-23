@@ -99,6 +99,7 @@ fn code(outcome: FrameOutcome) -> u8 {
             SkipReason::Timeout => 5,
             SkipReason::Minimized => 6,
             SkipReason::FeatureFailed => 7,
+            SkipReason::WindowGone => 8,
         },
     }
 }
@@ -113,6 +114,7 @@ fn outcome(code: u8) -> Result<FrameOutcome, RenderError> {
         5 => SkipReason::Timeout,
         6 => SkipReason::Minimized,
         7 => SkipReason::FeatureFailed,
+        8 => SkipReason::WindowGone,
         _ => return Err(invalid()),
     }))
 }

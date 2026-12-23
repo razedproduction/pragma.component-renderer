@@ -1,14 +1,23 @@
 //! Device-local pipeline recipes. Only the render thread installs completed jobs.
 
+use crate::modules::ShaderModules;
 use crate::{FrameReport, RenderError, RenderWarning, ShaderDef, ShaderLibrary};
 use pragma_rhi::{
     ColorTargetState, DepthStencilState, Device, FragmentState, MultisampleState,
     PendingRenderPipeline, PipelineLayout, PrimitiveState, RenderPipeline,
-    RenderPipelineDescriptor, VertexAttribute, VertexBufferLayout, VertexState, VertexStepMode,
-    pragma_core::tasks::Executor,
+    RenderPipelineDescriptor, ShaderModule, VertexAttribute, VertexBufferLayout, VertexState,
+    VertexStepMode, pragma_core::tasks::Executor,
 };
 #[cfg(feature = "hot-reload")]
-use {crate::shader::Compiled, pragma_rhi::pragma_core::tasks::AsyncHandle};
+use {
+    crate::shader::Compiled, pragma_rhi::ResourceKind, pragma_rhi::pragma_core::tasks::AsyncHandle,
+};
+
+/// The most pipelines a renderer registers: what `pragma_rhi` keeps alive on one device
+/// (migration L-15). The device counts those made outside of the registry too.
+const MAX_PIPELINES: usize = 8192;
+/// The most pipelines of one shader root: more is a permutation explosion (DECISIONS.md #16).
+const MAX_VARIANTS: usize = 128;
 
 /// A registered structural variant in the current renderer.
 ///
@@ -90,7 +99,7 @@ impl Recipe {
     fn start(
         &self,
         device: &mut Device,
-        lib: &ShaderLibrary,
+        module: ShaderModule,
         executor: &Executor,
     ) -> Result<PendingRenderPipeline, RenderError> {
         let buffers: Vec<_> = self
@@ -102,8 +111,7 @@ impl Recipe {
                 attributes: attrs,
             })
             .collect();
-        let module = lib.create_variant(device, &self.root, &self.defs)?;
-        let result = device.compile_render_pipeline(
+        Ok(device.compile_render_pipeline(
             &RenderPipelineDescriptor {
                 label: Some(&self.root),
                 layout: self.layout,
@@ -125,9 +133,7 @@ impl Recipe {
                     }),
             },
             executor,
-        );
-        device.destroy_shader_module(module)?;
-        Ok(result?)
+        )?)
     }
 }
 
@@ -139,6 +145,13 @@ struct Entry {
     pending: Option<PendingRenderPipeline>,
     staged: Option<RenderPipeline>,
     failed: bool,
+}
+
+impl Entry {
+    /// Whether [`PipelineCache::prewarm`] would compile it.
+    fn cold(&self) -> bool {
+        self.active.is_none() && self.pending.is_none()
+    }
 }
 
 /// A hot reload before its SPIR-V is there.
@@ -163,6 +176,7 @@ struct Compiling {
 #[derive(Debug, Default)]
 pub struct PipelineCache {
     entries: Vec<Entry>,
+    pub(crate) modules: ShaderModules,
     /// A reload whose sources are with the compiler.
     #[cfg(feature = "hot-reload")]
     compiling: Option<Compiling>,
@@ -181,7 +195,8 @@ impl PipelineCache {
             .count()
     }
 
-    /// Registers a cold variant for [`crate::Renderer::prewarm`].
+    /// Registers a cold variant for [`crate::Renderer::prewarm`]: at most 8192 in all, the
+    /// number of render pipelines a device keeps alive, and 128 of one shader root.
     ///
     /// # Errors
     /// Invalid stage combination, duplicate definitions or capacity exhausted.
@@ -195,7 +210,7 @@ impl PipelineCache {
         if let Some(i) = self.entries.iter().position(|e| e.recipe == recipe) {
             return Ok(PipelineKey(i));
         }
-        if self.entries.len() >= 4096 || self.variants(root) >= 128 {
+        if self.entries.len() >= MAX_PIPELINES || self.variants(root) >= MAX_VARIANTS {
             return Err(RenderError::invalid("pipeline", "variant budget exceeded"));
         }
         self.entries
@@ -292,26 +307,43 @@ impl PipelineCache {
         if self.reloading() {
             return Err(RenderError::invalid("pipeline", "reload in progress"));
         }
+        let mut result = Ok(());
         for key in keys {
-            let e = self
-                .entries
-                .get_mut(key.0)
-                .ok_or(RenderError::invalid("pipeline", "unknown key"))?;
-            if e.active.is_none() && e.pending.is_none() {
-                match e.recipe.start(device, lib, executor) {
-                    Ok(job) => {
-                        e.pending = Some(job);
-                        e.failed = false;
-                    }
-                    Err(err) => {
-                        e.failed = true;
-                        self.diagnostic = Some(err.clone());
-                        return Err(err);
-                    }
+            let e = match self.entries.get_mut(key.0) {
+                Some(e) if e.cold() => e,
+                Some(_) => continue,
+                None => {
+                    result = Err(RenderError::invalid("pipeline", "unknown key"));
+                    break;
+                }
+            };
+            let (root, defs) = (&e.recipe.root, &e.recipe.defs);
+            let started = self
+                .modules
+                .acquire(device, lib, root, defs, None)
+                .and_then(|module| e.recipe.start(device, module, executor));
+            match started {
+                Ok(job) => {
+                    e.pending = Some(job);
+                    e.failed = false;
+                }
+                Err(err) => {
+                    e.failed = true;
+                    self.diagnostic = Some(err.clone());
+                    result = Err(err);
+                    break;
                 }
             }
         }
-        Ok(self.progress(keys))
+        // A module stays while other pipelines of its variant are cold: a loading screen may
+        // start them over many frames.
+        let entries = &self.entries;
+        self.modules.release_all(device, None, |root, defs| {
+            !entries
+                .iter()
+                .any(|e| e.cold() && !e.failed && e.recipe.root == root && e.recipe.defs == defs)
+        })?;
+        result.map(|()| self.progress(keys))
     }
 
     fn reloading(&self) -> bool {
@@ -326,6 +358,7 @@ impl PipelineCache {
     #[cfg(feature = "hot-reload")]
     pub(crate) fn reload(
         &mut self,
+        device: &Device,
         lib: &ShaderLibrary,
         compiler: &crate::SlangCompiler,
         name: &str,
@@ -342,15 +375,24 @@ impl PipelineCache {
             .dependents(name)
             .map(|v| (v.root.clone(), v.defs.clone()))
             .collect();
-        let registered = |(root, defs): &(String, crate::shader::Defs)| {
-            self.entries
+        let dependent = |e: &&Entry| {
+            variants
                 .iter()
-                .any(|e| e.recipe.root == *root && e.recipe.defs == *defs)
+                .any(|(root, defs)| e.recipe.root == *root && e.recipe.defs == *defs)
         };
-        if !variants.iter().any(registered) {
+        let dependents = self.entries.iter().filter(dependent).count();
+        if dependents == 0 {
             return Err(RenderError::invalid(
                 "shader",
                 "no registered dependent pipelines",
+            ));
+        }
+        // Old and new are alive together until all are there.
+        let live = device.live(ResourceKind::RenderPipeline);
+        if live.saturating_add(dependents) > MAX_PIPELINES {
+            return Err(RenderError::invalid(
+                "pipeline",
+                "no room for a second version of the dependent pipelines",
             ));
         }
         let mut library = lib.clone();
@@ -397,13 +439,19 @@ impl PipelineCache {
         let mut jobs = Vec::new();
         for (root, defs) in &keys {
             // The device's validation, also for a variant without a registered pipeline.
-            let module = candidate.create_variant(device, root, defs)?;
-            device.destroy_shader_module(module)?;
-            for (i, e) in self.entries.iter().enumerate() {
-                if e.recipe.root == *root && e.recipe.defs == *defs {
-                    jobs.push((i, e.recipe.start(device, &candidate, &state.executor)?));
-                }
-            }
+            let module = self.modules.acquire(device, &candidate, root, defs, None)?;
+            let started = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.recipe.root == *root && e.recipe.defs == *defs)
+                .try_for_each(|(i, e)| {
+                    jobs.push((i, e.recipe.start(device, module, &state.executor)?));
+                    Ok::<_, RenderError>(())
+                });
+            self.modules
+                .release_all(device, None, |r, d| r == root && d == defs)?;
+            started?;
         }
         for (i, job) in jobs {
             if let Some(e) = self.entries.get_mut(i) {

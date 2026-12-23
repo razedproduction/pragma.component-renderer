@@ -316,6 +316,22 @@ impl Compiled {
     pub(crate) fn includes(&self, module: &str) -> bool {
         self.imports.iter().any(|(name, _)| name == module)
     }
+
+    pub(crate) fn create(&self, device: &mut Device) -> Result<ShaderModule, RenderError> {
+        device
+            .create_shader_module(&ShaderModuleDescriptor {
+                label: Some(&self.root),
+                source: ShaderSource::SpirV(&self.spirv),
+            })
+            .map_err(|err| match err {
+                RhiError::Shader { message, .. } => ShaderError::Rejected {
+                    root: self.root.clone(),
+                    message,
+                }
+                .into(),
+                other => other.into(),
+            })
+    }
 }
 
 /// SPIR-V words from the bytes of a file.
@@ -492,16 +508,15 @@ impl ShaderLibrary {
         name: &str,
         defs: &[(&str, ShaderDef)],
     ) -> Result<ShaderModule, RenderError> {
-        let defs = sorted_defs(defs)?;
-        self.create_variant(device, name, &defs)
+        self.variant(name, &sorted_defs(defs)?)?.create(device)
     }
 
-    pub(crate) fn create_variant(
+    /// The compiled variant of `root` with `defs`, if it matches the sources.
+    pub(crate) fn variant(
         &self,
-        device: &mut Device,
         root: &str,
         defs: &[(String, ShaderDef)],
-    ) -> Result<ShaderModule, RenderError> {
+    ) -> Result<&Compiled, RenderError> {
         if !self.contains(root) {
             return Err(ShaderError::UnknownModule(root.to_owned()).into());
         }
@@ -528,19 +543,7 @@ impl ShaderLibrary {
                 .into());
             }
         }
-        device
-            .create_shader_module(&ShaderModuleDescriptor {
-                label: Some(root),
-                source: ShaderSource::SpirV(&variant.spirv),
-            })
-            .map_err(|err| match err {
-                RhiError::Shader { message, .. } => ShaderError::Rejected {
-                    root: root.to_owned(),
-                    message,
-                }
-                .into(),
-                other => other.into(),
-            })
+        Ok(variant)
     }
 }
 
