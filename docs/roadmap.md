@@ -401,7 +401,7 @@ draw path.
 - [x] Object and material data behind the functions of `pragma.draw3d`
 - [x] Every pass within one 8-bit step of `main` on lavapipe
 - [ ] WARP jobs in CI
-- [ ] GTX 650 acceptance
+- [x] GTX 650 acceptance; the same pictures as before on WARP
 
 ### S8a implementation review — 2026-12-23
 
@@ -475,11 +475,39 @@ Another feature can use the object functions of `pragma.draw3d`, not `load_mater
 skinning: only `Scene3d` binds that data. The tool is a file of the repository, not of a crate. No
 Slang archive is pinned for macOS or ARM.
 
-**Not run:** WARP and Windows (CI), any real GPU.
+**Not run in the container:** WARP and Windows, any real GPU. See the acceptance below.
 
-**Open questions.** Should `Scene3d` offer the scene and material groups to other features before
-materials get a public type in M3? May the wire workaround go once a WARP run without it passes, or
-should it stay until DX12 leaves?
+**Questions, answered at acceptance.** `Scene3d` keeps the scene and material groups private until
+materials get a public type in M3. The wire workaround stays until DX12 leaves (V6).
+
+### S8a acceptance on Windows — 2026-12-23
+
+GTX 650, Windows 10. Reference: `c78fe15`, the last commit with WGSL shaders, on the same machine.
+
+**Found and fixed.**
+- The mip filter was wrong on every DX12 adapter: textures were darker with distance, and both
+  mip tests failed. naga 30.0.1 writes the step of a loop before its body in HLSL and evaluates a
+  texel loaded in the body again there, at the coordinate of the next turn. `average` in
+  `mips.slang` is unrolled now (at most 3 by 3 texels). Vulkan was not affected. One loop is left
+  in the shaders, the outline's; its HLSL carries values in variables and its pictures are equal.
+- Clippy failed on Windows: a `mut` in `slangc.rs` that only Unix needs.
+
+| Comparison after the fix | Images | Differ | Most pixels in one | Largest step |
+|---|---:|---:|---:|---:|
+| `pass_images`, GTX 650, Vulkan | 78 | 10 (HDR) | 3 | 0.0615 |
+| `pass_images`, WARP, DX12 | 78 | 0 | 0 | 0 |
+| `ui_path`, GTX 650 | 95 | 12 | 2 | 1 |
+| `views_pick`, GTX 650 | 189 | 28 | 3 | 1 |
+
+Picks are equal, and so are hashes on one and four workers.
+
+**Checks.** `tools/shaders.py check` gives the same bytes on Windows as on Linux. The ignored
+`slangc` tests pass, hot reload included. Format, Clippy, 172 tests, rustdoc and the audit pass;
+so do `ui_path` and quick `views_pick` on WARP, and `custom_shader` on the GTX 650.
+
+**Known before this stage, not fixed.** On WARP the scene of `pass_images` shows one material on
+every object. It does so with the WGSL shaders and with `pragma_rhi` 1.2.0 from crates.io too, and
+not on Vulkan. The cause is not known; DX12 leaves in V6.
 
 ## M3 — 3D base (0.3.0)
 

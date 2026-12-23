@@ -108,7 +108,8 @@ materials have a public type (M3).
   `pragma_view`, imports go by path (`import pragma.view;`).
 - While DX12 goes through wgpu, SPIR-V passes naga and FXC. Do not index a vector you write or a
   `column_major` matrix with a dynamic index; use `select` or a loop with a constant bound.
-  `pragma/wire.slang` shows one case.
+  `pragma/wire.slang` shows one case. Do not add up texels loaded in a loop: naga's HLSL loads them
+  again at the next turn's coordinate. Unroll with `[ForceUnroll]`, as `pragma/mips.slang`.
 
 ## Hot reload
 

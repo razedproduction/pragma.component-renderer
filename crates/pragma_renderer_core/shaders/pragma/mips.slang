@@ -17,7 +17,10 @@ uint2 target_size()
     return max(source_size() / 2u, uint2(1u));
 }
 
-// The mean of the source texels a target texel covers; odd extents cover up to three a side.
+// The mean of the source texels a target texel covers: at most three a side, for odd extents.
+//
+// Unrolled, not a loop up to `b`: naga's HLSL (DX12) writes a loop's step before its body and
+// evaluates a texel loaded in the body again there, at the coordinate of the next turn.
 float4 average(uint2 p)
 {
     uint2 s = source_size();
@@ -25,11 +28,17 @@ float4 average(uint2 p)
     uint2 a = p * s / d;
     uint2 b = (p + 1u) * s / d;
     float4 sum = float4(0.0);
-    for (uint y = a.y; y < b.y; y++)
+    [ForceUnroll]
+    for (uint y = 0u; y < 3u; y++)
     {
-        for (uint x = a.x; x < b.x; x++)
+        [ForceUnroll]
+        for (uint x = 0u; x < 3u; x++)
         {
-            sum += src.Load(int3(int(x), int(y), 0));
+            uint2 at = a + uint2(x, y);
+            if (all(at < b))
+            {
+                sum += src.Load(int3(int2(at), 0));
+            }
         }
     }
     return sum / float((b.x - a.x) * (b.y - a.y));

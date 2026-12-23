@@ -13,7 +13,7 @@ ShaderPackage::new(
             &[],
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
-                ("pragma::mips", 0x236a_c3e9_a76e_2185),
+                ("pragma::mips", 0xa7d9_cdb3_313f_ec44),
             ],
             include_bytes!("compiled/pragma.mips.spv"),
         ),

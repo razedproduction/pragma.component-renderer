@@ -279,9 +279,14 @@ impl TempDir {
         for _ in 0..64 {
             let number = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = base.join(format!("pragma-shaders-{}-{number}", std::process::id()));
-            let mut builder = fs::DirBuilder::new();
+            #[cfg(not(unix))]
+            let builder = fs::DirBuilder::new();
             #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            let builder = {
+                let mut builder = fs::DirBuilder::new();
+                std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+                builder
+            };
             // Fails when it exists, so nobody else's directory or link is ever used.
             match builder.create(&path) {
                 Ok(()) => return Ok(Self { path }),
