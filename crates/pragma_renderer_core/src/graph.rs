@@ -7,6 +7,7 @@
 
 use std::any::TypeId;
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use pragma_rhi::{
     BindGroup, BindGroupLayout, Buffer, BufferBinding, BufferUsages, CommandEncoder, ComputePass,
@@ -1519,6 +1520,14 @@ pub struct PassContext<'a> {
     pub(crate) buffers: &'a [Option<Buffer>],
     pub(crate) bind_groups: &'a [BindGroup],
     pub(crate) ring: RingBindings,
+    pub(crate) state: &'a StateCounters,
+}
+
+/// Bind groups and buffers set in a frame, counted by the passes on any thread.
+#[derive(Debug, Default)]
+pub(crate) struct StateCounters {
+    pub(crate) bind_groups: AtomicU32,
+    pub(crate) buffers: AtomicU32,
 }
 
 impl std::fmt::Debug for PassContext<'_> {
@@ -1624,6 +1633,15 @@ impl PassContext<'_> {
     #[must_use]
     pub const fn ring_buffer(&self) -> Buffer {
         self.ring.buffer
+    }
+
+    /// Adds the bind groups and the vertex and index buffers this pass has set to
+    /// [`FrameCounters`](crate::FrameCounters). Once at the end of a pass is enough.
+    pub fn count_state(&self, bind_groups: u32, buffers: u32) {
+        self.state
+            .bind_groups
+            .fetch_add(bind_groups, Ordering::Relaxed);
+        self.state.buffers.fetch_add(buffers, Ordering::Relaxed);
     }
 
     /// The frame's data of type `T`, inserted by a feature in `prepare`.

@@ -1744,7 +1744,7 @@ impl Renderer {
         }
         drop(graph_scope);
         let recording = Scope::new(&self.sink, "record");
-        match self.record(pool, frame, input, &mut compiled)? {
+        match self.record(pool, frame, input, &mut compiled, &mut report.counters)? {
             Ok(()) => {}
             Err(failure) => {
                 self.fail_feature(failure, report)?;
@@ -2470,6 +2470,7 @@ impl Renderer {
         frame: FrameInfo,
         input: &FrameInput,
         compiled: &mut Compiled,
+        counters: &mut crate::FrameCounters,
     ) -> Result<Result<(), FeatureFailure>, RenderError> {
         let graph = &mut compiled.graph;
         let now = self.frames;
@@ -2502,6 +2503,7 @@ impl Renderer {
                 textures: vec![None; builder.textures.len()],
                 buffers: vec![None; builder.buffers.len()],
                 bindings: vec![Vec::new(); graph.order_indices().len()],
+                state: Default::default(),
                 failure: Default::default(),
             });
         }
@@ -2600,6 +2602,8 @@ impl Renderer {
             .record_into(pool, resources, &mut compiled.recorded);
         let data = resources.get_mut::<RecordingFrame>().ok_or_else(missing)?;
         data.sink = None;
+        counters.bind_groups = std::mem::take(data.state.bind_groups.get_mut());
+        counters.buffers = std::mem::take(data.state.buffers.get_mut());
         self.table = std::mem::take(&mut data.table);
         self.views = std::mem::take(&mut data.views);
         self.view_offsets = std::mem::take(&mut data.offsets);
@@ -3124,6 +3128,7 @@ struct RecordingFrame {
     buffers: Vec<Option<Buffer>>,
     bindings: Vec<Vec<BindGroup>>,
     ring: RingBindings,
+    state: crate::graph::StateCounters,
     failure: std::sync::Mutex<Option<(usize, RenderError)>>,
 }
 
@@ -3155,6 +3160,7 @@ impl RecordingFrame {
                 .get(slot)
                 .ok_or(RenderError::invalid("graph", "missing bindings"))?,
             ring: self.ring,
+            state: &self.state,
         };
         record_pass(pass, &ctx, &self.textures, encoder)
     }

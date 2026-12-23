@@ -179,6 +179,11 @@ impl Budget {
                 "{name:12} {} views, {} passes, {} draws, {} triangles, GPU timestamps: {:?}",
                 c.views, c.passes, c.draws, c.triangles, self.support
             );
+            // Exact, and the same on every device: of the last frame.
+            println!(
+                "{name:12} {} instances, {} bytes uploaded, {} bind groups set, {} buffers set",
+                c.instances, c.upload_bytes, c.bind_groups, c.buffers
+            );
         }
         self.cpu.line(name, "CPU render()");
         self.submit.line(name, "  of it submit");

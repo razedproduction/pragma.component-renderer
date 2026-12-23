@@ -688,6 +688,10 @@ impl RenderFeature for UiRenderer {
                 let end = draw.first_index.saturating_add(draw.index_count);
                 rp.draw_indexed(draw.first_index..end, draw.base_vertex, 0..1);
             }
+            let sets = u32::try_from(draws.draws.len())
+                .unwrap_or(u32::MAX)
+                .saturating_mul(2);
+            ctx.count_state(sets.saturating_add(2), sets);
             Ok(())
         });
         graph.set_slot::<Output>(output);

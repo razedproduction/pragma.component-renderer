@@ -400,6 +400,10 @@ impl RenderFeature for SelectionOutline {
         if let Some((header, table)) = self.bytes.split_at_checked(HEADER as usize) {
             cx.device().write_buffer(slot.buffer, 0, header)?;
             cx.device().write_buffer(slot.buffer, TABLE_OFFSET, table)?;
+            let counters = cx.counters();
+            counters.upload_bytes = counters
+                .upload_bytes
+                .saturating_add(self.bytes.len() as u64);
         }
         cx.capture(&self.bytes);
         self.table = table;

@@ -1,14 +1,25 @@
-//! Reference measurements to compare providers and versions on one machine: a scene of many
-//! small batches, and the creation of renderers and pipelines. `views_pick --budget` measures its
-//! own scene in the same way and prints the same lines.
+//! Reference measurements to compare providers and versions on one machine: scenes that each stress
+//! one part of the data and draw path, and the creation of renderers and pipelines.
+//! `views_pick --budget` measures its own scene in the same way and prints the same lines.
 //!
 //! ```text
 //! cargo run --release -p pragma_renderer --example frame_budget -- --adapter any
 //! cargo run --release -p pragma_renderer --example frame_budget --features wgpu -- --adapter any --provider wgpu
 //! ```
 //!
-//! The scene: 40 meshes times 50 materials, each pair a batch of its own with two objects, on a
-//! 1280 by 720 offscreen surface. `--batches N` takes fewer or more materials.
+//! Every scene is on a 1280 by 720 offscreen surface, and nothing in it depends on time or chance:
+//!
+//! - `batches`: 40 meshes times 50 materials, two objects of each pair; the camera turns.
+//!   `--batches N` takes fewer or more materials.
+//! - `still`, `moving`: 10,000 static objects of 10 meshes and 10 materials over 4 km, with a
+//!   camera that stands and one that flies.
+//! - `crowd`: the same objects and flight, 1,000 of the objects move in every frame.
+//! - `churn`: the same objects and flight, 100 of them are replaced in every frame.
+//! - `materials`, `textures`: 2,000 objects with a material each, over 4 and over 500 textures.
+//! - `meshes`: 500 small meshes, 4 objects of each.
+//! - `views`: 2,500 objects in four views with flying cameras.
+//!
+//! `--scene NAME` measures only that one, `--scene pipelines` only the pipelines.
 // Measurements: small counts and placements.
 #![allow(clippy::arithmetic_side_effects, clippy::cast_precision_loss)]
 
@@ -25,12 +36,13 @@ use std::process::ExitCode;
 use adapter::Choice;
 use budget::Budget;
 use pragma_renderer::core::{
-    FrameInput, LargeTransform, LinearRgba, MaterialDesc, MeshData, RenderTarget, SurfaceDesc,
+    FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc, MaterialId,
+    MeshData, MeshId, RenderTarget, SceneCommands, SurfaceDesc,
 };
 use pragma_renderer::d3::{
-    Camera, DirectionalLight, Light, MeshInstance, Scene3d, Scene3dCommands,
+    Camera, DirectionalLight, Light, MeshInstance, MeshInstanceId, Scene3d, Scene3dCommands,
 };
-use pragma_renderer::pragma_math::{DVec3, Quat, Vec3};
+use pragma_renderer::pragma_math::{DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::Adapter;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 
@@ -108,8 +120,211 @@ fn batches(adapter: &Adapter, batches: u32) -> Res<()> {
     Ok(())
 }
 
+/// What a scene of many objects has.
+#[derive(Clone, Copy)]
+struct Crowd {
+    name: &'static str,
+    objects: u32,
+    meshes: u32,
+    materials: u32,
+    /// 0 for none.
+    textures: u32,
+    views: u32,
+    /// The camera flies over the scene.
+    fly: bool,
+    /// Objects that move, and that are replaced, in every frame.
+    moved: u32,
+    replaced: u32,
+}
+
+const PLAIN: Crowd = Crowd {
+    name: "still",
+    objects: 10_000,
+    meshes: 10,
+    materials: 10,
+    textures: 0,
+    views: 1,
+    fly: false,
+    moved: 0,
+    replaced: 0,
+};
+
+const CROWDS: [Crowd; 8] = [
+    PLAIN,
+    Crowd {
+        name: "moving",
+        fly: true,
+        ..PLAIN
+    },
+    Crowd {
+        name: "crowd",
+        fly: true,
+        moved: 1_000,
+        ..PLAIN
+    },
+    Crowd {
+        name: "churn",
+        fly: true,
+        replaced: 100,
+        ..PLAIN
+    },
+    Crowd {
+        name: "materials",
+        objects: 2_000,
+        materials: 2_000,
+        textures: 4,
+        fly: true,
+        ..PLAIN
+    },
+    Crowd {
+        name: "textures",
+        objects: 2_000,
+        materials: 2_000,
+        textures: 500,
+        fly: true,
+        ..PLAIN
+    },
+    Crowd {
+        name: "meshes",
+        objects: 2_000,
+        meshes: 500,
+        materials: 1,
+        fly: true,
+        ..PLAIN
+    },
+    Crowd {
+        name: "views",
+        objects: 2_500,
+        views: 4,
+        fly: true,
+        ..PLAIN
+    },
+];
+
+impl Crowd {
+    /// Object `i`: 40 m from the next one in rows of 100, `lift` above its place.
+    fn instance(
+        &self,
+        (meshes, materials): (&[MeshId], &[MaterialId]),
+        i: u32,
+        lift: f64,
+    ) -> Res<MeshInstance> {
+        let at = DVec3::new(
+            f64::from(i % 100) * 40.0 - 2_000.0,
+            lift,
+            f64::from(i / 100) * -40.0,
+        );
+        let mut transform = LargeTransform::from_translation(at);
+        transform.rotation = Quat::from_rotation_y(i as f32 * 0.1);
+        transform.scale = Vec3::splat(15.0);
+        // Different steps, so that the objects of a mesh have several materials.
+        let mesh = meshes.get((i % self.meshes) as usize);
+        let material = materials.get((i / 7 % self.materials) as usize);
+        let (mesh, material) = mesh.zip(material).ok_or("no content")?;
+        Ok(MeshInstance::new(*mesh, *material, transform).with_object(u64::from(i) + 1))
+    }
+
+    fn content(&self, commands: &mut SceneCommands) -> Res<(Vec<MeshId>, Vec<MaterialId>)> {
+        let mut meshes = Vec::new();
+        for i in 0..self.meshes {
+            let size = 1.0 + (i % 50) as f32 * 0.01;
+            meshes.push(commands.add_mesh(MeshData::cuboid(Vec3::new(size, 1.0, 1.0))?));
+        }
+        let mut textures = Vec::new();
+        for i in 0..self.textures {
+            let texel = [(i % 256) as u8, (i / 256 * 90) as u8, 128, 255];
+            textures.push(commands.add_texture(ImageData::new(
+                ImageFormat::Rgba8UnormSrgb,
+                4,
+                4,
+                texel.repeat(16),
+            )?));
+        }
+        let materials = (0..self.materials)
+            .map(|i| {
+                let part = |n: u32| (i * n % 17) as f32 / 17.0;
+                commands.add_material(MaterialDesc {
+                    base_color: LinearRgba::rgb(part(3), part(5), part(7)),
+                    base_color_texture: (self.textures > 0)
+                        .then(|| textures.get((i % self.textures) as usize).copied())
+                        .flatten(),
+                    ..MaterialDesc::default()
+                })
+            })
+            .collect();
+        Ok((meshes, materials))
+    }
+
+    fn measure(&self, adapter: &Adapter) -> Res<()> {
+        let (mut budget, mut renderer) =
+            Budget::start(self.name, adapter, vec![Box::new(Scene3d::new())])?;
+        let surface = renderer.add_offscreen_surface(&SurfaceDesc {
+            width: 1280,
+            height: 720,
+            ..SurfaceDesc::default()
+        })?;
+        let mut commands = renderer.commands();
+        let (meshes, materials) = self.content(&mut commands)?;
+        let content = (meshes.as_slice(), materials.as_slice());
+        let mut ids: Vec<MeshInstanceId> = Vec::new();
+        for i in 0..self.objects {
+            ids.push(commands.spawn_mesh(self.instance(content, i, 0.0)?));
+        }
+        let _ = commands.spawn_light(Light::Directional(DirectionalLight::default()));
+        let camera = |view: u32, frame: u64| {
+            let way = if self.fly { frame as f64 * 0.37 } else { 0.0 };
+            let half = |n: u32| Vec2::new((n % 2) as f32 * 0.5, (n / 2) as f32 * 0.5);
+            Camera {
+                position: DVec3::new(way, 300.0, 600.0 + way),
+                rotation: Quat::from_rotation_x(-0.3 - view as f32 * 0.05),
+                viewport: (self.views > 1)
+                    .then(|| Rect::from_min_max(half(view), half(view) + Vec2::splat(0.5))),
+                ..Camera::new(RenderTarget::Surface(surface))
+            }
+        };
+        let cameras: Vec<_> = (0..self.views)
+            .map(|view| commands.spawn_camera(camera(view, 0)))
+            .collect();
+        renderer.apply(commands)?;
+        let pool = ThreadPool::new(PoolConfig::default().with_workers(4))?;
+        let mut input = FrameInput::fixed(0, 1.0 / 60.0);
+        for frame in 0..Budget::total(adapter) {
+            let mut commands = renderer.commands();
+            for (view, id) in (0..).zip(&cameras) {
+                commands.update_camera(*id, camera(view, frame));
+            }
+            let step = u32::try_from(frame)?;
+            for n in 0..self.moved {
+                // Every tenth object, so that they are not next to each other.
+                let i = n * 10 % self.objects;
+                let moved = self.instance(content, i, f64::from(step % 50) * 0.1)?;
+                if let Some(id) = ids.get(i as usize) {
+                    commands.set_mesh_transform(*id, moved.transform);
+                }
+            }
+            for n in 0..self.replaced {
+                let i = (step * self.replaced + n) * 37 % self.objects;
+                if let Some(id) = ids.get_mut(i as usize) {
+                    commands.despawn_mesh(*id);
+                    *id = commands.spawn_mesh(self.instance(content, i, 1.0)?);
+                }
+            }
+            renderer.apply(commands)?;
+            let report = budget.render(&mut renderer, &pool, &input)?;
+            // The ring may grow in the first frames.
+            if !report.presented() || (frame > 8 && !report.warnings.is_empty()) {
+                return Err(format!("{:?} {:?}", report.outcome, report.warnings).into());
+            }
+            input = input.next(1.0 / 60.0);
+        }
+        renderer.wait_idle()?;
+        budget.print();
+        Ok(())
+    }
+}
+
 fn run() -> Res<()> {
-    let (mut gpu, mut count) = (Choice::new("null"), 2000);
+    let (mut gpu, mut count, mut scene) = (Choice::new("null"), 2000, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if gpu.accept(&arg, &mut args)? {
@@ -117,13 +332,29 @@ fn run() -> Res<()> {
         }
         match arg.as_str() {
             "--batches" => count = args.next().ok_or("--batches needs a number")?.parse()?,
+            "--scene" => scene = Some(args.next().ok_or("--scene needs a name")?),
             other => return Err(format!("unknown argument `{other}`").into()),
         }
     }
+    let wanted = |name: &str| scene.as_deref().is_none_or(|scene| scene == name);
+    if let Some(name) = &scene
+        && !["pipelines", "batches"].contains(&name.as_str())
+        && CROWDS.iter().all(|crowd| crowd.name != name)
+    {
+        return Err(format!("unknown scene `{name}`").into());
+    }
     let (_instance, adapter) = gpu.open()?;
     println!("{}", gpu.describe(&adapter));
-    pipelines::measure(&adapter)?;
-    batches(&adapter, count)
+    if wanted("pipelines") {
+        pipelines::measure(&adapter)?;
+    }
+    if wanted("batches") {
+        batches(&adapter, count)?;
+    }
+    for crowd in CROWDS.iter().filter(|crowd| wanted(crowd.name)) {
+        crowd.measure(&adapter)?;
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {

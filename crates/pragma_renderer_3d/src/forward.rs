@@ -856,6 +856,8 @@ impl RenderFeature for Scene3d {
         }
         if !bytes.is_empty() {
             cx.device().write_buffer(slot.buffer, 0, &bytes)?;
+            let counters = cx.counters();
+            counters.upload_bytes = counters.upload_bytes.saturating_add(bytes.len() as u64);
             cx.capture(&bytes);
         }
 
@@ -1158,6 +1160,10 @@ impl RenderFeature for Scene3d {
                 );
                 rp.draw_indexed(0..batch.index_count, 0, 0..batch.count);
             }
+            let sets = u32::try_from(draws.batches.len())
+                .unwrap_or(u32::MAX)
+                .saturating_mul(2);
+            ctx.count_state(sets.saturating_add(if draws.sky { 4 } else { 2 }), sets);
             if draws.sky {
                 rp.set_pipeline(sky);
                 rp.set_bind_group(0, view_group, &[view_offset]);
@@ -1229,6 +1235,10 @@ impl RenderFeature for Scene3d {
                         rp.draw_indexed(0..batch.index_count, 0, 0..batch.count);
                     }
                 }
+                let count = u32::try_from(draws.batches.len()).unwrap_or(u32::MAX);
+                let sets = count.saturating_mul(2);
+                let wire = draws.batches.iter().any(|batch| batch.wire.is_some());
+                ctx.count_state(sets.saturating_add(2), if wire { 0 } else { sets });
                 Ok(())
             });
         }
