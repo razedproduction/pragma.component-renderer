@@ -1,2 +1,7 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Shaders: the manifest and package.rs hold hashes of the sources (tools/shaders.py).
+*.slang text eol=lf
+**/shaders/manifest.json text eol=lf
+**/shaders/package.rs text eol=lf
+*.spv binary
