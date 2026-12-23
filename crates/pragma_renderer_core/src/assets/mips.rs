@@ -1,4 +1,4 @@
-//! Compute mip generation. A packed buffer also supports sRGB and R8 targets
+//! Compute mip generation (`pragma::mips`). A packed buffer also supports sRGB and R8 targets
 //! that cannot be bound as writable storage textures.
 
 use super::{ImageData, ImageFormat, RenderError, level_extent};
@@ -6,74 +6,10 @@ use pragma_rhi::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, BufferBinding, BufferBindingType,
     BufferDescriptor, BufferUsages, CommandEncoder, ComputePassDescriptor, ComputePipeline,
-    ComputePipelineDescriptor, Device, Extent3d, PipelineLayoutDescriptor, ShaderModuleDescriptor,
-    ShaderSource, ShaderStages, TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo,
-    Texture, TextureSampleType, TextureViewDescriptor, TextureViewDimension,
+    ComputePipelineDescriptor, Device, Extent3d, PipelineLayoutDescriptor, ShaderStages,
+    TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureSampleType,
+    TextureViewDescriptor, TextureViewDimension,
 };
-
-const SOURCE: &str = r"
-@group(1) @binding(0) var src: texture_2d<f32>;
-@group(1) @binding(1) var<storage, read_write> dst: array<u32>;
-
-fn size() -> vec2<u32> {return max(textureDimensions(src)/2u,vec2<u32>(1u));}
-fn average(p:vec2<u32>)->vec4<f32>{
-    let s=textureDimensions(src);
-    let d=size();
-    let a=p*s/d;
-    let b=(p+vec2<u32>(1u))*s/d;
-    var sum=vec4<f32>(0.0);
-    for(var y=a.y;y<b.y;y++){
-        for(var x=a.x;x<b.x;x++){
-            sum+=textureLoad(src,vec2<i32>(i32(x),i32(y)),0);
-        }
-    }
-    return sum/f32((b.x-a.x)*(b.y-a.y));
-}
-fn pitch(words:u32)->u32{return ((words+63u)/64u)*64u;}
-fn store_rgba(p:vec2<u32>,srgb:bool){
-    if any(p>=size()){return;}
-    var v=average(p);
-    if srgb {
-        let c=v.rgb;
-        v=vec4<f32>(select(1.055*pow(c,vec3<f32>(1.0/2.4))-0.055,12.92*c,c<=vec3<f32>(0.0031308)),v.a);
-    }
-    dst[p.y*pitch(size().x)+p.x]=pack4x8unorm(v);
-}
-@compute @workgroup_size(8,8) fn rgba(@builtin(global_invocation_id) p:vec3<u32>){store_rgba(p.xy,false);}
-@compute @workgroup_size(8,8) fn gamma(@builtin(global_invocation_id) p:vec3<u32>){store_rgba(p.xy,true);}
-// Baseline RHI validation does not enable SHADER_FLOAT16_IN_FLOAT32.
-// Convert the averaged components with ties to even, including subnormals.
-fn binary16(value:f32)->u32{
-    let bits=bitcast<u32>(value);
-    let s=(bits>>16u)&32768u;
-    let a=bits&2147483647u;
-    if a>2139095040u {return s|32256u;}
-    if a>=1199566848u {return s|31744u;}
-    if a<855638016u {return s;}
-    if a<947912704u {
-        let shift=126u-(a>>23u);
-        let m=(a&8388607u)|8388608u;
-        let bias=(1u<<(shift-1u))-1u+((m>>shift)&1u);
-        return s|((m+bias)>>shift);
-    }
-    return s|((a-939524096u+4095u+((a>>13u)&1u))>>13u);
-}
-@compute @workgroup_size(8,8) fn hdr(@builtin(global_invocation_id) p:vec3<u32>){
-    if any(p.xy>=size()){return;}
-    let v=average(p.xy);
-    let i=p.y*pitch(size().x*2u)+p.x*2u;
-    dst[i]=binary16(v.x)|(binary16(v.y)<<16u);
-    dst[i+1u]=binary16(v.z)|(binary16(v.w)<<16u);
-}
-@compute @workgroup_size(8,8) fn mask(@builtin(global_invocation_id) p:vec3<u32>){
-    if p.x*4u>=size().x || p.y>=size().y{return;}
-    var v=vec4<f32>(0.0);
-    for(var i=0u;i<4u;i++){
-        v[i]=average(vec2<u32>(min(p.x*4u+i,size().x-1u),p.y)).x;
-    }
-    dst[p.y*pitch((size().x+3u)/4u)+p.x]=pack4x8unorm(v);
-}
-";
 
 #[derive(Debug)]
 pub(super) struct Generator {
@@ -86,7 +22,10 @@ pub(super) struct Generator {
 }
 
 impl Generator {
-    pub(super) fn new(device: &mut Device) -> Result<Self, RenderError> {
+    pub(super) fn new(
+        device: &mut Device,
+        shaders: &crate::ShaderLibrary,
+    ) -> Result<Self, RenderError> {
         let label = Some("generate mips");
         let blank = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label,
@@ -126,10 +65,7 @@ impl Generator {
             label,
             bind_group_layouts: &[blank, layout],
         })?;
-        let module = device.create_shader_module(&ShaderModuleDescriptor {
-            label,
-            source: ShaderSource::Wgsl(SOURCE),
-        })?;
+        let module = shaders.create_module(device, "pragma::mips")?;
         let mut make = |entry| {
             device.create_compute_pipeline(&ComputePipelineDescriptor {
                 label,
@@ -283,7 +219,7 @@ fn gpu_mips_preserve_uniform_texels_on_odd_extents() -> Result<(), RenderError> 
             continue;
         }
         let mut device = adapter.request_device(&DeviceDescriptor::default())?;
-        let generator = Generator::new(&mut device)?;
+        let generator = Generator::new(&mut device, &crate::ShaderLibrary::new())?;
         for (format, pixel) in [
             (ImageFormat::R8Unorm, &[123u8][..]),
             (ImageFormat::Rgba8Unorm, &[1, 2, 3, 255][..]),
@@ -328,6 +264,133 @@ fn gpu_mips_preserve_uniform_texels_on_odd_extents() -> Result<(), RenderError> 
             )?;
             assert_eq!(last, pixel, "{:?} {format:?}", adapter.info());
             device.destroy_texture(texture)?;
+        }
+    }
+    Ok(())
+}
+
+/// The first level against the same box filter computed here: noise, odd and even extents, every
+/// format. 8-bit values may differ by the one step that rounding a half allows; `f16` by one ulp.
+#[test]
+fn gpu_mips_match_a_box_filter() -> Result<(), RenderError> {
+    use pragma_rhi::{
+        Backend, DeviceDescriptor, Instance, InstanceDescriptor, TextureDescriptor, TextureUsages,
+    };
+    let encode = |v: f64| {
+        if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    let decode = |v: f64| {
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    for adapter in Instance::new(&InstanceDescriptor::default()).adapters() {
+        if adapter.info().backend == Backend::Null {
+            continue;
+        }
+        let mut device = adapter.request_device(&DeviceDescriptor::default())?;
+        let generator = Generator::new(&mut device, &crate::ShaderLibrary::new())?;
+        for (format, channels) in [
+            (ImageFormat::R8Unorm, 1usize),
+            (ImageFormat::Rgba8Unorm, 4),
+            (ImageFormat::Rgba8UnormSrgb, 4),
+            (ImageFormat::Rgba16Float, 4),
+        ] {
+            for (width, height) in [(5u32, 3u32), (16, 8), (37, 11), (1, 9)] {
+                let (w, h) = (width as usize, height as usize);
+                let mut seed = 1u32;
+                let texels: Vec<u8> = (0..w * h * channels)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        (seed >> 24) as u8
+                    })
+                    .collect();
+                let hdr = format == ImageFormat::Rgba16Float;
+                let bytes = if hdr {
+                    let halves = texels
+                        .iter()
+                        .map(|&t| half::f16::from_f32(f32::from(t) / 8.0));
+                    halves.flat_map(half::f16::to_le_bytes).collect()
+                } else {
+                    texels.clone()
+                };
+                let data = ImageData::new(format, width, height, bytes)?;
+                let texture = device.create_texture(&TextureDescriptor {
+                    size: Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    format: format.texture_format(),
+                    mip_level_count: 2,
+                    usage: TextureUsages::COPY_SRC
+                        | TextureUsages::COPY_DST
+                        | TextureUsages::TEXTURE_BINDING,
+                    ..Default::default()
+                })?;
+                device.upload_texture(
+                    TexelCopyTextureInfo::new(texture),
+                    data.bytes(),
+                    TexelCopyBufferLayout::default(),
+                    Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                )?;
+                generator.generate(&mut device, texture, &data, 2)?;
+                let (mw, mh) = ((w / 2).max(1), (h / 2).max(1));
+                let level = device.read_texture(
+                    TexelCopyTextureInfo {
+                        mip_level: 1,
+                        ..TexelCopyTextureInfo::new(texture)
+                    },
+                    Extent3d {
+                        width: mw as u32,
+                        height: mh as u32,
+                        depth_or_array_layers: 1,
+                    },
+                )?;
+                device.destroy_texture(texture)?;
+                for (i, c) in (0..mw * mh).flat_map(|i| (0..channels).map(move |c| (i, c))) {
+                    let (x, y) = (i % mw, i / mw);
+                    let srgb = format == ImageFormat::Rgba8UnormSrgb && c < 3;
+                    let mut sum = 0.0;
+                    let mut count = 0.0;
+                    for sy in y * h / mh..(y + 1) * h / mh {
+                        for sx in x * w / mw..(x + 1) * w / mw {
+                            let texel = f64::from(texels[(sy * w + sx) * channels + c]);
+                            sum += match (hdr, srgb) {
+                                (true, _) => texel / 8.0,
+                                (_, true) => decode(texel / 255.0),
+                                _ => texel / 255.0,
+                            };
+                            count += 1.0;
+                        }
+                    }
+                    let mean = sum / count;
+                    let at = i * channels + c;
+                    let (got, want) = if hdr {
+                        let bits = [level[at * 2], level[at * 2 + 1]];
+                        let want = half::f16::from_f64(mean).to_bits();
+                        (i64::from(u16::from_le_bytes(bits)), i64::from(want))
+                    } else {
+                        let value = if srgb { encode(mean) } else { mean };
+                        (i64::from(level[at]), (value * 255.0).round() as i64)
+                    };
+                    assert!(
+                        (got - want).abs() <= 1,
+                        "{:?} {format:?} {w}x{h} texel {x},{y} channel {c}: {got}, not {want}",
+                        adapter.info()
+                    );
+                }
+            }
         }
     }
     Ok(())

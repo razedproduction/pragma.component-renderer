@@ -7,6 +7,8 @@ use pragma_rhi::{
     RenderPipelineDescriptor, VertexAttribute, VertexBufferLayout, VertexState, VertexStepMode,
     pragma_core::tasks::Executor,
 };
+#[cfg(feature = "hot-reload")]
+use {crate::shader::Compiled, pragma_rhi::pragma_core::tasks::AsyncHandle};
 
 /// A registered structural variant in the current renderer.
 ///
@@ -61,20 +63,12 @@ impl Recipe {
         {
             return Err(RenderError::invalid(
                 "pipeline",
-                "combine shader stages in one WGSL root",
+                "combine shader stages in one module",
             ));
-        }
-        let mut definitions: Vec<_> = defs.iter().map(|&(n, v)| (n.to_owned(), v)).collect();
-        definitions.sort_by(|a, b| a.0.cmp(&b.0));
-        if definitions
-            .windows(2)
-            .any(|p| matches!(p,[a,b] if a.0==b.0))
-        {
-            return Err(RenderError::invalid("pipeline", "duplicate definition"));
         }
         Ok(Self {
             root: root.to_owned(),
-            defs: definitions,
+            defs: crate::shader::sorted_defs(defs)?,
             layout: desc.layout,
             vertex: desc.vertex.entry_point.map(str::to_owned),
             buffers: desc
@@ -93,10 +87,6 @@ impl Recipe {
         })
     }
 
-    fn defs(&self) -> Vec<(&str, ShaderDef)> {
-        self.defs.iter().map(|(n, v)| (n.as_str(), *v)).collect()
-    }
-
     fn start(
         &self,
         device: &mut Device,
@@ -112,7 +102,7 @@ impl Recipe {
                 attributes: attrs,
             })
             .collect();
-        let module = lib.create_module_with(device, &self.root, &self.defs())?;
+        let module = lib.create_variant(device, &self.root, &self.defs)?;
         let result = device.compile_render_pipeline(
             &RenderPipelineDescriptor {
                 label: Some(&self.root),
@@ -151,6 +141,16 @@ struct Entry {
     failed: bool,
 }
 
+/// A hot reload before its SPIR-V is there.
+#[cfg(feature = "hot-reload")]
+#[derive(Debug)]
+struct Compiling {
+    /// The library with the new source; its dependents are still the old SPIR-V.
+    library: ShaderLibrary,
+    job: AsyncHandle<Result<Vec<Compiled>, crate::ShaderError>>,
+    executor: Executor,
+}
+
 /// Render pipelines owned by a renderer. Register recipes during feature initialization.
 /// Both stages must use the named module. Do not destroy returned handles.
 ///
@@ -163,6 +163,10 @@ struct Entry {
 #[derive(Debug, Default)]
 pub struct PipelineCache {
     entries: Vec<Entry>,
+    /// A reload whose sources are with the compiler.
+    #[cfg(feature = "hot-reload")]
+    compiling: Option<Compiling>,
+    /// A reload whose pipelines are being built.
     candidate: Option<ShaderLibrary>,
     diagnostic: Option<RenderError>,
 }
@@ -219,7 +223,21 @@ impl PipelineCache {
         root: &str,
         desc: &RenderPipelineDescriptor<'_>,
     ) -> Result<RenderPipeline, RenderError> {
-        let key = self.register(root, &[], desc)?;
+        self.startup_with(device, root, &[], desc)
+    }
+
+    /// As [`Self::startup`], for the variant of `root` with `defs`.
+    ///
+    /// # Errors
+    /// Registration or device validation failed.
+    pub fn startup_with(
+        &mut self,
+        device: &mut Device,
+        root: &str,
+        defs: &[(&str, ShaderDef)],
+        desc: &RenderPipelineDescriptor<'_>,
+    ) -> Result<RenderPipeline, RenderError> {
+        let key = self.register(root, defs, desc)?;
         let entry = self
             .entries
             .get_mut(key.0)
@@ -271,7 +289,7 @@ impl PipelineCache {
         keys: &[PipelineKey],
         executor: &Executor,
     ) -> Result<PrewarmProgress, RenderError> {
-        if self.candidate.is_some() {
+        if self.reloading() {
             return Err(RenderError::invalid("pipeline", "reload in progress"));
         }
         for key in keys {
@@ -296,36 +314,96 @@ impl PipelineCache {
         Ok(self.progress(keys))
     }
 
+    fn reloading(&self) -> bool {
+        #[cfg(feature = "hot-reload")]
+        if self.compiling.is_some() {
+            return true;
+        }
+        self.candidate.is_some()
+    }
+
+    /// Sends the new source of `name` and the variants that depend on it to the compiler.
+    #[cfg(feature = "hot-reload")]
     pub(crate) fn reload(
         &mut self,
-        device: &mut Device,
         lib: &ShaderLibrary,
+        compiler: &crate::SlangCompiler,
         name: &str,
         source: &str,
         executor: &Executor,
     ) -> Result<(), RenderError> {
-        if self.candidate.is_some() || self.entries.iter().any(|e| e.pending.is_some()) {
+        if self.reloading() || self.entries.iter().any(|e| e.pending.is_some()) {
             return Err(RenderError::invalid("pipeline", "compilation in progress"));
         }
         if !lib.contains(name) {
-            return Err(RenderError::invalid("shader", "unknown module"));
+            return Err(crate::ShaderError::UnknownModule(name.to_owned()).into());
         }
-        let mut candidate = lib.clone();
-        candidate.override_module(name, source)?;
-        let mut jobs = Vec::new();
-        for (i, e) in self.entries.iter().enumerate() {
-            let composed = lib.compose_with(&e.recipe.root, &e.recipe.defs())?;
-            if !composed.map().includes(name) {
-                continue;
-            }
-            let job = e.recipe.start(device, &candidate, executor)?;
-            jobs.push((i, job));
-        }
-        if jobs.is_empty() {
+        let variants: Vec<_> = lib
+            .dependents(name)
+            .map(|v| (v.root.clone(), v.defs.clone()))
+            .collect();
+        let registered = |(root, defs): &(String, crate::shader::Defs)| {
+            self.entries
+                .iter()
+                .any(|e| e.recipe.root == *root && e.recipe.defs == *defs)
+        };
+        if !variants.iter().any(registered) {
             return Err(RenderError::invalid(
                 "shader",
                 "no registered dependent pipelines",
             ));
+        }
+        let mut library = lib.clone();
+        library.override_module(name, source);
+        let job = executor.unblock({
+            let (compiler, library) = (compiler.clone(), library.clone());
+            move || compiler.compile(&library, &variants)
+        });
+        self.compiling = Some(Compiling {
+            library,
+            job,
+            executor: executor.clone(),
+        });
+        Ok(())
+    }
+
+    /// Takes the compiler's result, when it is there or `wait` asks to block for it, and starts
+    /// the dependent pipelines.
+    #[cfg(feature = "hot-reload")]
+    fn compiled(&mut self, device: &mut Device, wait: bool) -> Result<(), RenderError> {
+        let Some(mut state) = self.compiling.take() else {
+            return Ok(());
+        };
+        let result = if wait {
+            state.job.wait()
+        } else {
+            match state.job.poll_ready() {
+                Some(result) => result,
+                None => {
+                    self.compiling = Some(state);
+                    return Ok(());
+                }
+            }
+        };
+        let compiled = result.map_err(|e| crate::ShaderError::CompilerFailed {
+            reason: e.to_string(),
+        })??;
+        let mut candidate = state.library;
+        let keys: Vec<_> = compiled
+            .iter()
+            .map(|c| (c.root.clone(), c.defs.clone()))
+            .collect();
+        candidate.install(compiled);
+        let mut jobs = Vec::new();
+        for (root, defs) in &keys {
+            // The device's validation, also for a variant without a registered pipeline.
+            let module = candidate.create_variant(device, root, defs)?;
+            device.destroy_shader_module(module)?;
+            for (i, e) in self.entries.iter().enumerate() {
+                if e.recipe.root == *root && e.recipe.defs == *defs {
+                    jobs.push((i, e.recipe.start(device, &candidate, &state.executor)?));
+                }
+            }
         }
         for (i, job) in jobs {
             if let Some(e) = self.entries.get_mut(i) {
@@ -346,6 +424,13 @@ impl PipelineCache {
     ) -> Result<(), RenderError> {
         if let Some(error) = self.diagnostic.take() {
             report.warn(RenderWarning::PipelineFailed { error });
+        }
+        // A replay waits: the frame of the recorded pipeline events must find the jobs started.
+        #[cfg(feature = "hot-reload")]
+        match self.compiled(device, replay.is_some()) {
+            Ok(()) => {}
+            Err(error) if error.is_device_lost() => return Err(error),
+            Err(error) => report.warn(RenderWarning::PipelineFailed { error }),
         }
         let mut rollback = false;
         let mut recording = recording;
@@ -417,6 +502,7 @@ impl PipelineCache {
         Ok(())
     }
 
+    #[cfg(feature = "hot-reload")]
     pub(crate) fn diagnostic(&mut self, error: RenderError) {
         self.diagnostic = Some(error);
     }

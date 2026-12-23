@@ -49,7 +49,7 @@ pub enum RenderError {
     /// Asset data failed validation.
     #[error(transparent)]
     Asset(#[from] AssetError),
-    /// A WGSL module failed to compose or to compile.
+    /// A shader is not available, or its hot reload failed.
     #[error(transparent)]
     Shader(#[from] ShaderError),
     /// An essential feature failed; optional features are quarantined instead

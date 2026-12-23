@@ -1,0 +1,78 @@
+{
+  "compiler": {
+    "name": "slangc",
+    "version": "2026.24.2"
+  },
+  "arguments": [
+    "-target",
+    "spirv",
+    "-profile",
+    "spirv_1_5",
+    "-fvk-use-entrypoint-name",
+    "-warnings-as-errors",
+    "all"
+  ],
+  "modules": [
+    {
+      "name": "test::color",
+      "path": "test/color.slang",
+      "sha256": "6afd2187cdd5ec288d0ef87faf8e1b8568e84bff86fd4860ac02dc223177c2f1"
+    },
+    {
+      "name": "test::ids",
+      "path": "test/ids.slang",
+      "sha256": "777a60b702578e4a74523c70605e48a1c9f8b921e8ff07a7ba92c573ab67ff19"
+    },
+    {
+      "name": "test::surface",
+      "path": "test/surface.slang",
+      "sha256": "3c9a0623505c410b787ae6fc949f0135778931b237642edb5999aec5d6bbf5db"
+    }
+  ],
+  "variants": [
+    {
+      "root": "test::ids",
+      "defs": {},
+      "modules": [
+        "test::ids"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/test.ids.spv",
+      "sha256": "050a1a04558cc876777a1c0f42b4941e22bd4c015e67130ed6b09a0c9accb911"
+    },
+    {
+      "root": "test::surface",
+      "defs": {},
+      "modules": [
+        "test::color",
+        "test::surface"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/test.surface.spv",
+      "sha256": "3839a76d98c8e3047d88f0ff7f7f5fea9605e69dd224000b65384123311e9368"
+    },
+    {
+      "root": "test::surface",
+      "defs": {
+        "SAMPLES": 4,
+        "SKIN": true
+      },
+      "modules": [
+        "test::color",
+        "test::surface"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/test.surface-SAMPLES_4-SKIN_1.spv",
+      "sha256": "33aa401c36aacd69de7454641e4f452cc6ffa5af5ba66a5e73f5155073492927"
+    }
+  ]
+}

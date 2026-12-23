@@ -198,94 +198,6 @@ const CIRCLE_POINTS: usize = CIRCLE_SEGMENTS as usize + 1;
 /// The grid's data in group 3.
 const GRID_SIZE: u32 = 64;
 
-const LINES_MODULE: &str = "#import pragma::view
-
-struct LineOut {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) color: vec4<f32>,
-}
-
-@vertex
-fn vs(@location(0) position: vec3<f32>, @location(1) color: vec4<f32>) -> LineOut {
-    var out: LineOut;
-    out.clip = view.view_proj * vec4<f32>(position, 1.0);
-    out.color = color;
-    return out;
-}
-
-@fragment
-fn fs(in: LineOut) -> @location(0) vec4<f32> {
-    // Display-referred: undo the exposure the output pass applies.
-    return vec4<f32>(in.color.rgb / max(view.exposure, 1e-20), in.color.a);
-}
-";
-
-const GRID_MODULE: &str = "#import pragma::view
-#import pragma::fullscreen
-
-struct Grid {
-    // The minor and major colors.
-    color: vec4<f32>,
-    major_color: vec4<f32>,
-    // x: plane height relative to the camera; y: cell; z: major cell; w: fade distance.
-    params: vec4<f32>,
-    // xy: the camera's x and z modulo the major cell, so lines stay exact far from the origin.
-    offset: vec4<f32>,
-}
-
-@group(3) @binding(0) var<storage, read> grid: Grid;
-
-struct GridOut {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) ndc: vec2<f32>,
-}
-
-struct GridFragment {
-    @location(0) color: vec4<f32>,
-    @builtin(frag_depth) depth: f32,
-}
-
-@vertex
-fn vs(@builtin(vertex_index) vertex: u32) -> GridOut {
-    var out: GridOut;
-    out.clip = fullscreen_position(vertex);
-    out.ndc = out.clip.xy;
-    return out;
-}
-
-fn lines(coord: vec2<f32>) -> f32 {
-    let width = max(fwidth(coord), vec2<f32>(1e-6));
-    let distance = abs(fract(coord - 0.5) - 0.5) / width;
-    return 1.0 - min(min(distance.x, distance.y), 1.0);
-}
-
-@fragment
-fn fs(in: GridOut) -> GridFragment {
-    let near = view.inverse_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
-    let direction = normalize(near.xyz / near.w);
-    let height = grid.params.x;
-    let t = height / direction.y;
-    var out: GridFragment;
-    if (!(t > 0.0) || abs(direction.y) < 1e-6) {
-        discard;
-    }
-    let hit = direction * t;
-    let world = hit.xz + grid.offset.xy;
-    let minor = lines(world / grid.params.y);
-    let major = lines(world / grid.params.z);
-    let fade = 1.0 - smoothstep(grid.params.w * 0.5, grid.params.w, length(hit.xz));
-    var color = mix(grid.color, grid.major_color, major);
-    color.a = color.a * max(minor, major) * fade;
-    if (color.a <= 0.001) {
-        discard;
-    }
-    let clip = view.view_proj * vec4<f32>(hit, 1.0);
-    out.depth = clip.z / clip.w;
-    out.color = vec4<f32>(color.rgb / max(view.exposure, 1e-20), color.a);
-    return out;
-}
-";
-
 #[derive(Debug, Clone, Copy)]
 struct DebugPipelines {
     lines_depth: RenderPipeline,
@@ -404,13 +316,11 @@ impl RenderFeature for DebugLines {
     }
 
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
-        cx.shaders()
-            .add_module("pragma::debug_lines", LINES_MODULE)?;
-        cx.shaders().add_module("pragma::grid", GRID_MODULE)?;
+        cx.shaders().add_package(&crate::SHADERS)?;
         let lines = cx.shader_module("pragma::debug_lines")?;
         let grid_module = cx.shader_module("pragma::grid")?;
         let layouts = *cx.layouts();
-        let device = cx.device();
+        let (device, cache) = cx.pipeline_parts();
         let lines_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("debug lines"),
             bind_group_layouts: &[layouts.view],
@@ -449,46 +359,54 @@ impl RenderFeature for DebugLines {
         }];
         let targets = [Some(blend_target())];
         let mut line_pipeline = |label: &'static str, compare: CompareFunction| {
-            device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(label),
-                layout: lines_layout,
-                vertex: VertexState {
-                    module: lines,
-                    entry_point: Some("vs"),
-                    buffers: &buffers,
+            cache.startup(
+                device,
+                "pragma::debug_lines",
+                &RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: lines_layout,
+                    vertex: VertexState {
+                        module: lines,
+                        entry_point: Some("vs"),
+                        buffers: &buffers,
+                    },
+                    primitive: PrimitiveState {
+                        topology: PrimitiveTopology::LineList,
+                        ..PrimitiveState::default()
+                    },
+                    depth_stencil: Some(depth(false, compare)),
+                    multisample: MultisampleState::default(),
+                    fragment: Some(FragmentState {
+                        module: lines,
+                        entry_point: Some("fs"),
+                        targets: &targets,
+                    }),
                 },
-                primitive: PrimitiveState {
-                    topology: PrimitiveTopology::LineList,
-                    ..PrimitiveState::default()
-                },
-                depth_stencil: Some(depth(false, compare)),
-                multisample: MultisampleState::default(),
-                fragment: Some(FragmentState {
-                    module: lines,
-                    entry_point: Some("fs"),
-                    targets: &targets,
-                }),
-            })
+            )
         };
         let lines_depth = line_pipeline("debug lines", CompareFunction::GreaterEqual)?;
         let lines_overlay = line_pipeline("debug lines (overlay)", CompareFunction::Always)?;
-        let grid = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("debug grid"),
-            layout: grid_layout,
-            vertex: VertexState {
-                module: grid_module,
-                entry_point: Some("vs"),
-                buffers: &[],
+        let grid = cache.startup(
+            device,
+            "pragma::grid",
+            &RenderPipelineDescriptor {
+                label: Some("debug grid"),
+                layout: grid_layout,
+                vertex: VertexState {
+                    module: grid_module,
+                    entry_point: Some("vs"),
+                    buffers: &[],
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(depth(false, CompareFunction::GreaterEqual)),
+                multisample: MultisampleState::default(),
+                fragment: Some(FragmentState {
+                    module: grid_module,
+                    entry_point: Some("fs"),
+                    targets: &targets,
+                }),
             },
-            primitive: PrimitiveState::default(),
-            depth_stencil: Some(depth(false, CompareFunction::GreaterEqual)),
-            multisample: MultisampleState::default(),
-            fragment: Some(FragmentState {
-                module: grid_module,
-                entry_point: Some("fs"),
-                targets: &targets,
-            }),
-        })?;
+        )?;
         self.pipelines = Some(DebugPipelines {
             lines_depth,
             lines_overlay,
@@ -511,7 +429,12 @@ impl RenderFeature for DebugLines {
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         let mut frame = cx.table().remove::<DebugFrame>().unwrap_or_default();
         frame.views.clear();
-        frame.pipelines = self.pipelines;
+        frame.pipelines = self.pipelines.map(|p| DebugPipelines {
+            lines_depth: cx.current_pipeline(p.lines_depth),
+            lines_overlay: cx.current_pipeline(p.lines_overlay),
+            grid: cx.current_pipeline(p.grid),
+            ..p
+        });
         self.views.clear();
         let grid = self.shapes.iter().rev().find_map(|d| match d.shape {
             DebugShape::Grid(grid) => Some(grid),

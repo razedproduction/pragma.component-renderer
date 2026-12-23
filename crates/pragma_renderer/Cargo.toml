@@ -22,6 +22,8 @@ default = ["3d", "2d", "post", "vfx"]
 post = ["dep:pragma_renderer_post"]
 # Particles, trails, distortion.
 vfx = ["dep:pragma_renderer_vfx"]
+# Development only: shaders replaced at run time with a developer's `slangc` (DECISIONS.md #67).
+hot-reload = ["pragma_renderer_core/hot-reload"]
 
 [dependencies]
 pragma_renderer_core = { workspace = true }

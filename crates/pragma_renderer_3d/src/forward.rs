@@ -15,14 +15,15 @@ use pragma_renderer_core::pragma_rhi::{
 };
 use pragma_renderer_core::{
     ByteWriter, ColorLoad, Criticality, DRAW_WINDOW, DepthLoad, ExtractContext, GpuMesh,
-    GraphBinding, IdTable, InitContext, LinearRgba, MaterialId, OBJECT_ID_FORMAT, ObjectId,
-    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RingUse, SCENE_COLOR_FORMAT,
-    SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, SceneObjectIds, ViewDesc, ViewIndex,
+    GraphBinding, IdTable, InitContext, LinearRgba, MaterialDesc, MaterialId, OBJECT_ID_FORMAT,
+    ObjectId, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RingUse,
+    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, SceneObjectIds, ViewDesc,
+    ViewIndex,
 };
 
 use crate::scene::{
-    Background, Camera, CameraId, Command3d, DebugView, Environment, Light, LightId, MeshInstance,
-    MeshInstanceId,
+    Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Light,
+    LightId, MeshInstance, MeshInstanceId, Sky,
 };
 
 /// Bytes of one instance in the ring: the camera-relative model matrix and the normal matrix.
@@ -33,319 +34,8 @@ const SCENE_STRIDE: u64 = 256;
 const SCENE_SIZE: u64 = 96;
 /// The material uniform's size.
 const MATERIAL_SIZE: u64 = 48;
-
-const SCENE_MODULE: &str = "// The 3D scene's uniform, bind group 1 (DECISIONS.md #17).
-struct Scene {
-    // xyz: the direction the light travels; w: 1 when there is a light.
-    light_direction: vec4<f32>,
-    // Color times illuminance (lux).
-    light_illuminance: vec4<f32>,
-    // The sky in nits.
-    sky_zenith: vec4<f32>,
-    sky_horizon: vec4<f32>,
-    sky_ground: vec4<f32>,
-    // w: 1 when the background is the sky.
-    background: vec4<f32>,
-}
-
-@group(1) @binding(0) var<uniform> scene: Scene;
-
-fn sky_radiance(direction: vec3<f32>) -> vec3<f32> {
-    let up = direction.y;
-    if (up >= 0.0) {
-        return mix(scene.sky_horizon.rgb, scene.sky_zenith.rgb, sqrt(up));
-    }
-    return mix(scene.sky_horizon.rgb, scene.sky_ground.rgb, sqrt(-up));
-}
-";
-
-// Two matrix-sized records per instance, followed by tightly packed joint matrices.
-// The last column of the second record carries the object index and palette base.
-const DRAW_MODULE: &str = "
-@group(3) @binding(0) var<storage, read> records: array<mat4x4<f32>>;
-
-fn direction(encoded: vec2<f32>) -> vec3<f32> {
-    let z = 1.0 - abs(encoded.x) - abs(encoded.y);
-    let xy = select(encoded, (vec2<f32>(1.0)-abs(encoded.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), encoded >= vec2<f32>(0.0)), z < 0.0);
-    return normalize(vec3<f32>(xy,z));
-}
-fn local_position(instance:u32, packed:vec3<f32>) -> vec3<f32> {
-    let a=records[2u*instance];
-    let b=records[2u*instance+1u];
-    let lo=vec3<f32>(a[0].w,a[1].w,a[2].w);
-    let hi=vec3<f32>(b[0].w,b[1].w,b[2].w);
-    return lo+packed*(hi-lo);
-}
-
-fn skin(base: u32, j: vec4<u32>, w: vec4<f32>) -> mat4x4<f32> {
-    return records[base+j.x]*w.x + records[base+j.y]*w.y
-         + records[base+j.z]*w.z + records[base+j.w]*w.w;
-}
-";
-
-// Pull the indexed position by corner so shared vertices have distinct barycentrics.
-const WIRE_MODULE: &str = "#import pragma::view
-#import pragma::draw3d
-@group(2) @binding(0) var<storage, read> vertices: array<u32>;
-@group(2) @binding(1) var<storage, read> indices: array<u32>;
-struct Wire {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) @interpolate(perspective) bary: vec3<f32>,
-}
-@vertex fn vs(@builtin(vertex_index) corner:u32,@builtin(instance_index) instance:u32)->Wire {
-    let base = bitcast<u32>(records[2u*instance+1u][3].y);
-    let compact=records[2u*instance][3].w == 1.0;
-    let words=select(7u,5u,compact);
-    let i = indices[corner] * (words+select(0u,3u,base!=0u));
-    var p=vec4<f32>(bitcast<vec3<f32>>(vec3<u32>(vertices[i],vertices[i+1u],vertices[i+2u])),1.0);
-    if compact {
-        p=vec4<f32>(unpack2x16unorm(vertices[i]),unpack2x16unorm(vertices[i+1u]).x,1.0);
-        if base!=0u { p=vec4<f32>(local_position(instance,p.xyz),1.0); }
-    }
-    if base != 0u {
-        let q = vertices[i+words];
-        let j = vec4<u32>(q,q>>8u,q>>16u,q>>24u)&vec4<u32>(255u);
-        let w = vec4<f32>(unpack2x16unorm(vertices[i+words+1u]),unpack2x16unorm(vertices[i+words+2u]));
-        p = vec4<f32>((skin(base, j, w) * p).xyz, 1.0);
-    }
-    let relative = records[2u*instance] * p;
-    var out:Wire;
-    out.clip=view.view_proj*vec4<f32>(relative.xyz,1.0);
-    // DX12 FXC rejects a dynamically indexed store into a vector output.
-    let lane = corner % 3u;
-    out.bary = select(vec3<f32>(0.0), vec3<f32>(1.0), vec3<u32>(lane) == vec3<u32>(0u, 1u, 2u));
-    return out;
-}
-@fragment fn wire(in:Wire)->@location(0) vec4<f32>{
-    let d=in.bary/max(fwidth(in.bary),vec3<f32>(1e-6));
-    let line=1.0-smoothstep(0.25,1.25,min(d.x,min(d.y,d.z)));
-    return vec4<f32>(vec3<f32>(line/max(view.exposure,1e-20)),1.0);
-}
-";
-
-const LIT_MODULE: &str = "#import pragma::view
-#import pragma::draw3d
-#import pragma::scene3d
-
-struct Material {
-    base_color: vec4<f32>,
-    emissive: vec4<f32>,
-    // metallic, roughness, unlit, unused
-    params: vec4<f32>,
-}
-
-@group(2) @binding(0) var<uniform> material: Material;
-@group(2) @binding(1) var base_color_texture: texture_2d<f32>;
-@group(2) @binding(2) var base_color_sampler: sampler;
-
-struct VertexOut {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) @interpolate(flat) object: u32,
-}
-
-@vertex fn vs(@builtin(instance_index) i:u32,@location(0) p:vec4<f32>,@location(1) n:vec2<f32>,@location(2) uv:vec2<f32>)->VertexOut {
-    return project(i,p.xyz,direction(n),uv);
-}
-@vertex fn vs_wide(@builtin(instance_index) i:u32,@location(0) p:vec3<f32>,@location(1) n:vec2<f32>,@location(2) uv:vec2<f32>)->VertexOut {
-    return project(i,p,direction(n),uv);
-}
-@vertex fn vs_skin(@builtin(instance_index) i:u32,@location(0) p:vec4<f32>,@location(1) n:vec2<f32>,@location(2) uv:vec2<f32>,@location(3) j:vec4<u32>,@location(4) w:vec4<f32>)->VertexOut {
-    return skinned(i,local_position(i,p.xyz),direction(n),uv,j,w);
-}
-@vertex fn vs_skin_wide(@builtin(instance_index) i:u32,@location(0) p:vec3<f32>,@location(1) n:vec2<f32>,@location(2) uv:vec2<f32>,@location(3) j:vec4<u32>,@location(4) w:vec4<f32>)->VertexOut {
-    return skinned(i,p,direction(n),uv,j,w);
-}
-fn skinned(instance:u32,position:vec3<f32>,normal:vec3<f32>,uv:vec2<f32>,joints:vec4<u32>,weights:vec4<f32>)->VertexOut {
-    let base = bitcast<u32>(records[2u*instance+1u][3].y);
-    let m = skin(base, joints, weights);
-    // Inverse transpose of the blended linear map. Keep the sign for reflections.
-    let x = m[0].xyz;
-    let y = m[1].xyz;
-    let z = m[2].xyz;
-    let cof = mat3x3<f32>(cross(y,z), cross(z,x), cross(x,y));
-    let det = dot(x, cof[0]);
-    var n = normal;
-    if abs(det) > 1e-12 {
-        n = (cof * normal) / det;
-    }
-    return project(instance, (m * vec4<f32>(position, 1.0)).xyz, normalize(n), uv);
-}
-
-fn project(instance: u32, position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> VertexOut {
-    let data = records[2u*instance+1u];
-    let relative = records[2u*instance] * vec4<f32>(position, 1.0);
-    var out: VertexOut;
-    out.clip = view.view_proj * vec4<f32>(relative.xyz,1.0);
-    out.position = relative.xyz;
-    let normal_matrix = mat3x3<f32>(data[0].xyz, data[1].xyz, data[2].xyz);
-    out.normal = normal_matrix * normal;
-    out.uv = uv;
-    out.object = bitcast<u32>(data[3].x);
-    return out;
-}
-
-fn display(rgb: vec3<f32>) -> vec4<f32> {
-    return vec4<f32>(rgb / max(view.exposure, 1e-20), 1.0);
-}
-@fragment fn normals(in: VertexOut) -> @location(0) vec4<f32> {
-    return display(normalize(in.normal) * 0.5 + 0.5);
-}
-@fragment fn overdraw(in: VertexOut) -> @location(0) vec4<f32> {
-    return display(vec3<f32>(0.125));
-}
-
-const PI: f32 = 3.14159265;
-
-@fragment
-fn fs(in: VertexOut) -> @location(0) vec4<f32> {
-    return shade(in);
-}
-
-struct IdsOut {
-    @location(0) color: vec4<f32>,
-    @location(1) object: u32,
-}
-
-// With the view's object-id target (DECISIONS.md #36, #57).
-@fragment
-fn fs_ids(in: VertexOut) -> IdsOut {
-    var out: IdsOut;
-    out.color = shade(in);
-    out.object = in.object;
-    return out;
-}
-
-fn shade(in: VertexOut) -> vec4<f32> {
-    let base = material.base_color * textureSample(base_color_texture, base_color_sampler, in.uv);
-    if (material.params.z > 0.5) {
-        // Unlit: display-referred.
-        return vec4<f32>(base.rgb / max(view.exposure, 1e-20), 1.0);
-    }
-    let n = normalize(in.normal);
-    let v = normalize(-in.position);
-    let metallic = clamp(material.params.x, 0.0, 1.0);
-    let roughness = clamp(material.params.y, 0.045, 1.0);
-    let a = roughness * roughness;
-    let diffuse = base.rgb * (1.0 - metallic);
-    let f0 = mix(vec3<f32>(0.04), base.rgb, metallic);
-    var color = vec3<f32>(0.0);
-    if (scene.light_direction.w > 0.5) {
-        let l = normalize(-scene.light_direction.xyz);
-        let h = normalize(l + v);
-        let ndl = max(dot(n, l), 0.0);
-        let ndv = max(dot(n, v), 1e-4);
-        let ndh = max(dot(n, h), 0.0);
-        let vdh = max(dot(v, h), 0.0);
-        let a2 = a * a;
-        let denom = ndh * ndh * (a2 - 1.0) + 1.0;
-        let d = a2 / (PI * denom * denom);
-        let k = a * 0.5;
-        let vis = 0.25 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k));
-        let f = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
-        color = (diffuse / PI + d * vis * f) * scene.light_illuminance.rgb * ndl;
-    }
-    let hemisphere = mix(scene.sky_ground.rgb, scene.sky_zenith.rgb, n.y * 0.5 + 0.5);
-    color = color + hemisphere * (diffuse + f0 * (1.0 - roughness) * 0.5) + material.emissive.rgb;
-    return vec4<f32>(color, 1.0);
-}
-";
-
-const SKY_MODULE: &str = "#import pragma::view
-#import pragma::fullscreen
-#import pragma::scene3d
-
-struct SkyOut {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) ndc: vec2<f32>,
-}
-
-@vertex
-fn vs(@builtin(vertex_index) vertex: u32) -> SkyOut {
-    var out: SkyOut;
-    out.clip = fullscreen_position(vertex);
-    // At the far plane of reversed-Z: drawn only where nothing else was.
-    out.clip.z = 0.0;
-    out.ndc = out.clip.xy;
-    return out;
-}
-
-fn sky(in: SkyOut) -> vec4<f32> {
-    let near = view.inverse_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
-    let direction = normalize(near.xyz / near.w);
-    return vec4<f32>(sky_radiance(direction), 1.0);
-}
-
-@fragment
-fn fs(in: SkyOut) -> @location(0) vec4<f32> {
-    return sky(in);
-}
-
-struct IdsOut {
-    @location(0) color: vec4<f32>,
-    @location(1) object: u32,
-}
-
-@fragment
-fn fs_ids(in: SkyOut) -> IdsOut {
-    var out: IdsOut;
-    out.color = sky(in);
-    out.object = 0u;
-    return out;
-}
-";
-
-const OBJECT_ID_VIEW_MODULE: &str = "#import pragma::view
-#import pragma::fullscreen
-
-@group(1) @binding(0) var ids: texture_2d<u32>;
-
-@vertex
-fn vs(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
-    return fullscreen_position(vertex);
-}
-
-// A well-mixed hash of the object index (lowbias32).
-fn mix32(value: u32) -> u32 {
-    var x = value;
-    x = x ^ (x >> 16u);
-    x = x * 0x7feb352du;
-    x = x ^ (x >> 15u);
-    x = x * 0x846ca68bu;
-    x = x ^ (x >> 16u);
-    return x;
-}
-
-fn hue(h: f32) -> vec3<f32> {
-    let k = vec3<f32>(5.0, 3.0, 1.0);
-    let p = abs(fract(vec3<f32>(h) + k / 6.0) * 6.0 - 3.0);
-    return clamp(p - 1.0, vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-// The object-id target in false colors, display-referred (DECISIONS.md #36).
-@fragment
-fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(position.xy);
-    let id = textureLoad(ids, pixel, 0).x;
-    var color = vec3<f32>(0.0);
-    if (id != 0u) {
-        let h = mix32(id);
-        let value = 0.55 + 0.45 * f32((h >> 8u) & 0xffu) / 255.0;
-        color = mix(vec3<f32>(1.0), hue(f32(h & 0xffffu) / 65535.0), 0.85) * value;
-        // Darken where the id changes: object borders stay visible.
-        let last = vec2<i32>(textureDimensions(ids)) - vec2<i32>(1);
-        let right = textureLoad(ids, min(pixel + vec2<i32>(1, 0), last), 0).x;
-        let below = textureLoad(ids, min(pixel + vec2<i32>(0, 1), last), 0).x;
-        if (right != id || below != id) {
-            color = color * 0.35;
-        }
-    }
-    // Display-referred: undo the exposure the output pass applies.
-    return vec4<f32>(color / max(view.exposure, 1e-20), 1.0);
-}
-";
+/// Group 2 of the wireframe: the vertices and indices, after the bindings of a material.
+const WIRE_BINDINGS: [u32; 2] = [3, 4];
 
 #[derive(Debug, Clone, Copy)]
 struct Family {
@@ -495,16 +185,10 @@ impl Scene3d {
     }
 
     fn create_pipelines(cx: &mut InitContext<'_>) -> Result<Pipelines, RenderError> {
-        cx.shaders().add_module("pragma::scene3d", SCENE_MODULE)?;
-        cx.shaders().add_module("pragma::draw3d", DRAW_MODULE)?;
-        cx.shaders().add_module("pragma::lit", LIT_MODULE)?;
-        cx.shaders().add_module("pragma::sky", SKY_MODULE)?;
-        cx.shaders()
-            .add_module("pragma::object_id_view", OBJECT_ID_VIEW_MODULE)?;
+        cx.shaders().add_package(&crate::SHADERS)?;
         let lit_module = cx.shader_module("pragma::lit")?;
         let sky_module = cx.shader_module("pragma::sky")?;
         let id_view_module = cx.shader_module("pragma::object_id_view")?;
-        cx.shaders().add_module("pragma::wire", WIRE_MODULE)?;
         let wire_module = cx.shader_module("pragma::wire")?;
         let layouts = *cx.layouts();
         let (device, cache) = cx.pipeline_parts();
@@ -557,7 +241,7 @@ impl Scene3d {
         };
         let wire_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("wire mesh"),
-            entries: &[0, 1].map(|binding| BindGroupLayoutEntry {
+            entries: &WIRE_BINDINGS.map(|binding| BindGroupLayoutEntry {
                 binding,
                 visibility: ShaderStages::VERTEX,
                 ty: BindingType::Buffer {
@@ -855,17 +539,7 @@ impl Scene3d {
                 })?,
             };
             if needs_data {
-                let mut bytes = [0u8; MATERIAL_SIZE as usize];
-                let mut w = ByteWriter::new(&mut bytes);
-                w.f32s(&desc.base_color.to_array());
-                w.f32s(&desc.emissive.to_array());
-                w.f32s(&[
-                    desc.metallic,
-                    desc.roughness,
-                    if desc.unlit { 1.0 } else { 0.0 },
-                    0.0,
-                ]);
-                device.upload_buffer(buffer, 0, &bytes)?;
+                device.upload_buffer(buffer, 0, &material_uniform(&desc))?;
             }
             let group = match existing {
                 Some(gpu) if !needs_group => gpu.group,
@@ -1175,20 +849,7 @@ impl RenderFeature for Scene3d {
             let Some(chunk) = bytes.get_mut(start..) else {
                 continue;
             };
-            let mut w = ByteWriter::new(chunk);
-            match light {
-                Some(light) => {
-                    let d = light.direction.normalize_or(Vec3::NEG_Y);
-                    w.f32s(&[d.x, d.y, d.z, 1.0]);
-                    let c = light.color.scaled(light.illuminance);
-                    w.f32s(&[c.r, c.g, c.b, 0.0]);
-                }
-                None => w.f32s(&[0.0; 8]),
-            }
-            for color in [sky.zenith, sky.horizon, sky.ground] {
-                w.f32s(&color.to_array());
-            }
-            w.f32s(&[0.0, 0.0, 0.0, if view.sky { 1.0 } else { 0.0 }]);
+            write_scene(chunk, light.as_ref(), &sky, view.sky);
         }
         if !bytes.is_empty() {
             cx.device().write_buffer(slot.buffer, 0, &bytes)?;
@@ -1347,12 +1008,17 @@ impl RenderFeature for Scene3d {
                                         label: Some("wire mesh"),
                                         entries: &[
                                             (
-                                                0,
+                                                WIRE_BINDINGS[0],
                                                 mesh.vertices,
                                                 mesh.vertex_offset,
                                                 mesh.vertex_bytes,
                                             ),
-                                            (1, mesh.indices, mesh.index_offset, mesh.index_bytes),
+                                            (
+                                                WIRE_BINDINGS[1],
+                                                mesh.indices,
+                                                mesh.index_offset,
+                                                mesh.index_bytes,
+                                            ),
                                         ]
                                         .map(
                                             |(binding, buffer, offset, bytes)| BindGroupEntry {
@@ -1595,6 +1261,41 @@ impl RenderFeature for Scene3d {
     }
 }
 
+/// The bytes of `MaterialData` in `pragma::draw3d`.
+fn material_uniform(desc: &MaterialDesc) -> [u8; MATERIAL_SIZE as usize] {
+    let mut bytes = [0u8; MATERIAL_SIZE as usize];
+    let mut w = ByteWriter::new(&mut bytes);
+    w.f32s(&desc.base_color.to_array());
+    w.f32s(&desc.emissive.to_array());
+    w.f32s(&[
+        desc.metallic,
+        desc.roughness,
+        if desc.unlit { 1.0 } else { 0.0 },
+        0.0,
+    ]);
+    bytes
+}
+
+/// Writes `Scene` of `pragma::scene3d`.
+fn write_scene(out: &mut [u8], light: Option<&DirectionalLight>, sky: &Sky, background: bool) {
+    let mut w = ByteWriter::new(out);
+    match light {
+        Some(light) => {
+            let d = light.direction.normalize_or(Vec3::NEG_Y);
+            w.f32s(&[d.x, d.y, d.z, 1.0]);
+            let c = light.color.scaled(light.illuminance);
+            w.f32s(&[c.r, c.g, c.b, 0.0]);
+        }
+        None => w.f32s(&[0.0; 8]),
+    }
+    for color in [sky.zenith, sky.horizon, sky.ground] {
+        w.f32s(&color.to_array());
+    }
+    w.f32s(&[0.0, 0.0, 0.0, if background { 1.0 } else { 0.0 }]);
+}
+
+/// Writes the two `Record`s of an instance in `pragma::draw3d`.
+///
 /// The camera-relative model matrix (computed in `f64`, DECISIONS.md #29), the normal matrix's
 /// columns and the object index.
 fn write_instance(
@@ -1627,7 +1328,7 @@ fn write_instance(
     );
     let mut w = ByteWriter::new(out);
     // Affine transforms have an implicit last row. Pack the two local
-    // AABB corners into those lanes and reconstruct homogeneous w in WGSL.
+    // AABB corners into those lanes and reconstruct homogeneous w in the shader.
     for (column, bound) in [model.x_axis, model.y_axis, model.z_axis]
         .into_iter()
         .zip(bounds.0.to_array())
@@ -1681,4 +1382,139 @@ fn instance_upload_subtracts_the_view_before_narrowing() {
     let offset = DVec3::new(0.125, -0.25, 0.5);
     assert_eq!(upload(far, offset), upload(DVec3::ZERO, offset));
     assert_ne!(upload(far, offset), upload(far, DVec3::ZERO));
+}
+
+#[cfg(test)]
+#[path = "../../pragma_renderer_core/tests/support/spirv.rs"]
+#[allow(clippy::arithmetic_side_effects)]
+mod spirv;
+
+/// Every value the shaders read is where the Rust side writes it, by the offsets and matrix
+/// layouts in the compiled SPIR-V.
+#[test]
+fn shader_structs_match_the_uploads() {
+    use pragma_math::{DVec3, LargeTransform, Quat};
+    use pragma_renderer_core::{IdSpace, LinearRgba};
+    use spirv::{members, read};
+
+    let lit = crate::SHADERS
+        .variants()
+        .find_map(|(root, _, spirv)| (root == "pragma::lit").then_some(spirv))
+        .unwrap();
+
+    let desc = MaterialDesc {
+        base_color: LinearRgba::new(0.1, 0.2, 0.3, 0.4),
+        emissive: LinearRgba::rgb(5.0, 6.0, 7.0),
+        metallic: 0.25,
+        roughness: 0.75,
+        unlit: true,
+        ..MaterialDesc::default()
+    };
+    let bytes = material_uniform(&desc);
+    let layout = members(lit, "MaterialData");
+    let material = |name, lane| read(&bytes, &layout, name, lane);
+    assert_eq!(
+        [0, 1, 2, 3].map(|i| material("base_color", i)),
+        desc.base_color.to_array()
+    );
+    assert_eq!([0, 1, 2].map(|i| material("emissive", i)), [5.0, 6.0, 7.0]);
+    assert_eq!([0, 1, 2].map(|i| material("params", i)), [0.25, 0.75, 1.0]);
+
+    let light = DirectionalLight {
+        direction: Vec3::X,
+        color: LinearRgba::rgb(1.0, 2.0, 3.0),
+        illuminance: 2.0,
+    };
+    let sky = Sky {
+        zenith: LinearRgba::rgb(1.0, 2.0, 3.0),
+        horizon: LinearRgba::rgb(4.0, 5.0, 6.0),
+        ground: LinearRgba::rgb(7.0, 8.0, 9.0),
+    };
+    let mut bytes = [0; SCENE_SIZE as usize];
+    write_scene(&mut bytes, Some(&light), &sky, true);
+    let sky_spirv = crate::SHADERS
+        .variants()
+        .find_map(|(root, _, spirv)| (root == "pragma::sky").then_some(spirv))
+        .unwrap();
+    for spirv in [lit, sky_spirv] {
+        let layout = members(spirv, "Scene");
+        assert_eq!(layout.len(), 6);
+        let scene = |name, lane| read(&bytes, &layout, name, lane);
+        assert_eq!(
+            [0, 1, 2, 3].map(|i| scene("light_direction", i)),
+            [1.0, 0.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            [0, 1, 2].map(|i| scene("light_illuminance", i)),
+            [2.0, 4.0, 6.0]
+        );
+        assert_eq!([0, 1, 2].map(|i| scene("sky_zenith", i)), [1.0, 2.0, 3.0]);
+        assert_eq!([0, 1, 2].map(|i| scene("sky_horizon", i)), [4.0, 5.0, 6.0]);
+        assert_eq!([0, 1, 2].map(|i| scene("sky_ground", i)), [7.0, 8.0, 9.0]);
+        assert_eq!(scene("background", 3), 1.0);
+    }
+
+    // A record is one column-major matrix; `records` is an array of them.
+    let layout = members(lit, "Record");
+    assert_eq!(layout.len(), 1);
+    assert_eq!((layout[0].offset, layout[0].matrix), (0, Some((16, true))));
+    let ids = IdSpace::new();
+    let mut instance = MeshInstance::new(
+        ids.reserve(),
+        ids.reserve(),
+        LargeTransform::from_translation(DVec3::new(10.0, 20.0, 30.0)),
+    );
+    instance.transform.rotation = Quat::from_rotation_z(0.5);
+    let mut bytes = [0; INSTANCE_SIZE as usize];
+    let bounds = (Vec3::new(1.0, 2.0, 3.0), Vec3::new(4.0, 5.0, 6.0));
+    write_instance(&mut bytes, &instance, DVec3::ZERO, 7, 9, bounds, false);
+    let (model, normal) = bytes.split_at(64);
+    // Lane 4 * column + row: the shader's `m[row][column]`.
+    assert_eq!(
+        [12, 13, 14].map(|i| read(model, &layout, "m", i)),
+        [10.0, 20.0, 30.0]
+    );
+    assert_eq!(
+        [3, 7, 11, 15].map(|i| read(model, &layout, "m", i)),
+        [1.0, 2.0, 3.0, 0.0]
+    );
+    assert_eq!(
+        [3, 7, 11].map(|i| read(normal, &layout, "m", i)),
+        [4.0, 5.0, 6.0]
+    );
+    let (sin, cos) = 0.5f32.sin_cos();
+    for matrix in [model, normal] {
+        assert!((read(matrix, &layout, "m", 1) - sin).abs() < 1e-6);
+        assert!((read(matrix, &layout, "m", 0) - cos).abs() < 1e-6);
+    }
+    assert_eq!(
+        [12, 13].map(|i| read(normal, &layout, "m", i).to_bits()),
+        [7, 9]
+    );
+
+    let outline = crate::SHADERS
+        .variants()
+        .find_map(|(root, _, spirv)| (root == "pragma::outline").then_some(spirv))
+        .unwrap();
+    let offsets: Vec<_> = members(outline, "OutlineHead")
+        .into_iter()
+        .map(|m| (m.name, m.offset))
+        .collect();
+    let expected = [("colors", 0), ("widths", 64), ("counts", 80)];
+    assert_eq!(offsets, expected.map(|(n, o)| (n.to_owned(), o)));
+    let grid = crate::SHADERS
+        .variants()
+        .find_map(|(root, _, spirv)| (root == "pragma::grid").then_some(spirv))
+        .unwrap();
+    let offsets: Vec<_> = members(grid, "Grid")
+        .into_iter()
+        .map(|m| (m.name, m.offset))
+        .collect();
+    let expected = [
+        ("color", 0),
+        ("major_color", 16),
+        ("params", 32),
+        ("offset", 48),
+    ];
+    assert_eq!(offsets, expected.map(|(n, o)| (n.to_owned(), o)));
 }

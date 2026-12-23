@@ -227,32 +227,12 @@ struct OutputPipelines {
     pipelines: Vec<(TextureFormat, RenderPipeline)>,
 }
 
-const OUTPUT_MODULE: &str = "#import pragma::view
-#import pragma::fullscreen
-
-@group(1) @binding(0) var scene: texture_2d<f32>;
-
-@vertex
-fn vs(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
-    return fullscreen_position(vertex);
-}
-
-@fragment
-fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(position.xy - view.viewport.xy);
-    let color = textureLoad(scene, pixel, 0).rgb * view.exposure;
-    // Tonemapping is the post-processing feature's (M3); without it, clamp.
-    return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
-}
-";
-
 impl OutputPipelines {
     fn new(
         device: &mut Device,
-        shaders: &mut ShaderLibrary,
+        shaders: &ShaderLibrary,
         layouts: &BindLayouts,
     ) -> Result<Self, RenderError> {
-        shaders.add_module("pragma::output", OUTPUT_MODULE)?;
         let module = shaders.create_module(device, "pragma::output")?;
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("pragma output (group 1)"),
@@ -565,13 +545,40 @@ impl Renderer {
         self.pipelines.progress(keys)
     }
 
-    /// Recompiles all registered dependents on the engine executor. Commits the
-    /// complete batch together at frame entry. Failures retain previous handles.
+    /// Replaces the source of a shader module while the application runs (cargo feature
+    /// `hot-reload`): `compiler` compiles every variant that depends on it on a blocking thread
+    /// of `executor`, then their registered pipelines are built, and all of them are installed
+    /// together at the start of a later frame.
+    ///
+    /// Returns at once. When a variant does not compile or a pipeline is rejected, everything
+    /// stays as it was and a later report has [`RenderWarning::PipelineFailed`] with the
+    /// compiler's messages. The output and UI passes build their pipelines outside of the
+    /// registry: they take a change only when the device is created again.
     ///
     /// # Errors
-    /// Unknown or untracked module, busy registry, validation or scheduling failure.
+    ///
+    /// An unknown module, one that no registered pipeline depends on, or a compilation that is
+    /// still in progress.
+    ///
+    /// ```
+    /// use pragma_renderer_core::pragma_rhi::pragma_core::tasks::Executor;
+    /// use pragma_renderer_core::{RenderError, Renderer, SlangCompiler};
+    ///
+    /// // `path` is the module's file, `pragma/lit.slang` for `pragma::lit`.
+    /// fn changed(
+    ///     renderer: &mut Renderer,
+    ///     compiler: &SlangCompiler,
+    ///     executor: &Executor,
+    ///     path: &std::path::Path,
+    /// ) -> Result<(), Box<dyn std::error::Error>> {
+    ///     let source = std::fs::read_to_string(path)?;
+    ///     Ok(renderer.reload_shader_module(compiler, "pragma::lit", &source, executor)?)
+    /// }
+    /// ```
+    #[cfg(feature = "hot-reload")]
     pub fn reload_shader_module(
         &mut self,
+        compiler: &crate::SlangCompiler,
         name: &str,
         source: &str,
         executor: &pragma_rhi::pragma_core::tasks::Executor,
@@ -584,11 +591,17 @@ impl Renderer {
         }
         let result = self
             .pipelines
-            .reload(&mut self.device, &self.shaders, name, source, executor);
+            .reload(&self.shaders, compiler, name, source, executor);
         if let Err(err) = &result {
             self.pipelines.diagnostic(err.clone());
         }
         result
+    }
+
+    /// The shader library: which modules exist, their sources and dependencies.
+    #[must_use]
+    pub const fn shaders(&self) -> &ShaderLibrary {
+        &self.shaders
     }
 
     /// Installs a settings snapshot for subsequent frames.
@@ -655,10 +668,10 @@ impl Renderer {
             },
             budget.compression,
         )?;
-        let mut shaders = ShaderLibrary::new();
+        let shaders = ShaderLibrary::new();
         let layouts = BindLayouts::new(&mut device)?;
-        let assets = Assets::new(&mut device)?;
-        let output = OutputPipelines::new(&mut device, &mut shaders, &layouts)?;
+        let assets = Assets::new(&mut device, &shaders)?;
+        let output = OutputPipelines::new(&mut device, &shaders, &layouts)?;
         let limits = device.limits();
         let alignment = limits
             .min_uniform_buffer_offset_alignment
@@ -2419,6 +2432,11 @@ impl Renderer {
         self.pooled_textures
             .try_reserve(1)
             .map_err(|_| RenderError::out_of_memory(1))?;
+        // `PassContext::texture` promises a view of every texture, and the RHI refuses a view of
+        // one that can only be copied.
+        let viewable = TextureUsages::TEXTURE_BINDING
+            | TextureUsages::STORAGE_BINDING
+            | TextureUsages::RENDER_ATTACHMENT;
         let texture = self.device.create_texture(&TextureDescriptor {
             label: Some(name),
             size: Extent3d {
@@ -2427,7 +2445,11 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
             format: desc.format,
-            usage,
+            usage: if usage.intersects(viewable) {
+                usage
+            } else {
+                usage | TextureUsages::TEXTURE_BINDING
+            },
             ..TextureDescriptor::default()
         })?;
         let view = match self

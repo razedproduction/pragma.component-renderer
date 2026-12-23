@@ -1,0 +1,49 @@
+{
+  "compiler": {
+    "name": "slangc",
+    "version": "2026.24.2"
+  },
+  "arguments": [
+    "-target",
+    "spirv",
+    "-profile",
+    "spirv_1_5",
+    "-fvk-use-entrypoint-name",
+    "-warnings-as-errors",
+    "all"
+  ],
+  "modules": [
+    {
+      "name": "pragma::color",
+      "sha256": "e18d38eff351da7222865379971a2f75a6fb81a6a58a759bc1ab83927484494b"
+    },
+    {
+      "name": "pragma::ui",
+      "path": "pragma/ui.slang",
+      "sha256": "fbd27a6cd74028bdeb7985a1230efb3ba6495cbfe503720bce68963895aeb0b9"
+    }
+  ],
+  "variants": [
+    {
+      "root": "pragma::ui",
+      "defs": {},
+      "modules": [
+        "pragma::color",
+        "pragma::ui"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs_srgb",
+        "fragment fs_linear",
+        "fragment fs_coverage",
+        "fragment fs_straight",
+        "fragment fs_srgb_encode",
+        "fragment fs_linear_encode",
+        "fragment fs_coverage_encode",
+        "fragment fs_straight_encode"
+      ],
+      "file": "compiled/pragma.ui.spv",
+      "sha256": "1159f39c924461a01412993dbe10645d767e22a7152c02d8a4afac8780f55238"
+    }
+  ]
+}

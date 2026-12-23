@@ -18,7 +18,8 @@ use pragma_renderer_core::{
     AssetState, ColorLoad, Criticality, FrameInput, FrameOutcome, IdSpace, ImageData, ImageFormat,
     InitContext, LinearRgba, MaterialDesc, MeshData, PrepareContext, RenderError, RenderFeature,
     RenderGraphBuilder, RenderTarget, RenderWarning, Renderer, RendererDescriptor, RingUse,
-    SceneColor, SceneCommands, ShaderError, SkipReason, SurfaceDesc, SurfaceId, ViewDesc,
+    SceneColor, SceneCommands, ShaderError, ShaderPackage, SkipReason, SurfaceDesc, SurfaceId,
+    ViewDesc,
 };
 
 /// What the test feature does wrong, and when.
@@ -65,8 +66,6 @@ impl RenderFeature for Probe {
     }
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
         if self.fault == Fault::BadShader {
-            cx.shaders()
-                .add_module("test::bad", "#import pragma::view\nfn broken( -> f32 {}\n")?;
             cx.shader_module("test::bad")?;
         }
         Ok(())
@@ -120,6 +119,9 @@ impl RenderFeature for Probe {
         Ok(())
     }
 }
+
+/// The modules of `tests/shaders`.
+static SHADERS: ShaderPackage = include!("shaders/package.rs");
 
 /// A feature that adds one view of a surface.
 struct Viewer(Option<SurfaceId>);
@@ -287,14 +289,14 @@ fn an_essential_feature_failing_fails_the_frame() {
 }
 
 #[test]
-fn shader_errors_name_the_original_module_and_line() {
+fn a_missing_shader_fails_its_feature_with_the_module_name() {
     let (probe, _) = Probe::new(Criticality::Essential, Fault::BadShader);
     let error = World::new(vec![Box::new(probe)]).unwrap_err();
     let RenderError::Feature { source, .. } = error else {
         panic!("{error}");
     };
     assert!(
-        matches!(*source, RenderError::Shader(ShaderError::Compile { ref module, line: 2, .. }) if module.as_deref() == Some("test::bad")),
+        matches!(*source, RenderError::Shader(ShaderError::UnknownModule(ref name)) if name == "test::bad"),
         "{source}"
     );
 }
@@ -1048,57 +1050,6 @@ fn failed_reload_preserves_gpu_copy_and_stale_reload_cannot_displace_reused_slot
     assert!(world.renderer.assets().texture(id).is_none());
 }
 
-// Structural variants must not depend on view-wide effect toggles.
-#[test]
-fn structural_variants_keep_imports_and_source_locations()
--> Result<(), pragma_renderer_core::ShaderError> {
-    use pragma_renderer_core::{ShaderDef, ShaderError, ShaderLibrary};
-    let mut lib = ShaderLibrary::new();
-    lib.add_module(
-        "defs",
-        "#define SKIN false\n#ifdef SKIN\nconst PRESENT = true;\n#endif",
-    )?;
-    lib.add_module("main", "#import defs\n#if SKIN\n#import missing\n#else\n#if SAMPLES == 4\nconst MSAA = true;\n#else\nconst MSAA = false;\n#endif\n#endif")?;
-    let mut variants = std::collections::HashSet::new();
-    for samples in [1, 4] {
-        for mask in 0..32 {
-            let mut defs = vec![("SAMPLES", ShaderDef::Int(samples))];
-            for (shift, name) in ["FOG", "SSAO", "DECALS", "PROBES", "SHADOWS"]
-                .into_iter()
-                .enumerate()
-            {
-                defs.push((name, ShaderDef::Bool(mask & (1 << shift) != 0)));
-            }
-            let shader = lib.compose_with("main", &defs)?;
-            assert!(shader.source().contains("const PRESENT"));
-            let line = if samples == 4 { 6 } else { 8 };
-            assert_eq!(shader.map().locate(4 + line), Some(("main", line)));
-            assert!(
-                shader
-                    .source()
-                    .contains(&format!("const MSAA = {};", samples == 4))
-            );
-            variants.insert(shader.source().to_owned());
-        }
-    }
-    assert_eq!(variants.len(), 2);
-    for source in [
-        "#else",
-        "#endif",
-        "#if X",
-        "#if X\n#else\n#else\n#endif",
-        "#define X invalid",
-        "#define X true\n#if X == 1\n#endif",
-    ] {
-        lib.add_module("bad", source)?;
-        assert!(matches!(
-            lib.compose("bad"),
-            Err(ShaderError::InvalidDirective { .. })
-        ));
-    }
-    Ok(())
-}
-
 #[test]
 fn shared_mesh_pages_reuse_only_retired_ranges() {
     let mut world = World::new(Vec::new()).unwrap();
@@ -1249,7 +1200,7 @@ fn compression_families_copy_whole_mip_blocks_and_degrade_without_support() {
 }
 
 #[test]
-fn prewarm_and_import_reload_publish_only_complete_batches() {
+fn prewarm_publishes_completed_pipelines_and_replays() {
     use pragma_renderer_core::{
         PipelineKey,
         pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor},
@@ -1264,10 +1215,8 @@ fn prewarm_and_import_reload_publish_only_complete_batches() {
             Criticality::Essential
         }
         fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
-            cx.shaders()
-                .add_module("color", "fn value()->f32{return 0.1;}")?;
-            cx.shaders().add_module("surface","#import color\n@vertex fn vs()->@builtin(position) vec4<f32>{return vec4<f32>(0.0,0.0,0.0,1.0);}\n@fragment fn fs()->@location(0) vec4<f32>{return vec4<f32>(value());}")?;
-            let module = cx.shader_module("surface")?;
+            cx.shaders().add_package(&SHADERS)?;
+            let module = cx.shader_module("test::surface")?;
             let (device, cache) = cx.pipeline_parts();
             let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: None,
@@ -1291,8 +1240,8 @@ fn prewarm_and_import_reload_publish_only_complete_batches() {
                     targets: &targets,
                 }),
             };
-            self.0 = Some(cache.register("surface", &[], &desc)?);
-            assert_eq!(self.0, Some(cache.register("surface", &[], &desc)?));
+            self.0 = Some(cache.register("test::surface", &[], &desc)?);
+            assert_eq!(self.0, Some(cache.register("test::surface", &[], &desc)?));
             Ok(())
         }
         fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -1341,25 +1290,6 @@ fn prewarm_and_import_reload_publish_only_complete_batches() {
             Ok(())
         })
         .unwrap();
-    assert!(
-        world
-            .renderer
-            .reload_shader_module("color", "broken", &executor)
-            .is_err()
-    );
-    let report = world.frame().unwrap();
-    assert_eq!(report.counters.pipeline_skips, 0);
-    assert!(
-        report
-            .warnings
-            .iter()
-            .any(|w| matches!(w, RenderWarning::PipelineFailed { .. }))
-    );
-    world
-        .renderer
-        .reload_shader_module("color", "fn value()->f32{return 0.2;}", &executor)
-        .unwrap();
-    ready(&mut world);
 }
 
 #[test]

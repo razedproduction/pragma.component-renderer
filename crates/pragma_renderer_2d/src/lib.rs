@@ -19,12 +19,21 @@
 //! ```
 #![forbid(unsafe_code)]
 
+use pragma_renderer_core::ShaderPackage;
+
 mod ui;
 
 pub use ui::{
     UiBatch, UiCommand, UiCommands, UiError, UiFilter, UiFrame, UiRenderer, UiTexture,
     UiTextureDesc, UiTextureFormat, UiTextureId, UiVertex, ui_color,
 };
+
+/// The shader modules of the 2D path.
+///
+/// ```
+/// assert_eq!(pragma_renderer_2d::SHADERS.modules().collect::<Vec<_>>(), ["pragma::ui"]);
+/// ```
+pub static SHADERS: ShaderPackage = include!("../shaders/package.rs");
 
 /// The renderer core this crate is built on.
 pub use pragma_renderer_core;

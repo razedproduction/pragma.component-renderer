@@ -26,133 +26,6 @@ use crate::ui::{
 /// Bytes of a layer's screen transform in the ring (group 3).
 const SCREEN_SIZE: u32 = 16;
 
-const UI_MODULE: &str =
-    "// The UI path (DECISIONS.md #35, #55): display-space triangles after post.
-
-struct Screen {
-    // Pixels of the layout to clip space: clip = position * scale + offset.
-    scale: vec2<f32>,
-    offset: vec2<f32>,
-}
-
-@group(2) @binding(0) var page: texture_2d<f32>;
-@group(2) @binding(1) var page_sampler: sampler;
-@group(3) @binding(0) var<storage, read> screen: Screen;
-
-struct VertexOut {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-    // Linear, premultiplied.
-    @location(1) color: vec4<f32>,
-}
-
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    let high = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
-    return select(high, c / 12.92, c <= vec3<f32>(0.04045));
-}
-
-fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
-    let high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
-    return select(high, c * 12.92, c <= vec3<f32>(0.0031308));
-}
-
-// sRGB-encoded premultiplied to linear premultiplied: the color the vertex means, decoded.
-fn decode_premultiplied(c: vec4<f32>) -> vec4<f32> {
-    if (c.a > 0.0) {
-        let straight = clamp(c.rgb / c.a, vec3<f32>(0.0), vec3<f32>(1.0));
-        return vec4<f32>(srgb_to_linear(straight) * c.a, c.a);
-    }
-    // Alpha 0 with color: additive light, decoded as is.
-    return vec4<f32>(srgb_to_linear(c.rgb), 0.0);
-}
-
-// Linear premultiplied to sRGB-encoded premultiplied, for targets without hardware encoding.
-fn encode_premultiplied(c: vec4<f32>) -> vec4<f32> {
-    if (c.a > 0.0) {
-        let straight = clamp(c.rgb / c.a, vec3<f32>(0.0), vec3<f32>(1.0));
-        return vec4<f32>(linear_to_srgb(straight) * c.a, c.a);
-    }
-    return vec4<f32>(linear_to_srgb(max(c.rgb, vec3<f32>(0.0))), 0.0);
-}
-
-@vertex
-fn vs(
-    @location(0) position: vec2<f32>,
-    @location(1) uv: vec2<f32>,
-    @location(2) color: vec4<f32>,
-) -> VertexOut {
-    var out: VertexOut;
-    out.clip = vec4<f32>(position * screen.scale + screen.offset, 0.0, 1.0);
-    out.uv = uv;
-    out.color = decode_premultiplied(color);
-    return out;
-}
-
-fn texel(in: VertexOut) -> vec4<f32> {
-    return textureSample(page, page_sampler, in.uv);
-}
-
-// How each page kind's texel becomes linear premultiplied color.
-fn shade_srgb(in: VertexOut) -> vec4<f32> {
-    return in.color * decode_premultiplied(texel(in));
-}
-
-fn shade_linear(in: VertexOut) -> vec4<f32> {
-    return in.color * texel(in);
-}
-
-fn shade_coverage(in: VertexOut) -> vec4<f32> {
-    return in.color * texel(in).r;
-}
-
-fn shade_straight(in: VertexOut) -> vec4<f32> {
-    let t = texel(in);
-    return in.color * vec4<f32>(t.rgb * t.a, t.a);
-}
-
-// One fragment entry per page kind and target encoding: sRGB targets encode in hardware (and
-// blend in linear light), others get sRGB-encoded values.
-@fragment
-fn fs_srgb(in: VertexOut) -> @location(0) vec4<f32> {
-    return shade_srgb(in);
-}
-
-@fragment
-fn fs_linear(in: VertexOut) -> @location(0) vec4<f32> {
-    return shade_linear(in);
-}
-
-@fragment
-fn fs_coverage(in: VertexOut) -> @location(0) vec4<f32> {
-    return shade_coverage(in);
-}
-
-@fragment
-fn fs_straight(in: VertexOut) -> @location(0) vec4<f32> {
-    return shade_straight(in);
-}
-
-@fragment
-fn fs_srgb_encode(in: VertexOut) -> @location(0) vec4<f32> {
-    return encode_premultiplied(shade_srgb(in));
-}
-
-@fragment
-fn fs_linear_encode(in: VertexOut) -> @location(0) vec4<f32> {
-    return encode_premultiplied(shade_linear(in));
-}
-
-@fragment
-fn fs_coverage_encode(in: VertexOut) -> @location(0) vec4<f32> {
-    return encode_premultiplied(shade_coverage(in));
-}
-
-@fragment
-fn fs_straight_encode(in: VertexOut) -> @location(0) vec4<f32> {
-    return encode_premultiplied(shade_straight(in));
-}
-";
-
 /// How a texture's texels become linear premultiplied color: one fragment entry each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Kind {
@@ -522,7 +395,7 @@ impl RenderFeature for UiRenderer {
     }
 
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
-        cx.shaders().add_module("pragma::ui", UI_MODULE)?;
+        cx.shaders().add_package(&crate::SHADERS)?;
         let module = cx.shader_module("pragma::ui")?;
         let draw_layout = cx.layouts().draw;
         let device = cx.device();
@@ -1086,4 +959,24 @@ fn write_region(
             .copy_from_slice(data);
     }
     Ok(bytes.len() as u64)
+}
+
+#[cfg(test)]
+#[path = "../../../pragma_renderer_core/tests/support/spirv.rs"]
+#[allow(clippy::arithmetic_side_effects)]
+mod spirv;
+
+#[test]
+fn the_screen_struct_matches_the_upload() {
+    let (_, _, ui) = crate::SHADERS.variants().next().unwrap();
+    let screen = spirv::members(ui, "Screen");
+    // As written in `prepare`: scale, then offset.
+    let bytes: Vec<u8> = [1.0f32, 2.0, 3.0, 4.0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    assert_eq!(bytes.len(), SCREEN_SIZE as usize);
+    let read = |name, lane| spirv::read(&bytes, &screen, name, lane);
+    assert_eq!([read("scale", 0), read("scale", 1)], [1.0, 2.0]);
+    assert_eq!([read("offset", 0), read("offset", 1)], [3.0, 4.0]);
 }

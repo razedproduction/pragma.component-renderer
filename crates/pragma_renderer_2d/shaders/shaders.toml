@@ -1,0 +1,2 @@
+# The 2D path's shaders: every file with an entry point, no variants (tools/shaders.py).
+crates = ["pragma_renderer_core"]
