@@ -1294,6 +1294,58 @@ fn write_scene(out: &mut [u8], light: Option<&DirectionalLight>, sky: &Sky, back
     w.f32s(&[0.0, 0.0, 0.0, if background { 1.0 } else { 0.0 }]);
 }
 
+/// Bytes of an [`object_record`].
+pub const OBJECT_RECORD_SIZE: usize = INSTANCE_SIZE as usize;
+
+/// What the functions of `pragma::draw3d` read for one instance, for features that draw meshes
+/// with their own shaders: put the records of a draw's instances next to each other into
+/// [`RingUse::Draw`] memory and bind it as group 3.
+///
+/// The bytes are opaque: their layout and size change with the module, never the way to use both.
+/// `origin` is the view's [`origin`](ViewDesc::origin) and `object` comes from
+/// [`PrepareContext::object_index`], 0 for none. `docs/shaders.md` has a complete feature.
+///
+/// # Errors
+///
+/// [`RenderError::Invalid`] for a skinned mesh: its joints have no public form yet.
+///
+/// ```
+/// use pragma_renderer_3d::{MeshInstance, object_record};
+/// use pragma_renderer_core::{GpuMesh, PrepareContext, RenderError, RingAlloc, RingUse, ViewDesc};
+///
+/// fn upload(
+///     cx: &mut PrepareContext<'_>,
+///     mesh: &GpuMesh,
+///     instance: &MeshInstance,
+///     view: &ViewDesc,
+/// ) -> Result<RingAlloc, RenderError> {
+///     let object = cx.object_index(instance.object);
+///     let record = object_record(instance, mesh, view.origin(), object)?;
+///     cx.ring().write(&record, RingUse::Draw)
+/// }
+/// ```
+pub fn object_record(
+    instance: &MeshInstance,
+    mesh: &GpuMesh,
+    origin: pragma_math::DVec3,
+    object: u32,
+) -> Result<[u8; OBJECT_RECORD_SIZE], RenderError> {
+    if mesh.required_joints != 0 {
+        return Err(RenderError::invalid("object record", "a skinned mesh"));
+    }
+    let mut bytes = [0; OBJECT_RECORD_SIZE];
+    write_instance(
+        &mut bytes,
+        instance,
+        origin,
+        object,
+        0,
+        mesh.bounds,
+        mesh.compact,
+    );
+    Ok(bytes)
+}
+
 /// Writes the two `Record`s of an instance in `pragma::draw3d`.
 ///
 /// The camera-relative model matrix (computed in `f64`, DECISIONS.md #29), the normal matrix's
