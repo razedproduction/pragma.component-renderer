@@ -89,7 +89,8 @@ match report.outcome {
 
 - **Single owner.** `Renderer` owns the `pragma_rhi::Device` and is driven by one thread, like
   the device (pragma_rhi DECISIONS #14). It is `Send`, so an engine may run `render` as a pool
-  task.
+  task. The device can come from the application (`Renderer::from_device`), and between frames
+  `device_mut` lends it to other users such as a GPU solver (DECISIONS #70, §3.2).
 - **Scene updates are commands** (DECISIONS #11). `SceneCommands` records spawn / update /
   despawn of mesh instances, lights, cameras, sprites as plain data; ids are reserved when the
   command is recorded (like `pragma_ecs` deferred ids), so the simulation keeps them at once.
@@ -123,6 +124,21 @@ A frame is a pure function of its inputs, so that it can be recorded, replayed a
   derived order (§4), `pragma_rhi`'s topological submission. On the GPU, work that orders data is
   order-stable — compaction by prefix sums (particles, occlusion culling), stable sorts, cluster
   lists in item order; atomics only for order-independent integer sums (histograms, counters).
+
+### 3.2 Sharing the device (DECISIONS #70)
+
+A physics component can simulate water, wind or smoke on the GPU and have a feature draw the
+result without a readback. It does not know the renderer, nor the renderer it: the application
+connects them, and the renderer holds the device.
+
+| When | The application | What follows |
+|---|---|---|
+| Start | joins the `DeviceRequirements` of both, makes the device, calls `Renderer::from_device`; the solver creates its buffers through `device_mut` | |
+| Each frame | lends `device_mut` to the solver, which submits its steps; pushes the buffers of two states and the time between them as commands; calls `render` | one queue: the frame's passes see the finished steps |
+| A pass | the feature declares the buffers as `GraphBinding::ExternalBuffer` and interpolates | without buffers it draws an analytic surface |
+| A buffer goes | calls `release_external_buffer`, then its owner destroys it | frames in flight keep the memory until they are done |
+| `DeviceLost`, from `render` or from the solver | makes a device again, calls `recover_with_device`, lets the solver create everything again | `device_epoch` differs; features forget foreign handles in `init` |
+| Replay | records the solver's inputs with `record_input` and steps it at the same boundaries | the contents of foreign buffers are not in the stream |
 
 ## 4. The render graph (M1)
 
@@ -158,7 +174,7 @@ fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), R
   declare passes each frame to refresh closures, bindings and physical assignments.
 - **Parallel recording.** Independent passes can record concurrently on the pool (a `CommandEncoder` is plain
   data); the `CommandGraph` returns the buffers in topological order, which is the submission
-  order. Barriers and layout transitions are wgpu's job; the graph checks what the RHI would
+  order. Barriers and layout transitions are the RHI's job; the graph checks what the RHI would
   reject at submission earlier and with a pass name.
 - **Transient resources.** A virtual texture or buffer created in the graph gets a physical one
   from a pool keyed by descriptor; virtual resources whose lifetimes (in topological order) do
@@ -685,6 +701,9 @@ input (§3.1).
   executor)` compiles the dependent variants with the developer's `slangc` in the background; the
   new pipelines replace the old ones together when all are ready; on an error the old ones stay and
   the error goes to diagnostics. The output pass, the UI path and the mip generator are outside.
+- **One module for each variant** (DECISIONS #71): everything that makes pipelines from a root
+  with the same definitions shares its module. It is released by its last user, and not before
+  every pipeline compiled from it has arrived.
 - **Pipeline cache that never stalls a frame** (DECISIONS #15): a `PipelineKey` (variant, vertex
   layout, render state, target formats, sample count) maps to Compiling / Ready / Failed.
   Compilation goes through `Device::compile_render_pipeline` on the executor and is installed by
@@ -728,9 +747,13 @@ it, or a *degradation* recorded in the `FrameReport`. The policy, from the frame
 
 | Failure | Reaction |
 |---|---|
-| `SurfaceError::Outdated` / `Lost` | reconfigure the surface, `FrameOutcome::Skipped(Resized)`; never an error |
+| `SurfaceError::Outdated` / `Lost` | reconfigure the surface with the size it reports (`Surface::current_size`), `FrameOutcome::Skipped(Resized)`; never an error |
+| the window has no size | `Skipped(Minimized)`, nothing is configured until it has one |
+| `Lost` from `configure_surface` | the window is gone: `Skipped(WindowGone)` and a warning; `Renderer::replace_surface` gives the id a new one |
 | `SurfaceError::Timeout` / `Occluded` | `Skipped`, the next frame tries again |
-| `RhiError::DeviceLost` | `Renderer::recover(&adapter)`: a new device, `init` of every feature again, assets re-uploaded by their retention policy, the graph recompiled; every renderer id stays valid. Testable with `simulate_device_loss` on the null backend |
+| the device lacks what the base needs | `RenderError::UnsupportedDevice` at creation, with the limit's name (DECISIONS #69) |
+| a foreign buffer is dead | the feature that binds it fails, as below |
+| `RhiError::DeviceLost` | `Renderer::recover(&adapter)`, or `recover_with_device` when others share it: a new device, `init` of every feature again, assets re-uploaded by their retention policy, the graph recompiled; every renderer id stays valid. Testable with `simulate_device_loss` on the null backend |
 | shader or pipeline compilation fails | the previous variant stays, or the material's fallback; a warning |
 | asset decoding or upload fails | the asset is *Failed*, fallbacks render; a warning |
 | an optional feature fails (error, panic in a pass caught by `pragma_core`, `RhiError::InvalidCommand` naming its pass) | the frame is skipped, the feature is **quarantined**: its slots fall back, the graph is rebuilt without it, the report says why. `Renderer::retry_feature` re-enables it |

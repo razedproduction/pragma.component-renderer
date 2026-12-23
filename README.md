@@ -24,7 +24,7 @@ of the core's pool and frame graph, so one engine has one scheduler.
 |---|---|---|
 | [pragma.core](https://github.com/razedproduction/pragma.core) | [`pragma_core`](https://crates.io/crates/pragma_core) | Threads, jobs, the frame graph, async tasks |
 | [pragma.component-ecs](https://github.com/razedproduction/pragma.component-ecs) | [`pragma_ecs`](https://crates.io/crates/pragma_ecs) | Entity Component System: systems run as frame-graph tasks |
-| [pragma.component-rhi](https://github.com/razedproduction/pragma.component-rhi) | [`pragma_rhi`](https://crates.io/crates/pragma_rhi) | Render Hardware Interface (Vulkan, D3D12 via wgpu): command buffers recorded as frame-graph tasks |
+| [pragma.component-rhi](https://github.com/razedproduction/pragma.component-rhi) | [`pragma_rhi`](https://crates.io/crates/pragma_rhi) | Render Hardware Interface (native Vulkan; Vulkan and D3D12 via wgpu): command buffers recorded as frame-graph tasks |
 | **pragma.component-renderer** (this repository) | `pragma_renderer` | 3D and 2D renderer: render graph, features, clustered forward+ PBR, sprites, post-processing |
 
 ## Status
@@ -37,8 +37,31 @@ object-id, normals, overdraw and wireframe debug views) and the UI path (texture
 texture pages with partial updates) with their final API and simple internals, pulled ahead of
 M1–M4 for the editor (pragma.engine E1–E4). The headless `render_sim` example runs the whole frame
 on the null backend; `ui_path` (a UI layer over the scene) and `views_pick` (viewport panels on
-render textures, picking, outlines) render on WARP and lavapipe in CI, with images and videos. See the [roadmap](docs/roadmap.md) and the
+render textures, picking, outlines) render in CI on native Vulkan under the validation layer and,
+until the wgpu provider leaves, on WARP and lavapipe through wgpu, with images and videos. See the [roadmap](docs/roadmap.md) and the
 [architecture](docs/architecture.md).
+
+### Choosing the provider
+
+The renderer draws on the adapter it is given. By default only the native Vulkan provider of
+`pragma_rhi` is built; the feature `wgpu` adds the other one, and with
+`default-features = false` you choose yourself:
+
+```rust,ignore
+let instance = Instance::try_new(&InstanceDescriptor::default(), Provider::Native)?;
+let adapter = instance.try_adapters()?.into_iter().next().ok_or("no Vulkan device")?;
+let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), features)?;
+```
+
+A device below WebGPU's default limits works too; the first report lists what is lower. One
+that cannot run the base is refused with the name of the limit.
+
+### Sharing the device
+
+A GPU solver can write buffers that a feature draws, without a readback. The application makes
+one device with what both need, gives it to `Renderer::from_device`, and lets the solver submit
+through `Renderer::device_mut` before `render`. [shared_device](crates/pragma_renderer/examples/shared_device/main.rs)
+is a complete example with a device loss; DECISIONS #70 has the rules.
 
 ### GPU assets and replay
 

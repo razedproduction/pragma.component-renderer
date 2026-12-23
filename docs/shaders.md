@@ -62,7 +62,11 @@ built and run in CI. The steps:
    let module = cx.shader_module_with("game::hologram", defs)?;
    let (device, cache) = cx.pipeline_parts();
    let pipeline = cache.startup_with(device, "game::hologram", defs, &descriptor)?;
+   cx.release_shader_module(module)?;
    ```
+
+   The module is shared by everyone who asks for the same variant, so never destroy it. Release
+   it when you make no more pipelines from it, or keep it: it is released with your feature.
 
 4. In `prepare`, take `cx.current_pipeline(pipeline)`, so that a hot reload reaches you, and write
    one `d3::object_record` per instance into the ring.
