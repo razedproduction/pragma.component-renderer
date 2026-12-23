@@ -119,6 +119,21 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- Debug lines are cheaper and bounded (pragma.engine's sandbox: the debug layers cost 3.2 ms
+  a frame on 16,000 lines before, about 0.7 ms after; docs/roadmap.md, "Debug lines
+  performance"). `DebugLines` counts each shape's segments exactly and writes the vertices
+  straight into the frame's ring, one copy per segment, without the intermediate segment list;
+  circles come from a unit-circle table computed once (two `sin_cos` per segment before); a
+  shape's center is made camera-relative in `f64` and its extent added in `f32`; the per-frame
+  list of views keeps its memory. At most `DebugLines::MAX_LINES` (2¹⁸) segments are drawn a
+  frame over all views: shapes past the budget are skipped whole and reported by a
+  `RenderWarning::Feature` warning, instead of growing the ring without limit (a full engine
+  `DebugDraw` of capsules needed 720 MB and failed the feature with `OutOfMemory`).
+- The frame capture hash reads long inputs (the ring, uploads) a 64-bit word at a time in four
+  lanes instead of byte by byte: hashing the sandbox's 1 MB ring took 1.7 ms. Hashes of inputs of
+  32 bytes or more differ from the byte-wise FNV-1a of before; they are compared within a run and
+  between runs of one build only.
+
 - The 3D path's instance data carries the object index (the normal matrix as three columns);
   its lit and sky pipelines have variants with the object-id target (DECISIONS #57).
 - `PrepareContext::targets` lists render textures (first) and surfaces.
