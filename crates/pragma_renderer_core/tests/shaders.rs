@@ -260,6 +260,7 @@ mod reload {
                     label: None,
                     bind_group_layouts: &[],
                 })?;
+                let targets = [Some(ColorTargetState::from(SCENE_COLOR_FORMAT))];
                 let desc = RenderPipelineDescriptor {
                     label: None,
                     layout,
@@ -274,7 +275,7 @@ mod reload {
                     fragment: Some(FragmentState {
                         module,
                         entry_point: Some("fs"),
-                        targets: &[Some(ColorTargetState::from(SCENE_COLOR_FORMAT))],
+                        targets: &targets,
                     }),
                 };
                 self.startup
