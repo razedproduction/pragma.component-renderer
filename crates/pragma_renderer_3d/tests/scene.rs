@@ -99,8 +99,8 @@ fn instances_are_batched_by_material_and_mesh() {
     assert!(report.presented(), "{report:?}");
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     assert_eq!(report.counters.instances, 1_100);
-    // 1 000 instances of one material split by the draw window (512 per draw), then 100.
-    assert_eq!(report.counters.draws, 3);
+    // One draw for each material, however many instances it has.
+    assert_eq!(report.counters.draws, 2);
     assert_eq!(report.counters.triangles, 1_100);
 }
 
@@ -359,7 +359,7 @@ fn projections_are_reversed_z() {
 }
 
 #[test]
-fn skin_validation_and_draw_windows() {
+fn skin_validation_and_one_draw_for_all_palettes() {
     use pragma_math::Affine3;
     let tri = || MeshData::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0, 1, 2]).unwrap();
     let weights = vec![[0.25; 4]; 3];
@@ -403,7 +403,8 @@ fn skin_validation_and_draw_windows() {
     });
     let report = world.frame();
     assert_eq!(report.counters.instances, 4);
-    assert_eq!(report.counters.draws, 2);
+    // More than a window of 64 KiB holds.
+    assert_eq!(report.counters.draws, 1);
     assert!(report.warnings.is_empty());
     world.apply(|c, _| c.despawn_mesh(ids[0]));
     assert_eq!(world.frame().counters.instances, 3);

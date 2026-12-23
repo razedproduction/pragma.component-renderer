@@ -1506,6 +1506,7 @@ pub(crate) struct RingBindings {
     pub(crate) buffer: Buffer,
     pub(crate) view_group: BindGroup,
     pub(crate) draw_group: BindGroup,
+    pub(crate) instance_group: BindGroup,
 }
 
 /// What a pass closure sees while recording: the physical resources of its graph handles, its
@@ -1626,6 +1627,15 @@ impl PassContext<'_> {
     #[must_use]
     pub const fn draw_bind_group(&self) -> BindGroup {
         self.ring.draw_group
+    }
+
+    /// Group 3 over the whole ring, bound with the dynamic offset 0: draws find their data by
+    /// their first instance ([`RingUse::Table`](crate::RingUse::Table)), so one group serves all
+    /// of them. Indirect draws, whose first instance must be 0, take
+    /// [`draw_bind_group`](Self::draw_bind_group).
+    #[must_use]
+    pub const fn instance_bind_group(&self) -> BindGroup {
+        self.ring.instance_group
     }
 
     /// The per-frame ring's buffer: vertex and index data written in `prepare`

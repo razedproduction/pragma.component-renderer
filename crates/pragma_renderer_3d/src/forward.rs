@@ -14,11 +14,10 @@ use pragma_renderer_core::pragma_rhi::{
     TextureViewDimension, VertexBufferLayout, VertexState, VertexStepMode,
 };
 use pragma_renderer_core::{
-    ByteWriter, ColorLoad, Criticality, DRAW_WINDOW, DepthLoad, ExtractContext, GpuMesh,
-    GraphBinding, IdTable, InitContext, LinearRgba, MaterialDesc, MaterialId, OBJECT_ID_FORMAT,
-    ObjectId, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RingUse,
-    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, SceneObjectIds, ViewDesc,
-    ViewIndex,
+    ByteWriter, ColorLoad, Criticality, DepthLoad, ExtractContext, GpuMesh, GraphBinding, IdTable,
+    InitContext, LinearRgba, MaterialDesc, MaterialId, OBJECT_ID_FORMAT, ObjectId, PrepareContext,
+    RenderError, RenderFeature, RenderGraphBuilder, RingUse, SCENE_COLOR_FORMAT,
+    SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, SceneObjectIds, ViewDesc, ViewIndex,
 };
 
 use crate::scene::{
@@ -93,8 +92,14 @@ struct Batch {
     index_count: u32,
     wire: Option<BindGroup>,
     material: BindGroup,
-    offset: u32,
+    first: u32,
     count: u32,
+}
+
+impl Batch {
+    fn instances(&self) -> std::ops::Range<u32> {
+        self.first..self.first.saturating_add(self.count)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -938,12 +943,8 @@ impl RenderFeature for Scene3d {
                     .and_then(|i| cx.assets().mesh(i.mesh))
                     .map_or(0, |mesh| mesh.required_joints);
                 let stride = INSTANCE_SIZE.saturating_add(joints.saturating_mul(64));
-                let limit = (DRAW_WINDOW as usize)
-                    .checked_div(stride as usize)
-                    .ok_or(RenderError::invalid("skin", "zero draw stride"))?;
                 let mut end = start;
                 while end < self.order.len()
-                    && end.saturating_sub(start) < limit
                     && self
                         .order
                         .get(end)
@@ -965,11 +966,12 @@ impl RenderFeature for Scene3d {
                 {
                     let (alloc, data) = cx
                         .ring()
-                        .alloc(count.saturating_mul(stride), RingUse::Draw)?;
+                        .alloc(count.saturating_mul(stride), RingUse::Table)?;
                     let mut base = if joints == 0 {
                         0
                     } else {
-                        count.saturating_mul(2)
+                        // In matrices from the start of the ring, after the headers.
+                        (alloc.offset / 64).saturating_add(count.saturating_mul(2))
                     };
                     let (headers, matrices) = data
                         .split_at_mut_checked(count.saturating_mul(INSTANCE_SIZE) as usize)
@@ -1058,7 +1060,7 @@ impl RenderFeature for Scene3d {
                         index_format: mesh.index_format,
                         index_count: mesh.index_count,
                         material: material.group,
-                        offset: alloc.offset,
+                        first: alloc.offset / INSTANCE_SIZE,
                         count,
                     });
                     draws = draws.saturating_add(1);
@@ -1138,6 +1140,7 @@ impl RenderFeature for Scene3d {
             rp.set_pipeline(active);
             rp.set_bind_group(0, view_group, &[view_offset]);
             rp.set_bind_group(1, scene_group, &[draws.scene_offset]);
+            rp.set_bind_group(3, ctx.instance_bind_group(), &[0]);
             for batch in &draws.batches {
                 let pipeline = lit.pick(batch.compact, batch.skinned);
                 if active != pipeline {
@@ -1145,7 +1148,6 @@ impl RenderFeature for Scene3d {
                     rp.set_pipeline(active);
                 }
                 rp.set_bind_group(2, batch.material, &[]);
-                rp.set_bind_group(3, ctx.draw_bind_group(), &[batch.offset]);
                 rp.set_vertex_buffer(
                     0,
                     batch.vertices,
@@ -1158,12 +1160,13 @@ impl RenderFeature for Scene3d {
                     batch.index_offset,
                     Some(batch.index_bytes),
                 );
-                rp.draw_indexed(0..batch.index_count, 0, 0..batch.count);
+                rp.draw_indexed(0..batch.index_count, 0, batch.instances());
             }
-            let sets = u32::try_from(draws.batches.len())
-                .unwrap_or(u32::MAX)
-                .saturating_mul(2);
-            ctx.count_state(sets.saturating_add(if draws.sky { 4 } else { 2 }), sets);
+            let count = u32::try_from(draws.batches.len()).unwrap_or(u32::MAX);
+            ctx.count_state(
+                count.saturating_add(if draws.sky { 5 } else { 3 }),
+                count.saturating_mul(2),
+            );
             if draws.sky {
                 rp.set_pipeline(sky);
                 rp.set_bind_group(0, view_group, &[view_offset]);
@@ -1208,6 +1211,7 @@ impl RenderFeature for Scene3d {
                     frame.scene_group.ok_or_else(missing)?,
                     &[draws.scene_offset],
                 );
+                rp.set_bind_group(3, ctx.instance_bind_group(), &[0]);
                 let mut active = family.compact;
                 for batch in &draws.batches {
                     let pipeline = family.pick(batch.compact, batch.skinned);
@@ -1216,9 +1220,8 @@ impl RenderFeature for Scene3d {
                         rp.set_pipeline(active);
                     }
                     rp.set_bind_group(2, batch.wire.unwrap_or(batch.material), &[]);
-                    rp.set_bind_group(3, ctx.draw_bind_group(), &[batch.offset]);
                     if batch.wire.is_some() {
-                        rp.draw(0..batch.index_count, 0..batch.count);
+                        rp.draw(0..batch.index_count, batch.instances());
                     } else {
                         rp.set_vertex_buffer(
                             0,
@@ -1232,13 +1235,13 @@ impl RenderFeature for Scene3d {
                             batch.index_offset,
                             Some(batch.index_bytes),
                         );
-                        rp.draw_indexed(0..batch.index_count, 0, 0..batch.count);
+                        rp.draw_indexed(0..batch.index_count, 0, batch.instances());
                     }
                 }
                 let count = u32::try_from(draws.batches.len()).unwrap_or(u32::MAX);
                 let sets = count.saturating_mul(2);
                 let wire = draws.batches.iter().any(|batch| batch.wire.is_some());
-                ctx.count_state(sets.saturating_add(2), if wire { 0 } else { sets });
+                ctx.count_state(count.saturating_add(3), if wire { 0 } else { sets });
                 Ok(())
             });
         }

@@ -732,7 +732,7 @@ impl Renderer {
         let alignment = limits
             .min_uniform_buffer_offset_alignment
             .max(limits.min_storage_buffer_offset_alignment);
-        let ring = Ring::new(alignment, limits.max_buffer_size);
+        let ring = Ring::new(alignment, limits);
         let mut ring_slots = Vec::new();
         for _ in 0..device.frames_in_flight() {
             ring_slots.push(RingSlot::new(&mut device, &layouts, desc.ring_size)?);
@@ -2489,6 +2489,7 @@ impl Renderer {
             buffer: ring_slot.buffer,
             view_group: ring_slot.view_group,
             draw_group: ring_slot.draw_group,
+            instance_group: ring_slot.instance_group,
         };
         let resources = &mut compiled.resources;
         if resources.is_empty() {

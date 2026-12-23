@@ -7,7 +7,7 @@ use std::num::NonZeroU64;
 use pragma_rhi::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBinding, BufferBindingType,
-    BufferDescriptor, BufferUsages, Device, ShaderStages,
+    BufferDescriptor, BufferUsages, Device, Limits, ShaderStages,
 };
 
 use crate::{RenderError, VIEW_UNIFORM_SIZE};
@@ -97,8 +97,12 @@ impl RingAlloc {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RingUse {
-    /// Read through group 3 ([`DRAW_WINDOW`] bytes are bound from the offset).
+    /// Read through group 3 at a dynamic offset ([`DRAW_WINDOW`] bytes are bound from there).
     Draw,
+    /// Read through [`PassContext::instance_bind_group`](crate::PassContext::instance_bind_group),
+    /// which binds the ring from its start: shaders index it by the offset, a draw's instances by
+    /// its first instance. The device's `max_storage_buffer_binding_size` ends it.
+    Table,
     /// A uniform bound by a dynamic offset.
     Uniform,
     /// Vertex data.
@@ -118,15 +122,19 @@ pub struct Ring {
     /// The end of the furthest bound window (draw data needs [`DRAW_WINDOW`] behind it).
     bound_end: u64,
     limit: u64,
+    /// The most that one storage binding reaches.
+    table_limit: u64,
 }
 
 impl Ring {
-    pub(crate) fn new(alignment: u32, limit: u64) -> Self {
+    pub(crate) fn new(alignment: u32, limits: &Limits) -> Self {
         Self {
             bytes: Vec::new(),
-            alignment: alignment.max(16),
+            // At least the largest element of a table, so that every offset is an index.
+            alignment: alignment.max(128),
             bound_end: 0,
-            limit,
+            limit: limits.max_buffer_size,
+            table_limit: limits.max_storage_buffer_binding_size,
         }
     }
 
@@ -162,7 +170,8 @@ impl Ring {
     ///
     /// [`RenderError::OutOfMemory`] when the ring cannot grow (host memory, or beyond the
     /// device's `max_buffer_size`); [`RenderError::Invalid`] for draw data larger than
-    /// [`DRAW_WINDOW`].
+    /// [`DRAW_WINDOW`]; [`RenderError::LimitExceeded`] for a table beyond the reach of a storage
+    /// binding. The ring stays as it was.
     pub fn alloc(
         &mut self,
         size: u32,
@@ -181,7 +190,14 @@ impl Ring {
         let end = start.saturating_add(u64::from(size));
         let window = match usage {
             RingUse::Draw => start.saturating_add(DRAW_WINDOW),
-            RingUse::Uniform | RingUse::Vertex | RingUse::Index => end,
+            RingUse::Table if end > self.table_limit => {
+                return Err(RenderError::LimitExceeded {
+                    limit: "max_storage_buffer_binding_size",
+                    required: end,
+                    available: self.table_limit,
+                });
+            }
+            RingUse::Table | RingUse::Uniform | RingUse::Vertex | RingUse::Index => end,
         };
         if window > self.limit || u32::try_from(start).is_err() {
             return Err(RenderError::OutOfMemory { bytes: window });
@@ -228,6 +244,7 @@ pub(crate) struct RingSlot {
     pub(crate) capacity: u64,
     pub(crate) view_group: BindGroup,
     pub(crate) draw_group: BindGroup,
+    pub(crate) instance_group: BindGroup,
 }
 
 pub(crate) const RING_USAGE: BufferUsages = BufferUsages::UNIFORM
@@ -248,14 +265,15 @@ impl RingSlot {
             size: capacity,
             usage: RING_USAGE,
         })?;
-        let groups = Self::groups(device, layouts, buffer);
+        let groups = Self::groups(device, layouts, buffer, capacity);
         match groups {
-            Ok((view_group, draw_group)) => Ok(Self {
+            Ok([view_group, draw_group, instance_group]) => Ok(Self {
                 resident: Vec::new(),
                 buffer,
                 capacity,
                 view_group,
                 draw_group,
+                instance_group,
             }),
             Err(err) => {
                 let _ = device.destroy_buffer(buffer);
@@ -295,52 +313,53 @@ impl RingSlot {
         Ok(uploaded)
     }
 
+    /// The groups of the view, of a draw's window and of the whole ring.
     fn groups(
         device: &mut Device,
         layouts: &BindLayouts,
         buffer: Buffer,
-    ) -> Result<(BindGroup, BindGroup), RenderError> {
-        let view_group = device.create_bind_group(
-            layouts.view,
-            &BindGroupDescriptor {
-                label: Some("pragma view"),
-                entries: &[BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer,
-                        offset: 0,
-                        size: NonZeroU64::new(VIEW_UNIFORM_SIZE),
-                    }),
-                }],
-            },
-        )?;
-        let draw_group = device.create_bind_group(
-            layouts.draw,
-            &BindGroupDescriptor {
-                label: Some("pragma draw"),
-                entries: &[BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer,
-                        offset: 0,
-                        size: NonZeroU64::new(DRAW_WINDOW),
-                    }),
-                }],
-            },
-        );
-        match draw_group {
-            Ok(draw_group) => Ok((view_group, draw_group)),
-            Err(err) => {
-                let _ = device.destroy_bind_group(view_group);
-                Err(err.into())
+        capacity: u64,
+    ) -> Result<[BindGroup; 3], RenderError> {
+        let whole = capacity.min(device.limits().max_storage_buffer_binding_size);
+        let mut made = smallvec::SmallVec::<[BindGroup; 3]>::new();
+        for (label, layout, size) in [
+            ("pragma view", layouts.view, VIEW_UNIFORM_SIZE),
+            ("pragma draw", layouts.draw, DRAW_WINDOW),
+            ("pragma instances", layouts.draw, whole),
+        ] {
+            let group = device.create_bind_group(
+                layout,
+                &BindGroupDescriptor {
+                    label: Some(label),
+                    entries: &[BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::Buffer(BufferBinding {
+                            buffer,
+                            offset: 0,
+                            size: NonZeroU64::new(size),
+                        }),
+                    }],
+                },
+            );
+            match group {
+                Ok(group) => made.push(group),
+                Err(err) => {
+                    for group in made {
+                        let _ = device.destroy_bind_group(group);
+                    }
+                    return Err(err.into());
+                }
             }
         }
+        made.into_inner()
+            .map_err(|_| RenderError::invalid("ring", "bind groups"))
     }
 
     /// Destroys the slot's GPU objects, dependents first.
     pub(crate) fn destroy(&self, device: &mut Device) {
         let _ = device.destroy_bind_group(self.view_group);
         let _ = device.destroy_bind_group(self.draw_group);
+        let _ = device.destroy_bind_group(self.instance_group);
         let _ = device.destroy_buffer(self.buffer);
     }
 

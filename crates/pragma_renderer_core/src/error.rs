@@ -105,6 +105,18 @@ pub enum RenderError {
         /// The rule that was broken.
         reason: &'static str,
     },
+    /// Content needs more than a limit of the device or the renderer allows. It is left out; the
+    /// rest of the frame is drawn.
+    #[error("`{limit}` is {available}, {required} needed")]
+    #[non_exhaustive]
+    LimitExceeded {
+        /// The limit's name.
+        limit: &'static str,
+        /// What the content needs.
+        required: u64,
+        /// What there is.
+        available: u64,
+    },
     /// A data structure of the renderer could not grow.
     #[error("out of memory while allocating {bytes} bytes")]
     #[non_exhaustive]
