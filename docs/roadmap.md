@@ -315,6 +315,25 @@ must choose how to persist their plugin commands. The renderer does not
 write a durable driver cache. Physical loss, Linux software drivers and
 downstream engine integration remain outside this local verification.
 
+### M2 merge with main — 2026-12-23
+
+`main` (`0c6a5d8`: debug lines written straight into the ring, faster capture hash) is merged
+into `codex/renderer-m2` as `ed7c0bf`, without conflicts.
+
+- **Hash and recorded streams.** `main` documented the capture hash as never stored, but the M2
+  frame streams store it and replay compares it. The documentation now says that the algorithm
+  is part of the stream format, and a test pins the value of a long input. The stream version
+  stays 1, because no release or `main` revision has written one. Streams recorded on this
+  branch before the merge must be recorded again.
+- **Windows checks on the merge.** Formatting, strict Clippy for all targets and features, 152
+  workspace tests with doctests (one ignored measurement), rustdoc and the workspace audit
+  against `main` passed. `render_sim`, `ui_path` and `views_pick` match on one and four workers
+  on Null. After the hash change: formatting, and Clippy and capture tests of the core crate.
+- **GTX 650, Vulkan, release.** `ui_path` (90 frames) and `views_pick` (180 frames, 177 picks,
+  135 hits) give equal capture and pixel hashes and pick answers on one and four workers.
+- **Not run locally:** WARP, lavapipe, Linux, MSRV, each-feature Clippy and `cargo-deny` on the
+  merged tree. CI runs them on the pull request.
+
 ### M2 interim review — upstream release required (2026-12-20)
 
 Range `9f3c764..c3c361a` on `codex/renderer-m2`. The workspace still resolves

@@ -131,8 +131,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   `DebugDraw` of capsules needed 720 MB and failed the feature with `OutOfMemory`).
 - The frame capture hash reads long inputs (the ring, uploads) a 64-bit word at a time in four
   lanes instead of byte by byte: hashing the sandbox's 1 MB ring took 1.7 ms. Hashes of inputs of
-  32 bytes or more differ from the byte-wise FNV-1a of before; they are compared within a run and
-  between runs of one build only.
+  32 bytes or more differ from the byte-wise FNV-1a of before. Recorded frame streams store these
+  hashes, so the algorithm is part of the stream format from now on.
 
 - The 3D path's instance data carries the object index (the normal matrix as three columns);
   its lit and sky pipelines have variants with the object-id target (DECISIONS #57).
