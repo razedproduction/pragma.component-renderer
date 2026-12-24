@@ -114,6 +114,7 @@ impl<'a> GeometryPass<'a> {
 /// impl SceneGeometry for Blocks {
 ///     type Draws = BlockDraws;
 ///     const NAME: &'static str = "blocks";
+///     const DEPTH_NAME: &'static str = "blocks depth";
 ///
 ///     fn init(&mut self, _cx: &mut InitContext<'_>, _layouts: &SceneLayouts) -> Result<(), RenderError> {
 ///         // Compile a pipeline for depth, one for color, and one for color with object ids.

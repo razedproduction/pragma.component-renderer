@@ -1,0 +1,56 @@
+{
+  "compiler": {
+    "name": "slangc",
+    "version": "2026.24.2"
+  },
+  "arguments": [
+    "-target",
+    "spirv",
+    "-profile",
+    "spirv_1_5",
+    "-fvk-use-entrypoint-name",
+    "-warnings-as-errors",
+    "all"
+  ],
+  "modules": [
+    {
+      "name": "pragma::draw3d",
+      "sha256": "5a605e89d880d4d68a1881a5496333661bfd2288a3a3385e299d617ff69dc264"
+    },
+    {
+      "name": "pragma::lights",
+      "sha256": "2d992ccb2d3af46702e80cd08aa8b1ecec023bf5dd25a6ed8ee6a6fe44132cfe"
+    },
+    {
+      "name": "pragma::scene3d",
+      "sha256": "8c8a6a46bb0aea4b1f5a5459380de7f6f09c30542443da7ac2c70b4216af815f"
+    },
+    {
+      "name": "pragma::view",
+      "sha256": "b0e16209d4ee88815b56ad7128a0d47cda3acdec86f5f0d0829be471f2eb50cf"
+    },
+    {
+      "name": "probe::scene",
+      "path": "probe/scene.slang",
+      "sha256": "844a3de475ddcb9e1eb67498ae13154cef44ce8ad3b7dcd10556970278bd1b6c"
+    }
+  ],
+  "variants": [
+    {
+      "root": "probe::scene",
+      "defs": {},
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::scene3d",
+        "pragma::view",
+        "probe::scene"
+      ],
+      "entry_points": [
+        "compute read_scene"
+      ],
+      "file": "compiled/probe.scene.spv",
+      "sha256": "add21b9e8a90b0c6dd2271a980fb35bffec1ebfbc730d8080c9a0f3aef06b349"
+    }
+  ]
+}

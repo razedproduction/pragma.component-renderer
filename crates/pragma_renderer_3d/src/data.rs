@@ -320,3 +320,44 @@ impl SceneView {
         self.draws.clusters
     }
 }
+
+/// `docs/scene-data.md` says what the shaders have, and its tables belong to the version.
+#[test]
+fn the_documented_layouts_are_those_of_the_version() {
+    use crate::spirv::members;
+    let page = include_str!("../../../docs/scene-data.md");
+    let version = format!("`pragma_renderer_3d::SCENE_DATA_VERSION` **{SCENE_DATA_VERSION}**");
+    assert!(page.contains(&version));
+    let lit = crate::SHADERS
+        .variants()
+        .find_map(|(root, _, spirv)| (root == "pragma::lit").then_some(spirv))
+        .unwrap();
+    let mut words = String::new();
+    for name in ["ObjectData", "Scene"] {
+        let (_, text) = page.split_once(&format!("\n`{name}`, ")).unwrap();
+        let documented: Vec<(usize, &str)> = text
+            .lines()
+            .skip_while(|line| !line.starts_with("|---"))
+            .skip(1)
+            .take_while(|line| line.starts_with('|'))
+            .map(|line| {
+                let mut cells = line.split('|').skip(1).map(str::trim);
+                let offset = cells.next().unwrap().parse().unwrap();
+                (offset, cells.next().unwrap().trim_matches('`'))
+            })
+            .collect();
+        let compiled = members(lit, name);
+        let compiled: Vec<_> = compiled.iter().map(|m| (m.offset, &*m.name)).collect();
+        assert_eq!(documented, compiled, "{name}");
+        words.push_str(&format!("{name} {compiled:?} "));
+    }
+    // A new layout needs a new version: change both here, and the page.
+    let hash = words.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    assert_eq!(
+        (SCENE_DATA_VERSION, hash),
+        (1, 0x09a8_b0f5_ea0a_b7aa),
+        "{hash:#x}"
+    );
+}

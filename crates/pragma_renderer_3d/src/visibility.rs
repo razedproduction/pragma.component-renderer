@@ -7,8 +7,8 @@ use std::sync::Arc;
 use pragma_math::{Containment, DAabb, DVec3, Vec3};
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{Grain, ThreadPool};
 use pragma_renderer_core::{
-    CullCounts, LocalVolume, LodCounts, ObjectId, PrepareContext, RenderError, RenderLayers,
-    SpatialFrameId, ViewDesc, ViewIndex,
+    CullCounts, Listed, LocalVolume, LodCounts, ObjectId, PrepareContext, RenderError,
+    RenderLayers, SpatialFrameId, ViewDesc, ViewIndex,
 };
 
 use crate::lod::{Bucket, Clock, LodSettings, LodTable, Look, is_old, slot_of, ticks};
@@ -1909,6 +1909,37 @@ impl VisibleObjects {
     #[must_use]
     pub fn camera(&self, camera: CameraId) -> Option<VisibleInView<'_>> {
         self.views().find(|view| view.state.camera == camera)
+    }
+
+    /// Every mesh instance that a view might draw, whether one did or not, and what
+    /// [`PrepareContext::list_objects`] takes for it: for lists of one's own, such as those that a
+    /// shader culls, or for the instances of an acceleration structure. In no particular order, which
+    /// stays the same while no instance comes or goes. Hidden instances (`visible` off) and those
+    /// whose mesh is not uploaded are not in it.
+    ///
+    /// ```
+    /// use pragma_renderer_3d::VisibleObjects;
+    /// use pragma_renderer_core::{Listed, PrepareContext, RenderError, ViewIndex};
+    ///
+    /// /// In `prepare` of a feature after `Scene3d`: the instances of everything, in one view.
+    /// fn everything(
+    ///     cx: &mut PrepareContext<'_>,
+    ///     view: ViewIndex,
+    ///     all: &mut Vec<Listed>,
+    /// ) -> Result<std::ops::Range<u32>, RenderError> {
+    ///     all.clear();
+    ///     if let Some(objects) = cx.table().get::<VisibleObjects>() {
+    ///         all.extend(objects.resident().map(|(_, listed)| listed));
+    ///     }
+    ///     cx.list_objects(view, all)
+    /// }
+    /// ```
+    pub fn resident(&self) -> impl Iterator<Item = (MeshInstanceId, Listed)> + '_ {
+        let set = &self.0.set;
+        set.slots.iter().flatten().filter_map(|&(id, slot)| {
+            let cell = set.place(slot)?.group / 2;
+            Some((id, Listed { slot, cell }))
+        })
     }
 
     fn place(&self, instance: MeshInstanceId) -> Option<Place> {
