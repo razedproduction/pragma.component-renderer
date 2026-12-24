@@ -997,8 +997,8 @@ shaders follow; the items of M3 above are ticked when they are wholly done and a
 - [x] A spatial frame that comes or goes costs what is in it (#82, #84)
 - [x] Results, hashes and pixels are equal on one, two and four workers; replay is exact
 - [x] Pictures and picks with and without culling, and against the baseline, on lavapipe: native and wgpu
-- [ ] Acceptance on the GTX 650 under Windows: pictures, times, validation
-- [ ] Where materials are read: chosen by measurement on the GTX 650 (branch `codex/renderer-m3a-material-fetch`)
+- [x] Acceptance on the GTX 650 under Windows: pictures, times, validation
+- [x] Where materials are read: chosen by measurement on the GTX 650; they stay in the fragment stage (#85)
 
 #### M3a implementation review — 2026-12-24
 
@@ -1171,6 +1171,68 @@ cargo-hack; 236 tests with doctests, 0 failed; 231 without wgpu; the core, shade
   `always_draw`. Is one pixel right for the first game?
 - Should `overview` matter more than the capture hash? Hashing the lists only when a capture or a replay is on would save part of
   its cost, but then two runs could no longer be compared after the fact.
+
+#### M3a acceptance on Windows — 2026-12-24
+
+GTX 650, 8 logical cores, Windows 10, at `13bf593`. The coordinator reviewed the code and found no error that blocks the stage.
+
+**Pictures**, native: 371 files of `pass_images`, `ui_path` and `views_pick --lockstep`; with every size and the seven large scenes, 378.
+
+| Compared | Files | Differ |
+|---|---:|---:|
+| Baseline and `3b8c9a3`; baseline and the end | 371 | 0 |
+| The end with and without culling | 378 | 0 |
+| The end, native and wgpu | 378 | 0 |
+| The end and `codex/renderer-m3a-material-fetch` | 371 | 0 |
+
+Pixel hashes and all 176 picks equal the baseline's. The capture hashes differ from it, because the lists have another format;
+they are equal with and without culling, on native and wgpu, and on one and four workers.
+
+**Validation and tests.** Synchronization validation has no message for `pass_images`, `views_pick`, `ui_path`, `shared_device`,
+`custom_shader`, all scenes of `frame_budget`, and the `visibility`, `data_path` and `churn` tests. The workspace tests on
+native: 235 passed, 0 failed, 5 ignored.
+
+**Times**, native, 1280 by 720, medians in ms; two runs, which agree within 0.03 except for the CPU and frame times of `traffic` at the
+baseline and the frame time of `around` there (within 0.2):
+
+| Scene | CPU `render()`: baseline | End | culling alone | GPU: baseline | End | Frame to frame: baseline | End |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `still` | 0.17 | 0.18 | 0.00 | 1.16 | 1.15 | 1.19 | **1.18** |
+| `moving` | 0.18 | 0.24 | 0.03 | 1.15 | 1.14 | 1.16 | **1.16** |
+| `crowd` | 0.71 | 0.87 | 0.09 | 1.15 | 1.14 | 1.18 | **1.18** |
+| `churn` | 0.95 | 0.55 | 0.09 | 1.14 | 1.14 | 1.16 | **1.17** |
+| `textures` | 1.10 | 0.70 | 0.01 | 0.80 | 0.70 | 1.08 | **0.73** |
+| `views` | 0.29 | 0.37 | 0.06 | 1.09 | 0.97 | 1.11 | **1.01** |
+| `world` | 0.52 | 0.41 | 0.22 | 5.62 | 0.88 | 5.67 | **0.91** |
+| `overview` | 0.52 | 1.13 | 0.46 | 6.03 | 6.04 | 6.09 | **6.09** |
+| `around` | 0.89 | 0.73 | 0.27 | 21.15 | 1.96 | 21.3 | **2.05** |
+| `fleets` | 0.52 | 0.72 | 0.53 | 3.14 | 0.67 | 3.18 | **0.74** |
+| `traffic` | 11.4 | 0.95 | 0.23 | 3.08 | 0.67 | 11.9 | **1.06** |
+| `dust` | 0.32 | 0.19 | 0.06 | 2.58 | 0.49 | 2.61 | **0.51** |
+| `yard` | 0.20 | 0.29 | 0.15 | 1.43 | 0.59 | 1.46 | **0.58** |
+| `views_pick` | 0.48 | 0.48 | 0.01 | 8.47 | 8.47 | 8.59 | **8.59** |
+
+The worst case is `overview`, where nothing can be left out: 0.6 ms more CPU for 100,000 objects, and the same frame time.
+
+**Culling alone**, on Null, medians in ms:
+
+| Workers | `yard`, 100,000 tested one by one | `world` | `overview` | `around` | `fleets` |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 0.74 | 0.32 | 0.52 | 0.50 | 0.64 |
+| 4 | 0.59 | 0.32 | 0.52 | 0.28 | 0.65 |
+| 8 | 0.56 | 0.32 | 0.52 | 0.28 | 0.64 |
+
+100,000 objects stay under 1 ms on one thread. Workers help little inside one view, as decision #83 expects.
+
+**Where materials are read.** `GPU passes`, fragment stage and then vertex stage: `still` 1.15 and 1.24, `batches` 1.52 and 1.76,
+`views` 0.97 and 1.01, `overview` 6.04 and 8.23, `around` 1.96 and 2.50; only `materials` (0.67 and 0.64), `meshes` (0.68 and
+0.65) and `views_pick` (8.47 and 8.44) gain. The fragment stage stays (#85), and the branch is not merged. Only 1280 by 720 was
+measured; more pixels for each vertex favour the vertex stage.
+
+**The review's questions, the coordinator's proposals** until the owner decides otherwise: one pixel stays the default, with
+`always_draw` for far lamps; the capture hash is always computed, so that any two runs can be compared.
+
+**Not done:** a real window (resize, minimize, close by hand), for the engine's first use.
 
 #### M3a acceptance on the GTX 650: commands
 
