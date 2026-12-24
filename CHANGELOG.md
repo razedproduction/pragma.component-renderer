@@ -76,7 +76,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 ### Changed
 
 - Of two opaque surfaces at exactly the same depth the one drawn last is seen, not the first
-  (decision #89). Nothing to do unless content relied on z-fighting being resolved the other way.
+  (decision #89). Single pixels
+  change where objects stand in each other; move them apart if the other one should be seen.
 - The scene uniform of `pragma.scene3d` is 160 bytes instead of 96. Shaders that import it compile
   again as they are: run `tools/shaders.py build` on extensions.
 - **Breaking: lists of objects belong to a view** (decision #79). `Ring::list_objects(slots)` became

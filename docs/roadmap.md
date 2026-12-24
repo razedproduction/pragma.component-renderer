@@ -966,8 +966,8 @@ cargo test --release --workspace --all-features
 - [ ] Scene: mesh instances, lights, cameras; SoA tables, bounds, render layers
 - [ ] Views: cameras on surfaces and textures; split screen
 - [ ] Visibility: parallel frustum culling, `u64` sort keys, radix sort, instanced batching
-- [ ] Depth prepass (normals, object ids; MSAA resolves of DECISIONS #40, #36); cluster build with
-      `cluster_far` and light assignment in compute (clustered-items buffer); forward PBR (metallic
+- [ ] Depth prepass (normals; MSAA resolves of DECISIONS #40, #36); cluster build with
+      `cluster_far` and light assignment (on the CPU, #87; clustered-items buffer); forward PBR (metallic
       roughness) with clustered point and spot lights and directional lights; MSAA
 - [ ] PBR quality tiers (DECISIONS #19): the tier as a shader def, per view with a renderer
       default, switching without a stall; `Low` and `Medium` with spherical-harmonics ambient
@@ -1301,6 +1301,252 @@ $b = "$PWD\target\steps\end"
 python tools/validated.py -- $b\pass_images.exe --adapter any --out target/m3a/validated
 python tools/validated.py -- $b\views_pick.exe --adapter any --lockstep
 python tools/validated.py -- $b\frame_budget.exe --adapter any --batches 200
+python tools/validated.py -- $b\custom_shader.exe --adapter any
+python tools/validated.py -- $b\shared_device.exe --adapter any
+
+# Tests on the GPU.
+$env:PRAGMA_RENDERER_PROVIDER = "native"
+cargo test --release --workspace --all-features
+Remove-Item Env:PRAGMA_RENDERER_PROVIDER
+```
+
+### M3b — Lights
+
+Second part of M3: many point and spot lights that move, nothing baked, and a depth prepass where it pays. The items of
+M3 above are ticked when they are wholly done and accepted.
+
+- [x] Scenes with lamps and with overdraw in `frame_budget`, measured before the change
+- [x] Point and spot lights in lumens, in spatial frames, with layers and a windowed falloff (DECISIONS #86)
+- [x] A light that does not change uploads nothing, on a moving frame neither (#86)
+- [x] Clusters for any projection, with a cap; what a full one leaves out is counted and reported (#87)
+- [x] `pragma.lights` for features and materials; views without lights keep a shader without them (#88)
+- [x] Debug view "lights per cluster" (#36, #88)
+- [x] Depth prepass as a setting, with the same picture (#89)
+- [x] No light is missing where it shines, against brute force; clusters change no picture against a loop over all lights
+- [x] Results, hashes and pixels are equal on one, two and four workers, and again in every run
+- [x] Pictures and picks against the baseline, with and without the prepass, native and wgpu, on lavapipe
+- [ ] Acceptance on the GTX 650 under Windows: pictures, times, validation; the default of the prepass
+
+#### M3b implementation review — 2026-12-24
+
+Range `64495bf..` the commit with this record, on `codex/renderer-m3b-lights`. The review of the whole change was the
+author's own.
+
+| Step | Commit | Decision |
+|---|---|---|
+| **Baseline**: scenes at night | `06947f1` | |
+| Fix: ids of removed lights and cameras | `5beb1ed` | |
+| Lights, clusters, shading, debug view | `6e033fc` | #86 to #88 |
+| Depth prepass; the shader without lights is free of them | `01291a7` | #88, #89 |
+
+**Design.** A light takes a slot of 128 bytes among the resident objects, relative to its cell, so moving the camera or a
+ship writes nothing for it. For each view with a light in reach, the CPU tests the lights against the view, cuts the view into
+16 × 9 × 24 clusters and writes three lists into the frame's ring: the lights of the view, a word pair for each cluster, and
+the numbers of the lights in it. The fragment stage reads them through the bindings it already had: no fifth storage
+buffer. A view that no light reaches does none of this and is drawn by a fragment entry without the loop. The prepass draws
+the opaque pass's batches with positions only, and the opaque pass then shades what is in front.
+
+**CPU or compute for the clusters.** CPU, and only one path (#87). A compute shader's lists need a fifth storage buffer in the
+fragment stage, report a full cluster frames later and cannot be tested on Null. On this machine tens to hundreds of lights in
+view cost 0.03 to 0.3 ms on one thread. Compute would win with thousands of lights in view; the shader would read the same lists.
+
+**A bug that was there before.** A removed light or camera gave its id back as that of a mesh instance, so a later object could
+vanish or stay. Fixed in its own commit, with a test that fails on the old code.
+
+**API impact.** Nothing in a program's source has to change. Extensions that import `pragma.scene3d` build their shaders again
+(the uniform has 160 bytes). Of two opaque surfaces at exactly the same depth the last one drawn is seen now, not the first.
+New: `Light::{Point, Spot}`, `PointLight`, `SpotLight`, `LightSettings`, `DepthPrepass`, `DebugView::LightsPerCluster`,
+`FrameCounters::lights` (`LightCounts`), shader module `pragma.lights`.
+
+**Pictures**, lavapipe (LLVM 20.1.2), byte for byte, floating-point targets too.
+
+| Compared | Files | Differ |
+|---|---:|---:|
+| `main` and the end, `pass_images` without the new pictures | 86 | 0 |
+| `main` and the end, seven large scenes, with and without the prepass | 7 + 7 | 0 |
+| The end with and without the prepass, `pass_images` | 111 | 0 |
+| Night scenes: baseline and `6e033fc` with `--no-lights`, `convoy` | 1 | 0 |
+| Night scenes: baseline and the end with `--no-lights` | 5 | 1: 5 pixels of `convoy` |
+| Night scenes, lit: with and without the prepass, native and wgpu | 5 of each | 0 |
+| `pass_images` with the prepass: native and wgpu; native and minimum limits with one worker | 111 + 111 | 0 |
+
+All picks of `main` are equal, and so are the pixel hashes and picks of every frame of `views_pick --lockstep` and `ui_path`, with and
+without the prepass. Capture hashes differ from `main`: the scene uniform has another size.
+
+**The 5 pixels of `convoy`** are where parts of a vehicle stand in each other and have exactly the same depth. Since the prepass came, the last one
+drawn wins there (#89); with the old comparison the picture is the baseline's to the bit. Any scene with such surfaces may change in this way.
+
+**Counts** at the end of a run, 640 by 360, exact. "In clusters" is the sum over all clusters. No light was left out.
+
+| Scene | Lights in view | In clusters | Most in one | Draws | Instances | Bytes: baseline | End |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `lamps` | 18 | 7,271 | 6 | 10 | 788 | 5,840 | 24,144 |
+| `city`, 1,000 lamps | 268 | 2,983 | 17 | 10 | 1,565 | 12,432 | 38,096 |
+| `convoy`, 80 vehicles with 3 lights each | 72 | 5,312 | 11 | 10 | 956 | 8,400 | 36,944 |
+| `panels`, overdraw | 10 | 4,429 | 4 | 50 | 844 | 208 | 10,512 |
+| `lampviews`, four views | 74 | 34,026 | 6 | 40 | 3,074 | 24,784 | 197,328 |
+
+The bytes are the lists of the clusters; the lights themselves upload nothing.
+
+**Times. Only a hint**: 4 shared cores that also rasterize on lavapipe, runs vary by 10 to 20%, and lavapipe says nothing about a GTX 650.
+Means of the medians of two runs, in ms. Null at 1280 by 720, native lavapipe at 640 by 360. Baseline is `06947f1`, where the lamps
+do not shine; "dark" is the end with `--no-lights`.
+
+| Scene | Null, CPU: baseline | End | of it lights | Native, CPU: baseline | Dark | Lit | Lit, prepass | GPU time: baseline | Dark | Lit | Lit, prepass |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `lamps` | 0.89 | 1.10 | 0.07 | 0.47 | 0.52 | 0.65 | 0.71 | 27.7 | 31.0 | 41.0 | 56.3 |
+| `city` | 1.32 | 1.38 | 0.11 | 0.84 | 0.84 | 1.06 | 1.12 | 42.7 | 43.7 | 48.1 | 75.5 |
+| `convoy` | 0.99 | 1.32 | 0.23 | 0.55 | 0.59 | 0.91 | 0.92 | 28.3 | 29.0 | 34.8 | 52.2 |
+| `panels` | 0.93 | 1.05 | 0.03 | 0.52 | 0.53 | 0.64 | 0.70 | 58.9 | 59.3 | 147.0 | 71.5 |
+| `lampviews` | 1.40 | 1.72 | 0.22 | 1.19 | 1.17 | 1.70 | 1.81 | 99.3 | 98.3 | 131.6 | 193.1 |
+
+- **Scenes without point and spot lights**, all 16 of before on Null, best of three alternating runs: from 7% less to 9% more CPU time,
+  most within 4%, about as much as the runs differ among themselves. GPU time of `lamps` with dark lamps, medians of five alternating runs:
+  25.7 ms before and 26.4 at the end.
+- **The first version was slower there**, by up to 20% in `lamps` on lavapipe, although no picture showed it. The compiler loaded the
+  pixel's position in every fragment entry, because the entries with lights ask for it. Those entries now take it as a parameter of their
+  own, and `entry_points.rs` reads the compiled module to keep it so.
+- **Prepass**: on lavapipe it halves `panels` and makes the other night scenes 35 to 60% longer. A software rasterizer pays far more for
+  vertices than a GPU does, so the default is a question for the GTX 650; until then it is off.
+- **Workers** make no difference to the lights of these scenes; views are done side by side from 512 lights times views on.
+- **Too many lights**: 60 that each fill the view cost 0.9 ms, 100 cost 5 ms, 300 14 ms and 1,000 33 ms, because every cluster is full.
+
+**Kept or dropped.**
+- **Kept**: a test of a spot light's cone against each cluster it may touch, and 24 slices up to where the lights in view reach.
+- **Dropped**: searching a full cluster for its weakest light each time, 30 ms for 100 lights that fill the view.
+- **Dropped**: one fragment entry with a switch for the lights: its code and inputs stay in views that need neither.
+- **Not built**: an automatic prepass (#89), clusters in compute (#87).
+
+**Where the rest will attach.** None of it is built.
+
+| Later | Where |
+|---|---|
+| Shadows | the free word of a light's slot takes its place in the atlas; `local_light` in `pragma.lights` multiplies by it; `ViewVolume` culls for the light |
+| Decals and probes | slots of the same buffer, whose first half is free for a matrix; three more counts of 8 bits in the word of a cluster |
+| Image-based light, SSAO | the ambient term of `far_light` in `lit.slang` |
+| Normals, motion vectors | targets of the pass "depth prepass", with a fragment stage of its own |
+| GPU occlusion culling | draws last frame's objects in that pass first (#50) |
+| Alpha test | a pipeline of the prepass that reads the texture |
+| Transparency, custom materials (E1 to E4) | `local_lights(surface, pixel)`, or a loop over `lights_at` |
+| MSAA, LOD, quality tiers | the batches and pipeline keys that both passes share; a tier may set `LightSettings` |
+| 2D lights | not here: they have a path of their own |
+
+**Tests.** New: random cameras, projections (orthographic and off-centre too), sizes and lights against brute force, for points that a light
+reaches; lights around the camera, huge and far away; full clusters; broken projections. `lights.rs`: a lamp's brightness
+against the formula; pictures with 16 × 9 × 24 clusters and with one that holds all lights, at most one step of 8 bits apart;
+a town whose lights come, go and move while frames are in flight, on one, two and four workers and after device loss; a
+moving ship with a lamp, without an upload for it; limits; the debug view; the prepass in every debug view, with ids, skinned
+objects and picks. `alloc.rs` counts frames with lights.
+
+**Validation.** Khronos layer with synchronization checks on native lavapipe, no message: `pass_images`, `views_pick`, `ui_path` and the five
+night scenes, each with and without the prepass; diagnostics; `custom_shader`; `shared_device`; the core, shader, churn,
+`data_path`, `visibility` and `lights` tests.
+
+**Checks run, Linux container**, on `01291a7`. `fmt`; Clippy with `-D warnings`, all targets and features, and per feature with cargo-hack; 258
+tests with doctests, 0 failed; 253 without wgpu; the facade's and the shader tests through wgpu; 258 on 1.88;
+rustdoc; cargo-deny; the audit; `tools/shaders.py check --spirv-val`; every example on Null; no `wgpu` in the default
+dependency tree. All pass.
+
+**Gaps.**
+- No real GPU, no Windows and no WARP in the container. The CI workflow has not run: it starts for pull requests and `main` only.
+- 12 more pipelines of the lit shader (28 instead of 16) and 4 of the prepass are made at startup. What that costs a real driver is not measured.
+- The prepass fetches whole vertices and uses their position. A stream of positions alone would cost memory for every mesh.
+- The prepass covers what `Scene3d` draws. Objects that a feature draws in a pass of its own are not in it, and need not be.
+- Lights light through walls until there are shadows.
+- `layers` of a light choose the cameras that see it, not the objects that it lights.
+
+**Questions for the owner.** The conservative answer was taken for each.
+- Prepass on by default? Off until measured. Proposal: on, if it makes `GPU passes` of `lamps`, `city` and `world` at most 5% longer on the
+  GTX 650 and `panels` shorter; otherwise a game turns it on for closed rooms.
+- Of surfaces at exactly the same depth the last one drawn wins now, so that the prepass never changes a picture. Keeping the first one, as before,
+  would keep every old picture, but then switching the prepass on would change such pixels. Is that order right?
+- Is a cutoff of 0.1 lux right for the first game? It loses nothing one can see at night. 0.5 would make lamps without a range of
+  their own reach less than half as far, and cost less.
+- Are 64 lights in a cluster enough? The fullest cluster of these scenes has 17.
+
+#### M3b acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. The first part builds every step, the second compares the pictures, the third
+measures; close other programs that draw.
+
+```powershell
+git fetch origin codex/renderer-m3b-lights
+$steps = [ordered]@{
+  base = "06947f1"; ids = "5beb1ed"; lights = "6e033fc"; end = "origin/codex/renderer-m3b-lights"
+}
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\steps\$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\steps\$s
+}
+
+# Pictures: every step against the baseline, then the end with and without the prepass, native and wgpu.
+$night = "lamps", "city", "convoy", "panels", "lampviews"
+$day = "world", "overview", "around", "fleets", "traffic", "dust", "yard"
+function Pictures($step, $name, $more, $lit) {
+  $b = "target\steps\$step"; $o = "target/m3b/$name"
+  & $b\pass_images.exe --adapter any --out $o/passes @more | Out-Null
+  & $b\ui_path.exe --adapter any --out $o/ui @more | Out-Null
+  & $b\views_pick.exe --adapter any --lockstep --out $o/views @more | Out-Null
+  foreach ($scene in $day) { & $b\frame_budget.exe --adapter any --scene $scene --out $o/day @more | Out-Null }
+  foreach ($scene in $night) { & $b\frame_budget.exe --adapter any --scene $scene --out $o/night @more @lit | Out-Null }
+}
+# Files that only $b has are pictures of lamps, new since the baseline; its picks have lines for them too.
+function Same($a, $b) {
+  $root = (Resolve-Path target\m3b\$a).Path; $other = (Resolve-Path target\m3b\$b).Path
+  $files = @(Get-ChildItem -Recurse -File $root)
+  $bad = @($files | Where-Object {
+    $twin = $_.FullName.Replace($root, $other)
+    if (-not (Test-Path $twin)) { $true }
+    elseif ($_.Name -eq "picks.txt") {
+      $lines = Get-Content $twin
+      @(Get-Content $_.FullName | Where-Object { $lines -cnotcontains $_ }).Count -gt 0
+    }
+    else { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $twin).Hash } })
+  "$a and ${b}: $($files.Count) files, $($bad.Count) differ"; $bad.Name
+}
+Pictures "base" "base" @() @()
+Pictures "ids" "ids" @() @()
+Pictures "lights" "lights" @() @("--no-lights")
+Pictures "end" "dark" @() @("--no-lights")
+foreach ($s in "ids", "lights", "dark") { Same "base" $s }
+# `dark` may differ in the few pixels where surfaces have the same depth (#89), as in `convoy`; `ids` and `lights` may not.
+python tools/compare_passes.py target/m3b/base/night target/m3b/dark/night
+Pictures "end" "off" @() @()
+Pictures "end" "on" @("--prepass") @()
+Pictures "end" "wgpu" @("--provider", "wgpu") @()
+Same "off" "on"; Same "off" "wgpu"
+# If native and wgpu differ, by how much: at most one step of 8 bits is fine.
+python tools/compare_passes.py target/m3b/wgpu/passes target/m3b/off/passes
+
+# Times, twice, so that no step always runs on a cold or warm card.
+$runs = [ordered]@{
+  base = @("base"); dark = @("end", "--no-lights"); lit = @("end"); prepass = @("end", "--prepass")
+}
+foreach ($run in 1, 2) { foreach ($size in "1280x720", "1920x1080") { foreach ($r in $runs.Keys) {
+  $exe, $more = $runs[$r]; $more = @($more | Where-Object { $_ })
+  & target\steps\$exe\frame_budget.exe --adapter any --size $size @more > target\m3b\budget.$size.$r.$run.txt
+} } }
+foreach ($size in "1280x720", "1920x1080") { foreach ($what in "CPU render", "of it lights", "GPU passes", "frame to frame") {
+  "== $size, $what"
+  Select-String $what target\m3b\budget.$size.*.txt | ForEach-Object { "$($_.Filename): $($_.Line)" }
+} }
+
+# Lights alone, without a GPU.
+foreach ($w in 1, 2, 4, 8) { foreach ($scene in $night) {
+  "$w workers: $(& target\steps\end\frame_budget.exe --adapter null --scene $scene --workers $w | Select-String 'of it lights')"
+} }
+
+# With the Vulkan SDK's layer: each must end with "no message".
+git switch --detach origin/codex/renderer-m3b-lights
+$b = "$PWD\target\steps\end"
+foreach ($more in @(), @("--prepass")) {
+  python tools/validated.py -- $b\pass_images.exe --adapter any --out target/m3b/validated @more
+  python tools/validated.py -- $b\views_pick.exe --adapter any --lockstep @more
+  python tools/validated.py -- $b\ui_path.exe --adapter any @more
+  python tools/validated.py -- $b\frame_budget.exe --adapter any @more
+}
 python tools/validated.py -- $b\custom_shader.exe --adapter any
 python tools/validated.py -- $b\shared_device.exe --adapter any
 
