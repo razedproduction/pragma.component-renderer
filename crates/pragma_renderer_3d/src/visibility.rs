@@ -1407,11 +1407,26 @@ impl ViewState {
         order: &[u32],
         clock: &Clock,
     ) -> Result<(), RenderError> {
+        if set.leveled > 0 {
+            self.write_as::<true>(set, lods, order, clock)
+        } else {
+            self.write_as::<false>(set, lods, order, clock)
+        }
+    }
+
+    /// Compiled twice, so that scenes without levels do not ask for them at every object: then a
+    /// batch is its own bucket.
+    fn write_as<const LEVELED: bool>(
+        &mut self,
+        set: &CullSet,
+        lods: &LodTable,
+        order: &[u32],
+        clock: &Clock,
+    ) -> Result<(), RenderError> {
         self.fading.clear();
-        // Without levels a batch is its own bucket.
-        let leveled = set.leveled > 0;
-        let bucket = |batch: u32| if leveled { lods.bucket(batch) } else { batch };
-        let buckets = if leveled {
+        let bucket = |batch: u32| if LEVELED { lods.bucket(batch) } else { batch };
+        let leveled = |tags: &Tags| if LEVELED { tags.leveled } else { 0 };
+        let buckets = if LEVELED {
             lods.buckets()
         } else {
             order.iter().max().map_or(0, |max| max.saturating_add(1))
@@ -1432,12 +1447,12 @@ impl ViewState {
                     *count = count.saturating_add(1);
                 }
             };
-            for lane in lanes(visit.drawn & !tags.leveled) {
+            for lane in lanes(visit.drawn & !leveled(tags)) {
                 if let Some(&batch) = tags.batch.get(lane) {
                     add(bucket(batch));
                 }
             }
-            for lane in lanes(visit.drawn & tags.leveled) {
+            for lane in lanes(visit.drawn & leveled(tags)) {
                 if let (Some(&slot), Some(&batch)) = (tags.slot.get(lane), tags.batch.get(lane))
                     && let Some(look) = self.looks.get(slot as usize)
                 {
@@ -1470,7 +1485,7 @@ impl ViewState {
                         first = first.saturating_add(count);
                     }
                 };
-                if leveled {
+                if LEVELED {
                     lods.of_batch(batch, fading).for_each(&mut runs);
                 } else {
                     runs(Bucket {
@@ -1514,12 +1529,12 @@ impl ViewState {
                 *self.list.get_mut(*place as usize)? = words;
                 Some(std::mem::replace(place, place.saturating_add(1)))
             };
-            for lane in lanes(visit.drawn & !tags.leveled) {
+            for lane in lanes(visit.drawn & !leveled(tags)) {
                 if let (Some(&slot), Some(&batch)) = (tags.slot.get(lane), tags.batch.get(lane)) {
                     let _ = put(bucket(batch), [slot, row]);
                 }
             }
-            for lane in lanes(visit.drawn & tags.leveled) {
+            for lane in lanes(visit.drawn & leveled(tags)) {
                 if let (Some(&slot), Some(&batch)) = (tags.slot.get(lane), tags.batch.get(lane))
                     && let Some(look) = self.looks.get(slot as usize)
                 {
