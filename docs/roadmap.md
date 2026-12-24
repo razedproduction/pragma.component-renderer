@@ -1130,6 +1130,11 @@ Null costs about 0.85 ms for each frame by itself. Null: three alternating runs;
 - **Changed after measuring**: thresholds for the pool. Inside one view it does not help below 65,536 objects that are tested one
   by one; views side by side help from 65,536 objects times views on.
 
+**Where materials are read**, on `codex/renderer-m3a-material-fetch`, one commit on top: the vertex stage reads the 48 bytes and
+passes them on flat, so no pixel reads the storage buffer. The 378 pictures are equal on native and wgpu, the tests pass, and the
+layer has no message. It costs a fetch and three outputs for each vertex. lavapipe's GPU time rises from 32.8 to 34.1 ms in `still` and
+from 24.5 to 27.2 in `views` (one run), which says nothing of a GTX 650. To choose: `GPU passes` in the commands below.
+
 **Vectors.** The compiled x86-64 code of the object tests was counted in `frame_budget`: 68 packed and 1 scalar floating-point
 instructions (`mulps`, `addps`, `minps`, `cmpleps` and their scalar forms) in the loop over blocks. The test of groups is scalar.
 
