@@ -184,6 +184,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Fixed
 
+- **UI pages after a lost device.** A device lost while page commands were applied dropped the rest of them: after
+  `Renderer::recover` pages were missing or old, for good. The copy that restores the pages takes every command now.
 - Thousands of picks in one frame failed it, or the next one, on native Vulkan with "limit
   `live_memory_allocations` exceeded": each pick was a readback with memory of its own. Picks close
   to each other now share one, and too many wait for later frames (decision #91).
