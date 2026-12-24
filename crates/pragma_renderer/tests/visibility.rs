@@ -14,17 +14,18 @@
 mod gpu;
 
 use pragma_renderer::core::{
-    FrameInput, FrameReport, LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData,
-    MeshId, PickResult, RenderFeature, RenderLayers, RenderSettings, RenderTarget, RenderWarning,
-    Renderer, RendererDescriptor, SceneCommands, SpatialFrame, SpatialFrameId, SurfaceDesc,
-    SurfaceId,
+    BindingBudget, Criticality, DeviceRequirements, FrameInput, FrameReport, InitContext,
+    LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId, PickResult,
+    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderLayers, RenderSettings,
+    RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands, SpatialFrame,
+    SpatialFrameId, SurfaceDesc, SurfaceId, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d3::{
     Background, Camera, CameraId, CullSettings, DebugView, DirectionalLight, Light, MeshInstance,
     MeshInstanceId, Outline, OutlineCommands, Projection, Scene3d, Scene3dCommands,
     SelectionOutline, VisibleObjects,
 };
-use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
+use pragma_renderer::pragma_math::{Affine3, DAabb, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::{self as rhi, Adapter, Instance, InstanceDescriptor};
 
@@ -396,5 +397,163 @@ fn a_ship_far_away_keeps_what_is_on_board() {
             );
             assert_eq!(view.counts().drawn as usize, seen.len());
         }
+    }
+}
+
+/// A feature of a game: its marks are drawn by nobody here, but it asks who sees them, and it
+/// reads what the scene shows.
+#[derive(Default)]
+struct Marks {
+    seen: Vec<(u32, bool, bool, usize)>,
+}
+
+impl RenderFeature for Marks {
+    fn name(&self) -> &'static str {
+        "marks"
+    }
+
+    fn criticality(&self) -> Criticality {
+        Criticality::Optional
+    }
+
+    fn init(&mut self, _: &mut InitContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+
+    fn build(&self, _: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+        Ok(())
+    }
+
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.seen.clear();
+        for i in 0..cx.views().len() as u32 {
+            let view = ViewIndex(i);
+            let mark = |z| DAabb::from_center_half_extents(DVec3::new(0.0, 0.0, z), DVec3::ONE);
+            let (ahead, behind) = (
+                cx.sees(view, None, &mark(-9.0)),
+                cx.sees(view, None, &mark(9.0)),
+            );
+            let shown = cx
+                .table()
+                .get::<VisibleObjects>()
+                .and_then(|visible| visible.view(view))
+                .map_or(0, |view| view.instances().count());
+            self.seen.push((i, ahead, behind, shown));
+        }
+        let seen = std::mem::take(&mut self.seen);
+        cx.table().insert(seen);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_feature_outside_the_scene_reads_what_views_see() {
+    let adapter = Instance::new(&InstanceDescriptor::null())
+        .adapters()
+        .remove(0);
+    let features: Vec<Box<dyn RenderFeature>> =
+        vec![Box::new(Scene3d::new()), Box::new(Marks::default())];
+    let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), features).unwrap();
+    let surface = renderer
+        .add_offscreen_surface(&SurfaceDesc {
+            width: 64,
+            height: 64,
+            ..SurfaceDesc::default()
+        })
+        .unwrap();
+    let mut c = renderer.commands();
+    let mesh = c.add_mesh(MeshData::cube(1.0).unwrap());
+    let material = c.add_material(MaterialDesc::default());
+    for z in [-5.0, -7.0, 5.0] {
+        let at = LargeTransform::from_translation(DVec3::new(0.0, 0.0, z));
+        let _ = c.spawn_mesh(MeshInstance::new(mesh, material, at));
+    }
+    for (order, yaw) in [(0, 0.0), (1, std::f32::consts::PI)] {
+        let _ = c.spawn_camera(Camera {
+            rotation: Quat::from_rotation_y(yaw),
+            order,
+            ..Camera::new(RenderTarget::Surface(surface))
+        });
+    }
+    renderer.apply(c).unwrap();
+    let pool = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+    renderer.render(&pool, &FrameInput::fixed(0, 0.1)).unwrap();
+    let seen = renderer
+        .frame_data::<Vec<(u32, bool, bool, usize)>>()
+        .unwrap();
+    assert_eq!(*seen, [(0, true, false, 2), (1, false, true, 1)]);
+}
+
+/// More lists than a binding holds: the views that find no room draw no objects and say so, the
+/// others are complete, and all of them are when there is room again.
+#[test]
+fn a_list_over_the_limit_fails_alone() {
+    for adapter in adapters() {
+        let desc = RendererDescriptor::default();
+        let needs =
+            DeviceRequirements::renderer(&adapter, &desc, BindingBudget::default()).unwrap();
+        let mut limits = needs.limits;
+        limits.max_storage_buffer_binding_size = 64 << 10;
+        let device = DeviceRequirements::new(limits, needs.features)
+            .request(&adapter, &desc)
+            .unwrap();
+        let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene3d::new())];
+        let mut renderer =
+            Renderer::from_device(device, &desc, features, BindingBudget::default()).unwrap();
+        let surface = renderer
+            .add_offscreen_surface(&SurfaceDesc {
+                width: 64,
+                height: 64,
+                ..SurfaceDesc::default()
+            })
+            .unwrap();
+        let mut c = renderer.commands();
+        let mesh = c.add_mesh(MeshData::cube(1.0).unwrap());
+        let material = c.add_material(MaterialDesc::default());
+        for i in 0..500 {
+            let at = DVec3::new(
+                f64::from(i % 20) * 0.1,
+                0.0,
+                -20.0 - f64::from(i / 20) * 0.1,
+            );
+            let at = LargeTransform::from_translation(at);
+            let _ = c.spawn_mesh(MeshInstance::new(mesh, material, at));
+        }
+        let cameras: Vec<_> = (0..24)
+            .map(|order| {
+                c.spawn_camera(Camera {
+                    order,
+                    ..Camera::new(RenderTarget::Surface(surface))
+                })
+            })
+            .collect();
+        renderer.apply(c).unwrap();
+        let pool = ThreadPool::new(PoolConfig::default().with_workers(2)).unwrap();
+        let input = FrameInput::fixed(0, 0.1);
+        let report = renderer.render(&pool, &input).unwrap();
+        let drawn = report.counters.instances;
+        assert_eq!(report.counters.views, 24);
+        assert!(
+            (500..24 * 500).contains(&drawn) && drawn.is_multiple_of(500),
+            "{drawn}"
+        );
+        let left_out: u32 = report
+            .warnings
+            .iter()
+            .filter_map(|warning| match warning {
+                RenderWarning::ContentSkipped {
+                    kind: "mesh instance",
+                    count,
+                    error: RenderError::LimitExceeded { .. },
+                } => Some(*count),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(drawn + left_out, 24 * 500, "{:?}", report.warnings);
+        let mut c = renderer.commands();
+        cameras[4..].iter().for_each(|&id| c.despawn_camera(id));
+        renderer.apply(c).unwrap();
+        let report = renderer.render(&pool, &input.next(0.1)).unwrap();
+        assert_eq!(report.counters.instances, 4 * 500, "{:?}", report.warnings);
     }
 }

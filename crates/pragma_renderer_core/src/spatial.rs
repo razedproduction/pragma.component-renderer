@@ -873,4 +873,67 @@ mod tests {
             (0, 3)
         );
     }
+
+    /// Rows of a view: one for each cell in a list, whoever lists it, none for the other views.
+    #[test]
+    fn a_view_has_rows_for_what_it_lists() {
+        let (a, b) = (ViewIndex(0), ViewIndex(2));
+        let mut cells = ViewCells::default();
+        for _ in 0..3 {
+            cells.begin_frame();
+            assert!(cells.of(a).is_empty() && cells.of(b).is_empty());
+            assert_eq!(cells.row(a, 7).unwrap(), 0);
+            assert_eq!(cells.row(a, 3).unwrap(), 1);
+            assert_eq!(cells.row(a, 7).unwrap(), 0);
+            assert_eq!(cells.add(a, &[5, 7]).unwrap(), 2);
+            // Another view starts at its own first row.
+            assert_eq!(cells.row(b, 7).unwrap(), 0);
+            assert_eq!(cells.of(a), [7, 3, 5, 7]);
+            assert_eq!(cells.of(b), [7]);
+            assert!(cells.of(ViewIndex(1)).is_empty() && cells.of(ViewIndex(9)).is_empty());
+        }
+        cells.turn = u32::MAX;
+        cells.begin_frame();
+        assert_eq!(cells.row(a, 3).unwrap(), 0);
+        assert_eq!(cells.row(a, 7).unwrap(), 1);
+    }
+
+    /// The log names the frames whose place came or went, and says when it has forgotten.
+    #[test]
+    fn frames_that_came_or_went_are_named() {
+        let mut world = World::new();
+        let start = world.spatial.revision();
+        assert_eq!(world.spatial.changes_since(start), Some(&[][..]));
+        let pose = SpatialFrame::new(DVec3::X, DQuat::IDENTITY);
+        let planet = world.frame(pose);
+        let ship = world.frame(pose.in_frame(planet));
+        assert_eq!(
+            world.spatial.changes_since(start),
+            Some(&[planet, ship][..])
+        );
+        // A pose is not a change of the place.
+        let (before, moves) = (world.spatial.revision(), world.spatial.moves());
+        world.spatial.set(planet, pose).unwrap();
+        world.spatial.settle();
+        assert_eq!(world.spatial.changes_since(before), Some(&[][..]));
+        assert_ne!(world.spatial.moves(), moves);
+        // What is inside goes with it.
+        assert!(world.spatial.remove(planet));
+        world.spatial.settle();
+        let mut gone = world.spatial.changes_since(before).unwrap().to_vec();
+        gone.sort_unstable();
+        gone.dedup();
+        let mut both = vec![planet, ship];
+        both.sort_unstable();
+        assert_eq!(gone, both);
+        for _ in 0..=LOG {
+            world.frame(pose);
+        }
+        let last = world.spatial.revision();
+        world.spatial.trim_log();
+        assert_eq!(world.spatial.changes_since(before), None);
+        assert_eq!(world.spatial.changes_since(last), Some(&[][..]));
+        // Not a revision of this world.
+        assert_eq!(world.spatial.changes_since(last + 1), None);
+    }
 }
