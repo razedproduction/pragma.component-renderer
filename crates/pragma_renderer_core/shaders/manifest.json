@@ -36,7 +36,7 @@
     {
       "name": "pragma::view",
       "path": "pragma/view.slang",
-      "sha256": "b6278f2ca347c9afbbd6acf61a034ede3e664c93e8723162013cf69b46e672f2"
+      "sha256": "b0e16209d4ee88815b56ad7128a0d47cda3acdec86f5f0d0829be471f2eb50cf"
     }
   ],
   "variants": [
@@ -69,7 +69,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.output.spv",
-      "sha256": "273afd730f44445c9587808fb3f8db37a48ddc8f3f6b98bc5e913e1bfc87f899"
+      "sha256": "65288f5ff458a7b8be552fb3bb745619fd59eec2160dd1c275b3d98357ee29ee"
     }
   ]
 }

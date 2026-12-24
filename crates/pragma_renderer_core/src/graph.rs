@@ -1629,9 +1629,9 @@ impl PassContext<'_> {
         self.ring.draw_group
     }
 
-    /// Group 3 over the whole ring, bound with the dynamic offset 0: draws find their data by
-    /// their first instance ([`RingUse::Table`](crate::RingUse::Table)), so one group serves all
-    /// of them. Indirect draws, whose first instance must be 0, take
+    /// Group 3 over the whole ring, bound with the dynamic offset 0: draws find their objects by
+    /// their first instance ([`Ring::list_objects`](crate::Ring::list_objects)), so one group
+    /// serves all of them. Indirect draws, whose first instance must be 0, take
     /// [`draw_bind_group`](Self::draw_bind_group).
     #[must_use]
     pub const fn instance_bind_group(&self) -> BindGroup {

@@ -1115,6 +1115,46 @@ enum Retired {
     Texture(Texture, TextureView),
 }
 
+/// Counts of changes by kind of asset ([`Assets::changes`]): added, replaced, ready, failed or
+/// removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct AssetChanges {
+    /// Of meshes.
+    pub meshes: u64,
+    /// Of textures, render textures included.
+    pub textures: u64,
+    /// Of materials.
+    pub materials: u64,
+}
+
+impl AssetChanges {
+    fn all(&mut self) {
+        for count in [&mut self.meshes, &mut self.textures, &mut self.materials] {
+            *count = count.wrapping_add(1);
+        }
+    }
+
+    fn count(&mut self, command: &AssetCommand) {
+        let count = match command {
+            AssetCommand::Mesh(..)
+            | AssetCommand::ReplaceMesh(..)
+            | AssetCommand::RemoveMesh(_) => &mut self.meshes,
+            AssetCommand::Material(..)
+            | AssetCommand::ReplaceMaterial(..)
+            | AssetCommand::RemoveMaterial(_) => &mut self.materials,
+            AssetCommand::Texture(..)
+            | AssetCommand::ReplaceTexture(..)
+            | AssetCommand::RenderTexture(..)
+            | AssetCommand::ReplaceRenderTexture(..)
+            | AssetCommand::RemoveTexture(_) => &mut self.textures,
+            // Counted when it completes.
+            _ => return,
+        };
+        *count = count.wrapping_add(1);
+    }
+}
+
 /// The renderer's assets: GPU copies of meshes and textures, materials, fallbacks and the
 /// shared samplers. Features read it through their contexts.
 ///
@@ -1147,6 +1187,7 @@ pub struct Assets {
     linear_repeat: Sampler,
     retired: Vec<Retired>,
     revisions: u64,
+    changes: AssetChanges,
 }
 
 impl Assets {
@@ -1208,6 +1249,7 @@ impl Assets {
             linear_repeat,
             retired: Vec::new(),
             revisions: 0,
+            changes: AssetChanges::default(),
         })
     }
 
@@ -1309,6 +1351,8 @@ impl Assets {
 
     pub(crate) fn restore(&mut self, device: &mut Device, old: &Self) -> Result<(), RenderError> {
         self.revisions = old.revisions;
+        self.changes = old.changes;
+        self.changes.all();
         for (id, entry) in old.meshes.iter() {
             let gpu = match entry.source.as_deref() {
                 Some(source) => {
@@ -1396,6 +1440,7 @@ impl Assets {
     }
 
     fn fail(&mut self, id: ReloadAsset, error: RenderError, stats: &mut ApplyStats) {
+        self.changes.all();
         let kind = match id {
             ReloadAsset::Mesh(id) => {
                 if let Some(e) = self.meshes.get_mut(id)
@@ -1460,6 +1505,13 @@ impl Assets {
         Ok(())
     }
 
+    /// How often each kind of asset changed: what a feature keeps for its objects is up to date
+    /// as long as the numbers stay.
+    #[must_use]
+    pub const fn changes(&self) -> AssetChanges {
+        self.changes
+    }
+
     fn next_revision(&mut self) -> u64 {
         self.revisions = self.revisions.wrapping_add(1);
         self.revisions
@@ -1475,6 +1527,7 @@ impl Assets {
         ids: &crate::IdSpace,
         stats: &mut ApplyStats,
     ) -> Result<(), RenderError> {
+        self.changes.count(&command);
         use crate::ObjectId as _;
         let (tag, id) = match &command {
             AssetCommand::Mesh(id, ..) => (0, id.raw()),

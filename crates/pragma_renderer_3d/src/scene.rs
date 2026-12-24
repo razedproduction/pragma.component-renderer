@@ -3,7 +3,7 @@
 use pragma_math::{Affine3, DVec3, Mat4, Quat, Rect, Vec3, scalar};
 use pragma_renderer_core::{
     AssetError, LargeTransform, LinearRgba, MaterialId, MeshData, MeshId, RenderTarget,
-    SceneCommands, define_id,
+    SceneCommands, SpatialFrameId, define_id,
 };
 
 define_id!(
@@ -40,8 +40,12 @@ pub struct MeshInstance {
     pub mesh: MeshId,
     /// The material; not drawn while it does not exist.
     pub material: MaterialId,
-    /// Where: an `f64` translation, `f32` rotation and scale.
+    /// Where in [`frame`](Self::frame): an `f64` translation, `f32` rotation and scale. The
+    /// precision is the same however far it is from the origin.
     pub transform: LargeTransform,
+    /// The spatial frame that it moves with; the world when `None`. Not drawn while the frame does
+    /// not exist.
+    pub frame: Option<SpatialFrameId>,
     /// Whether it is drawn.
     pub visible: bool,
     /// The stable id the scene gives this object (an editor's entity, DECISIONS.md #57): written
@@ -60,9 +64,17 @@ impl MeshInstance {
             mesh,
             material,
             transform,
+            frame: None,
             visible: true,
             object: 0,
         }
+    }
+
+    /// The instance placed in the spatial frame `frame`: a part of a ship, a tree on a planet.
+    #[must_use]
+    pub const fn in_frame(mut self, frame: SpatialFrameId) -> Self {
+        self.frame = Some(frame);
+        self
     }
 
     /// The instance with the stable object id `object` (see [`object`](Self::object)).
@@ -201,8 +213,13 @@ pub enum Background {
 pub struct Camera {
     /// Where it renders.
     pub target: RenderTarget,
-    /// The camera's position: the origin of camera-relative rendering (DECISIONS.md #29).
+    /// The camera's position in [`frame`](Self::frame): the origin of camera-relative rendering
+    /// (DECISIONS.md #29).
     pub position: DVec3,
+    /// The spatial frame that position and rotation are in; the world when `None`. The camera
+    /// moves with it, and what is in the same frame is seen without the frame's own distance in
+    /// the arithmetic. Nothing is rendered while the frame does not exist.
+    pub frame: Option<SpatialFrameId>,
     /// The orientation; the camera looks along `rotation * -Z` with `rotation * +Y` up.
     pub rotation: Quat,
     /// The projection.
@@ -232,6 +249,7 @@ impl Camera {
         Self {
             target,
             position: DVec3::ZERO,
+            frame: None,
             rotation: Quat::IDENTITY,
             projection: Projection::default(),
             viewport: None,
@@ -382,7 +400,7 @@ pub trait Scene3dCommands {
         id: MeshInstanceId,
         matrices: &[Affine3],
     ) -> Result<(), AssetError>;
-    /// Moves a mesh instance.
+    /// Moves a mesh instance within its [`frame`](MeshInstance::frame).
     fn set_mesh_transform(&mut self, id: MeshInstanceId, transform: LargeTransform);
     /// Removes a mesh instance.
     fn despawn_mesh(&mut self, id: MeshInstanceId);

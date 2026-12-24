@@ -702,7 +702,7 @@ input (§3.1).
   refuses SPIR-V compiled from other sources than it holds. A *shader variant* is (root, defs),
   from the fixed list of the package. `slangc` is a tool of developers and CI (DECISIONS #67).
 - **Data access** (DECISIONS #66): `pragma.draw3d` alone knows how objects, materials and meshes
-  are laid out; shaders call its functions, features outside `Scene3d` write `object_record`s.
+  are laid out; shaders call its functions, features outside `Scene3d` keep a `DrawObject` for each instance.
   Tests compare the offsets in the SPIR-V with the bytes Rust writes.
 - **Permutation policy** (DECISIONS #16, #66): defs only for what changes bindings, vertex layout or
   structure — material type, vertex layout class (static, skinned, morphed, instance group,

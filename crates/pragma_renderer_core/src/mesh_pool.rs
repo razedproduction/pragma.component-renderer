@@ -96,7 +96,8 @@ impl MeshPool {
         let buffer = device.create_buffer(&BufferDescriptor {
             label: Some("mesh page"),
             size: capacity,
-            usage: binding | BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            // The wire view reads indices as a vertex attribute.
+            usage: binding | BufferUsages::VERTEX | BufferUsages::STORAGE | BufferUsages::COPY_DST,
         })?;
         self.0.push(Page {
             buffer,

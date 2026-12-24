@@ -1,14 +1,16 @@
 //! Render features: the extension point (DECISIONS.md #13).
 
+use pragma_math::{DIsometry3, DVec3};
 use pragma_rhi::{Device, FrameInfo, ShaderModule, TextureFormat};
 
 use crate::capture::Fnv;
 use crate::commands::Queues;
 use crate::pick::ObjectTable;
+use crate::spatial::Spatial;
 use crate::{
-    Assets, BindLayouts, FrameCounters, FrameInput, FrameReport, FrameTable, IdSpace, RenderError,
-    RenderGraphBuilder, RenderTarget, RenderWarning, Ring, ShaderLibrary, SurfaceId, ViewDesc,
-    ViewIndex,
+    Assets, BindLayouts, Cell, FrameCounters, FrameInput, FrameReport, FrameTable, IdSpace,
+    RenderError, RenderGraphBuilder, RenderTarget, RenderWarning, ResidentBuffer, ResidentSync,
+    Ring, ShaderLibrary, SpatialFrameId, SurfaceId, ViewDesc, ViewIndex,
 };
 
 /// What a feature's failure does to the frame (DECISIONS.md #15).
@@ -335,6 +337,8 @@ pub struct PrepareContext<'a> {
     pub(crate) views: &'a mut Vec<ViewDesc>,
     pub(crate) targets: &'a [TargetInfo],
     pub(crate) objects: &'a mut ObjectTable,
+    pub(crate) residents: &'a mut ResidentBuffer,
+    pub(crate) spatial: &'a mut Spatial,
     pub(crate) report: &'a mut FrameReport,
     pub(crate) capture: &'a mut Fnv,
     pub(crate) feature: &'static str,
@@ -455,17 +459,112 @@ impl PrepareContext<'_> {
             .find(|t| t.target == target && t.width > 0 && t.height > 0)
     }
 
-    /// The index of the stable object id `object` in this frame's object table, registering it:
-    /// what a feature writes into the [`SceneObjectIds`](crate::SceneObjectIds) target for an
-    /// object it draws (DECISIONS.md #57). Indices are dense from 1 and shared by every
-    /// feature; 0 (also for `object == 0`) means "nothing". [`Renderer::pick`](crate::Renderer::pick)
+    /// The index of the stable object id `object` for this frame: what a feature writes into the
+    /// [`SceneObjectIds`](crate::SceneObjectIds) target for an object it draws (DECISIONS.md #57).
+    /// Indices start at 1, are shared by every feature and used again when objects are gone; 0
+    /// (also for `object == 0`) means "nothing". Data that stays on the device needs
+    /// [`hold_object_index`](Self::hold_object_index). [`Renderer::pick`](crate::Renderer::pick)
     /// maps an index back to `object`; outlines register the objects they select to find the
     /// index drawn for them.
     pub fn object_index(&mut self, object: u64) -> u32 {
         self.objects.index(object)
     }
 
-    /// The number of objects in this frame's object table so far.
+    /// As [`object_index`](Self::object_index), and the index stays the object's until
+    /// [`release_object_index`](Self::release_object_index).
+    pub fn hold_object_index(&mut self, object: u64) -> u32 {
+        self.objects.hold(object)
+    }
+
+    /// Ends one [`hold_object_index`](Self::hold_object_index).
+    pub fn release_object_index(&mut self, index: u32) {
+        self.objects.release(index);
+    }
+
+    /// The resident objects (DECISIONS.md #74), [`OBJECT_SIZE`](crate::OBJECT_SIZE) bytes each:
+    /// binding 1 of group 3. Every feature takes slots here and gives them back;
+    /// `d3::DrawObject` of `pragma_renderer` does it for one mesh instance. The renderer uploads
+    /// the changes after every feature prepared.
+    pub fn objects(&mut self) -> &mut ResidentBuffer {
+        self.residents
+    }
+
+    /// Uploads the changes of a resident buffer of the feature's own, counts them and feeds them
+    /// into the capture hash. Call it once a frame, after the changes.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::Rhi`]; the changes stay for the next call.
+    pub fn sync_resident(
+        &mut self,
+        table: &mut ResidentBuffer,
+    ) -> Result<ResidentSync, RenderError> {
+        let capture = &mut *self.capture;
+        let done = table.sync(self.device, self.epoch, |at, bytes| {
+            capture.u64(at);
+            capture.bytes(bytes);
+        })?;
+        let counters = &mut self.report.counters;
+        counters.upload_bytes = counters.upload_bytes.saturating_add(done.uploaded);
+        Ok(done)
+    }
+
+    /// Puts an object at `position` in `frame` (the world when `None`) into a cell, and returns
+    /// the cell's centre there: the object is uploaded relative to it and names the cell by its
+    /// [`index`](Cell::index). `cell` is what the object holds; it changes only when the object
+    /// crossed into another one.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::Invalid`] for a position that is not finite or a frame without a place in
+    /// the world, [`RenderError::LimitExceeded`] for too many cells. `cell` stays as it was.
+    pub fn enter_cell(
+        &mut self,
+        cell: &mut Option<Cell>,
+        frame: Option<SpatialFrameId>,
+        position: DVec3,
+    ) -> Result<DVec3, RenderError> {
+        self.spatial
+            .enter(cell, frame, position, self.device.limits())
+    }
+
+    /// Gives up a cell from [`enter_cell`](Self::enter_cell).
+    pub fn leave_cell(&mut self, cell: Cell) {
+        self.spatial.leave(Some(cell));
+    }
+
+    /// The pose of `frame` in the world; `None` when it was removed, is in a circle or nested
+    /// deeper than [`MAX_FRAME_DEPTH`](crate::MAX_FRAME_DEPTH).
+    #[must_use]
+    pub fn frame_pose(&self, frame: Option<SpatialFrameId>) -> Option<DIsometry3> {
+        self.spatial.world_pose(frame)
+    }
+
+    /// Changes when objects may be drawable that were not, or the other way round, because
+    /// spatial frames came or went.
+    #[must_use]
+    pub const fn frames_revision(&self) -> u64 {
+        self.spatial.revision()
+    }
+
+    /// Grows when an object slot or a cell is given back: content that a limit kept out may fit
+    /// now.
+    #[must_use]
+    pub const fn vacancies(&self) -> u64 {
+        self.spatial
+            .removals()
+            .wrapping_add(self.residents.removals())
+    }
+
+    /// Reports `count` things of a `kind` that are left out because of `error`.
+    pub fn skipped(&mut self, kind: &'static str, count: u32, error: RenderError) {
+        if count > 0 {
+            self.report
+                .warn(RenderWarning::ContentSkipped { kind, count, error });
+        }
+    }
+
+    /// The highest object index so far.
     #[must_use]
     pub fn object_count(&self) -> usize {
         self.objects.len()

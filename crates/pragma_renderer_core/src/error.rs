@@ -159,6 +159,16 @@ impl RenderError {
         Self::Invalid { what, reason }
     }
 
+    /// A [`LimitExceeded`](Self::LimitExceeded) error.
+    #[must_use]
+    pub const fn limit_exceeded(limit: &'static str, required: u64, available: u64) -> Self {
+        Self::LimitExceeded {
+            limit,
+            required,
+            available,
+        }
+    }
+
     /// A [`MissingFrameData`](Self::MissingFrameData) error for `T`.
     #[must_use]
     pub fn missing_frame_data<T>() -> Self {

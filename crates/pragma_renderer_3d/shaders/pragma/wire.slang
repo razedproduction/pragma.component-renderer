@@ -9,10 +9,14 @@ struct VertexOut
 };
 
 [shader("vertex")]
-VertexOut vs(uint corner : SV_VulkanVertexID, uint instance : SV_VulkanInstanceID)
+VertexOut vs(
+    uint corner : SV_VulkanVertexID,
+    uint instance : SV_VulkanInstanceID,
+    // The mesh's index buffer.
+    [[vk::location(0)]] uint vertex)
 {
     VertexOut o;
-    o.clip = clip_position(pull_position(instance, corner));
+    o.clip = clip_position(pull_position(instance, vertex));
     // A selection, not a store to o.bary[lane]: FXC (DX12) rejects a dynamically indexed store
     // into a vector output.
     uint lane = corner % 3u;

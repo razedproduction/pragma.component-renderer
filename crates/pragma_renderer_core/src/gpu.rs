@@ -21,7 +21,8 @@ pub mod group {
     pub const PASS: u32 = 1;
     /// Group 2: the material.
     pub const MATERIAL: u32 = 2;
-    /// Group 3: per-draw data in the per-frame ring, by dynamic offset; owned by the renderer.
+    /// Group 3: the draw's list of objects or its own data, the resident objects and the frame's
+    /// tables; owned by the renderer.
     pub const DRAW: u32 = 3;
 }
 
@@ -29,13 +30,17 @@ pub mod group {
 /// draw can read (instance transforms of one instanced draw, for example).
 pub const DRAW_WINDOW: u64 = 64 * 1024;
 
+/// The size of a resident object's slot ([`PrepareContext::objects`](crate::PrepareContext::objects)).
+pub const OBJECT_SIZE: u32 = 128;
+
 /// The layouts of the renderer-owned groups of the convention, for features' pipeline layouts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BindLayouts {
     /// Group 0: binding 0, the `pragma::view` uniform with a dynamic offset.
     pub view: BindGroupLayout,
-    /// Group 3: binding 0, read-only storage of [`DRAW_WINDOW`] bytes at a dynamic offset.
+    /// Group 3, read-only storage (DECISIONS.md #74): binding 0, the ring with a dynamic offset;
+    /// 1, the resident objects; 2, the ring from its start.
     pub draw: BindGroupLayout,
 }
 
@@ -55,15 +60,15 @@ impl BindLayouts {
         })?;
         let draw = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("pragma draw (group 3)"),
-            entries: &[BindGroupLayoutEntry {
-                binding: 0,
+            entries: &[0, 1, 2].map(|binding| BindGroupLayoutEntry {
+                binding,
                 visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT,
                 ty: BindingType::Buffer {
                     ty: BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: true,
+                    has_dynamic_offset: binding == 0,
                     min_binding_size: None,
                 },
-            }],
+            }),
         })?;
         Ok(Self { view, draw })
     }
@@ -223,6 +228,26 @@ impl Ring {
         Ok((alloc, slice))
     }
 
+    /// Lists the objects of draws and returns their range of instances: a draw of a part of it
+    /// with [`PassContext::instance_bind_group`](crate::PassContext::instance_bind_group) draws
+    /// the objects in those [slots](crate::PrepareContext::objects).
+    ///
+    /// # Errors
+    ///
+    /// As [`alloc`](Self::alloc) for a [`Table`](RingUse::Table).
+    pub fn list_objects(&mut self, slots: &[u32]) -> Result<std::ops::Range<u32>, RenderError> {
+        let size = u32::try_from(slots.len())
+            .ok()
+            .and_then(|len| len.checked_mul(4))
+            .ok_or_else(|| RenderError::out_of_memory(slots.len()))?;
+        let (alloc, bytes) = self.alloc(size, RingUse::Table)?;
+        for (out, slot) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(slots) {
+            out.copy_from_slice(&slot.to_le_bytes());
+        }
+        let first = alloc.offset / 4;
+        Ok(first..first.saturating_add(size / 4))
+    }
+
     /// Allocates and fills with `data`.
     ///
     /// # Errors
@@ -245,6 +270,8 @@ pub(crate) struct RingSlot {
     pub(crate) view_group: BindGroup,
     pub(crate) draw_group: BindGroup,
     pub(crate) instance_group: BindGroup,
+    /// The object buffer that the draw groups name.
+    objects: Buffer,
 }
 
 pub(crate) const RING_USAGE: BufferUsages = BufferUsages::UNIFORM
@@ -257,6 +284,7 @@ impl RingSlot {
     pub(crate) fn new(
         device: &mut Device,
         layouts: &BindLayouts,
+        objects: Buffer,
         capacity: u64,
     ) -> Result<Self, RenderError> {
         let capacity = capacity.max(DRAW_WINDOW);
@@ -265,7 +293,7 @@ impl RingSlot {
             size: capacity,
             usage: RING_USAGE,
         })?;
-        let groups = Self::groups(device, layouts, buffer, capacity);
+        let groups = Self::groups(device, layouts, buffer, objects, capacity);
         match groups {
             Ok([view_group, draw_group, instance_group]) => Ok(Self {
                 resident: Vec::new(),
@@ -274,6 +302,7 @@ impl RingSlot {
                 view_group,
                 draw_group,
                 instance_group,
+                objects,
             }),
             Err(err) => {
                 let _ = device.destroy_buffer(buffer);
@@ -318,8 +347,17 @@ impl RingSlot {
         device: &mut Device,
         layouts: &BindLayouts,
         buffer: Buffer,
+        objects: Buffer,
         capacity: u64,
     ) -> Result<[BindGroup; 3], RenderError> {
+        let entry = |binding, buffer, size| BindGroupEntry {
+            binding,
+            resource: BindingResource::Buffer(BufferBinding {
+                buffer,
+                offset: 0,
+                size,
+            }),
+        };
         let whole = capacity.min(device.limits().max_storage_buffer_binding_size);
         let mut made = smallvec::SmallVec::<[BindGroup; 3]>::new();
         for (label, layout, size) in [
@@ -327,18 +365,17 @@ impl RingSlot {
             ("pragma draw", layouts.draw, DRAW_WINDOW),
             ("pragma instances", layouts.draw, whole),
         ] {
+            let entries = [
+                entry(0, buffer, NonZeroU64::new(size)),
+                entry(1, objects, None),
+                entry(2, buffer, NonZeroU64::new(whole)),
+            ];
+            let used = if layout == layouts.view { 1 } else { 3 };
             let group = device.create_bind_group(
                 layout,
                 &BindGroupDescriptor {
                     label: Some(label),
-                    entries: &[BindGroupEntry {
-                        binding: 0,
-                        resource: BindingResource::Buffer(BufferBinding {
-                            buffer,
-                            offset: 0,
-                            size: NonZeroU64::new(size),
-                        }),
-                    }],
+                    entries: entries.get(..used).unwrap_or_default(),
                 },
             );
             match group {
@@ -353,6 +390,29 @@ impl RingSlot {
         }
         made.into_inner()
             .map_err(|_| RenderError::invalid("ring", "bind groups"))
+    }
+
+    /// Names another object buffer in the draw groups; the old one can go when every slot did.
+    pub(crate) fn use_objects(
+        &mut self,
+        device: &mut Device,
+        layouts: &BindLayouts,
+        objects: Buffer,
+    ) -> Result<(), RenderError> {
+        if self.objects == objects {
+            return Ok(());
+        }
+        let [view, draw, instances] =
+            Self::groups(device, layouts, self.buffer, objects, self.capacity)?;
+        for (group, new) in [
+            (&mut self.view_group, view),
+            (&mut self.draw_group, draw),
+            (&mut self.instance_group, instances),
+        ] {
+            let _ = device.destroy_bind_group(std::mem::replace(group, new));
+        }
+        self.objects = objects;
+        Ok(())
     }
 
     /// Destroys the slot's GPU objects, dependents first.
@@ -378,7 +438,7 @@ impl RingSlot {
             .checked_next_multiple_of(DRAW_WINDOW)
             .unwrap_or(required)
             .max(self.capacity.saturating_mul(2));
-        let grown = Self::new(device, layouts, capacity)?;
+        let grown = Self::new(device, layouts, self.objects, capacity)?;
         self.destroy(device);
         *self = grown;
         Ok(Some(capacity))
@@ -519,7 +579,12 @@ fn resident_slot_merges_changed_records() -> Result<(), RenderError> {
         .remove(0);
     let mut device = adapter.request_device(&DeviceDescriptor::default())?;
     let layouts = BindLayouts::new(&mut device)?;
-    let mut slot = RingSlot::new(&mut device, &layouts, DRAW_WINDOW)?;
+    let objects = device.create_buffer(&BufferDescriptor {
+        label: None,
+        size: 256,
+        usage: BufferUsages::STORAGE,
+    })?;
+    let mut slot = RingSlot::new(&mut device, &layouts, objects, DRAW_WINDOW)?;
     let mut bytes = [0; 256];
     assert_eq!(slot.sync(&mut device, &bytes)?, 256);
     assert_eq!(slot.sync(&mut device, &bytes)?, 0);

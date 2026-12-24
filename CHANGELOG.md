@@ -17,8 +17,18 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 - Shaders as Slang modules with committed SPIR-V and a manifest of hashes;
   `ShaderPackage` for the shaders of extensions; `tools/shaders.py` builds and checks
   both with a pinned `slangc`. `docs/shaders.md` documents the stable modules.
-- `object_record` and `OBJECT_RECORD_SIZE` in `pragma_renderer_3d`: draw meshes from
-  another feature with the accessors of `pragma.draw3d`. Example `custom_shader`.
+- `DrawObject` in `pragma_renderer_3d`: draw meshes from another feature with the accessors of
+  `pragma.draw3d`. Example `custom_shader`.
+- Spatial frames (decision #73): `SceneCommands::{add_spatial_frame, update_spatial_frame,
+  remove_spatial_frame}`, `SpatialFrame`, `MeshInstance::frame`, `Camera::frame` and
+  `ViewDesc::with_place`. A ship or a planet moves with everything in it for the cost of a table
+  entry; positions are precise at any distance.
+- Resident objects (decision #74): `ResidentBuffer`, `PrepareContext::{objects, sync_resident,
+  enter_cell, leave_cell, frame_pose, hold_object_index, release_object_index, skipped}`,
+  `Ring::list_objects`, `RingUse::Table` and `PassContext::instance_bind_group`.
+- `RenderError::LimitExceeded` and `RenderWarning::ContentSkipped`: what is over a limit is left
+  out alone. `Assets::changes`. `FrameCounters::{bind_groups, buffers}` and
+  `PassContext::count_state`.
 - One device for the renderer and others, such as a GPU solver whose buffers a feature
   reads: `Renderer::{from_device, device_mut, device_epoch, recover_with_device,
   release_external_buffer}`, `PrepareContext::device_epoch` and `DeviceRequirements` to join what
@@ -35,6 +45,16 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- **Breaking: objects stay on the device.** A frame uploads what changed in it: with a moving camera
+  over still objects a table of 48 bytes for each cell of 1024 m and view. Group 3 has three
+  storage buffers: draw with `instance_bind_group` and the range of `Ring::list_objects`; layouts
+  of an own `pragma::lit` pipeline take `BindLayouts::draw` as before. `object_record` (never
+  released) became `DrawObject`: keep one per instance, `update` it on a change, `release` it.
+- **Breaking:** `MeshInstance` and `Camera` have a field `frame`; set `frame: None` in a literal
+  without `..`. The view uniform is 304 bytes. A device needs 4 storage buffers per stage, which
+  Vulkan guarantees.
+- Object indices stay with an object while it lives (`PrepareContext::object_index`), and
+  `object_count` is the highest index so far.
 - **Breaking: native Vulkan by default.** The features `native` (default) and `wgpu`
   choose what is built; without `wgpu`, `Provider::Wgpu` and D3D12 are not there. Create the
   instance with `Instance::try_new(&desc, Provider::Native)` (decision #68).
