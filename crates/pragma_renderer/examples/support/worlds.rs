@@ -8,7 +8,7 @@ use crate::Setup;
 use crate::budget::Budget;
 use pragma_renderer::core::{
     FrameInput, LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId,
-    RenderTarget, SceneCommands, SpatialFrame, SpatialFrameId, SurfaceDesc,
+    RenderTarget, SceneCommands, SpatialFrame, SpatialFrameId,
 };
 use pragma_renderer::d3::{
     Camera, DirectionalLight, Light, MeshInstance, MeshInstanceId, Projection, Scene3dCommands,
@@ -213,11 +213,7 @@ impl World {
     pub fn measure(&self, setup: &Setup) -> Res<()> {
         let objects = setup.objects.unwrap_or(self.objects);
         let (mut budget, mut renderer) = setup.start(self.name)?;
-        let surface = renderer.add_offscreen_surface(&SurfaceDesc {
-            width: 1280,
-            height: 720,
-            ..SurfaceDesc::default()
-        })?;
+        let surface = renderer.add_offscreen_surface(&setup.surface())?;
         let target = RenderTarget::Surface(surface);
         let mut commands = renderer.commands();
         let content = Content::new(&mut commands)?;
@@ -277,11 +273,6 @@ impl World {
         }
         renderer.wait_idle()?;
         budget.print();
-        if let Some(dir) = &setup.out {
-            std::fs::create_dir_all(dir)?;
-            let picture = renderer.read_surface(surface)?;
-            std::fs::write(dir.join(format!("{}.1280x720.rgba8", self.name)), picture)?;
-        }
-        Ok(())
+        setup.save(self.name, &mut renderer, surface)
     }
 }
