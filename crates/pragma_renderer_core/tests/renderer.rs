@@ -1497,11 +1497,14 @@ fn replay_waits_for_selected_producers_only_at_recorded_boundaries() {
         .unwrap();
 }
 
+/// Who was called, for which stage (`None`: `build`), and whether depth was asked for.
+type Call = (&'static str, Option<BuildStage>, bool);
+
 /// Writes down when it is called, and asks for the depth of every view or makes it.
 struct Staged {
     name: &'static str,
     asks: bool,
-    calls: Arc<Mutex<Vec<(&'static str, Option<BuildStage>, bool)>>>,
+    calls: Arc<Mutex<Vec<Call>>>,
 }
 
 impl RenderFeature for Staged {
