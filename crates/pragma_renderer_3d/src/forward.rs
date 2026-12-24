@@ -1212,9 +1212,9 @@ impl Scene3d {
             visible.begin_views();
             visible.freeze(settings.freeze, &self.queries);
             for (view, (_, query)) in self.views.iter_mut().zip(&self.queries) {
-                view.state =
-                    visible.update(cx, view.camera, view.index, query, self.batches.order())?;
+                view.state = visible.ask(view.camera, view.index, query)?;
             }
+            visible.update(cx, self.batches.order())?;
         }
         for (i, entry) in self.views.iter().enumerate() {
             let mut draws = ViewDraws {

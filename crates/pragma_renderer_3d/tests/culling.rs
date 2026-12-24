@@ -780,25 +780,30 @@ fn reused_ids_do_not_inherit_what_was_small() {
     assert!(world.visible().camera(camera).is_none());
 }
 
-/// A busy world: objects that move, come and go, in frames and out of them, for two cameras.
-fn play(workers: usize, frames: u64) -> Vec<(u64, CullCounts, Vec<MeshInstanceId>)> {
+/// A busy world: objects that move, come and go, in frames and out of them.
+fn play(
+    workers: usize,
+    objects: u64,
+    views: usize,
+    frames: u64,
+) -> Vec<(u64, CullCounts, Vec<MeshInstanceId>)> {
     let mut world = World::with_workers(CullSettings::default(), workers);
     let place = |i: u64, t: u64| {
         let h =
             i.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (i >> 3).wrapping_mul(0xD6E8_FEB8_6659_FD93);
         let f = |shift: u32| ((h >> shift) & 0xFFFF) as f64 / 65_536.0 - 0.5;
         // Most of them close together, some over many cells.
-        let size = if i.is_multiple_of(8) {
-            60_000.0
+        let size = if i.is_multiple_of(6) {
+            130_000.0
         } else {
-            1_800.0
+            900.0
         };
         DVec3::new(f(0) * size + t as f64 * 3.0, f(16) * 300.0, f(32) * size)
     };
     let (cameras, ids, ship) = world.apply(|c, w| {
         let ship = c.add_spatial_frame(SpatialFrame::new(DVec3::ZERO, DQuat::IDENTITY));
         let mut ids = Vec::new();
-        for i in 0..20_000u64 {
+        for i in 0..objects {
             let p = place(i, 0);
             let mut cube = w.cube_at(p.x, p.y, p.z);
             cube.transform.scale = Vec3::splat(1.0 + (i % 13) as f32);
@@ -806,16 +811,16 @@ fn play(workers: usize, frames: u64) -> Vec<(u64, CullCounts, Vec<MeshInstanceId
             cube.draw_distance = (i % 7 == 0).then_some(1_500.0);
             ids.push(c.spawn_mesh(cube));
         }
-        let cameras = [c.spawn_camera(w.camera()), c.spawn_camera(w.camera())];
+        let cameras: Vec<_> = (0..views).map(|_| c.spawn_camera(w.camera())).collect();
         (cameras, ids, ship)
     });
     let mut out = Vec::new();
     for t in 0..frames {
         world.apply(|c, w| {
-            for (i, camera) in cameras.into_iter().enumerate() {
+            for (i, camera) in cameras.iter().enumerate() {
                 let yaw = t as f32 * 0.03 + i as f32 * 2.0;
                 c.update_camera(
-                    camera,
+                    *camera,
                     Camera {
                         position: DVec3::new(t as f64 * 20.0, 3.0, 0.0),
                         rotation: Quat::from_rotation_y(yaw),
@@ -826,7 +831,7 @@ fn play(workers: usize, frames: u64) -> Vec<(u64, CullCounts, Vec<MeshInstanceId
             let pose =
                 SpatialFrame::new(DVec3::Y * t as f64, DQuat::from_rotation_y(t as f64 * 0.01));
             c.update_spatial_frame(ship, pose);
-            for i in (t..20_000).step_by(97) {
+            for i in (t..objects).step_by(97) {
                 c.set_mesh_transform(
                     ids[i as usize],
                     LargeTransform::from_translation(place(i, t)),
@@ -847,19 +852,28 @@ fn play(workers: usize, frames: u64) -> Vec<(u64, CullCounts, Vec<MeshInstanceId
 /// objects takes part.
 #[test]
 fn a_run_replays_exactly_on_any_number_of_workers() {
-    let one = play(1, 24);
+    let same = |objects, views, frames| {
+        let one = play(1, objects, views, frames);
+        for workers in [1, 2, 4] {
+            assert!(
+                one == play(workers, objects, views, frames),
+                "{workers} workers"
+            );
+        }
+        one.into_iter()
+            .map(|(_, counts, _)| counts)
+            .collect::<Vec<_>>()
+    };
+    // Views side by side.
+    let two = same(36_000, 2, 16);
+    assert!(two.iter().any(|c| c.small > 0 && c.distance > 0));
+    // One view, with so many groups and objects that the pool takes part in both.
+    let one = same(90_000, 1, 3);
     assert!(
         one.iter()
-            .any(|(_, counts, _)| counts.small > 0 && counts.distance > 0)
+            .any(|c| c.tested >= 70_000 && c.groups_tested >= 8_192),
+        "{one:?}"
     );
-    // Enough for the pool to take part, with groups and with objects.
-    assert!(
-        one.iter()
-            .all(|(_, c, _)| c.tested >= 2 * 8_192 && c.groups_tested >= 2 * 1_024)
-    );
-    for workers in [1, 2, 4] {
-        assert!(one == play(workers, 24), "{workers} workers");
-    }
 }
 
 #[test]

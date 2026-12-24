@@ -211,6 +211,7 @@ impl World {
     }
 
     pub fn measure(&self, setup: &Setup) -> Res<()> {
+        let objects = setup.objects.unwrap_or(self.objects);
         let (mut budget, mut renderer) = setup.start(self.name)?;
         let surface = renderer.add_offscreen_surface(&SurfaceDesc {
             width: 1280,
@@ -221,11 +222,11 @@ impl World {
         let mut commands = renderer.commands();
         let content = Content::new(&mut commands)?;
         let object = |i: u32| {
-            let at = place(i, self.objects, self.edge);
+            let at = place(i, objects, self.edge);
             content.instance(i, at, self.size)
         };
         let mut ids = Vec::new();
-        for i in 0..self.objects {
+        for i in 0..objects {
             ids.push(commands.spawn_mesh(object(i)?));
         }
         let mut fleets = Vec::new();
@@ -250,7 +251,7 @@ impl World {
             }
             let step = u32::try_from(frame)?;
             for n in 0..self.replaced {
-                let i = (step * self.replaced + n) * 37 % self.objects;
+                let i = (step * self.replaced + n) * 37 % objects;
                 if let Some(id) = ids.get_mut(i as usize) {
                     commands.despawn_mesh(*id);
                     *id = commands.spawn_mesh(object(i)?);

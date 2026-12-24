@@ -33,7 +33,7 @@
 //! - `yard`: 20,000 objects within 1 km, about one cell.
 //!
 //! `--scene NAME` measures only that one, `--scene pipelines` only the pipelines. `--workers N` sets
-//! the threads of the pool, `--no-culling` draws everything in every view. "of it culling" is the
+//! the threads of the pool, `--objects N` how many objects the scenes for culling have, `--no-culling` draws everything in every view. "of it culling" is the
 //! time of the visibility tests and lists alone, which on the null backend is the same work.
 // Measurements: small counts and placements.
 #![allow(clippy::arithmetic_side_effects, clippy::cast_precision_loss)]
@@ -73,6 +73,8 @@ struct Setup {
     adapter: Adapter,
     settings: Choice,
     workers: usize,
+    /// Another number of objects for the scenes that are larger than a view.
+    objects: Option<u32>,
 }
 
 impl Setup {
@@ -361,7 +363,7 @@ impl Crowd {
 
 fn run() -> Res<()> {
     let (mut gpu, mut count, mut scene) = (Choice::new("null"), 2000, None);
-    let mut workers = 4;
+    let (mut workers, mut objects) = (4, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if gpu.accept(&arg, &mut args)? {
@@ -370,6 +372,9 @@ fn run() -> Res<()> {
         match arg.as_str() {
             "--batches" => count = args.next().ok_or("--batches needs a number")?.parse()?,
             "--workers" => workers = args.next().ok_or("--workers needs a number")?.parse()?,
+            "--objects" => {
+                objects = Some(args.next().ok_or("--objects needs a number")?.parse()?);
+            }
             "--scene" => scene = Some(args.next().ok_or("--scene needs a name")?),
             other => return Err(format!("unknown argument `{other}`").into()),
         }
@@ -388,6 +393,7 @@ fn run() -> Res<()> {
         adapter,
         settings: gpu,
         workers,
+        objects,
     };
     if wanted("pipelines") {
         pipelines::measure(&setup.adapter)?;

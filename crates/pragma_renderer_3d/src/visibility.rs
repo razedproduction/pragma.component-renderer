@@ -19,11 +19,14 @@ const LANES: usize = 16;
 const LARGE: f32 = 256.0;
 /// Groups and blocks in a task of the pool. Fixed: the results do not depend on it, but their
 /// cost should not depend on the workers either.
-const GROUP_CHUNK: usize = 128;
-const BLOCK_CHUNK: usize = 64;
-/// With fewer of them the calling thread is done before a worker has woken up.
-const GROUPS_ALONE: usize = 1024;
-const BLOCKS_ALONE: usize = 512;
+const GROUP_CHUNK: usize = 512;
+const BLOCK_CHUNK: usize = 256;
+/// With fewer of them in a view the calling thread is done before workers would help: a block takes
+/// about 30 ns, and a task tens of microseconds to start (measured, DECISIONS.md #83).
+const GROUPS_ALONE: usize = 8_192;
+const BLOCKS_ALONE: usize = 4_096;
+/// Views are found side by side from this many objects times views on.
+const VIEWS_TOGETHER: usize = 65_536;
 /// A small object comes back at this many times the threshold.
 const RETURN: f32 = 1.25;
 /// Rounding, when a group answers for its objects.
@@ -801,6 +804,9 @@ pub(crate) struct ViewState {
     camera: CameraId,
     /// The view of the last frame it had; `None` when it had none.
     index: Option<ViewIndex>,
+    /// What to look for in this frame.
+    query: Option<Query>,
+    error: Option<RenderError>,
     /// What the result was made from.
     of: Option<(Query, u64, u64)>,
     candidates: Vec<Candidate>,
@@ -829,6 +835,8 @@ impl ViewState {
         Self {
             camera,
             index: None,
+            query: None,
+            error: None,
             of: None,
             candidates: Vec::new(),
             survivors: Vec::new(),
@@ -898,6 +906,7 @@ impl ViewState {
         set: &CullSet,
         order: &[u32],
         query: &Query,
+        pool: Option<&ThreadPool>,
     ) -> Result<(), RenderError> {
         let of = (*query, set.revision, cx.poses_revision());
         if self.of == Some(of) {
@@ -914,7 +923,7 @@ impl ViewState {
         grow(&mut self.small, set.places.len() / 64, 0)?;
         grow(&mut self.marked, set.groups.len(), Marked::None)?;
         grow(&mut self.rank_of, set.groups.len(), 0)?;
-        self.test_groups(cx, set, query)?;
+        self.test_groups(cx, set, query, pool)?;
         let same = !content
             && self.survivors.len() == self.old_survivors.len()
             && self
@@ -925,7 +934,7 @@ impl ViewState {
         let retest = !same || self.survivors.iter().any(|survivor| survivor.needs.any());
         if retest {
             std::mem::swap(&mut self.visits, &mut self.old_visits);
-            self.test_objects(set, query, cx.pool())?;
+            self.test_objects(set, query, pool)?;
         }
         self.count();
         if !same || (retest && self.visits != self.old_visits) {
@@ -941,6 +950,7 @@ impl ViewState {
         cx: &PrepareContext<'_>,
         set: &CullSet,
         query: &Query,
+        pool: Option<&ThreadPool>,
     ) -> Result<(), RenderError> {
         let volume = cx.view_volume(&query.view);
         self.candidates.clear();
@@ -990,10 +1000,9 @@ impl ViewState {
                 }
             }
         };
-        if self.candidates.len() < GROUPS_ALONE {
-            test(0, &mut self.candidates);
-        } else {
-            in_chunks(cx.pool(), &mut self.candidates, GROUP_CHUNK, test)?;
+        match pool.filter(|_| self.candidates.len() >= GROUPS_ALONE) {
+            Some(pool) => in_chunks(pool, &mut self.candidates, GROUP_CHUNK, test)?,
+            None => test(0, &mut self.candidates),
         }
         tested = tested.saturating_add(u32::try_from(self.candidates.len()).unwrap_or(u32::MAX));
         self.counts.groups_tested = tested;
@@ -1067,7 +1076,7 @@ impl ViewState {
         &mut self,
         set: &CullSet,
         query: &Query,
-        pool: &ThreadPool,
+        pool: Option<&ThreadPool>,
     ) -> Result<(), RenderError> {
         self.visits.clear();
         grow(&mut self.visit_of, set.groups.len(), 0)?;
@@ -1115,10 +1124,9 @@ impl ViewState {
                 }
             }
         };
-        if blocks < BLOCKS_ALONE {
-            test(0, &mut self.visits);
-        } else {
-            in_chunks(pool, &mut self.visits, BLOCK_CHUNK, test)?;
+        match pool.filter(|_| blocks >= BLOCKS_ALONE) {
+            Some(pool) => in_chunks(pool, &mut self.visits, BLOCK_CHUNK, test)?,
+            None => test(0, &mut self.visits),
         }
         // The marks, on this thread: words are shared by groups.
         let visits = std::mem::take(&mut self.visits);
@@ -1454,6 +1462,7 @@ impl Shared {
         self.set.measure();
         for view in &mut self.views {
             view.index = None;
+            view.query = None;
         }
     }
 
@@ -1472,14 +1481,13 @@ impl Shared {
         }
     }
 
-    /// Finds what `camera` sees in the view `index`; `order` has the batches in their order.
-    pub(crate) fn update(
+    /// Asks what `camera` sees in the view `index`. Returns where [`view`](Self::view) has it after
+    /// [`update`](Self::update).
+    pub(crate) fn ask(
         &mut self,
-        cx: &PrepareContext<'_>,
         camera: CameraId,
         index: ViewIndex,
         query: &Query,
-        order: &[u32],
     ) -> Result<usize, RenderError> {
         let at = match self.views.iter().position(|view| view.camera == camera) {
             Some(at) => at,
@@ -1494,9 +1502,41 @@ impl Shared {
         let query = self.frozen.as_ref().map_or(query, |(_, frozen)| frozen);
         if let Some(view) = self.views.get_mut(at) {
             view.index = Some(index);
-            view.update(cx, &self.set, order, query)?;
+            view.query = Some(*query);
         }
         Ok(at)
+    }
+
+    /// Finds what the views see; `order` has the batches in their order. A view takes nothing from
+    /// another one, so they are found side by side when that is worth it.
+    pub(crate) fn update(
+        &mut self,
+        cx: &PrepareContext<'_>,
+        order: &[u32],
+    ) -> Result<(), RenderError> {
+        let set = &self.set;
+        let poses = cx.poses_revision();
+        let changed = |view: &&ViewState| {
+            view.query
+                .is_some_and(|query| view.of != Some((query, set.revision, poses)))
+        };
+        let asked = self.views.iter().filter(changed).count();
+        let together = asked > 1 && asked.saturating_mul(set.places.len()) >= VIEWS_TOGETHER;
+        let pool = (!together).then(|| cx.pool());
+        let update = |_: usize, views: &mut [ViewState]| {
+            for view in views {
+                if let Some(query) = view.query.take() {
+                    view.error = view.update(cx, set, order, &query, pool).err();
+                }
+            }
+        };
+        if together {
+            in_chunks(cx.pool(), &mut self.views, 1, update)?;
+        } else {
+            update(0, &mut self.views);
+        }
+        let error = self.views.iter_mut().find_map(|view| view.error.take());
+        error.map_or(Ok(()), Err)
     }
 
     pub(crate) fn view(&self, at: usize) -> Option<&ViewState> {
