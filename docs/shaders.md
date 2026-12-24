@@ -98,7 +98,7 @@ more fields.
 | `pragma.color` | core | `srgb_to_linear`, `linear_to_srgb` |
 | `pragma.scene3d` | 3d | `Scene`, `scene`, `sky_radiance` |
 | `pragma.lights` | 3d | `Surface`, `lit_surface`, `direct_light`, `LocalLights`, `lights_at`, `LocalLight`, `local_light`, `local_lights`, `cluster_is_full` |
-| `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `load_material`, `pull_position` |
+| `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `load_material`, `pull_position`, `object_detail`, `faded_out`, `detail_level` |
 
 `pragma.draw3d` is the only module that knows how objects, materials and meshes are stored; shaders
 reach that data through its functions, and Rust code through `DrawObject`. A later change of the
@@ -106,6 +106,12 @@ layout changes these functions, and shaders compile again as they are.
 
 `LightData`, `CellPlace` and the functions around them in `pragma.draw3d`, and the `light_` members of
 `Scene`, are public for `pragma.lights` only and may change in any version.
+
+While an object changes from one level of detail to the other, the scene's lists have it twice. A shader
+that draws those lists passes `object_detail(instance)` to the fragments as `nointerpolation` and
+discards where `faded_out(detail, pixel)` says so. Do that in a variant for these objects, as `lit.slang`
+does with `FADE`: a shader with `discard` is slower for everything it draws. Objects that a feature draws
+through `DrawObject` have one level and need none of this.
 
 A material with the built-in model takes all point and spot lights in one call; one with a model of
 its own goes through them:

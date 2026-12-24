@@ -134,8 +134,9 @@ modules are there for your own shaders to import, and the renderer's tool builds
   between builds. Profiling is a plugin,
   Kairos ([pragma.plugins-profiler](https://github.com/razedproduction/pragma.plugins-profiler)): the
   renderer exposes stable-named scopes, counters and GPU timings for it (DECISIONS #52).
-- **Runs on weak hardware.** The base fits WebGPU's default limits; resolution scaling, LODs,
-  quality presets and budgets for shadows, particles and probes keep frame time bounded.
+- **Runs on weak hardware.** The base fits WebGPU's default limits; levels of detail per view
+  (`MeshData::with_lods`), resolution scaling, quality presets and budgets for shadows, particles and
+  probes keep frame time bounded.
 - **ECS-neutral.** The scene is fed by plain `SceneCommands`; an optional bridge crate connects
   [pragma_ecs](https://github.com/razedproduction/pragma.component-ecs).
 

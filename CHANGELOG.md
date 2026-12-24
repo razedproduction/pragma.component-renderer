@@ -6,6 +6,15 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Levels of detail** (decisions #92 to #95): `MeshData::with_lods` takes coarser meshes (`MeshLod`), each with the
+  size in pixels below which it is drawn, or a default by its triangles. Every view picks a level per
+  object with hysteresis and fades between two in a dither pattern, by the time in `FrameInput`.
+  `LodSettings` has a bias, a forced level and the time of the fade; `FrameCounters::{lods,
+  lod_triangles_saved}`, `VisibleInView::{level, lods}` and `DebugView::LodLevels` show what is drawn.
+  Meshes without levels are drawn as before. `AssetError::Lod` says what is wrong with levels.
+- `pragma.draw3d` has `object_detail`, `faded_out` and `detail_level`.
+- `pass_images` shows the teapot and Suzanne at every level and between two, and takes `--size` and
+  `--only`; `frame_budget` has the scene `parade`; every example takes `--no-lod`.
 - **Point and spot lights** (decisions #86 to #88): `Light::Point` and `Light::Spot` in lumens, with
   `f64` positions, an optional spatial frame, a range and render layers. An unchanged light uploads
   nothing, and neither does one in a frame that moves. `LightSettings` has the illuminance at which a

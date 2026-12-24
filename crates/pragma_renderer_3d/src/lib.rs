@@ -8,6 +8,9 @@
 //!   an infinite far plane (DECISIONS.md #29); a view per active camera; one directional light, any
 //!   number of point and spot lights in clusters ([`LightSettings`], DECISIONS.md #86, #87) and a simple lit metallic-roughness material with hemisphere ambient from the sky; a gradient
 //!   sky or a clear color behind (DECISIONS.md #22 units, manual exposure).
+//! - **Levels of detail**: a mesh with coarser levels
+//!   ([`MeshData::with_lods`](pragma_renderer_core::MeshData::with_lods)) is drawn by its size in each
+//!   view, with a dithered cross-fade ([`LodSettings`], DECISIONS.md #92 to #95).
 //! - **Debug drawing** ([`DebugLines`], feature `"debug"`): lines, arrows, boxes, spheres,
 //!   circles and capsules from [`DebugCommands`], depth-tested or over the scene, and an infinite
 //!   [`Grid`] as a debug shape — what the engine's `DebugDraw` draws through.

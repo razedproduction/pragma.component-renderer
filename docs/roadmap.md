@@ -1615,6 +1615,236 @@ cargo test --release --workspace --all-features
 Remove-Item Env:PRAGMA_RENDERER_PROVIDER
 ```
 
+### M3c — Levels of detail
+
+Third part of M3: far objects are drawn with fewer triangles. The items of M3 above are ticked when they are wholly done
+and accepted.
+
+- [x] Scenes that show levels and thousands of models, committed before the change
+- [x] Meshes with levels, checked before anything is allocated, in all vertex layouts, skinned too (DECISIONS #92)
+- [x] A level per object and view by size, with hysteresis, perspective and orthographic (#93)
+- [x] A draw for each level in use of a batch; a level change uploads the view's list and no object (#94)
+- [x] Dithered cross-fade by the frame's time: every pixel belongs to one of the two levels, in all passes (#95)
+- [x] Bias, forced level and time of the fade as settings; counters; debug view (#34, #36, #93)
+- [x] Selection agrees with a simple reference; frames repeat on one, two, four and eight workers
+- [x] Pictures and picks against `main`, in all prepass modes, native and wgpu, on lavapipe
+- [ ] Acceptance on the GTX 650 under Windows: pictures, times, validation, and how the levels look
+
+#### M3c implementation review — 2026-12-24
+
+Range `2f8e269..` the commit with this record, on `codex/renderer-m3c-lod`. The review of the whole change was the
+author's own.
+
+| Step | Commit | Decision |
+|---|---|---|
+| Fix: picks took all memory allocations | `1aa813b` | #91 |
+| **Baseline**: scenes with levels and thousands of models | `3946a98` | |
+| Levels in mesh data | `03bdb34` | #92 |
+| Selection, lists, cross-fade, settings, counters, debug view | `ad7f114` | #93 to #95 |
+| Tests | `0cab99a`, `ad6e1a1` | |
+| Scenes without levels cost what they did | `bc7e058` | #94 |
+
+**Design.** A mesh carries its levels in one vertex and one index buffer. After culling, a view measures each drawn object
+that has levels and picks one; the counting sort that writes the view's list has a bucket for each level, so each level in
+use is one instanced draw. An object between two levels is in the list twice, with the step of its fade in the free bits of
+the entry, and those entries are drawn by shader variants that leave out the other level's pixels.
+
+**The bug with the picks**, found in the acceptance of M3b. `pass_images` at 1920 by 1080 failed with "limit
+`live_memory_allocations` exceeded". `start_picks` made a readback for each pick, and each readback of `pragma_rhi` is a staging
+buffer with a device memory allocation of its own. The picks took all 4,096 that a device has; they themselves would have waited, but the
+next buffer the frame needed failed. Picks close to each other now share a readback, and at most 256 are under way. The test
+asks for every pixel at once. **For the RHI:** it does what it documents, but one allocation for each small staging buffer will
+meet the same limit elsewhere; it would be better to take them from a shared block there.
+
+**No simplifier in the base.** It would be slow at load time and its result needs an artist's eye and a place to be stored. The
+examples have their own: the teapot is the same patches with 12, 6 and 3 steps, exact at each density; Suzanne is reduced by
+edge collapses in the order of their quadric error onto vertices of the original (`support/models/simplify.rs`), to about 1000,
+250 and 64 triangles. The last one is crude from near, and the pictures show it.
+
+**API impact.** Nothing in a program's source has to change. New: `MeshLod`, `MeshData::{with_lods, lods, MAX_LODS}`,
+`AssetError::Lod`, `GpuMeshLod`, `GpuMesh::lods`, `LodSettings`, `DebugView::LodLevels`, `LodCounts`,
+`FrameCounters::{lods, lod_triangles_saved}`, `VisibleInView::{level, lods}`, and `object_detail`, `faded_out`,
+`detail_level` in `pragma.draw3d`. Extensions that import `pragma.draw3d` build their shaders again. A shader that reads the
+scene's lists without its functions would read wrong slots during a fade; that was never a stable interface.
+
+**Pictures**, lavapipe (LLVM 20.1.2), byte for byte, floating-point targets too.
+
+| Compared | Files | Differ |
+|---|---:|---:|
+| `main` and the end, `pass_images` without the new pictures | 114, and the lines of the picks | 0 |
+| The baseline and the end: each level as a mesh of its own | 6 | 0 |
+| `parade` with 300 objects: the baseline and the end with `--no-lod` | 1 | 0 |
+| The end with the prepass automatic, on and off, with the new pictures | 136 of each | 0 |
+| The end: native and wgpu; native and minimum limits with one worker | 136 + 136 | 0 |
+
+**Counts** of `parade`, 6,000 teapots and Suzannes from 3 m to 700 m, at the end of a run, exact.
+
+| | Triangles | Draws | Objects by level | Fading | Bytes uploaded |
+|---|---:|---:|---|---:|---:|
+| `--no-lod` | 39,128,450 | 3 | 5,662 | 0 | 42,576 |
+| 1280 by 720 | 2,221,136 | 14 | 21, 63, 3,233, 2,345 | 8 | 39,824 |
+| 1920 by 1080 | 2,539,349 | 10 | 48, 129, 3,236, 2,249 | 5 | 45,392 |
+
+**Times on Null**, 4 shared cores, best medians of alternating runs, in ms. GPU times of lavapipe say nothing here and were not taken.
+
+| | Workers | `render()`: baseline | `--no-lod` | With levels | Culling: baseline | `--no-lod` | With levels |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `parade` | 1 | 0.89 | 0.98 | 1.04 | 0.12 | 0.16 | 0.19 |
+| | 4 | 0.90 | 1.07 | 1.28 | 0.11 | 0.18 | 0.22 |
+| | 8 | 1.00 | 1.21 | 1.21 | 0.12 | 0.21 | 0.21 |
+| `parade`, 60,000 objects | 1 | 1.69 | 2.99 | 3.18 | 0.54 | 1.51 | 1.71 |
+| | 4 | 1.99 | 3.18 | 3.42 | 0.61 | 1.50 | 1.78 |
+| | 8 | 1.52 | 2.38 | 2.72 | 0.54 | 1.25 | 1.55 |
+
+- **Levels cost about 20 ns** for each visible object that has some, on one thread, also with `--no-lod`, which still sorts by level.
+- **Scenes without levels**, all 22 of before against `main`: best of six alternating runs on 1, 4 and 8 workers. The sums of
+  `render()` are 25.2, 25.9 and 24.9 ms at `main` and 25.0, 24.1 and 24.9 at the end; those of culling 3.10, 3.06 and 3.00, and 3.12, 2.89 and
+  2.96. Single scenes vary by 10 to 20% both ways. Only `fleets` is slower in culling on every number of workers, by 0.03 to 0.04 ms of 0.23 to 0.26.
+- **Startup.** 20 more pipelines of the lit shader (48 instead of 28) and 4 of the prepass (8 instead of 4), for every program with
+  `Scene3d`. Creating a renderer takes 0.30 s instead of 0.16 s on lavapipe, and 5.5 instead of 4 ms on Null.
+
+**Kept or dropped.**
+- **Kept**: a sphere of its own for the size. That of culling grows and shrinks when an object turns, so a turning object changed its level.
+- **Dropped**: one path for scenes with and without levels, see above.
+- **Not built**: a level per material or per layer, a fade for objects that come and go by draw distance or size.
+
+**Where the rest will attach.** None of it is built.
+
+| Later | Where |
+|---|---|
+| Impostors (#48) | the last level: another kind of `MeshLod`, whose run is drawn by a pipeline of its own; the fade stays |
+| LOD in instance groups (#33) | `LodTable` and `Levels::next` for each instance; the list entries are the same |
+| A cell that switches to merged geometry | the cell's merged mesh is an object; group visibility chooses it or the objects, the fade words serve both |
+| GPU occlusion culling (#50) | it takes the runs of a view, which name batch, level and fade; a hidden object keeps its past if the CPU listed it |
+| Shadows | each shadow view has a `ViewState`, so levels of its own; the depth variant with the fade is there |
+| Quality tiers (#34) | a tier sets `LodSettings::bias` |
+
+**Tests.** New: `pragma_renderer_3d/tests/lod.rs`: random objects, cameras, projections, frames, fades and biases against a
+reference of 30 lines, in two views, near and far from the origin; an object that trembles at a limit; what has no past; time that stands
+still; settings; 12,000 objects that come, go and move on one to eight workers;
+a recorded session that is written, read and replayed. `pragma_renderer/tests/lod.rs`, in pictures:
+a level looks like a mesh of its own in all four vertex layouts; each pixel of a fade is that of one level or the other, and never goes back;
+equal pictures and picks with the prepass off, on and automatic; picks find what is seen, also inside a fade; the same picture after a
+lost device. `alloc.rs`: objects do not make a frame allocate, levels only through more draws.
+
+**Validation.** Khronos layer with synchronization checks on native lavapipe, no message: `pass_images` with the prepass automatic,
+on and off, `views_pick` with diagnostics, `ui_path`, `custom_shader`, `shared_device`, all scenes of `frame_budget`, and the core,
+shader, churn, `data_path`, `visibility`, `lights` and `lod` tests. CI runs the `lod` tests there too.
+
+**Checks run, Linux container.** `fmt`; Clippy with `-D warnings`, all targets and features, and per feature with cargo-hack; 281 tests
+with doctests, 0 failed; 276 without wgpu; the core and picture tests through wgpu; 281 on 1.88; rustdoc; cargo-deny; the audit with the
+unsafe baseline; `tools/shaders.py check --spirv-val`; the slangc tests; every example on Null; no `wgpu` in the default dependency tree. All pass.
+The new test of the picks failed through wgpu at first: it expected a capture to be read before the last pick. The test was wrong, not the renderer.
+
+**Gaps.**
+- No real GPU, no Windows and no WARP in the container. The CI workflow has not run: it starts for pull requests and `main` only.
+- Whether 16 square pixels for a triangle look right in motion, and whether the dither shows, needs a screen and an eye.
+- The cost of 24 more pipelines at startup on a real driver is not measured.
+- Levels are chosen on one thread for each view. From some 50,000 visible objects with levels on that is a millisecond.
+- A camera that jumps fades the objects that it saw before and after the jump. There is no signal for a cut yet (#49).
+
+**Questions for the owner.** The conservative answer was taken for each.
+- Is the default of 16 square pixels for a triangle right? Proposal: decide on `lod_far` and `parade` on the GTX 650; smaller keeps more detail.
+- Is 0.25 s of fade right? Proposal: yes, 0 for the `Low` tier if the double drawing shows in the times.
+- Should pipelines for fades be made only when the first mesh with levels arrives? It would spare programs without levels the startup time and
+  cost the others a pause at that moment. Proposal: leave it, unless the renderer takes more than 0.1 s longer to start on the GTX 650.
+- Should a camera get a signal for a cut? Proposal: with motion vectors (#49), which need the same one.
+
+#### M3c acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. The first part builds every step, the second compares the pictures, the third
+measures; close other programs that draw.
+
+```powershell
+git fetch origin codex/renderer-m3c-lod
+$steps = [ordered]@{ base = "3946a98"; end = "origin/codex/renderer-m3c-lod" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\steps\$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\steps\$s
+}
+
+# Pictures: the end against the baseline, then the prepass modes, native and wgpu.
+$scenes = "world", "overview", "fleets", "yard", "lamps", "city", "convoy", "statues", "parade"
+function Pictures($step, $name, $more) {
+  $b = "target\steps\$step"; $o = "target/m3c/$name"
+  & $b\pass_images.exe --adapter any --out $o/passes @more | Out-Null
+  & $b\ui_path.exe --adapter any --out $o/ui | Out-Null
+  & $b\views_pick.exe --adapter any --lockstep --out $o/views @more | Out-Null
+  foreach ($scene in $scenes) { & $b\frame_budget.exe --adapter any --scene $scene --out $o/scenes @more | Out-Null }
+}
+# Files that only $b has are new pictures; its picks have lines for them too.
+function Same($a, $b) {
+  $root = (Resolve-Path target\m3c\$a).Path; $other = (Resolve-Path target\m3c\$b).Path
+  $files = @(Get-ChildItem -Recurse -File $root)
+  $bad = @($files | Where-Object {
+    $twin = $_.FullName.Replace($root, $other)
+    if (-not (Test-Path $twin)) { $true }
+    elseif ($_.Name -eq "picks.txt") {
+      $lines = Get-Content $twin
+      @(Get-Content $_.FullName | Where-Object { $lines -cnotcontains $_ }).Count -gt 0
+    }
+    else { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $twin).Hash } })
+  "$a and ${b}: $($files.Count) files, $($bad.Count) differ"; $bad.Name
+}
+Pictures "base" "base" @()
+Pictures "end" "nolod" @("--no-lod")
+Pictures "end" "lod" @()
+Pictures "end" "off" @("--no-prepass")
+Pictures "end" "on" @("--prepass")
+Pictures "end" "wgpu" @("--provider", "wgpu")
+Same "base" "nolod"
+Same "base" "lod"   # Only `parade` may differ: it is the scene with levels.
+Same "lod" "off"; Same "lod" "on"; Same "lod" "wgpu"
+# How much levels change `parade`, and by how much native and wgpu differ, if they do.
+python tools/compare_passes.py target/m3c/base/scenes target/m3c/lod/scenes
+python tools/compare_passes.py target/m3c/wgpu/passes target/m3c/lod/passes
+# To look at: lod_levels*, lod_fade*, lod_far* in target\m3c\lod\passes, and the picks that failed at this size.
+target\steps\end\pass_images.exe --adapter any --size 1920x1080 --only models --out target/m3c/large
+target\steps\end\pass_images.exe --adapter any --size 1920x1080 --only lod_ --out target/m3c/large_lod
+
+# Times, twice, so that no step always runs on a cold or warm card.
+$runs = [ordered]@{
+  base = @("base"); nolod = @("end", "--no-lod"); lod = @("end")
+  off = @("end", "--no-prepass"); on = @("end", "--prepass")
+}
+foreach ($run in 1, 2) { foreach ($size in "1920x1080", "1280x720") { foreach ($r in $runs.Keys) {
+  $exe, $more = $runs[$r]; $more = @($more | Where-Object { $_ })
+  & target\steps\$exe\frame_budget.exe --adapter any --size $size @more > target\m3c\budget.$size.$r.$run.txt
+} } }
+foreach ($size in "1920x1080", "1280x720") {
+  foreach ($what in "CPU render", "of it culling", "GPU passes", "frame to frame", "triangles", "levels of detail") {
+    "== $size, $what"
+    Select-String $what target\m3c\budget.$size.*.txt | ForEach-Object { "$($_.Filename): $($_.Line)" }
+} }
+# The start of a renderer, with 24 more pipelines at the end.
+foreach ($run in 1, 2, 3) { foreach ($s in "base", "end") {
+  "$s $(& target\steps\$s\frame_budget.exe --adapter any --scene pipelines | Select-String 'create renderer')"
+} }
+# Culling alone, without a GPU.
+foreach ($w in 1, 4, 8) { foreach ($s in "base", "end") { foreach ($n in 6000, 60000) {
+  "$s, $w workers, $n $(& target\steps\$s\frame_budget.exe --adapter null --scene parade --objects $n --workers $w | Select-String 'of it culling')"
+} } }
+
+# With the Vulkan SDK's layer: each must end with "no message".
+git switch --detach origin/codex/renderer-m3c-lod
+$b = "$PWD\target\steps\end"
+foreach ($more in @("--no-prepass"), @("--prepass"), @("--no-lod")) {
+  python tools/validated.py -- $b\pass_images.exe --adapter any --out target/m3c/validated @more
+  python tools/validated.py -- $b\views_pick.exe --adapter any --lockstep @more
+  python tools/validated.py -- $b\frame_budget.exe --adapter any @more
+}
+python tools/validated.py -- $b\ui_path.exe --adapter any
+python tools/validated.py -- $b\custom_shader.exe --adapter any
+python tools/validated.py -- $b\shared_device.exe --adapter any
+
+# Tests on the GPU.
+$env:PRAGMA_RENDERER_PROVIDER = "native"
+cargo test --release --workspace --all-features
+Remove-Item Env:PRAGMA_RENDERER_PROVIDER
+```
+
 ## M4 — 2D (0.4.0)
 
 - [ ] Sprites (persistent and immediate), atlases, blend modes
