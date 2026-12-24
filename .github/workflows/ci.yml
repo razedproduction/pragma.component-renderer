@@ -367,6 +367,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
+      # The samples have a lock file of their own (DECISIONS.md #104).
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: samples/Cargo.toml
 
   audit:
     name: Purity, layers & unsafe budget

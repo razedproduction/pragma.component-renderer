@@ -11,6 +11,9 @@
 //! - **Levels of detail**: a mesh with coarser levels
 //!   ([`MeshData::with_lods`](pragma_renderer_core::MeshData::with_lods)) is drawn by its size in each
 //!   view, with a dithered cross-fade ([`LodSettings`], DECISIONS.md #92 to #95).
+//! - **Extension points** (DECISIONS.md #96 to #106, guide in `docs/extensions.md`): light for each pixel
+//!   ([`LightingInput`]), geometry that is no mesh ([`SceneGeometry`]), material types ([`MaterialType`]),
+//!   and what the scene has ([`SceneData`], [`VisibleObjects`]).
 //! - **Debug drawing** ([`DebugLines`], feature `"debug"`): lines, arrows, boxes, spheres,
 //!   circles and capsules from [`DebugCommands`], depth-tested or over the scene, and an infinite
 //!   [`Grid`] as a debug shape — what the engine's `DebugDraw` draws through.

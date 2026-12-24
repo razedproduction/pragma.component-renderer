@@ -8,18 +8,18 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use pragma_renderer_core::pragma_math::{DVec3, Mat4, Quat, Vec3};
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor, Surface};
 use pragma_renderer_core::{
-    AssetState, ColorLoad, Criticality, FrameInput, FrameOutcome, IdSpace, ImageData, ImageFormat,
-    InitContext, LinearRgba, MaterialDesc, MeshData, PrepareContext, RenderError, RenderFeature,
-    RenderGraphBuilder, RenderTarget, RenderWarning, Renderer, RendererDescriptor, RingUse,
-    SceneColor, SceneCommands, ShaderError, ShaderPackage, SkipReason, SurfaceDesc, SurfaceId,
-    ViewDesc,
+    AssetState, BuildStage, ColorLoad, Criticality, FrameInput, FrameOutcome, IdSpace, ImageData,
+    ImageFormat, InitContext, LinearRgba, MaterialDesc, MeshData, PrepareContext, RenderError,
+    RenderFeature, RenderGraphBuilder, RenderTarget, RenderWarning, Renderer, RendererDescriptor,
+    RingUse, SceneColor, SceneCommands, SceneDepth, ShaderError, ShaderPackage, SkipReason,
+    SurfaceDesc, SurfaceId, ViewDesc,
 };
 
 /// What the test feature does wrong, and when.
@@ -1495,4 +1495,79 @@ fn replay_waits_for_selected_producers_only_at_recorded_boundaries() {
             Ok(())
         })
         .unwrap();
+}
+
+/// Writes down when it is called, and asks for the depth of every view or makes it.
+struct Staged {
+    name: &'static str,
+    asks: bool,
+    calls: Arc<Mutex<Vec<(&'static str, Option<BuildStage>, bool)>>>,
+}
+
+impl RenderFeature for Staged {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn criticality(&self) -> Criticality {
+        Criticality::Optional
+    }
+    fn init(&mut self, _: &mut InitContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        if self.asks {
+            cx.ask_all::<SceneDepth>();
+        }
+        Ok(())
+    }
+    fn build_stage(
+        &self,
+        stage: BuildStage,
+        graph: &mut RenderGraphBuilder,
+        _: &ViewDesc,
+    ) -> Result<(), RenderError> {
+        let call = (self.name, Some(stage), graph.asked::<SceneDepth>());
+        self.calls.lock().unwrap().push(call);
+        Ok(())
+    }
+    fn build(&self, graph: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+        let call = (self.name, None, graph.asked::<SceneDepth>());
+        self.calls.lock().unwrap().push(call);
+        Ok(())
+    }
+}
+
+/// A stage ends for all features before the next begins, and who makes a slot hears of an ask of a
+/// feature that prepares after it (DECISIONS.md #97).
+#[test]
+fn stages_run_one_after_the_other_and_know_what_is_asked_for() {
+    for asks in [false, true] {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let staged = |name, asks| -> Box<dyn RenderFeature> {
+            let calls = Arc::clone(&calls);
+            Box::new(Staged { name, asks, calls })
+        };
+        let (probe, _) = Probe::new(Criticality::Optional, Fault::None);
+        let mut world = World::new(vec![
+            Box::new(Viewer(None)),
+            staged("first", false),
+            Box::new(probe),
+            staged("second", asks),
+        ])
+        .unwrap();
+        world.surface(16, 8);
+        let report = world.frame().unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let stages = [
+            Some(BuildStage::Depth),
+            Some(BuildStage::Lighting),
+            Some(BuildStage::Opaque),
+            None,
+        ];
+        let expected: Vec<_> = stages
+            .into_iter()
+            .flat_map(|stage| ["first", "second"].map(|name| (name, stage, asks)))
+            .collect();
+        assert_eq!(*calls.lock().unwrap(), expected);
+    }
 }

@@ -76,7 +76,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "bounce_light"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "pragma_renderer",
 ]
@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "gallery"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "bounce_light",
  "pragma_renderer",
@@ -908,7 +908,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "sdf_geometry"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "pragma_renderer",
 ]
@@ -1062,7 +1062,7 @@ dependencies = [
 
 [[package]]
 name = "toon_material"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "pragma_renderer",
 ]

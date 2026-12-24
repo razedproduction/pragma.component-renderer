@@ -31,6 +31,10 @@ shaders/
   package.rs            written: the ShaderPackage expression to include!
 ```
 
+A **root** is a file with a `[shader("...")]` attribute, or one that takes such a file in with `#include`.
+A file that is only there to be included, as `pragma/material_entries.slang`, is named under `includes` in the
+`shaders.toml` of its package, and is no root itself.
+
 ```toml
 crates = ["pragma_renderer_core", "pragma_renderer_3d"]
 
@@ -44,7 +48,10 @@ fixed at build time: the library finds a variant by its definitions and never ma
 a definition only for what changes bindings, vertex layout or structure; anything else is a branch
 on a uniform (DECISIONS #16).
 
-## Writing an extension
+## A feature with shaders
+
+How to change the light of the scene, draw shapes that are no meshes, or give meshes another look is in
+[Writing an extension](extensions.md). This part is about any other feature that draws or computes something.
 
 `crates/pragma_renderer/examples/custom_shader` is a complete feature with its own shaders,
 built and run in CI. The steps:
@@ -79,7 +86,8 @@ built and run in CI. The steps:
    object when it is gone.
 5. In the pass, bind the view (group 0) and `ctx.instance_bind_group()` with the offset 0 (group 3)
    once, and draw with the ranges of `view.index()`. Bind an empty group for a group you do not
-   use: a draw needs every group of its layout.
+   use: a draw needs every group of its layout. For the scene's light in group 1, and to do this in a compute
+   shader, see [Scene data](extensions.md#scene-data).
 
 SPIR-V fits only the sources it was compiled from. The package stores a hash of every module it
 imports; after an update of the renderer that changed one, creating the shader module fails with
@@ -96,16 +104,30 @@ more fields.
 | `pragma.view` | core | `View`, `view`, `clip_position`, `view_ray`, `display_referred` |
 | `pragma.fullscreen` | core | `fullscreen_position` |
 | `pragma.color` | core | `srgb_to_linear`, `linear_to_srgb` |
+| `pragma.screen` | core | `screen_position`, `screen_normal` |
 | `pragma.scene3d` | 3d | `Scene`, `scene`, `sky_radiance` |
-| `pragma.lights` | 3d | `Surface`, `lit_surface`, `direct_light`, `LocalLights`, `lights_at`, `LocalLight`, `local_light`, `local_lights`, `cluster_is_full` |
-| `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `load_material`, `pull_position`, `object_detail`, `faded_out`, `detail_level` |
+| `pragma.lights` | 3d | `Surface`, `lit_surface`, `direct_light`, `LocalLights`, `lights_at`, `LocalLight`, `local_light`, `local_lights`, `cluster_is_full`, `ViewLight`, `view_light`, `view_light_count` |
+| `pragma.shading` | 3d | `shade_surface`, `far_light`, `has_sun`, `sun_light`, `ambient_light`, `ambient_radiance` |
+| `pragma.material` | 3d | `IMaterialShader`, `ShadingPoint`; with it all modules a material type needs |
+| `pragma.materials` | 3d | `load_material`, `MaterialParameters`, `material_parameters` |
+| `pragma.vertices` | 3d | `pull_position` |
+| `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `ObjectBox`, `object_box`, `MeshLayout`, `mesh_layout`, `table_row`, `object_detail`, `faded_out`, `detail_level` |
 
 `pragma.draw3d` is the only module that knows how objects, materials and meshes are stored; shaders
 reach that data through its functions, and Rust code through `DrawObject`. A later change of the
 layout changes these functions, and shaders compile again as they are.
 
-`LightData`, `CellPlace` and the functions around them in `pragma.draw3d`, and the `light_` members of
-`Scene`, are public for `pragma.lights` only and may change in any version.
+`LightData`, `CellPlace`, `SlotRows` and the functions around them in `pragma.draw3d`, `shading_point` in `pragma.material`, and the `light_` members of
+`Scene`, are public for the renderer's own modules only and may change in any version.
+
+What each module binds, so that a shader of yours knows what is free:
+
+| Group | Bound by | Free for you |
+|---|---|---|
+| 0 | `pragma.view` | no |
+| 1 | `pragma.scene3d`; with `INPUTS`, `pragma.shading` | if you import neither |
+| 2 | `pragma.materials`, `pragma.vertices` | if you import neither |
+| 3 | `pragma.draw3d` | if you do not import it |
 
 While an object changes from one level of detail to the other, the scene's lists have it twice. A shader
 that draws those lists passes `object_detail(instance)` to the fragments as `nointerpolation` and
@@ -133,9 +155,8 @@ reaches has a count of 0 (DECISIONS #87, #88).
 Positions come out camera-relative and normals in the world's orientation, whatever spatial frame an
 object is in (DECISIONS #73).
 
-Not reachable from outside yet: `scene` (group 1) and with it `pragma.lights`, `load_material` (group 2), `pull_position` and
-the skinning functions read data that only `Scene3d` binds. Another feature can use them once
-materials have a public type (M3).
+`load_material`, `material_parameters`, `pull_position` and the skinning functions read what `Scene3d` binds for
+the meshes that it draws, so they work in material types only.
 
 ## Rules for shaders
 
