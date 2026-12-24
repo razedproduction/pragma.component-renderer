@@ -20,7 +20,8 @@ use pragma_renderer::core::{
 };
 use pragma_renderer::d2::UiRenderer;
 use pragma_renderer::d3::{
-    Camera, DebugLines, MeshInstance, MeshInstanceId, Scene3d, Scene3dCommands, SelectionOutline,
+    Camera, DebugLines, DirectionalLight, Light, MeshInstance, MeshInstanceId, Scene3d,
+    Scene3dCommands, SelectionOutline,
 };
 use pragma_renderer::pragma_math::DVec3;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -222,6 +223,47 @@ fn creating_and_dropping_renderers_leaks_nothing() {
             }
         }
         assert_bounded("dropping renderers", middle, resident());
+    }
+}
+
+/// Every kind of object has ids of its own: those of removed lights and cameras do not come back as
+/// ids of mesh instances that are still there.
+#[test]
+fn removed_lights_and_cameras_leave_the_objects_alone() {
+    let adapter = &Instance::new(&InstanceDescriptor::null()).adapters()[0];
+    let mut world = World::new(adapter);
+    let mut commands = world.renderer.commands();
+    let mesh = commands.add_mesh(MeshData::cube(1.0).unwrap());
+    let material = commands.add_material(MaterialDesc::default());
+    let cube = MeshInstance::new(mesh, material, LargeTransform::IDENTITY);
+    let mut lights = [0; 4].map(|_| {
+        let _ = commands.spawn_mesh(cube);
+        commands.spawn_light(Light::Directional(DirectionalLight::default()))
+    });
+    let hidden = Camera {
+        active: false,
+        ..Camera::new(RenderTarget::Surface(world.surface))
+    };
+    let mut camera = commands.spawn_camera(hidden);
+    world.renderer.apply(commands).unwrap();
+    for round in 1..5 {
+        let mut commands = world.renderer.commands();
+        for light in &mut lights {
+            commands.despawn_light(*light);
+            *light = commands.spawn_light(Light::Directional(DirectionalLight::default()));
+        }
+        commands.despawn_camera(camera);
+        camera = commands.spawn_camera(hidden);
+        world.renderer.apply(commands).unwrap();
+        world.renderer.render(&world.pool, &world.input).unwrap();
+        // Ids that were free by now.
+        let mut commands = world.renderer.commands();
+        for _ in 0..3 {
+            let _ = commands.spawn_mesh(cube);
+        }
+        world.renderer.apply(commands).unwrap();
+        let report = world.renderer.render(&world.pool, &world.input).unwrap();
+        assert_eq!(report.counters.instances, 4 + 3 * round);
     }
 }
 

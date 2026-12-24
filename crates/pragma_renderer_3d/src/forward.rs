@@ -21,7 +21,7 @@ use pragma_renderer_core::pragma_rhi::{
 use pragma_renderer_core::{
     ByteWriter, ColorLoad, Criticality, DepthLoad, DrawState, ExtractContext, GpuMesh,
     GraphBinding, IdTable, InitContext, LinearRgba, MaterialId, MeshId, OBJECT_ID_FORMAT, ObjectId,
-    PrepareContext, RawId, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RingUse,
+    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RingUse,
     SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, SceneObjectIds, ViewDesc,
     ViewIndex,
 };
@@ -130,6 +130,14 @@ struct SceneSlot {
     views: u64,
 }
 
+/// An id to give back when the frame's commands are through: every kind has its own.
+#[derive(Debug, Clone, Copy)]
+enum Despawned {
+    Mesh(MeshInstanceId),
+    Camera(CameraId),
+    Light(LightId),
+}
+
 /// The built-in 3D path as a render feature (`"3d"`, essential): the scene of mesh instances,
 /// cameras and lights fed by [`Scene3dCommands`](crate::Scene3dCommands); a view per active
 /// camera; a lit opaque pass into [`SceneColor`] and [`SceneDepth`] (reversed-Z) with the sky
@@ -173,7 +181,7 @@ pub struct Scene3d {
     queries: Vec<(CameraId, Query)>,
     scene_bytes: Vec<u8>,
     changed_meshes: Vec<MeshId>,
-    despawned: Vec<RawId>,
+    despawned: Vec<Despawned>,
     /// Cameras whose views are forgotten.
     gone_cameras: Vec<CameraId>,
 }
@@ -1477,7 +1485,7 @@ impl RenderFeature for Scene3d {
                     self.palettes.remove(&id);
                     if let Some(entry) = self.instances.remove(id) {
                         self.draws.gone.push(entry);
-                        self.despawned.push(id.raw());
+                        self.despawned.push(Despawned::Mesh(id));
                     } else {
                         stale = stale.saturating_add(1);
                     }
@@ -1488,7 +1496,7 @@ impl RenderFeature for Scene3d {
                 Command3d::DespawnCamera(id) => {
                     if self.cameras.remove(id).is_some() {
                         self.gone_cameras.push(id);
-                        self.despawned.push(id.raw());
+                        self.despawned.push(Despawned::Camera(id));
                     } else {
                         stale = stale.saturating_add(1);
                     }
@@ -1498,7 +1506,7 @@ impl RenderFeature for Scene3d {
                 }
                 Command3d::DespawnLight(id) => {
                     if self.lights.remove(id).is_some() {
-                        self.despawned.push(id.raw());
+                        self.despawned.push(Despawned::Light(id));
                     } else {
                         stale = stale.saturating_add(1);
                     }
@@ -1507,7 +1515,11 @@ impl RenderFeature for Scene3d {
             }
         }
         for id in self.despawned.drain(..) {
-            cx.ids().release(MeshInstanceId::from_raw(id));
+            match id {
+                Despawned::Mesh(id) => cx.ids().release(id),
+                Despawned::Camera(id) => cx.ids().release(id),
+                Despawned::Light(id) => cx.ids().release(id),
+            }
         }
         let mut pending = None;
         for command in cx.commands::<PaletteCommand>() {
