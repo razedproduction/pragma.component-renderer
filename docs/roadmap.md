@@ -1908,8 +1908,8 @@ fork. No technique is added to the base. These points have nothing to do with th
 - [x] Guide [Writing an extension](extensions.md), [Scene data](scene-data.md), rustdoc with examples
 - [x] Without extensions: pictures, picks, draws, uploads, bind groups and pipelines as on `main`, native and wgpu, on lavapipe
 - [x] With extensions: prepass, fades, skins, views, workers, replay, recovery, limits, failures, allocations, validation, on lavapipe
-- [ ] The CI workflow has run
-- [ ] Acceptance on the GTX 650 under Windows
+- [x] The CI workflow has run
+- [x] Acceptance on the GTX 650 under Windows: pictures, times, validation
 
 #### M3d implementation review — 2026-12-24
 
@@ -2066,6 +2066,47 @@ before water or vegetation fill the slots.
 same. No SPIR-V of the renderer changed, only that of the bounce light: 11 of 2,073,600 pixels of its picture differ, by at most 8 of 255, all in the row
 where the floor ends against the sky. 292 tests with doctests, 287 without wgpu, 292 on 1.88; Clippy, also per feature; rustdoc; the audit; cargo-deny; `shaders.py check
 --spirv-val`; the slangc tests; all tests of the samples; synchronization validation without a message for the new tests and for `bounce` and `all`.
+
+#### M3d acceptance on the GTX 650 — 2026-12-24
+
+GTX 650, 8 logical cores, Windows 10, `d011e05` against `fc9af58`, both without link-time optimization. The coordinator read the code, the shaders,
+the samples and most of the tests; the four findings above are fixed.
+
+**Pictures**, byte for byte: `pass_images`, `ui_path`, `views_pick --lockstep` and five scenes of `frame_budget`, 426 files, are equal to the
+baseline, native and through wgpu. The six pictures of the gallery at 1920 by 1080 are equal between the two providers.
+
+**What unused extension points cost**, 23 scenes at 1920 by 1080, two runs of each, medians. The counters are equal. GPU times are within 0.01 ms, but for the
+scenes with lamps, which are longer in both runs:
+
+| GPU passes, ms | Baseline | End |
+|---|---:|---:|
+| `statues` | 17.74 | 17.93 |
+| `panels` | 6.12 | 6.17 |
+| `lamps` | 4.84 | 4.88 |
+| `lampviews` | 6.84 | 6.88 |
+| `convoy` | 4.34 | 4.37 |
+| `city` | 4.47 | 4.50 |
+
+That is 0.6 to 1.1%, more than the runs vary. The likely cause is the shader of the lamps, whose code now goes through the generic material; it was not looked into. CPU
+times are within 0.08 ms. A renderer is created in 169 ms, before and after.
+
+**What the samples cost**, the gallery at 1920 by 1080, medians in ms:
+
+| | GPU passes | CPU `render()` |
+|---|---:|---:|
+| `plain` | 2.07 | 0.18 |
+| `idle`: all three, nothing to do | 2.07 | 0.20 |
+| `toon` | 2.09 | 0.19 |
+| `sdf` | 2.68 | 0.21 |
+| `bounce`, with a depth prepass | 4.23 | 0.24 |
+| `all` | 5.34 | 0.31 |
+| `all_night`, with lamps | 11.48 | 0.35 |
+
+**Validation and tests.** Synchronization validation has no message for the gallery, `pass_images` and `views_pick`. The samples' tests on native: 20 passed, 0 failed.
+
+**CI**: all jobs passed at `d011e05`; the longest took 5m41s.
+
+**Not done:** the workspace tests of the renderer on this GPU, which ran on lavapipe only; a real window.
 
 #### M3d acceptance on the GTX 650: commands
 
