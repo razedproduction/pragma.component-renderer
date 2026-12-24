@@ -15,9 +15,10 @@
 mod gpu;
 
 use pragma_renderer::core::{
-    BindingBudget, DeviceRequirements, FrameInput, FrameReport, LargeTransform, LinearRgba,
-    MaterialDesc, MaterialId, MeshData, MeshId, RenderError, RenderTarget, RenderWarning, Renderer,
-    RendererDescriptor, SceneCommands, SpatialFrame, SurfaceDesc, SurfaceId,
+    BindingBudget, DeviceRequirements, FrameInput, FrameReport, ImageData, ImageFormat,
+    LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId, RenderError,
+    RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands, SpatialFrame,
+    SurfaceDesc, SurfaceId,
 };
 use pragma_renderer::d3::{
     Background, Camera, CameraId, Exposure, MeshInstance, MeshInstanceId, Scene3d, Scene3dCommands,
@@ -185,7 +186,8 @@ fn a_moving_camera_uploads_its_tables_only() {
                 .collect()
         });
         let first = world.frame().counters;
-        assert_eq!((first.instances, first.draws), (10_000, 3));
+        // Three materials without a texture: one draw.
+        assert_eq!((first.instances, first.draws), (10_000, 1));
         assert!(first.upload_bytes > 1_280_000);
         // Every frame slot has its own ring.
         for _ in 0..3 {
@@ -452,5 +454,98 @@ fn the_ring_grows_and_wraps_under_skinned_and_static_draws() {
         let (a, b) = (grown.picture(), fresh.picture());
         assert!(covered(&a) > 4_000);
         assert_eq!(differing(&a, &b), 0);
+    }
+}
+
+/// Materials share draws and one buffer; what changes about one reaches the picture in that frame,
+/// while earlier frames are in flight, and costs its 48 bytes.
+#[test]
+fn materials_change_while_frames_are_in_flight() {
+    let tint = |base_color| MaterialDesc {
+        base_color,
+        unlit: true,
+        ..MaterialDesc::default()
+    };
+    for adapter in adapters() {
+        let mut world = World::new(&adapter);
+        let cubes = world.cubes(DVec3::ZERO, |cube| cube);
+        let expected = world.picture();
+        assert_eq!(world.frame().counters.draws, 1);
+        for _ in 0..3 {
+            world.frame();
+        }
+        let quiet = world.frame().counters.upload_bytes;
+        for step in 0..6 {
+            let color = LinearRgba::rgb(0.0, 0.1 * step as f32, 1.0);
+            world.apply(|c, w| c.replace_material(w.colors[1], tint(color)));
+            let changed = world.frame().counters;
+            assert_eq!((changed.upload_bytes, changed.draws), (quiet + 48, 1));
+            let mut other = World::new(&adapter);
+            other.apply(|c, w| c.replace_material(w.colors[1], tint(color)));
+            other.cubes(DVec3::ZERO, |cube| cube);
+            assert!(world.picture() == other.picture(), "step {step}");
+        }
+        // More materials than the first buffer has room for: it grows under the others.
+        world.apply(|c, w| {
+            c.replace_material(w.colors[1], tint(LinearRgba::GREEN));
+            for i in 0..600 {
+                let gray = c.add_material(tint(LinearRgba::rgb(0.001 * i as f32, 0.0, 0.0)));
+                let behind = LargeTransform::from_translation(DVec3::new(0.0, 0.0, 50.0));
+                let _ = c.spawn_mesh(MeshInstance::new(w.cube, gray, behind));
+            }
+        });
+        assert!(world.picture() == expected);
+        assert_eq!(world.frame().counters.draws, 1);
+
+        // A texture: its own draw. Another one in its place changes the bind group only.
+        let (texture, material) = world.apply(|c, w| {
+            let white = ImageData::new(ImageFormat::Rgba8UnormSrgb, 1, 1, vec![255; 4]);
+            let texture = c.add_texture(white.unwrap());
+            let material = c.add_material(MaterialDesc {
+                base_color_texture: Some(texture),
+                ..tint(LinearRgba::GREEN)
+            });
+            c.update_mesh(
+                cubes[1],
+                MeshInstance {
+                    material,
+                    ..w.cube_at(1, DVec3::ZERO)
+                },
+            );
+            (texture, material)
+        });
+        assert!(world.picture() == expected);
+        assert_eq!(world.frame().counters.draws, 2);
+        world.apply(|c, _| {
+            let black = [0, 0, 0, 255].repeat(4);
+            let black = ImageData::new(ImageFormat::Rgba8UnormSrgb, 2, 2, black).unwrap();
+            c.replace_texture(texture, black);
+        });
+        let dark = world.picture();
+        // Without the texture again, in the same material: back in the one draw.
+        world.apply(|c, _| c.replace_material(material, tint(LinearRgba::GREEN)));
+        assert!(world.picture() == expected);
+        assert_eq!(world.frame().counters.draws, 1);
+
+        // Removed under its object, then its index goes to another material.
+        world.apply(|c, _| c.remove_material(material));
+        assert_eq!(world.frame().counters.instances, 602);
+        let gone = world.picture();
+        world.apply(|c, w| {
+            let again = c.add_material(tint(LinearRgba::GREEN));
+            c.update_mesh(
+                cubes[1],
+                MeshInstance {
+                    material: again,
+                    ..w.cube_at(1, DVec3::ZERO)
+                },
+            );
+        });
+        assert!(world.picture() == expected);
+        if draws(&adapter) {
+            assert!(differing(&expected, &dark) > 300);
+            assert!(differing(&expected, &gone) > 300);
+            assert!(differing(&dark, &gone) > 300);
+        }
     }
 }

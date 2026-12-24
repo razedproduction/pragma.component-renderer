@@ -1,61 +1,107 @@
-//! The GPU side of the materials in use (group 2).
+//! The materials in use on the device (group 2, DECISIONS.md #75): their values in one storage
+//! buffer, and one bind group for each set of textures.
 
 use std::collections::HashMap;
 
 use pragma_renderer_core::pragma_rhi::{
-    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
-    BufferBinding, BufferDescriptor, BufferUsages,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, BufferBinding,
 };
-use pragma_renderer_core::{ByteWriter, MaterialDesc, MaterialId, PrepareContext, RenderError};
+use pragma_renderer_core::{
+    ByteWriter, MaterialDesc, MaterialId, ObjectId, PrepareContext, RenderError, ResidentBuffer,
+    TextureId,
+};
 
-/// The material uniform's size.
+/// The size of a material's values.
 pub(crate) const MATERIAL_SIZE: u64 = 48;
 
-/// A material's uniform and bind group.
-#[derive(Debug, Clone, Copy)]
-struct Gpu {
-    buffer: Buffer,
-    group: BindGroup,
+/// The textures of a material: what tells the bind groups of two materials apart. A texture that
+/// is not there yet has its own set as well, which shows the fallback, so that its arrival changes
+/// a bind group and no object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct TextureSet(Option<TextureId>);
+
+impl TextureSet {
+    const fn of(desc: &MaterialDesc) -> Self {
+        Self(desc.base_color_texture)
+    }
+
+    /// For the capture hash.
+    pub(crate) fn bits(self) -> u64 {
+        self.0.map_or(0, |id| id.raw().to_bits())
+    }
+}
+
+#[derive(Debug)]
+struct Entry {
+    users: u32,
+    /// Its index in the buffer.
+    slot: u32,
     revision: u64,
-    texture_revision: u64,
+    set: TextureSet,
 }
 
 #[derive(Debug, Default)]
-struct Entry {
+struct Set {
+    /// The materials with it.
     users: u32,
-    gpu: Option<Gpu>,
+    /// The bind group, and the revision of the texture in it.
+    group: Option<(BindGroup, u64)>,
 }
 
 /// The materials that objects use.
 #[derive(Debug, Default)]
 pub(crate) struct Materials {
     entries: HashMap<MaterialId, Entry>,
+    values: Option<ResidentBuffer>,
+    sets: HashMap<TextureSet, Set>,
+    /// The revisions of materials and textures that were taken over.
     seen: (u64, u64),
+    /// A set may need another bind group.
+    pending: bool,
 }
 
 impl Materials {
-    /// Forgets the GPU objects of a lost device.
+    /// Forgets the bind groups of a lost device.
     pub(crate) fn invalidate(&mut self) {
-        for entry in self.entries.values_mut() {
-            entry.gpu = None;
+        for set in self.sets.values_mut() {
+            set.group = None;
         }
-        self.seen = (u64::MAX, u64::MAX);
+        self.pending = true;
     }
 
-    /// Adds a user of `material`.
+    /// Adds a user of `material`, which exists; its index for the shader.
     pub(crate) fn hold(
         &mut self,
         cx: &mut PrepareContext<'_>,
-        layout: BindGroupLayout,
         material: MaterialId,
-    ) -> Result<(), RenderError> {
+    ) -> Result<u32, RenderError> {
         if let Some(entry) = self.entries.get_mut(&material) {
             entry.users = entry.users.saturating_add(1);
-            return Ok(());
+            return Ok(entry.slot);
         }
-        let gpu = make(cx, layout, material, None)?;
-        self.entries.insert(material, Entry { users: 1, gpu });
-        Ok(())
+        let Some(&asset) = cx.assets().material(material) else {
+            return Err(RenderError::invalid("material", "does not exist"));
+        };
+        let values = match &mut self.values {
+            Some(values) => values,
+            None => self
+                .values
+                .insert(ResidentBuffer::new("3d materials", MATERIAL_SIZE as u32)?),
+        };
+        let limits = *cx.device().limits();
+        let slot = values.insert(&material_bytes(&asset.desc), &limits)?;
+        let set = TextureSet::of(&asset.desc);
+        self.join(set);
+        self.entries.insert(
+            material,
+            Entry {
+                users: 1,
+                slot,
+                revision: asset.revision,
+                set,
+            },
+        );
+        Ok(slot)
     }
 
     /// Ends one [`hold`](Self::hold).
@@ -65,81 +111,111 @@ impl Materials {
         };
         entry.users = entry.users.saturating_sub(1);
         if entry.users == 0
-            && let Some(Entry { gpu: Some(gpu), .. }) = self.entries.remove(&material)
+            && let Some(entry) = self.entries.remove(&material)
         {
-            let _ = cx.device().destroy_bind_group(gpu.group);
-            let _ = cx.device().destroy_buffer(gpu.buffer);
+            if let Some(values) = &mut self.values {
+                values.remove(entry.slot);
+            }
+            self.part(cx, entry.set);
         }
     }
 
-    /// Takes over changed materials and textures; whether a bind group is another one now.
-    pub(crate) fn refresh(
+    fn join(&mut self, set: TextureSet) {
+        let set = self.sets.entry(set).or_default();
+        set.users = set.users.saturating_add(1);
+        self.pending |= set.group.is_none();
+    }
+
+    fn part(&mut self, cx: &mut PrepareContext<'_>, key: TextureSet) {
+        let Some(set) = self.sets.get_mut(&key) else {
+            return;
+        };
+        set.users = set.users.saturating_sub(1);
+        if set.users == 0
+            && let Some(Set {
+                group: Some((group, _)),
+                ..
+            }) = self.sets.remove(&key)
+        {
+            let _ = cx.device().destroy_bind_group(group);
+        }
+    }
+
+    /// Takes over changed materials. `moved` gets those whose objects must be looked at again: the
+    /// material is gone or has other textures.
+    pub(crate) fn refresh(&mut self, cx: &mut PrepareContext<'_>, moved: &mut Vec<MaterialId>) {
+        let changes = cx.assets().changes();
+        let (materials, textures) =
+            std::mem::replace(&mut self.seen, (changes.materials, changes.textures));
+        self.pending |= textures != changes.textures;
+        if materials == changes.materials {
+            return;
+        }
+        let mut sets = Vec::new();
+        for (&id, entry) in &mut self.entries {
+            // The slot of a removed one keeps its values until the last user is gone.
+            let Some(asset) = cx.assets().material(id) else {
+                moved.push(id);
+                continue;
+            };
+            if asset.revision == entry.revision {
+                continue;
+            }
+            entry.revision = asset.revision;
+            if let Some(values) = &mut self.values {
+                values.write(entry.slot, 0, &material_bytes(&asset.desc));
+            }
+            let set = TextureSet::of(&asset.desc);
+            if set != entry.set {
+                sets.push((std::mem::replace(&mut entry.set, set), set));
+                moved.push(id);
+            }
+        }
+        for (old, new) in sets {
+            self.join(new);
+            self.part(cx, old);
+        }
+    }
+
+    /// Uploads what changed and makes the bind groups that are missing. Whether one is another one
+    /// now.
+    pub(crate) fn sync(
         &mut self,
         cx: &mut PrepareContext<'_>,
         layout: BindGroupLayout,
     ) -> Result<bool, RenderError> {
-        let changes = cx.assets().changes();
-        let now = (changes.materials, changes.textures);
-        if self.seen == now {
+        let Some(values) = &mut self.values else {
+            return Ok(false);
+        };
+        let synced = cx.sync_resident(values)?;
+        if let Some(old) = synced.replaced {
+            for set in self.sets.values_mut() {
+                if let Some((group, _)) = set.group.take() {
+                    let _ = cx.device().destroy_bind_group(group);
+                }
+            }
+            let _ = cx.device().destroy_buffer(old);
+            self.pending = true;
+        }
+        if !self.pending {
             return Ok(false);
         }
         let mut regrouped = false;
-        for (&id, entry) in &mut self.entries {
-            let old = entry.gpu.map(|gpu| gpu.group);
-            entry.gpu = make(cx, layout, id, entry.gpu)?;
-            regrouped |= old != entry.gpu.map(|gpu| gpu.group);
-        }
-        self.seen = now;
-        Ok(regrouped)
-    }
-
-    pub(crate) fn group(&self, material: MaterialId) -> Option<BindGroup> {
-        self.entries.get(&material)?.gpu.map(|gpu| gpu.group)
-    }
-}
-
-/// The GPU side of `material`, made or changed from `existing`. A removed material keeps what it
-/// has until its last user is gone.
-fn make(
-    cx: &mut PrepareContext<'_>,
-    layout: BindGroupLayout,
-    material: MaterialId,
-    existing: Option<Gpu>,
-) -> Result<Option<Gpu>, RenderError> {
-    let Some(&entry) = cx.assets().material(material) else {
-        return Ok(existing);
-    };
-    let texture = *cx
-        .assets()
-        .texture_or_fallback(entry.desc.base_color_texture);
-    let sampler = cx.assets().linear_repeat_sampler();
-    let device = cx.device();
-    let buffer = match existing {
-        Some(gpu) => gpu.buffer,
-        None => device.create_buffer(&BufferDescriptor {
-            label: Some("3d material"),
-            size: MATERIAL_SIZE,
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-        })?,
-    };
-    if existing.is_none_or(|gpu| gpu.revision != entry.revision) {
-        device.upload_buffer(buffer, 0, &material_bytes(&entry.desc))?;
-    }
-    let group = match existing {
-        Some(gpu) if gpu.texture_revision == texture.revision => gpu.group,
-        _ => {
-            if let Some(gpu) = existing {
-                device.destroy_bind_group(gpu.group)?;
+        for (key, set) in &mut self.sets {
+            let texture = *cx.assets().texture_or_fallback(key.0);
+            if set.group.is_some_and(|(_, of)| of == texture.revision) {
+                continue;
             }
-            device.create_bind_group(
+            let sampler = cx.assets().linear_repeat_sampler();
+            let group = cx.device().create_bind_group(
                 layout,
                 &BindGroupDescriptor {
-                    label: Some("3d material"),
+                    label: Some("3d materials"),
                     entries: &[
                         BindGroupEntry {
                             binding: 0,
                             resource: BindingResource::Buffer(BufferBinding {
-                                buffer,
+                                buffer: synced.buffer,
                                 offset: 0,
                                 size: None,
                             }),
@@ -154,15 +230,29 @@ fn make(
                         },
                     ],
                 },
-            )?
+            )?;
+            if let Some((old, _)) = set.group.replace((group, texture.revision)) {
+                let _ = cx.device().destroy_bind_group(old);
+            }
+            regrouped = true;
         }
-    };
-    Ok(Some(Gpu {
-        buffer,
-        group,
-        revision: entry.revision,
-        texture_revision: texture.revision,
-    }))
+        self.pending = false;
+        Ok(regrouped)
+    }
+
+    /// Grows when an index is free again.
+    pub(crate) fn removals(&self) -> u64 {
+        self.values.as_ref().map_or(0, ResidentBuffer::removals)
+    }
+
+    /// The textures of a material that is held.
+    pub(crate) fn set(&self, material: MaterialId) -> Option<TextureSet> {
+        self.entries.get(&material).map(|entry| entry.set)
+    }
+
+    pub(crate) fn group(&self, set: TextureSet) -> Option<BindGroup> {
+        self.sets.get(&set)?.group.map(|(group, _)| group)
+    }
 }
 
 /// The bytes of `MaterialData` in `pragma::draw3d`.

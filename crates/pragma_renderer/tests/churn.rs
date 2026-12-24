@@ -154,8 +154,14 @@ impl World {
         report
     }
 
+    /// What lives on the device, without the staging chunks of the upload belt: their number
+    /// depends on which submissions are still running.
     fn live(&self) -> [usize; 10] {
-        KINDS.map(|kind| self.renderer.device().live(kind))
+        let device = self.renderer.device();
+        KINDS.map(|kind| match kind {
+            ResourceKind::Buffer => device.live(kind) - device.upload_stats().chunks,
+            _ => device.live(kind),
+        })
     }
 
     fn pixels(&mut self) -> Vec<u8> {

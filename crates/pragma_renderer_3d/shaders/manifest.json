@@ -21,7 +21,7 @@
     {
       "name": "pragma::draw3d",
       "path": "pragma/draw3d.slang",
-      "sha256": "786cf8c617147d9c5a5483f472b3e569ddeb789589b44a0b973a2ae2b9792b07"
+      "sha256": "bae879a8ff712b10168fc6c5a5d6ef1881ba0b18f00feb64ad4fc10bb7839a19"
     },
     {
       "name": "pragma::fullscreen",
@@ -117,7 +117,7 @@
         "fragment fs_ids"
       ],
       "file": "compiled/pragma.lit.spv",
-      "sha256": "4bab677c48e3ed9e9778e28ba95de4365d78d6aac10bc8c22f7dbf4923f5a5df"
+      "sha256": "d04dcb5cb35066ffe682e49c75c47631572ee87a7ff3609b8419bbaac6da1897"
     },
     {
       "root": "pragma::object_id_view",

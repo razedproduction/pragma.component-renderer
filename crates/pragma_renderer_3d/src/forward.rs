@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 
-use crate::material::{MATERIAL_SIZE, Materials};
+use crate::material::{MATERIAL_SIZE, Materials, TextureSet};
 use crate::object::DrawObject;
 use crate::scene::PaletteCommand;
 use pragma_math::{Affine3, Vec3};
@@ -66,11 +66,11 @@ struct Pipelines {
     material_layout: BindGroupLayout,
 }
 
-/// The objects drawn at once: one mesh, one material.
+/// The objects drawn at once: one mesh, materials with the same textures.
 #[derive(Debug, Clone, Copy)]
 struct Batch {
     mesh: MeshId,
-    material: MaterialId,
+    textures: TextureSet,
     gpu: GpuMesh,
     group: BindGroup,
     /// Within the frame's list of objects.
@@ -140,7 +140,7 @@ struct SceneSlot {
 /// behind it.
 ///
 /// The slice's internals (editor slice R1): one directional light, the simple lit material,
-/// instanced batches sorted by material and mesh, no culling yet. The scene format — `f64`
+/// instanced batches sorted by textures and mesh, no culling yet. The scene format — `f64`
 /// positions, spatial frames, reversed-Z depth — is the final one (DECISIONS.md #29, #73). Objects
 /// stay on the device: a frame costs what changed in it, and a moving camera changes none.
 ///
@@ -176,6 +176,8 @@ pub struct Scene3d {
 struct Entry {
     instance: MeshInstance,
     draw: DrawObject,
+    /// The material it holds, while it is drawn.
+    material: Option<MaterialId>,
     /// What it is drawn with, while it is drawn.
     key: Option<Key>,
     state: State,
@@ -187,8 +189,14 @@ struct Entry {
     aside: bool,
 }
 
-/// Material, then mesh: the order of the draws.
-type Key = (MaterialId, MeshId);
+/// The order of the draws: what costs the most to change comes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    /// Which pipeline of a [`Family`].
+    pipeline: (bool, bool),
+    textures: TextureSet,
+    mesh: MeshId,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -212,6 +220,8 @@ struct DrawList {
     gone: Vec<Entry>,
     /// Drawn instances, sorted.
     order: Vec<(Key, MeshInstanceId)>,
+    /// Instances to write, by material and mesh.
+    changed: Vec<((MaterialId, MeshId), MeshInstanceId)>,
     added: Vec<(Key, MeshInstanceId)>,
     merged: Vec<(Key, MeshInstanceId)>,
     /// The object slots in `order`.
@@ -228,6 +238,8 @@ struct DrawList {
     unsorted: bool,
     /// The batches do not fit `order` or the assets.
     stale: bool,
+    /// Materials that are gone or have other textures.
+    moved: Vec<MaterialId>,
     seen: Option<Seen>,
 }
 
@@ -298,7 +310,7 @@ impl Scene3d {
                     binding: 0,
                     visibility: ShaderStages::FRAGMENT,
                     ty: BindingType::Buffer {
-                        ty: BufferBindingType::Uniform,
+                        ty: BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: NonZeroU64::new(MATERIAL_SIZE),
                     },
@@ -608,7 +620,7 @@ impl Scene3d {
         Ok(grown)
     }
 
-    /// Finds again how `id` can be drawn: its key goes to `added`, or it leaves the draws.
+    /// Finds again whether `id` can be drawn: it goes to `changed`, or it leaves the draws.
     fn look_at(&mut self, cx: &mut PrepareContext<'_>, id: MeshInstanceId) {
         let Some(entry) = self.instances.get_mut(id) else {
             return;
@@ -631,7 +643,7 @@ impl Scene3d {
         entry.state = state;
         if state == State::Drawn {
             self.draws
-                .added
+                .changed
                 .push(((instance.material, instance.mesh), id));
         } else {
             self.put_aside(cx, id);
@@ -649,20 +661,15 @@ impl Scene3d {
         }
     }
 
-    /// Writes `id`, which can be drawn as `key`. Whether it is new in the order.
-    fn put_down(
-        &mut self,
-        cx: &mut PrepareContext<'_>,
-        layout: BindGroupLayout,
-        key: Key,
-        id: MeshInstanceId,
-    ) -> Result<bool, RenderError> {
+    /// Writes `id`, which can be drawn. It goes to `added` when its place in the order is new.
+    fn put_down(&mut self, cx: &mut PrepareContext<'_>, id: MeshInstanceId) {
         let Some(entry) = self.instances.get_mut(id) else {
-            return Ok(false);
+            return;
         };
         let Some(mesh) = cx.assets().mesh(entry.instance.mesh).copied() else {
-            return Ok(false);
+            return;
         };
+        let material = entry.instance.material;
         let joints = self
             .draws
             .joints
@@ -677,24 +684,34 @@ impl Scene3d {
                 room,
             ))
         } else {
-            entry.draw.write(cx, &entry.instance, &mesh)
+            self.materials.hold(cx, material).and_then(|slot| {
+                // The object has one hold, on the material it is written with.
+                if let Some(old) = entry.material.replace(material) {
+                    self.materials.release(cx, old);
+                }
+                entry.draw.write(cx, &entry.instance, &mesh, slot)
+            })
         };
-        if let Err(error) = written {
-            entry.state = State::Refused;
-            self.draws.refusal.get_or_insert(error);
-            self.put_aside(cx, id);
-            return Ok(false);
-        }
+        let textures = match written.map(|_| self.materials.set(material)) {
+            Ok(Some(textures)) => textures,
+            Ok(None) => return,
+            Err(error) => {
+                entry.state = State::Refused;
+                self.draws.refusal.get_or_insert(error);
+                self.put_aside(cx, id);
+                return;
+            }
+        };
+        let key = Key {
+            pipeline: (mesh.required_joints != 0, !mesh.compact),
+            textures,
+            mesh: entry.instance.mesh,
+        };
         (self.draws.joints, entry.joints) = (joints, mesh.required_joints);
-        if entry.key == Some(key) {
-            return Ok(false);
+        if entry.key.replace(key) != Some(key) {
+            self.draws.unsorted = true;
+            self.draws.added.push((key, id));
         }
-        self.materials.hold(cx, layout, key.0)?;
-        if let Some((material, _)) = entry.key.replace(key) {
-            self.materials.release(cx, material);
-        }
-        self.draws.unsorted = true;
-        Ok(true)
     }
 
     /// Brings the objects on the device, the order and the batches up to date.
@@ -712,20 +729,27 @@ impl Scene3d {
             meshes: changes.meshes,
             materials: changes.materials,
             frames: cx.frames_revision(),
-            vacancies: cx.vacancies(),
+            vacancies: cx.vacancies().wrapping_add(self.materials.removals()),
         };
         let seen = self.draws.seen;
-        if self.materials.refresh(cx, layout)? {
-            self.draws.stale = true;
+        let mut moved = std::mem::take(&mut self.draws.moved);
+        self.materials.refresh(cx, &mut moved);
+        if !moved.is_empty() {
+            for (id, entry) in self.instances.iter_mut() {
+                if entry.material.is_some_and(|m| moved.contains(&m)) {
+                    self.draws.touch(id, entry);
+                }
+            }
+            moved.clear();
         }
-        if seen.is_none_or(|seen| (seen.meshes, seen.materials) != (now.meshes, now.materials)) {
-            // A batch whose mesh or material is another one or gone.
+        self.draws.moved = moved;
+        if seen.is_none_or(|seen| seen.meshes != now.meshes) {
+            // A batch whose mesh is another one or gone.
             for batch in &*batches {
-                let same = cx.assets().material(batch.material).is_some()
-                    && cx
-                        .assets()
-                        .mesh(batch.mesh)
-                        .is_some_and(|mesh| mesh.revision == batch.gpu.revision);
+                let same = cx
+                    .assets()
+                    .mesh(batch.mesh)
+                    .is_some_and(|mesh| mesh.revision == batch.gpu.revision);
                 if !same {
                     self.draws.stale = true;
                     let range = batch.instances(0);
@@ -764,30 +788,24 @@ impl Scene3d {
             self.look_at(cx, id);
         }
         self.draws.dirty = dirty;
-        // In the order of the draws, so that slots and object indices follow it.
-        let mut added = std::mem::take(&mut self.draws.added);
-        added.sort_unstable();
-        let mut failed = None;
-        added.retain(|&(key, id)| {
-            failed.is_none()
-                && self.put_down(cx, layout, key, id).unwrap_or_else(|error| {
-                    failed = Some(error);
-                    false
-                })
-        });
-        self.draws.added = added;
-        if let Some(error) = failed {
-            return Err(error);
+        // What is drawn together gets slots close in memory, and object indices do not depend on the
+        // order of the commands.
+        let mut changed = std::mem::take(&mut self.draws.changed);
+        changed.sort_unstable();
+        for (_, id) in changed.drain(..) {
+            self.put_down(cx, id);
         }
+        self.draws.changed = changed;
         // The slots given back here are no reason to look again.
         self.draws.seen = Some(Seen {
-            vacancies: cx.vacancies(),
+            vacancies: cx.vacancies().wrapping_add(self.materials.removals()),
             ..now
         });
         if self.draws.unsorted {
             self.draws.sort(&self.instances);
         }
-        if std::mem::take(&mut self.draws.stale) {
+        let regrouped = self.materials.sync(cx, layout)?;
+        if std::mem::take(&mut self.draws.stale) || regrouped {
             self.draws
                 .batch(cx, &self.instances, &self.materials, batches);
         }
@@ -912,10 +930,10 @@ fn lift(
     entry.draw.release(cx);
     draws.joints = draws.joints.saturating_sub(entry.joints.into());
     entry.joints = 0;
-    if let Some((material, _)) = entry.key.take() {
+    if let Some(material) = entry.material.take() {
         materials.release(cx, material);
-        draws.unsorted = true;
     }
+    draws.unsorted |= entry.key.take().is_some();
 }
 
 impl DrawList {
@@ -923,6 +941,7 @@ impl DrawList {
     fn sort(&mut self, instances: &IdTable<MeshInstanceId, Entry>) {
         self.unsorted = false;
         self.stale = true;
+        self.added.sort_unstable();
         self.merged.clear();
         self.merged
             .reserve(self.order.len().saturating_add(self.added.len()));
@@ -964,13 +983,13 @@ impl DrawList {
         let mut first = 0u32;
         for run in self.order.chunk_by(|(a, _), (b, _)| a == b) {
             let count = u32::try_from(run.len()).unwrap_or(u32::MAX);
-            if let Some(&((material, mesh), _)) = run.first()
+            if let Some(&(Key { textures, mesh, .. }, _)) = run.first()
                 && let Some(&gpu) = cx.assets().mesh(mesh)
-                && let Some(group) = materials.group(material)
+                && let Some(group) = materials.group(textures)
             {
                 batches.push(Batch {
                     mesh,
-                    material,
+                    textures,
                     gpu,
                     group,
                     first,
@@ -1070,6 +1089,7 @@ impl RenderFeature for Scene3d {
                             Entry {
                                 instance,
                                 draw: DrawObject::new(),
+                                material: None,
                                 key: None,
                                 state: State::Hidden,
                                 joints: 0,
@@ -1325,7 +1345,7 @@ impl RenderFeature for Scene3d {
             );
             let mut key = [0u8; 24];
             let mut w = ByteWriter::new(&mut key);
-            w.put(&batch.material.raw().to_bits().to_le_bytes());
+            w.put(&batch.textures.bits().to_le_bytes());
             w.put(&batch.mesh.raw().to_bits().to_le_bytes());
             w.u32(batch.instances(frame.list).start);
             w.u32(batch.count);

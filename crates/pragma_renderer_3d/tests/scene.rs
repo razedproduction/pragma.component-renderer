@@ -84,13 +84,23 @@ impl World {
 }
 
 #[test]
-fn instances_are_batched_by_material_and_mesh() {
+fn instances_are_batched_by_mesh_and_textures() {
     let mut world = World::new();
     world.apply(|c, w| {
         let _ = c.spawn_camera(w.camera());
-        let other = c.add_material(MaterialDesc::lit(LinearRgba::RED));
+        let red = c.add_material(MaterialDesc::lit(LinearRgba::RED));
+        let texels = ImageData::new(ImageFormat::Rgba8UnormSrgb, 1, 1, vec![255; 4]).unwrap();
+        let textured = c.add_texture(texels);
+        let textured = c.add_material(MaterialDesc {
+            base_color_texture: Some(textured),
+            ..MaterialDesc::default()
+        });
         for i in 0..1_100 {
-            let material = if i < 1_000 { w.material } else { other };
+            let material = match i {
+                0..500 => w.material,
+                500..1_000 => red,
+                _ => textured,
+            };
             let at = LargeTransform::from_translation(DVec3::new(f64::from(i), 0.0, 0.0));
             let _ = c.spawn_mesh(MeshInstance::new(w.mesh, material, at));
         }
@@ -99,7 +109,7 @@ fn instances_are_batched_by_material_and_mesh() {
     assert!(report.presented(), "{report:?}");
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     assert_eq!(report.counters.instances, 1_100);
-    // One draw for each material, however many instances it has.
+    // One draw for each set of textures, however many materials and instances it has.
     assert_eq!(report.counters.draws, 2);
     assert_eq!(report.counters.triangles, 1_100);
 }

@@ -197,7 +197,7 @@ impl RenderFeature for Holograms {
             }
             // Once: neither a new frame nor a moving camera changes the object.
             if hologram.mesh != Some(mesh.revision) {
-                hologram.object.update(cx, &hologram.instance, &mesh)?;
+                hologram.object.update(cx, &hologram.instance, &mesh, 0)?;
                 hologram.mesh = Some(mesh.revision);
             }
             if let Some(slot) = hologram.object.slot() {

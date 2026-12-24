@@ -49,21 +49,30 @@ float3 cell_direction(uint cell, float3 v)
 /// of the vertex output: it may grow. Read it through the functions below only.
 public struct ObjectRef
 {
-    internal nointerpolation uint object;
+    // The object index and the material.
+    internal nointerpolation uint2 refs;
 };
 
 /// The object and material of an instance; `instance` is `SV_VulkanInstanceID` everywhere here.
 public ObjectRef object_ref(uint instance)
 {
     ObjectRef o;
-    o.object = object_data(instance).refs.x;
+    o.refs = object_data(instance).refs.xz;
     return o;
 }
 
 /// The value for the view's object-id target; 0 is no object (DECISIONS.md #36, #57).
 public uint object_id(ObjectRef o)
 {
-    return o.object;
+    return o.refs.x;
+}
+
+/// The material that the object was written with: an index into the storage buffer of its material
+/// type. `load_material` uses it for the renderer's own; a feature with other materials binds its
+/// buffer as group 2 and gives the index to `DrawObject::update`.
+public uint object_material(ObjectRef o)
+{
+    return o.refs.y;
 }
 
 /// The camera-relative position of a point in the mesh's space, as the vertex input has it. Pass
@@ -150,9 +159,9 @@ public float3 skin_normal(float4x4 skin, float3 normal)
     return normalize(n);
 }
 
-// ---- Materials: group 2. ----
+// ---- Materials: group 2 (DECISIONS.md #75). ----
 
-// `material_uniform` in `forward.rs` is the Rust side.
+// `material_bytes` in `material.rs` is the Rust side.
 struct MaterialData
 {
     float4 base_color;
@@ -161,7 +170,8 @@ struct MaterialData
     float4 params;
 };
 
-[[vk::binding(0, 2)]] ConstantBuffer<MaterialData> material_data;
+// Every material of the type; the textures are those of one set.
+[[vk::binding(0, 2)]] StructuredBuffer<MaterialData> materials;
 [[vk::binding(1, 2)]] Texture2D<float4> base_color_texture;
 [[vk::binding(2, 2)]] SamplerState base_color_sampler;
 
@@ -183,12 +193,13 @@ public struct Material
 /// call it outside of branches.
 public Material load_material(ObjectRef o, float2 uv)
 {
+    MaterialData d = materials[object_material(o)];
     Material m;
-    m.base_color = material_data.base_color * base_color_texture.Sample(base_color_sampler, uv);
-    m.emissive = material_data.emissive.rgb;
-    m.metallic = clamp(material_data.params.x, 0.0, 1.0);
-    m.roughness = clamp(material_data.params.y, 0.045, 1.0);
-    m.unlit = material_data.params.z > 0.5;
+    m.base_color = d.base_color * base_color_texture.Sample(base_color_sampler, uv);
+    m.emissive = d.emissive.rgb;
+    m.metallic = clamp(d.params.x, 0.0, 1.0);
+    m.roughness = clamp(d.params.y, 0.045, 1.0);
+    m.unlit = d.params.z > 0.5;
     return m;
 }
 

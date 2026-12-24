@@ -48,11 +48,11 @@ macro_rules! for_each_limit {
             max_dynamic_storage_buffers_per_pipeline_layout: max 1,
             max_sampled_textures_per_shader_stage: max 1,
             max_samplers_per_shader_stage: max 1,
-            // Group 3's list, objects and tables; the wire view's vertices.
+            // Group 3's list, objects and tables; the materials, or the wire view's vertices.
             max_storage_buffers_per_shader_stage: max 4,
             max_storage_textures_per_shader_stage: max 0,
-            // View, scene and material.
-            max_uniform_buffers_per_shader_stage: max 3,
+            // The view and the scene.
+            max_uniform_buffers_per_shader_stage: max 2,
             max_uniform_buffer_binding_size: max VIEW_UNIFORM_SIZE,
             max_storage_buffer_binding_size: max DRAW_WINDOW,
             // The stride of the scene's uniforms.

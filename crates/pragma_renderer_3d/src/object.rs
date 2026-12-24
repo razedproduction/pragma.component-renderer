@@ -27,7 +27,7 @@ const JOINTS: std::ops::Range<usize> = 116..120;
 ///     instance: &MeshInstance,
 ///     mesh: &GpuMesh,
 /// ) -> Result<std::ops::Range<u32>, RenderError> {
-///     let slot = object.update(cx, instance, mesh)?;
+///     let slot = object.update(cx, instance, mesh, 0)?;
 ///     cx.ring().list_objects(&[slot]) // The instances to draw.
 /// }
 /// ```
@@ -57,7 +57,9 @@ impl DrawObject {
         self.slot
     }
 
-    /// Writes `instance` with `mesh` into the object's slot, taking one if it has none.
+    /// Writes `instance` with `mesh` into the object's slot, taking one if it has none. `material`
+    /// is what `object_material` returns in the shader: an index into the feature's own materials,
+    /// or 0. The renderer does not read [`MeshInstance::material`] here.
     ///
     /// # Errors
     ///
@@ -69,11 +71,12 @@ impl DrawObject {
         cx: &mut PrepareContext<'_>,
         instance: &MeshInstance,
         mesh: &GpuMesh,
+        material: u32,
     ) -> Result<u32, RenderError> {
         if mesh.required_joints != 0 {
             return Err(RenderError::invalid("draw object", "a skinned mesh"));
         }
-        self.write(cx, instance, mesh)
+        self.write(cx, instance, mesh, material)
     }
 
     pub(crate) fn write(
@@ -81,6 +84,7 @@ impl DrawObject {
         cx: &mut PrepareContext<'_>,
         instance: &MeshInstance,
         mesh: &GpuMesh,
+        material: u32,
     ) -> Result<u32, RenderError> {
         let transform = &instance.transform;
         if !transform.is_finite() {
@@ -120,7 +124,7 @@ impl DrawObject {
             transform,
             centre,
             &shape,
-            [self.index, 0, 0, cell],
+            [self.index, 0, material, cell],
         );
         if mesh.required_joints != 0
             && let Some(old) = cx.objects().get(slot).and_then(|old| old.get(JOINTS))

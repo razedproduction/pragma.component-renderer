@@ -70,7 +70,9 @@ built and run in CI. The steps:
 
 4. In `prepare`, take `cx.current_pipeline(pipeline)`, so that a hot reload reaches you. Keep one
    `d3::DrawObject` per instance and `update` it when the instance or its mesh changed; it stays on
-   the device, and a moving camera changes nothing. In every frame, list the slots of each draw with
+   the device, and a moving camera changes nothing. With materials of your own, keep them in one
+   `ResidentBuffer`, bind it as group 2 and give `update` the index: `object_material` returns it in
+   the shader, so objects of different materials go in one draw. In every frame, list the slots of each draw with
    `cx.ring().list_objects`, which returns the range of instances to draw. `release` the object
    when it is gone.
 5. In the pass, bind the view (group 0) and `ctx.instance_bind_group()` with the offset 0 (group 3)
@@ -93,7 +95,7 @@ more fields.
 | `pragma.fullscreen` | core | `fullscreen_position` |
 | `pragma.color` | core | `srgb_to_linear`, `linear_to_srgb` |
 | `pragma.scene3d` | 3d | `Scene`, `scene`, `sky_radiance` |
-| `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `load_material`, `pull_position` |
+| `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `load_material`, `pull_position` |
 
 `pragma.draw3d` is the only module that knows how objects, materials and meshes are stored; shaders
 reach that data through its functions, and Rust code through `DrawObject`. A later change of the
