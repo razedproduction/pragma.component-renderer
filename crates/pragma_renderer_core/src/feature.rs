@@ -243,7 +243,7 @@ impl InitContext<'_> {
     }
 
     /// Gives back a module of [`Self::shader_module`], once for each time it was handed out.
-    /// The last user's release destroys it, unless a [registered](PipelineCache::register)
+    /// The last user's release destroys it, unless a [registered](crate::PipelineCache::register)
     /// pipeline still waits for its prewarm; pipelines made from it stay valid. What a feature
     /// does not give back is released when its `init` runs again.
     ///
