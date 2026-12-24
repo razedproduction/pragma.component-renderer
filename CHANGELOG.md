@@ -26,6 +26,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 - Resident objects (decision #74): `ResidentBuffer`, `PrepareContext::{objects, sync_resident,
   enter_cell, leave_cell, frame_pose, hold_object_index, release_object_index, skipped}`,
   `Ring::list_objects`, `RingUse::Table` and `PassContext::instance_bind_group`.
+- `DrawState`: sets a pass's pipeline, bind groups and buffers only when they differ, and counts
+  them. The 3D and the UI passes use it.
 - `RenderError::LimitExceeded` and `RenderWarning::ContentSkipped`: what is over a limit is left
   out alone. `Assets::changes`. `FrameCounters::{bind_groups, buffers}` and
   `PassContext::count_state`.

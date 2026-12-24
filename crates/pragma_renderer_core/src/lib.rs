@@ -63,6 +63,7 @@ mod assets;
 mod capture;
 mod color;
 mod commands;
+mod draw_state;
 mod error;
 mod feature;
 mod frame;
@@ -94,6 +95,7 @@ pub use assets::{
 };
 pub use color::LinearRgba;
 pub use commands::SceneCommands;
+pub use draw_state::DrawState;
 pub use error::RenderError;
 pub use feature::{
     Criticality, ExtractContext, InitContext, OverlayTarget, PrepareContext, RenderFeature,

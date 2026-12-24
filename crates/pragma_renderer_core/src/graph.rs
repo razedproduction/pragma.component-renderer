@@ -1531,6 +1531,13 @@ pub(crate) struct StateCounters {
     pub(crate) buffers: AtomicU32,
 }
 
+impl StateCounters {
+    pub(crate) fn add(&self, bind_groups: u32, buffers: u32) {
+        self.bind_groups.fetch_add(bind_groups, Ordering::Relaxed);
+        self.buffers.fetch_add(buffers, Ordering::Relaxed);
+    }
+}
+
 impl std::fmt::Debug for PassContext<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PassContext")
@@ -1646,12 +1653,10 @@ impl PassContext<'_> {
     }
 
     /// Adds the bind groups and the vertex and index buffers this pass has set to
-    /// [`FrameCounters`](crate::FrameCounters). Once at the end of a pass is enough.
+    /// [`FrameCounters`](crate::FrameCounters). Once at the end of a pass is enough;
+    /// [`DrawState`](crate::DrawState) does it by itself.
     pub fn count_state(&self, bind_groups: u32, buffers: u32) {
-        self.state
-            .bind_groups
-            .fetch_add(bind_groups, Ordering::Relaxed);
-        self.state.buffers.fetch_add(buffers, Ordering::Relaxed);
+        self.state.add(bind_groups, buffers);
     }
 
     /// The frame's data of type `T`, inserted by a feature in `prepare`.

@@ -15,7 +15,8 @@
 //!   camera that stands and one that flies.
 //! - `crowd`: the same objects and flight, 1,000 of the objects move in every frame.
 //! - `churn`: the same objects and flight, 100 of them are replaced in every frame.
-//! - `materials`, `textures`: 2,000 objects with a material each, over 4 and over 500 textures.
+//! - `materials`, `textures`: 2,000 objects of 40 meshes and 286 materials, which share 4 textures
+//!   or have one each.
 //! - `meshes`: 500 small meshes, 4 objects of each.
 //! - `views`: 2,500 objects in four views with flying cameras.
 //!

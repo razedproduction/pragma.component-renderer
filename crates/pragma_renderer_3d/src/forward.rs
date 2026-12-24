@@ -11,15 +11,15 @@ use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBinding, BufferBindingType,
     BufferDescriptor, BufferUsages, ColorTargetState, CompareFunction, DepthStencilState, Device,
-    Face, FragmentState, MultisampleState, PipelineLayoutDescriptor, PrimitiveState,
+    Face, FragmentState, MultisampleState, PipelineLayoutDescriptor, PrimitiveState, RenderPass,
     RenderPipeline, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, TextureSampleType,
     TextureViewDimension, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState,
     VertexStepMode,
 };
 use pragma_renderer_core::{
-    ByteWriter, ColorLoad, Criticality, DepthLoad, ExtractContext, GpuMesh, GraphBinding, IdTable,
-    InitContext, LinearRgba, MaterialId, MeshId, OBJECT_ID_FORMAT, ObjectId, PrepareContext,
-    RenderError, RenderFeature, RenderGraphBuilder, RingUse, SCENE_COLOR_FORMAT,
+    ByteWriter, ColorLoad, Criticality, DepthLoad, DrawState, ExtractContext, GpuMesh,
+    GraphBinding, IdTable, InitContext, LinearRgba, MaterialId, MeshId, OBJECT_ID_FORMAT, ObjectId,
+    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RingUse, SCENE_COLOR_FORMAT,
     SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, SceneObjectIds, ViewDesc, ViewIndex,
 };
 
@@ -89,6 +89,20 @@ impl Batch {
 
     const fn skinned(&self) -> bool {
         self.gpu.required_joints != 0
+    }
+
+    /// Draws it with the pipeline and the bind groups of `state`.
+    fn draw(&self, rp: &mut RenderPass<'_>, state: &mut DrawState<'_>, list: u32) {
+        let gpu = &self.gpu;
+        state.vertex_buffer(rp, gpu.vertices, gpu.vertex_offset, Some(gpu.vertex_bytes));
+        state.index_buffer(
+            rp,
+            gpu.indices,
+            gpu.index_format,
+            gpu.index_offset,
+            Some(gpu.index_bytes),
+        );
+        rp.draw_indexed(0..gpu.index_count, 0, self.instances(list));
     }
 }
 
@@ -1399,41 +1413,17 @@ impl RenderFeature for Scene3d {
             } else {
                 (pipelines.lit, pipelines.sky)
             };
-            let mut active = lit.compact;
-            rp.set_pipeline(active);
-            rp.set_bind_group(0, view_group, &[view_offset]);
-            rp.set_bind_group(1, scene_group, &[draws.scene_offset]);
-            rp.set_bind_group(3, ctx.instance_bind_group(), &[0]);
+            let mut state = DrawState::new(ctx);
+            state.bind_group(rp, 0, view_group, &[view_offset]);
+            state.bind_group(rp, 1, scene_group, &[draws.scene_offset]);
+            state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
             for batch in frame.draws() {
-                let pipeline = lit.pick(batch.gpu.compact, batch.skinned());
-                if active != pipeline {
-                    active = pipeline;
-                    rp.set_pipeline(active);
-                }
-                rp.set_bind_group(2, batch.group, &[]);
-                rp.set_vertex_buffer(
-                    0,
-                    batch.gpu.vertices,
-                    batch.gpu.vertex_offset,
-                    Some(batch.gpu.vertex_bytes),
-                );
-                rp.set_index_buffer(
-                    batch.gpu.indices,
-                    batch.gpu.index_format,
-                    batch.gpu.index_offset,
-                    Some(batch.gpu.index_bytes),
-                );
-                rp.draw_indexed(0..batch.gpu.index_count, 0, batch.instances(frame.list));
+                state.pipeline(rp, lit.pick(batch.gpu.compact, batch.skinned()));
+                state.bind_group(rp, 2, batch.group, &[]);
+                batch.draw(rp, &mut state, frame.list);
             }
-            let count = u32::try_from(frame.batches.len()).unwrap_or(u32::MAX);
-            ctx.count_state(
-                count.saturating_add(if draws.sky { 5 } else { 3 }),
-                count.saturating_mul(2),
-            );
             if draws.sky {
-                rp.set_pipeline(sky);
-                rp.set_bind_group(0, view_group, &[view_offset]);
-                rp.set_bind_group(1, scene_group, &[draws.scene_offset]);
+                state.pipeline(rp, sky);
                 rp.draw(0..3, 0..1);
             }
             Ok(())
@@ -1463,58 +1453,28 @@ impl RenderFeature for Scene3d {
                     .copied()
                     .ok_or_else(missing)?;
                 let wire = mode == DebugView::Wireframe;
-                rp.set_pipeline(family.compact);
-                rp.set_bind_group(0, group, &[offset]);
-                rp.set_bind_group(
-                    1,
-                    frame.scene_group.ok_or_else(missing)?,
-                    &[draws.scene_offset],
-                );
-                rp.set_bind_group(3, ctx.instance_bind_group(), &[0]);
-                let mut active = family.compact;
+                let scene_group = frame.scene_group.ok_or_else(missing)?;
+                let mut state = DrawState::new(ctx);
+                state.bind_group(rp, 0, group, &[offset]);
+                state.bind_group(rp, 1, scene_group, &[draws.scene_offset]);
+                state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
                 for batch in frame.draws() {
-                    let pipeline = family.pick(batch.gpu.compact, batch.skinned());
-                    if active != pipeline {
-                        active = pipeline;
-                        rp.set_pipeline(active);
-                    }
-                    rp.set_bind_group(
-                        2,
-                        if wire {
-                            batch.wire.unwrap_or(batch.group)
-                        } else {
-                            batch.group
-                        },
-                        &[],
-                    );
+                    state.pipeline(rp, family.pick(batch.gpu.compact, batch.skinned()));
                     if wire {
+                        state.bind_group(rp, 2, batch.wire.unwrap_or(batch.group), &[]);
                         // Corner by corner: the indices are the only attribute.
-                        rp.set_vertex_buffer(
-                            0,
+                        state.vertex_buffer(
+                            rp,
                             batch.gpu.indices,
                             batch.gpu.index_offset,
                             Some(batch.gpu.index_bytes),
                         );
                         rp.draw(0..batch.gpu.index_count, batch.instances(frame.list));
                     } else {
-                        rp.set_vertex_buffer(
-                            0,
-                            batch.gpu.vertices,
-                            batch.gpu.vertex_offset,
-                            Some(batch.gpu.vertex_bytes),
-                        );
-                        rp.set_index_buffer(
-                            batch.gpu.indices,
-                            batch.gpu.index_format,
-                            batch.gpu.index_offset,
-                            Some(batch.gpu.index_bytes),
-                        );
-                        rp.draw_indexed(0..batch.gpu.index_count, 0, batch.instances(frame.list));
+                        state.bind_group(rp, 2, batch.group, &[]);
+                        batch.draw(rp, &mut state, frame.list);
                     }
                 }
-                let count = u32::try_from(frame.batches.len()).unwrap_or(u32::MAX);
-                let sets = count.saturating_mul(2);
-                ctx.count_state(count.saturating_add(3), if wire { count } else { sets });
                 Ok(())
             });
         }
