@@ -33,8 +33,10 @@
 //! - `yard`: 20,000 objects within 1 km, about one cell.
 //!
 //! `--scene NAME` measures only that one, `--scene pipelines` only the pipelines. `--workers N` sets
-//! the threads of the pool, `--objects N` how many objects the scenes for culling have, `--no-culling` draws everything in every view. "of it culling" is the
-//! time of the visibility tests and lists alone, which on the null backend is the same work.
+//! the threads of the pool. `--no-culling` draws everything in every view, `--every-size` what is
+//! smaller than a pixel too. The scenes for culling take `--objects N` for another number of
+//! objects and `--out DIR` to write their last picture. "of it culling" is the time of the
+//! visibility tests and lists alone, which on the null backend is the same work.
 // Measurements: small counts and placements.
 #![allow(clippy::arithmetic_side_effects, clippy::cast_precision_loss)]
 
@@ -48,6 +50,7 @@ mod pipelines;
 mod worlds;
 
 use std::error::Error;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use adapter::Choice;
@@ -75,6 +78,8 @@ struct Setup {
     workers: usize,
     /// Another number of objects for the scenes that are larger than a view.
     objects: Option<u32>,
+    /// Where those scenes leave their last picture.
+    out: Option<PathBuf>,
 }
 
 impl Setup {
@@ -363,7 +368,7 @@ impl Crowd {
 
 fn run() -> Res<()> {
     let (mut gpu, mut count, mut scene) = (Choice::new("null"), 2000, None);
-    let (mut workers, mut objects) = (4, None);
+    let (mut workers, mut objects, mut out) = (4, None, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if gpu.accept(&arg, &mut args)? {
@@ -372,6 +377,7 @@ fn run() -> Res<()> {
         match arg.as_str() {
             "--batches" => count = args.next().ok_or("--batches needs a number")?.parse()?,
             "--workers" => workers = args.next().ok_or("--workers needs a number")?.parse()?,
+            "--out" => out = Some(PathBuf::from(args.next().ok_or("--out needs a directory")?)),
             "--objects" => {
                 objects = Some(args.next().ok_or("--objects needs a number")?.parse()?);
             }
@@ -394,6 +400,7 @@ fn run() -> Res<()> {
         settings: gpu,
         workers,
         objects,
+        out,
     };
     if wanted("pipelines") {
         pipelines::measure(&setup.adapter)?;

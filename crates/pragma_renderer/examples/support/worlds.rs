@@ -277,6 +277,11 @@ impl World {
         }
         renderer.wait_idle()?;
         budget.print();
+        if let Some(dir) = &setup.out {
+            std::fs::create_dir_all(dir)?;
+            let picture = renderer.read_surface(surface)?;
+            std::fs::write(dir.join(format!("{}.1280x720.rgba8", self.name)), picture)?;
+        }
         Ok(())
     }
 }

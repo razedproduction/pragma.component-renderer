@@ -21,7 +21,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   `ViewDesc::sees_like`. `PrepareContext::{pool, profile, frames_changed, poses_revision}`;
   `FrameTable::{take, put}` keep a value's memory from frame to frame.
 - `frame_budget` has scenes larger than a view: `world`, `overview`, `around`, `fleets`, `traffic`,
-  `dust` and `yard`.
+  `dust` and `yard`, takes `--workers`, `--objects` and `--out`, and prints the time of culling
+  alone. Every example takes `--no-culling` and `--every-size`.
 - Negotiate binding limits and optional BC1–7 and ASTC 4×4 LDR through
   crates.io `pragma_rhi` 1.2.0. Generate uncompressed mip levels on the GPU.
 - Schedule mesh and image producers, select ready jobs through frame input,
@@ -41,7 +42,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   entry; positions are precise at any distance.
 - Resident objects (decision #74): `ResidentBuffer`, `PrepareContext::{objects, sync_resident,
   enter_cell, leave_cell, frame_pose, hold_object_index, release_object_index, skipped}`,
-  `Ring::list_objects`, `RingUse::Table` and `PassContext::instance_bind_group`.
+  `PrepareContext::list_objects`, `RingUse::Table` and `PassContext::instance_bind_group`.
 - `DrawState`: sets a pass's pipeline, bind groups and buffers only when they differ, and counts
   them. The 3D and the UI passes use it.
 - `RenderError::LimitExceeded` and `RenderWarning::ContentSkipped`: what is over a limit is left
@@ -75,7 +76,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   costs what is in it, not every object in any frame (decision #82).
 - **Breaking: objects stay on the device.** A frame uploads what changed in it: with a moving camera
   over still objects a table of 48 bytes for each cell of 1024 m and view. Group 3 has three
-  storage buffers: draw with `instance_bind_group` and the range of `Ring::list_objects`; layouts
+  storage buffers: draw with `instance_bind_group` and the range of `PrepareContext::list_objects`; layouts
   of an own `pragma::lit` pipeline take `BindLayouts::draw` as before. `object_record` (never
   released) became `DrawObject`: keep one per instance, `update` it on a change, `release` it.
 - **Breaking:** `MeshInstance` and `Camera` have a field `frame`; set `frame: None` in a literal

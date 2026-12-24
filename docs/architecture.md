@@ -279,13 +279,15 @@ pub trait RenderFeature: Send + 'static {
   objects over 512 m, so that they do not widen the bounds of the others. Bounds are boxes in the
   frame's axes relative to the cell, padded for `f32`, in blocks of 16 (structure of arrays), and
   are written when an object changes. Skinned objects have the box of their current palette.
-  Blocks are tested on the pool in fixed chunks, each result in its own place, so the result does
-  not depend on the number of workers. `ViewVolume` takes any view and projection.
+  Large contents are tested on the pool, views side by side or the blocks of one view in fixed
+  chunks, each result in its own place, so the result does not depend on the number of workers
+  (DECISIONS #83). `ViewVolume` takes any view and projection.
 - **Lists per view** (DECISIONS #79): the order is batch, then coarse distance of the group,
   front to back, then group. Groups are sorted and a counting sort by batch writes the list, so no
   object is sorted. A view whose camera, content and frames did not change keeps its result, and
   one that sees the same objects in the same order keeps its list. Transparent objects (M4) sort
   back to front by a `u64` key each.
+  A group moves in the order only when it is more than one coarse step off.
 - **Who sees what** (DECISIONS #81): `VisibleObjects` in the frame table has the visible instances
   and counts of every view, for features, passes and the engine.
 - **Batching**: objects with the same pipeline, texture set and mesh become one instanced
