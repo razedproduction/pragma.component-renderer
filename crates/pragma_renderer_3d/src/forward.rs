@@ -797,7 +797,7 @@ impl Scene3d {
             .current(cx);
         if std::mem::take(self.unread_inputs.get_mut()) {
             cx.warn(if self.with_inputs {
-                "lighting inputs are not used: the device has too few textures for a shader"
+                "lighting inputs are not used: the device has too few bindings for them"
             } else {
                 "lighting inputs are not used: the scene was made without `with_lighting_inputs`"
             });

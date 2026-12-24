@@ -98,7 +98,8 @@ impl RenderFeature for BounceLight {
                 binding: 0,
                 visibility: ShaderStages::FRAGMENT,
                 ty: BindingType::Texture {
-                    sample_type: TextureSampleType::Depth,
+                    // How Slang declares `Texture2D<float>`, whose texels are only loaded.
+                    sample_type: TextureSampleType::Float { filterable: false },
                     view_dimension: TextureViewDimension::D2,
                     multisampled: false,
                 },

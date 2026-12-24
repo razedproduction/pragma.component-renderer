@@ -235,6 +235,7 @@ fn colors(
 impl SceneGeometry for SdfGeometry {
     type Draws = SdfDraws;
     const NAME: &'static str = "sdf";
+    const DEPTH_NAME: &'static str = "sdf depth";
     const LIGHTING_INPUTS: bool = true;
 
     fn init(
@@ -379,6 +380,10 @@ impl SceneGeometry for SdfGeometry {
             }
         }
         Ok(())
+    }
+
+    fn is_empty(draws: &SdfDraws, view: ViewIndex) -> bool {
+        draws.views.iter().all(|(of, _)| *of != view)
     }
 
     fn draw(

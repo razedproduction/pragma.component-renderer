@@ -542,6 +542,9 @@ impl Pipelines {
             id_view_module,
             wire_module,
         ];
+        let scene = SceneLayouts::new(cx)?;
+        // A device with few bindings has no lighting inputs.
+        let inputs = inputs && scene.scene_with_inputs.is_some();
         let input_modules = if inputs {
             let made = [
                 cx.shader_module_with("pragma::lit", INPUTS)?,
@@ -552,7 +555,6 @@ impl Pipelines {
         } else {
             None
         };
-        let scene = SceneLayouts::new(cx)?;
         let (device, cache) = cx.pipeline_parts();
         let material_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("3d material (group 2)"),

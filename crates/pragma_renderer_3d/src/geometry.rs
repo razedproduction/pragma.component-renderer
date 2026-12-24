@@ -149,8 +149,11 @@ pub trait SceneGeometry: Send + 'static {
     /// What the passes read. It is kept from frame to frame, with its memory.
     type Draws: Default + Send + Sync + 'static;
 
-    /// The feature's name, in warnings and profiles.
+    /// The name of the feature and of its color pass, in warnings and profiles.
     const NAME: &'static str;
+
+    /// The name of its pass in the depth prepass: another one, as each pass of a view has its own.
+    const DEPTH_NAME: &'static str;
 
     /// Whether [`draw`](Self::draw) has pipelines for [`SceneLayouts::scene_with_inputs`]. Without,
     /// its surfaces get the built-in ambient light also where a view has lighting inputs.
@@ -187,6 +190,13 @@ pub trait SceneGeometry: Send + 'static {
         draws: &mut Self::Draws,
     ) -> Result<(), RenderError>;
 
+    /// Whether `view` shows nothing of it in this frame: it then gets no passes, which cost time also
+    /// when they are empty. Asked after [`prepare`](Self::prepare).
+    fn is_empty(draws: &Self::Draws, view: ViewIndex) -> bool {
+        let _ = (draws, view);
+        false
+    }
+
     /// Draws everything in one pass of one view.
     ///
     /// # Errors
@@ -206,6 +216,7 @@ pub(crate) struct Meshes;
 impl SceneGeometry for Meshes {
     type Draws = SceneData;
     const NAME: &'static str = "meshes";
+    const DEPTH_NAME: &'static str = "meshes depth";
     const LIGHTING_INPUTS: bool = true;
 
     fn init(&mut self, _: &mut InitContext<'_>, _: &SceneLayouts) -> Result<(), RenderError> {
@@ -311,7 +322,7 @@ pub struct GeometryFeature<G> {
     geometry: G,
     /// Of this frame, for the lighting inputs.
     scene: Option<(SceneSlot, Option<InputBindings>)>,
-    /// The views that have the scene.
+    /// The views that show it.
     views: Vec<ViewIndex>,
 }
 
@@ -379,6 +390,7 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
         self.views.extend(scene.views().map(|view| view.index()));
         let mut draws = cx.table().take::<Kept<G>>();
         let prepared = self.geometry.prepare(cx, &mut draws.0);
+        self.views.retain(|view| !G::is_empty(&draws.0, *view));
         cx.table().put(draws);
         prepared
     }
@@ -398,7 +410,7 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
                 let Some(depth) = graph.written_slot::<SceneDepth>() else {
                     return Ok(());
                 };
-                let mut pass = graph.raster_pass(G::NAME);
+                let mut pass = graph.raster_pass(G::DEPTH_NAME);
                 let depth = pass.write_depth(depth, DepthLoad::Load);
                 pass.record(move |cx, rp| {
                     record::<G>(cx, rp, index, GeometryPassKind::Depth, false, None)
