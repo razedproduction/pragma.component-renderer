@@ -594,7 +594,15 @@ fn a_pick_for_every_pixel_never_fails_a_frame() {
             frames += 1;
             assert!(frames < 16, "{} left", world.renderer.pending_picks());
         }
-        assert!(world.renderer.poll_capture().unwrap().is_ok());
+        // It may arrive after the picks.
+        let captured = (0..16).find_map(|_| {
+            let captured = world.renderer.poll_capture();
+            if captured.is_none() {
+                let _ = world.frame();
+            }
+            captured
+        });
+        assert!(captured.unwrap().is_ok());
         answers.sort_by_key(|pick| pick.request);
         assert_eq!(answers.len(), (SIZE * SIZE) as usize);
         for (i, pick) in (0..).zip(&answers) {
