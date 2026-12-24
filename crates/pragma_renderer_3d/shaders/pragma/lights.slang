@@ -145,6 +145,40 @@ public LocalLight local_light(inout LocalLights lights, uint i)
     return o;
 }
 
+/// A point or spot light, not as one point sees it: for shaders that go through the lights of a view.
+public struct ViewLight
+{
+    /// Camera-relative.
+    public float3 position;
+    /// Nothing is lit beyond this distance.
+    public float reach;
+    /// In candela, at the brightest.
+    public float3 intensity;
+    /// The light in a direction `d` away from it is `saturate(dot(-d, axis.xyz) + axis.w)` squared:
+    /// (0, 0, 0, 1) for a point light.
+    public float4 axis;
+};
+
+/// The light `i` of those that may reach what the view shows, less than `view_light_count`.
+public ViewLight view_light(uint i)
+{
+    uint2 item = frame_words(scene.light_grid.w + i);
+    LightData light = light_data(item.x);
+    CellPlace cell = cell_place(item.y);
+    ViewLight o;
+    o.position = from_cell(cell, light.position.xyz);
+    o.reach = rsqrt(light.position.w);
+    o.intensity = light.intensity.rgb;
+    o.axis = float4(turn_from_cell(cell, light.axis.xyz), light.axis.w);
+    return o;
+}
+
+/// How many lights the view has.
+public uint view_light_count()
+{
+    return scene.light_lists.z;
+}
+
 /// What the surface sends to the camera of all point and spot lights, in nits.
 public float3 local_lights(Surface s, float2 pixel)
 {

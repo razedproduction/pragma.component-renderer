@@ -1,5 +1,6 @@
 // The wireframe view: triangle edges from barycentrics, without line primitives.
 import pragma.draw3d;
+import pragma.vertices;
 import pragma.view;
 
 struct VertexOut

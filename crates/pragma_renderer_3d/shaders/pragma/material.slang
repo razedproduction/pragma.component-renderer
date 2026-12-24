@@ -1,0 +1,75 @@
+/// What a material type is made of (DECISIONS.md #100): one function that gives the color of a point.
+///
+///     import pragma.material;
+///
+///     struct Flat : IMaterialShader
+///     {
+///         static float3 shade<let LIGHTS : bool>(ShadingPoint p)
+///         {
+///             return p.material.base_color.rgb * ambient_radiance(p.normal(), p.pixel);
+///         }
+///     };
+///     #define MATERIAL Flat
+///     #include "pragma/material_entries.slang"
+///
+/// The included file has the entry points. It brings the other modules of the 3D path along.
+///
+/// Part of the stable interface (docs/shaders.md).
+module pragma_material;
+
+__exported import pragma.draw3d;
+__exported import pragma.lights;
+__exported import pragma.materials;
+__exported import pragma.scene3d;
+__exported import pragma.shading;
+__exported import pragma.view;
+
+/// A point of an object that is to get a color.
+public struct ShadingPoint
+{
+    /// The built-in values of the material, with its texture.
+    public Material material;
+    /// Camera-relative.
+    public float3 position;
+    public float2 uv;
+    /// The xy of `SV_Position`.
+    public float2 pixel;
+    /// For `material_parameters`.
+    public ObjectRef object;
+    // As it was interpolated, on the side that is seen.
+    internal float3 facing;
+
+    /// The normal of the mesh, normalized; of a two-sided type on the side that is seen.
+    public float3 normal()
+    {
+        return normalize(facing);
+    }
+
+    /// The point for the functions of `pragma.lights` and `pragma.shading`.
+    public Surface surface()
+    {
+        return lit_surface(position, normal(), material);
+    }
+};
+
+/// For the entry points: `facing` is the interpolated normal on the side that is seen.
+public ShadingPoint shading_point(
+    ObjectRef object, float3 position, float3 facing, float2 uv, float2 pixel)
+{
+    ShadingPoint p;
+    p.material = load_material(object, uv);
+    p.position = position;
+    p.uv = uv;
+    p.pixel = pixel;
+    p.object = object;
+    p.facing = facing;
+    return p;
+}
+
+/// A material type's shader.
+public interface IMaterialShader
+{
+    /// The color of the point in nits. `LIGHTS` is false in views that no point or spot light
+    /// reaches: put the loop over them in `if (LIGHTS)`, and it is not in the shader of those views.
+    static float3 shade<let LIGHTS : bool>(ShadingPoint p);
+};

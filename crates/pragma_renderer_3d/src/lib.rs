@@ -66,13 +66,18 @@ use pragma_renderer_core::ShaderPackage;
 
 mod batch;
 mod clusters;
+mod data;
 mod debug;
 mod forward;
+mod geometry;
+mod inputs;
 mod lights;
 mod lod;
 mod material;
+mod material_type;
 mod object;
 mod outline;
+mod pipelines;
 mod scene;
 #[cfg(test)]
 #[path = "../../pragma_renderer_core/tests/support/spirv.rs"]
@@ -80,10 +85,14 @@ mod scene;
 mod spirv;
 mod visibility;
 
+pub use data::{SCENE_DATA_VERSION, SceneData, SceneLayouts, SceneView};
 pub use debug::{DebugCommands, DebugDraw, DebugLines, DebugShape, Grid};
 pub use forward::{DepthPrepass, Scene3d};
+pub use geometry::{GeometryFeature, GeometryPass, GeometryPassKind, SceneGeometry};
+pub use inputs::LightingInput;
 pub use lights::LightSettings;
 pub use lod::LodSettings;
+pub use material_type::{MaterialShading, MaterialType, MaterialTypeId};
 pub use object::DrawObject;
 pub use outline::{
     MAX_OUTLINE_WIDTH, OUTLINE_GROUPS, Outline, OutlineCommand, OutlineCommands, SelectionOutline,

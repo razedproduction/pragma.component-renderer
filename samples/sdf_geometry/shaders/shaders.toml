@@ -1,0 +1,6 @@
+crates = ["pragma_renderer_core", "pragma_renderer_3d"]
+
+# For views with lighting inputs.
+[[variant]]
+root = "sdf::shape"
+defs = { INPUTS = true }

@@ -435,6 +435,8 @@ pub struct RenderGraphBuilder {
     surface: Option<u32>,
     feature: Option<usize>,
     slots: Vec<(TypeId, &'static str, GraphTexture)>,
+    /// What features asked for in this frame.
+    asks: Vec<crate::feature::Ask>,
     error: Option<(RenderGraphError, Option<usize>)>,
 }
 
@@ -474,6 +476,7 @@ impl RenderGraphBuilder {
             surface: None,
             feature: None,
             slots: Vec::new(),
+            asks: Vec::new(),
             error: None,
         }
     }
@@ -491,6 +494,7 @@ impl RenderGraphBuilder {
         self.previous.clear();
         self.histories.clear();
         self.slots.clear();
+        self.asks.clear();
         self.view = None;
         self.surface = None;
         self.feature = None;
@@ -508,6 +512,11 @@ impl RenderGraphBuilder {
         self.view = view;
         self.surface = None;
         self.slots.clear();
+    }
+
+    pub(crate) fn set_asks(&mut self, asks: &[crate::feature::Ask]) {
+        self.asks.clear();
+        self.asks.extend_from_slice(asks);
     }
 
     // The RHI copies picks and screenshots after all graph passes have run.
@@ -698,6 +707,48 @@ impl RenderGraphBuilder {
             .find(|(id, _, _)| *id == TypeId::of::<S>())
             .map(|(_, _, texture)| *texture)
             .ok_or(RenderGraphError::MissingSlot { slot: S::NAME })
+    }
+
+    /// Whether a feature [asked](crate::PrepareContext::ask) for slot `S` of the view being built
+    /// before the opaque scene. For the feature that makes it.
+    #[must_use]
+    pub fn asked<S: Slot>(&self) -> bool {
+        self.asks
+            .iter()
+            .any(|(view, id)| *id == TypeId::of::<S>() && (view.is_none() || *view == self.view))
+    }
+
+    /// Slot `S` of the view being built, if a pass wrote it.
+    ///
+    /// ```
+    /// use pragma_renderer_core::pragma_rhi::TextureFormat;
+    /// use pragma_renderer_core::{DepthLoad, RenderGraphBuilder, SceneDepth, TextureDesc};
+    ///
+    /// let mut graph = RenderGraphBuilder::new();
+    /// let depth = graph.create_texture("depth", TextureDesc::new(8, 8, TextureFormat::Depth32Float));
+    /// graph.set_slot::<SceneDepth>(depth);
+    /// assert!(graph.written_slot::<SceneDepth>().is_none());
+    /// let mut pass = graph.raster_pass("depth");
+    /// let depth = pass.write_depth(depth, DepthLoad::Clear(0.0));
+    /// drop(pass);
+    /// graph.set_slot::<SceneDepth>(depth);
+    /// assert_eq!(graph.written_slot::<SceneDepth>(), Some(depth));
+    /// ```
+    #[must_use]
+    pub fn written_slot<S: Slot>(&self) -> Option<GraphTexture> {
+        let texture = self.slot::<S>().ok()?;
+        self.is_readable(texture).then_some(texture)
+    }
+
+    /// Whether a pass added now may read `texture`: it is of this graph, was written, and nothing
+    /// wrote it again since.
+    #[must_use]
+    pub fn is_readable(&self, texture: GraphTexture) -> bool {
+        texture.version > 0
+            && self
+                .textures
+                .get(texture.index as usize)
+                .is_some_and(|resource| resource.current == texture.version)
     }
 
     /// Resolves an optional producer's slot or lazily installs a neutral resource.

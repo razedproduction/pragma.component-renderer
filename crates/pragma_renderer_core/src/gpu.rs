@@ -62,7 +62,7 @@ impl BindLayouts {
             label: Some("pragma draw (group 3)"),
             entries: &[0, 1, 2].map(|binding| BindGroupLayoutEntry {
                 binding,
-                visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT,
+                visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
                 ty: BindingType::Buffer {
                     ty: BufferBindingType::Storage { read_only: true },
                     has_dynamic_offset: binding == 0,

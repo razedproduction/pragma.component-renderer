@@ -4,6 +4,8 @@
 /// The layout may change: a shader that goes through these functions compiles again unchanged when
 /// it does; the bindings and the structs without `public` are private to this file. The public
 /// part is the stable interface (docs/shaders.md).
+///
+/// It binds group 3 and nothing else: groups 1 and 2 are free for who imports it.
 module pragma_draw3d;
 
 import pragma.view;
@@ -75,7 +77,7 @@ public uint object_id(ObjectRef o)
 }
 
 /// The material that the object was written with: an index into the storage buffer of its material
-/// type. `load_material` uses it for the renderer's own; a feature with other materials binds its
+/// type. `load_material` of `pragma.materials` uses it for the renderer's own; a feature with other materials binds its
 /// buffer as group 2 and gives the index to `DrawObject::update`.
 public uint object_material(ObjectRef o)
 {
@@ -134,6 +136,62 @@ public float3 object_normal(uint instance, float3 normal)
     ObjectData o = object_data(instance);
     return cell_direction(cell_row(instance), o.normal_x.xyz * normal.x + o.normal_y.xyz * normal.y
         + o.normal_z.xyz * normal.z);
+}
+
+/// The box around an object, for shaders that sort objects out: compute shaders over the instances of
+/// a view's list (docs/scene-data.md).
+public struct ObjectBox
+{
+    /// Camera-relative.
+    public float3 centre;
+    /// From the centre to three of the sides, in the world's orientation.
+    public float3 x;
+    public float3 y;
+    public float3 z;
+    /// Whether joints move the mesh: then the box is that of the pose it was made in.
+    public bool skinned;
+};
+
+/// How the vertices of a mesh are stored: for `pragma.vertices`.
+public struct MeshLayout
+{
+    /// Positions of 16 bits within the bounds.
+    public bool compact;
+    /// With joints and weights.
+    public bool skinned;
+};
+
+public MeshLayout mesh_layout(uint instance)
+{
+    ObjectData o = object_data(instance);
+    MeshLayout l;
+    l.compact = o.model[3][3] == 1.0;
+    l.skinned = o.refs.y != 0u;
+    return l;
+}
+
+/// The box of the mesh of an instance, as it is placed.
+public ObjectBox object_box(uint instance)
+{
+    ObjectData o = object_data(instance);
+    ObjectBox b;
+    b.skinned = o.refs.y != 0u;
+    float3 lo = o.model[3].xyz;
+    float3 hi = float3(o.normal_x.w, o.normal_y.w, o.normal_z.w);
+    if (o.model[3][3] == 1.0 && !b.skinned)
+    {
+        // The matrix has the step from 0..1 to the bounds in it.
+        lo = float3(0.0);
+        hi = float3(1.0);
+    }
+    float3 half = (hi - lo) * 0.5;
+    float4x4 columns = transpose(o.model);
+    uint row = cell_row(instance);
+    b.centre = object_position(instance, (lo + hi) * 0.5);
+    b.x = cell_direction(row, columns[0].xyz * half.x);
+    b.y = cell_direction(row, columns[1].xyz * half.y);
+    b.z = cell_direction(row, columns[2].xyz * half.z);
+    return b;
 }
 
 /// Decodes the octahedral normal of a vertex.
@@ -267,21 +325,37 @@ public uint2 frame_words(uint at)
     return object_list[at];
 }
 
-// ---- Materials: group 2 (DECISIONS.md #75). ----
-
-// `material_bytes` in `material.rs` is the Rust side.
-struct MaterialData
+/// The eight rows of 16 bytes of a slot among the objects that holds something else: for
+/// `pragma.materials`.
+public struct SlotRows
 {
-    float4 base_color;
-    float4 emissive;
-    // metallic, roughness, unlit, unused
-    float4 params;
+    public float4 rows[8];
 };
 
-// Every material of the type; the textures are those of one set.
-[[vk::binding(0, 2)]] StructuredBuffer<MaterialData> materials;
-[[vk::binding(1, 2)]] Texture2D<float4> base_color_texture;
-[[vk::binding(2, 2)]] SamplerState base_color_sampler;
+public SlotRows slot_rows(uint slot)
+{
+    ObjectData d = objects[slot];
+    float4x4 columns = transpose(d.model);
+    SlotRows p;
+    p.rows[0] = columns[0];
+    p.rows[1] = columns[1];
+    p.rows[2] = columns[2];
+    p.rows[3] = columns[3];
+    p.rows[4] = d.normal_x;
+    p.rows[5] = d.normal_y;
+    p.rows[6] = d.normal_z;
+    p.rows[7] = asfloat(d.refs);
+    return p;
+}
+
+/// Sixteen bytes of a table that a feature wrote into the frame's ring with `RingUse::Table`: `at` is
+/// the offset of the allocation divided by 16, and the row in it.
+public float4 table_row(uint at)
+{
+    return frame_data[at];
+}
+
+// ---- What `pragma.materials` finds out about a material. ----
 
 /// A material's values at a fragment.
 public struct Material
@@ -296,62 +370,3 @@ public struct Material
     /// Shown as is, without light.
     public bool unlit;
 };
-
-/// The material of `o` at `uv`. Fragment stage only: it samples with implicit derivatives, so
-/// call it outside of branches.
-public Material load_material(ObjectRef o, float2 uv)
-{
-    MaterialData d = materials[object_material(o)];
-    Material m;
-    m.base_color = d.base_color * base_color_texture.Sample(base_color_sampler, uv);
-    m.emissive = d.emissive.rgb;
-    m.metallic = clamp(d.params.x, 0.0, 1.0);
-    m.roughness = clamp(d.params.y, 0.045, 1.0);
-    m.unlit = d.params.z > 0.5;
-    return m;
-}
-
-// ---- Mesh data without vertex input: group 2, only bound for the wireframe. ----
-
-// The page of the mesh, and in x its first vertex there.
-[[vk::binding(3, 2)]] StructuredBuffer<uint> mesh_vertices;
-[[vk::binding(4, 2)]] ConstantBuffer<uint4> mesh_place;
-
-float2 unorm2x16(uint word)
-{
-    return unpackUnorm2x16ToFloat(word);
-}
-
-/// The camera-relative position of a vertex read from the mesh's buffer. A non-indexed draw that
-/// gets the mesh's indices as a vertex attribute has distinct corners where triangles share one.
-public float3 pull_position(uint instance, uint vertex)
-{
-    ObjectData o = object_data(instance);
-    bool skinned = o.refs.y != 0u;
-    bool compact = o.model[3][3] == 1.0;
-    // Words of a vertex: position, normal and uv, then joints and weights.
-    uint words = compact ? 5u : 7u;
-    uint i = (mesh_place.x + vertex) * (words + (skinned ? 3u : 0u));
-    float3 p;
-    if (compact)
-    {
-        p = float3(unorm2x16(mesh_vertices[i]), unorm2x16(mesh_vertices[i + 1u]).x);
-        if (skinned)
-        {
-            p = unpack_position(instance, p);
-        }
-    }
-    else
-    {
-        p = asfloat(uint3(mesh_vertices[i], mesh_vertices[i + 1u], mesh_vertices[i + 2u]));
-    }
-    if (skinned)
-    {
-        uint q = mesh_vertices[i + words];
-        uint4 joints = uint4(q, q >> 8u, q >> 16u, q >> 24u) & 255u;
-        float4 weights = float4(
-            unorm2x16(mesh_vertices[i + words + 1u]), unorm2x16(mesh_vertices[i + words + 2u]));
-        p = skin_position(skin_matrix(instance, joints, weights), p);
-    }
-    return object_position(instance, p);
-}

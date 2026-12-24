@@ -1,5 +1,6 @@
 //! The 3D scene's objects and the commands that change them (DECISIONS.md #11, #29).
 
+use crate::material_type::MaterialShading;
 use pragma_math::{Affine3, DAabb, DVec3, Mat4, Quat, Rect, Vec3, scalar};
 use pragma_renderer_core::{
     AssetError, GpuMesh, LargeTransform, LinearRgba, MaterialId, MeshData, MeshId, RenderLayers,
@@ -493,6 +494,8 @@ pub enum Command3d {
     DespawnLight(LightId),
     /// Sets the environment.
     Environment(Environment),
+    /// Gives a material a type of its own, or the built-in one again.
+    MaterialShading(MaterialId, Option<MaterialShading>),
 }
 
 // Keep matrix data in a contiguous queue. Ordinary scene commands stay small.
@@ -570,6 +573,10 @@ pub trait Scene3dCommands {
     fn despawn_light(&mut self, id: LightId);
     /// Sets the scene's environment.
     fn set_environment(&mut self, environment: Environment);
+    /// Draws `material` with a [`MaterialType`](crate::MaterialType) and its parameters, or with
+    /// `None` as built in again. In the same frame as `add_material` or any later one; it stays until
+    /// the material is removed. New parameters of the same type cost no more than their upload.
+    fn set_material_shading(&mut self, material: MaterialId, shading: Option<MaterialShading>);
 }
 
 impl Scene3dCommands for SceneCommands {
@@ -639,5 +646,9 @@ impl Scene3dCommands for SceneCommands {
 
     fn set_environment(&mut self, environment: Environment) {
         self.push(Command3d::Environment(environment));
+    }
+
+    fn set_material_shading(&mut self, material: MaterialId, shading: Option<MaterialShading>) {
+        self.push(Command3d::MaterialShading(material, shading));
     }
 }

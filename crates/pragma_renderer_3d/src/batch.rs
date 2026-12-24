@@ -11,6 +11,8 @@ use crate::material::{Materials, TextureSet};
 /// The order of the draws: what costs the most to change comes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Key {
+    /// The number of the material type, 0 for the built-in one.
+    pub kind: u32,
     /// Which pipeline of a family: skinned, and not compact.
     pub pipeline: (bool, bool),
     pub textures: TextureSet,

@@ -11,11 +11,14 @@ DIR is a directory with a `shaders.toml`; without one, every such directory of t
 the pinned one, so that everybody gets the same bytes.
 
 A package's modules are the `.slang` files below DIR: `game/water.slang` is `game::water`, imported
-with `import game.water;`. A file with a `[shader("...")]` attribute is a root and is compiled
-with all its entry points to `compiled/game.water.spv`. `shaders.toml`:
+with `import game.water;`. A file with a `[shader("...")]` attribute, or one that includes a file
+listed under `includes`, is a root and is compiled with all its entry points to
+`compiled/game.water.spv`. `shaders.toml`:
 
     # Crates to import modules from: their `shaders` directories, found through cargo.
     crates = ["pragma_renderer_core"]
+    # Files that roots take in with `#include`: with entry points, but no roots themselves.
+    includes = ["game::entries"]
     # More variants of a root, each a fixed set of definitions (booleans and integers).
     [[variant]]
     root = "game::water"
@@ -55,6 +58,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SDK = ROOT / "target" / "slang"
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 ENTRY = re.compile(r'^\s*\[shader\("(\w+)"\)\]', re.MULTILINE)
+INCLUDE = re.compile(r'^\s*#include\s+"([^"]+)\.slang"', re.MULTILINE)
 
 
 class Failure(Exception):
@@ -153,21 +157,32 @@ class Package:
         if not config_path.is_file():
             raise Failure(f"{self.directory} has no shaders.toml")
         config = tomllib.loads(config_path.read_text(encoding="utf-8"))
-        unknown = set(config) - {"crates", "variant"}
+        unknown = set(config) - {"crates", "includes", "variant"}
         if unknown:
             raise Failure(f"{config_path}: unknown keys {sorted(unknown)}")
         self.modules = modules_of(self.directory)
         self.imports = dict(self.modules)
         self.include = [self.directory]
+        includes = config.get("includes", [])
+        entries = set(includes)
         for shaders in dependency_directories(self.directory, config.get("crates", [])):
             self.include.append(shaders)
+            entries.update(tomllib.loads(
+                (shaders / "shaders.toml").read_text(encoding="utf-8")).get("includes", []))
             for name, path in modules_of(shaders).items():
                 if name in self.imports:
                     raise Failure(f"{self.directory}: `{name}` is in two packages")
                 self.imports[name] = path
+        if missing := set(includes) - set(self.modules):
+            raise Failure(f"{config_path}: no such files to include: {sorted(missing)}")
+
+        def is_root(path):
+            text = read(path).decode("utf-8")
+            taken = {name.replace("/", "::") for name in INCLUDE.findall(text)}
+            return bool(ENTRY.search(text)) or not taken.isdisjoint(entries)
+
         self.roots = [
-            name for name, path in self.modules.items()
-            if ENTRY.search(read(path).decode("utf-8"))
+            name for name, path in self.modules.items() if name not in includes and is_root(path)
         ]
         # A root that is only listed with definitions still gets its plain variant.
         self.variants = [(root, ()) for root in self.roots]
@@ -388,7 +403,10 @@ def main():
     if options.command == "fetch":
         return fetch()
     directories = options.directories or sorted(
-        path.parent for path in ROOT.glob("crates/**/shaders.toml"))
+        path.parent
+        for place in ("crates", "samples")
+        for path in ROOT.glob(f"{place}/**/shaders.toml")
+        if "target" not in path.relative_to(ROOT).parts)
     packages = [Package(directory) for directory in directories]
     if options.command == "verify":
         for package in packages:

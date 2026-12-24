@@ -1,0 +1,854 @@
+//! The pipelines of the 3D path: which there are, and how the built-in ones and those of material
+//! types are made from the same recipes (DECISIONS.md #66, #88, #95, #98, #100).
+
+use std::num::NonZeroU64;
+
+use pragma_renderer_core::pragma_rhi::{
+    BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlendComponent,
+    BlendFactor, BlendOperation, BlendState, BufferBindingType, ColorTargetState, CompareFunction,
+    DepthStencilState, Face, FragmentState, MultisampleState, PipelineLayout,
+    PipelineLayoutDescriptor, PrimitiveState, RenderPipeline, RenderPipelineDescriptor,
+    SamplerBindingType, ShaderModule, ShaderStages, TextureSampleType, TextureViewDimension,
+    VertexAttribute, VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
+};
+use pragma_renderer_core::{
+    GpuMesh, InitContext, OBJECT_ID_FORMAT, PipelineKey, PrepareContext, RenderError,
+    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, ShaderDef,
+};
+
+use crate::data::SceneLayouts;
+use crate::material::MATERIAL_SIZE;
+use crate::scene::DebugView;
+
+/// Group 2 of the wireframe: the vertices, after the bindings of a material.
+pub(crate) const WIRE_BINDING: u32 = 3;
+/// And the place of the mesh in them.
+pub(crate) const WIRE_PLACE: u32 = 4;
+
+type Defs = [(&'static str, ShaderDef)];
+const NONE: &Defs = &[];
+/// The variant of a shader for objects between two levels of detail (DECISIONS.md #95).
+const FADE: &Defs = &[("FADE", ShaderDef::Bool(true))];
+/// The variant for views with lighting inputs (DECISIONS.md #98).
+const INPUTS: &Defs = &[("INPUTS", ShaderDef::Bool(true))];
+const FADE_INPUTS: &Defs = &[
+    ("FADE", ShaderDef::Bool(true)),
+    ("INPUTS", ShaderDef::Bool(true)),
+];
+
+/// One for each vertex layout of a mesh.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Family<T = RenderPipeline> {
+    compact: T,
+    wide: T,
+    skin: T,
+    skin_wide: T,
+}
+
+impl<T: Copy> Family<T> {
+    pub(crate) const fn pick(&self, compact: bool, skin: bool) -> T {
+        match (compact, skin) {
+            (true, false) => self.compact,
+            (true, true) => self.skin,
+            (false, false) => self.wide,
+            (false, true) => self.skin_wide,
+        }
+    }
+}
+
+impl<T> Family<T> {
+    /// `make` gets whether the layout is skinned and whether it is compact.
+    fn new(
+        mut make: impl FnMut(bool, bool) -> Result<T, RenderError>,
+    ) -> Result<Self, RenderError> {
+        Ok(Self {
+            compact: make(false, true)?,
+            wide: make(false, false)?,
+            skin: make(true, true)?,
+            skin_wide: make(true, false)?,
+        })
+    }
+
+    pub(crate) const fn pick_ref(&self, compact: bool, skin: bool) -> &T {
+        match (compact, skin) {
+            (true, false) => &self.compact,
+            (true, true) => &self.skin,
+            (false, false) => &self.wide,
+            (false, true) => &self.skin_wide,
+        }
+    }
+
+    pub(crate) fn pick_mut(&mut self, compact: bool, skin: bool) -> &mut T {
+        match (compact, skin) {
+            (true, false) => &mut self.compact,
+            (true, true) => &mut self.skin,
+            (false, false) => &mut self.wide,
+            (false, true) => &mut self.skin_wide,
+        }
+    }
+
+    fn each(&mut self) -> [&mut T; 4] {
+        [
+            &mut self.compact,
+            &mut self.wide,
+            &mut self.skin,
+            &mut self.skin_wide,
+        ]
+    }
+}
+
+/// The color pass: one for each kind of view.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Lit<T = Family> {
+    plain: T,
+    ids: T,
+    /// In views that point or spot lights reach.
+    lights: T,
+    lights_ids: T,
+}
+
+impl<T: Copy> Lit<T> {
+    pub(crate) const fn pick(&self, ids: bool, lights: bool) -> T {
+        match (ids, lights) {
+            (true, true) => self.lights_ids,
+            (true, false) => self.ids,
+            (false, true) => self.lights,
+            (false, false) => self.plain,
+        }
+    }
+}
+
+impl<T> Lit<T> {
+    /// `make` gets the fragment entry and whether it writes object ids.
+    fn new(
+        mut make: impl FnMut(&'static str, bool) -> Result<T, RenderError>,
+    ) -> Result<Self, RenderError> {
+        Ok(Self {
+            plain: make("fs", false)?,
+            ids: make("fs_ids", true)?,
+            lights: make("fs_lights", false)?,
+            lights_ids: make("fs_lights_ids", true)?,
+        })
+    }
+
+    fn try_map<U>(&self, mut f: impl FnMut(&T) -> Option<U>) -> Option<Lit<U>> {
+        Some(Lit {
+            plain: f(&self.plain)?,
+            ids: f(&self.ids)?,
+            lights: f(&self.lights)?,
+            lights_ids: f(&self.lights_ids)?,
+        })
+    }
+
+    fn each(&mut self) -> [&mut T; 4] {
+        [
+            &mut self.plain,
+            &mut self.ids,
+            &mut self.lights,
+            &mut self.lights_ids,
+        ]
+    }
+}
+
+/// For objects as they are, and for those between two levels of detail, which leave out the pixels of
+/// the other one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Fading<T> {
+    pub whole: T,
+    pub fading: T,
+}
+
+impl<T: Copy> Fading<T> {
+    pub(crate) const fn pick(&self, fading: bool) -> T {
+        if fading { self.fading } else { self.whole }
+    }
+}
+
+impl<T> Fading<T> {
+    fn try_map<U>(&self, mut f: impl FnMut(&T) -> Option<U>) -> Option<Fading<U>> {
+        Some(Fading {
+            whole: f(&self.whole)?,
+            fading: f(&self.fading)?,
+        })
+    }
+
+    fn each(&mut self) -> [&mut T; 2] {
+        [&mut self.whole, &mut self.fading]
+    }
+}
+
+/// The views that draw meshes again, in the order of `debug` everywhere here.
+const DEBUG: [(DebugView, &str); 5] = [
+    (DebugView::Normals, "normals"),
+    (DebugView::Overdraw, "overdraw"),
+    (DebugView::Wireframe, "wire"),
+    (DebugView::LightsPerCluster, "lights_per_cluster"),
+    (DebugView::LodLevels, "lod_levels"),
+];
+
+/// Where `debug` has the pipelines of a view, if that draws meshes again.
+pub(crate) fn debug_index(mode: DebugView) -> Option<usize> {
+    DEBUG.iter().position(|(of, _)| *of == mode)
+}
+
+/// What a material type draws objects of one vertex layout with.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TypePasses<T = RenderPipeline> {
+    pub lit: Fading<Lit<T>>,
+    /// In views with lighting inputs, if the scene has them.
+    pub inputs: Option<Fading<Lit<T>>>,
+    /// Without culling, for two-sided types.
+    pub sided: Option<Sided<T>>,
+}
+
+/// The passes that need not know the type, but whether it is two-sided.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sided<T = RenderPipeline> {
+    pub depth: Fading<T>,
+    pub debug: [T; DEBUG.len()],
+}
+
+impl TypePasses<PipelineKey> {
+    /// The pipelines, when all of them are compiled. A part of them would let the prepass and the
+    /// color pass disagree about what is seen.
+    fn resolve(&self, cx: &mut PrepareContext<'_>, stand_in: RenderPipeline) -> Option<TypePasses> {
+        let mut all = true;
+        let mut get = |key: &PipelineKey| {
+            // Ask for all of them, so that the report counts them and a replay sees them.
+            let found = cx.pipeline(*key, Some(stand_in)).unwrap_or(stand_in);
+            all &= found != stand_in;
+            Some(found)
+        };
+        let mut lit = |passes: &Fading<Lit<PipelineKey>>| passes.try_map(|p| p.try_map(&mut get));
+        let (plain, inputs) = (lit(&self.lit)?, self.inputs.as_ref().map(&mut lit));
+        let sided = match &self.sided {
+            Some(sided) => Some(Sided {
+                depth: sided.depth.try_map(&mut get)?,
+                debug: sided.debug.map(|key| get(&key).unwrap_or(stand_in)),
+            }),
+            None => None,
+        };
+        all.then_some(TypePasses {
+            lit: plain,
+            inputs: inputs.flatten(),
+            sided,
+        })
+    }
+}
+
+/// The pipelines of a material type by vertex layout, for those layouts that are ready.
+pub(crate) type TypePipelines = Family<Option<TypePasses>>;
+pub(crate) type TypeKeys = Family<TypePasses<PipelineKey>>;
+
+/// Resolves the vertex layouts in `used`.
+pub(crate) fn resolve(
+    keys: &TypeKeys,
+    used: &Family<bool>,
+    cx: &mut PrepareContext<'_>,
+    stand_in: RenderPipeline,
+) -> TypePipelines {
+    let mut all = TypePipelines::default();
+    for (compact, skin) in [(true, false), (false, false), (true, true), (false, true)] {
+        if used.pick(compact, skin) {
+            *all.pick_mut(compact, skin) = keys.pick(compact, skin).resolve(cx, stand_in);
+        }
+    }
+    all
+}
+
+/// The built-in pipelines and all layouts.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Pipelines {
+    pub depth: Fading<Family>,
+    pub lit: Fading<Lit>,
+    /// For views with lighting inputs, if the scene has them.
+    pub inputs: Option<Fading<Lit>>,
+    pub debug: [Family; DEBUG.len()],
+    pub wire_layout: BindGroupLayout,
+    pub sky: RenderPipeline,
+    pub sky_ids: RenderPipeline,
+    pub id_view: RenderPipeline,
+    pub id_view_layout: BindGroupLayout,
+    pub scene: SceneLayouts,
+    pub material_layout: BindGroupLayout,
+    layouts: Layouts,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Layouts {
+    lit: PipelineLayout,
+    inputs: PipelineLayout,
+    wire: PipelineLayout,
+}
+
+/// How a pipeline is made or registered: with its root, its variant and the rest.
+type Make<'a, T> =
+    dyn FnMut(&str, &Defs, &RenderPipelineDescriptor<'_>) -> Result<T, RenderError> + 'a;
+
+/// A shader root in one variant. The pipelines that are only registered need no module.
+#[derive(Clone, Copy)]
+struct Shader<'a> {
+    root: &'a str,
+    defs: &'static Defs,
+    module: ShaderModule,
+}
+
+fn cull(two_sided: bool) -> PrimitiveState {
+    PrimitiveState {
+        cull_mode: (!two_sided).then_some(Face::Back),
+        ..PrimitiveState::default()
+    }
+}
+
+pub(crate) fn depth_state(write: bool, compare: CompareFunction) -> DepthStencilState {
+    DepthStencilState {
+        format: SCENE_DEPTH_FORMAT,
+        depth_write_enabled: write,
+        depth_compare: compare,
+        stencil: Default::default(),
+        bias: Default::default(),
+    }
+}
+
+/// The color pass with objects that are drawn by the entry `entry` of a material type.
+fn lit<T>(
+    shader: Shader<'_>,
+    layout: PipelineLayout,
+    two_sided: bool,
+    (skinned, compact): (bool, bool),
+    (entry, ids): (&str, bool),
+    make: &mut Make<'_, T>,
+) -> Result<T, RenderError> {
+    let targets = SceneLayouts::color_targets(ids);
+    with_vertices(skinned, compact, |name, buffers| {
+        make(
+            shader.root,
+            shader.defs,
+            &RenderPipelineDescriptor {
+                label: Some("3d lit"),
+                layout,
+                vertex: VertexState {
+                    module: shader.module,
+                    entry_point: Some(name),
+                    buffers,
+                },
+                primitive: cull(two_sided),
+                // After a prepass the nearest surface finds its own depth. Without one, the last of
+                // several surfaces in one place stays: the same one.
+                depth_stencil: Some(depth_state(true, CompareFunction::GreaterEqual)),
+                multisample: MultisampleState::default(),
+                fragment: Some(FragmentState {
+                    module: shader.module,
+                    entry_point: Some(entry),
+                    targets,
+                }),
+            },
+        )
+    })
+}
+
+/// Calls `f` with the vertex entry and the buffers of a vertex layout.
+fn with_vertices<R>(
+    skinned: bool,
+    compact: bool,
+    f: impl FnOnce(&'static str, &[VertexBufferLayout<'_>]) -> R,
+) -> R {
+    let (name, array_stride, attributes): (_, _, &[VertexAttribute]) = match (skinned, compact) {
+        (false, true) => ("vs", GpuMesh::VERTEX_STRIDE, &GpuMesh::VERTEX_ATTRIBUTES),
+        (false, false) => ("vs_wide", GpuMesh::WIDE_STRIDE, &GpuMesh::WIDE_ATTRIBUTES),
+        (true, true) => ("vs_skin", GpuMesh::SKIN_STRIDE, &GpuMesh::SKIN_ATTRIBUTES),
+        (true, false) => (
+            "vs_skin_wide",
+            GpuMesh::WIDE_SKIN_STRIDE,
+            &GpuMesh::WIDE_SKIN_ATTRIBUTES,
+        ),
+    };
+    let buffers = [VertexBufferLayout {
+        array_stride,
+        step_mode: VertexStepMode::Vertex,
+        attributes,
+    }];
+    f(name, &buffers)
+}
+
+/// The depth prepass: only what the place of a vertex needs, of the same buffers.
+fn depth<T>(
+    module: ShaderModule,
+    fades: bool,
+    layout: PipelineLayout,
+    two_sided: bool,
+    (skinned, compact): (bool, bool),
+    make: &mut Make<'_, T>,
+) -> Result<T, RenderError> {
+    with_vertices(skinned, compact, |name, buffers| {
+        let mut attributes = attributes_of(buffers);
+        attributes.retain(|a| !matches!(a.shader_location, 1 | 2));
+        let buffers = [VertexBufferLayout {
+            array_stride: buffers.first().map_or(0, |b| b.array_stride),
+            step_mode: VertexStepMode::Vertex,
+            attributes: &attributes,
+        }];
+        make(
+            "pragma::depth",
+            if fades { FADE } else { NONE },
+            &RenderPipelineDescriptor {
+                label: Some("3d depth"),
+                layout,
+                vertex: VertexState {
+                    module,
+                    entry_point: Some(name),
+                    buffers: &buffers,
+                },
+                primitive: cull(two_sided),
+                depth_stencil: Some(depth_state(true, CompareFunction::Greater)),
+                multisample: MultisampleState::default(),
+                fragment: fades.then_some(FragmentState {
+                    module,
+                    entry_point: Some("fs"),
+                    targets: &[],
+                }),
+            },
+        )
+    })
+}
+
+fn attributes_of(buffers: &[VertexBufferLayout<'_>]) -> Vec<VertexAttribute> {
+    buffers
+        .first()
+        .map_or(Vec::new(), |b| b.attributes.to_vec())
+}
+
+/// The modules that the debug views draw with.
+#[derive(Clone, Copy)]
+struct DebugModules {
+    lit: ShaderModule,
+    lit_fade: ShaderModule,
+    wire: ShaderModule,
+}
+
+/// A debug view that draws the meshes again over their depth.
+fn debug<T>(
+    (mode, entry): (DebugView, &str),
+    modules: DebugModules,
+    layouts: &Layouts,
+    two_sided: bool,
+    (skinned, compact): (bool, bool),
+    make: &mut Make<'_, T>,
+) -> Result<T, RenderError> {
+    let wire = mode == DebugView::Wireframe;
+    let additive = mode == DebugView::Overdraw;
+    let (root, module, defs) = match mode {
+        DebugView::Wireframe => ("pragma::wire", modules.wire, NONE),
+        // The variant for fades knows the levels.
+        DebugView::LodLevels => ("pragma::lit", modules.lit_fade, FADE),
+        _ => ("pragma::lit", modules.lit, NONE),
+    };
+    let mut target = ColorTargetState::from(SCENE_COLOR_FORMAT);
+    if additive {
+        target.blend = Some(BlendState {
+            color: BlendComponent {
+                src_factor: BlendFactor::One,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Add,
+            },
+            alpha: BlendComponent::REPLACE,
+        });
+    }
+    let indices = [VertexBufferLayout {
+        array_stride: 4,
+        step_mode: VertexStepMode::Vertex,
+        attributes: &[VertexAttribute {
+            format: VertexFormat::Uint32,
+            offset: 0,
+            shader_location: 0,
+        }],
+    }];
+    with_vertices(skinned, compact, |name, buffers| {
+        make(
+            root,
+            defs,
+            &RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: if wire { layouts.wire } else { layouts.lit },
+                vertex: VertexState {
+                    module,
+                    entry_point: Some(if wire { "vs" } else { name }),
+                    buffers: if wire { &indices } else { buffers },
+                },
+                primitive: cull(two_sided),
+                depth_stencil: Some(depth_state(
+                    false,
+                    if additive {
+                        CompareFunction::Always
+                    } else {
+                        CompareFunction::Equal
+                    },
+                )),
+                multisample: MultisampleState::default(),
+                fragment: Some(FragmentState {
+                    module,
+                    entry_point: Some(entry),
+                    targets: &[Some(target)],
+                }),
+            },
+        )
+    })
+}
+
+fn material_layout_entries() -> [BindGroupLayoutEntry; 3] {
+    let entry = |binding, ty| BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty,
+    };
+    [
+        entry(
+            0,
+            BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: NonZeroU64::new(MATERIAL_SIZE),
+            },
+        ),
+        entry(
+            1,
+            BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+        ),
+        entry(2, BindingType::Sampler(SamplerBindingType::Filtering)),
+    ]
+}
+
+impl Pipelines {
+    /// Compiles the built-in pipelines, with those for lighting inputs if `inputs`.
+    pub(crate) fn new(cx: &mut InitContext<'_>, inputs: bool) -> Result<Self, RenderError> {
+        cx.shaders().add_package(&crate::SHADERS)?;
+        let lit_module = cx.shader_module("pragma::lit")?;
+        let depth_module = cx.shader_module("pragma::depth")?;
+        let lit_fade = cx.shader_module_with("pragma::lit", FADE)?;
+        let depth_fade = cx.shader_module_with("pragma::depth", FADE)?;
+        let sky_module = cx.shader_module("pragma::sky")?;
+        let id_view_module = cx.shader_module("pragma::object_id_view")?;
+        let wire_module = cx.shader_module("pragma::wire")?;
+        let mut modules = vec![
+            lit_module,
+            lit_fade,
+            depth_module,
+            depth_fade,
+            sky_module,
+            id_view_module,
+            wire_module,
+        ];
+        let input_modules = if inputs {
+            let made = [
+                cx.shader_module_with("pragma::lit", INPUTS)?,
+                cx.shader_module_with("pragma::lit", FADE_INPUTS)?,
+            ];
+            modules.extend(made);
+            Some(made)
+        } else {
+            None
+        };
+        let scene = SceneLayouts::new(cx)?;
+        let (device, cache) = cx.pipeline_parts();
+        let material_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("3d material (group 2)"),
+            entries: &material_layout_entries(),
+        })?;
+        let wire_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("wire mesh"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: WIRE_BINDING,
+                    visibility: ShaderStages::VERTEX,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                },
+                BindGroupLayoutEntry {
+                    binding: WIRE_PLACE,
+                    visibility: ShaderStages::VERTEX,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(16),
+                    },
+                },
+            ],
+        })?;
+        let mut layout = |label, groups: &[BindGroupLayout]| {
+            device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: groups,
+            })
+        };
+        let lit_layout = layout(
+            "3d lit",
+            &[scene.view, scene.scene, material_layout, scene.objects],
+        )?;
+        let layouts = Layouts {
+            lit: lit_layout,
+            inputs: match scene.scene_with_inputs.filter(|_| inputs) {
+                Some(group) => layout(
+                    "3d lit with inputs",
+                    &[scene.view, group, material_layout, scene.objects],
+                )?,
+                None => lit_layout,
+            },
+            wire: layout(
+                "wire",
+                &[scene.view, scene.scene, wire_layout, scene.objects],
+            )?,
+        };
+        let sky_layout = layout("3d sky", &[scene.view, scene.scene])?;
+
+        let mut make = |root: &str, defs: &Defs, desc: &RenderPipelineDescriptor<'_>| {
+            cache.startup_with(device, root, defs, desc)
+        };
+        let modules_of = DebugModules {
+            lit: lit_module,
+            lit_fade,
+            wire: wire_module,
+        };
+        let mut diagnostic = |view: (DebugView, &str)| {
+            if view.0 == DebugView::Wireframe {
+                // One for all: it reads the vertices itself.
+                let wire = debug(view, modules_of, &layouts, false, (false, true), &mut make)?;
+                return Family::new(|_, _| Ok(wire));
+            }
+            Family::new(|skinned, compact| {
+                let of = (skinned, compact);
+                debug(view, modules_of, &layouts, false, of, &mut make)
+            })
+        };
+        let [a, b, c, d, e] = DEBUG;
+        let debug = [
+            diagnostic(a)?,
+            diagnostic(b)?,
+            diagnostic(c)?,
+            diagnostic(d)?,
+            diagnostic(e)?,
+        ];
+        let mut lit_passes = |defs, module, layout| {
+            let shader = Shader {
+                root: "pragma::lit",
+                defs,
+                module,
+            };
+            Lit::new(|entry, ids| {
+                Family::new(|skinned, compact| {
+                    let of = (skinned, compact);
+                    lit(shader, layout, false, of, (entry, ids), &mut make)
+                })
+            })
+        };
+        let lit = Fading {
+            whole: lit_passes(NONE, lit_module, layouts.lit)?,
+            fading: lit_passes(FADE, lit_fade, layouts.lit)?,
+        };
+        let inputs = match input_modules {
+            Some([whole, fading]) => Some(Fading {
+                whole: lit_passes(INPUTS, whole, layouts.inputs)?,
+                fading: lit_passes(FADE_INPUTS, fading, layouts.inputs)?,
+            }),
+            None => None,
+        };
+        let mut sky = |entry, ids| {
+            make(
+                "pragma::sky",
+                NONE,
+                &RenderPipelineDescriptor {
+                    label: Some("3d sky"),
+                    layout: sky_layout,
+                    vertex: VertexState {
+                        module: sky_module,
+                        entry_point: Some("vs"),
+                        buffers: &[],
+                    },
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: Some(depth_state(false, CompareFunction::GreaterEqual)),
+                    multisample: MultisampleState::default(),
+                    fragment: Some(FragmentState {
+                        module: sky_module,
+                        entry_point: Some(entry),
+                        targets: SceneLayouts::color_targets(ids),
+                    }),
+                },
+            )
+        };
+        let (sky, sky_ids) = (sky("fs", false)?, sky("fs_ids", true)?);
+        let mut depth_family = |module, fades| {
+            Family::new(|skinned, compact| {
+                let of = (skinned, compact);
+                depth(module, fades, layouts.lit, false, of, &mut make)
+            })
+        };
+        let depth = Fading {
+            whole: depth_family(depth_module, false)?,
+            fading: depth_family(depth_fade, true)?,
+        };
+        let id_view_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("3d object id view (group 1)"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Uint,
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            }],
+        })?;
+        let id_view_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("3d object id view"),
+            bind_group_layouts: &[scene.view, id_view_layout],
+        })?;
+        let id_view = cache.startup(
+            device,
+            "pragma::object_id_view",
+            &RenderPipelineDescriptor {
+                label: Some("3d object id view"),
+                layout: id_view_pipeline_layout,
+                vertex: VertexState {
+                    module: id_view_module,
+                    entry_point: Some("vs"),
+                    buffers: &[],
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                fragment: Some(FragmentState {
+                    module: id_view_module,
+                    entry_point: Some("fs"),
+                    targets: SceneLayouts::color_targets(false),
+                }),
+            },
+        )?;
+        for module in modules {
+            cx.release_shader_module(module)?;
+        }
+        Ok(Self {
+            depth,
+            lit,
+            inputs,
+            debug,
+            wire_layout,
+            sky,
+            sky_ids,
+            id_view,
+            id_view_layout,
+            scene,
+            material_layout,
+            layouts,
+        })
+    }
+
+    /// Registers the pipelines of a material type. Nothing is compiled.
+    pub(crate) fn register(
+        &self,
+        cx: &mut InitContext<'_>,
+        root: &str,
+        two_sided: bool,
+    ) -> Result<TypeKeys, RenderError> {
+        let with_inputs = self.inputs.is_some();
+        for (defs, needed) in [
+            (NONE, true),
+            (FADE, true),
+            (INPUTS, with_inputs),
+            (FADE_INPUTS, with_inputs),
+        ] {
+            if needed {
+                cx.shaders().check_variant(root, defs)?;
+            }
+        }
+        // A recipe has no module: any one stands for that of its root.
+        let module = cx.shader_module("pragma::depth")?;
+        let (_, cache) = cx.pipeline_parts();
+        let mut make = |root: &str, defs: &Defs, desc: &RenderPipelineDescriptor<'_>| {
+            cache.register(root, defs, desc)
+        };
+        let keys = Family::new(|skinned, compact| {
+            let of = (skinned, compact);
+            let mut passes = |defs, layout| {
+                let shader = Shader { root, defs, module };
+                Lit::new(|entry, ids| lit(shader, layout, two_sided, of, (entry, ids), &mut make))
+            };
+            Ok(TypePasses {
+                lit: Fading {
+                    whole: passes(NONE, self.layouts.lit)?,
+                    fading: passes(FADE, self.layouts.lit)?,
+                },
+                inputs: if with_inputs {
+                    Some(Fading {
+                        whole: passes(INPUTS, self.layouts.inputs)?,
+                        fading: passes(FADE_INPUTS, self.layouts.inputs)?,
+                    })
+                } else {
+                    None
+                },
+                sided: if two_sided {
+                    let mut place =
+                        |fades| depth(module, fades, self.layouts.lit, true, of, &mut make);
+                    let depth = Fading {
+                        whole: place(false)?,
+                        fading: place(true)?,
+                    };
+                    let modules = DebugModules {
+                        lit: module,
+                        lit_fade: module,
+                        wire: module,
+                    };
+                    let mut view = |view| debug(view, modules, &self.layouts, true, of, &mut make);
+                    let [a, b, c, d, e] = DEBUG;
+                    Some(Sided {
+                        depth,
+                        debug: [view(a)?, view(b)?, view(c)?, view(d)?, view(e)?],
+                    })
+                } else {
+                    None
+                },
+            })
+        });
+        cx.release_shader_module(module)?;
+        keys
+    }
+
+    /// The pipelines as they are after hot reloads.
+    pub(crate) fn current(mut self, cx: &PrepareContext<'_>) -> Self {
+        let lit = self.lit.each().into_iter();
+        let inputs = self.inputs.iter_mut().flat_map(Fading::each);
+        let families = lit
+            .chain(inputs)
+            .flat_map(Lit::each)
+            .chain(self.depth.each())
+            .chain(&mut self.debug);
+        for handle in families.flat_map(Family::each).chain([
+            &mut self.sky,
+            &mut self.sky_ids,
+            &mut self.id_view,
+        ]) {
+            *handle = cx.current_pipeline(*handle);
+        }
+        self
+    }
+}
+
+/// The color targets of the scene, with and without object ids.
+pub(crate) static COLOR: [Option<ColorTargetState>; 1] = [Some(target(SCENE_COLOR_FORMAT))];
+pub(crate) static COLOR_IDS: [Option<ColorTargetState>; 2] = [
+    Some(target(SCENE_COLOR_FORMAT)),
+    Some(target(OBJECT_ID_FORMAT)),
+];
+
+const fn target(format: pragma_renderer_core::pragma_rhi::TextureFormat) -> ColorTargetState {
+    ColorTargetState {
+        format,
+        blend: None,
+        write_mask: pragma_renderer_core::pragma_rhi::ColorWrites::ALL,
+    }
+}

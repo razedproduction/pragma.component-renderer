@@ -1,0 +1,462 @@
+//! Geometry from outside (DECISIONS.md #99): what draws into the passes of the scene, and the meshes of
+//! `Scene3d`, which are drawn the same way.
+
+use pragma_renderer_core::pragma_rhi::RenderPass;
+use pragma_renderer_core::{
+    BuildStage, ColorLoad, Criticality, DepthLoad, DrawState, ExtractContext, GraphBindGroup,
+    InitContext, PassContext, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder,
+    RenderSettings, SceneColor, SceneDepth, SceneObjectIds, ViewDesc, ViewIndex,
+};
+
+use crate::data::{SceneData, SceneLayouts, SceneSlot, SceneView};
+use crate::inputs::{InputBindings, ViewInputs};
+
+/// What a [`GeometryPass`] is for. More kinds will come, for shadow maps and motion vectors: draw
+/// nothing in one you do not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GeometryPassKind {
+    /// Only depth, cleared before, with [`CompareFunction::Greater`] and no color target. In views
+    /// that have a prepass; what it draws must be the same surface as in the color pass.
+    ///
+    /// A fragment shader that writes its own depth writes it a little farther here than in the color
+    /// pass, for example times `0.99999`: two pipelines may round differently, and the color pass
+    /// keeps what is as near or nearer.
+    ///
+    /// [`CompareFunction::Greater`]: pragma_renderer_core::pragma_rhi::CompareFunction::Greater
+    Depth,
+    /// The lit surface: the targets of [`SceneLayouts::color_targets`], and depth with
+    /// [`CompareFunction::GreaterEqual`] that is written.
+    ///
+    /// [`CompareFunction::GreaterEqual`]: pragma_renderer_core::pragma_rhi::CompareFunction::GreaterEqual
+    Color,
+}
+
+/// One pass of one view, as [`SceneGeometry::draw`] gets it. The groups 0 (view), 1 (scene) and 3
+/// (objects and tables) of [`SceneLayouts`] are bound; the pipeline and group 2 are the provider's.
+#[derive(Debug)]
+pub struct GeometryPass<'a> {
+    context: &'a PassContext<'a>,
+    state: DrawState<'a>,
+    kind: GeometryPassKind,
+    view: SceneView,
+    object_ids: bool,
+    inputs: bool,
+}
+
+impl<'a> GeometryPass<'a> {
+    /// What the pass is for.
+    #[must_use]
+    pub const fn kind(&self) -> GeometryPassKind {
+        self.kind
+    }
+
+    /// The view, with its lights.
+    #[must_use]
+    pub const fn view(&self) -> SceneView {
+        self.view
+    }
+
+    /// Whether the pass has the target for object ids: the second color target, `R32Uint`.
+    #[must_use]
+    pub const fn object_ids(&self) -> bool {
+        self.object_ids
+    }
+
+    /// Whether group 1 is that of [`SceneLayouts::scene_with_inputs`]: draw with the shader that was
+    /// compiled with `INPUTS`. Only for a provider that says so in
+    /// [`SceneGeometry::LIGHTING_INPUTS`].
+    #[must_use]
+    pub const fn lighting_inputs(&self) -> bool {
+        self.inputs
+    }
+
+    /// The frame's data and the ring.
+    #[must_use]
+    pub const fn context(&self) -> &'a PassContext<'a> {
+        self.context
+    }
+
+    /// Sets pipelines, groups and buffers, without repeating what is set already.
+    pub const fn state(&mut self) -> &mut DrawState<'a> {
+        &mut self.state
+    }
+}
+
+/// Something that is drawn in the scene next to its meshes: voxels, shapes that are marched through,
+/// terrain, water. Its surfaces hide meshes and are hidden by them, get the scene's light with
+/// `shade_surface` of `pragma.shading`, are picked and outlined by the object ids they write, and are
+/// seen by lighting inputs through their depth.
+///
+/// Give it to the renderer in a [`GeometryFeature`], after `Scene3d`.
+///
+/// Take the projection from `pragma.view` and nothing from cameras: it may be perspective or
+/// orthographic, and the view of a shadow map later. All of `draw` is resolved when it is compiled,
+/// and it is called once per pass: loop over your own things in there.
+///
+/// ```
+/// use pragma_renderer_3d::{GeometryFeature, GeometryPass, GeometryPassKind, SceneGeometry, SceneLayouts};
+/// use pragma_renderer_core::pragma_rhi::{RenderPass, RenderPipeline};
+/// use pragma_renderer_core::{InitContext, PrepareContext, RenderError, RenderFeature};
+///
+/// #[derive(Default)]
+/// struct Blocks {
+///     pipelines: Vec<RenderPipeline>,
+/// }
+///
+/// /// What `prepare` leaves for the passes.
+/// #[derive(Default)]
+/// struct BlockDraws {
+///     pipelines: Vec<RenderPipeline>,
+///     count: u32,
+/// }
+///
+/// impl SceneGeometry for Blocks {
+///     type Draws = BlockDraws;
+///     const NAME: &'static str = "blocks";
+///
+///     fn init(&mut self, _cx: &mut InitContext<'_>, _layouts: &SceneLayouts) -> Result<(), RenderError> {
+///         // Compile a pipeline for depth, one for color, and one for color with object ids.
+///         self.pipelines.clear();
+///         Ok(())
+///     }
+///
+///     fn prepare(&mut self, _cx: &mut PrepareContext<'_>, draws: &mut BlockDraws) -> Result<(), RenderError> {
+///         draws.pipelines.clone_from(&self.pipelines);
+///         draws.count = 0;
+///         Ok(())
+///     }
+///
+///     fn draw(draws: &BlockDraws, pass: &mut GeometryPass<'_>, rp: &mut RenderPass<'_>) -> Result<(), RenderError> {
+///         let at = match (pass.kind(), pass.object_ids()) {
+///             (GeometryPassKind::Depth, _) => 0,
+///             (GeometryPassKind::Color, false) => 1,
+///             (GeometryPassKind::Color, true) => 2,
+///             _ => return Ok(()),
+///         };
+///         if let Some(&pipeline) = draws.pipelines.get(at) {
+///             pass.state().pipeline(rp, pipeline);
+///             rp.draw(0..36, 0..draws.count);
+///         }
+///         Ok(())
+///     }
+/// }
+///
+/// let feature = GeometryFeature::new(Blocks::default());
+/// assert_eq!(feature.name(), "blocks");
+/// ```
+pub trait SceneGeometry: Send + 'static {
+    /// What the passes read. It is kept from frame to frame, with its memory.
+    type Draws: Default + Send + Sync + 'static;
+
+    /// The feature's name, in warnings and profiles.
+    const NAME: &'static str;
+
+    /// Whether [`draw`](Self::draw) has pipelines for [`SceneLayouts::scene_with_inputs`]. Without,
+    /// its surfaces get the built-in ambient light also where a view has lighting inputs.
+    const LIGHTING_INPUTS: bool = false;
+
+    /// Makes pipelines and whatever else lives on the device: again after a lost device, which took
+    /// all of it along.
+    ///
+    /// # Errors
+    ///
+    /// Any [`RenderError`]: the feature is then left out.
+    fn init(&mut self, cx: &mut InitContext<'_>, layouts: &SceneLayouts)
+    -> Result<(), RenderError>;
+
+    /// Takes over the commands of the frame, as [`RenderFeature::extract`].
+    ///
+    /// # Errors
+    ///
+    /// Any [`RenderError`]: the feature is then left out.
+    fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
+        let _ = cx;
+        Ok(())
+    }
+
+    /// Brings the device up to date and says in `draws` what the passes draw. The views and
+    /// [`SceneData`] of the frame are there.
+    ///
+    /// # Errors
+    ///
+    /// Any [`RenderError`]: the feature is then left out.
+    fn prepare(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        draws: &mut Self::Draws,
+    ) -> Result<(), RenderError>;
+
+    /// Draws everything in one pass of one view.
+    ///
+    /// # Errors
+    ///
+    /// Any [`RenderError`]: the frame is not shown, and the feature is left out of the next ones.
+    fn draw(
+        draws: &Self::Draws,
+        pass: &mut GeometryPass<'_>,
+        rp: &mut RenderPass<'_>,
+    ) -> Result<(), RenderError>;
+}
+
+/// The meshes of the scene. `Scene3d` itself has the rest of the feature.
+#[derive(Debug)]
+pub(crate) struct Meshes;
+
+impl SceneGeometry for Meshes {
+    type Draws = SceneData;
+    const NAME: &'static str = "meshes";
+    const LIGHTING_INPUTS: bool = true;
+
+    fn init(&mut self, _: &mut InitContext<'_>, _: &SceneLayouts) -> Result<(), RenderError> {
+        Ok(())
+    }
+
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+        _: &mut Self::Draws,
+    ) -> Result<(), RenderError> {
+        Ok(())
+    }
+
+    fn draw(
+        scene: &SceneData,
+        pass: &mut GeometryPass<'_>,
+        rp: &mut RenderPass<'_>,
+    ) -> Result<(), RenderError> {
+        let pipelines = scene.pipelines()?;
+        let (view, state) = (pass.view.draws, &mut pass.state);
+        match pass.kind {
+            GeometryPassKind::Depth => {
+                for (i, draw) in scene.draws(&view).enumerate() {
+                    if i == 0 {
+                        // The layout has materials, which nothing here reads: any will do.
+                        state.bind_group(rp, 2, draw.batch.group, &[]);
+                    }
+                    let own = scene.passes(&draw).and_then(|own| own.sided.as_ref());
+                    let pipeline = match own {
+                        Some(sided) => sided.depth.pick(draw.fading),
+                        None => draw.pipeline(&pipelines.depth.pick(draw.fading)),
+                    };
+                    state.pipeline(rp, pipeline);
+                    draw.draw(rp, state);
+                }
+            }
+            GeometryPassKind::Color => {
+                let lights = view.lights != 0;
+                let built_in = match pipelines.inputs {
+                    Some(inputs) if pass.inputs => inputs,
+                    _ => pipelines.lit,
+                };
+                let whole = built_in.whole.pick(pass.object_ids, lights);
+                let fading = built_in.fading.pick(pass.object_ids, lights);
+                for draw in scene.draws(&view) {
+                    let pipeline = match scene.passes(&draw) {
+                        Some(own) => {
+                            let own = match &own.inputs {
+                                Some(inputs) if pass.inputs => inputs,
+                                _ => &own.lit,
+                            };
+                            own.pick(draw.fading).pick(pass.object_ids, lights)
+                        }
+                        None => draw.pipeline(if draw.fading { &fading } else { &whole }),
+                    };
+                    state.pipeline(rp, pipeline);
+                    state.bind_group(rp, 2, draw.batch.group, &[]);
+                    draw.draw(rp, state);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Binds what every pass over the scene has and lets `G` draw. Its state, to go on with.
+pub(crate) fn draw_geometry<'a, G: SceneGeometry>(
+    draws: &G::Draws,
+    context: &'a PassContext<'a>,
+    rp: &mut RenderPass<'_>,
+    view: SceneView,
+    kind: GeometryPassKind,
+    object_ids: bool,
+    inputs: Option<GraphBindGroup>,
+) -> Result<DrawState<'a>, RenderError> {
+    let mut state = DrawState::new(context);
+    let (group, offset) = context.view_bind_group();
+    state.bind_group(rp, 0, group, &[offset]);
+    let (group, offset) = view.bind_group();
+    let group = match inputs {
+        Some(inputs) => context.bind_group(inputs)?,
+        None => group,
+    };
+    state.bind_group(rp, 1, group, &[offset]);
+    state.bind_group(rp, 3, context.instance_bind_group(), &[0]);
+    let mut pass = GeometryPass {
+        context,
+        state,
+        kind,
+        view,
+        object_ids,
+        inputs: inputs.is_some(),
+    };
+    G::draw(draws, &mut pass, rp)?;
+    Ok(pass.state)
+}
+
+/// Draws a [`SceneGeometry`] into the scene, as an optional feature: when it fails, the scene goes on
+/// without it. List it after `Scene3d`.
+#[derive(Debug)]
+pub struct GeometryFeature<G> {
+    geometry: G,
+    /// Of this frame, for the lighting inputs.
+    scene: Option<(SceneSlot, Option<InputBindings>)>,
+    /// The views that have the scene.
+    views: Vec<ViewIndex>,
+}
+
+/// The draws of `G` in the frame table: a type of its own for each provider.
+struct Kept<G: SceneGeometry>(G::Draws);
+
+impl<G: SceneGeometry> Default for Kept<G> {
+    fn default() -> Self {
+        Self(G::Draws::default())
+    }
+}
+
+impl<G: SceneGeometry> GeometryFeature<G> {
+    /// The feature that draws `geometry`.
+    #[must_use]
+    pub const fn new(geometry: G) -> Self {
+        Self {
+            geometry,
+            scene: None,
+            views: Vec::new(),
+        }
+    }
+
+    /// What it draws, as it was given.
+    #[must_use]
+    pub const fn geometry(&self) -> &G {
+        &self.geometry
+    }
+}
+
+impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
+    fn name(&self) -> &'static str {
+        G::NAME
+    }
+
+    fn criticality(&self) -> Criticality {
+        Criticality::Optional
+    }
+
+    fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        self.scene = None;
+        // What imports the modules of the scene needs them.
+        cx.shaders().add_package(&crate::SHADERS)?;
+        let layouts = SceneLayouts::new(cx)?;
+        self.geometry.init(cx, &layouts)
+    }
+
+    fn validate_settings(&self, _: &RenderSettings) -> Result<(), RenderError> {
+        Ok(())
+    }
+
+    fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
+        self.geometry.extract(cx)
+    }
+
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.views.clear();
+        let Some(scene) = cx.table().get::<SceneData>() else {
+            return Err(RenderError::invalid(
+                "scene geometry",
+                "its feature must come after `Scene3d`",
+            ));
+        };
+        self.scene = scene.scene.map(|slot| (slot, scene.inputs));
+        self.views.extend(scene.views().map(|view| view.index()));
+        let mut draws = cx.table().take::<Kept<G>>();
+        let prepared = self.geometry.prepare(cx, &mut draws.0);
+        cx.table().put(draws);
+        prepared
+    }
+
+    fn build_stage(
+        &self,
+        stage: BuildStage,
+        graph: &mut RenderGraphBuilder,
+        view: &ViewDesc,
+    ) -> Result<(), RenderError> {
+        let index = view.index();
+        if !self.views.contains(&index) {
+            return Ok(());
+        }
+        match stage {
+            BuildStage::Depth => {
+                let Some(depth) = graph.written_slot::<SceneDepth>() else {
+                    return Ok(());
+                };
+                let mut pass = graph.raster_pass(G::NAME);
+                let depth = pass.write_depth(depth, DepthLoad::Load);
+                pass.record(move |cx, rp| {
+                    record::<G>(cx, rp, index, GeometryPassKind::Depth, false, None)
+                });
+                graph.set_slot::<SceneDepth>(depth);
+            }
+            BuildStage::Opaque => {
+                let (Some(color), Some(depth)) = (
+                    graph.written_slot::<SceneColor>(),
+                    graph.written_slot::<SceneDepth>(),
+                ) else {
+                    return Ok(());
+                };
+                let ids = graph.written_slot::<SceneObjectIds>();
+                let inputs = if G::LIGHTING_INPUTS {
+                    ViewInputs::find(graph)
+                } else {
+                    None
+                };
+                let mut pass = graph.raster_pass(G::NAME);
+                let group = match (inputs, self.scene) {
+                    (Some(inputs), Some((scene, Some(bindings)))) => {
+                        Some(bindings.bind(&mut pass, scene.buffer, &inputs))
+                    }
+                    _ => None,
+                };
+                let color = pass.write_color(color, ColorLoad::Load);
+                let ids = ids.map(|ids| pass.write_color(ids, ColorLoad::Load));
+                let depth = pass.write_depth(depth, DepthLoad::Load);
+                let with_ids = ids.is_some();
+                pass.record(move |cx, rp| {
+                    record::<G>(cx, rp, index, GeometryPassKind::Color, with_ids, group)
+                });
+                graph.set_slot::<SceneColor>(color);
+                graph.set_slot::<SceneDepth>(depth);
+                if let Some(ids) = ids {
+                    graph.set_slot::<SceneObjectIds>(ids);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn build(&self, _: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+        Ok(())
+    }
+}
+
+fn record<G: SceneGeometry>(
+    cx: &PassContext<'_>,
+    rp: &mut RenderPass<'_>,
+    index: ViewIndex,
+    kind: GeometryPassKind,
+    object_ids: bool,
+    inputs: Option<GraphBindGroup>,
+) -> Result<(), RenderError> {
+    let view = cx.data::<SceneData>()?.require(index)?;
+    let draws = &cx.data::<Kept<G>>()?.0;
+    draw_geometry::<G>(draws, cx, rp, view, kind, object_ids, inputs).map(drop)
+}

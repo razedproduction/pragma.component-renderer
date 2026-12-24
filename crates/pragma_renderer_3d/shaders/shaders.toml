@@ -1,10 +1,21 @@
 # The 3D path's shaders: every file with an entry point (tools/shaders.py).
 crates = ["pragma_renderer_core"]
+# The entry points that every material type includes.
+includes = ["pragma::material_entries"]
 
 # Objects between two levels of detail (DECISIONS.md #95).
 [[variant]]
 root = "pragma::lit"
 defs = { FADE = true }
+
+# Views with lighting inputs (DECISIONS.md #98).
+[[variant]]
+root = "pragma::lit"
+defs = { INPUTS = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { FADE = true, INPUTS = true }
 
 [[variant]]
 root = "pragma::depth"

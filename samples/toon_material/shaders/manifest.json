@@ -1,0 +1,304 @@
+{
+  "compiler": {
+    "name": "slangc",
+    "version": "2026.24.2"
+  },
+  "arguments": [
+    "-target",
+    "spirv",
+    "-profile",
+    "spirv_1_5",
+    "-fvk-use-entrypoint-name",
+    "-warnings-as-errors",
+    "all"
+  ],
+  "modules": [
+    {
+      "name": "pragma::draw3d",
+      "sha256": "5a605e89d880d4d68a1881a5496333661bfd2288a3a3385e299d617ff69dc264"
+    },
+    {
+      "name": "pragma::lights",
+      "sha256": "2d992ccb2d3af46702e80cd08aa8b1ecec023bf5dd25a6ed8ee6a6fe44132cfe"
+    },
+    {
+      "name": "pragma::material",
+      "sha256": "da970ab14d932dcf77689f27f3bb682280334911e5d18e81169cb74022ded671"
+    },
+    {
+      "name": "pragma::material_entries",
+      "sha256": "7e52490b4f4a56b1f30c59e28a372acb353252183e54a6a8373bcdf6960e2a4f"
+    },
+    {
+      "name": "pragma::materials",
+      "sha256": "f09c9188caae772632a5df6fe285ec54de4d271c5d3852cc73f975d4a64fa6f8"
+    },
+    {
+      "name": "pragma::scene3d",
+      "sha256": "8c8a6a46bb0aea4b1f5a5459380de7f6f09c30542443da7ac2c70b4216af815f"
+    },
+    {
+      "name": "pragma::shading",
+      "sha256": "6348ea3beaa5aa4ebf8d3fef85c37bce8f304bddd479f79c14edf778c58accde"
+    },
+    {
+      "name": "pragma::view",
+      "sha256": "b0e16209d4ee88815b56ad7128a0d47cda3acdec86f5f0d0829be471f2eb50cf"
+    },
+    {
+      "name": "toon::cel",
+      "path": "toon/cel.slang",
+      "sha256": "a47bd7540c5a3961316c48b1c7e189f671608121ac867dde15fe78b3d509196d"
+    },
+    {
+      "name": "toon::sheet",
+      "path": "toon/sheet.slang",
+      "sha256": "ab1097363f108b6be70f5169451931a8d12bdad17ffc69802db0f06c2847b3cc"
+    },
+    {
+      "name": "toon::solid",
+      "path": "toon/solid.slang",
+      "sha256": "da18d876570884d73d4a94e1509ecbf95d6385449681410c236c731bfedaf8f7"
+    }
+  ],
+  "variants": [
+    {
+      "root": "toon::sheet",
+      "defs": {},
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::sheet"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.sheet.spv",
+      "sha256": "65e5a420c5e14e424f27233d4f0a5dafea8740282745447bd42659415b97e54b"
+    },
+    {
+      "root": "toon::solid",
+      "defs": {},
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.solid.spv",
+      "sha256": "b8fd2a6df309af9731b6d5bdc4602e5ef0d9dd848282b6c2b32e148a9f90d1cf"
+    },
+    {
+      "root": "toon::solid",
+      "defs": {
+        "FADE": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.solid-FADE_1.spv",
+      "sha256": "fbd73f8b7c87d170ecb815f78f49357e0ac8b534bf6738074a0bd49f2dc1f08d"
+    },
+    {
+      "root": "toon::solid",
+      "defs": {
+        "INPUTS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.solid-INPUTS_1.spv",
+      "sha256": "44899c8abb5396fe2252646f15df58447da3bce7fee5fcae8a5e557e8f3bc8ff"
+    },
+    {
+      "root": "toon::solid",
+      "defs": {
+        "FADE": true,
+        "INPUTS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.solid-FADE_1-INPUTS_1.spv",
+      "sha256": "7808fde7fbc131f6b0330eadf2c6dc4cd9557666aa905966509824077635f02a"
+    },
+    {
+      "root": "toon::sheet",
+      "defs": {
+        "FADE": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::sheet"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.sheet-FADE_1.spv",
+      "sha256": "a7952a3aa6a366765933321f147446954a6c42b8f58c98f90ad7ba181059f72f"
+    },
+    {
+      "root": "toon::sheet",
+      "defs": {
+        "INPUTS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::sheet"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.sheet-INPUTS_1.spv",
+      "sha256": "89f68ef6df92e61c5bac9fff13c354ab20466c9a3768080b0f32e6709877f0ab"
+    },
+    {
+      "root": "toon::sheet",
+      "defs": {
+        "FADE": true,
+        "INPUTS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::sheet"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.sheet-FADE_1-INPUTS_1.spv",
+      "sha256": "3bd53f7e1ef83aa18f829c293ed9150de9be59ce83312b6b46378ad5c5f8ff9d"
+    }
+  ]
+}

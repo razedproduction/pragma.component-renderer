@@ -1,0 +1,113 @@
+/// All light that reaches a surface, as the built-in material sees it: the directional light, the
+/// ambient light with the lighting inputs of the view (DECISIONS.md #98), the point and spot lights.
+/// For material types, and for geometry with shaders of its own.
+///
+/// Compile a shader that imports this once more with the definition INPUTS, for views that have
+/// lighting inputs: group 1 then has their textures after the scene uniform.
+///
+/// Part of the stable interface (docs/shaders.md).
+module pragma_shading;
+
+import pragma.draw3d;
+import pragma.lights;
+import pragma.scene3d;
+import pragma.view;
+
+#ifndef INPUTS
+#define INPUTS 0
+#endif
+
+#if INPUTS
+// `LightingInput` in `inputs.rs` is the Rust side. What nobody set is one texel that changes nothing.
+[[vk::binding(1, 1)]] Texture2D<float4> indirect_diffuse;
+[[vk::binding(2, 1)]] Texture2D<float4> reflections;
+[[vk::binding(3, 1)]] Texture2D<float4> ambient_occlusion;
+[[vk::binding(4, 1)]] Texture2D<float4> sun_shadow;
+// Nearest, clamped: a texture of any size answers for any pixel.
+[[vk::binding(5, 1)]] SamplerState input_sampler;
+
+float4 input_at(Texture2D<float4> input, float2 pixel)
+{
+    return input.SampleLevel(input_sampler, pixel / view.viewport.zw, 0.0);
+}
+#endif
+
+/// Whether the scene has a directional light.
+public bool has_sun()
+{
+    return scene.light_direction.w > 0.5;
+}
+
+/// The directional light at `pixel`, the xy of `SV_Position`: with the shadow of the lighting input.
+/// Only where `has_sun`.
+public LocalLight sun_light(float2 pixel)
+{
+    LocalLight o;
+    o.direction = normalize(-scene.light_direction.xyz);
+    o.illuminance = scene.light_illuminance.rgb;
+#if INPUTS
+    o.illuminance *= input_at(sun_shadow, pixel).r;
+#endif
+    return o;
+}
+
+// The radiance of the built-in sky and ground around a normal: half and half at the horizon.
+float3 hemisphere(float3 normal)
+{
+    return lerp(scene.sky_ground.rgb, scene.sky_zenith.rgb, normal.y * 0.5 + 0.5);
+}
+
+/// The mean radiance around a normal, in nits, weighted by the cosine: a white diffuse surface shows
+/// it as it is. From the lighting input where that knows it, else from the built-in sky.
+public float3 ambient_radiance(float3 normal, float2 pixel)
+{
+#if INPUTS
+    float4 indirect = input_at(indirect_diffuse, pixel);
+    return lerp(hemisphere(normal), indirect.rgb, indirect.a) * input_at(ambient_occlusion, pixel).r;
+#else
+    return hemisphere(normal);
+#endif
+}
+
+/// What the surface sends to the camera of ambient light, in nits.
+public float3 ambient_light(Surface s, float2 pixel)
+{
+#if INPUTS
+    float3 around = hemisphere(s.normal);
+    float4 indirect = input_at(indirect_diffuse, pixel);
+    float4 mirrored = input_at(reflections, pixel);
+    // The built-in sky has no direction to reflect; an input has, so it gets the Fresnel term.
+    float grazing = pow(1.0 - saturate(dot(s.normal, s.view)), 5.0);
+    float3 fresnel = s.f0 + (max(float3(1.0 - s.roughness), s.f0) - s.f0) * grazing;
+    float3 diffuse = lerp(around, indirect.rgb, indirect.a) * s.diffuse;
+    float3 specular =
+        lerp(around * (s.f0 * (1.0 - s.roughness) * 0.5), mirrored.rgb * fresnel, mirrored.a);
+    return (diffuse + specular) * input_at(ambient_occlusion, pixel).r;
+#else
+    return hemisphere(s.normal) * (s.diffuse + s.f0 * (1.0 - s.roughness) * 0.5);
+#endif
+}
+
+/// What the surface sends to the camera without the point and spot lights: of the sun, of the ambient
+/// light and of its own.
+public float3 far_light(Surface s, Material m, float2 pixel)
+{
+    float3 color = float3(0.0);
+    if (has_sun())
+    {
+        LocalLight sun = sun_light(pixel);
+        color = direct_light(s, sun.direction, sun.illuminance);
+    }
+    return color + (ambient_light(s, pixel) + m.emissive);
+}
+
+/// The color of a surface with the built-in material model, in nits, with everything that lights it.
+public float3 shade_surface(Surface s, Material m, float2 pixel)
+{
+    if (m.unlit)
+    {
+        return display_referred(m.base_color.rgb);
+    }
+    // The largest number of the target: next to a lamp there is more light.
+    return min(far_light(s, m, pixel) + local_lights(s, pixel), 65504.0);
+}

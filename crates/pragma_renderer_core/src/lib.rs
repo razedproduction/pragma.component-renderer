@@ -102,7 +102,8 @@ pub use cull::{
 pub use draw_state::DrawState;
 pub use error::RenderError;
 pub use feature::{
-    Criticality, ExtractContext, InitContext, OverlayTarget, PrepareContext, RenderFeature,
+    BuildStage, Criticality, ExtractContext, InitContext, OverlayTarget, PrepareContext,
+    RenderFeature,
 };
 pub use frame::{
     FrameCounters, FrameInput, FrameOutcome, FrameReport, MAX_WARNINGS, ProfileScope, ProfileSink,

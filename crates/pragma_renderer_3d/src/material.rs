@@ -11,6 +11,8 @@ use pragma_renderer_core::{
     TextureId,
 };
 
+use crate::material_type::MaterialShading;
+
 /// The size of a material's values.
 pub(crate) const MATERIAL_SIZE: u64 = 48;
 
@@ -36,6 +38,10 @@ struct Entry {
     users: u32,
     /// Its index in the buffer.
     slot: u32,
+    /// The type it is drawn with, 0 for the built-in one, and the slot of its parameters among the
+    /// objects.
+    kind: u32,
+    parameters: Option<u32>,
     revision: u64,
     set: TextureSet,
 }
@@ -58,6 +64,17 @@ pub(crate) struct Materials {
     seen: (u64, u64),
     /// A set may need another bind group.
     pending: bool,
+    /// The materials with a type of their own, whether an object uses them or not.
+    shadings: HashMap<MaterialId, Shading>,
+    /// Those whose shading is another one, or none.
+    reshaded: Vec<MaterialId>,
+}
+
+#[derive(Debug)]
+struct Shading {
+    of: MaterialShading,
+    /// Whether the material was there: then it goes with it.
+    known: bool,
 }
 
 impl Materials {
@@ -89,7 +106,22 @@ impl Materials {
                 .insert(ResidentBuffer::new("3d materials", MATERIAL_SIZE as u32)?),
         };
         let limits = *cx.device().limits();
-        let slot = values.insert(&material_bytes(&asset.desc), &limits)?;
+        let (kind, parameters) = match self.shadings.get(&material) {
+            Some(shading) => {
+                let slot = cx.objects().insert(&shading.of.bytes(), &limits)?;
+                (shading.of.kind.order(), Some(slot))
+            }
+            None => (0, None),
+        };
+        let slot = match values.insert(&material_bytes(&asset.desc, parameters), &limits) {
+            Ok(slot) => slot,
+            Err(error) => {
+                if let Some(slot) = parameters {
+                    cx.objects().remove(slot);
+                }
+                return Err(error);
+            }
+        };
         let set = TextureSet::of(&asset.desc);
         self.join(set);
         self.entries.insert(
@@ -97,6 +129,8 @@ impl Materials {
             Entry {
                 users: 1,
                 slot,
+                kind,
+                parameters,
                 revision: asset.revision,
                 set,
             },
@@ -116,8 +150,72 @@ impl Materials {
             if let Some(values) = &mut self.values {
                 values.remove(entry.slot);
             }
+            if let Some(slot) = entry.parameters {
+                cx.objects().remove(slot);
+            }
             self.part(cx, entry.set);
         }
+    }
+
+    /// Gives `material` a type of its own, or takes it away. [`refresh`](Self::refresh) does the rest.
+    pub(crate) fn shade(
+        &mut self,
+        material: MaterialId,
+        shading: Option<MaterialShading>,
+    ) -> Result<(), RenderError> {
+        let oom = |_| RenderError::out_of_memory(size_of::<Shading>());
+        self.reshaded.try_reserve(1).map_err(oom)?;
+        match shading {
+            Some(of) => {
+                self.shadings.try_reserve(1).map_err(oom)?;
+                let known = false;
+                self.shadings.insert(material, Shading { of, known });
+            }
+            None => {
+                self.shadings.remove(&material);
+            }
+        }
+        self.reshaded.push(material);
+        Ok(())
+    }
+
+    /// Takes over changed shadings; `moved` gets the materials that have another type now.
+    fn reshade(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        moved: &mut Vec<MaterialId>,
+    ) -> Result<(), RenderError> {
+        for material in self.reshaded.drain(..) {
+            let Some(entry) = self.entries.get_mut(&material) else {
+                continue;
+            };
+            let shading = self.shadings.get(&material).map(|shading| &shading.of);
+            let kind = shading.map_or(0, |shading| shading.kind.order());
+            let had = entry.parameters;
+            match (shading, had) {
+                (Some(shading), Some(slot)) => cx.objects().write(slot, 0, &shading.bytes()),
+                (Some(shading), None) => {
+                    let limits = *cx.device().limits();
+                    entry.parameters = Some(cx.objects().insert(&shading.bytes(), &limits)?);
+                }
+                (None, Some(slot)) => {
+                    cx.objects().remove(slot);
+                    entry.parameters = None;
+                }
+                (None, None) => {}
+            }
+            if entry.parameters != had
+                && let Some(values) = &mut self.values
+                && let Some(asset) = cx.assets().material(material)
+            {
+                let bytes = material_bytes(&asset.desc, entry.parameters);
+                values.write(entry.slot, 0, &bytes);
+            }
+            if std::mem::replace(&mut entry.kind, kind) != kind {
+                moved.push(material);
+            }
+        }
+        Ok(())
     }
 
     fn join(&mut self, set: TextureSet) {
@@ -143,13 +241,31 @@ impl Materials {
 
     /// Takes over changed materials. `moved` gets those whose objects must be looked at again: the
     /// material is gone or has other textures.
-    pub(crate) fn refresh(&mut self, cx: &mut PrepareContext<'_>, moved: &mut Vec<MaterialId>) {
+    ///
+    /// # Errors
+    ///
+    /// The objects have no room for the parameters of a type.
+    pub(crate) fn refresh(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        moved: &mut Vec<MaterialId>,
+    ) -> Result<(), RenderError> {
+        let shaded = !self.reshaded.is_empty();
+        let reshaded = self.reshade(cx, moved);
         let changes = cx.assets().changes();
         let (materials, textures) =
             std::mem::replace(&mut self.seen, (changes.materials, changes.textures));
         self.pending |= textures != changes.textures;
+        if shaded || materials != changes.materials {
+            self.shadings.retain(|&id, shading| {
+                let there = cx.assets().material(id).is_some();
+                let gone = shading.known && !there;
+                shading.known = there;
+                !gone
+            });
+        }
         if materials == changes.materials {
-            return;
+            return reshaded;
         }
         let mut sets = Vec::new();
         for (&id, entry) in &mut self.entries {
@@ -163,7 +279,8 @@ impl Materials {
             }
             entry.revision = asset.revision;
             if let Some(values) = &mut self.values {
-                values.write(entry.slot, 0, &material_bytes(&asset.desc));
+                let bytes = material_bytes(&asset.desc, entry.parameters);
+                values.write(entry.slot, 0, &bytes);
             }
             let set = TextureSet::of(&asset.desc);
             if set != entry.set {
@@ -175,6 +292,7 @@ impl Materials {
             self.join(new);
             self.part(cx, old);
         }
+        reshaded
     }
 
     /// Uploads what changed and makes the bind groups that are missing. Whether one is another one
@@ -245,9 +363,10 @@ impl Materials {
         self.values.as_ref().map_or(0, ResidentBuffer::removals)
     }
 
-    /// The textures of a material that is held.
-    pub(crate) fn set(&self, material: MaterialId) -> Option<TextureSet> {
-        self.entries.get(&material).map(|entry| entry.set)
+    /// The type and the textures of a material that is held.
+    pub(crate) fn set(&self, material: MaterialId) -> Option<(u32, TextureSet)> {
+        let entry = self.entries.get(&material)?;
+        Some((entry.kind, entry.set))
     }
 
     pub(crate) fn group(&self, set: TextureSet) -> Option<BindGroup> {
@@ -255,8 +374,11 @@ impl Materials {
     }
 }
 
-/// The bytes of `MaterialData` in `pragma::draw3d`.
-pub(crate) fn material_bytes(desc: &MaterialDesc) -> [u8; MATERIAL_SIZE as usize] {
+/// The bytes of `MaterialData` in `pragma::draw3d`, with the slot of the parameters of a type.
+pub(crate) fn material_bytes(
+    desc: &MaterialDesc,
+    parameters: Option<u32>,
+) -> [u8; MATERIAL_SIZE as usize] {
     let mut bytes = [0u8; MATERIAL_SIZE as usize];
     let mut w = ByteWriter::new(&mut bytes);
     w.f32s(&desc.base_color.to_array());
@@ -265,7 +387,7 @@ pub(crate) fn material_bytes(desc: &MaterialDesc) -> [u8; MATERIAL_SIZE as usize
         desc.metallic,
         desc.roughness,
         if desc.unlit { 1.0 } else { 0.0 },
-        0.0,
     ]);
+    w.u32(parameters.unwrap_or(0));
     bytes
 }
