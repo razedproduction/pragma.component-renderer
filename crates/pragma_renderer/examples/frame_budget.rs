@@ -20,6 +20,18 @@
 //! - `meshes`: 500 small meshes, 4 objects of each.
 //! - `views`: 2,500 objects in four views with flying cameras.
 //!
+//! Scenes larger than what a camera sees, for culling. A cube of 8 km holds 100,000 objects unless
+//! something else is said, and the camera flies and turns in the middle of it:
+//!
+//! - `world`: it sees about 7% of the objects.
+//! - `overview`: it sees all of them from outside, the worst case.
+//! - `around`: four views to four sides.
+//! - `fleets`: 10,000 objects and 1,000 spatial frames of 40 objects, 200 of the frames move.
+//! - `traffic`: 40,000 objects and 200 spatial frames of 40; in every frame 100 objects and 4
+//!   spatial frames with their objects are replaced.
+//! - `dust`: 40,000 objects smaller than a pixel, all in front of the camera.
+//! - `yard`: 20,000 objects within 1 km, about one cell.
+//!
 //! `--scene NAME` measures only that one, `--scene pipelines` only the pipelines.
 // Measurements: small counts and placements.
 #![allow(clippy::arithmetic_side_effects, clippy::cast_precision_loss)]
@@ -30,6 +42,8 @@ mod adapter;
 mod budget;
 #[path = "support/pipelines.rs"]
 mod pipelines;
+#[path = "support/worlds.rs"]
+mod worlds;
 
 use std::error::Error;
 use std::process::ExitCode;
@@ -46,6 +60,7 @@ use pragma_renderer::d3::{
 use pragma_renderer::pragma_math::{DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::Adapter;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+use worlds::WORLDS;
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
@@ -341,6 +356,7 @@ fn run() -> Res<()> {
     if let Some(name) = &scene
         && !["pipelines", "batches"].contains(&name.as_str())
         && CROWDS.iter().all(|crowd| crowd.name != name)
+        && WORLDS.iter().all(|world| world.name != name)
     {
         return Err(format!("unknown scene `{name}`").into());
     }
@@ -354,6 +370,9 @@ fn run() -> Res<()> {
     }
     for crowd in CROWDS.iter().filter(|crowd| wanted(crowd.name)) {
         crowd.measure(&adapter)?;
+    }
+    for world in WORLDS.iter().filter(|world| wanted(world.name)) {
+        world.measure(&adapter)?;
     }
     Ok(())
 }
