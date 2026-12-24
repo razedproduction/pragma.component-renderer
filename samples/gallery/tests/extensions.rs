@@ -344,6 +344,12 @@ fn a_new_type_does_not_wait_and_leaves_no_hole() {
 #[test]
 fn debug_views_work_with_extensions() {
     for adapter in adapters() {
+        let content = Content {
+            night: true,
+            levels: true,
+            ..ALL
+        };
+        let mut two = [1, 4].map(|workers| (gallery(&adapter, content), pool(workers).unwrap()));
         for mode in [
             DebugView::ObjectIds,
             DebugView::Normals,
@@ -352,13 +358,7 @@ fn debug_views_work_with_extensions() {
             DebugView::LightsPerCluster,
             DebugView::LodLevels,
         ] {
-            let content = Content {
-                night: true,
-                levels: true,
-                ..ALL
-            };
-            let two = [1, 4].map(|workers| {
-                let mut gallery = gallery(&adapter, content);
+            let [first, second] = two.each_mut().map(|(gallery, pool)| {
                 let mut commands = gallery.renderer.commands();
                 let view = Camera {
                     debug_view: mode,
@@ -366,14 +366,13 @@ fn debug_views_work_with_extensions() {
                 };
                 commands.update_camera(gallery.camera, view);
                 gallery.renderer.apply(commands).unwrap();
-                gallery.picture(&pool(workers).unwrap(), 3).unwrap()
+                gallery.picture(pool, 3).unwrap()
             });
-            let first = &two[0];
             assert!(
                 !draws(&adapter) || first.chunks(4).any(|p| p != &first[..4]),
                 "{mode:?}"
             );
-            assert!(two[0] == two[1], "{mode:?}");
+            assert!(first == second, "{mode:?}");
         }
     }
 }

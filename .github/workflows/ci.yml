@@ -160,6 +160,49 @@ jobs:
           name: renderer-native-scenes
           path: target/validation
 
+  samples:
+    name: Sample extensions on lavapipe
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: samples
+    env:
+      PRAGMA_RENDERER_PROVIDER: native
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: samples
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --release --all-targets -- -D warnings
+      - run: cargo test --locked --release
+      # Each extension on its own and all together, at 1920 by 1080.
+      - run: cargo run --locked --release -p gallery -- --adapter lavapipe --out target/pictures
+      # The layer takes long over the pipelines of each renderer: only the pictures that have everything.
+      - name: validated
+        shell: bash
+        run: |
+          validated() { python ../tools/validated.py --lavapipe --log "target/validation/$1.log" -- target/release/gallery --adapter lavapipe --only "$1"; }
+          validated all & first=$!
+          validated all_night
+          wait $first
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: renderer-samples
+          path: |
+            samples/target/pictures
+            samples/target/validation
+
   without-wgpu:
     name: Build without wgpu
     runs-on: ubuntu-latest
