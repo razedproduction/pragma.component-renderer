@@ -144,7 +144,9 @@ Rules that make it work everywhere:
 A `DrawObject` with the box of the shape gives you the place, the object id and precision far from the origin:
 `object_box(instance)` in the shader has its centre and axes.
 
-If your code fails, the feature is left out and the frame is drawn without it.
+If your code fails in `init`, `prepare` or `build_stage`, the feature is left out and the frame is drawn without it. When
+`draw` fails, the commands of that frame are already half written: that one frame is skipped, and the next has no such feature. So
+check what can fail in `prepare`.
 
 ## Material types
 

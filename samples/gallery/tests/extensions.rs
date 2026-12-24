@@ -10,13 +10,14 @@
 use bounce_light::{BounceLight, MAX_PATCHES, Patch};
 use gallery::{Content, Gallery, differing, features, object, pool};
 use pragma_renderer::core::{
-    BindingBudget, DeviceRequirements, FrameRecorder, FrameReport, InitContext, LinearRgba,
-    PrepareContext, RenderError, RenderFeature, RenderSettings, RenderWarning, Renderer,
-    RendererDescriptor,
+    BindingBudget, BuildStage, ColorLoad, Criticality, DeviceRequirements, FrameRecorder,
+    FrameReport, InitContext, LinearRgba, PrepareContext, RenderError, RenderFeature,
+    RenderGraphBuilder, RenderSettings, RenderWarning, Renderer, RendererDescriptor, TextureDesc,
+    ViewDesc,
 };
 use pragma_renderer::d3::{
-    Camera, DebugView, DepthPrepass, GeometryFeature, GeometryPass, LodSettings, MaterialType,
-    Projection, Scene3d, Scene3dCommands, SceneGeometry, SceneLayouts,
+    Camera, DebugView, DepthPrepass, GeometryFeature, GeometryPass, LightingInput, LodSettings,
+    MaterialType, Projection, Scene3d, Scene3dCommands, SceneGeometry, SceneLayouts,
 };
 use pragma_renderer::pragma_math::{DVec3, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi as rhi;
@@ -612,5 +613,108 @@ fn a_failing_extension_is_left_out() {
             let picture = broken.renderer.read_surface(broken.surface).unwrap();
             assert!(picture == expected, "{stage}");
         }
+    }
+}
+
+/// Gives every view inputs of one value each.
+struct Constant(Vec<(LightingInput, LinearRgba)>);
+
+impl RenderFeature for Constant {
+    fn name(&self) -> &'static str {
+        "constant"
+    }
+    fn criticality(&self) -> Criticality {
+        Criticality::Optional
+    }
+    fn init(&mut self, _: &mut InitContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn prepare(&mut self, _: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn build_stage(
+        &self,
+        stage: BuildStage,
+        graph: &mut RenderGraphBuilder,
+        view: &ViewDesc,
+    ) -> Result<(), RenderError> {
+        const NAMES: [&str; 2] = ["constant 0", "constant 1"];
+        if stage != BuildStage::Lighting {
+            return Ok(());
+        }
+        let (width, height) = view.extent();
+        for ((input, value), name) in self.0.iter().zip(NAMES) {
+            let desc = TextureDesc::new(width, height, rhi::TextureFormat::Rgba16Float);
+            let texture = graph.create_texture(name, desc);
+            let mut pass = graph.raster_pass(name);
+            let texture = pass.write_color(texture, ColorLoad::Clear(*value));
+            pass.record(|_, _| Ok(()));
+            input.set(graph, texture)?;
+        }
+        Ok(())
+    }
+    fn build(&self, _: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+        Ok(())
+    }
+}
+
+/// Each input does what its documentation says, and its neutral value nothing.
+#[test]
+fn each_lighting_input_does_what_it_says() {
+    use LightingInput::{AmbientOcclusion, IndirectDiffuse, Reflections, SunShadow};
+    let black = LinearRgba::rgb(0.0, 0.0, 0.0);
+    let clear = LinearRgba::new(9_000.0, 9_000.0, 9_000.0, 0.0);
+    let white = LinearRgba::rgb(1.0, 1.0, 1.0);
+    // More than the brightest part of the built-in sky, 12,000 nits.
+    let bright = LinearRgba::rgb(20_000.0, 20_000.0, 20_000.0);
+    for adapter in adapters().iter().filter(|a| draws(a)) {
+        let pool = pool(2).unwrap();
+        let plain = gallery(adapter, PLAIN).picture(&pool, 2).unwrap();
+        let with = |inputs: &[(LightingInput, LinearRgba)]| {
+            let features: Vec<Box<dyn RenderFeature>> = vec![
+                Box::new(Scene3d::new().with_lighting_inputs()),
+                Box::new(Constant(inputs.to_vec())),
+            ];
+            let renderer =
+                Renderer::new(adapter, &RendererDescriptor::default(), features).unwrap();
+            let mut gallery = Gallery::with(renderer, None, SIZE, PLAIN).unwrap();
+            gallery.compile().unwrap();
+            let picture = gallery.picture(&pool, 2).unwrap();
+            clean(&gallery.frame(&pool).unwrap());
+            picture
+        };
+        // How many channels are darker and brighter by more than the last step of rounding.
+        let against = |picture: &[u8], other: &[u8]| {
+            let count = |f: fn(&(&u8, &u8)) -> bool| picture.iter().zip(other).filter(f).count();
+            (
+                count(|(a, b)| a.saturating_add(1) < **b),
+                count(|(a, b)| b.saturating_add(1) < **a),
+            )
+        };
+        for (input, value) in [
+            (IndirectDiffuse, clear),
+            (Reflections, clear),
+            (AmbientOcclusion, white),
+            (SunShadow, white),
+        ] {
+            let found = against(&with(&[(input, value)]), &plain);
+            assert_eq!(found, (0, 0), "{input:?} is not neutral");
+        }
+        let darker = |picture: &[u8], what: &str| {
+            let (dark, bright) = against(picture, &plain);
+            assert!(dark > 5_000 && bright == 0, "{what}: {dark}, {bright}");
+        };
+        let brighter = |picture: &[u8], what: &str| {
+            let (dark, bright) = against(picture, &plain);
+            assert!(bright > 5_000 && dark == 0, "{what}: {dark}, {bright}");
+        };
+        let occluded = with(&[(AmbientOcclusion, black)]);
+        darker(&occluded, "occlusion");
+        darker(&with(&[(SunShadow, black)]), "shadow");
+        brighter(&with(&[(IndirectDiffuse, bright)]), "diffuse");
+        brighter(&with(&[(Reflections, bright)]), "reflections");
+        // Both kinds of ambient light replaced by none is what full occlusion leaves.
+        let none = with(&[(IndirectDiffuse, black), (Reflections, black)]);
+        assert_eq!(against(&none, &occluded), (0, 0));
     }
 }

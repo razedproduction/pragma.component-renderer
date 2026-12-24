@@ -106,6 +106,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 - **Breaking for shaders:** `load_material` moved from `pragma.draw3d` to `pragma.materials`, `pull_position` to
   `pragma.vertices` (decision #105): add the import. Every shader that imports a module of the 3D path must be built again with
   `tools/shaders.py build`.
+- **Breaking** for own implementations of `Scene3dCommands`: they need `set_material_shading`.
 - Group 3 of the bind group convention is visible to compute shaders.
 - Of two opaque surfaces at exactly the same depth the one drawn last is seen, not the first
   (decision #89). Single pixels
