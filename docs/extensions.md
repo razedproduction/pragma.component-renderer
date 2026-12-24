@@ -92,7 +92,7 @@ below 1 blends: a technique that knows only what is on the screen leaves the res
 the one before it, which `LightingInput::get` returns.
 
 **Where is the surface?** `pragma.screen` has `screen_position(pixel, depth)` and `screen_normal(depth, pixel, position)`. The
-normal is that of the flat surface through the neighbouring pixels. Smooth normals of the meshes are not available yet; they
+normal is that of the flat surface through the neighbouring pixels; where a surface is one pixel wide it is the direction to the camera. Smooth normals of the meshes are not available yet; they
 will be a slot, `SceneNormals`, that is asked for as depth is (DECISIONS #40, #98).
 
 **Data by place in the world**, such as probes, voxels or a distance field: bind it in your own pass, find the position of
@@ -198,6 +198,8 @@ commands.set_material_shading(material, Some(shading));
 
 - **Parameters** are eight rows of four floats. Color, texture, metal, roughness and emission stay those of the
   `MaterialDesc`. Changing a parameter uploads 128 bytes and touches no object.
+- **Without room** for its parameters on the device a material keeps the built-in look, each frame says so in its warnings,
+  and the type comes as soon as something else is removed. The parameters are remembered meanwhile.
 - **Two sides:** `MaterialType::new(..).with_two_sides()` in Rust **and** `#define MATERIAL_TWO_SIDED 1` before the
   `#include`. Nothing is culled, and `p.normal()` is on the side that is seen.
 - **Pipelines** are compiled when the application calls `Renderer::prewarm` with the keys of `Renderer::pipeline_keys`.

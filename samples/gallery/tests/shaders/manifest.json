@@ -26,8 +26,17 @@
       "sha256": "8c8a6a46bb0aea4b1f5a5459380de7f6f09c30542443da7ac2c70b4216af815f"
     },
     {
+      "name": "pragma::screen",
+      "sha256": "309d96ae426dd9856aa8e5e18199a501d24aed50692fac4931dcab7a1d235779"
+    },
+    {
       "name": "pragma::view",
       "sha256": "b0e16209d4ee88815b56ad7128a0d47cda3acdec86f5f0d0829be471f2eb50cf"
+    },
+    {
+      "name": "probe::normal",
+      "path": "probe/normal.slang",
+      "sha256": "099b6fa1f3953b8a0981bcc8b007b60276b4652beeb9ee6cee58e0f98072ab78"
     },
     {
       "name": "probe::scene",
@@ -36,6 +45,20 @@
     }
   ],
   "variants": [
+    {
+      "root": "probe::normal",
+      "defs": {},
+      "modules": [
+        "pragma::screen",
+        "pragma::view",
+        "probe::normal"
+      ],
+      "entry_points": [
+        "compute read_normals"
+      ],
+      "file": "compiled/probe.normal.spv",
+      "sha256": "42182337bd33341104d1480d6027b74dc1698ec425e486278ef87052b68759da"
+    },
     {
       "root": "probe::scene",
       "defs": {},

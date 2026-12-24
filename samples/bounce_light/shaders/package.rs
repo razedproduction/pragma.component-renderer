@@ -13,7 +13,7 @@ ShaderPackage::new(
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
                 ("pragma::lights", 0x3e7e_a557_0ac1_c9d7),
                 ("pragma::scene3d", 0xce55_525b_8f9a_278e),
-                ("pragma::screen", 0x9219_8e72_d70e_dc6e),
+                ("pragma::screen", 0xf5b3_8f63_221c_aea6),
                 ("pragma::shading", 0xada9_d77f_f4fc_790a),
                 ("pragma::view", 0x1260_18a1_21e5_8f8f),
             ],

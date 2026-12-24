@@ -7,8 +7,8 @@ use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, BufferBinding,
 };
 use pragma_renderer_core::{
-    ByteWriter, MaterialDesc, MaterialId, ObjectId, PrepareContext, RenderError, ResidentBuffer,
-    TextureId,
+    Assets, ByteWriter, MaterialDesc, MaterialId, ObjectId, PrepareContext, RenderError,
+    ResidentBuffer, TextureId,
 };
 
 use crate::material_type::MaterialShading;
@@ -65,16 +65,13 @@ pub(crate) struct Materials {
     /// A set may need another bind group.
     pending: bool,
     /// The materials with a type of their own, whether an object uses them or not.
-    shadings: HashMap<MaterialId, Shading>,
-    /// Those whose shading is another one, or none.
+    shadings: HashMap<MaterialId, MaterialShading>,
+    /// Those whose shading is another one, or none, by the commands of this frame.
     reshaded: Vec<MaterialId>,
-}
-
-#[derive(Debug)]
-struct Shading {
-    of: MaterialShading,
-    /// Whether the material was there: then it goes with it.
-    known: bool,
+    /// Those that found no slot for their parameters, the first reason, and
+    /// [`PrepareContext::vacancies`] at that time.
+    waiting: Vec<MaterialId>,
+    refusal: Option<(RenderError, u64)>,
 }
 
 impl Materials {
@@ -84,6 +81,8 @@ impl Materials {
             set.group = None;
         }
         self.pending = true;
+        // The next device may have more room.
+        self.refusal = None;
     }
 
     /// Adds a user of `material`, which exists; its index for the shader.
@@ -108,8 +107,8 @@ impl Materials {
         let limits = *cx.device().limits();
         let (kind, parameters) = match self.shadings.get(&material) {
             Some(shading) => {
-                let slot = cx.objects().insert(&shading.of.bytes(), &limits)?;
-                (shading.of.kind.order(), Some(slot))
+                let slot = cx.objects().insert(&shading.bytes(), &limits)?;
+                (shading.kind.order(), Some(slot))
             }
             None => (0, None),
         };
@@ -157,19 +156,19 @@ impl Materials {
         }
     }
 
-    /// Gives `material` a type of its own, or takes it away. [`refresh`](Self::refresh) does the rest.
+    /// Gives `material` a type of its own, or takes it away. [`settle`](Self::settle) and
+    /// [`refresh`](Self::refresh) do the rest.
     pub(crate) fn shade(
         &mut self,
         material: MaterialId,
         shading: Option<MaterialShading>,
     ) -> Result<(), RenderError> {
-        let oom = |_| RenderError::out_of_memory(size_of::<Shading>());
+        let oom = |_| RenderError::out_of_memory(size_of::<MaterialShading>());
         self.reshaded.try_reserve(1).map_err(oom)?;
         match shading {
-            Some(of) => {
+            Some(shading) => {
                 self.shadings.try_reserve(1).map_err(oom)?;
-                let known = false;
-                self.shadings.insert(material, Shading { of, known });
+                self.shadings.insert(material, shading);
             }
             None => {
                 self.shadings.remove(&material);
@@ -179,43 +178,100 @@ impl Materials {
         Ok(())
     }
 
-    /// Takes over changed shadings; `moved` gets the materials that have another type now.
+    /// Forgets the shadings of this frame's commands whose material is not there, after all commands:
+    /// a material may come after its shading in the same frame. How many commands that were.
+    pub(crate) fn settle(&mut self, assets: &Assets) -> u32 {
+        let mut stale = 0u32;
+        let shadings = &mut self.shadings;
+        self.reshaded.retain(|&material| {
+            let there = assets.material(material).is_some();
+            if !there {
+                shadings.remove(&material);
+                stale = stale.saturating_add(1);
+            }
+            there
+        });
+        stale
+    }
+
+    /// Takes over changed shadings; `moved` gets the materials that have another type now. One that
+    /// finds no slot for its parameters stays as it was and waits until a slot is free.
     fn reshade(
         &mut self,
         cx: &mut PrepareContext<'_>,
         moved: &mut Vec<MaterialId>,
     ) -> Result<(), RenderError> {
-        for material in self.reshaded.drain(..) {
-            let Some(entry) = self.entries.get_mut(&material) else {
-                continue;
-            };
-            let shading = self.shadings.get(&material).map(|shading| &shading.of);
-            let kind = shading.map_or(0, |shading| shading.kind.order());
-            let had = entry.parameters;
-            match (shading, had) {
-                (Some(shading), Some(slot)) => cx.objects().write(slot, 0, &shading.bytes()),
-                (Some(shading), None) => {
-                    let limits = *cx.device().limits();
-                    entry.parameters = Some(cx.objects().insert(&shading.bytes(), &limits)?);
-                }
-                (None, Some(slot)) => {
-                    cx.objects().remove(slot);
-                    entry.parameters = None;
-                }
-                (None, None) => {}
-            }
-            if entry.parameters != had
-                && let Some(values) = &mut self.values
-                && let Some(asset) = cx.assets().material(material)
-            {
-                let bytes = material_bytes(&asset.desc, entry.parameters);
-                values.write(entry.slot, 0, &bytes);
-            }
-            if std::mem::replace(&mut entry.kind, kind) != kind {
-                moved.push(material);
-            }
+        let full = self.refusal.as_ref().is_some_and(|(error, vacancies)| {
+            matches!(error, RenderError::LimitExceeded { .. }) && *vacancies == cx.vacancies()
+        });
+        if self.reshaded.is_empty() && (full || self.waiting.is_empty()) {
+            return Ok(());
         }
+        self.waiting
+            .try_reserve(self.reshaded.len())
+            .map_err(|_| RenderError::out_of_memory(self.reshaded.len()))?;
+        self.waiting.append(&mut self.reshaded);
+        // Slots do not depend on the order of the commands, and nothing is in here twice.
+        self.waiting.sort_unstable();
+        self.waiting.dedup();
+        let mut refusal = None;
+        // First those that need no slot: they may give one back.
+        for insert in [false, true] {
+            let Self {
+                entries,
+                values,
+                shadings,
+                waiting,
+                ..
+            } = self;
+            waiting.retain(|material| {
+                // Without an object it gets its slot from `hold`.
+                let Some(entry) = entries.get_mut(material) else {
+                    return false;
+                };
+                let shading = shadings.get(material);
+                let had = entry.parameters;
+                match (shading, had) {
+                    (Some(shading), Some(slot)) => cx.objects().write(slot, 0, &shading.bytes()),
+                    (Some(_), None) if !insert => return true,
+                    (Some(shading), None) => {
+                        let limits = *cx.device().limits();
+                        match cx.objects().insert(&shading.bytes(), &limits) {
+                            Ok(slot) => entry.parameters = Some(slot),
+                            Err(error) => {
+                                refusal.get_or_insert(error);
+                                return true;
+                            }
+                        }
+                    }
+                    (None, Some(slot)) => {
+                        cx.objects().remove(slot);
+                        entry.parameters = None;
+                    }
+                    (None, None) => {}
+                }
+                if entry.parameters != had
+                    && let Some(values) = values
+                    && let Some(asset) = cx.assets().material(*material)
+                {
+                    let bytes = material_bytes(&asset.desc, entry.parameters);
+                    values.write(entry.slot, 0, &bytes);
+                }
+                let kind = shading.map_or(0, |shading| shading.kind.order());
+                if std::mem::replace(&mut entry.kind, kind) != kind {
+                    moved.push(*material);
+                }
+                false
+            });
+        }
+        self.refusal = refusal.map(|error| (error, cx.vacancies()));
         Ok(())
+    }
+
+    /// How many materials wait for a slot, and why.
+    pub(crate) fn refusal(&self) -> Option<(u32, &RenderError)> {
+        let (error, _) = self.refusal.as_ref()?;
+        Some((u32::try_from(self.waiting.len()).unwrap_or(u32::MAX), error))
     }
 
     fn join(&mut self, set: TextureSet) {
@@ -244,29 +300,22 @@ impl Materials {
     ///
     /// # Errors
     ///
-    /// The objects have no room for the parameters of a type.
+    /// Out of memory. What finds no room on the device is in [`refusal`](Self::refusal).
     pub(crate) fn refresh(
         &mut self,
         cx: &mut PrepareContext<'_>,
         moved: &mut Vec<MaterialId>,
     ) -> Result<(), RenderError> {
-        let shaded = !self.reshaded.is_empty();
-        let reshaded = self.reshade(cx, moved);
+        self.reshade(cx, moved)?;
         let changes = cx.assets().changes();
         let (materials, textures) =
             std::mem::replace(&mut self.seen, (changes.materials, changes.textures));
         self.pending |= textures != changes.textures;
-        if shaded || materials != changes.materials {
-            self.shadings.retain(|&id, shading| {
-                let there = cx.assets().material(id).is_some();
-                let gone = shading.known && !there;
-                shading.known = there;
-                !gone
-            });
-        }
         if materials == changes.materials {
-            return reshaded;
+            return Ok(());
         }
+        self.shadings
+            .retain(|&id, _| cx.assets().material(id).is_some());
         let mut sets = Vec::new();
         for (&id, entry) in &mut self.entries {
             // The slot of a removed one keeps its values until the last user is gone.
@@ -292,7 +341,7 @@ impl Materials {
             self.join(new);
             self.part(cx, old);
         }
-        reshaded
+        Ok(())
     }
 
     /// Uploads what changed and makes the bind groups that are missing. Whether one is another one

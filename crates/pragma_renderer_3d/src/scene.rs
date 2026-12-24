@@ -575,7 +575,9 @@ pub trait Scene3dCommands {
     fn set_environment(&mut self, environment: Environment);
     /// Draws `material` with a [`MaterialType`](crate::MaterialType) and its parameters, or with
     /// `None` as built in again. In the same frame as `add_material` or any later one; it stays until
-    /// the material is removed. New parameters of the same type cost no more than their upload.
+    /// the material is removed. For a material that is not there after the frame's commands it does
+    /// nothing, and the report has a [`StaleId`](pragma_renderer_core::RenderWarning::StaleId). New
+    /// parameters of the same type cost no more than their upload.
     fn set_material_shading(&mut self, material: MaterialId, shading: Option<MaterialShading>);
 }
 

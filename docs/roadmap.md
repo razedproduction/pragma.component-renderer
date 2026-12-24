@@ -2041,6 +2041,32 @@ workspaces; the audit; `tools/shaders.py check --spirv-val`; the slangc tests; `
 - Are eight rows of parameters enough? Proposal: yes until a type needs more; a slot has no room for more, so it would then take two.
 - Should `samples/` be published? Proposal: no. They are to be read and copied.
 
+#### M3d, after the coordinator's review of `8a09af8`
+
+The design was accepted. Four findings, all from reading, were confirmed and are fixed:
+
+| Finding | Fix | Test, which failed before |
+|---|---|---|
+| A material type without a free slot for its parameters dropped the types of all later materials for good, and was never tried again | Each is handled: first those that need no slot, then the others in the order of their ids. What finds no room keeps its look, is counted in the warning of every frame, and is tried again when a slot is free | `shadings.rs`, 512 slots |
+| `screen_normal` took the background for a neighbour, and divided by zero where both were background | Only neighbours with a depth count; without one the normal is the direction to the camera, by a branch | `screen.rs`, against the same in Rust |
+| A type for a material that does not exist stayed in memory | It is forgotten after the frame's commands and reported as a stale id; the material may still come later in the same frame | `shadings.rs` |
+| `ShaderLibrary::check_variant` had the first line of another function's documentation | Moved back | |
+
+Found on the way and fixed: a type that was taken away freed a slot, but an object that waited for one was not told. The other new loops were checked for
+the pattern of the first finding; none has it.
+
+The division by zero gave no wrong picture on lavapipe. The test fails there with the old shader because of steep edges, where the background was nearer
+in depth than the surface.
+
+**Found, not changed:** hiding a mesh instance on a full device frees its slot, but an instance that waits for one comes only at the next change of
+another kind, such as a removal. `sync_objects` of `main` has it as well, and the lights look the same by reading. Proposal: a fix of its own, with a test,
+before water or vegetation fill the slots.
+
+**Checked again:** without extensions the 426 files are byte-equal to `main`, native and through wgpu, and the counters of all scenes on Null are the
+same. No SPIR-V of the renderer changed, only that of the bounce light: 11 of 2,073,600 pixels of its picture differ, by at most 8 of 255, all in the row
+where the floor ends against the sky. 292 tests with doctests, 287 without wgpu, 292 on 1.88; Clippy, also per feature; rustdoc; the audit; cargo-deny; `shaders.py check
+--spirv-val`; the slangc tests; all tests of the samples; synchronization validation without a message for the new tests and for `bounce` and `all`.
+
 #### M3d acceptance on the GTX 650: commands
 
 PowerShell, from the root of a clean clone. It is meant to take about 20 minutes, most of it for the two builds; that is an

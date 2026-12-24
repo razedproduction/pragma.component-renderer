@@ -36,7 +36,7 @@
     {
       "name": "pragma::screen",
       "path": "pragma/screen.slang",
-      "sha256": "e15087ec207a69554941b2ecabdb089d1d4dbcf7016bb87025712917d178c894"
+      "sha256": "309d96ae426dd9856aa8e5e18199a501d24aed50692fac4931dcab7a1d235779"
     },
     {
       "name": "pragma::view",

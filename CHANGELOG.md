@@ -14,7 +14,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
     passes, and is lit, picked and outlined like meshes.
   - **Material types:** `Scene3d::add_material_type` takes a `MaterialType`, a shader with one function;
     `Scene3dCommands::set_material_shading` gives a material such a type and eight rows of parameters. One- or two-sided.
-    Until its pipelines are compiled the built-in shader stands in.
+    Until its pipelines are compiled, or while the device has no room for its parameters, the built-in shader stands in.
   - **Scene data:** `SceneData`, `SceneView`, `SceneLayouts` and `VisibleObjects::resident` for features and their
     passes, also compute. `docs/scene-data.md` has the layouts under `SCENE_DATA_VERSION`.
 - `RenderFeature::build_stage` with `BuildStage`: passes before and between those of the scene.

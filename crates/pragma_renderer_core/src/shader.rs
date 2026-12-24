@@ -511,7 +511,6 @@ impl ShaderLibrary {
         self.variant(name, &sorted_defs(defs)?)?.create(device)
     }
 
-    /// The compiled variant of `root` with `defs`, if it matches the sources.
     /// Whether the variant of `root` with `defs` is there and fits the sources of its modules, without
     /// making a shader module: for pipelines that are compiled later.
     ///
@@ -528,6 +527,7 @@ impl ShaderLibrary {
         self.variant(root, &sorted_defs(defs)?).map(|_| ())
     }
 
+    /// The compiled variant of `root` with `defs`, if it matches the sources.
     pub(crate) fn variant(
         &self,
         root: &str,

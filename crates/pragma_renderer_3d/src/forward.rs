@@ -490,14 +490,6 @@ impl Scene3d {
             );
         }
         self.draws.gone = gone;
-        let changes = cx.assets().changes();
-        let now = Seen {
-            meshes: changes.meshes,
-            materials: changes.materials,
-            frames: cx.frames_revision(),
-            vacancies: cx.vacancies().wrapping_add(self.materials.removals()),
-        };
-        let seen = self.draws.seen;
         let mut moved = std::mem::take(&mut self.draws.moved);
         let refreshed = self.materials.refresh(cx, &mut moved);
         if !moved.is_empty() {
@@ -509,12 +501,23 @@ impl Scene3d {
             moved.clear();
         }
         self.draws.moved = moved;
-        match refreshed {
-            Err(error @ RenderError::LimitExceeded { .. }) => {
-                cx.skipped("material shading", 1, error);
+        refreshed?;
+        match self.materials.refusal() {
+            Some((count, error @ RenderError::LimitExceeded { .. })) => {
+                cx.skipped("material shading", count, error.clone());
             }
-            other => other?,
+            Some((_, error)) => return Err(error.clone()),
+            None => {}
         }
+        let changes = cx.assets().changes();
+        // After the materials: a type that is taken away leaves room for an object.
+        let now = Seen {
+            meshes: changes.meshes,
+            materials: changes.materials,
+            frames: cx.frames_revision(),
+            vacancies: cx.vacancies().wrapping_add(self.materials.removals()),
+        };
+        let seen = self.draws.seen;
         if seen.is_none_or(|seen| seen.meshes != now.meshes) {
             // A batch whose mesh is another one or gone.
             let mut other = std::mem::take(&mut self.changed_meshes);
@@ -1302,6 +1305,7 @@ impl RenderFeature for Scene3d {
                 }
             }
         }
+        stale = stale.saturating_add(self.materials.settle(cx.assets()));
         cx.stale_ids("3d object", stale);
         if no_type != 0 {
             cx.warn(format!(
