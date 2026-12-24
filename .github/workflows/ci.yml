@@ -18,10 +18,9 @@ env:
 # Pull requests read the build caches of main and write none: with a copy for every pull request
 # those of main fell out of the 10 GB of a repository.
 
-# The checks every pragma repository runs on every PR, plus the examples: on the null backend, on
-# native Vulkan under the validation layer (the jobs `native`, which also compares the pictures
-# with the wgpu provider, and `native-scenes`), and until gate V6 through wgpu on WARP and lavapipe with their images
-# and videos as an artifact (DECISIONS.md #68). The golden images, fuzzing, semver-checks and the
+# The checks every pragma repository runs on every PR, plus the examples: on the null backend, and on
+# native Vulkan under the validation layer (the jobs `native`, which also compares the pictures with
+# the expected ones and makes the videos, and `native-scenes`; DECISIONS.md #107, #108). The golden images, fuzzing, semver-checks and the
 # bench gate join in their milestones (docs/roadmap.md), as in pragma.component-rhi.
 #
 # pragma_math is a public git dependency pinned by `rev`: no token (DECISIONS.md #53).
@@ -64,8 +63,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      # The tests fail without an adapter of this provider.
-      PRAGMA_RENDERER_PROVIDER: native
+      # The tests fail without a GPU adapter.
+      PRAGMA_RENDERER_GPU: required
       # Two feature sets in release: link time optimization is not what is tested.
       CARGO_PROFILE_RELEASE_LTO: "off"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
@@ -90,11 +89,11 @@ jobs:
           python tools/validated.py --lavapipe --log target/validation/core.log -- cargo test --release -p pragma_renderer_core --all-features --lib --test shaders -- --nocapture
           python tools/validated.py --lavapipe --log target/validation/facade.log -- cargo test --release -p pragma_renderer --all-features --test shaders --test churn --test data_path --test visibility --test lights --test lod -- --nocapture --test-threads 1
       - name: ui_path
-        run: python tools/validated.py --lavapipe --log target/validation/ui_path.log -- $BIN/ui_path --adapter lavapipe
+        run: python tools/validated.py --lavapipe --log target/validation/ui_path.log -- $BIN/ui_path --adapter lavapipe --out target/ui_path
       - name: views_pick
         run: |
           set -e
-          python tools/validated.py --lavapipe --log target/validation/views_pick.log -- $BIN/views_pick --adapter lavapipe --lockstep
+          python tools/validated.py --lavapipe --log target/validation/views_pick.log -- $BIN/views_pick --adapter lavapipe --lockstep --out target/views_pick
           python tools/validated.py --lavapipe --log target/validation/diagnostics.log -- $BIN/views_pick --adapter lavapipe --quick-diagnostics
       - name: pass_images
         run: python tools/validated.py --lavapipe --log target/validation/pass_images.log -- $BIN/pass_images --adapter lavapipe --out target/passes/native
@@ -115,16 +114,21 @@ jobs:
           set -e
           $BIN/pass_images --adapter lavapipe --minimum-limits --workers 1 --out target/passes/minimum
           python tools/compare_passes.py target/passes/native target/passes/minimum --tolerance 0
-      # The same driver through wgpu, the reference until gate V6: the same pictures and picks.
-      - name: compare with wgpu
+      # What native Vulkan and wgpu drew alike before wgpu left; `tools/expected.py` says how exactly.
+      - name: compare with the expected results
+        run: |
+          python tools/expected.py passes target/passes/native
+          python tools/expected.py ui_path target/ui_path/lavapipe/shots target/validation/ui_path.log
+          python tools/expected.py views_pick target/views_pick/lavapipe/shots target/validation/views_pick.log
+      - name: videos
         shell: bash
         run: |
-          $BIN/pass_images --adapter lavapipe --provider wgpu --out target/passes/wgpu
-          python tools/compare_passes.py target/passes/wgpu target/passes/native
-          $BIN/ui_path --adapter lavapipe --provider wgpu > target/validation/ui_path.wgpu.log
-          $BIN/views_pick --adapter lavapipe --provider wgpu --lockstep > target/validation/views_pick.wgpu.log
+          sudo apt-get install -y --no-install-recommends ffmpeg
           for name in ui_path views_pick; do
-            diff <(grep ^frame "target/validation/$name.wgpu.log") <(grep ^frame "target/validation/$name.log")
+            out="target/media/$name"
+            mkdir -p "$out"
+            cp -r "target/$name/lavapipe/shots" "$out/"
+            ffmpeg -loglevel error -y -framerate 30 -i "target/$name/lavapipe/video/%04d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$out/$name.mp4"
           done
       - uses: actions/upload-artifact@v4
         if: always()
@@ -133,6 +137,7 @@ jobs:
           path: |
             target/validation
             target/passes/native
+            target/media
 
   native-scenes:
     name: Reference scenes on lavapipe (validated)
@@ -168,7 +173,7 @@ jobs:
       run:
         working-directory: samples
     env:
-      PRAGMA_RENDERER_PROVIDER: native
+      PRAGMA_RENDERER_GPU: required
       CARGO_PROFILE_RELEASE_LTO: "off"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
@@ -203,112 +208,6 @@ jobs:
             samples/target/pictures
             samples/target/validation
 
-  without-wgpu:
-    name: Build without wgpu
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup show
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Default features: neither wgpu nor its shader compiler is in the graph.
-      - name: no wgpu in the dependency graph
-        shell: bash
-        run: |
-          cargo tree -p pragma_renderer -e normal,build --prefix none > "$RUNNER_TEMP/tree"
-          grep "^pragma_rhi_vk " "$RUNNER_TEMP/tree"
-          if grep -E "^wgpu" "$RUNNER_TEMP/tree"; then exit 1; fi
-      - run: cargo test --workspace
-
-  gpu-media:
-    name: R2 and R3 examples through wgpu on ${{ matrix.adapter }} (images, videos)
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            adapter: warp
-          - os: ubuntu-latest
-            adapter: lavapipe
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    env:
-      PRAGMA_RENDERER_PROVIDER: wgpu
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup show
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The software adapter is required, so a runner without it fails instead of passing
-      # silently: WARP (D3D12) on Windows, lavapipe (Mesa's Vulkan llvmpipe) on Linux. ffmpeg is a
-      # tool of this job only, turning the frames into a video.
-      - name: lavapipe and ffmpeg
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers ffmpeg
-      - name: ffmpeg
-        if: runner.os == 'Windows'
-        run: choco install ffmpeg -y --no-progress
-      # The R1 scene with the UI layer on a real GPU device: capture and pixel hashes equal on 1
-      # and 4 workers; screenshots and every frame as PNG.
-      - name: ui_path (${{ matrix.adapter }})
-        run: cargo run -p pragma_renderer --features wgpu --example ui_path -- --provider wgpu --adapter ${{ matrix.adapter }} --out target/ui_path
-      # An extension's own shaders in the picture; equal on 1 and 4 workers.
-      - name: custom_shader (${{ matrix.adapter }})
-        run: cargo run -p pragma_renderer --features wgpu --example custom_shader -- --provider wgpu --adapter any
-      # The first vertex and instance in shaders, mips against a CPU oracle, every shipped variant.
-      - name: shader tests (${{ matrix.adapter }})
-        run: cargo test -p pragma_renderer_core -p pragma_renderer --all-features --lib --test shaders
-      - name: video
-        shell: bash
-        run: |
-          src="target/ui_path/${{ matrix.adapter }}"
-          out="target/media/${{ matrix.adapter }}"
-          mkdir -p "$out"
-          cp -r "$src/shots" "$out/shots"
-          ffmpeg -loglevel error -y -framerate 30 -i "$src/video/%04d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$out/ui_path.mp4"
-          ffmpeg -loglevel error -y -framerate 30 -i "$src/video/%04d.png" -vf "fps=15,scale=640:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=bayer" "$out/ui_path.gif"
-          ls -l "$out" "$out/shots"
-      # R3: one scene in three views on render textures shown by the UI path, a scripted cursor
-      # picking objects (answered frames later), outlines, the object ids in false colors, a
-      # window resize; capture and pixel hashes and pick answers equal on 1 and 4 workers.
-      # Release: lavapipe and WARP rasterize three views per frame on the CPU.
-      - name: views_pick (${{ matrix.adapter }})
-        run: cargo run --release -p pragma_renderer --features wgpu --example views_pick -- --provider wgpu --adapter ${{ matrix.adapter }} --out target/views_pick
-      # The ordinary scene never binds the wire pipeline. Exercise FXC and HDR readback.
-      - name: E4 diagnostic views on WARP
-        if: matrix.adapter == 'warp'
-        run: cargo run --release -p pragma_renderer --features wgpu --example views_pick -- --provider wgpu --adapter warp --quick-diagnostics
-      - name: views_pick video
-        shell: bash
-        run: |
-          src="target/views_pick/${{ matrix.adapter }}"
-          out="target/media/${{ matrix.adapter }}/views_pick"
-          mkdir -p "$out"
-          cp -r "$src/shots" "$out/shots"
-          ffmpeg -loglevel error -y -framerate 30 -i "$src/video/%04d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$out/views_pick.mp4"
-          ffmpeg -loglevel error -y -framerate 30 -i "$src/video/%04d.png" -vf "fps=15,scale=800:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=bayer" "$out/views_pick.gif"
-          ls -l "$out" "$out/shots"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: renderer-r3-media-${{ matrix.adapter }}
-          path: target/media
-          if-no-files-found: error
-
-  media:
-    name: renderer-r3-media
-    needs: gpu-media
-    runs-on: ubuntu-latest
-    steps:
-      # One artifact with both adapters: `warp/` and `lavapipe/`, each with the UI path's shots,
-      # MP4 and GIF (R2) and `views_pick/` with its shots, MP4 and GIF (R3).
-      - uses: actions/upload-artifact/merge@v4
-        with:
-          name: renderer-r3-media
-          pattern: renderer-r3-media-*
-
   shaders:
     name: Shaders (Slang to SPIR-V)
     runs-on: ubuntu-latest
@@ -336,6 +235,7 @@ jobs:
   features:
     name: Each feature of the facade
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
@@ -347,6 +247,8 @@ jobs:
           tool: cargo-hack
       # Every feature of `pragma_renderer` builds and passes clippy on its own (as pragma.core).
       - run: cargo hack clippy --workspace --each-feature --no-dev-deps -- -D warnings
+      # What users get without asking for more; every other job has all features.
+      - run: cargo test --workspace
 
   msrv:
     name: MSRV (1.88)
