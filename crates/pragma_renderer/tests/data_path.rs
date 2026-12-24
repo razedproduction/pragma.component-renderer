@@ -21,7 +21,8 @@ use pragma_renderer::core::{
     SurfaceDesc, SurfaceId,
 };
 use pragma_renderer::d3::{
-    Background, Camera, CameraId, Exposure, MeshInstance, MeshInstanceId, Scene3d, Scene3dCommands,
+    Background, Camera, CameraId, DebugView, Exposure, MeshInstance, MeshInstanceId, Scene3d,
+    Scene3dCommands,
 };
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -394,7 +395,29 @@ fn content_over_a_limit_fails_alone_and_comes_back() {
         // `LimitsReduced` tells of the binding size.
         assert_eq!(report.counters.instances, 512);
         assert_eq!(skipped(&report), [("mesh instance", 88, full)]);
-        world.apply(|c, _| ids[..100].iter().for_each(|&id| c.despawn_mesh(id)));
+        // Palettes have half of a binding: 512 joints, so 2 of 3 instances with 200.
+        let skinned = world.apply(|c, w| {
+            let points = vec![Vec3::ZERO, Vec3::X, Vec3::Y];
+            let mesh = MeshData::new(points, vec![0, 1, 2])
+                .unwrap()
+                .with_skin(vec![[199, 0, 0, 0]; 3], vec![[1.0, 0.0, 0.0, 0.0]; 3])
+                .unwrap();
+            let mesh = c.add_mesh(mesh);
+            ids[..100].iter().for_each(|&id| c.despawn_mesh(id));
+            [0, 1, 2].map(|i| {
+                let instance = MeshInstance::new(mesh, w.colors[i], LargeTransform::IDENTITY);
+                let id = c.spawn_mesh(instance);
+                c.set_joint_palette(id, &[Affine3::IDENTITY; 200]).unwrap();
+                id
+            })
+        });
+        let report = world.render();
+        assert_eq!(report.counters.instances, 502);
+        let full = RenderError::limit_exceeded("joint palettes", 600 * 64, 512 * 64);
+        assert_eq!(skipped(&report), [("mesh instance", 1, full)]);
+        world.apply(|c, _| c.despawn_mesh(skinned[0]));
+        assert_eq!(world.frame().counters.instances, 502);
+        world.apply(|c, _| skinned[1..].iter().for_each(|&id| c.despawn_mesh(id)));
         assert_eq!(world.frame().counters.instances, 500);
         world.apply(|c, _| {
             let nowhere = LargeTransform::from_translation(DVec3::new(f64::NAN, 0.0, 0.0));
@@ -546,6 +569,73 @@ fn materials_change_while_frames_are_in_flight() {
             assert!(differing(&expected, &dark) > 300);
             assert!(differing(&expected, &gone) > 300);
             assert!(differing(&dark, &gone) > 300);
+        }
+    }
+}
+
+/// Meshes behind others in their pages are drawn from their own vertices and indices, with every
+/// vertex layout, shaded and as a wireframe.
+#[test]
+fn meshes_that_share_pages_keep_their_shapes() {
+    for adapter in adapters().iter().filter(|a| draws(a)) {
+        // No tolerance asks for wide vertices.
+        for (wide, skinned) in [(false, false), (true, false), (false, true), (true, true)] {
+            let shape = |sides: u32| {
+                let ring = (0..sides).map(|i| {
+                    let angle = i as f32 / sides as f32 * std::f32::consts::TAU;
+                    Vec3::new(angle.cos(), angle.sin(), 0.0)
+                });
+                let points: Vec<_> = std::iter::once(Vec3::ZERO).chain(ring).collect();
+                let fan = (1..=sides).flat_map(|i| [0, i, i % sides + 1]).collect();
+                let count = points.len();
+                let mut mesh = MeshData::new(points, fan).unwrap();
+                if wide {
+                    mesh = mesh.with_tolerances(0.0, 1.0);
+                }
+                if skinned {
+                    let weights = vec![[1.0, 0.0, 0.0, 0.0]; count];
+                    mesh = mesh.with_skin(vec![[1, 0, 0, 0]; count], weights).unwrap();
+                }
+                mesh
+            };
+            for debug_view in [DebugView::None, DebugView::Wireframe] {
+                let picture = |before: u32| {
+                    let mut world = World::new(adapter);
+                    let mesh = world.apply(|c, _| {
+                        for i in 0..before {
+                            let _ = c.add_mesh(shape(3 + 5 * i));
+                        }
+                        c.add_mesh(shape(7))
+                    });
+                    world.apply(|c, w| {
+                        c.update_camera(
+                            w.camera,
+                            Camera {
+                                debug_view,
+                                ..camera(w.surface, DVec3::new(0.0, 0.0, 3.0))
+                            },
+                        );
+                        let id = c.spawn_mesh(MeshInstance::new(
+                            mesh,
+                            w.colors[1],
+                            LargeTransform::IDENTITY,
+                        ));
+                        if skinned {
+                            let moved = Affine3::from_translation(Vec3::X * 0.2);
+                            c.set_joint_palette(id, &[Affine3::IDENTITY, moved])
+                                .unwrap();
+                        }
+                    });
+                    let picture = world.picture();
+                    let gpu = world.renderer.assets().mesh(mesh).unwrap();
+                    assert_eq!(gpu.compact, !wide);
+                    assert!(before == 0 || gpu.base_vertex > 100);
+                    picture
+                };
+                let alone = picture(0);
+                assert!(covered(&alone) > 300, "{debug_view:?}");
+                assert!(alone == picture(9), "{wide} {skinned} {debug_view:?}");
+            }
         }
     }
 }

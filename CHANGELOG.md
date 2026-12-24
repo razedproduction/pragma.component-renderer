@@ -59,6 +59,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   textures: materials that differ in values only are drawn together. A changed material uploads 48
   bytes. `object_material` in `pragma.draw3d` gives a feature with materials of its own their
   index. Binding 0 of group 2 of an own `pragma::lit` pipeline is a read-only storage buffer now.
+- `GpuMesh::{base_vertex, first_index, index_range}`: meshes start at a multiple of their stride in
+  a page, so bind the whole page and draw with them. `vertex_offset` is no aligned offset for a
+  storage binding any more.
 - Object indices stay with an object while it lives (`PrepareContext::object_index`), and
   `object_count` is the highest index so far.
 - **Breaking: native Vulkan by default.** The features `native` (default) and `wgpu`

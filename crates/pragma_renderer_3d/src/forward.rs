@@ -34,6 +34,8 @@ const SCENE_STRIDE: u64 = 256;
 const SCENE_SIZE: u64 = 96;
 /// Group 2 of the wireframe: the vertices, after the bindings of a material.
 const WIRE_BINDING: u32 = 3;
+/// And the place of the mesh in them.
+const WIRE_PLACE: u32 = 4;
 
 #[derive(Debug, Clone, Copy)]
 struct Family {
@@ -94,15 +96,10 @@ impl Batch {
     /// Draws it with the pipeline and the bind groups of `state`.
     fn draw(&self, rp: &mut RenderPass<'_>, state: &mut DrawState<'_>, list: u32) {
         let gpu = &self.gpu;
-        state.vertex_buffer(rp, gpu.vertices, gpu.vertex_offset, Some(gpu.vertex_bytes));
-        state.index_buffer(
-            rp,
-            gpu.indices,
-            gpu.index_format,
-            gpu.index_offset,
-            Some(gpu.index_bytes),
-        );
-        rp.draw_indexed(0..gpu.index_count, 0, self.instances(list));
+        // Whole pages, which many meshes share.
+        state.vertex_buffer(rp, gpu.vertices, 0, None);
+        state.index_buffer(rp, gpu.indices, gpu.index_format, 0, None);
+        rp.draw_indexed(gpu.index_range(), gpu.base_vertex, self.instances(list));
     }
 }
 
@@ -177,7 +174,7 @@ pub struct Scene3d {
     lights: IdTable<LightId, Light>,
     environment: Environment,
     pipelines: Option<Pipelines>,
-    wires: HashMap<u64, (BindGroup, bool)>,
+    wires: HashMap<u64, Wire>,
     materials: Materials,
     slots: Vec<SceneSlot>,
     /// This frame's views.
@@ -274,6 +271,14 @@ impl DrawList {
     }
 }
 
+/// What the wireframe needs of a mesh.
+#[derive(Debug, Clone, Copy)]
+struct Wire {
+    group: BindGroup,
+    place: Buffer,
+    used: bool,
+}
+
 /// A view of this frame.
 #[derive(Debug, Clone, Copy)]
 struct ViewEntry {
@@ -354,15 +359,26 @@ impl Scene3d {
         };
         let wire_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("wire mesh"),
-            entries: &[BindGroupLayoutEntry {
-                binding: WIRE_BINDING,
-                visibility: ShaderStages::VERTEX,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: WIRE_BINDING,
+                    visibility: ShaderStages::VERTEX,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
                 },
-            }],
+                BindGroupLayoutEntry {
+                    binding: WIRE_PLACE,
+                    visibility: ShaderStages::VERTEX,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(16),
+                    },
+                },
+            ],
         })?;
         let wire_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("wire"),
@@ -892,8 +908,8 @@ impl Scene3d {
         if !shown && self.wires.is_empty() {
             return Ok(());
         }
-        for (_, used) in self.wires.values_mut() {
-            *used = false;
+        for wire in self.wires.values_mut() {
+            wire.used = false;
         }
         for batch in batches {
             batch.wire = None;
@@ -901,36 +917,68 @@ impl Scene3d {
                 continue;
             }
             let mesh = &batch.gpu;
-            let (group, used) = match self.wires.entry(mesh.revision) {
+            let wire = match self.wires.entry(mesh.revision) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
-                    let group = cx.device().create_bind_group(
-                        layout,
-                        &BindGroupDescriptor {
-                            label: Some("wire mesh"),
-                            entries: &[BindGroupEntry {
-                                binding: WIRE_BINDING,
-                                resource: BindingResource::Buffer(BufferBinding {
-                                    buffer: mesh.vertices,
-                                    offset: mesh.vertex_offset,
-                                    size: NonZeroU64::new(mesh.vertex_bytes),
-                                }),
-                            }],
-                        },
-                    )?;
-                    e.insert((group, true))
+                    e.insert(make_wire(cx.device(), layout, mesh)?)
                 }
             };
-            *used = true;
-            batch.wire = Some(*group);
+            wire.used = true;
+            batch.wire = Some(wire.group);
         }
-        self.wires.retain(|_, (group, used)| {
-            if !*used {
-                let _ = cx.device().destroy_bind_group(*group);
+        self.wires.retain(|_, wire| {
+            if !wire.used {
+                let _ = cx.device().destroy_bind_group(wire.group);
+                let _ = cx.device().destroy_buffer(wire.place);
             }
-            *used
+            wire.used
         });
         Ok(())
+    }
+}
+
+fn make_wire(
+    device: &mut Device,
+    layout: BindGroupLayout,
+    mesh: &GpuMesh,
+) -> Result<Wire, RenderError> {
+    let place = device.create_buffer(&BufferDescriptor {
+        label: Some("wire mesh"),
+        size: 16,
+        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+    })?;
+    let mut bytes = [0; 16];
+    ByteWriter::new(&mut bytes).u32(mesh.base_vertex.unsigned_abs());
+    let binding = |binding, buffer| BindGroupEntry {
+        binding,
+        resource: BindingResource::Buffer(BufferBinding {
+            buffer,
+            offset: 0,
+            size: None,
+        }),
+    };
+    let group = device.write_buffer(place, 0, &bytes).and_then(|()| {
+        device.create_bind_group(
+            layout,
+            &BindGroupDescriptor {
+                label: Some("wire mesh"),
+                entries: &[
+                    binding(WIRE_BINDING, mesh.vertices),
+                    binding(WIRE_PLACE, place),
+                ],
+            },
+        )
+    });
+    match group {
+        Ok(group) => Ok(Wire {
+            group,
+            place,
+            used: true,
+        }),
+        Err(error) => {
+            let _ = device.destroy_buffer(place);
+            Err(error.into())
+        }
     }
 }
 
@@ -1463,13 +1511,8 @@ impl RenderFeature for Scene3d {
                     if wire {
                         state.bind_group(rp, 2, batch.wire.unwrap_or(batch.group), &[]);
                         // Corner by corner: the indices are the only attribute.
-                        state.vertex_buffer(
-                            rp,
-                            batch.gpu.indices,
-                            batch.gpu.index_offset,
-                            Some(batch.gpu.index_bytes),
-                        );
-                        rp.draw(0..batch.gpu.index_count, batch.instances(frame.list));
+                        state.vertex_buffer(rp, batch.gpu.indices, 0, None);
+                        rp.draw(batch.gpu.index_range(), batch.instances(frame.list));
                     } else {
                         state.bind_group(rp, 2, batch.group, &[]);
                         batch.draw(rp, &mut state, frame.list);

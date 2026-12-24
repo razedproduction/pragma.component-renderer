@@ -21,7 +21,7 @@
     {
       "name": "pragma::draw3d",
       "path": "pragma/draw3d.slang",
-      "sha256": "bae879a8ff712b10168fc6c5a5d6ef1881ba0b18f00feb64ad4fc10bb7839a19"
+      "sha256": "34a80ff19225fab4891b522a4bbe99ecf7c73a93dca83f32e6fdb54270557497"
     },
     {
       "name": "pragma::fullscreen",
@@ -179,7 +179,7 @@
         "fragment wire"
       ],
       "file": "compiled/pragma.wire.spv",
-      "sha256": "1dc4ca89b9264b5404d6580fac148b9d296c11adb1c9f267d9d378f422a92339"
+      "sha256": "00161ad8f6b1c5a9c45d461c00ccf68a1aca0ef4acbd71b4237f4a56fd35a378"
     }
   ]
 }

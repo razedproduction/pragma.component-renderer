@@ -1106,8 +1106,11 @@ fn shared_mesh_pages_reuse_only_retired_ranges() {
     let second = *world.renderer.assets().mesh(b).unwrap();
     assert_eq!(first.vertices, second.vertices);
     assert_eq!(first.indices, second.indices);
-    assert!(second.vertex_offset >= first.vertex_bytes);
-    assert!(second.index_offset >= first.index_bytes);
+    // Next to each other without a gap, whatever the alignment of storage bindings is.
+    assert_eq!((first.base_vertex, first.index_range()), (0, 0..3));
+    assert_eq!((second.base_vertex, second.index_range()), (3, 3..6));
+    assert_eq!(second.vertex_offset, first.vertex_bytes);
+    assert_eq!(second.index_offset, first.index_bytes);
     let mut commands = world.renderer.commands();
     commands.remove_mesh(a);
     let c = commands.add_mesh(triangle());

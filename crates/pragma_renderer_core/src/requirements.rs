@@ -51,8 +51,8 @@ macro_rules! for_each_limit {
             // Group 3's list, objects and tables; the materials, or the wire view's vertices.
             max_storage_buffers_per_shader_stage: max 4,
             max_storage_textures_per_shader_stage: max 0,
-            // The view and the scene.
-            max_uniform_buffers_per_shader_stage: max 2,
+            // The view and the scene; the wire view's mesh.
+            max_uniform_buffers_per_shader_stage: max 3,
             max_uniform_buffer_binding_size: max VIEW_UNIFORM_SIZE,
             max_storage_buffer_binding_size: max DRAW_WINDOW,
             // The stride of the scene's uniforms.

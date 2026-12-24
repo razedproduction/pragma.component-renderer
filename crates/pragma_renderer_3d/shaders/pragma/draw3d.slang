@@ -205,7 +205,9 @@ public Material load_material(ObjectRef o, float2 uv)
 
 // ---- Mesh data without vertex input: group 2, only bound for the wireframe. ----
 
+// The page of the mesh, and in x its first vertex there.
 [[vk::binding(3, 2)]] StructuredBuffer<uint> mesh_vertices;
+[[vk::binding(4, 2)]] ConstantBuffer<uint4> mesh_place;
 
 float2 unorm2x16(uint word)
 {
@@ -221,7 +223,7 @@ public float3 pull_position(uint instance, uint vertex)
     bool compact = o.model[3][3] == 1.0;
     // Words of a vertex: position, normal and uv, then joints and weights.
     uint words = compact ? 5u : 7u;
-    uint i = vertex * (words + (skinned ? 3u : 0u));
+    uint i = (mesh_place.x + vertex) * (words + (skinned ? 3u : 0u));
     float3 p;
     if (compact)
     {

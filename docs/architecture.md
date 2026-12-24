@@ -680,8 +680,9 @@ input (§3.1).
   formats** chosen at upload (DECISIONS #44): octahedral 16-bit normals and tangents, `f16` texture
   coordinates, 16-bit positions relative to the mesh's bounds within a tolerance (the scale folded
   into the object's transform), else `f32`; skinning and morph outputs in the scratch region stay
-  unquantized. Growth adds pages and preserves existing offsets. Vacated ranges are reused. This is also the
-  layout multi-draw-indirect needs (§13).
+  unquantized. Growth adds pages and preserves existing offsets. Vacated ranges are reused. A mesh
+  starts at a multiple of its stride: draws bind whole pages and use the base vertex and the first
+  index (DECISIONS #76), which is also what multi-draw-indirect needs (§13).
 - **Resident objects** (DECISIONS #74): the core hands out 128-byte slots of one storage buffer. A
   slot holds the transform inside its cell, the normal matrix, the local bounds, and the cell,
   material, palette and object index. Only changed slots are uploaded, close ones as one range; one

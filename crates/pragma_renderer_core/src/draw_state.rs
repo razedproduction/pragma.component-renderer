@@ -33,8 +33,9 @@ type Range = (Buffer, u64, Option<u64>);
 ///     for (material, mesh) in draws {
 ///         state.pipeline(pass, pipeline);
 ///         state.bind_group(pass, 2, *material, &[]);
-///         state.vertex_buffer(pass, mesh.vertices, mesh.vertex_offset, Some(mesh.vertex_bytes));
-///         pass.draw(0..3, 0..1);
+///         state.vertex_buffer(pass, mesh.vertices, 0, None);
+///         state.index_buffer(pass, mesh.indices, mesh.index_format, 0, None);
+///         pass.draw_indexed(mesh.index_range(), mesh.base_vertex, 0..1);
 ///     }
 /// }
 /// ```

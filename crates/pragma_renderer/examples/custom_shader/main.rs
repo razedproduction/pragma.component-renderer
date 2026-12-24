@@ -25,7 +25,7 @@ use std::process::ExitCode;
 
 use adapter::Choice;
 use pragma_renderer::core::{
-    ColorLoad, Criticality, DepthLoad, ExtractContext, FrameInput, GpuMesh, InitContext,
+    ColorLoad, Criticality, DepthLoad, DrawState, ExtractContext, FrameInput, GpuMesh, InitContext,
     LargeTransform, LinearRgba, MaterialDesc, MeshData, PrepareContext, RenderError, RenderFeature,
     RenderGraphBuilder, RenderTarget, Renderer, RendererDescriptor, SCENE_COLOR_FORMAT,
     SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, ShaderDef, ShaderPackage, SurfaceDesc, ViewDesc,
@@ -221,26 +221,18 @@ impl RenderFeature for Holograms {
         let depth = pass.write_depth(depth, DepthLoad::Load);
         pass.record(move |ctx, rp| {
             let (group, offset) = ctx.view_bind_group();
-            rp.set_pipeline(pipeline);
-            rp.set_bind_group(0, group, &[offset]);
-            rp.set_bind_group(1, unused, &[]);
-            rp.set_bind_group(2, unused, &[]);
+            // Sets only what the draw before has not set: meshes share pages.
+            let mut state = DrawState::new(ctx);
+            state.pipeline(rp, pipeline);
+            state.bind_group(rp, 0, group, &[offset]);
+            state.bind_group(rp, 1, unused, &[]);
+            state.bind_group(rp, 2, unused, &[]);
             // One group for all draws: they find their objects by their first instance.
-            rp.set_bind_group(3, ctx.instance_bind_group(), &[0]);
+            state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
             for Draw { mesh, instances } in &draws {
-                rp.set_vertex_buffer(
-                    0,
-                    mesh.vertices,
-                    mesh.vertex_offset,
-                    Some(mesh.vertex_bytes),
-                );
-                rp.set_index_buffer(
-                    mesh.indices,
-                    mesh.index_format,
-                    mesh.index_offset,
-                    Some(mesh.index_bytes),
-                );
-                rp.draw_indexed(0..mesh.index_count, 0, instances.clone());
+                state.vertex_buffer(rp, mesh.vertices, 0, None);
+                state.index_buffer(rp, mesh.indices, mesh.index_format, 0, None);
+                rp.draw_indexed(mesh.index_range(), mesh.base_vertex, instances.clone());
             }
             Ok(())
         });

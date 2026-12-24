@@ -912,11 +912,17 @@ pub struct GpuMesh {
     pub stride: u64,
     /// Minimum palette length, zero for a static mesh. Bounds remain in bind space.
     pub required_joints: u32,
-    /// Byte offset in the shared vertex page. Bind exactly [`Self::vertex_bytes`].
+    /// The first vertex in the shared vertex page: bind the whole page and draw with this base
+    /// vertex, so that meshes of one page need no other binding.
+    pub base_vertex: i32,
+    /// The first index in the shared index page; [`Self::index_range`] is what to draw.
+    pub first_index: u32,
+    /// Byte offset in the shared vertex page: `base_vertex` times `stride`. It is no aligned
+    /// offset for a storage binding; bind the page and start at the base vertex.
     pub vertex_offset: u64,
     /// Length of the vertex stream, in bytes.
     pub vertex_bytes: u64,
-    /// Byte offset in the shared index page. Bind exactly [`Self::index_bytes`].
+    /// Byte offset in the shared index page.
     pub index_offset: u64,
     /// Length of the index stream, in bytes.
     pub index_bytes: u64,
@@ -935,6 +941,12 @@ pub struct GpuMesh {
 }
 
 impl GpuMesh {
+    /// The mesh's indices in its index page, to draw with [`Self::base_vertex`].
+    #[must_use]
+    pub const fn index_range(&self) -> std::ops::Range<u32> {
+        self.first_index..self.first_index.saturating_add(self.index_count)
+    }
+
     /// Position, normal, UV and tangent, in bytes.
     pub const VERTEX_STRIDE: u64 = 20;
     /// Compact vertex followed by u8 joints and UNORM16 weights.
@@ -1873,6 +1885,16 @@ fn upload_mesh(
             return Err(err);
         }
     };
+    // Allocations are at multiples of the stride.
+    let first = |offset: u64, stride| offset.checked_div(stride).unwrap_or_default();
+    let (Ok(base_vertex), Ok(first_index)) = (
+        i32::try_from(first(vertex_offset, stride)),
+        u32::try_from(first(index_offset, 4)),
+    ) else {
+        pool.release(vertices, vertex_offset);
+        pool.release(indices, index_offset);
+        return Err(RenderError::invalid("mesh", "page too large"));
+    };
     if let Err(err) = device
         .upload_buffer(vertices, vertex_offset, vertex_bytes)
         .and_then(|()| device.upload_buffer(indices, index_offset, index_bytes))
@@ -1891,6 +1913,8 @@ fn upload_mesh(
                 .as_ref()
                 .and_then(|skin| skin.joints.iter().flatten().max())
                 .map_or(0, |&j| u32::from(j).saturating_add(1)),
+            base_vertex,
+            first_index,
             vertices,
             vertex_offset,
             vertex_bytes: vertex_len,
