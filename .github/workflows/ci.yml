@@ -86,11 +86,13 @@ jobs:
           python tools/validated.py --lavapipe --log target/validation/diagnostics.log -- $BIN/views_pick --adapter lavapipe --quick-diagnostics
       - name: pass_images
         run: python tools/validated.py --lavapipe --log target/validation/pass_images.log -- $BIN/pass_images --adapter lavapipe --out target/passes/native
-      - name: pass_images with a depth prepass
+      - name: pass_images with a depth prepass in every view and in none
         run: |
           set -e
           python tools/validated.py --lavapipe --log target/validation/prepass.log -- $BIN/pass_images --adapter lavapipe --prepass --out target/passes/prepass
+          python tools/validated.py --lavapipe --log target/validation/no_prepass.log -- $BIN/pass_images --adapter lavapipe --no-prepass --out target/passes/no_prepass
           python tools/compare_passes.py target/passes/native target/passes/prepass --tolerance 0
+          python tools/compare_passes.py target/passes/native target/passes/no_prepass --tolerance 0
       - name: custom_shader
         run: python tools/validated.py --lavapipe --log target/validation/custom_shader.log -- $BIN/custom_shader --adapter lavapipe
       - name: shared_device

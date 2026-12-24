@@ -298,7 +298,8 @@ pub trait RenderFeature: Send + 'static {
 ### 6.3 Lighting: clustered forward+ (DECISIONS #10)
 
 1. **Depth prepass** (opaque and alpha-tested): early-z for the expensive shading pass. Today it
-   is a setting, off by default, and writes depth alone (DECISIONS #89). It will also
+   runs in views that point or spot lights reach, or by a setting in all or none, and writes depth
+   alone (DECISIONS #89, #90). It will also
    write view-space normals into `SceneNormals` (SSAO #40, later SSR and contact shadows), motion
    vectors into `SceneMotion` when TAA is on (#49). Object ids stay in the opaque pass (#89). With
    MSAA, normals are resolved by averaging and renormalizing, depth for SSAO by the nearest sample,

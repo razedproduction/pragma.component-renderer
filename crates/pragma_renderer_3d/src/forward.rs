@@ -150,15 +150,19 @@ struct SceneSlot {
 /// use pragma_renderer_core::RenderSettings;
 ///
 /// let mut settings = RenderSettings::default();
-/// settings.set(DepthPrepass::On);
+/// // For measurements.
+/// settings.set(DepthPrepass::Off);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum DepthPrepass {
-    /// Objects are lit as they are drawn, roughly from front to back.
+    /// In the views that point or spot lights reach, whose pixels cost the most. The first of them
+    /// that comes into view turns it on.
     #[default]
+    Auto,
+    /// Objects are lit as they are drawn, roughly from front to back.
     Off,
-    /// A pass for the depth comes before.
+    /// A pass for the depth comes before, in every view.
     On,
 }
 
@@ -198,8 +202,6 @@ pub struct Scene3d {
     instances: IdTable<MeshInstanceId, Entry>,
     cameras: IdTable<CameraId, Camera>,
     lights: Lights,
-    /// The setting for this frame.
-    prepass: DepthPrepass,
     environment: Environment,
     pipelines: Option<Pipelines>,
     wires: HashMap<u64, Wire>,
@@ -324,6 +326,8 @@ struct ViewEntry {
     /// The display clear color.
     clear: LinearRgba,
     mode: DebugView,
+    /// Whether its depth is drawn first.
+    prepass: bool,
 }
 
 impl Scene3d {
@@ -1163,9 +1167,10 @@ impl Scene3d {
                 "{suns} directional lights: only the first one shines"
             ));
         }
+        let prepass = cx.settings().get().copied().unwrap_or_default();
         let mut bytes = std::mem::take(&mut self.scene_bytes);
         bytes.clear();
-        for (i, (view, draws)) in self.views.iter().zip(draws).enumerate() {
+        for (i, (view, draws)) in self.views.iter_mut().zip(draws).enumerate() {
             let clusters = match self.lights.write(cx, view.index, i) {
                 Ok(clusters) => clusters,
                 Err(error @ RenderError::LimitExceeded { .. }) => {
@@ -1175,6 +1180,11 @@ impl Scene3d {
                 Err(error) => return Err(error),
             };
             draws.lights = clusters.is_some();
+            view.prepass = match prepass {
+                DepthPrepass::Auto => draws.lights,
+                DepthPrepass::Off => false,
+                DepthPrepass::On => true,
+            };
             let start = (i as u64).saturating_mul(SCENE_STRIDE) as usize;
             bytes.resize(start.saturating_add(SCENE_SIZE as usize), 0);
             if let Some(chunk) = bytes.get_mut(start..) {
@@ -1317,6 +1327,7 @@ impl Scene3d {
                     sky,
                     clear,
                     mode: camera.debug_view,
+                    prepass: false,
                 });
             }
         }
@@ -1337,7 +1348,6 @@ impl Scene3d {
             visible.update(cx, self.batches.order())?;
         }
         let lighting = LightSettings::of(cx.settings());
-        self.prepass = cx.settings().get().copied().unwrap_or_default();
         {
             let _scope = cx.profile("lights");
             self.lights.sync(cx, &lighting);
@@ -1712,9 +1722,10 @@ impl RenderFeature for Scene3d {
         let depth = graph.slot::<SceneDepth>()?;
         // The object-id target, when the view has one: a second color target of the pass.
         let ids = graph.slot::<SceneObjectIds>().ok();
-        let (depth, load) = match self.prepass {
-            DepthPrepass::Off => (depth, DepthLoad::Clear(0.0)),
-            DepthPrepass::On => (depth_prepass(graph, depth, index), DepthLoad::Load),
+        let (depth, load) = if entry.prepass {
+            (depth_prepass(graph, depth, index), DepthLoad::Load)
+        } else {
+            (depth, DepthLoad::Clear(0.0))
         };
         let mut pass = graph.raster_pass("opaque");
         let color = pass.write_color(color, ColorLoad::Clear(entry.clear));

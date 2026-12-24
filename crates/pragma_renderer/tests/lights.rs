@@ -956,13 +956,42 @@ fn a_depth_prepass_changes_no_picture() {
                 seen
             };
             let (without, with) = (run(DepthPrepass::Off), run(DepthPrepass::On));
-            for (t, (a, b)) in without.iter().zip(&with).enumerate() {
+            let chosen = run(DepthPrepass::Auto);
+            for (t, ((a, b), c)) in without.iter().zip(&with).zip(&chosen).enumerate() {
                 let (step, pixels) = apart(&a.0, &b.0);
                 assert_eq!((step, pixels), (0, 0), "frame {t}");
                 assert_eq!(a.1, b.1);
                 // One more pass for each view.
                 assert_eq!(b.2, a.2 + 4);
+                assert_eq!(apart(&a.0, &c.0), (0, 0), "frame {t}");
+                assert_eq!(a.1, c.1);
+                assert!((a.2..=b.2).contains(&c.2));
             }
         }
+    }
+}
+
+/// By default a view draws its depth first while a lamp reaches it.
+#[test]
+fn a_lamp_in_view_turns_the_depth_prepass_on() {
+    for adapter in adapters() {
+        let mut stage = Stage::new(&adapter, 1, LightSettings::default());
+        let camera = stage.camera();
+        let lamp = |z| {
+            Light::Point(PointLight {
+                position: DVec3::new(0.0, 0.0, z),
+                range: 2.0,
+                ..PointLight::default()
+            })
+        };
+        let id = stage.apply(|c| {
+            let _ = c.spawn_camera(camera);
+            c.spawn_light(lamp(5.0))
+        });
+        let behind = stage.frame().counters.passes;
+        stage.apply(|c| c.update_light(id, lamp(-5.0)));
+        assert_eq!(stage.frame().counters.passes, behind + 1);
+        stage.apply(|c| c.despawn_light(id));
+        assert_eq!(stage.frame().counters.passes, behind);
     }
 }

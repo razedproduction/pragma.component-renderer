@@ -9,14 +9,14 @@
 
 use pragma_math::{DQuat, DVec3, Quat};
 use pragma_renderer_3d::{
-    Camera, Light, MeshInstance, MeshInstanceId, PointLight, Scene3d, Scene3dCommands,
-    VisibleObjects,
+    Camera, DepthPrepass, Light, MeshInstance, MeshInstanceId, PointLight, Scene3d,
+    Scene3dCommands, VisibleObjects,
 };
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
 use pragma_renderer_core::{
-    FrameInput, LargeTransform, MaterialDesc, MeshData, RenderTarget, Renderer, RendererDescriptor,
-    SpatialFrame, SurfaceDesc,
+    FrameInput, LargeTransform, MaterialDesc, MeshData, RenderSettings, RenderTarget, Renderer,
+    RendererDescriptor, SpatialFrame, SurfaceDesc,
 };
 
 #[global_allocator]
@@ -34,6 +34,11 @@ fn allocations(objects: u32, lights: u32, workers: usize) -> usize {
         vec![Box::new(Scene3d::new())],
     )
     .unwrap();
+    // A pass allocates a little, and few lights do not reach a view in every frame: the same passes
+    // in both runs.
+    let mut settings = RenderSettings::default();
+    settings.set(DepthPrepass::On);
+    renderer.apply_settings(settings).unwrap();
     let surface = renderer
         .add_offscreen_surface(&SurfaceDesc {
             width: 64,

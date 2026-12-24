@@ -12,10 +12,11 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   light ends, the clusters of a view and how many lights each takes; `FrameCounters::lights`
   (`LightCounts`) and a warning say when a cluster was full. `DebugView::LightsPerCluster`.
 - Shader module `pragma.lights`: the built-in material's model for one light and the lights of a pixel.
-- **Depth prepass** (decision #89): `DepthPrepass::On`, a setting that is off by default, draws the
-  depth of each 3D view first, so that hidden surfaces are not shaded. The picture is the same.
-  Every example takes `--prepass`.
-- `frame_budget` has scenes at night: `lamps`, `city`, `convoy`, `panels` and `lampviews`; `--size`
+- **Depth prepass** (decisions #89, #90): the depth of a 3D view is drawn first, so that hidden
+  surfaces are not shaded. By default (`DepthPrepass::Auto`) in views that point or spot lights reach;
+  `On` and `Off` are for all views. The picture is the same. Every example takes `--prepass` and
+  `--no-prepass`.
+- `frame_budget` has scenes at night: `lamps`, `city`, `convoy`, `panels`, `lampviews` and `statues`; `--size`
   sets the size of the picture and `--no-lights` leaves the lamps dark.
 - **A view draws only what it can see** (decisions #78 to #82): render layers, spatial frames, cells
   and objects are tested in that order against any view, perspective or orthographic, and each view
