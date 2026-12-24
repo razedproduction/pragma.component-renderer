@@ -11,6 +11,9 @@
 //! - **Levels of detail**: a mesh with coarser levels
 //!   ([`MeshData::with_lods`](pragma_renderer_core::MeshData::with_lods)) is drawn by its size in each
 //!   view, with a dithered cross-fade ([`LodSettings`], DECISIONS.md #92 to #95).
+//! - **Extension points** (DECISIONS.md #96 to #106, guide in `docs/extensions.md`): light for each pixel
+//!   ([`LightingInput`]), geometry that is no mesh ([`SceneGeometry`]), material types ([`MaterialType`]),
+//!   and what the scene has ([`SceneData`], [`VisibleObjects`]).
 //! - **Debug drawing** ([`DebugLines`], feature `"debug"`): lines, arrows, boxes, spheres,
 //!   circles and capsules from [`DebugCommands`], depth-tested or over the scene, and an infinite
 //!   [`Grid`] as a debug shape — what the engine's `DebugDraw` draws through.
@@ -66,13 +69,18 @@ use pragma_renderer_core::ShaderPackage;
 
 mod batch;
 mod clusters;
+mod data;
 mod debug;
 mod forward;
+mod geometry;
+mod inputs;
 mod lights;
 mod lod;
 mod material;
+mod material_type;
 mod object;
 mod outline;
+mod pipelines;
 mod scene;
 #[cfg(test)]
 #[path = "../../pragma_renderer_core/tests/support/spirv.rs"]
@@ -80,10 +88,14 @@ mod scene;
 mod spirv;
 mod visibility;
 
+pub use data::{SCENE_DATA_VERSION, SceneData, SceneLayouts, SceneView};
 pub use debug::{DebugCommands, DebugDraw, DebugLines, DebugShape, Grid};
 pub use forward::{DepthPrepass, Scene3d};
+pub use geometry::{GeometryFeature, GeometryPass, GeometryPassKind, SceneGeometry};
+pub use inputs::LightingInput;
 pub use lights::LightSettings;
 pub use lod::LodSettings;
+pub use material_type::{MaterialShading, MaterialType, MaterialTypeId};
 pub use object::DrawObject;
 pub use outline::{
     MAX_OUTLINE_WIDTH, OUTLINE_GROUPS, Outline, OutlineCommand, OutlineCommands, SelectionOutline,

@@ -34,6 +34,11 @@
       "sha256": "480efbb1a4781b2300415545f992cab5c8af8cebd50c80596d7f57384d8a2eeb"
     },
     {
+      "name": "pragma::screen",
+      "path": "pragma/screen.slang",
+      "sha256": "309d96ae426dd9856aa8e5e18199a501d24aed50692fac4931dcab7a1d235779"
+    },
+    {
       "name": "pragma::view",
       "path": "pragma/view.slang",
       "sha256": "b0e16209d4ee88815b56ad7128a0d47cda3acdec86f5f0d0829be471f2eb50cf"

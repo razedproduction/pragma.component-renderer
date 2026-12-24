@@ -5,6 +5,7 @@ ShaderPackage::new(
         ("pragma::fullscreen", include_str!("pragma/fullscreen.slang")),
         ("pragma::mips", include_str!("pragma/mips.slang")),
         ("pragma::output", include_str!("pragma/output.slang")),
+        ("pragma::screen", include_str!("pragma/screen.slang")),
         ("pragma::view", include_str!("pragma/view.slang")),
     ],
     &[

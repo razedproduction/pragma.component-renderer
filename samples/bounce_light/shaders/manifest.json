@@ -1,0 +1,72 @@
+{
+  "compiler": {
+    "name": "slangc",
+    "version": "2026.24.2"
+  },
+  "arguments": [
+    "-target",
+    "spirv",
+    "-profile",
+    "spirv_1_5",
+    "-fvk-use-entrypoint-name",
+    "-warnings-as-errors",
+    "all"
+  ],
+  "modules": [
+    {
+      "name": "bounce::gather",
+      "path": "bounce/gather.slang",
+      "sha256": "84fa98d3c708db8cd0ed31fcac80d7ef075eda254d956580e5ba5c57ba801872"
+    },
+    {
+      "name": "pragma::draw3d",
+      "sha256": "5a605e89d880d4d68a1881a5496333661bfd2288a3a3385e299d617ff69dc264"
+    },
+    {
+      "name": "pragma::fullscreen",
+      "sha256": "eb43dc966ad6960202a221f1d9ed65f08d278b73e14216ae313824d5e0c5aeb9"
+    },
+    {
+      "name": "pragma::lights",
+      "sha256": "2d992ccb2d3af46702e80cd08aa8b1ecec023bf5dd25a6ed8ee6a6fe44132cfe"
+    },
+    {
+      "name": "pragma::scene3d",
+      "sha256": "8c8a6a46bb0aea4b1f5a5459380de7f6f09c30542443da7ac2c70b4216af815f"
+    },
+    {
+      "name": "pragma::screen",
+      "sha256": "309d96ae426dd9856aa8e5e18199a501d24aed50692fac4931dcab7a1d235779"
+    },
+    {
+      "name": "pragma::shading",
+      "sha256": "6348ea3beaa5aa4ebf8d3fef85c37bce8f304bddd479f79c14edf778c58accde"
+    },
+    {
+      "name": "pragma::view",
+      "sha256": "b0e16209d4ee88815b56ad7128a0d47cda3acdec86f5f0d0829be471f2eb50cf"
+    }
+  ],
+  "variants": [
+    {
+      "root": "bounce::gather",
+      "defs": {},
+      "modules": [
+        "bounce::gather",
+        "pragma::draw3d",
+        "pragma::fullscreen",
+        "pragma::lights",
+        "pragma::scene3d",
+        "pragma::screen",
+        "pragma::shading",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/bounce.gather.spv",
+      "sha256": "ef72063dd162dcdaea9271e1d4c01d04f74944d6689a469d622cfe41fbf1c9da"
+    }
+  ]
+}

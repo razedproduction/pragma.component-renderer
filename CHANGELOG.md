@@ -6,6 +6,24 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Extension points of the 3D path** (decisions #96 to #106; guide: `docs/extensions.md`). Programs that use none
+  draw the same pictures with the same work.
+  - **Lighting inputs:** a feature computes indirect light, reflections, ambient occlusion or a shadow of the sun
+    for each pixel and gives it to `LightingInput::set`. The scene is made with `Scene3d::with_lighting_inputs`.
+  - **Scene geometry:** what implements `SceneGeometry` and is wrapped in `GeometryFeature` is drawn in the depth and color
+    passes, and is lit, picked and outlined like meshes.
+  - **Material types:** `Scene3d::add_material_type` takes a `MaterialType`, a shader with one function;
+    `Scene3dCommands::set_material_shading` gives a material such a type and eight rows of parameters. One- or two-sided.
+    Until its pipelines are compiled, or while the device has no room for its parameters, the built-in shader stands in.
+  - **Scene data:** `SceneData`, `SceneView`, `SceneLayouts` and `VisibleObjects::resident` for features and their
+    passes, also compute. `docs/scene-data.md` has the layouts under `SCENE_DATA_VERSION`.
+- `RenderFeature::build_stage` with `BuildStage`: passes before and between those of the scene.
+  `PrepareContext::{ask, ask_all}` and `RenderGraphBuilder::{asked, written_slot, is_readable}`: a feature asks for the
+  depth of a view, and the prepass runs. `ShaderLibrary::check_variant`.
+- Shader modules `pragma.screen`, `pragma.shading`, `pragma.material`, `pragma.materials` and `pragma.vertices`;
+  `object_box`, `mesh_layout` and `table_row` in `pragma.draw3d`; `view_light` and `view_light_count` in `pragma.lights`.
+  `tools/shaders.py` knows `includes`.
+- `samples/`: a cartoon material, shapes drawn by marching, light that bounces off walls, and a gallery of them.
 - **Levels of detail** (decisions #92 to #95): `MeshData::with_lods` takes coarser meshes (`MeshLod`), each with the
   size in pixels below which it is drawn, or a default by its triangles. Every view picks a level per
   object with hysteresis and fades between two in a dither pattern, by the time in `FrameInput`.
@@ -85,6 +103,11 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- **Breaking for shaders:** `load_material` moved from `pragma.draw3d` to `pragma.materials`, `pull_position` to
+  `pragma.vertices` (decision #105): add the import. Every shader that imports a module of the 3D path must be built again with
+  `tools/shaders.py build`.
+- **Breaking** for own implementations of `Scene3dCommands`: they need `set_material_shading`.
+- Group 3 of the bind group convention is visible to compute shaders.
 - Of two opaque surfaces at exactly the same depth the one drawn last is seen, not the first
   (decision #89). Single pixels
   change where objects stand in each other; move them apart if the other one should be seen.

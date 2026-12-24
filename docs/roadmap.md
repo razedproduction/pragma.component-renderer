@@ -1894,6 +1894,297 @@ cargo test --release --workspace --all-features
 Remove-Item Env:PRAGMA_RENDERER_PROVIDER
 ```
 
+### M3d — Extension points
+
+Fourth part of M3: a crate can change the light, the geometry and the look of the 3D path, and read its scene, without a
+fork. No technique is added to the base. These points have nothing to do with the stages E1 to E4 of the editor.
+
+- [x] The design with the rejected alternatives, committed before the code (DECISIONS #96 to #104)
+- [x] Lighting inputs: indirect diffuse, reflections, ambient occlusion, sun shadow, with neutral fallbacks (#97, #98)
+- [x] Scene geometry: one call for the depth, color and object-id passes; the built-in meshes go through it (#99, #106)
+- [x] Material types with their own shading and parameters, one- and two-sided, with a stand-in until compiled (#100, #101)
+- [x] Scene data: views, lists, lights, clusters and objects, in Rust and in shaders, with versioned layouts (#102)
+- [x] Three sample crates and a gallery that see only the public API, in a CI job of their own (#104)
+- [x] Guide [Writing an extension](extensions.md), [Scene data](scene-data.md), rustdoc with examples
+- [x] Without extensions: pictures, picks, draws, uploads, bind groups and pipelines as on `main`, native and wgpu, on lavapipe
+- [x] With extensions: prepass, fades, skins, views, workers, replay, recovery, limits, failures, allocations, validation, on lavapipe
+- [x] The CI workflow has run
+- [x] Acceptance on the GTX 650 under Windows: pictures, times, validation
+
+#### M3d implementation review — 2026-12-24
+
+Range `fc9af58..` the commit with this record, on `codex/renderer-m3d-extensions`. The review of the whole change was the
+author's own.
+
+| Step | Commit | Decision |
+|---|---|---|
+| Design | `cc14802` | #96 to #104 |
+| The four points, shader modules, the tool | `b9e63b4` | #105 |
+| Samples, gallery, their tests | `3f5203e` | #104 |
+| Resident objects, layouts of the scene data | `55a8f0f` | #102 |
+| CI | `dcaa7ee` | |
+| Guide, test of the stages | `604c708`, `129389d` | #106 |
+| Test of each lighting input, this record | the last | |
+
+**Design.** A view is declared in stages, `Depth`, `Lighting`, `Opaque`, each for all features before the next, so that light can be
+computed from this frame's depth. A feature asks for depth and the prepass runs. Lighting inputs are four textures that one more
+variant of the lit shaders reads. A geometry provider is a feature with one `draw` for each pass, called without dynamic
+dispatch. A material type is a Slang struct with one function. `SceneData` tells what each view has.
+
+**API impact.** What users must change:
+- Shaders that call `load_material` import `pragma.materials`, those that call `pull_position` import `pragma.vertices` (#105). This
+  frees group 2 for shaders with resident objects.
+- Every extension that imports modules of the 3D path runs `tools/shaders.py build` again.
+
+- A type of your own that implements `Scene3dCommands` needs the new method `set_material_shading`.
+
+Nothing else in a program's Rust source has to change. All that is new is in `CHANGELOG.md`. A `Command3d` still has 160 bytes, those
+of a camera.
+
+**Pictures**, lavapipe (LLVM 20.1.2), byte for byte, floating-point targets and picks too.
+
+| Compared | Files | Differ |
+|---|---:|---:|
+| `main` and the end, native: `pass_images`, `ui_path`, `views_pick`, five scenes of `frame_budget` | 426 | 0 |
+| The same through wgpu | 426 | 0 |
+| `pass_images` with the prepass in every view, and in none | 137 of each | 0 |
+| The gallery, native and wgpu, 960 by 540 | 6 | 0 |
+
+**Work for programs without extensions.** On Null, all 23 scenes of `frame_budget` have the same draws, triangles, uploads, bind groups and
+buffers. `Scene3d` with `DebugLines` registers 63 pipelines, as before. The allocation tests are unchanged and pass.
+
+| Without extensions | `main` | The end |
+|---|---:|---:|
+| `render()`, sum of 23 scenes on Null, one worker, best of 9, ms | 22.96 and 23.03 | 23.17 |
+| the same, median of 9 | 24.74 and 25.85 | 24.86 |
+| of it culling, best of 9 | 3.70 and 3.62 | 3.68 |
+| Creating a renderer on lavapipe, median of 4, ms | 300 | 314 |
+
+`main` was measured twice in turn with the end, to show the noise. The start-up times spread from 296 to 339 ms.
+
+**What each sample costs**, Null, one view, counts of a frame at rest.
+
+| Scene | Passes | Draws | Bind groups | Buffers |
+|---|---:|---:|---:|---:|
+| `plain` | 3 | 6 | 6 | 3 |
+| `idle`: all three added, nothing used | 3 | 6 | 6 | 3 |
+| `toon` | 3 | 9 | 8 | 4 |
+| `sdf` | 4 | 6 | 10 | 5 |
+| `bounce`, which asks for the prepass | 5 | 6 | 15 | 6 |
+| `all` | 7 | 9 | 25 | 12 |
+
+Every scene uploads 208 bytes. The draws of the shapes are not in the counter, which counts what `Scene3d` draws.
+GPU times of lavapipe say nothing here and were not taken.
+
+**Pipelines of extensions.** A material type has 32, compiled in the background by `prewarm`; a scene with lighting inputs has
+twice the lit pipelines of its types and of its own.
+
+**What small cards have.** A lit fragment shader uses 4 storage buffers, 1 sampled texture and 1 sampler; with lighting inputs 5 and 2. All
+four groups that Vulkan guarantees are in use. Kepler has far more of each. The least device the renderer accepts has no room for the inputs:
+it draws without them and warns. No descriptor indexing and no indirect draws.
+
+**Can a built-in technique be replaced?** The sky can (#103): a camera with a background color, and a feature that draws in `Opaque`;
+`IndirectDiffuse` and `Reflections` with alpha 1 replace its light. **Missing** for others: the shading of the sun and
+of the lamps cannot be turned off one by one. Nothing was built for it.
+
+**Kept or dropped.**
+- **Dropped**: empty passes of an idle provider. They cost two passes for each view, so `is_empty` leaves them out.
+- **Dropped**: material bindings in `pragma.draw3d`. The samples showed that they took group 2 from everybody (#105).
+- **Not built**: `SceneNormals`. `pragma.screen` gives flat normals from depth; smooth ones will be asked for as depth is (#40).
+- **Not built**: alpha test, blending, moved vertices and more textures for material types. They are M5's.
+
+**Where the rest will attach.** None of it is built.
+
+| Later | Where |
+|---|---|
+| GPU occlusion culling (#50) | between `Depth` and `Opaque`; it may shorten what is drawn, and `SceneView::objects` stays an upper bound |
+| Shadows (M5) | a new `GeometryPassKind` with the shadow map's view; a stage before `Lighting` |
+| Motion vectors (#49) | a new `GeometryPassKind`; `SceneMotion` is asked for |
+| `SceneNormals` (#40) | written by the prepass when asked for; `GeometryPass` says so |
+| Transparent surfaces (M5) | a stage after `Opaque`; they cannot read the lighting inputs, which know one surface for each pixel |
+| Water, vegetation, terrain | `SceneGeometry`, or material types once vertices can move |
+| Probes, SSAO of the base | the variant with inputs, or the clusters |
+
+**For `pragma.component-rhi`.** Nothing was missing for this milestone. Later: indirect draws (#50) and render passes that can be joined, so that each
+provider's pass is free on tile-based GPUs.
+
+**Tests.** New in `samples/gallery/tests`, on Null and native lavapipe: each extension shows and is picked, and all three together; idle ones cost nothing;
+prepass off and on, by day and night, during fades and with skins; three views, one of them orthographic; 1, 2 and 4 workers, waiting or not;
+after a lost device; each lighting input with its neutral value and with others; debug views; a replay; the smallest device; too many patches; failures in each step of a provider; a new
+type before its pipelines; allocations; a compute shader that reads boxes, ids and lights. In the crates: the order of stages and asks; the
+documented layouts against the compiled shaders and the version.
+
+**Validation.** Khronos layer with synchronization checks on native lavapipe, no message: the gallery with every picture and its tests,
+`pass_images` with the prepass automatic and on, `views_pick` with diagnostics, `ui_path`, `custom_shader`, `shared_device`, all scenes of
+`frame_budget`, and the core, shader, churn, `data_path`, `visibility`, `lights` and `lod` tests.
+
+**Checks run, Linux container.** `fmt`; Clippy with `-D warnings`, all targets and features, and per feature with cargo-hack; 291 tests with doctests,
+0 failed, and one added since; 286 without wgpu; 291 on 1.88; the samples' tests and Clippy, and their check on 1.88; rustdoc without warnings; cargo-deny for both
+workspaces; the audit; `tools/shaders.py check --spirv-val`; the slangc tests; `render_sim`; no `wgpu` in the default dependency tree. All pass.
+
+**Gaps.**
+- No real GPU, no Windows and no WARP in the container. The CI workflow has not run: it starts for pull requests and `main` only. The new job
+  is expected to take 5 to 8 minutes; that is an estimate from this container.
+- What the samples cost on a GPU, and how long the pipelines of a type take on a real driver, is not measured.
+- Reflections, occlusion and the sun's shadow are tested with constant textures; no sample computes them.
+- A provider that fails while it records costs that one frame, as every optional feature does (#15, architecture §12). Failures in
+  `init`, `prepare` and `build_stage` cost none.
+- The samples' bounce light is no physical one: it has patches with a radiance that somebody chose.
+- A provider's shapes are culled by the provider. `LodSettings` and the counters of draws do not know them.
+
+**Questions for the owner.** The conservative answer was taken for each.
+- Should lighting inputs be on by default? Proposal: no. They double the lit pipelines, and the program that adds such a feature knows it.
+- Should providers draw inside the scene's own passes, to save a pass on tile-based GPUs? Proposal: not before such a GPU is a target; a failing
+  provider would then take the scene's pass along.
+- Should a type's pipelines be compiled without a call to `prewarm`, when the first material uses it? Proposal: leave it to the program, which knows when
+  it is loading; look again when the engine has materials of its own.
+- Are eight rows of parameters enough? Proposal: yes until a type needs more; a slot has no room for more, so it would then take two.
+- Should `samples/` be published? Proposal: no. They are to be read and copied.
+
+#### M3d, after the coordinator's review of `8a09af8`
+
+The design was accepted. Four findings, all from reading, were confirmed and are fixed:
+
+| Finding | Fix | Test, which failed before |
+|---|---|---|
+| A material type without a free slot for its parameters dropped the types of all later materials for good, and was never tried again | Each is handled: first those that need no slot, then the others in the order of their ids. What finds no room keeps its look, is counted in the warning of every frame, and is tried again when a slot is free | `shadings.rs`, 512 slots |
+| `screen_normal` took the background for a neighbour, and divided by zero where both were background | Only neighbours with a depth count; without one the normal is the direction to the camera, by a branch | `screen.rs`, against the same in Rust |
+| A type for a material that does not exist stayed in memory | It is forgotten after the frame's commands and reported as a stale id; the material may still come later in the same frame | `shadings.rs` |
+| `ShaderLibrary::check_variant` had the first line of another function's documentation | Moved back | |
+
+Found on the way and fixed: a type that was taken away freed a slot, but an object that waited for one was not told. The other new loops were checked for
+the pattern of the first finding; none has it.
+
+The division by zero gave no wrong picture on lavapipe. The test fails there with the old shader because of steep edges, where the background was nearer
+in depth than the surface.
+
+**Found, not changed:** hiding a mesh instance on a full device frees its slot, but an instance that waits for one comes only at the next change of
+another kind, such as a removal. `sync_objects` of `main` has it as well, and the lights look the same by reading. Proposal: a fix of its own, with a test,
+before water or vegetation fill the slots.
+
+**Checked again:** without extensions the 426 files are byte-equal to `main`, native and through wgpu, and the counters of all scenes on Null are the
+same. No SPIR-V of the renderer changed, only that of the bounce light: 11 of 2,073,600 pixels of its picture differ, by at most 8 of 255, all in the row
+where the floor ends against the sky. 292 tests with doctests, 287 without wgpu, 292 on 1.88; Clippy, also per feature; rustdoc; the audit; cargo-deny; `shaders.py check
+--spirv-val`; the slangc tests; all tests of the samples; synchronization validation without a message for the new tests and for `bounce` and `all`.
+
+#### M3d acceptance on the GTX 650 — 2026-12-24
+
+GTX 650, 8 logical cores, Windows 10, `d011e05` against `fc9af58`, both without link-time optimization. The coordinator read the code, the shaders,
+the samples and most of the tests; the four findings above are fixed.
+
+**Pictures**, byte for byte: `pass_images`, `ui_path`, `views_pick --lockstep` and five scenes of `frame_budget`, 426 files, are equal to the
+baseline, native and through wgpu. The six pictures of the gallery at 1920 by 1080 are equal between the two providers.
+
+**What unused extension points cost**, 23 scenes at 1920 by 1080, two runs of each, medians. The counters are equal. GPU times are within 0.01 ms, but for the
+scenes with lamps, which are longer in both runs:
+
+| GPU passes, ms | Baseline | End |
+|---|---:|---:|
+| `statues` | 17.74 | 17.93 |
+| `panels` | 6.12 | 6.17 |
+| `lamps` | 4.84 | 4.88 |
+| `lampviews` | 6.84 | 6.88 |
+| `convoy` | 4.34 | 4.37 |
+| `city` | 4.47 | 4.50 |
+
+That is 0.6 to 1.1%, more than the runs vary. The likely cause is the shader of the lamps, whose code now goes through the generic material; it was not looked into. CPU
+times are within 0.09 ms. A renderer is created in 169 ms, before and after.
+
+**What the samples cost**, the gallery at 1920 by 1080, medians in ms:
+
+| | GPU passes | CPU `render()` |
+|---|---:|---:|
+| `plain` | 2.07 | 0.18 |
+| `idle`: all three, nothing to do | 2.07 | 0.20 |
+| `toon` | 2.09 | 0.19 |
+| `sdf` | 2.68 | 0.21 |
+| `bounce`, with a depth prepass | 4.23 | 0.24 |
+| `all` | 5.34 | 0.31 |
+| `all_night`, with lamps | 11.48 | 0.35 |
+
+**Validation and tests.** Synchronization validation has no message for the gallery, `pass_images` and `views_pick`. The samples' tests on native: 20 passed, 0 failed.
+
+**CI**: all jobs passed at `d011e05`; the longest took 5m41s.
+
+**Not done:** the workspace tests of the renderer on this GPU, which ran on lavapipe only; a real window.
+
+#### M3d acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. It is meant to take about 20 minutes, most of it for the two builds; that is an
+estimate. Close other programs that draw.
+
+```powershell
+git fetch origin codex/renderer-m3d-extensions
+# Both steps alike, and faster to build.
+$env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+$steps = [ordered]@{ base = "fc9af58"; end = "origin/codex/renderer-m3d-extensions" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\steps\$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\steps\$s
+}
+cargo build --release --manifest-path samples/Cargo.toml --target-dir target/samples -p gallery --features wgpu
+$gallery = "target\samples\release\gallery.exe"
+
+# 1. Pictures of programs without extensions: the end against `main`, native and wgpu.
+function Pictures($step, $name, $more) {
+  $b = "target\steps\$step"; $o = "target/m3d/$name"
+  & $b\pass_images.exe --adapter any --out $o/passes @more | Out-Null
+  & $b\ui_path.exe --adapter any --out $o/ui @more | Out-Null
+  & $b\views_pick.exe --adapter any --lockstep --out $o/views @more | Out-Null
+  foreach ($scene in "world", "yard", "lamps", "statues", "parade") {
+    & $b\frame_budget.exe --adapter any --batches 60 --scene $scene --out $o/scenes @more | Out-Null
+  }
+}
+function Same($a, $b) {
+  $root = (Resolve-Path target\m3d\$a).Path; $other = (Resolve-Path target\m3d\$b).Path
+  $files = @(Get-ChildItem -Recurse -File $root)
+  $bad = @($files | Where-Object {
+    $twin = $_.FullName.Replace($root, $other)
+    -not (Test-Path $twin) -or (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $twin).Hash })
+  "$a and ${b}: $($files.Count) files, $($bad.Count) differ"; $bad.Name
+}
+foreach ($s in "base", "end") {
+  Pictures $s "$s.native" @()
+  Pictures $s "$s.wgpu" @("--provider", "wgpu")
+}
+Same "base.native" "end.native"; Same "base.wgpu" "end.wgpu"
+
+# 2. The samples at 1920 by 1080. To look at: toon, sdf, bounce, all, all_night in target\m3d\gallery.native.
+& $gallery --adapter any --out target/m3d/gallery.native
+& $gallery --adapter any --provider wgpu --out target/m3d/gallery.wgpu
+Same "gallery.native" "gallery.wgpu"
+
+# 3. What unused extension points cost: all scenes, `main` and the end in turn.
+foreach ($run in 1, 2) { foreach ($s in "base", "end") {
+  & target\steps\$s\frame_budget.exe --adapter any --size 1920x1080 > target\m3d\budget.$s.$run.txt
+} }
+foreach ($what in "CPU render", "GPU passes", "frame to frame", "bind groups", "passes, ") {
+  "== $what"
+  Select-String $what target\m3d\budget.*.txt | Sort-Object { ($_.Line -split "\s+")[0] } | ForEach-Object { "$($_.Filename): $($_.Line)" }
+}
+foreach ($run in 1, 2, 3) { foreach ($s in "base", "end") {
+  "$s $(& target\steps\$s\frame_budget.exe --adapter any --scene pipelines | Select-String 'create renderer')"
+} }
+
+# 4. What each sample costs: `plain` has none, `idle` has all three and uses none, the others are named after theirs.
+foreach ($run in 1, 2) {
+  & $gallery --adapter any --measure > target\m3d\samples.$run.txt
+  Select-String "CPU render", "GPU passes", "frame to frame", "passes, " target\m3d\samples.$run.txt | ForEach-Object Line
+}
+
+# 5. With the Vulkan SDK's layer: each must end with "no message".
+python tools/validated.py -- $gallery --adapter any
+python tools/validated.py -- target\steps\end\pass_images.exe --adapter any --out target/m3d/validated
+python tools/validated.py -- target\steps\end\views_pick.exe --adapter any --lockstep
+
+# 6. The samples' tests on the GPU.
+$env:PRAGMA_RENDERER_PROVIDER = "native"
+cargo test --release --manifest-path samples/Cargo.toml --target-dir target/samples
+Remove-Item Env:PRAGMA_RENDERER_PROVIDER, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
+
 ## M4 — 2D (0.4.0)
 
 - [ ] Sprites (persistent and immediate), atlases, blend modes
@@ -1912,7 +2203,8 @@ Remove-Item Env:PRAGMA_RENDERER_PROVIDER
 
 ## M5 — 3D completeness (0.5.0)
 
-- [ ] Transparent pass (sorted), alpha-tested and double-sided materials, custom material types
+- [ ] Transparent pass (sorted) and alpha-tested materials, also for custom types. Custom material types and two-sided
+      ones moved to M3d (DECISIONS #96, #100)
 - [ ] Shadows: directional cascades; spot and **point** lights in one atlas (cube faces as six
       tiles, DECISIONS #20); PCF; caster culling per shadow view
 - [ ] Shadow budget: priorities with hysteresis, quadtree atlas allocation, fade instead of pop,

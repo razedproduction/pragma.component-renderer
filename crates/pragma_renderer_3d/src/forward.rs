@@ -4,168 +4,36 @@ use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use crate::batch::{Batch, BatchTable, Key};
-use crate::material::{MATERIAL_SIZE, Materials};
-use crate::object::{DrawObject, frame_box, posed_bounds, sphere};
-use crate::scene::PaletteCommand;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use pragma_math::{Affine3, Vec3};
 use pragma_renderer_core::pragma_rhi::{
-    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
-    BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBinding, BufferBindingType,
-    BufferDescriptor, BufferUsages, ColorTargetState, CompareFunction, DepthStencilState, Device,
-    Face, FragmentState, MultisampleState, PipelineLayoutDescriptor, PrimitiveState, RenderPass,
-    RenderPipeline, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, TextureSampleType,
-    TextureViewDimension, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState,
-    VertexStepMode,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
+    BufferBinding, BufferDescriptor, BufferUsages, Device,
 };
 use pragma_renderer_core::{
-    ByteWriter, ColorLoad, Criticality, DepthLoad, DrawState, ExtractContext, GpuMesh,
-    GraphBinding, GraphTexture, IdTable, InitContext, LinearRgba, MaterialId, MeshId,
-    OBJECT_ID_FORMAT, ObjectId, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder,
-    RenderSettings, RingUse, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SceneColor, SceneDepth,
-    SceneObjectIds, ShaderDef, ViewDesc, ViewIndex,
+    BuildStage, ByteWriter, ColorLoad, Criticality, DepthLoad, DrawState, ExtractContext, GpuMesh,
+    GraphBinding, IdTable, InitContext, LinearRgba, MaterialId, MeshId, ObjectId, PrepareContext,
+    RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RingUse, SceneColor,
+    SceneDepth, SceneObjectIds, ViewDesc, ViewIndex,
 };
 
+use crate::batch::{Batch, BatchTable, Key};
+use crate::data::{SCENE_SIZE, SCENE_STRIDE, SceneData, SceneSlot, ViewDraws};
+use crate::geometry::{GeometryPassKind, Meshes, draw_geometry};
+use crate::inputs::{InputBindings, ViewInputs};
 use crate::lights::{Clusters, LightSettings, Lights};
 use crate::lod::LodSettings;
+use crate::material::Materials;
+use crate::material_type::{MaterialType, MaterialTypeId, MaterialTypes};
+use crate::object::{DrawObject, frame_box, posed_bounds, sphere};
+use crate::pipelines::{Pipelines, WIRE_BINDING, WIRE_PLACE, debug_index};
+use crate::scene::PaletteCommand;
 use crate::scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, LightId,
     MeshInstance, MeshInstanceId, Sky,
 };
-use crate::visibility::{CullSettings, Item, Query, Run, Shared, VisibleObjects};
-
-/// Bytes between two views' scene uniforms (the dynamic offset alignment).
-const SCENE_STRIDE: u64 = 256;
-/// The scene uniform's size.
-const SCENE_SIZE: u64 = 160;
-/// Group 2 of the wireframe: the vertices, after the bindings of a material.
-const WIRE_BINDING: u32 = 3;
-/// And the place of the mesh in them.
-const WIRE_PLACE: u32 = 4;
-/// The variant of a shader for objects between two levels of detail (DECISIONS.md #95).
-const FADE: &[(&str, ShaderDef)] = &[("FADE", ShaderDef::Bool(true))];
-
-#[derive(Debug, Clone, Copy)]
-struct Family {
-    compact: RenderPipeline,
-    wide: RenderPipeline,
-    skin: RenderPipeline,
-    skin_wide: RenderPipeline,
-}
-impl Family {
-    const fn pick(self, compact: bool, skin: bool) -> RenderPipeline {
-        match (compact, skin) {
-            (true, false) => self.compact,
-            (true, true) => self.skin,
-            (false, false) => self.wide,
-            (false, true) => self.skin_wide,
-        }
-    }
-}
-/// What draws objects in the prepass and in the opaque pass.
-#[derive(Debug, Clone, Copy)]
-struct Passes {
-    /// The depth prepass.
-    depth: Family,
-    lit: Family,
-    lit_ids: Family,
-    /// The same in views that point or spot lights reach.
-    lights: Family,
-    lights_ids: Family,
-}
-#[derive(Debug, Clone, Copy)]
-struct Pipelines {
-    whole: Passes,
-    /// For objects between two levels of detail, which leave out the pixels of the other one.
-    fading: Passes,
-    debug: [(DebugView, Family); 5],
-    wire_layout: BindGroupLayout,
-    sky: RenderPipeline,
-    sky_ids: RenderPipeline,
-    id_view: RenderPipeline,
-    id_view_layout: BindGroupLayout,
-    scene_layout: BindGroupLayout,
-    material_layout: BindGroupLayout,
-}
-
-/// What one view draws.
-#[derive(Debug, Clone, Copy)]
-struct ViewDraws {
-    view: ViewIndex,
-    scene_offset: u32,
-    sky: bool,
-    /// Whether point or spot lights reach it.
-    lights: bool,
-    /// The first instance of its list of objects.
-    list: u32,
-    /// Its runs in [`Frame3d::runs`].
-    runs: (usize, usize),
-}
-
-/// What is drawn at once.
-struct Draw<'a> {
-    batch: &'a Batch,
-    level: u8,
-    fading: bool,
-    instances: std::ops::Range<u32>,
-}
-
-/// This frame's data of the 3D path, read by its pass closures.
-#[derive(Debug, Default)]
-struct Frame3d {
-    pipelines: Option<Pipelines>,
-    scene_group: Option<BindGroup>,
-    views: Vec<ViewDraws>,
-    /// By the index of the batch. They stay until a mesh or a material changes them.
-    batches: Vec<Option<Batch>>,
-    /// The runs of all views.
-    runs: Vec<Run>,
-    /// Whether the ring had room for the palettes.
-    posed: bool,
-}
-
-impl Draw<'_> {
-    const fn pipeline(&self, family: Family) -> RenderPipeline {
-        family.pick(self.batch.gpu.compact, self.batch.skinned())
-    }
-
-    fn draw(self, rp: &mut RenderPass<'_>, state: &mut DrawState<'_>) {
-        self.batch.draw(rp, state, self.level, self.instances);
-    }
-}
-
-impl Frame3d {
-    /// The batches of a view and the instances of each.
-    fn draws(&self, view: &ViewDraws) -> impl Iterator<Item = Draw<'_>> + use<'_> {
-        let list = view.list;
-        self.runs
-            .get(view.runs.0..view.runs.1)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(move |run| {
-                let batch = self.batches.get(run.batch as usize)?.as_ref()?;
-                let first = list.saturating_add(run.first);
-                (self.posed || !batch.skinned()).then(|| Draw {
-                    batch,
-                    level: run.level,
-                    fading: run.fading,
-                    instances: first..first.saturating_add(run.count),
-                })
-            })
-    }
-
-    fn view(&self, index: ViewIndex) -> Option<&ViewDraws> {
-        self.views.iter().find(|view| view.view == index)
-    }
-}
-
-/// The scene buffer of one frame slot: a uniform per view at dynamic offsets.
-#[derive(Debug, Clone, Copy)]
-struct SceneSlot {
-    buffer: Buffer,
-    group: BindGroup,
-    views: u64,
-}
+use crate::visibility::{CullSettings, Item, Query, Shared, VisibleObjects};
 
 /// Whether opaque objects draw their depth alone first, so that only what is seen is lit. A setting:
 /// [`Renderer::apply_settings`](pragma_renderer_core::Renderer::apply_settings). The picture is the
@@ -246,6 +114,14 @@ pub struct Scene3d {
     queries: Vec<(CameraId, Query)>,
     scene_bytes: Vec<u8>,
     changed_meshes: Vec<MeshId>,
+    types: MaterialTypes,
+    with_inputs: bool,
+    inputs: Option<InputBindings>,
+    /// A view had inputs that this scene does not read.
+    unread_inputs: AtomicBool,
+    /// This frame's scene buffer, and those that were too small.
+    scene: Option<SceneSlot>,
+    old_scenes: Vec<Buffer>,
     despawned: Vec<Despawned>,
     /// Cameras whose views are forgotten.
     gone_cameras: Vec<CameraId>,
@@ -374,424 +250,29 @@ impl Scene3d {
         (self.instances.len(), self.cameras.len(), self.lights.len())
     }
 
-    fn create_pipelines(cx: &mut InitContext<'_>) -> Result<Pipelines, RenderError> {
-        cx.shaders().add_package(&crate::SHADERS)?;
-        let lit_module = cx.shader_module("pragma::lit")?;
-        let depth_module = cx.shader_module("pragma::depth")?;
-        let lit_fade = cx.shader_module_with("pragma::lit", FADE)?;
-        let depth_fade = cx.shader_module_with("pragma::depth", FADE)?;
-        let sky_module = cx.shader_module("pragma::sky")?;
-        let id_view_module = cx.shader_module("pragma::object_id_view")?;
-        let wire_module = cx.shader_module("pragma::wire")?;
-        let layouts = *cx.layouts();
-        let (device, cache) = cx.pipeline_parts();
-        let scene_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("3d scene (group 1)"),
-            entries: &[BindGroupLayoutEntry {
-                binding: 0,
-                visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: NonZeroU64::new(SCENE_SIZE),
-                },
-            }],
-        })?;
-        let material_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("3d material (group 2)"),
-            entries: &[
-                BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Buffer {
-                        ty: BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(MATERIAL_SIZE),
-                    },
-                },
-                BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: true },
-                        view_dimension: TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                },
-                BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
-                },
-            ],
-        })?;
-        let lit_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("3d lit"),
-            bind_group_layouts: &[layouts.view, scene_layout, material_layout, layouts.draw],
-        })?;
-        use pragma_renderer_core::pragma_rhi::{
-            BlendComponent, BlendFactor, BlendOperation, BlendState,
-        };
-        let wire_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("wire mesh"),
-            entries: &[
-                BindGroupLayoutEntry {
-                    binding: WIRE_BINDING,
-                    visibility: ShaderStages::VERTEX,
-                    ty: BindingType::Buffer {
-                        ty: BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                },
-                BindGroupLayoutEntry {
-                    binding: WIRE_PLACE,
-                    visibility: ShaderStages::VERTEX,
-                    ty: BindingType::Buffer {
-                        ty: BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(16),
-                    },
-                },
-            ],
-        })?;
-        let wire_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("wire"),
-            bind_group_layouts: &[layouts.view, scene_layout, wire_layout, layouts.draw],
-        })?;
-        let buffers = [VertexBufferLayout {
-            array_stride: GpuMesh::VERTEX_STRIDE,
-            step_mode: VertexStepMode::Vertex,
-            attributes: &GpuMesh::VERTEX_ATTRIBUTES,
-        }];
-        let skin_buffers = [VertexBufferLayout {
-            array_stride: GpuMesh::SKIN_STRIDE,
-            step_mode: VertexStepMode::Vertex,
-            attributes: &GpuMesh::SKIN_ATTRIBUTES,
-        }];
-        let wide = [VertexBufferLayout {
-            array_stride: GpuMesh::WIDE_STRIDE,
-            step_mode: VertexStepMode::Vertex,
-            attributes: &GpuMesh::WIDE_ATTRIBUTES,
-        }];
-        let wide_skin = [VertexBufferLayout {
-            array_stride: GpuMesh::WIDE_SKIN_STRIDE,
-            step_mode: VertexStepMode::Vertex,
-            attributes: &GpuMesh::WIDE_SKIN_ATTRIBUTES,
-        }];
-        let indices = [VertexBufferLayout {
-            array_stride: 4,
-            step_mode: VertexStepMode::Vertex,
-            attributes: &[VertexAttribute {
-                format: VertexFormat::Uint32,
-                offset: 0,
-                shader_location: 0,
-            }],
-        }];
-        let vertex = |module, wire: bool, skinned: bool, compact: bool| {
-            let (entry, layout): (&str, &[VertexBufferLayout<'_>]) = match (wire, skinned, compact)
-            {
-                (true, _, _) => ("vs", &indices),
-                (_, false, true) => ("vs", &buffers),
-                (_, false, false) => ("vs_wide", &wide),
-                (_, true, true) => ("vs_skin", &skin_buffers),
-                (_, true, false) => ("vs_skin_wide", &wide_skin),
-            };
-            VertexState {
-                module,
-                entry_point: Some(entry),
-                buffers: layout,
-            }
-        };
-        let mut diagnostic = |mode, entry| {
-            let wire = mode == DebugView::Wireframe;
-            let additive = mode == DebugView::Overdraw;
-            let (root, module, defs) = match mode {
-                DebugView::Wireframe => ("pragma::wire", wire_module, &[][..]),
-                // The variant for fades knows the levels.
-                DebugView::LodLevels => ("pragma::lit", lit_fade, FADE),
-                _ => ("pragma::lit", lit_module, &[][..]),
-            };
-            let mut target = ColorTargetState::from(SCENE_COLOR_FORMAT);
-            if additive {
-                target.blend = Some(BlendState {
-                    color: BlendComponent {
-                        src_factor: BlendFactor::One,
-                        dst_factor: BlendFactor::One,
-                        operation: BlendOperation::Add,
-                    },
-                    alpha: BlendComponent::REPLACE,
-                });
-            }
-            let mut make = |skinned, compact| {
-                cache.startup_with(
-                    device,
-                    root,
-                    defs,
-                    &RenderPipelineDescriptor {
-                        label: Some(entry),
-                        layout: if wire {
-                            wire_pipeline_layout
-                        } else {
-                            lit_layout
-                        },
-                        vertex: vertex(module, wire, skinned, compact),
-                        primitive: PrimitiveState {
-                            cull_mode: Some(Face::Back),
-                            ..PrimitiveState::default()
-                        },
-                        depth_stencil: Some(depth_state(
-                            false,
-                            if additive {
-                                CompareFunction::Always
-                            } else {
-                                CompareFunction::Equal
-                            },
-                        )),
-                        multisample: MultisampleState::default(),
-                        fragment: Some(FragmentState {
-                            module,
-                            entry_point: Some(entry),
-                            targets: &[Some(target)],
-                        }),
-                    },
-                )
-            };
-            let compact = make(false, true)?;
-            let family = if wire {
-                Family {
-                    compact,
-                    wide: compact,
-                    skin: compact,
-                    skin_wide: compact,
-                }
-            } else {
-                Family {
-                    compact,
-                    wide: make(false, false)?,
-                    skin: make(true, true)?,
-                    skin_wide: make(true, false)?,
-                }
-            };
-            Ok::<_, RenderError>((mode, family))
-        };
-        let debug = [
-            diagnostic(DebugView::Normals, "normals")?,
-            diagnostic(DebugView::Overdraw, "overdraw")?,
-            diagnostic(DebugView::Wireframe, "wire")?,
-            diagnostic(DebugView::LightsPerCluster, "lights_per_cluster")?,
-            diagnostic(DebugView::LodLevels, "lod_levels")?,
-        ];
-        let sky_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("3d sky"),
-            bind_group_layouts: &[layouts.view, scene_layout],
-        })?;
-        let ids_target = Some(ColorTargetState::from(OBJECT_ID_FORMAT));
-        let color_target = Some(ColorTargetState::from(SCENE_COLOR_FORMAT));
-        let mut lit = Vec::with_capacity(8);
-        let mut sky = Vec::with_capacity(2);
-        let (color_only, with_ids) = ([color_target], [color_target, ids_target]);
-        let whole = (lit_module, &[][..]);
-        let fades = (lit_fade, FADE);
-        for ((module, defs), entry, targets, behind) in [
-            (whole, "fs", &color_only[..], true),
-            (whole, "fs_ids", &with_ids[..], true),
-            (whole, "fs_lights", &color_only[..], false),
-            (whole, "fs_lights_ids", &with_ids[..], false),
-            (fades, "fs", &color_only[..], false),
-            (fades, "fs_ids", &with_ids[..], false),
-            (fades, "fs_lights", &color_only[..], false),
-            (fades, "fs_lights_ids", &with_ids[..], false),
-        ] {
-            let mut make = |skinned, compact| {
-                cache.startup_with(
-                    device,
-                    "pragma::lit",
-                    defs,
-                    &RenderPipelineDescriptor {
-                        label: Some("3d lit"),
-                        layout: lit_layout,
-                        vertex: vertex(module, false, skinned, compact),
-                        primitive: PrimitiveState {
-                            cull_mode: Some(Face::Back),
-                            ..PrimitiveState::default()
-                        },
-                        // After a prepass the nearest surface finds its own depth. Without one, the last of
-                        // several surfaces in one place stays: the same one.
-                        depth_stencil: Some(depth_state(true, CompareFunction::GreaterEqual)),
-                        multisample: MultisampleState::default(),
-                        fragment: Some(FragmentState {
-                            module,
-                            entry_point: Some(entry),
-                            targets,
-                        }),
-                    },
-                )
-            };
-            lit.push(Family {
-                compact: make(false, true)?,
-                wide: make(false, false)?,
-                skin: make(true, true)?,
-                skin_wide: make(true, false)?,
-            });
-            if !behind {
-                continue;
-            }
-            sky.push(cache.startup(
-                device,
-                "pragma::sky",
-                &RenderPipelineDescriptor {
-                    label: Some("3d sky"),
-                    layout: sky_layout,
-                    vertex: VertexState {
-                        module: sky_module,
-                        entry_point: Some("vs"),
-                        buffers: &[],
-                    },
-                    primitive: PrimitiveState::default(),
-                    depth_stencil: Some(depth_state(false, CompareFunction::GreaterEqual)),
-                    multisample: MultisampleState::default(),
-                    fragment: Some(FragmentState {
-                        module: sky_module,
-                        entry_point: Some(entry),
-                        targets,
-                    }),
-                },
-            )?);
-        }
-        // Only what the place of a vertex needs, of the same buffers.
-        let place = |[p, _, _]: [VertexAttribute; 3]| [p];
-        let posed = |[p, _, _, joints, weights]: [VertexAttribute; 5]| [p, joints, weights];
-        let (compact, wide) = (
-            place(GpuMesh::VERTEX_ATTRIBUTES),
-            place(GpuMesh::WIDE_ATTRIBUTES),
-        );
-        let (skin, skin_wide) = (
-            posed(GpuMesh::SKIN_ATTRIBUTES),
-            posed(GpuMesh::WIDE_SKIN_ATTRIBUTES),
-        );
-        let mut make = |fades, entry, array_stride, attributes: &[VertexAttribute]| {
-            let (module, defs) = if fades {
-                (depth_fade, FADE)
-            } else {
-                (depth_module, &[][..])
-            };
-            cache.startup_with(
-                device,
-                "pragma::depth",
-                defs,
-                &RenderPipelineDescriptor {
-                    label: Some("3d depth"),
-                    layout: lit_layout,
-                    vertex: VertexState {
-                        module,
-                        entry_point: Some(entry),
-                        buffers: &[VertexBufferLayout {
-                            array_stride,
-                            step_mode: VertexStepMode::Vertex,
-                            attributes,
-                        }],
-                    },
-                    primitive: PrimitiveState {
-                        cull_mode: Some(Face::Back),
-                        ..PrimitiveState::default()
-                    },
-                    depth_stencil: Some(depth_state(true, CompareFunction::Greater)),
-                    multisample: MultisampleState::default(),
-                    fragment: fades.then_some(FragmentState {
-                        module,
-                        entry_point: Some("fs"),
-                        targets: &[],
-                    }),
-                },
-            )
-        };
-        let mut depth = |fades| {
-            Ok::<_, RenderError>(Family {
-                compact: make(fades, "vs", GpuMesh::VERTEX_STRIDE, &compact)?,
-                wide: make(fades, "vs_wide", GpuMesh::WIDE_STRIDE, &wide)?,
-                skin: make(fades, "vs_skin", GpuMesh::SKIN_STRIDE, &skin)?,
-                skin_wide: make(fades, "vs_skin_wide", GpuMesh::WIDE_SKIN_STRIDE, &skin_wide)?,
-            })
-        };
-        let (depth, depth_fading) = (depth(false)?, depth(true)?);
-        let id_view_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("3d object id view (group 1)"),
-            entries: &[BindGroupLayoutEntry {
-                binding: 0,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Texture {
-                    sample_type: TextureSampleType::Uint,
-                    view_dimension: TextureViewDimension::D2,
-                    multisampled: false,
-                },
-            }],
-        })?;
-        let id_view_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("3d object id view"),
-            bind_group_layouts: &[layouts.view, id_view_layout],
-        })?;
-        let id_view = cache.startup(
-            device,
-            "pragma::object_id_view",
-            &RenderPipelineDescriptor {
-                label: Some("3d object id view"),
-                layout: id_view_pipeline_layout,
-                vertex: VertexState {
-                    module: id_view_module,
-                    entry_point: Some("vs"),
-                    buffers: &[],
-                },
-                primitive: PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: MultisampleState::default(),
-                fragment: Some(FragmentState {
-                    module: id_view_module,
-                    entry_point: Some("fs"),
-                    targets: &[color_target],
-                }),
-            },
-        )?;
-        for module in [
-            lit_module,
-            lit_fade,
-            depth_module,
-            depth_fade,
-            sky_module,
-            id_view_module,
-            wire_module,
-        ] {
-            cx.release_shader_module(module)?;
-        }
-        let passes = |depth, lit: &[Family]| match *lit {
-            [lit, lit_ids, lights, lights_ids] => Some(Passes {
-                depth,
-                lit,
-                lit_ids,
-                lights,
-                lights_ids,
-            }),
-            _ => None,
-        };
-        let (Some(whole), Some(fading), &[sky, sky_ids]) = (
-            passes(depth, lit.get(..4).unwrap_or_default()),
-            passes(depth_fading, lit.get(4..).unwrap_or_default()),
-            &sky[..],
-        ) else {
-            return Err(RenderError::invalid("3d feature", "pipelines missing"));
-        };
-        Ok(Pipelines {
-            whole,
-            fading,
-            debug,
-            wire_layout,
-            sky,
-            sky_ids,
-            id_view,
-            id_view_layout,
-            scene_layout,
-            material_layout,
-        })
+    /// The scene with textures for [`LightingInput`](crate::LightingInput), which other features set.
+    /// The pipelines for it are twice as many for the lit pass; views in which nothing is set are
+    /// drawn as without.
+    ///
+    /// ```
+    /// use pragma_renderer_3d::Scene3d;
+    ///
+    /// let scene = Scene3d::new().with_lighting_inputs();
+    /// ```
+    #[must_use]
+    pub const fn with_lighting_inputs(mut self) -> Self {
+        self.with_inputs = true;
+        self
+    }
+
+    /// Adds a type of materials, before the scene goes to the renderer. Its pipelines are registered
+    /// there and compiled by [`Renderer::prewarm`](pragma_renderer_core::Renderer::prewarm); until
+    /// then its materials are drawn as built in, with the values of their
+    /// [`MaterialDesc`](pragma_renderer_core::MaterialDesc).
+    ///
+    /// A type whose shader is missing or stale stays that way, and the frames warn of it.
+    pub fn add_material_type(&mut self, kind: MaterialType) -> MaterialTypeId {
+        self.types.add(kind)
     }
 
     /// The scene buffer of `slot`, grown to hold `views` uniforms.
@@ -802,6 +283,9 @@ impl Scene3d {
         views: usize,
         layout: BindGroupLayout,
     ) -> Result<SceneSlot, RenderError> {
+        // A bind group with lighting inputs may still refer to one, until the graph forgets it.
+        self.old_scenes
+            .retain(|&buffer| device.destroy_buffer(buffer).is_err());
         while self.slots.len() <= slot {
             let made = make_scene_slot(device, layout, 4)?;
             self.slots.push(made);
@@ -816,7 +300,7 @@ impl Scene3d {
         }
         let grown = make_scene_slot(device, layout, needed.max(current.views.saturating_mul(2)))?;
         let _ = device.destroy_bind_group(current.group);
-        let _ = device.destroy_buffer(current.buffer);
+        self.old_scenes.push(current.buffer);
         if let Some(entry) = self.slots.get_mut(slot) {
             *entry = grown;
         }
@@ -902,8 +386,8 @@ impl Scene3d {
                 entry.draw.write(cx, &entry.instance, &mesh, slot)
             })
         };
-        let textures = match written.map(|_| self.materials.set(material)) {
-            Ok(Some(textures)) => textures,
+        let (kind, textures) = match written.map(|_| self.materials.set(material)) {
+            Ok(Some(of)) => of,
             Ok(None) => return,
             Err(error) => {
                 entry.state = State::Refused;
@@ -913,6 +397,7 @@ impl Scene3d {
             }
         };
         let key = Key {
+            kind,
             pipeline: (mesh.required_joints != 0, !mesh.compact),
             textures,
             mesh: entry.instance.mesh,
@@ -1005,16 +490,8 @@ impl Scene3d {
             );
         }
         self.draws.gone = gone;
-        let changes = cx.assets().changes();
-        let now = Seen {
-            meshes: changes.meshes,
-            materials: changes.materials,
-            frames: cx.frames_revision(),
-            vacancies: cx.vacancies().wrapping_add(self.materials.removals()),
-        };
-        let seen = self.draws.seen;
         let mut moved = std::mem::take(&mut self.draws.moved);
-        self.materials.refresh(cx, &mut moved);
+        let refreshed = self.materials.refresh(cx, &mut moved);
         if !moved.is_empty() {
             for (id, entry) in self.instances.iter_mut() {
                 if entry.material.is_some_and(|m| moved.contains(&m)) {
@@ -1024,6 +501,23 @@ impl Scene3d {
             moved.clear();
         }
         self.draws.moved = moved;
+        refreshed?;
+        match self.materials.refusal() {
+            Some((count, error @ RenderError::LimitExceeded { .. })) => {
+                cx.skipped("material shading", count, error.clone());
+            }
+            Some((_, error)) => return Err(error.clone()),
+            None => {}
+        }
+        let changes = cx.assets().changes();
+        // After the materials: a type that is taken away leaves room for an object.
+        let now = Seen {
+            meshes: changes.meshes,
+            materials: changes.materials,
+            frames: cx.frames_revision(),
+            vacancies: cx.vacancies().wrapping_add(self.materials.removals()),
+        };
+        let seen = self.draws.seen;
         if seen.is_none_or(|seen| seen.meshes != now.meshes) {
             // A batch whose mesh is another one or gone.
             let mut other = std::mem::take(&mut self.changed_meshes);
@@ -1110,6 +604,11 @@ impl Scene3d {
             self.batches.fill(cx, &self.materials, batches);
             let meshes = batches.iter().map(|b| b.as_ref().map(|b| &b.gpu));
             visible.lods.fill(meshes);
+            if !self.types.is_empty() {
+                let used = batches.iter().flatten();
+                self.types
+                    .use_for(used.map(|b| (b.key.kind, b.gpu.compact, b.skinned())));
+            }
         }
         if std::mem::take(&mut self.draws.skins_changed) {
             self.draws.skinned.clear();
@@ -1237,7 +736,7 @@ impl Scene3d {
         cx: &mut PrepareContext<'_>,
         layout: BindGroupLayout,
         draws: &mut [ViewDraws],
-    ) -> Result<BindGroup, RenderError> {
+    ) -> Result<SceneSlot, RenderError> {
         let slot = cx.frame().slot;
         let slot = self.scene_slot(cx.device(), slot, self.views.len(), layout)?;
         let (sun, suns) = self.lights.directional();
@@ -1258,9 +757,12 @@ impl Scene3d {
                 }
                 Err(error) => return Err(error),
             };
-            draws.lights = clusters.is_some();
+            if let Some(clusters) = &clusters {
+                let [columns, rows, slices, _] = clusters.grid;
+                (draws.lights, draws.clusters) = (clusters.lists[2], [columns, rows, slices]);
+            }
             view.prepass = match prepass {
-                DepthPrepass::Auto => draws.lights,
+                DepthPrepass::Auto => clusters.is_some(),
                 DepthPrepass::Off => false,
                 DepthPrepass::On => true,
             };
@@ -1284,7 +786,7 @@ impl Scene3d {
             cx.capture(&bytes);
         }
         self.scene_bytes = bytes;
-        Ok(slot.group)
+        Ok(slot)
     }
 
     fn prepare_views(
@@ -1292,38 +794,16 @@ impl Scene3d {
         cx: &mut PrepareContext<'_>,
         visible: &mut Shared,
     ) -> Result<(), RenderError> {
-        let mut pipelines = self
+        let pipelines = self
             .pipelines
-            .ok_or(RenderError::invalid("3d feature", "not initialized"))?;
-        let passes = [&mut pipelines.whole, &mut pipelines.fading];
-        for family in passes
-            .into_iter()
-            .flat_map(|passes| {
-                [
-                    &mut passes.depth,
-                    &mut passes.lit,
-                    &mut passes.lit_ids,
-                    &mut passes.lights,
-                    &mut passes.lights_ids,
-                ]
-            })
-            .chain(pipelines.debug.iter_mut().map(|(_, f)| f))
-        {
-            for handle in [
-                &mut family.compact,
-                &mut family.wide,
-                &mut family.skin,
-                &mut family.skin_wide,
-            ] {
-                *handle = cx.current_pipeline(*handle);
-            }
-        }
-        for handle in [
-            &mut pipelines.sky,
-            &mut pipelines.sky_ids,
-            &mut pipelines.id_view,
-        ] {
-            *handle = cx.current_pipeline(*handle);
+            .ok_or(RenderError::invalid("3d feature", "not initialized"))?
+            .current(cx);
+        if std::mem::take(self.unread_inputs.get_mut()) {
+            cx.warn(if self.with_inputs {
+                "lighting inputs are not used: the device has too few bindings for them"
+            } else {
+                "lighting inputs are not used: the scene was made without `with_lighting_inputs`"
+            });
         }
         // A view per active camera, in id order.
         self.views.clear();
@@ -1331,7 +811,7 @@ impl Scene3d {
         for camera in self.gone_cameras.drain(..) {
             visible.forget(camera);
         }
-        let mut frame = cx.table().take::<Frame3d>();
+        let mut frame = cx.table().take::<SceneData>();
         frame.views.clear();
         frame.runs.clear();
         let settings = cx
@@ -1447,8 +927,10 @@ impl Scene3d {
                 view: entry.index,
                 scene_offset: u32::try_from((i as u64).saturating_mul(SCENE_STRIDE)).unwrap_or(0),
                 sky: entry.sky,
-                lights: false,
+                lights: 0,
+                clusters: [0; 3],
                 list: 0,
+                listed: 0,
                 runs: (0, 0),
             };
             if let Some(state) = visible.view(entry.state) {
@@ -1461,6 +943,7 @@ impl Scene3d {
                 match cx.ring().write_list(&state.list, first_row) {
                     Ok(list) => {
                         draws.list = list.start;
+                        draws.listed = list.end.saturating_sub(list.start);
                         draws.runs.0 = frame.runs.len();
                         frame.runs.extend_from_slice(&state.runs);
                         draws.runs.1 = frame.runs.len();
@@ -1473,7 +956,7 @@ impl Scene3d {
             }
             frame.views.push(draws);
         }
-        let scene_group = self.write_scenes(cx, pipelines.scene_layout, &mut frame.views)?;
+        let scene = self.write_scenes(cx, pipelines.scene.scene, &mut frame.views)?;
         frame.posed = match self.write_palettes(cx, visible) {
             Ok(()) => true,
             Err(error @ RenderError::LimitExceeded { .. }) => {
@@ -1514,6 +997,9 @@ impl Scene3d {
                 if !batch.gpu.lods().is_empty() {
                     cx.capture(&[draw.level, u8::from(draw.fading)]);
                 }
+                if batch.key.kind != 0 {
+                    cx.capture(&batch.key.kind.to_le_bytes());
+                }
             }
         }
         let counters = cx.counters();
@@ -1523,8 +1009,14 @@ impl Scene3d {
         counters.lod_triangles_saved = counters
             .lod_triangles_saved
             .saturating_add((halves / 2).saturating_sub(triangles));
+        if !self.types.is_empty() {
+            let stand_in = pipelines.sky;
+            self.types.resolve(cx, stand_in, &mut frame.types);
+        }
+        self.scene = Some(scene);
         frame.pipelines = Some(pipelines);
-        frame.scene_group = Some(scene_group);
+        frame.scene = Some(scene);
+        frame.inputs = self.inputs;
         cx.table().put(frame);
         Ok(())
     }
@@ -1609,16 +1101,6 @@ const fn distance_limit(limit: Option<f32>) -> f32 {
     }
 }
 
-fn depth_state(write: bool, compare: CompareFunction) -> DepthStencilState {
-    DepthStencilState {
-        format: SCENE_DEPTH_FORMAT,
-        depth_write_enabled: write,
-        depth_compare: compare,
-        stencil: Default::default(),
-        bias: Default::default(),
-    }
-}
-
 fn make_scene_slot(
     device: &mut Device,
     layout: BindGroupLayout,
@@ -1666,7 +1148,15 @@ impl RenderFeature for Scene3d {
     }
 
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
-        self.pipelines = Some(Self::create_pipelines(cx)?);
+        let pipelines = Pipelines::new(cx, self.with_inputs)?;
+        self.inputs = match pipelines.scene.scene_with_inputs {
+            Some(layout) if self.with_inputs => Some(InputBindings::new(cx.device(), layout)?),
+            _ => None,
+        };
+        self.types.init(cx, &pipelines);
+        self.pipelines = Some(pipelines);
+        self.scene = None;
+        self.old_scenes.clear();
         self.wires.clear();
         self.materials.invalidate();
         self.slots.clear();
@@ -1693,7 +1183,7 @@ impl RenderFeature for Scene3d {
     }
 
     fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
-        let mut stale = 0u32;
+        let (mut stale, mut no_type) = (0u32, 0u32);
         self.despawned.clear();
         for command in cx.commands::<Command3d>() {
             match command {
@@ -1758,6 +1248,13 @@ impl RenderFeature for Scene3d {
                     }
                 }
                 Command3d::Environment(environment) => self.environment = environment,
+                Command3d::MaterialShading(material, shading) => {
+                    let known = shading.filter(|shading| self.types.contains(shading.kind));
+                    if known.is_none() && shading.is_some() {
+                        no_type = no_type.saturating_add(1);
+                    }
+                    self.materials.shade(material, known)?;
+                }
             }
         }
         for id in self.despawned.drain(..) {
@@ -1808,7 +1305,13 @@ impl RenderFeature for Scene3d {
                 }
             }
         }
+        stale = stale.saturating_add(self.materials.settle(cx.assets()));
         cx.stale_ids("3d object", stale);
+        if no_type != 0 {
+            cx.warn(format!(
+                "{no_type} materials got a material type that this scene does not have"
+            ));
+        }
         Ok(())
     }
 
@@ -1826,137 +1329,158 @@ impl RenderFeature for Scene3d {
         result
     }
 
-    fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError> {
-        let Some(&entry) = self.views.iter().find(|entry| entry.index == view.index()) else {
+    fn build_stage(
+        &self,
+        stage: BuildStage,
+        graph: &mut RenderGraphBuilder,
+        view: &ViewDesc,
+    ) -> Result<(), RenderError> {
+        let Some(entry) = self.views.iter().find(|entry| entry.index == view.index()) else {
             return Ok(());
         };
+        match stage {
+            BuildStage::Depth if entry.prepass || graph.asked::<SceneDepth>() => {
+                depth_prepass(graph, entry.index)
+            }
+            BuildStage::Opaque => self.opaque(graph, entry),
+            _ => Ok(()),
+        }
+    }
+
+    fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError> {
+        let Some(entry) = self.views.iter().find(|entry| entry.index == view.index()) else {
+            return Ok(());
+        };
+        if let Some(at) = debug_index(entry.mode) {
+            debug_mesh(graph, entry, at)?;
+        }
+        if entry.mode == DebugView::ObjectIds
+            && let Some(pipelines) = self.pipelines
+            && let Some(ids) = graph.written_slot::<SceneObjectIds>()
+        {
+            // The object-id debug view replaces the lit image (DECISIONS.md #36).
+            let color = graph.slot::<SceneColor>()?;
+            let mut pass = graph.raster_pass("object id view");
+            let group =
+                pass.bind_group(pipelines.id_view_layout, &[(0, GraphBinding::Texture(ids))]);
+            let color = pass.write_color(color, ColorLoad::Load);
+            pass.record(move |ctx, rp| {
+                let (view_group, view_offset) = ctx.view_bind_group();
+                rp.set_pipeline(ctx.data::<SceneData>()?.pipelines()?.id_view);
+                rp.set_bind_group(0, view_group, &[view_offset]);
+                rp.set_bind_group(1, ctx.bind_group(group)?, &[]);
+                rp.draw(0..3, 0..1);
+                Ok(())
+            });
+            graph.set_slot::<SceneColor>(color);
+        }
+        Ok(())
+    }
+}
+
+impl Scene3d {
+    /// The lit meshes and the sky behind them.
+    fn opaque(&self, graph: &mut RenderGraphBuilder, entry: &ViewEntry) -> Result<(), RenderError> {
         let index = entry.index;
         let color = graph.slot::<SceneColor>()?;
         let depth = graph.slot::<SceneDepth>()?;
         // The object-id target, when the view has one: a second color target of the pass.
         let ids = graph.slot::<SceneObjectIds>().ok();
-        let (depth, load) = if entry.prepass {
-            (depth_prepass(graph, depth, index), DepthLoad::Load)
+        let load = if graph.is_readable(depth) {
+            DepthLoad::Load
         } else {
-            (depth, DepthLoad::Clear(0.0))
+            DepthLoad::Clear(0.0)
         };
+        let inputs = ViewInputs::find(graph);
+        if inputs.is_some() && self.inputs.is_none() {
+            self.unread_inputs.store(true, Ordering::Relaxed);
+        }
         let mut pass = graph.raster_pass("opaque");
+        let inputs = match (inputs, self.inputs, self.scene) {
+            (Some(inputs), Some(bindings), Some(scene)) => {
+                Some(bindings.bind(&mut pass, scene.buffer, &inputs))
+            }
+            _ => None,
+        };
         let color = pass.write_color(color, ColorLoad::Clear(entry.clear));
         let ids = ids.map(|ids| pass.write_color(ids, ColorLoad::Clear(LinearRgba::TRANSPARENT)));
         let depth = pass.write_depth(depth, load);
         let with_ids = ids.is_some();
         pass.record(move |ctx, rp| {
-            let frame = ctx.data::<Frame3d>()?;
-            let missing = RenderError::missing_frame_data::<Frame3d>;
-            let draws = frame.view(index).ok_or_else(missing)?;
-            let pipelines = frame.pipelines.ok_or_else(missing)?;
-            let scene_group = frame.scene_group.ok_or_else(missing)?;
-            let (view_group, view_offset) = ctx.view_bind_group();
-            let sky = if with_ids {
-                pipelines.sky_ids
-            } else {
-                pipelines.sky
-            };
-            let [whole, fading] =
-                [pipelines.whole, pipelines.fading].map(|passes| match (with_ids, draws.lights) {
-                    (true, true) => passes.lights_ids,
-                    (true, false) => passes.lit_ids,
-                    (false, true) => passes.lights,
-                    (false, false) => passes.lit,
-                });
-            let mut state = DrawState::new(ctx);
-            state.bind_group(rp, 0, view_group, &[view_offset]);
-            state.bind_group(rp, 1, scene_group, &[draws.scene_offset]);
-            state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
-            for draw in frame.draws(draws) {
-                let family = if draw.fading { fading } else { whole };
-                state.pipeline(rp, draw.pipeline(family));
-                state.bind_group(rp, 2, draw.batch.group, &[]);
-                draw.draw(rp, &mut state);
-            }
-            if draws.sky {
-                state.pipeline(rp, sky);
+            let scene = ctx.data::<SceneData>()?;
+            let view = scene.require(index)?;
+            let kind = GeometryPassKind::Color;
+            let mut state = draw_geometry::<Meshes>(scene, ctx, rp, view, kind, with_ids, inputs)?;
+            if view.draws.sky {
+                let pipelines = scene.pipelines()?;
+                state.pipeline(
+                    rp,
+                    if with_ids {
+                        pipelines.sky_ids
+                    } else {
+                        pipelines.sky
+                    },
+                );
+                // Its layout has no inputs.
+                let (group, offset) = view.bind_group();
+                state.bind_group(rp, 1, group, &[offset]);
                 rp.draw(0..3, 0..1);
             }
             Ok(())
         });
-        let mut depth = depth;
-        let mut color = color;
-        if !matches!(entry.mode, DebugView::None | DebugView::ObjectIds)
-            && let Some(pipelines) = self.pipelines
-            && let Some(debug_index) = pipelines
-                .debug
-                .iter()
-                .position(|(mode, _)| *mode == entry.mode)
-        {
-            let mut pass = graph.raster_pass("debug mesh");
-            color = pass.write_color(color, ColorLoad::Clear(LinearRgba::BLACK));
-            depth = pass.write_depth(depth, DepthLoad::Load);
-            pass.record(move |ctx, rp| {
-                let frame = ctx.data::<Frame3d>()?;
-                let missing = RenderError::missing_frame_data::<Frame3d>;
-                let draws = frame.view(index).ok_or_else(missing)?;
-                let (group, offset) = ctx.view_bind_group();
-                let (mode, family) = frame
-                    .pipelines
-                    .ok_or_else(missing)?
-                    .debug
-                    .get(debug_index)
-                    .copied()
-                    .ok_or_else(missing)?;
-                let wire = mode == DebugView::Wireframe;
-                let scene_group = frame.scene_group.ok_or_else(missing)?;
-                let mut state = DrawState::new(ctx);
-                state.bind_group(rp, 0, group, &[offset]);
-                state.bind_group(rp, 1, scene_group, &[draws.scene_offset]);
-                state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
-                // Each level finds its own depth, so an object that fades needs nothing else here.
-                for draw in frame.draws(draws) {
-                    let batch = draw.batch;
-                    state.pipeline(rp, draw.pipeline(family));
-                    if wire {
-                        state.bind_group(rp, 2, batch.wire.unwrap_or(batch.group), &[]);
-                        // Corner by corner: the indices are the only attribute.
-                        state.vertex_buffer(rp, batch.gpu.indices, 0, None);
-                        rp.draw(batch.indices(draw.level), draw.instances);
-                    } else {
-                        state.bind_group(rp, 2, batch.group, &[]);
-                        draw.draw(rp, &mut state);
-                    }
-                }
-                Ok(())
-            });
-        }
-
-        if let Some(ids) = ids {
-            graph.set_slot::<SceneObjectIds>(ids);
-            if entry.mode == DebugView::ObjectIds
-                && let Some(pipelines) = self.pipelines
-            {
-                // The object-id debug view replaces the lit image (DECISIONS.md #36).
-                let mut pass = graph.raster_pass("object id view");
-                let group =
-                    pass.bind_group(pipelines.id_view_layout, &[(0, GraphBinding::Texture(ids))]);
-                color = pass.write_color(color, ColorLoad::Load);
-                pass.record(move |ctx, rp| {
-                    let (view_group, view_offset) = ctx.view_bind_group();
-                    rp.set_pipeline(
-                        ctx.data::<Frame3d>()?
-                            .pipelines
-                            .ok_or_else(RenderError::missing_frame_data::<Frame3d>)?
-                            .id_view,
-                    );
-                    rp.set_bind_group(0, view_group, &[view_offset]);
-                    rp.set_bind_group(1, ctx.bind_group(group)?, &[]);
-                    rp.draw(0..3, 0..1);
-                    Ok(())
-                });
-            }
-        }
         graph.set_slot::<SceneColor>(color);
         graph.set_slot::<SceneDepth>(depth);
+        if let Some(ids) = ids {
+            graph.set_slot::<SceneObjectIds>(ids);
+        }
         Ok(())
     }
+}
+
+/// Draws the meshes again with a diagnostic color, where their depth is.
+fn debug_mesh(
+    graph: &mut RenderGraphBuilder,
+    entry: &ViewEntry,
+    at: usize,
+) -> Result<(), RenderError> {
+    let (index, wire) = (entry.index, entry.mode == DebugView::Wireframe);
+    let color = graph.slot::<SceneColor>()?;
+    let depth = graph.slot::<SceneDepth>()?;
+    let mut pass = graph.raster_pass("debug mesh");
+    let color = pass.write_color(color, ColorLoad::Clear(LinearRgba::BLACK));
+    let depth = pass.write_depth(depth, DepthLoad::Load);
+    pass.record(move |ctx, rp| {
+        let scene = ctx.data::<SceneData>()?;
+        let missing = RenderError::missing_frame_data::<SceneData>;
+        let view = scene.require(index)?;
+        let family = scene.pipelines()?.debug.get(at).ok_or_else(missing)?;
+        let mut state = DrawState::new(ctx);
+        let (group, offset) = ctx.view_bind_group();
+        state.bind_group(rp, 0, group, &[offset]);
+        let (group, offset) = view.bind_group();
+        state.bind_group(rp, 1, group, &[offset]);
+        state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
+        // Each level finds its own depth, so an object that fades needs nothing else here.
+        for draw in scene.draws(&view.draws) {
+            let batch = draw.batch;
+            let own = scene.passes(&draw).and_then(|own| own.sided.as_ref());
+            let own = own.and_then(|own| own.debug.get(at).copied());
+            state.pipeline(rp, own.unwrap_or_else(|| draw.pipeline(family)));
+            if wire {
+                state.bind_group(rp, 2, batch.wire.unwrap_or(batch.group), &[]);
+                // Corner by corner: the indices are the only attribute.
+                state.vertex_buffer(rp, batch.gpu.indices, 0, None);
+                rp.draw(batch.indices(draw.level), draw.instances);
+            } else {
+                state.bind_group(rp, 2, batch.group, &[]);
+                draw.draw(rp, &mut state);
+            }
+        }
+        Ok(())
+    });
+    graph.set_slot::<SceneColor>(color);
+    graph.set_slot::<SceneDepth>(depth);
+    Ok(())
 }
 
 /// Draws the depth of what the opaque pass draws, from the same list and batches.
@@ -1965,40 +1489,18 @@ impl RenderFeature for Scene3d {
 /// motion (#49) are color targets of this pass, with fragment entries that write them. Occlusion
 /// culling on the GPU builds its pyramid from this depth, and draws what it then finds in a second
 /// pass of this kind.
-fn depth_prepass(
-    graph: &mut RenderGraphBuilder,
-    depth: GraphTexture,
-    index: ViewIndex,
-) -> GraphTexture {
+fn depth_prepass(graph: &mut RenderGraphBuilder, index: ViewIndex) -> Result<(), RenderError> {
+    let depth = graph.slot::<SceneDepth>()?;
     let mut pass = graph.raster_pass("depth prepass");
     let depth = pass.write_depth(depth, DepthLoad::Clear(0.0));
     pass.record(move |ctx, rp| {
-        let frame = ctx.data::<Frame3d>()?;
-        let missing = RenderError::missing_frame_data::<Frame3d>;
-        let draws = frame.view(index).ok_or_else(missing)?;
-        let pipelines = frame.pipelines.ok_or_else(missing)?;
-        let scene_group = frame.scene_group.ok_or_else(missing)?;
-        let (view_group, view_offset) = ctx.view_bind_group();
-        let mut state = DrawState::new(ctx);
-        state.bind_group(rp, 0, view_group, &[view_offset]);
-        state.bind_group(rp, 1, scene_group, &[draws.scene_offset]);
-        state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
-        for (i, draw) in frame.draws(draws).enumerate() {
-            if i == 0 {
-                // The layout has materials, which nothing here reads: any will do.
-                state.bind_group(rp, 2, draw.batch.group, &[]);
-            }
-            let passes = if draw.fading {
-                pipelines.fading
-            } else {
-                pipelines.whole
-            };
-            state.pipeline(rp, draw.pipeline(passes.depth));
-            draw.draw(rp, &mut state);
-        }
-        Ok(())
+        let scene = ctx.data::<SceneData>()?;
+        let view = scene.require(index)?;
+        let kind = GeometryPassKind::Depth;
+        draw_geometry::<Meshes>(scene, ctx, rp, view, kind, false, None).map(drop)
     });
-    depth
+    graph.set_slot::<SceneDepth>(depth);
+    Ok(())
 }
 
 /// Writes `Scene` of `pragma::scene3d`.
@@ -2051,7 +1553,7 @@ fn shader_structs_match_the_uploads() {
         unlit: true,
         ..MaterialDesc::default()
     };
-    let bytes = material_bytes(&desc);
+    let bytes = material_bytes(&desc, Some(7));
     let layout = members(lit, "MaterialData");
     let material = |name, lane| read(&bytes, &layout, name, lane);
     assert_eq!(
@@ -2060,6 +1562,7 @@ fn shader_structs_match_the_uploads() {
     );
     assert_eq!([0, 1, 2].map(|i| material("emissive", i)), [5.0, 6.0, 7.0]);
     assert_eq!([0, 1, 2].map(|i| material("params", i)), [0.25, 0.75, 1.0]);
+    assert_eq!(material("params", 3).to_bits(), 7);
 
     let light = DirectionalLight {
         direction: Vec3::X,

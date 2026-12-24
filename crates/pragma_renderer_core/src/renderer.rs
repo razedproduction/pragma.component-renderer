@@ -390,6 +390,8 @@ pub struct Renderer {
     residents: crate::ResidentBuffer,
     spatial: Spatial,
     view_cells: ViewCells,
+    /// The slots that features read early in this frame.
+    asks: Vec<crate::feature::Ask>,
     /// Picks waiting for the next frame that renders.
     picks: Vec<QueuedPick>,
     /// Picks whose texel is being read back.
@@ -790,6 +792,7 @@ impl Renderer {
             residents,
             spatial: Spatial::default(),
             view_cells: ViewCells::default(),
+            asks: Vec::new(),
             picks: Vec::new(),
             in_flight: Vec::new(),
             screenshot: None,
@@ -2190,6 +2193,7 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         self.ring.reset();
         self.view_cells.begin_frame();
+        self.asks.clear();
         self.views.clear();
         self.targets.clear();
         self.objects.begin_frame(self.frames);
@@ -2240,6 +2244,7 @@ impl Renderer {
                     report,
                     capture,
                     feature: slot.name,
+                    asks: &mut self.asks,
                 };
                 let _feature = Scope::new(&self.sink, slot.name);
                 let feature = &mut slot.feature;
@@ -2421,6 +2426,7 @@ impl Renderer {
     ) -> Result<Result<(Compiled, PickPlan), FeatureFailure>, RenderError> {
         let mut graph = std::mem::take(&mut self.scratch_graph);
         graph.previous.clone_from(&self.history);
+        graph.set_asks(&self.asks);
         let output_layout = self.output.layout;
         let plan = self.plan_picks();
         if self.table.get::<OutputFrame>().is_none() {
@@ -2522,19 +2528,26 @@ impl Renderer {
                     graph.set_slot::<SceneObjectIds>(ids);
                 }
                 let before = current;
-                for (index, slot) in self.features.iter().enumerate() {
-                    if slot.quarantine.is_some() {
-                        continue;
-                    }
-                    graph.set_feature(Some(index));
-                    let _feature = Scope::new(&self.sink, slot.name);
-                    let feature = &slot.feature;
-                    if let Err(error) = guarded(|| feature.build(&mut graph, view)) {
-                        return Ok(Err(FeatureFailure {
-                            feature: index,
-                            pass: None,
-                            error,
-                        }));
+                let stages = crate::BuildStage::ALL.map(Some).into_iter().chain([None]);
+                for stage in stages {
+                    for (index, slot) in self.features.iter().enumerate() {
+                        if slot.quarantine.is_some() {
+                            continue;
+                        }
+                        graph.set_feature(Some(index));
+                        let _feature = Scope::new(&self.sink, slot.name);
+                        let feature = &slot.feature;
+                        let built = guarded(|| match stage {
+                            Some(stage) => feature.build_stage(stage, &mut graph, view),
+                            None => feature.build(&mut graph, view),
+                        });
+                        if let Err(error) = built {
+                            return Ok(Err(FeatureFailure {
+                                feature: index,
+                                pass: None,
+                                error,
+                            }));
+                        }
                     }
                 }
                 graph.set_feature(None);

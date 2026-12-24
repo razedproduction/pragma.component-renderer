@@ -32,7 +32,7 @@ of the core's pool and frame graph, so one engine has one scheduler.
 **0.0.1 (unpublished) — M2 in review, including editor slices R1–R3 and E4.** The render core (renderer, render graph, features,
 commands, assets, shaders, offscreen surfaces, views on render textures, the object-id target and
 asynchronous picking and HDR screenshots), the 3D slice (scene, cameras, culling for each view, a directional light, point and spot lights in clusters, a depth prepass where lamps shine, a simple lit material,
-the sky, debug lines and shapes, the infinite grid, primitive meshes, selection outlines, the
+the sky, extension points for light, geometry, materials and scene data, debug lines and shapes, the infinite grid, primitive meshes, selection outlines, the
 object-id, normals, overdraw and wireframe debug views) and the UI path (textured triangle lists with scissor rectangles after post,
 texture pages with partial updates) with their final API and simple internals, pulled ahead of
 M1–M4 for the editor (pragma.engine E1–E4). The headless `render_sim` example runs the whole frame
@@ -111,6 +111,13 @@ modules are there for your own shaders to import, and the renderer's tool builds
 [docs/shaders.md](docs/shaders.md) has the steps, the stable interface and hot reload;
 [custom_shader](crates/pragma_renderer/examples/custom_shader/main.rs) is a complete feature.
 
+### Writing an extension
+
+Global illumination, voxels or a cartoon look are not part of the renderer: a crate of your own adds them,
+without a fork. [docs/extensions.md](docs/extensions.md) explains the four ways in: light for each pixel, geometry that is no mesh,
+material types, and reading the scene. [samples](samples) has a small crate for each of the first three and a
+program that shows them together.
+
 ## Design at a glance
 
 - **Fault-tolerant.** Typed errors, no panics. Surface errors skip a frame; a pipeline that is
@@ -185,6 +192,7 @@ GPU.
 ## Documentation
 
 - [Architecture](docs/architecture.md)
+- [Writing an extension](docs/extensions.md), [Shaders](docs/shaders.md), [Scene data](docs/scene-data.md)
 - [Roadmap](docs/roadmap.md)
 - [Decision log](DECISIONS.md)
 - [Changelog](CHANGELOG.md)

@@ -1,0 +1,363 @@
+//! What other features may read of the scene (DECISIONS.md #102), and the layouts to read it with.
+
+use std::num::NonZeroU64;
+use std::ops::Range;
+
+use pragma_renderer_core::pragma_rhi::{
+    BindGroup, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
+    BufferBindingType, ColorTargetState, RenderPass, RenderPipeline, SamplerBindingType,
+    ShaderStages, TextureSampleType, TextureViewDimension,
+};
+use pragma_renderer_core::{DrawState, InitContext, RenderError, ViewIndex};
+
+use crate::batch::Batch;
+use crate::inputs::{InputBindings, SAMPLER_BINDING};
+use crate::pipelines::{COLOR, COLOR_IDS, Family, Pipelines, TypePasses, TypePipelines};
+use crate::visibility::Run;
+
+/// The version of the layouts in `docs/scene-data.md`: of the scene uniform, the resident objects and
+/// lights, the lists of a view and its clusters. It changes when one of them does, in any release.
+///
+/// The functions of `pragma.draw3d` and `pragma.lights` need no version: a shader that uses them
+/// is compiled again after an update, and its package is refused until then. Compare this number in
+/// code that reads the bytes in another way.
+///
+/// ```
+/// // The layouts this program knows.
+/// assert_eq!(pragma_renderer_3d::SCENE_DATA_VERSION, 1);
+/// ```
+pub const SCENE_DATA_VERSION: u32 = 1;
+
+/// Bytes between two views' scene uniforms (the dynamic offset alignment).
+pub(crate) const SCENE_STRIDE: u64 = 256;
+/// The scene uniform's size.
+pub(crate) const SCENE_SIZE: u64 = 160;
+
+/// The bind group layouts of the 3D path, to make pipelines against: a pipeline layout is
+/// `[view, scene, …, objects]`, with a group of one's own as the third.
+///
+/// Groups made with a layout from here fit those of the scene. All of them may be used in vertex,
+/// fragment and compute shaders.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct SceneLayouts {
+    /// Group 0: the uniform of `pragma.view`, with a dynamic offset.
+    pub view: BindGroupLayout,
+    /// Group 1: the uniform of `pragma.scene3d`, with a dynamic offset.
+    pub scene: BindGroupLayout,
+    /// Group 1 with the textures of [`LightingInput`](crate::LightingInput) as well: for shaders
+    /// compiled with `INPUTS`. `None` where the device has too few textures or samplers for a shader.
+    pub scene_with_inputs: Option<BindGroupLayout>,
+    /// Group 3: the lists of objects, with a dynamic offset, the objects, and the ring.
+    pub objects: BindGroupLayout,
+}
+
+impl SceneLayouts {
+    /// Makes the layouts. Call it in `init`.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::Rhi`].
+    pub fn new(cx: &mut InitContext<'_>) -> Result<Self, RenderError> {
+        let layouts = *cx.layouts();
+        let device = cx.device();
+        let limits = *device.limits();
+        let uniform = BindGroupLayoutEntry {
+            binding: 0,
+            visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: NonZeroU64::new(SCENE_SIZE),
+            },
+        };
+        let scene = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("3d scene (group 1)"),
+            entries: &[uniform],
+        })?;
+        // With the texture and the sampler of a material.
+        let fits = limits.max_sampled_textures_per_shader_stage >= 5
+            && limits.max_samplers_per_shader_stage >= 2
+            && limits.max_bindings_per_bind_group >= 6;
+        let scene_with_inputs = if fits {
+            let texture = |binding| BindGroupLayoutEntry {
+                binding,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: false },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            };
+            let sampler = BindGroupLayoutEntry {
+                binding: SAMPLER_BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Sampler(SamplerBindingType::NonFiltering),
+            };
+            Some(device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("3d scene with inputs (group 1)"),
+                entries: &[
+                    uniform,
+                    texture(1),
+                    texture(2),
+                    texture(3),
+                    texture(4),
+                    sampler,
+                ],
+            })?)
+        } else {
+            None
+        };
+        Ok(Self {
+            view: layouts.view,
+            scene,
+            scene_with_inputs,
+            objects: layouts.draw,
+        })
+    }
+
+    /// The color targets of a pass over the opaque scene: the color, and the object ids if the pass
+    /// has them.
+    #[must_use]
+    pub fn color_targets(object_ids: bool) -> &'static [Option<ColorTargetState>] {
+        if object_ids { &COLOR_IDS } else { &COLOR }
+    }
+}
+
+/// What one view draws.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ViewDraws {
+    pub view: ViewIndex,
+    pub scene_offset: u32,
+    pub sky: bool,
+    /// The point and spot lights that reach it, and its clusters.
+    pub lights: u32,
+    pub clusters: [u32; 3],
+    /// The first instance of its list of objects, and how many it has.
+    pub list: u32,
+    pub listed: u32,
+    /// Its runs in [`SceneData::runs`].
+    pub runs: (usize, usize),
+}
+
+/// What is drawn at once.
+pub(crate) struct Draw<'a> {
+    pub batch: &'a Batch,
+    pub level: u8,
+    pub fading: bool,
+    pub instances: Range<u32>,
+}
+
+impl Draw<'_> {
+    pub(crate) const fn pipeline(&self, family: &Family) -> RenderPipeline {
+        family.pick(self.batch.gpu.compact, self.batch.skinned())
+    }
+
+    pub(crate) fn draw(self, rp: &mut RenderPass<'_>, state: &mut DrawState<'_>) {
+        self.batch.draw(rp, state, self.level, self.instances);
+    }
+}
+
+/// The scene of this frame as it is on the device. `Scene3d` leaves it in the frame table: a feature
+/// that comes after it reads it in `prepare` with
+/// [`PrepareContext::table`](pragma_renderer_core::PrepareContext::table), and every pass with
+/// [`PassContext::data`](pragma_renderer_core::PassContext::data).
+///
+/// Next to it is [`VisibleObjects`](crate::VisibleObjects), which has the instances by their ids. In
+/// shaders `pragma.draw3d` and `pragma.lights` read what is bound; `docs/scene-data.md` has
+/// everything in one place.
+///
+/// ```
+/// use pragma_renderer_3d::SceneData;
+/// use pragma_renderer_core::pragma_rhi::{ComputePass, ComputePipeline};
+/// use pragma_renderer_core::{PassContext, RenderError, ViewIndex};
+///
+/// /// A compute pass over the objects that a view may show. Its layout is `[view, scene, own, objects]`
+/// /// of `SceneLayouts`, and it gets the instances as it likes.
+/// fn cull(
+///     cx: &PassContext<'_>,
+///     pass: &mut ComputePass<'_>,
+///     pipeline: ComputePipeline,
+///     view: ViewIndex,
+/// ) -> Result<(), RenderError> {
+///     let Some(scene) = cx.data::<SceneData>()?.view(view) else {
+///         return Ok(()); // No camera of the scene.
+///     };
+///     let (group, offset) = scene.bind_group();
+///     pass.set_pipeline(pipeline);
+///     pass.set_bind_group(1, group, &[offset]);
+///     pass.set_bind_group(3, cx.instance_bind_group(), &[0]);
+///     pass.dispatch_workgroups(scene.objects().len().div_ceil(64) as u32, 1, 1);
+///     Ok(())
+/// }
+/// ```
+#[derive(Debug, Default)]
+pub struct SceneData {
+    pub(crate) pipelines: Option<Pipelines>,
+    /// By the number of the material type, less one.
+    pub(crate) types: Vec<TypePipelines>,
+    pub(crate) scene: Option<SceneSlot>,
+    pub(crate) inputs: Option<InputBindings>,
+    pub(crate) views: Vec<ViewDraws>,
+    /// By the index of the batch. They stay until a mesh or a material changes them.
+    pub(crate) batches: Vec<Option<Batch>>,
+    /// The runs of all views.
+    pub(crate) runs: Vec<Run>,
+    /// Whether the ring had room for the palettes.
+    pub(crate) posed: bool,
+}
+
+/// The scene buffer of one frame slot: a uniform per view at dynamic offsets.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SceneSlot {
+    pub buffer: pragma_renderer_core::pragma_rhi::Buffer,
+    pub group: BindGroup,
+    pub views: u64,
+}
+
+impl SceneData {
+    /// The view with this index; `None` for one that no camera of the scene has.
+    #[must_use]
+    pub fn view(&self, index: ViewIndex) -> Option<SceneView> {
+        self.views().find(|view| view.draws.view == index)
+    }
+
+    /// The views of the scene's cameras.
+    pub fn views(&self) -> impl Iterator<Item = SceneView> + '_ {
+        let group = self.scene.map(|scene| scene.group);
+        self.views.iter().filter_map(move |draws| {
+            Some(SceneView {
+                draws: *draws,
+                group: group?,
+            })
+        })
+    }
+
+    /// The batches of a view and the instances of each.
+    pub(crate) fn draws(&self, view: &ViewDraws) -> impl Iterator<Item = Draw<'_>> + use<'_> {
+        let list = view.list;
+        self.runs
+            .get(view.runs.0..view.runs.1)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(move |run| {
+                let batch = self.batches.get(run.batch as usize)?.as_ref()?;
+                let first = list.saturating_add(run.first);
+                (self.posed || !batch.skinned()).then(|| Draw {
+                    batch,
+                    level: run.level,
+                    fading: run.fading,
+                    instances: first..first.saturating_add(run.count),
+                })
+            })
+    }
+
+    /// The view that a pass of the scene was built for.
+    pub(crate) fn require(&self, index: ViewIndex) -> Result<SceneView, RenderError> {
+        self.view(index)
+            .ok_or_else(RenderError::missing_frame_data::<Self>)
+    }
+
+    pub(crate) fn pipelines(&self) -> Result<&Pipelines, RenderError> {
+        self.pipelines
+            .as_ref()
+            .ok_or_else(RenderError::missing_frame_data::<Self>)
+    }
+
+    /// The pipelines of a type for a draw; `None` for the built-in type and while the type's own are
+    /// not ready.
+    pub(crate) fn passes(&self, draw: &Draw<'_>) -> Option<&TypePasses> {
+        let at = (draw.batch.key.kind as usize).checked_sub(1)?;
+        let family = self.types.get(at)?;
+        family
+            .pick_ref(draw.batch.gpu.compact, draw.batch.skinned())
+            .as_ref()
+    }
+}
+
+/// A view of [`SceneData`].
+#[derive(Debug, Clone, Copy)]
+pub struct SceneView {
+    pub(crate) draws: ViewDraws,
+    group: BindGroup,
+}
+
+impl SceneView {
+    /// The view.
+    #[must_use]
+    pub const fn index(&self) -> ViewIndex {
+        self.draws.view
+    }
+
+    /// Group 1 with its dynamic offset: the uniform of `pragma.scene3d`, for a pipeline with
+    /// [`SceneLayouts::scene`]. For this frame only.
+    #[must_use]
+    pub const fn bind_group(&self) -> (BindGroup, u32) {
+        (self.group, self.draws.scene_offset)
+    }
+
+    /// The instances of the view's list, for `object_ref` and the other functions of `pragma.draw3d`
+    /// with [`PassContext::instance_bind_group`](pragma_renderer_core::PassContext::instance_bind_group)
+    /// as group 3.
+    ///
+    /// The list has every object that the view shows and may have more: what the renderer could not
+    /// rule out on the CPU. An object between two levels of detail is in it twice.
+    #[must_use]
+    pub const fn objects(&self) -> Range<u32> {
+        self.draws.list..self.draws.list.saturating_add(self.draws.listed)
+    }
+
+    /// The point and spot lights that may reach what the view shows: `view_light` has them in the
+    /// shader.
+    #[must_use]
+    pub const fn lights(&self) -> u32 {
+        self.draws.lights
+    }
+
+    /// Its clusters: columns, rows and slices; zeros without lights.
+    #[must_use]
+    pub const fn clusters(&self) -> [u32; 3] {
+        self.draws.clusters
+    }
+}
+
+/// `docs/scene-data.md` says what the shaders have, and its tables belong to the version.
+#[test]
+fn the_documented_layouts_are_those_of_the_version() {
+    use crate::spirv::members;
+    let page = include_str!("../../../docs/scene-data.md");
+    let version = format!("`pragma_renderer_3d::SCENE_DATA_VERSION` **{SCENE_DATA_VERSION}**");
+    assert!(page.contains(&version));
+    let lit = crate::SHADERS
+        .variants()
+        .find_map(|(root, _, spirv)| (root == "pragma::lit").then_some(spirv))
+        .unwrap();
+    let mut words = String::new();
+    for name in ["ObjectData", "Scene"] {
+        let (_, text) = page.split_once(&format!("\n`{name}`, ")).unwrap();
+        let documented: Vec<(usize, &str)> = text
+            .lines()
+            .skip_while(|line| !line.starts_with("|---"))
+            .skip(1)
+            .take_while(|line| line.starts_with('|'))
+            .map(|line| {
+                let mut cells = line.split('|').skip(1).map(str::trim);
+                let offset = cells.next().unwrap().parse().unwrap();
+                (offset, cells.next().unwrap().trim_matches('`'))
+            })
+            .collect();
+        let compiled = members(lit, name);
+        let compiled: Vec<_> = compiled.iter().map(|m| (m.offset, &*m.name)).collect();
+        assert_eq!(documented, compiled, "{name}");
+        words.push_str(&format!("{name} {compiled:?} "));
+    }
+    // A new layout needs a new version: change both here, and the page.
+    let hash = words.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    assert_eq!(
+        (SCENE_DATA_VERSION, hash),
+        (1, 0x09a8_b0f5_ea0a_b7aa),
+        "{hash:#x}"
+    );
+}

@@ -511,6 +511,22 @@ impl ShaderLibrary {
         self.variant(name, &sorted_defs(defs)?)?.create(device)
     }
 
+    /// Whether the variant of `root` with `defs` is there and fits the sources of its modules, without
+    /// making a shader module: for pipelines that are compiled later.
+    ///
+    /// # Errors
+    ///
+    /// As [`create_module_with`](Self::create_module_with), but for what the device finds.
+    ///
+    /// ```
+    /// let library = pragma_renderer_core::ShaderLibrary::new();
+    /// assert!(library.check_variant("pragma::output", &[]).is_ok());
+    /// assert!(library.check_variant("game::water", &[]).is_err());
+    /// ```
+    pub fn check_variant(&self, root: &str, defs: &[(&str, ShaderDef)]) -> Result<(), RenderError> {
+        self.variant(root, &sorted_defs(defs)?).map(|_| ())
+    }
+
     /// The compiled variant of `root` with `defs`, if it matches the sources.
     pub(crate) fn variant(
         &self,

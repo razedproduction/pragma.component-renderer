@@ -24,10 +24,15 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
         }
     }
     assert_eq!(variants.len(), 11, "{variants:?}");
-    // What draws the scene has one with `discard`, for objects between two levels of detail (#95).
+    // What draws the scene has one with `discard`, for objects between two levels of detail (#95). The
+    // lit shader has both again with lighting inputs, for scenes that ask for them (#98).
     for (root, count) in &variants {
-        let fades = ["pragma::depth", "pragma::lit"].contains(root);
-        assert_eq!(*count, 1 + usize::from(fades), "{variants:?}");
+        let expected = match *root {
+            "pragma::lit" => 4,
+            "pragma::depth" => 2,
+            _ => 1,
+        };
+        assert_eq!(*count, expected, "{variants:?}");
     }
 
     let mut adapters = gpu::gpu_adapters();
@@ -36,8 +41,10 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
         let mut device = adapter
             .request_device(&DeviceDescriptor::default())
             .unwrap();
-        for root in variants.keys() {
-            library.create_module(&mut device, root).unwrap();
+        for package in [&core::SHADERS, &d2::SHADERS, &d3::SHADERS] {
+            for (root, defs, _) in package.variants() {
+                library.create_module_with(&mut device, root, defs).unwrap();
+            }
         }
     }
 }

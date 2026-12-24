@@ -11,7 +11,7 @@ use crate::spatial::{Spatial, ViewCells};
 use crate::{
     Assets, BindLayouts, Cell, FrameCounters, FrameInput, FrameReport, FrameTable, FrameVolume,
     IdSpace, Listed, ProfileScope, RenderError, RenderGraphBuilder, RenderTarget, RenderWarning,
-    ResidentBuffer, ResidentSync, Ring, ShaderLibrary, SpatialFrameId, SurfaceId, ViewDesc,
+    ResidentBuffer, ResidentSync, Ring, ShaderLibrary, Slot, SpatialFrameId, SurfaceId, ViewDesc,
     ViewIndex, ViewVolume,
 };
 
@@ -25,6 +25,24 @@ pub enum Criticality {
     /// The frame is better with it: its failure quarantines it, its slots fall back, the frame
     /// renders without it and the report says why.
     Optional,
+}
+
+/// The parts of a view's passes that come before [`RenderFeature::build`], in their order
+/// (DECISIONS.md #97). More may be added: a feature ignores those it does not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum BuildStage {
+    /// What writes [`SceneDepth`](crate::SceneDepth) before anything is lit, in views where that
+    /// is worth it or [asked](PrepareContext::ask) for.
+    Depth,
+    /// What computes light from that depth, for the shaders of the next stage.
+    Lighting,
+    /// Opaque surfaces and the background, into [`SceneColor`](crate::SceneColor).
+    Opaque,
+}
+
+impl BuildStage {
+    pub(crate) const ALL: [Self; 3] = [Self::Depth, Self::Lighting, Self::Opaque];
 }
 
 /// A rendering technique: the built-in 3D and debug paths and any third-party technique alike
@@ -113,8 +131,68 @@ pub trait RenderFeature: Send + 'static {
     /// Any [`RenderError`].
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError>;
 
+    /// Declares the passes of `view` that belong to an earlier [`BuildStage`] (DECISIONS.md #97).
+    /// Every feature is called with one stage before any is called with the next, and with all of
+    /// them before [`build`](Self::build). The default adds nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`build`](Self::build).
+    ///
+    /// ```
+    /// use pragma_renderer_core::{
+    ///     BuildStage, Criticality, InitContext, PrepareContext, RenderError, RenderFeature,
+    ///     RenderGraphBuilder, SceneDepth, ViewDesc,
+    /// };
+    ///
+    /// /// Computes something from the depth of the frame before the scene is lit.
+    /// struct Contact;
+    ///
+    /// impl RenderFeature for Contact {
+    ///     fn name(&self) -> &'static str {
+    ///         "contact"
+    ///     }
+    ///     fn criticality(&self) -> Criticality {
+    ///         Criticality::Optional
+    ///     }
+    ///     fn init(&mut self, _cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+    ///         Ok(())
+    ///     }
+    ///     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+    ///         cx.ask_all::<SceneDepth>();
+    ///         Ok(())
+    ///     }
+    ///     fn build_stage(
+    ///         &self,
+    ///         stage: BuildStage,
+    ///         graph: &mut RenderGraphBuilder,
+    ///         _view: &ViewDesc,
+    ///     ) -> Result<(), RenderError> {
+    ///         if stage == BuildStage::Lighting
+    ///             && let Some(_depth) = graph.written_slot::<SceneDepth>()
+    ///         {
+    ///             // A pass that samples the depth goes here.
+    ///         }
+    ///         Ok(())
+    ///     }
+    ///     fn build(&self, _graph: &mut RenderGraphBuilder, _view: &ViewDesc) -> Result<(), RenderError> {
+    ///         Ok(())
+    ///     }
+    /// }
+    /// ```
+    fn build_stage(
+        &self,
+        stage: BuildStage,
+        graph: &mut RenderGraphBuilder,
+        view: &ViewDesc,
+    ) -> Result<(), RenderError> {
+        let _ = (stage, graph, view);
+        Ok(())
+    }
+
     /// Declares the passes of `view` (stage 4). Called for every view of the frame; a
-    /// feature that has nothing to draw in a view adds nothing.
+    /// feature that has nothing to draw in a view adds nothing. The opaque scene is there: see
+    /// [`build_stage`](Self::build_stage) for what comes before it.
     ///
     /// # Errors
     ///
@@ -347,9 +425,32 @@ pub struct PrepareContext<'a> {
     pub(crate) report: &'a mut FrameReport,
     pub(crate) capture: &'a mut Fnv,
     pub(crate) feature: &'static str,
+    pub(crate) asks: &'a mut Vec<Ask>,
 }
 
+/// A slot that a feature reads before the opaque scene, in one view or in all.
+pub(crate) type Ask = (Option<ViewIndex>, std::any::TypeId);
+
 impl PrepareContext<'_> {
+    /// Says that the slot `S` of `view` is read in [`BuildStage::Lighting`], in this frame: who
+    /// makes it then does so before (DECISIONS.md #97). `Scene3d` of `pragma_renderer_3d` answers
+    /// for [`SceneDepth`](crate::SceneDepth). Ask in every frame that needs it. Nobody may answer,
+    /// so look with [`written_slot`](RenderGraphBuilder::written_slot).
+    pub fn ask<S: Slot>(&mut self, view: ViewIndex) {
+        self.add_ask((Some(view), std::any::TypeId::of::<S>()));
+    }
+
+    /// As [`ask`](Self::ask) for every view of the frame, also those that are added later.
+    pub fn ask_all<S: Slot>(&mut self) {
+        self.add_ask((None, std::any::TypeId::of::<S>()));
+    }
+
+    fn add_ask(&mut self, ask: Ask) {
+        if !self.asks.contains(&ask) {
+            self.asks.push(ask);
+        }
+    }
+
     /// Typed configuration active for the whole frame.
     #[must_use]
     pub const fn settings(&self) -> &crate::RenderSettings {

@@ -205,7 +205,11 @@ pub trait RenderFeature: Send + 'static {
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError>;
     /// Per frame: CPU → GPU data of this feature, pipeline and asset polling.
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError>;
-    /// The passes of one view. Refreshes frame-specific callbacks on cache hits.
+    /// Passes of one view that must stand before, between or in those of the scene: `Depth`, `Lighting`,
+    /// `Opaque`, each for all features before the next. Nothing by default (M3d, DECISIONS #97).
+    fn build_stage(&self, stage: BuildStage, graph: &mut RenderGraphBuilder, view: &ViewDesc)
+        -> Result<(), RenderError> { Ok(()) }
+    /// The passes of one view, after all stages. Refreshes frame-specific callbacks on cache hits.
     fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError>;
     /// The overlay stage of one surface, after all of its views: `Output` at native resolution
     /// (the UI path, overlay sprites). Nothing by default (R2, DECISIONS #56).
@@ -226,11 +230,26 @@ pub trait RenderFeature: Send + 'static {
 - **Fallback slots.** A slot has a fallback (a 1×1 texture of a neutral value, an empty buffer).
   When an optional feature is quarantined (§12), its slots fall back and the graph of the new
   shape compiles without it: losing SSAO leaves a picture without SSAO, not a black screen.
+- **Asking for a slot.** A feature that reads a slot which is not made in every view, as the depth
+  prepass, says so in `prepare` with `ask::<SceneDepth>(view)`; whoever makes it looks with
+  `graph.asked` (DECISIONS #97).
 - **Raw access.** A pass closure records with the `pragma_rhi` encoder directly; features can
   create their own RHI resources through their context. The renderer re-exports `pragma_rhi` so
   that features use exactly its version (DECISIONS #2).
 
 ## 6. 3D (`pragma_renderer_3d`; M3, M5)
+
+Extension points (M3d, DECISIONS #96 to #106; guide: [`extensions.md`](extensions.md)). A crate can add to the 3D
+path without a fork, and one that adds nothing pays nothing:
+
+| Point | Type | Where in the frame |
+|---|---|---|
+| Light for each pixel: GI, reflections, occlusion, sun shadow | `LightingInput` | written in `Lighting`, read by the lit shaders in `Opaque` |
+| Shapes that are no meshes | `SceneGeometry`, `GeometryFeature` | `Depth` and `Opaque`, after the scene's passes |
+| Another look for meshes | `MaterialType`, `MaterialShading` | the scene's own passes and batches |
+| What the scene has | `SceneData`, `VisibleObjects`, `SceneLayouts` | `prepare` after `Scene3d`, all passes, compute too |
+
+Culling, lists, fades, picks, debug views and recovery stay with `Scene3d` and work for all of them.
 
 ### 6.1 Scene and views
 
@@ -335,8 +354,13 @@ alpha-tested, transparent, double-sided, unlit) and a *material instance* (param
 textures). Built-in types: `Pbr`, `Unlit`. Instances of one type store their parameters in one
 storage buffer, and an object's record holds the index of its material there. A bind group (group 2)
 belongs to a **texture set**: materials with the same textures share it, and their objects are
-drawn together (DECISIONS #75). Custom material types are part of the feature API: their own
-buffer and sets under the same bind group convention (§9).
+drawn together (DECISIONS #75).
+
+**Custom types** (M3d, DECISIONS #100, #101) are a Slang struct with one function, `shade`, and
+`Scene3d::add_material_type`. A material gets a type and eight rows of parameters with `set_material_shading`; the
+rows live in a slot of the resident objects. Pipelines are registered cold and compiled by `prewarm`; until they are
+there, the objects are drawn with the built-in shader. Two-sided is a property of the type. Alpha test,
+blending, moved vertices and more textures come with M5.
 
 ### 6.4a PBR quality tiers (DECISIONS #19)
 

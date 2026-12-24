@@ -1,0 +1,104 @@
+# Scene data on the GPU
+
+What a feature after `Scene3d` can read of the scene, and how the bytes are laid out (DECISIONS #102).
+
+**Read this first.** Shaders should not need this page. The functions of `pragma.draw3d` and
+`pragma.lights` read all of this and follow semver, see [Shaders](shaders.md#the-stable-interface). This
+page is for code that reads the bytes in another way: a tool, or a shader in another language.
+
+## Version
+
+This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **1**.
+
+- The number changes whenever a layout on this page does, in any release, also a patch release.
+- Compare it in code that relies on this page, and refuse to run with another number.
+- A test compares the tables below with the compiled shaders, and the tables with the number.
+
+## Where it is
+
+| What | Rust | Group and binding | Lives |
+|---|---|---|---|
+| View uniform | `PassContext::view_bind_group` | 0, 0, dynamic offset | this frame |
+| Scene uniform | `SceneView::bind_group` | 1, 0, dynamic offset | this frame |
+| Lists | `PassContext::instance_bind_group`, offset 0 | 3, 0 | this frame |
+| Resident slots | the same | 3, 1 | stays, changes in place |
+| Ring | the same | 3, 2 | this frame |
+
+`SceneLayouts` has the layouts, for vertex, fragment and compute shaders. Lists and ring are the same buffer:
+as pairs of `uint` at binding 0, as `float4` at binding 2.
+
+In Rust, `SceneData` in the frame table gives each view its instances, lights and clusters.
+`VisibleObjects` says which mesh instances are in a view, and with `resident()` what a list of all of them
+needs. Read both in `prepare` of a feature after `Scene3d`, or in any pass.
+
+## A view's list
+
+`SceneView::objects()` is a range of instances: indices of binding 0. An entry is two words.
+
+| Bits | Word 0 | Word 1 |
+|---|---|---|
+| low | 25: the slot of the object | 28: the row of its cell in the view's table |
+| high | 7: the step of a fade between two levels of detail; the highest: the old level | 4: 8 and the level of detail; 0 without levels |
+
+The list is an **upper bound** of what the view shows. It has what the CPU could not rule out; culling on the
+GPU will be able to draw less of it later. Never count on an object in it being visible. An object between
+two levels is in it twice.
+
+A row of the cell table is three `float4` of binding 2, from `view.cell_table` on: the rows of the rotation of
+the cell into the world, and in `w` its place relative to the camera before that rotation. An entry of a list is
+good only in its own view, because each view has its own table.
+
+## An object's slot
+
+`ObjectData`, 128 bytes, at binding 1.
+
+| Offset | Member | Content |
+|---|---|---|
+| 0 | `model` | Four columns: the mesh's space to the cell. In the `w` of the columns: the low corner of the mesh's bounds, then 1 for a mesh with compact vertices |
+| 64 | `normal_x` | First column of the normal matrix; `w`: x of the high corner |
+| 80 | `normal_y` | Second column; `w`: y of the high corner |
+| 96 | `normal_z` | Third column; `w`: z of the high corner |
+| 112 | `refs` | The object index, the first joint (0: no skin), the material, and nothing yet |
+
+With compact vertices and no skin the matrix starts from 0 to 1 within the bounds; `object_box` handles that.
+
+Slots hold other things as well: lights, below, and the eight rows of a material type's parameters. Only an entry
+of a list tells that a slot is an object.
+
+## A light's slot
+
+The second half of a slot; the first half is free.
+
+| Offset | Content |
+|---|---|
+| 64 | Its place in its cell; `w`: 1 over the square of its reach |
+| 80 | Its color times its intensity in candela |
+| 96 | Against the direction of a spot light, scaled; `w`: the summand. (0, 0, 0, 1) for a point light |
+| 112 | 1 for a spot light, 0 for a point light |
+
+## The scene uniform
+
+`Scene`, 160 bytes.
+
+| Offset | Member | Content |
+|---|---|---|
+| 0 | `light_direction` | Where the Sun's light goes; `w`: 1 if there is one |
+| 16 | `light_illuminance` | Color times lux |
+| 32 | `sky_zenith` | In nits |
+| 48 | `sky_horizon` | |
+| 64 | `sky_ground` | |
+| 80 | `background` | `w`: 1 when the sky is drawn |
+| 96 | `light_forward` | Where the camera looks; `w`: 1 with a perspective |
+| 112 | `light_tiles` | Tiles for each pixel in x and y; factor and summand of the slice |
+| 128 | `light_grid` | Columns, rows, slices; where the list of lights starts |
+| 144 | `light_lists` | Where the clusters and the numbers of lights start; how many lights; the most of a cluster |
+
+The last three places count pairs of `uint` at binding 0:
+
+- **Lights:** an entry is the light's slot and the row of its cell.
+- **Clusters:** one entry for each, first along x, then y, then the slices: where its numbers start, and
+  how many in the low 8 bits.
+- **Numbers:** 16 bits each, four in an entry: indices of the list of lights.
+
+The slice of a view depth `d` is `floor(l * factor + summand)`, with `l = log2(d)` for a perspective and
+`l = d` otherwise.

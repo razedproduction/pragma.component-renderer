@@ -1,0 +1,262 @@
+# Writing an extension
+
+How a crate of your own adds to the 3D picture without a fork. There are four ways in, and most
+techniques need one or two of them:
+
+| You have | Use | Sample |
+|---|---|---|
+| Light: global illumination, reflections, occlusion, shadows of your own | [Lighting inputs](#lighting-inputs) | `samples/bounce_light` |
+| Shapes that are no meshes: voxels, distance fields, terrain, water | [Scene geometry](#scene-geometry) | `samples/sdf_geometry` |
+| Another look for meshes | [Material types](#material-types) | `samples/toon_material` |
+| A need to know what the scene has: culling, decals, ray tracing | [Scene data](#scene-data) | `samples/gallery/tests/scene_data.rs` |
+
+Anything else, such as a pass after the scene or an effect on the finished picture, is an ordinary
+`RenderFeature`: [Shaders](shaders.md#a-feature-with-shaders) has the steps, and `examples/custom_shader`
+is one.
+
+The samples are a workspace of their own that sees only the public API. Look at all of them at once:
+
+```bash
+cd samples
+cargo run --release -p gallery -- --adapter any --out target/pictures
+```
+
+The decisions behind this page are #96 to #105 in `DECISIONS.md`.
+
+## A crate
+
+1. Depend on `pragma_renderer`. Everything is under `core`, `d3`, `pragma_rhi` and `pragma_math`.
+2. Put the shaders in `shaders/`, with a `shaders.toml` that names the crates to import from:
+
+   ```toml
+   crates = ["pragma_renderer_core", "pragma_renderer_3d"]
+   ```
+
+3. Compile them and commit the result. Users of your crate need no compiler.
+
+   ```bash
+   python tools/shaders.py fetch
+   python tools/shaders.py build path/to/your/shaders
+   ```
+
+   The tool is one Python file without dependencies. From another repository, run it out of a clone of this
+   one: it finds the modules to import through `cargo metadata` of **your** crate, in the revision that you
+   depend on.
+
+4. After an update of the renderer, build again. If a module that you import changed, making your shader fails
+   with `ShaderError::Stale` and says so; nothing reads data at old offsets.
+
+## The order of a frame
+
+`prepare` of all features runs first, in the order of the list given to `Renderer::new`. Then, for each view,
+the passes are declared in stages. Every feature is called for a stage before the next one begins:
+
+| Stage | Who | What is there afterwards |
+|---|---|---|
+| `Depth` | `Scene3d`, scene geometry | `SceneDepth`, if the view has a prepass |
+| `Lighting` | your light | what `LightingInput::set` was given |
+| `Opaque` | `Scene3d`, scene geometry | `SceneColor`, `SceneDepth`, `SceneObjectIds` if the view has ids |
+| `build` | outlines, debug lines, post, your effects | `Output` |
+
+List `Scene3d` first and your features after it.
+
+A prepass is not there in every view. Say in `prepare` that you need one, for each view:
+
+```rust,ignore
+cx.ask::<SceneDepth>(view);
+```
+
+That works in the frame it is said in, and whatever `DepthPrepass` is set to. In the stage, look with
+`graph.written_slot::<SceneDepth>()` and do nothing when it is `None`.
+
+## Lighting inputs
+
+A lighting input is a texture of a view that the lit shaders read at the pixel.
+
+| Input | Meaning | Replaces | Needs depth |
+|---|---|---|---|
+| `IndirectDiffuse` | mean radiance around the surface, in nits, weighted by the cosine | the built-in ambient light, by its alpha | yes |
+| `Reflections` | radiance from the mirror direction, in nits, blurred for the roughness | the built-in sky's reflection, by its alpha | yes |
+| `AmbientOcclusion` | red: a factor on both of the above | | yes |
+| `SunShadow` | red: a factor on the directional light | | yes |
+
+"Needs depth" is about you, not about the renderer: to know which surface a pixel shows before it is lit, you
+need this frame's depth, so `ask` for it. An input that comes from the last frame or is the same everywhere needs none.
+
+1. The application makes the scene with `Scene3d::new().with_lighting_inputs()`. That compiles a second set of the lit
+   pipelines; without it, a set input is reported and not used.
+2. In `BuildStage::Lighting`, draw or compute your texture and call `LightingInput::IndirectDiffuse.set(graph, texture)`.
+
+What nobody sets changes nothing, and a view in which nothing is set is drawn with the ordinary shaders. An alpha
+below 1 blends: a technique that knows only what is on the screen leaves the rest to the built-in light, or to
+the one before it, which `LightingInput::get` returns.
+
+**Where is the surface?** `pragma.screen` has `screen_position(pixel, depth)` and `screen_normal(depth, pixel, position)`. The
+normal is that of the flat surface through the neighbouring pixels; where a surface is one pixel wide it is the direction to the camera. Smooth normals of the meshes are not available yet; they
+will be a slot, `SceneNormals`, that is asked for as depth is (DECISIONS #40, #98).
+
+**Data by place in the world**, such as probes, voxels or a distance field: bind it in your own pass, find the position of
+each pixel from depth, and gather it there. Positions in shaders are camera-relative, so subtract
+`ViewDesc::origin` in `f64` on the CPU, for each view. A small table can go into the frame's ring:
+
+```rust,ignore
+let (table, bytes) = cx.ring().alloc(size, RingUse::Table)?;   // read with `table_row(table.offset / 16 + row)`
+```
+
+The depth texture is bound as `TextureSampleType::Float { filterable: false }`, which is what Slang's `Texture2D<float>` is.
+
+Transparent surfaces will not see these inputs: the textures hold one surface for each pixel.
+
+## Scene geometry
+
+Implement `SceneGeometry` and give `GeometryFeature::new(yours)` to the renderer. `init`, `extract` and `prepare` are those
+of a feature. `draw` is called **once per pass**, not per object, with everything bound:
+
+| Group | What | Who binds it |
+|---|---|---|
+| 0 | the view (`pragma.view`) | the renderer |
+| 1 | the scene (`pragma.scene3d`), with the lighting inputs if `pass.lighting_inputs()` | the renderer |
+| 2 | yours | you, through `pass.state()` |
+| 3 | lists, resident objects, the ring (`pragma.draw3d`) | the renderer |
+
+Make the pipelines in `init` against the `SceneLayouts` it gets, for these passes:
+
+| `pass.kind()` | Targets | Depth |
+|---|---|---|
+| `Depth` | none | `Greater`, written |
+| `Color` | `SceneLayouts::color_targets(pass.object_ids())` | `GreaterEqual`, written |
+
+Return without drawing for a kind you do not know. Shadow maps and motion vectors will be more kinds.
+
+Rules that make it work everywhere:
+
+- Take the projection from `pragma.view` alone: `clip_position`, `view_ray`, `screen_position`. A view may be orthographic
+  today and a shadow map tomorrow.
+- A shader that writes depth (`SV_Depth`) writes it **a hair farther in the depth pass** than in the color pass:
+  `depth * 0.99999`. Two pipelines need not round alike, and the color pass must not fail against itself.
+- Light the surface with `shade_surface(lit_surface(position, normal, material), material, pixel)`, and it looks like a mesh
+  with that material, with lamps and lighting inputs. If you compile the shader with `INPUTS` as well, say
+  `const LIGHTING_INPUTS: bool = true`; without, your surface gets the built-in ambient light there.
+- Write `object_id(...)` into the second target when the pass has ids: that is all picks and outlines need.
+- Say in `is_empty` when a view shows nothing of yours. It then gets no passes; an empty pass costs time too.
+- Leave out what a view cannot see: `cx.sees(view, frame, &bounds)`.
+
+A `DrawObject` with the box of the shape gives you the place, the object id and precision far from the origin:
+`object_box(instance)` in the shader has its centre and axes.
+
+If your code fails in `init`, `prepare` or `build_stage`, the feature is left out and the frame is drawn without it. When
+`draw` fails, the commands of that frame are already half written: that one frame is skipped, and the next has no such feature. So
+check what can fail in `prepare`.
+
+## Material types
+
+A type is one function in Slang:
+
+```hlsl
+import pragma.material;
+
+struct Flat : IMaterialShader
+{
+    static float3 shade<let LIGHTS : bool>(ShadingPoint p)
+    {
+        MaterialParameters q = material_parameters(p.object);
+        return p.material.base_color.rgb * q.rows[0].rgb * ambient_radiance(p.normal(), p.pixel);
+    }
+};
+#define MATERIAL Flat
+#include "pragma/material_entries.slang"
+```
+
+The included file has all entry points: vertices of every layout, skinned too, object ids, views with and without lamps.
+Put the loop over the lamps into `if (LIGHTS)`; [Shaders](shaders.md#the-stable-interface) shows it. The type needs three variants
+beside the plain one, for objects between two levels of detail and for lighting inputs:
+
+```toml
+[[variant]]
+root = "my::flat"
+defs = { FADE = true }
+
+[[variant]]
+root = "my::flat"
+defs = { INPUTS = true }
+
+[[variant]]
+root = "my::flat"
+defs = { FADE = true, INPUTS = true }
+```
+
+In Rust, add the type before the renderer is made, and put it on any material:
+
+```rust,ignore
+let mut scene = Scene3d::new();
+let flat = scene.add_material_type(MaterialType::new(&SHADERS, "my::flat"));
+// later
+let mut shading = MaterialShading::new(flat);
+shading.parameters[0] = [1.0, 0.5, 0.2, 0.0];
+commands.set_material_shading(material, Some(shading));
+```
+
+- **Parameters** are eight rows of four floats. Color, texture, metal, roughness and emission stay those of the
+  `MaterialDesc`. Changing a parameter uploads 128 bytes and touches no object.
+- **Without room** for its parameters on the device a material keeps the built-in look, each frame says so in its warnings,
+  and the type comes as soon as something else is removed. The parameters are remembered meanwhile.
+- **Two sides:** `MaterialType::new(..).with_two_sides()` in Rust **and** `#define MATERIAL_TWO_SIDED 1` before the
+  `#include`. Nothing is culled, and `p.normal()` is on the side that is seen.
+- **Pipelines** are compiled when the application calls `Renderer::prewarm` with the keys of `Renderer::pipeline_keys`.
+  Until they are there, objects are drawn with the built-in shader and the material's own values, so no frame waits and
+  nothing is missing. A type has 32 of them, and 64 in a scene with lighting inputs; they are compiled off the frame thread.
+- A type whose shader is missing or stale is drawn as the built-in one, and each frame says so in its warnings.
+
+Not possible yet: alpha test, blending, moving vertices, more textures than the material's one (M5).
+
+## Scene data
+
+Features after `Scene3d` read in `prepare`, and all passes with `PassContext::data`:
+
+| Type | What |
+|---|---|
+| `SceneData` | for each view: group 1 with its offset, its range of instances, its number of lights, its clusters |
+| `VisibleObjects` | which instances each view shows and at which level; `resident()`: all there are |
+
+For a pipeline, take `SceneLayouts::new(cx)` in `init`: groups 0, 1 and 3 may be used in compute shaders too. In the
+shader, go through the functions, not through the bytes:
+
+| Function | Module | Gives |
+|---|---|---|
+| `object_box(instance)` | `pragma.draw3d` | the box of an object, camera-relative |
+| `object_id`, `object_material` | `pragma.draw3d` | what it is |
+| `view_light_count()`, `view_light(i)` | `pragma.lights` | the lamps of the view |
+| `lights_at(position, pixel)` | `pragma.lights` | those of a cluster |
+
+`SceneView::objects()` is what the CPU could not rule out. Take it as an upper bound: culling on the GPU will shorten what
+is drawn, not this range. For a list of your own, give `Listed` entries to `cx.list_objects(view, …)`; a list is good in its
+own view only.
+
+Tools that must read the bytes find them in [Scene data](scene-data.md), with a version to check.
+
+## What to test
+
+The samples' tests are a list to copy: `samples/gallery/tests/extensions.rs`. An extension should give
+
+- the same picture with the depth prepass on and off (`DepthPrepass`);
+- the same picture with 1, 2 and 4 workers;
+- the same picture after `Renderer::simulate_device_loss` and `recover`: keep nothing from the device across `init`;
+- a frame without warnings on the smallest device you support;
+- no passes and no uploads when there is nothing to do;
+- no message of the validation layer: `python tools/validated.py -- your program`.
+
+## Replacing what is built in
+
+| Built in | How |
+|---|---|
+| The sky | `Background::Color`, and draw your own in `BuildStage::Opaque` with a depth test against 0, the far plane |
+| Its ambient light and reflection | `IndirectDiffuse` and `Reflections` with alpha 1 |
+| The sun's shading, the lamps | not one by one; a scene without them has none |
+| Exposure and tone mapping | a feature after the others that writes `Output` |
+
+## Limits on small cards
+
+Vulkan guarantees 16 sampled images and 4 storage buffers for a shader stage, and 4 bound groups. The scene uses
+all four groups. In a lit fragment shader it takes 3 storage buffers in group 3 and one in group 2, and with lighting
+inputs 5 textures: a provider with a shader of its own has one storage buffer left for itself, in group 2. Do not rely on
+descriptor indexing or multi-draw indirect.

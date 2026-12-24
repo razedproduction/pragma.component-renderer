@@ -10,3 +10,4 @@
 
 # Claude Code worktrees
 .claude/worktrees/
+/samples/target

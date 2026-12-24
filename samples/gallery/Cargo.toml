@@ -1,0 +1,26 @@
+[package]
+name = "gallery"
+description = "The sample extensions of pragma_renderer in pictures, alone and together"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["native"]
+native = ["pragma_renderer/native"]
+# The reference provider, to compare pictures.
+wgpu = ["pragma_renderer/wgpu"]
+
+[dependencies]
+bounce_light = { workspace = true }
+pragma_renderer = { workspace = true }
+sdf_geometry = { workspace = true }
+toon_material = { workspace = true }
+
+[dev-dependencies]
+stats_alloc = "=0.1.10"
+
+[lints]
+workspace = true

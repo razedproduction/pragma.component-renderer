@@ -1,0 +1,96 @@
+{
+  "compiler": {
+    "name": "slangc",
+    "version": "2026.24.2"
+  },
+  "arguments": [
+    "-target",
+    "spirv",
+    "-profile",
+    "spirv_1_5",
+    "-fvk-use-entrypoint-name",
+    "-warnings-as-errors",
+    "all"
+  ],
+  "modules": [
+    {
+      "name": "pragma::draw3d",
+      "sha256": "5a605e89d880d4d68a1881a5496333661bfd2288a3a3385e299d617ff69dc264"
+    },
+    {
+      "name": "pragma::lights",
+      "sha256": "2d992ccb2d3af46702e80cd08aa8b1ecec023bf5dd25a6ed8ee6a6fe44132cfe"
+    },
+    {
+      "name": "pragma::scene3d",
+      "sha256": "8c8a6a46bb0aea4b1f5a5459380de7f6f09c30542443da7ac2c70b4216af815f"
+    },
+    {
+      "name": "pragma::screen",
+      "sha256": "309d96ae426dd9856aa8e5e18199a501d24aed50692fac4931dcab7a1d235779"
+    },
+    {
+      "name": "pragma::shading",
+      "sha256": "6348ea3beaa5aa4ebf8d3fef85c37bce8f304bddd479f79c14edf778c58accde"
+    },
+    {
+      "name": "pragma::view",
+      "sha256": "b0e16209d4ee88815b56ad7128a0d47cda3acdec86f5f0d0829be471f2eb50cf"
+    },
+    {
+      "name": "sdf::shape",
+      "path": "sdf/shape.slang",
+      "sha256": "b8e9452e768957f034b1f39cd0688ed9f857b260549a532070cd88aa2ff6dbf1"
+    }
+  ],
+  "variants": [
+    {
+      "root": "sdf::shape",
+      "defs": {},
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::scene3d",
+        "pragma::screen",
+        "pragma::shading",
+        "pragma::view",
+        "sdf::shape"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs_depth",
+        "fragment fs",
+        "fragment fs_lights",
+        "fragment fs_ids",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/sdf.shape.spv",
+      "sha256": "43f498db720e4983cf16a5e5919685f7b32a3cadb56e4bce47969e888b7421ff"
+    },
+    {
+      "root": "sdf::shape",
+      "defs": {
+        "INPUTS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::scene3d",
+        "pragma::screen",
+        "pragma::shading",
+        "pragma::view",
+        "sdf::shape"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs_depth",
+        "fragment fs",
+        "fragment fs_lights",
+        "fragment fs_ids",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/sdf.shape-INPUTS_1.spv",
+      "sha256": "e90354b7cd05bc7199355723dd8cf2e2541735c2659133ac68de0e1445e63a32"
+    }
+  ]
+}

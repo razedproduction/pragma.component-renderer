@@ -1,0 +1,27 @@
+crates = ["pragma_renderer_core", "pragma_renderer_3d"]
+
+# What every material type needs: without definitions, for objects between two levels of detail, for views
+# with lighting inputs, and for both.
+[[variant]]
+root = "toon::solid"
+defs = { FADE = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { INPUTS = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { FADE = true, INPUTS = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { FADE = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { INPUTS = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { FADE = true, INPUTS = true }
