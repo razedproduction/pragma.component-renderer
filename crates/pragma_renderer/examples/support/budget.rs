@@ -4,11 +4,13 @@
 #![allow(clippy::arithmetic_side_effects, clippy::cast_precision_loss)]
 
 use std::error::Error;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{
-    BindingBudget, DeviceRequirements, FrameInput, FrameReport, RenderFeature, Renderer,
-    RendererDescriptor,
+    BindingBudget, DeviceRequirements, FrameInput, FrameReport, ProfileSink, RenderFeature,
+    RenderSettings, Renderer, RendererDescriptor,
 };
 use pragma_renderer::pragma_rhi::pragma_core::jobs::ThreadPool;
 use pragma_renderer::pragma_rhi::{
@@ -18,6 +20,33 @@ use pragma_renderer::pragma_rhi::{
 
 /// Frames before a measurement: pipelines, uploads and buffers have settled.
 const WARMUP: u64 = 30;
+
+/// How long the `culling` scopes of a frame took, in nanoseconds.
+#[derive(Default)]
+struct Culling {
+    begun: Mutex<Option<Instant>>,
+    sum: AtomicU64,
+}
+
+impl ProfileSink for Culling {
+    fn begin(&self, name: &'static str) {
+        if name == "culling"
+            && let Ok(mut begun) = self.begun.lock()
+        {
+            *begun = Some(Instant::now());
+        }
+    }
+
+    fn end(&self, name: &'static str) {
+        if name == "culling"
+            && let Ok(mut begun) = self.begun.lock()
+            && let Some(begun) = begun.take()
+        {
+            self.sum
+                .fetch_add(begun.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+    }
+}
 
 /// Frames measured one at a time, and then as many without a pause.
 fn measured(adapter: &Adapter) -> u64 {
@@ -65,6 +94,8 @@ pub struct Budget {
     /// Frames in each half.
     half: u64,
     cpu: Series,
+    culling: Series,
+    sink: Arc<Culling>,
     submit: Series,
     record: Series,
     queue: Series,
@@ -79,6 +110,7 @@ impl Budget {
     pub fn start(
         name: &'static str,
         adapter: &Adapter,
+        settings: RenderSettings,
         features: Vec<Box<dyn RenderFeature>>,
     ) -> Result<(Self, Renderer), Box<dyn Error>> {
         let (desc, budget) = (RendererDescriptor::default(), BindingBudget::default());
@@ -86,6 +118,9 @@ impl Budget {
         needs.features |= adapter.features() & DeviceFeatures::PASS_TIMESTAMPS;
         let device = needs.request(adapter, &desc)?;
         let mut renderer = Renderer::from_device(device, &desc, features, budget)?;
+        renderer.apply_settings(settings)?;
+        let sink = Arc::new(Culling::default());
+        renderer.set_profile_sink(Some(sink.clone()));
         let support = renderer
             .device_mut()
             .enable_pass_timing(&PassTimingDescriptor::new(64, 8))?;
@@ -96,6 +131,8 @@ impl Budget {
             frames: 0,
             half: measured(adapter),
             cpu: Series::default(),
+            culling: Series::default(),
+            sink,
             submit: Series::default(),
             record: Series::default(),
             queue: Series::default(),
@@ -127,9 +164,11 @@ impl Budget {
         let start = Instant::now();
         let report = renderer.render(pool, input)?;
         let end = Instant::now();
+        let culling = Duration::from_nanos(self.sink.sum.swap(0, Ordering::Relaxed));
         if self.frames >= WARMUP {
             if alone {
                 self.cpu.push(end - start);
+                self.culling.push(culling);
             } else if let Some(last) = self.last {
                 self.interval.push(end - last);
             }
@@ -184,8 +223,19 @@ impl Budget {
                 "{name:12} {} instances, {} bytes uploaded, {} bind groups set, {} buffers set",
                 c.instances, c.upload_bytes, c.bind_groups, c.buffers
             );
+            println!(
+                "{name:12} culling: {} groups and {} objects tested; left out {} by layers, \
+                 {} by distance, {} small, {} out of view",
+                c.culling.groups_tested,
+                c.culling.tested,
+                c.culling.layers,
+                c.culling.distance,
+                c.culling.small,
+                c.culling.frustum
+            );
         }
         self.cpu.line(name, "CPU render()");
+        self.culling.line(name, "  of it culling");
         self.submit.line(name, "  of it submit");
         self.record.line(name, "    of it record");
         self.queue.line(name, "    of it queue");

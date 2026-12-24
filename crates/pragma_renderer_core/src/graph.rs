@@ -1637,7 +1637,7 @@ impl PassContext<'_> {
     }
 
     /// Group 3 over the whole ring, bound with the dynamic offset 0: draws find their objects by
-    /// their first instance ([`Ring::list_objects`](crate::Ring::list_objects)), so one group
+    /// their first instance ([`PrepareContext::list_objects`](crate::PrepareContext::list_objects)), so one group
     /// serves all of them. Indirect draws, whose first instance must be 0, take
     /// [`draw_bind_group`](Self::draw_bind_group).
     #[must_use]

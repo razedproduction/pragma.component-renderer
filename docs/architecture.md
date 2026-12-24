@@ -262,26 +262,37 @@ pub trait RenderFeature: Send + 'static {
 ### 6.2 Visibility and batching
 
 - **Draw distance and LOD** (DECISIONS #31): an object's draw distance (and the view's maximum)
-  is tested first; a mesh with LOD levels gets a level per view by projected size, with
+  is tested first (built; LOD follows); a mesh with LOD levels gets a level per view by projected size, with
   hysteresis and an optional dithered cross-fade; shadow views pick their own levels. Beyond the
   last level an object may become an **impostor** (DECISIONS #48, M5): an octahedral grid of views
   (albedo and opacity, normal, depth, roughness/metallic) captured at run time from the last LOD,
   amortized under a budget, drawn as one lit quad.
 - **Small objects** (DECISIONS #46): an object whose projected bounding sphere is below
-  `min_screen_size` pixels is culled, with hysteresis and a per-object `always_draw` opt-out.
+  `min_screen_size` pixels is culled, with hysteresis and a per-object `always_draw` opt-out
+  (DECISIONS #80).
 - **Instance groups** (DECISIONS #33, M5): one mesh and material with a buffer of transforms
   (foliage, rocks, props), split into spatial cells; visibility culls cells, then the instances
   of visible cells, with LOD per instance.
-- **Culling** per view on the pool: bounding spheres then AABBs against the frustum, over SoA
-  arrays in fixed chunks; per-chunk results are concatenated in chunk order, so the result does
-  not depend on the number of workers. Render layers (a mask per object and per view) filter
-  first. Static and dynamic objects share one path.
-- **Sort keys**: one `u64` per visible draw — opaque: pass, pipeline, material, mesh, coarse
-  front-to-back depth; transparent: back-to-front depth first. A radix sort (own, no
-  dependency) on the pool for large lists.
-- **Batching**: consecutive draws with the same pipeline, texture set and mesh become one instanced
-  `draw_indexed`; instance data is an index list into the resident object buffer (§9), in the
-  per-frame ring. The CPU keeps the sorted list between frames and merges changes into it. From M6 the opaque batches draw indirectly with instance lists compacted by
+- **Culling** (DECISIONS #78): coarse to fine. Render layers (a mask per object and per view) come
+  first, then spatial frames, then their cells of 1024 m, then the objects in the cells that a
+  plane cuts. A cell inside all planes needs no object tests. Each cell has two groups, one for
+  objects over 512 m, so that they do not widen the bounds of the others. Bounds are boxes in the
+  frame's axes relative to the cell, padded for `f32`, in blocks of 16 (structure of arrays), and
+  are written when an object changes. Skinned objects have the box of their current palette.
+  Large contents are tested on the pool, views side by side or the blocks of one view in fixed
+  chunks, each result in its own place, so the result does not depend on the number of workers
+  (DECISIONS #83). `ViewVolume` takes any view and projection.
+- **Lists per view** (DECISIONS #79): the order is batch, then coarse distance of the group,
+  front to back, then group. Groups are sorted and a counting sort by batch writes the list, so no
+  object is sorted. A view whose camera, content and frames did not change keeps its result, and
+  one that sees the same objects in the same order keeps its list. Transparent objects (M4) sort
+  back to front by a `u64` key each.
+  A group moves in the order only when it is more than one coarse step off.
+- **Who sees what** (DECISIONS #81): `VisibleObjects` in the frame table has the visible instances
+  and counts of every view, for features, passes and the engine.
+- **Batching**: objects with the same pipeline, texture set and mesh become one instanced
+  `draw_indexed` in a view; instance data is an index list into the resident object buffer (§9), in
+  the per-frame ring. From M6 the opaque batches draw indirectly with instance lists compacted by
   GPU occlusion culling (§6.11); fully GPU-driven culling (§13) fills the same layout.
 
 ### 6.3 Lighting: clustered forward+ (DECISIONS #10)
@@ -662,7 +673,7 @@ input (§3.1).
   follows, so features compose: group 0 — frame and view (matrices, time, viewport, cluster
   parameters); group 1 — pass / feature (lights, cluster lists, shadow maps, environment);
   group 2 — material: the type's buffer and one texture set (DECISIONS #75); group 3 — draw
-  (DECISIONS #74): 0 the draw's list of object slots, by `first_instance` or a dynamic offset,
+  (DECISIONS #74, #79): 0 the draw's list of object slots and cell rows, by `first_instance`,
   1 the resident objects, 2 the ring as tables (cells per view, joint palettes). Four groups is
   WebGPU's default limit.
 - **Binding budget** (DECISIONS #17): at `Low` and `Medium` the base fits WebGPU's default limits
@@ -684,12 +695,12 @@ input (§3.1).
   starts at a multiple of its stride: draws bind whole pages and use the base vertex and the first
   index (DECISIONS #76), which is also what multi-draw-indirect needs (§13).
 - **Resident objects** (DECISIONS #74): the core hands out 128-byte slots of one storage buffer. A
-  slot holds the transform inside its cell, the normal matrix, the local bounds, and the cell,
-  material, palette and object index. Only changed slots are uploaded, close ones as one range; one
+  slot holds the transform inside its cell, the normal matrix, the local bounds, and the material,
+  palette and object index. Only changed slots are uploaded, close ones as one range; one
   buffer serves all frames in flight, because the queue orders the writes.
-- **Cell tables** (DECISIONS #73): per view 48 bytes for each cell in the ring; `View::cell_table`
-  is the place. With a moving camera over static objects these tables, the view uniforms and
-  nothing else go up.
+- **Cell tables** (DECISIONS #73, #79): per view 48 bytes in the ring for each cell that its lists
+  name; `View::cell_table` is the place. With a moving camera over static objects these tables, the view uniforms and
+  the parts of the lists that changed go up, and nothing else.
 - **The ring's mirror**: a CPU copy per frame slot identifies adjacent dirty 64-byte chunks.
 - **No per-frame heap allocation**: per-frame lists are `Vec`s cleared and reused; growth is
   amortized and goes through `try_reserve` → `RenderError::OutOfMemory`.

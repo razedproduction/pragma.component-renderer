@@ -63,6 +63,7 @@ mod assets;
 mod capture;
 mod color;
 mod commands;
+mod cull;
 mod draw_state;
 mod error;
 mod feature;
@@ -95,13 +96,14 @@ pub use assets::{
 };
 pub use color::LinearRgba;
 pub use commands::SceneCommands;
+pub use cull::{CullCounts, FrameVolume, LocalVolume, RenderLayers, ViewVolume};
 pub use draw_state::DrawState;
 pub use error::RenderError;
 pub use feature::{
     Criticality, ExtractContext, InitContext, OverlayTarget, PrepareContext, RenderFeature,
 };
 pub use frame::{
-    FrameCounters, FrameInput, FrameOutcome, FrameReport, MAX_WARNINGS, ProfileSink,
+    FrameCounters, FrameInput, FrameOutcome, FrameReport, MAX_WARNINGS, ProfileScope, ProfileSink,
     RenderSettings, RenderWarning, SkipReason, SurfaceOutcome,
 };
 pub use gpu::{
@@ -126,7 +128,7 @@ pub use resident::{ResidentBuffer, ResidentSync};
 pub use shader::{
     SHADERS, SLANG_VERSION, ShaderDef, ShaderError, ShaderLibrary, ShaderPackage, ShaderVariant,
 };
-pub use spatial::{CELL_SIZE, Cell, MAX_FRAME_DEPTH, SpatialFrame, SpatialFrameId};
+pub use spatial::{CELL_SIZE, Cell, Listed, MAX_FRAME_DEPTH, SpatialFrame, SpatialFrameId};
 pub use view::{RenderTarget, VIEW_UNIFORM_SIZE, ViewDesc, ViewIndex};
 
 /// The `pragma_rhi` this crate is built with; `pragma_rhi::pragma_core` is the matching

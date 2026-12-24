@@ -398,7 +398,7 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(adapter: &Adapter, workers: usize) -> Res<Self> {
+    fn new((gpu, adapter): (&Choice, &Adapter), workers: usize) -> Res<Self> {
         let (desc, budget) = (RendererDescriptor::default(), BindingBudget::default());
         let needs =
             DeviceRequirements::renderer(adapter, &desc, budget)?.and(&Solver::requirements());
@@ -411,6 +411,7 @@ impl Engine {
         ];
         let device = needs.request(adapter, &desc)?;
         let mut renderer = Renderer::from_device(device, &desc, features, budget)?;
+        renderer.apply_settings(gpu.settings())?;
         let surface = renderer.add_offscreen_surface(&SurfaceDesc {
             width: SIZE,
             height: SIZE,
@@ -545,8 +546,8 @@ fn expect(holds: bool, or: &str) -> Res<()> {
     if holds { Ok(()) } else { Err(or.into()) }
 }
 
-fn life(adapter: &Adapter, workers: usize) -> Res<Pictures> {
-    let pixels = adapter.info().backend != Backend::Null; // Null executes no draws.
+fn life(adapter: (&Choice, &Adapter), workers: usize) -> Res<Pictures> {
+    let pixels = adapter.1.info().backend != Backend::Null; // Null executes no draws.
     let mut engine = Engine::new(adapter, workers)?;
     engine.simulate(0, 0.0)?;
     let analytic = engine.frame()?.1;
@@ -600,7 +601,7 @@ fn life(adapter: &Adapter, workers: usize) -> Res<Pictures> {
 }
 
 /// Records steps as input, not the states, and steps another solver from them.
-fn replay(adapter: &Adapter) -> Res<()> {
+fn replay(adapter: (&Choice, &Adapter)) -> Res<()> {
     let mut live = Engine::new(adapter, 4)?;
     live.start_solver()?;
     live.renderer.start_recording();
@@ -648,10 +649,13 @@ fn replay(adapter: &Adapter) -> Res<()> {
 fn sample(gpu: &Choice, out: Option<PathBuf>) -> Res<()> {
     let (_instance, adapter) = gpu.open()?;
     println!("{}", gpu.describe(&adapter));
-    let pictures = life(&adapter, 4)?;
-    expect(life(&adapter, 1)? == pictures, "1 and 4 workers differ")?;
+    let pictures = life((gpu, &adapter), 4)?;
+    expect(
+        life((gpu, &adapter), 1)? == pictures,
+        "1 and 4 workers differ",
+    )?;
     println!("solver, stall, removal, device loss: as expected on 1 and 4 workers");
-    replay(&adapter)?;
+    replay((gpu, &adapter))?;
     println!("replay with a solver stepped from recorded input: identical");
     if let Some(out) = out {
         std::fs::create_dir_all(&out)?;

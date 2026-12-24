@@ -7,7 +7,9 @@ use crate::RenderError;
 /// Slots of a new buffer.
 const FIRST_SLOTS: u64 = 256;
 /// The most writes that one frame's changes are split into; then wider gaps go up with them.
-const MAX_WRITES: usize = 128;
+const MAX_WRITES: usize = 512;
+/// Slots this close go up together in any case.
+const CLOSE: u32 = 4;
 
 /// A storage buffer of equal slots that outlives the frame: objects, materials, whatever changes
 /// less often than it is drawn.
@@ -40,6 +42,8 @@ pub struct ResidentBuffer {
     dirty: Vec<u32>,
     /// Per slot, whether it is in `dirty`.
     marked: Vec<bool>,
+    /// Room to look for the widest gaps.
+    gaps: Vec<u32>,
     /// The buffer, its size and the device it is of.
     gpu: Option<(Buffer, u64, u64)>,
     removals: u64,
@@ -79,6 +83,7 @@ impl ResidentBuffer {
             free: Vec::new(),
             dirty: Vec::new(),
             marked: Vec::new(),
+            gaps: Vec::new(),
             gpu: None,
             removals: 0,
         })
@@ -248,10 +253,7 @@ impl ResidentBuffer {
             }
         };
         self.dirty.sort_unstable();
-        let mut gap = 4u32;
-        while gap < u32::MAX && ranges(&self.dirty, gap).nth(MAX_WRITES).is_some() {
-            gap = gap.saturating_mul(4);
-        }
+        let gap = self.gap()?;
         let mut uploaded = 0u64;
         for (first, last) in ranges(&self.dirty, gap) {
             let (Some(first), Some(last)) = (self.range(first), self.range(last)) else {
@@ -274,6 +276,29 @@ impl ResidentBuffer {
         })
     }
 
+    /// The gap between sorted dirty slots up to which they go up together: the narrowest that
+    /// leaves at most `MAX_WRITES` ranges.
+    fn gap(&mut self) -> Result<u32, RenderError> {
+        self.gaps.clear();
+        self.gaps
+            .try_reserve(self.dirty.len())
+            .map_err(|_| RenderError::out_of_memory(self.dirty.len()))?;
+        self.gaps.extend(
+            self.dirty
+                .iter()
+                .zip(self.dirty.iter().skip(1))
+                .map(|(a, b)| b.saturating_sub(*a))
+                .filter(|&gap| gap > CLOSE),
+        );
+        // Each gap that is left open is one more range.
+        let open = MAX_WRITES.saturating_sub(1);
+        if self.gaps.len() <= open {
+            return Ok(CLOSE);
+        }
+        let (_, gap, _) = self.gaps.select_nth_unstable_by(open, |a, b| b.cmp(a));
+        Ok(*gap)
+    }
+
     /// Takes over the slots of a table on a lost device; the next sync uploads them all.
     pub(crate) fn adopt(&mut self, lost: &mut Self, epoch: u64) {
         let gpu = self.gpu.map(|(buffer, size, _)| (buffer, size, epoch));
@@ -287,6 +312,7 @@ impl ResidentBuffer {
                 free: Vec::new(),
                 dirty: Vec::new(),
                 marked: Vec::new(),
+                gaps: Vec::new(),
                 gpu: None,
                 removals,
             },
@@ -404,6 +430,14 @@ mod tests {
         let mut writes = 0;
         let done = table.sync(&mut device, 0, |_, _| writes += 1).unwrap();
         assert!(writes <= MAX_WRITES, "{writes}");
+        // Some close together, most far apart: the wide gaps stay out.
+        for slot in (0..1_000).step_by(6).chain((1_000..10_000).step_by(25)) {
+            table.write(slot, 0, &[2; 4]);
+        }
+        let mut writes = 0;
+        let sparse = table.sync(&mut device, 0, |_, _| writes += 1).unwrap();
+        assert!(writes <= MAX_WRITES, "{writes}");
+        assert!(sparse.uploaded * 5 < done.uploaded, "{sparse:?}");
         assert!(done.uploaded <= 40_000);
     }
 

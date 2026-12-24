@@ -1,9 +1,9 @@
 //! The 3D scene's objects and the commands that change them (DECISIONS.md #11, #29).
 
-use pragma_math::{Affine3, DVec3, Mat4, Quat, Rect, Vec3, scalar};
+use pragma_math::{Affine3, DAabb, DVec3, Mat4, Quat, Rect, Vec3, scalar};
 use pragma_renderer_core::{
-    AssetError, LargeTransform, LinearRgba, MaterialId, MeshData, MeshId, RenderTarget,
-    SceneCommands, SpatialFrameId, define_id,
+    AssetError, GpuMesh, LargeTransform, LinearRgba, MaterialId, MeshData, MeshId, RenderLayers,
+    RenderTarget, SceneCommands, SpatialFrameId, define_id,
 };
 
 define_id!(
@@ -54,6 +54,14 @@ pub struct MeshInstance {
     /// [`Outline`](crate::Outline)s. 0 (the default) draws "nothing": not pickable, never
     /// outlined.
     pub object: u64,
+    /// The render layers it is in; only cameras that see one of them draw it. All by default.
+    pub layers: RenderLayers,
+    /// Not drawn farther away than this, in metres from the camera to the nearest point of its
+    /// bounding sphere (DECISIONS.md #80). `None` has no limit.
+    pub draw_distance: Option<f32>,
+    /// Drawn however small it is on the screen: a light in the distance, a marker. See
+    /// [`CullSettings::min_screen_size`](crate::CullSettings::min_screen_size).
+    pub always_draw: bool,
 }
 
 impl MeshInstance {
@@ -67,6 +75,9 @@ impl MeshInstance {
             frame: None,
             visible: true,
             object: 0,
+            layers: RenderLayers::ALL,
+            draw_distance: None,
+            always_draw: false,
         }
     }
 
@@ -75,6 +86,18 @@ impl MeshInstance {
     pub const fn in_frame(mut self, frame: SpatialFrameId) -> Self {
         self.frame = Some(frame);
         self
+    }
+
+    /// The box around the instance in the axes of its [`frame`](Self::frame), or the world's, when it
+    /// is drawn with `mesh`: what a feature tests with
+    /// [`PrepareContext::sees`](pragma_renderer_core::PrepareContext::sees) for objects of its own.
+    /// For a skinned mesh it is the box in the pose of its data.
+    #[must_use]
+    pub fn bounds(&self, mesh: &GpuMesh) -> DAabb {
+        let origin = self.transform.translation;
+        let (centre, half, _) = crate::object::frame_box(&self.transform, origin, mesh.bounds);
+        let (centre, half) = (centre.as_dvec3() + origin, half.as_dvec3());
+        DAabb::from_min_max(centre - half, centre + half)
     }
 
     /// The instance with the stable object id `object` (see [`object`](Self::object)).
@@ -240,6 +263,11 @@ pub struct Camera {
     pub object_ids: bool,
     /// A debug view mode instead of the lit scene.
     pub debug_view: DebugView,
+    /// The render layers it sees. All by default.
+    pub layers: RenderLayers,
+    /// Draws nothing farther away than this, as [`MeshInstance::draw_distance`]; the shorter one
+    /// of the two counts.
+    pub draw_distance: Option<f32>,
 }
 
 impl Camera {
@@ -259,6 +287,8 @@ impl Camera {
             active: true,
             object_ids: false,
             debug_view: DebugView::None,
+            layers: RenderLayers::ALL,
+            draw_distance: None,
         }
     }
 }

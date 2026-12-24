@@ -520,6 +520,35 @@ impl MeshData {
         self.indices.len() / 3
     }
 
+    /// See [`Assets::joint_bounds`].
+    fn joint_bounds(&self) -> Vec<Option<(Vec3, Vec3)>> {
+        let mut bounds = Vec::new();
+        let Some(skin) = &self.skin else {
+            return bounds;
+        };
+        // Positions may be stored as fractions of the bounds, rounded.
+        let step = (self.max - self.min) * 1.0e-5;
+        for ((position, joints), weights) in
+            self.positions.iter().zip(&skin.joints).zip(&skin.weights)
+        {
+            let (lo, hi) = (*position - step, *position + step);
+            for (&joint, &weight) in joints.iter().zip(weights) {
+                let joint = usize::from(joint);
+                if bounds.len() <= joint {
+                    bounds.resize(joint.saturating_add(1), None);
+                }
+                if weight > 0.0
+                    && let Some(bounds) = bounds.get_mut(joint)
+                {
+                    *bounds = Some(bounds.map_or((lo, hi), |(min, max): (Vec3, Vec3)| {
+                        (min.min(lo), max.max(hi))
+                    }));
+                }
+            }
+        }
+        bounds
+    }
+
     /// The axis-aligned bounds of the positions: `(min, max)`.
     #[must_use]
     pub const fn bounds(&self) -> (Vec3, Vec3) {
@@ -1089,6 +1118,8 @@ struct MeshEntry {
     source: Option<std::sync::Arc<MeshData>>,
     state: AssetState,
     gpu: Option<GpuMesh>,
+    /// By joint: the bounds of the vertices that it moves. Empty without a skin.
+    joints: Vec<Option<(Vec3, Vec3)>>,
 }
 
 #[derive(Debug)]
@@ -1271,6 +1302,16 @@ impl Assets {
         self.meshes.get(mesh).and_then(|entry| entry.gpu.as_ref())
     }
 
+    /// For every joint of a skinned `mesh` the bounds, in the mesh's space, of the vertices it
+    /// moves; `None` for a joint that moves none. The box around these boxes, each moved by its
+    /// joint, contains the mesh in that pose (DECISIONS.md #78). Empty for a static mesh.
+    #[must_use]
+    pub fn joint_bounds(&self, mesh: MeshId) -> &[Option<(Vec3, Vec3)>] {
+        self.meshes
+            .get(mesh)
+            .map_or(&[], |entry| entry.joints.as_slice())
+    }
+
     /// The state of `mesh`; `None` for an id that was never added or was removed.
     #[must_use]
     pub fn mesh_state(&self, mesh: MeshId) -> Option<AssetState> {
@@ -1381,6 +1422,11 @@ impl Assets {
             self.meshes.insert(
                 id,
                 MeshEntry {
+                    joints: entry
+                        .source
+                        .as_deref()
+                        .map(MeshData::joint_bounds)
+                        .unwrap_or_default(),
                     source: entry.source.clone(),
                     state,
                     gpu,
@@ -1593,6 +1639,7 @@ impl Assets {
                                 MeshEntry {
                                     state: AssetState::Pending,
                                     gpu: None,
+                                    joints: Vec::new(),
                                     source: None,
                                 },
                             )?;
@@ -1654,6 +1701,7 @@ impl Assets {
                     MeshEntry {
                         state,
                         gpu,
+                        joints: data.joint_bounds(),
                         source: (data.retention == Retention::KeepCpuCopy && gpu.is_some())
                             .then(|| std::sync::Arc::from(data)),
                     },

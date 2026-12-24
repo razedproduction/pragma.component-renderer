@@ -228,24 +228,33 @@ impl Ring {
         Ok((alloc, slice))
     }
 
-    /// Lists the objects of draws and returns their range of instances: a draw of a part of it
-    /// with [`PassContext::instance_bind_group`](crate::PassContext::instance_bind_group) draws
-    /// the objects in those [slots](crate::PrepareContext::objects).
+    /// Writes a list of objects, each its slot and the row of its cell in the table of the view
+    /// that draws it, and returns the range of instances. `first_row` is added to the rows.
+    ///
+    /// [`PrepareContext::list_objects`](crate::PrepareContext::list_objects) finds the rows; this is
+    /// for features that keep their lists and get rows from
+    /// [`PrepareContext::add_cells`](crate::PrepareContext::add_cells).
     ///
     /// # Errors
     ///
     /// As [`alloc`](Self::alloc) for a [`Table`](RingUse::Table).
-    pub fn list_objects(&mut self, slots: &[u32]) -> Result<std::ops::Range<u32>, RenderError> {
-        let size = u32::try_from(slots.len())
+    pub fn write_list(
+        &mut self,
+        list: &[[u32; 2]],
+        first_row: u32,
+    ) -> Result<std::ops::Range<u32>, RenderError> {
+        let size = u32::try_from(list.len())
             .ok()
-            .and_then(|len| len.checked_mul(4))
-            .ok_or_else(|| RenderError::out_of_memory(slots.len()))?;
+            .and_then(|len| len.checked_mul(LISTED_BYTES))
+            .ok_or_else(|| RenderError::out_of_memory(list.len()))?;
         let (alloc, bytes) = self.alloc(size, RingUse::Table)?;
-        for (out, slot) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(slots) {
-            out.copy_from_slice(&slot.to_le_bytes());
+        for (out, &[slot, row]) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(list) {
+            // The slot in the low half: little endian, as the shader reads it.
+            let row = u64::from(row.wrapping_add(first_row));
+            *out = (row << 32 | u64::from(slot)).to_le_bytes();
         }
-        let first = alloc.offset / 4;
-        Ok(first..first.saturating_add(size / 4))
+        let first = alloc.offset / LISTED_BYTES;
+        Ok(first..first.saturating_add(size / LISTED_BYTES))
     }
 
     /// Allocates and fills with `data`.
@@ -260,6 +269,9 @@ impl Ring {
         Ok(alloc)
     }
 }
+
+/// Bytes of an object in a list: its slot and the row of its cell.
+const LISTED_BYTES: u32 = 8;
 
 /// The GPU side of one frame slot of the ring.
 #[derive(Debug)]
@@ -318,6 +330,8 @@ impl RingSlot {
         self.resident
             .try_reserve(grow)
             .map_err(|_| RenderError::out_of_memory(grow))?;
+        self.resident.truncate(data.len());
+        let old = self.resident.len();
         let mut uploaded = 0u64;
         let mut begin = None;
         let mut at = 0usize;
@@ -334,11 +348,18 @@ impl RingSlot {
                     return Err(err.into());
                 }
                 uploaded = uploaded.saturating_add(bytes.len() as u64);
+                // Long lists that stay the same are not copied either.
+                if let (Some(mirror), Some(bytes)) = (
+                    self.resident.get_mut(start..at.min(old)),
+                    data.get(start..at.min(old)),
+                ) {
+                    mirror.copy_from_slice(bytes);
+                }
             }
             at = end;
         }
-        self.resident.clear();
-        self.resident.extend_from_slice(data);
+        self.resident
+            .extend_from_slice(data.get(old..).unwrap_or_default());
         Ok(uploaded)
     }
 
@@ -560,6 +581,21 @@ impl FrameTable {
     /// The value of type `T`, mutably.
     pub fn get_mut<T: Send + Sync + 'static>(&mut self) -> Option<&mut T> {
         self.map.get_mut(&TypeId::of::<T>())?.downcast_mut::<T>()
+    }
+
+    /// Takes the value of type `T` out with its allocation, to fill it again and
+    /// [`put`](Self::put) it back; the default when there is none.
+    #[must_use]
+    pub fn take<T: Send + Sync + Default + 'static>(&mut self) -> Box<T> {
+        self.map
+            .remove(&TypeId::of::<T>())
+            .and_then(|old| old.downcast::<T>().ok())
+            .unwrap_or_default()
+    }
+
+    /// Puts back what [`take`](Self::take) gave out.
+    pub fn put<T: Send + Sync + 'static>(&mut self, value: Box<T>) {
+        self.map.insert(TypeId::of::<T>(), value);
     }
 
     /// Removes the value of type `T`.

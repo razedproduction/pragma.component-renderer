@@ -29,6 +29,7 @@ use pragma_renderer::core::{
     LargeTransform, LinearRgba, MaterialDesc, MeshData, PrepareContext, RenderError, RenderFeature,
     RenderGraphBuilder, RenderTarget, Renderer, RendererDescriptor, SCENE_COLOR_FORMAT,
     SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, ShaderDef, ShaderPackage, SurfaceDesc, ViewDesc,
+    ViewIndex,
 };
 use pragma_renderer::d3::{Camera, DrawObject, MeshInstance, Scene3d, Scene3dCommands};
 use pragma_renderer::pragma_math::{DVec3, Quat};
@@ -61,6 +62,7 @@ struct Hologram {
 /// What a pass needs of one hologram.
 #[derive(Clone)]
 struct Draw {
+    view: ViewIndex,
     mesh: GpuMesh,
     instances: Range<u32>,
 }
@@ -200,20 +202,34 @@ impl RenderFeature for Holograms {
                 hologram.object.update(cx, &hologram.instance, &mesh, 0)?;
                 hologram.mesh = Some(mesh.revision);
             }
-            if let Some(slot) = hologram.object.slot() {
-                let instances = cx.ring().list_objects(&[slot])?;
-                self.draws.push(Draw { mesh, instances });
+            let Some(listed) = hologram.object.listed() else {
+                continue;
+            };
+            let bounds = hologram.instance.bounds(&mesh);
+            for view in 0..cx.views().len() as u32 {
+                let view = ViewIndex(view);
+                // As the scene's own objects: only where it can be seen.
+                if cx.sees(view, hologram.instance.frame, &bounds) {
+                    let instances = cx.list_objects(view, &[listed])?;
+                    self.draws.push(Draw {
+                        view,
+                        mesh,
+                        instances,
+                    });
+                }
             }
         }
         Ok(())
     }
 
-    fn build(&self, graph: &mut RenderGraphBuilder, _view: &ViewDesc) -> Result<(), RenderError> {
+    fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError> {
         let (Some(pipeline), Some(unused)) = (self.pipeline, self.unused) else {
             return Ok(());
         };
-        // Every view draws the same objects; the renderer knows where they are in each.
-        let draws = self.draws.clone();
+        // The lists of one view work in that view alone.
+        let index = view.index();
+        let mine = self.draws.iter().filter(|draw| draw.view == index);
+        let draws: Vec<Draw> = mine.cloned().collect();
         let color = graph.slot::<SceneColor>()?;
         let depth = graph.slot::<SceneDepth>()?;
         let mut pass = graph.raster_pass("holograms");
@@ -229,7 +245,10 @@ impl RenderFeature for Holograms {
             state.bind_group(rp, 2, unused, &[]);
             // One group for all draws: they find their objects by their first instance.
             state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
-            for Draw { mesh, instances } in &draws {
+            for Draw {
+                mesh, instances, ..
+            } in &draws
+            {
                 state.vertex_buffer(rp, mesh.vertices, 0, None);
                 state.index_buffer(rp, mesh.indices, mesh.index_format, 0, None);
                 rp.draw_indexed(mesh.index_range(), mesh.base_vertex, instances.clone());
@@ -243,12 +262,17 @@ impl RenderFeature for Holograms {
 }
 
 /// The capture hashes and the last picture. `scanlines` is `None` for the scene alone.
-fn run(adapter: &Adapter, workers: usize, scanlines: Option<bool>) -> Res<(Vec<u64>, Vec<u8>)> {
+fn run(
+    (gpu, adapter): (&Choice, &Adapter),
+    workers: usize,
+    scanlines: Option<bool>,
+) -> Res<(Vec<u64>, Vec<u8>)> {
     let mut features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene3d::new())];
     if let Some(scanlines) = scanlines {
         features.push(Box::new(Holograms::new(scanlines)));
     }
     let mut renderer = Renderer::new(adapter, &RendererDescriptor::default(), features)?;
+    renderer.apply_settings(gpu.settings())?;
     let surface = renderer.add_offscreen_surface(&SurfaceDesc {
         width: SIZE,
         height: SIZE,
@@ -302,11 +326,11 @@ fn sample(gpu: &Choice, out: Option<PathBuf>) -> Res<()> {
     let (_instance, adapter) = gpu.open()?;
     let null = adapter.info().backend == Backend::Null;
     println!("{}", gpu.describe(&adapter));
-    let (_, plain) = run(&adapter, 4, None)?;
+    let (_, plain) = run((gpu, &adapter), 4, None)?;
     let mut pictures = vec![("scene", plain)];
     for (name, scanlines) in [("hologram", false), ("scanlines", true)] {
-        let one = run(&adapter, 1, Some(scanlines))?;
-        let many = run(&adapter, 4, Some(scanlines))?;
+        let one = run((gpu, &adapter), 1, Some(scanlines))?;
+        let many = run((gpu, &adapter), 4, Some(scanlines))?;
         if one != many {
             return Err(format!("{name}: 1 and 4 workers differ").into());
         }

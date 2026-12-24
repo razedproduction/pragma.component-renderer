@@ -984,6 +984,332 @@ cargo test --release --workspace --all-features
       Reinhard, none) to the surface; lights in physical units (DECISIONS #22)
 - [ ] `render_sim` draws a lit scene; golden images on WARP and lavapipe in CI
 
+### M3a — Visibility
+
+First part of M3: a view draws only what it can see. Lights and clusters with a depth prepass, LOD, and hooks for lit
+shaders follow; the items of M3 above are ticked when they are wholly done and accepted.
+
+- [x] Scenes that culling is for in `frame_budget`, measured before the change
+- [x] Render layers, then frames, cells and objects against any view, perspective or orthographic (DECISIONS #78)
+- [x] A list and batches for each view, used again when nothing changed; a table of the cells it needs (#79)
+- [x] Draw distance for objects and views; small objects with hysteresis and `always_draw` (#80)
+- [x] Who was visible, for the engine, features and passes; counts by reason; frozen culling (#81)
+- [x] A spatial frame that comes or goes costs what is in it (#82, #84)
+- [x] Results, hashes and pixels are equal on one, two and four workers; replay is exact
+- [x] Pictures and picks with and without culling, and against the baseline, on lavapipe: native and wgpu
+- [x] Acceptance on the GTX 650 under Windows: pictures, times, validation
+- [x] Where materials are read: chosen by measurement on the GTX 650; they stay in the fragment stage (#85)
+
+#### M3a implementation review — 2026-12-24
+
+Range `6e87c3a..` the commit with this record, on `codex/renderer-m3a-visibility`. The review of the whole change was
+the author's own.
+
+| Step | Commit | Decision |
+|---|---|---|
+| **Baseline**: scenes that are larger than a view | `f4c66f3` | |
+| Design | `029a75d` | #78 to #82 |
+| Culling, lists per view, `VisibleObjects`, frames that come and go | `3b8c9a3` | #78 to #82 |
+| A steadier order; the ring's mirror copies only changes | `fcb4469` | #83 |
+| Views found side by side | `2c4d562` | #83 |
+| Tests of pictures, picks, allocations, limits, features | `8f08887`, `d5f42b8` | |
+| Pictures of the large scenes | `aa03b9f` | |
+| Scattered changes upload alone | `006ce1e` | #84 |
+
+**Design.** The groups are the cells that S8c introduced, one level below their spatial frames. The planes of a view are
+turned into a frame in `f64` and moved to each cell, so a test is as precise at 1.5e11 m as at the origin. A group
+outside a plane is gone, one inside all of them needs no object tests, and only the objects of the others are tested,
+16 at a time from arrays. Objects over 512 m have a group of their own in each cell. The groups that survive are sorted
+from front to back in coarse steps, and a counting sort by batch writes the list: 8 bytes an object, its slot and the
+row of its cell in this view's table. A view whose camera, content and frames did not change does nothing. The box of a
+skinned object comes from the boxes of the vertices that each joint moves, in the palette that is drawn. `ViewVolume`
+takes any projection, so shadow views can use it as it is.
+
+**API impact.** Breaking, with what to do:
+
+| Changed | Do |
+|---|---|
+| `Ring::list_objects(slots)` became `PrepareContext::list_objects(view, &[Listed])` | list `DrawObject::listed()` for each view, and draw the range in that view only |
+| `MeshInstance` has `layers`, `draw_distance` and `always_draw`; `Camera` has `layers` and `draw_distance` | end a literal with `..MeshInstance::new(…)` or `..Camera::new(…)` |
+| Objects under one pixel are not drawn | `always_draw` for one, `CullSettings::min_screen_size = 0.0` for all |
+| Counters of draws, instances and triangles count what a view draws | compare with `FrameCounters::culling` for the rest |
+| The layout behind `pragma.draw3d` changed | compile shaders again that import it; their sources stay |
+
+New: `RenderLayers`, `CullSettings`, `CullCounts`, `VisibleObjects`, `Renderer::frame_data`, `PrepareContext::{pool,
+profile, view_volume, volume_in, sees, add_cells, cell_place, frames_changed, poses_revision}`, `Ring::write_list`,
+`MeshInstance::bounds`, `Assets::joint_bounds`. The changelog has all of them.
+
+**Pictures**, lavapipe (LLVM 20.1.2): `pass_images`, `ui_path`, `views_pick`, `custom_shader` and `shared_device`, and the
+last picture of the seven large scenes with 30,000 objects.
+
+| Compared | Files | Differ |
+|---|---:|---:|
+| Baseline and the end, native | 378 | 0 |
+| Baseline and the end, wgpu | 378 | 0 |
+| Culling on and off, native, then wgpu | 378 + 378 | 0 |
+| Large scenes: culling on and off, native, then wgpu | 7 + 7 | 0 |
+| Large scenes: native and wgpu | 7 | 0 |
+
+For on and off, `--every-size` turns the size test off on both sides. `visibility.rs` compares 24 frames of a busy world in the
+same way, with four views, layers, an orthographic camera, every debug view, outlines and 96 picks, on one and four workers.
+
+**Counts for each frame** at the end of a run, exact; equal on both providers and Null, and in each step from `3b8c9a3` on, but for the bytes of `traffic`:
+
+| Scene | Draws: baseline | End | Instances: baseline | End | Bytes: baseline | End | Groups / buffers: baseline | End | Groups / objects tested |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `world` | 10 | 10 | 100,000 | 6,287 | 35,344 | 55,120 | 4 / 2 | 4 / 2 | 730 / 11,039 |
+| `overview` | 10 | 10 | 100,000 | 100,000 | 35,152 | 35,152 | 4 / 2 | 4 / 2 | 730 / 0 |
+| `around` | 40 | 40 | 400,000 | 22,796 | 141,904 | 202,064 | 16 / 8 | 16 / 8 | 2,920 / 40,546 |
+| `fleets` | 10 | 10 | 50,000 | 2,965 | 79,440 | 30,608 | 4 / 2 | 4 / 2 | 1,649 / 1,004 |
+| `traffic` | 10 | 10 | 48,000 | 3,159 | 3,529,872 | 65,936 | 4 / 2 | 4 / 2 | 849 / 3,768 |
+| `dust` | 10 | 0 | 40,000 | 0 | 31,248 | 144 | 4 / 2 | 3 / 0 | 649 / 0 |
+| `yard` | 10 | 10 | 20,000 | 1,692 | 400 | 14,224 | 4 / 2 | 4 / 2 | 1 / 20,000 |
+| `batches` | 40 | 40 | 4,000 | 4,000 | 336 | 336 | 4 / 3 | 4 / 3 | 1 / 4,000 |
+| `still` | 10 | 10 | 10,000 | 8,766 | 144 | 144 | 4 / 2 | 4 / 2 | 0 / 0 |
+| `moving` | 10 | 10 | 10,000 | 8,831 | 1,360 | 1,296 | 4 / 2 | 4 / 2 | 26 / 2,626 |
+| `crowd` | 10 | 10 | 10,000 | 8,831 | 129,360 | 129,296 | 4 / 2 | 4 / 2 | 26 / 2,626 |
+| `churn` | 10 | 10 | 10,000 | 8,830 | 51,920 | 60,368 | 4 / 2 | 4 / 2 | 26 / 2,626 |
+| `materials` | 40 | 40 | 2,000 | 1,056 | 656 | 464 | 7 / 2 | 7 / 2 | 11 / 1,040 |
+| `textures` | 2,000 | 1,056 | 2,000 | 1,056 | 656 | 464 | 289 / 2 | 171 / 2 | 11 / 1,040 |
+| `meshes` | 500 | 335 | 2,000 | 1,058 | 656 | 2,448 | 4 / 2 | 4 / 2 | 11 / 1,040 |
+| `views` | 40 | 40 | 10,000 | 5,693 | 3,152 | 13,072 | 16 / 8 | 16 / 8 | 44 / 5,728 |
+
+`dust` is left out by size alone, the rest by the frustum. Bytes grow where a list changes with the camera: 8 for each object that
+is drawn from a new place in the list.
+`traffic` replaces 260 objects in each frame. Until `006ce1e` it still uploaded 3,368,080 bytes, because the changed
+records lie scattered over the resident buffer and what is between them went up as well.
+
+**Times**, medians in ms, 1280 by 720. **Only a hint**: 4 shared cores that also rasterize on lavapipe; runs vary by 10 to 20%.
+End is `aa03b9f`; `006ce1e` changes `traffic` alone (native 1.26 to 1.08, wgpu 1.60 to 1.49).
+Null costs about 0.85 ms for each frame by itself. Null: three alternating runs; native: two; wgpu: one.
+
+| Scene | Null, CPU `render()`: baseline | `3b8c9a3` | `fcb4469` | End | culling alone | Native, CPU: baseline | End | culling alone | wgpu, CPU: baseline | End | Native, lavapipe's GPU time: baseline | End |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `world` | 1.07 | 1.11 | 1.00 | 1.04 | 0.14 | 0.55 | 0.57 | 0.26 | 0.65 | 0.66 | 74.8 | 23.4 |
+| `overview` | 1.04 | 2.42 | 1.41 | 1.49 | 0.14 | 0.54 | 1.10 | 0.28 | 0.64 | 1.20 | 140.4 | 143.7 |
+| `around` | 1.16 | 1.89 | 2.05 | 1.59 | 0.38 | 0.75 | 1.03 | 0.43 | 0.93 | 1.17 | 263.3 | 66.7 |
+| `fleets` | 1.13 | 1.26 | 1.25 | 1.19 | 0.24 | 0.56 | 0.85 | 0.55 | 0.72 | 0.91 | 40.3 | 16.1 |
+| `traffic` | 9.89 | 1.78 | 1.57 | 1.69 | 0.13 | 9.41 | 1.14 | 0.22 | 9.41 | 1.49 | 44.4 | 15.7 |
+| `dust` | 0.91 | 0.77 | 0.89 | 0.95 | 0.03 | 0.39 | 0.32 | 0.09 | 0.48 | 0.42 | 64.8 | 8.3 |
+| `yard` | 0.94 | 0.95 | 1.02 | 1.05 | 0.09 | 0.31 | 0.49 | 0.22 | 0.41 | 0.64 | 22.4 | 11.7 |
+| `batches` | 0.89 | 1.08 | 0.96 | 0.93 | 0.00 | 0.28 | 0.30 | 0.01 | 0.38 | 0.42 | 47.8 | 46.6 |
+| `still` | 0.83 | 0.94 | 0.88 | 0.95 | 0.00 | 0.30 | 0.31 | 0.00 | 0.39 | 0.40 | 32.8 | 32.2 |
+| `moving` | 0.84 | 0.98 | 0.97 | 0.99 | 0.02 | 0.29 | 0.37 | 0.05 | 0.38 | 0.47 | 32.6 | 31.7 |
+| `crowd` | 1.09 | 1.40 | 1.43 | 1.30 | 0.06 | 0.66 | 0.92 | 0.09 | 0.79 | 1.05 | 32.7 | 31.9 |
+| `churn` | 2.01 | 1.13 | 1.19 | 1.21 | 0.05 | 1.35 | 0.68 | 0.09 | 1.71 | 1.07 | 34.1 | 33.1 |
+| `materials` | 0.97 | 0.93 | 0.91 | 0.85 | 0.01 | 0.28 | 0.31 | 0.02 | 0.37 | 0.40 | 14.9 | 13.7 |
+| `textures` | 1.18 | 1.06 | 1.03 | 1.02 | 0.01 | 1.25 | 0.83 | 0.02 | 1.51 | 1.03 | 16.6 | 14.7 |
+| `meshes` | 0.80 | 0.84 | 1.02 | 0.89 | 0.01 | 0.37 | 0.36 | 0.02 | 0.49 | 0.46 | 13.5 | 12.6 |
+| `views` | 0.95 | 0.98 | 1.16 | 0.88 | 0.03 | 0.43 | 0.52 | 0.07 | 0.49 | 0.59 | 28.1 | 26.9 |
+
+**Culling alone**, on Null, medians in ms (the middle of three runs) on this machine's 4 shared cores. The target of architecture
+§14 is 100,000 objects in 1 ms on 8 logical cores; one thread keeps it here. More workers gain little on this machine: at most
+0.1 ms, and the runs overlap. The 8 cores of a real machine are not measured.
+
+| Scene | 1 worker | 2 | 4 |
+|---|---:|---:|---:|
+| `yard --objects 100000`: one cell, every object tested | 0.41 | 0.40 | 0.44 |
+| `yard --objects 200000` | 0.80 | 0.74 | 0.68 |
+| `world`: 100,000 objects, 11,039 of them tested | 0.14 | 0.14 | 0.14 |
+| `overview`: 100,000 objects, all drawn | 0.12 | 0.13 | 0.13 |
+| `around`: four views | 0.44 | 0.37 | 0.37 |
+| `fleets`: 1,000 spatial frames | 0.23 | 0.24 | 0.23 |
+
+**What got slower, and why.**
+- `overview`, everything in view: about 0.5 ms more for 100,000 objects. Half of it is testing the groups and finding that
+  nothing changed; the other half is that an entry of the list has 8 bytes instead of 4, and the ring is written,
+  hashed for the capture and compared with what is on the device in every frame.
+- `crowd`: about 0.2 ms more for 1,000 objects that move. Each needs its box computed and written; about 0.05 ms of it is culling.
+- `moving`, `views`, `yard`: 0.05 to 0.2 ms, the culling itself. `still` does not change.
+
+**Kept or dropped.**
+- **Kept**: a second group for large objects in each cell. Without it one ground plane keeps every object of its cell in the tests.
+- **Dropped**: a finer level below the cell. It takes 20,000 objects in one cell from 54 to 12 µs, but 100,000 objects in 512 cells
+  from 363 to 1,290 µs (prototype, DECISIONS #78).
+- **Dropped**: one sorted list, filtered for each view, and a sort of `u64` keys (numbers in DECISIONS #79).
+- **Changed after measuring**: thresholds for the pool. Inside one view it does not help below 65,536 objects that are tested one
+  by one; views side by side help from 65,536 objects times views on.
+
+**Where materials are read**, on `codex/renderer-m3a-material-fetch`, one commit on top: the vertex stage reads the 48 bytes and
+passes them on flat, so no pixel reads the storage buffer. The 378 pictures are equal on native and wgpu, the tests pass, and the
+layer has no message. It costs a fetch and three outputs for each vertex. lavapipe's GPU time rises from 32.8 to 34.1 ms in `still` and
+from 24.5 to 27.2 in `views` (one run), which says nothing of a GTX 650. To choose: `GPU passes` in the commands below.
+
+**Vectors.** The compiled x86-64 code of the object tests was counted in `frame_budget`: 68 packed and 1 scalar floating-point
+instructions (`mulps`, `addps`, `minps`, `cmpleps` and their scalar forms) in the loop over blocks. The test of groups is scalar.
+
+**Tests.** New: `culling.rs` compares with a brute-force reference in `f64` over random cameras, projections, viewports, scales
+(negative too), frames and cells; objects on every plane, around the camera, huge, at a cell's border and 1.5e11 m away;
+random changes; poses; hysteresis; reused ids; replay on one, two and four workers. `alloc.rs`: a frame allocates as often with 40,000
+objects as with 600. `visibility.rs`: pictures and picks, content that goes while frames are in flight, outlines of objects out
+of view, a camera whose frame is removed, lists over a limit, and a feature that reads what views see.
+
+**Allocations.** 32 frames with two moving cameras, a moving frame and moving objects allocate 1,760 times in all, with 600 objects
+as with 40,000; at the baseline it was 1,888 and 1,889.
+
+**Validation.** Khronos layer with synchronization checks on native lavapipe, no message: `ui_path`, `views_pick` (also with
+diagnostics), `pass_images`, `custom_shader`, `shared_device`, `around`, `traffic` and `fleets` of `frame_budget`, and the core, shader,
+churn, `data_path` and `visibility` tests, on the last code change.
+
+**Checks run, Linux container.** `fmt`; Clippy with `-D warnings`, all targets and features; Clippy per feature with
+cargo-hack; 236 tests with doctests, 0 failed; 231 without wgpu; the core, shader, `data_path` and
+`visibility` tests through wgpu; tests and doctests on 1.88; the ignored `slangc` tests; rustdoc; cargo-deny; the audit;
+`tools/shaders.py check --spirv-val`; `pass_images` with minimum limits and one worker, equal; every example on Null. All pass.
+`views_pick --lockstep` has equal `frame` lines on native and wgpu.
+
+**Gaps.**
+- `VisibleObjects` tells what was drawn, so an object behind a wall counts as visible until occlusion culling (after M3).
+- A program that stops animating a hidden skinned object leaves its box in the old pose; see the note at `VisibleObjects`.
+- The limit on joint palettes counts skinned objects that no view sees.
+- The size test uses a bounding sphere, so a long thin object stays a little longer than it has to.
+- The CI workflow has not run: it starts for pull requests and `main` only.
+
+**Not run in the container:** Windows, WARP, any real GPU, a machine with 8 logical cores.
+
+**Questions for the owner.** The conservative answer was taken for each.
+- Objects under one pixel are left out by default, as decision #46 says. A tiny bright object, such as a far lamp, needs
+  `always_draw`. Is one pixel right for the first game?
+- Should `overview` matter more than the capture hash? Hashing the lists only when a capture or a replay is on would save part of
+  its cost, but then two runs could no longer be compared after the fact.
+
+#### M3a acceptance on Windows — 2026-12-24
+
+GTX 650, 8 logical cores, Windows 10, at `13bf593`. The coordinator reviewed the code and found no error that blocks the stage.
+
+**Pictures**, native: 371 files of `pass_images`, `ui_path` and `views_pick --lockstep`; with every size and the seven large scenes, 378.
+
+| Compared | Files | Differ |
+|---|---:|---:|
+| Baseline and `3b8c9a3`; baseline and the end | 371 | 0 |
+| The end with and without culling | 378 | 0 |
+| The end, native and wgpu | 378 | 0 |
+| The end and `codex/renderer-m3a-material-fetch` | 371 | 0 |
+
+Pixel hashes and all 176 picks equal the baseline's. The capture hashes differ from it, because the lists have another format;
+they are equal with and without culling, on native and wgpu, and on one and four workers.
+
+**Validation and tests.** Synchronization validation has no message for `pass_images`, `views_pick`, `ui_path`, `shared_device`,
+`custom_shader`, all scenes of `frame_budget`, and the `visibility`, `data_path` and `churn` tests. The workspace tests on
+native: 235 passed, 0 failed, 5 ignored.
+
+**Times**, native, 1280 by 720, medians in ms; two runs, which agree within 0.03 except for the CPU and frame times of `traffic` at the
+baseline and the frame time of `around` there (within 0.2):
+
+| Scene | CPU `render()`: baseline | End | culling alone | GPU: baseline | End | Frame to frame: baseline | End |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `still` | 0.17 | 0.18 | 0.00 | 1.16 | 1.15 | 1.19 | **1.18** |
+| `moving` | 0.18 | 0.24 | 0.03 | 1.15 | 1.14 | 1.16 | **1.16** |
+| `crowd` | 0.71 | 0.87 | 0.09 | 1.15 | 1.14 | 1.18 | **1.18** |
+| `churn` | 0.95 | 0.55 | 0.09 | 1.14 | 1.14 | 1.16 | **1.17** |
+| `textures` | 1.10 | 0.70 | 0.01 | 0.80 | 0.70 | 1.08 | **0.73** |
+| `views` | 0.29 | 0.37 | 0.06 | 1.09 | 0.97 | 1.11 | **1.01** |
+| `world` | 0.52 | 0.41 | 0.22 | 5.62 | 0.88 | 5.67 | **0.91** |
+| `overview` | 0.52 | 1.13 | 0.46 | 6.03 | 6.04 | 6.09 | **6.09** |
+| `around` | 0.89 | 0.73 | 0.27 | 21.15 | 1.96 | 21.3 | **2.05** |
+| `fleets` | 0.52 | 0.72 | 0.53 | 3.14 | 0.67 | 3.18 | **0.74** |
+| `traffic` | 11.4 | 0.95 | 0.23 | 3.08 | 0.67 | 11.9 | **1.06** |
+| `dust` | 0.32 | 0.19 | 0.06 | 2.58 | 0.49 | 2.61 | **0.51** |
+| `yard` | 0.20 | 0.29 | 0.15 | 1.43 | 0.59 | 1.46 | **0.58** |
+| `views_pick` | 0.48 | 0.48 | 0.01 | 8.47 | 8.47 | 8.59 | **8.59** |
+
+The worst case is `overview`, where nothing can be left out: 0.6 ms more CPU for 100,000 objects, and the same frame time.
+
+**Culling alone**, on Null, medians in ms:
+
+| Workers | `yard`, 100,000 tested one by one | `world` | `overview` | `around` | `fleets` |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 0.74 | 0.32 | 0.52 | 0.50 | 0.64 |
+| 4 | 0.59 | 0.32 | 0.52 | 0.28 | 0.65 |
+| 8 | 0.56 | 0.32 | 0.52 | 0.28 | 0.64 |
+
+100,000 objects stay under 1 ms on one thread. Workers help little inside one view, as decision #83 expects.
+
+**Where materials are read.** `GPU passes`, fragment stage and then vertex stage: `still` 1.15 and 1.24, `batches` 1.52 and 1.76,
+`views` 0.97 and 1.01, `overview` 6.04 and 8.23, `around` 1.96 and 2.50; only `materials` (0.67 and 0.64), `meshes` (0.68 and
+0.65) and `views_pick` (8.47 and 8.44) gain. The fragment stage stays (#85), and the branch is not merged. Only 1280 by 720 was
+measured; more pixels for each vertex favour the vertex stage.
+
+**The review's questions, the coordinator's proposals** until the owner decides otherwise: one pixel stays the default, with
+`always_draw` for far lamps; the capture hash is always computed, so that any two runs can be compared.
+
+**Not done:** a real window (resize, minimize, close by hand), for the engine's first use.
+
+#### M3a acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. The first part builds every step, the second compares the pictures, the third
+measures; close other programs that draw.
+
+```powershell
+git fetch origin codex/renderer-m3a-visibility codex/renderer-m3a-material-fetch
+$steps = [ordered]@{
+  base = "f4c66f3"; cull = "3b8c9a3"; order = "fcb4469"
+  views = "2c4d562"
+  end = "origin/codex/renderer-m3a-visibility"; fetch = "origin/codex/renderer-m3a-material-fetch"
+}
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\steps\$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\steps\$s
+}
+git switch --detach origin/codex/renderer-m3a-visibility
+
+# Pictures: every step against the baseline, then the end with and without culling, native and wgpu.
+function Pictures($step, $name, $more) {
+  $b = "target\steps\$step"
+  & $b\pass_images.exe --adapter any --out target/m3a/$name/passes @more
+  & $b\ui_path.exe --adapter any --out target/m3a/$name/ui @more | Out-Null
+  & $b\views_pick.exe --adapter any --lockstep --out target/m3a/$name/views @more | Out-Null
+}
+function Same($a, $b) {
+  $files = Get-ChildItem -Recurse -File target\m3a\$a
+  $bad = $files | Where-Object {
+    (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $_.FullName.Replace("\m3a\$a\", "\m3a\$b\")).Hash }
+  "$a and ${b}: $($files.Count) files, $(@($bad).Count) differ"; $bad.Name
+}
+foreach ($s in $steps.Keys) { Pictures $s $s @(); Same "base" $s }
+Pictures "end" "on" @("--every-size")
+Pictures "end" "off" @("--every-size", "--no-culling")
+Pictures "end" "wgpu" @("--every-size", "--provider", "wgpu")
+foreach ($scene in "world", "overview", "around", "fleets", "traffic", "dust", "yard") {
+  $common = "--adapter", "any", "--scene", $scene, "--every-size"
+  & target\steps\end\frame_budget.exe @common --out target/m3a/on/worlds | Out-Null
+  & target\steps\end\frame_budget.exe @common --no-culling --out target/m3a/off/worlds | Out-Null
+  & target\steps\end\frame_budget.exe @common --provider wgpu --out target/m3a/wgpu/worlds | Out-Null
+}
+Same "on" "off"; Same "on" "wgpu"
+
+# Times, twice, so that no step always runs on a cold or warm card.
+foreach ($run in 1, 2) { foreach ($s in $steps.Keys) { foreach ($p in "native", "wgpu") {
+  & target\steps\$s\frame_budget.exe --adapter any --provider $p > target\steps\$s\budget.$p.$run.txt
+  & target\steps\$s\views_pick.exe --adapter any --provider $p --budget > target\steps\$s\views.$p.$run.txt
+} } }
+Get-Content target\steps\*\budget.native.1.txt
+# The materials: compare `GPU passes` of `end` and `fetch`.
+Select-String "GPU passes" target\steps\end\*.native.*.txt, target\steps\fetch\*.native.*.txt
+
+# Culling alone, without a GPU: every one of 100,000 objects tested, then the large scenes.
+foreach ($w in 1, 2, 4, 8) {
+  & target\steps\end\frame_budget.exe --adapter null --scene yard --objects 100000 --workers $w | Select-String "culling"
+  foreach ($scene in "world", "overview", "around", "fleets") {
+    & target\steps\end\frame_budget.exe --adapter null --scene $scene --workers $w | Select-String "of it culling"
+  }
+}
+
+# With the Vulkan SDK's layer: must end with "no message".
+$b = "$PWD\target\steps\end"
+python tools/validated.py -- $b\pass_images.exe --adapter any --out target/m3a/validated
+python tools/validated.py -- $b\views_pick.exe --adapter any --lockstep
+python tools/validated.py -- $b\frame_budget.exe --adapter any --batches 200
+python tools/validated.py -- $b\custom_shader.exe --adapter any
+python tools/validated.py -- $b\shared_device.exe --adapter any
+
+# Tests on the GPU.
+$env:PRAGMA_RENDERER_PROVIDER = "native"
+cargo test --release --workspace --all-features
+Remove-Item Env:PRAGMA_RENDERER_PROVIDER
+```
+
 ## M4 — 2D (0.4.0)
 
 - [ ] Sprites (persistent and immediate), atlases, blend modes

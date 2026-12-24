@@ -10,15 +10,15 @@
 
 use pragma_math::{DVec3, Mat4, Quat, Rect, Vec2, Vec3};
 use pragma_renderer_3d::{
-    Background, Camera, DebugCommands, DebugDraw, DebugLines, DebugShape, DirectionalLight,
-    Exposure, Grid, Light, MeshInstance, Projection, Scene3d, Scene3dCommands,
+    Background, Camera, CullSettings, DebugCommands, DebugDraw, DebugLines, DebugShape,
+    DirectionalLight, Exposure, Grid, Light, MeshInstance, Projection, Scene3d, Scene3dCommands,
 };
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
 use pragma_renderer_core::{
     FrameInput, FrameReport, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
-    MaterialId, MeshData, MeshId, RenderFeature, RenderTarget, RenderWarning, Renderer,
-    RendererDescriptor, SceneCommands, SurfaceDesc, SurfaceId,
+    MaterialId, MeshData, MeshId, RenderFeature, RenderSettings, RenderTarget, RenderWarning,
+    Renderer, RendererDescriptor, SceneCommands, SurfaceDesc, SurfaceId,
 };
 
 struct World {
@@ -86,6 +86,13 @@ impl World {
 #[test]
 fn instances_are_batched_by_mesh_and_textures() {
     let mut world = World::new();
+    // Most of them are beside the view.
+    let mut settings = RenderSettings::default();
+    settings.set(CullSettings {
+        enabled: false,
+        ..CullSettings::default()
+    });
+    world.renderer.apply_settings(settings).unwrap();
     world.apply(|c, w| {
         let _ = c.spawn_camera(w.camera());
         let red = c.add_material(MaterialDesc::lit(LinearRgba::RED));
@@ -163,7 +170,9 @@ fn spawn_update_and_despawn() {
         );
         c.despawn_light(light);
     });
-    assert_eq!(world.frame().counters.draws, 1);
+    // Too far away for a pixel, and out of view.
+    let counters = world.frame().counters;
+    assert_eq!((counters.draws, counters.culling.small), (0, 1));
 
     world.apply(|c, w| {
         c.despawn_mesh(mesh);

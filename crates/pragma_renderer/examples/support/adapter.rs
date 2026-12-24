@@ -1,8 +1,11 @@
-//! `--provider` and `--adapter` of the examples: which GPU they run on. The renderer itself never
+//! `--provider` and `--adapter` of the examples: which GPU they run on; `--no-culling`: views draw
+//! everything; `--every-size`: they draw what is smaller than a pixel too. The renderer itself never
 //! chooses; it takes the adapter it is given (DECISIONS.md #68).
 
 use std::error::Error;
 
+use pragma_renderer::core::RenderSettings;
+use pragma_renderer::d3::CullSettings;
 use pragma_renderer::pragma_rhi::{
     Adapter, Backend, Backends, DeviceType, Instance, InstanceDescriptor, Provider, ProviderError,
 };
@@ -13,6 +16,10 @@ pub struct Choice {
     provider: Provider,
     /// `null`, `any`, `lavapipe` or `warp`.
     pub adapter: String,
+    /// Views draw what they can see; not with `--no-culling`.
+    pub culling: bool,
+    /// Views draw what is smaller than a pixel too.
+    pub every_size: bool,
 }
 
 impl Choice {
@@ -20,15 +27,40 @@ impl Choice {
         Self {
             provider: Provider::Native,
             adapter: adapter.to_owned(),
+            culling: true,
+            every_size: false,
         }
     }
 
-    /// Takes `flag` with its value if it is `--provider` or `--adapter`.
+    /// The settings of a renderer.
+    pub fn settings(&self) -> RenderSettings {
+        let mut settings = RenderSettings::default();
+        let mut culling = CullSettings::default();
+        culling.enabled = self.culling;
+        if self.every_size {
+            culling.min_screen_size = 0.0;
+        }
+        settings.set(culling);
+        settings
+    }
+
+    /// Takes `flag`, with its value if it has one, when it is one of those above.
     pub fn accept(
         &mut self,
         flag: &str,
         args: &mut impl Iterator<Item = String>,
     ) -> Result<bool, Box<dyn Error>> {
+        match flag {
+            "--no-culling" => {
+                self.culling = false;
+                return Ok(true);
+            }
+            "--every-size" => {
+                self.every_size = true;
+                return Ok(true);
+            }
+            _ => {}
+        }
         if flag != "--provider" && flag != "--adapter" {
             return Ok(false);
         }

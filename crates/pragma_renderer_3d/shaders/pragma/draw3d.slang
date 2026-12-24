@@ -21,12 +21,13 @@ struct ObjectData
     float4 normal_x;
     float4 normal_y;
     float4 normal_z;
-    // The object index, the first joint, the material and the cell.
+    // The object index, the first joint and the material; the last one is free.
     uint4 refs;
 };
 
-// The slots of the draws, by instance.
-[[vk::binding(0, 3)]] StructuredBuffer<uint> object_list;
+// The objects of the draws, by instance: the slot, and the row of the object's cell in the view's
+// table (DECISIONS.md #79).
+[[vk::binding(0, 3)]] StructuredBuffer<uint2> object_list;
 [[vk::binding(1, 3)]] StructuredBuffer<ObjectData> objects;
 // The frame's ring. Per view and cell: the rows of its rotation into the world, and in the last
 // lanes its place relative to the camera before that rotation. Per joint: four columns.
@@ -34,13 +35,18 @@ struct ObjectData
 
 ObjectData object_data(uint instance)
 {
-    return objects[object_list[instance]];
+    return objects[object_list[instance].x];
 }
 
-// Turns a direction from the object's cell into the world's orientation.
-float3 cell_direction(uint cell, float3 v)
+// Where the rows of the instance's cell start in `frame_data`.
+uint cell_row(uint instance)
 {
-    uint row = view.cell_table + 3u * cell;
+    return view.cell_table + 3u * object_list[instance].y;
+}
+
+// Turns a direction from the cell at `row` into the world's orientation.
+float3 cell_direction(uint row, float3 v)
+{
     return float3(dot(frame_data[row].xyz, v), dot(frame_data[row + 1u].xyz, v),
         dot(frame_data[row + 2u].xyz, v));
 }
@@ -80,7 +86,7 @@ public uint object_material(ObjectRef o)
 public float3 object_position(uint instance, float3 position)
 {
     ObjectData o = object_data(instance);
-    uint row = view.cell_table + 3u * o.refs.w;
+    uint row = cell_row(instance);
     // From the camera to the cell, in the cell's orientation. The two large terms first: near the
     // camera they cancel without an error.
     float3 cell = float3(frame_data[row].w, frame_data[row + 1u].w, frame_data[row + 2u].w);
@@ -88,14 +94,14 @@ public float3 object_position(uint instance, float3 position)
     m[0][3] += cell.x;
     m[1][3] += cell.y;
     m[2][3] += cell.z;
-    return cell_direction(o.refs.w, mul(m, float4(position, 1.0)).xyz);
+    return cell_direction(row, mul(m, float4(position, 1.0)).xyz);
 }
 
 /// The direction of a mesh-space normal. Not normalized.
 public float3 object_normal(uint instance, float3 normal)
 {
     ObjectData o = object_data(instance);
-    return cell_direction(o.refs.w, o.normal_x.xyz * normal.x + o.normal_y.xyz * normal.y
+    return cell_direction(cell_row(instance), o.normal_x.xyz * normal.x + o.normal_y.xyz * normal.y
         + o.normal_z.xyz * normal.z);
 }
 

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use pragma_math::{DIsometry3, DQuat, DVec3, Mat3};
 use pragma_rhi::Limits;
 
-use crate::{IdTable, RenderError, SceneCommands, ViewDesc, define_id};
+use crate::{IdTable, RenderError, SceneCommands, ViewDesc, ViewIndex, define_id};
 
 define_id!(
     /// A spatial frame made with [`SceneCommands::add_spatial_frame`].
@@ -101,7 +101,16 @@ impl SceneCommands {
     }
 }
 
-/// A place in the cell tables, held by an object with
+/// An object of a draw for [`PrepareContext::list_objects`](crate::PrepareContext::list_objects).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Listed {
+    /// Its slot in [`PrepareContext::objects`](crate::PrepareContext::objects).
+    pub slot: u32,
+    /// The [index](Cell::index) of its cell.
+    pub cell: u32,
+}
+
+/// A cell of a spatial frame's grid, held by an object with
 /// [`PrepareContext::enter_cell`](crate::PrepareContext::enter_cell).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Cell {
@@ -109,7 +118,7 @@ pub struct Cell {
 }
 
 impl Cell {
-    /// The index in every view's table.
+    /// Its index: among the cells in use it belongs to this one alone.
     #[must_use]
     pub const fn index(&self) -> u32 {
         self.index
@@ -133,14 +142,21 @@ struct Node {
     placed: bool,
 }
 
+/// The frames that a camera is in, from its own up to the world: where the camera is in each, and
+/// the orientation of each in the world. Empty for a camera without a place.
+pub(crate) type Around = smallvec::SmallVec<[(Option<SpatialFrameId>, DVec3, DQuat); 2]>;
+
 /// A frame seen from a view.
 #[derive(Debug, Clone, Copy)]
-struct Seen {
+pub(crate) struct Seen {
     /// Its orientation in the world.
-    rotation: Mat3,
+    pub(crate) rotation: DQuat,
     /// Where the camera is in it.
-    camera: DVec3,
+    pub(crate) camera: DVec3,
 }
+
+/// Frames in the log of changes before it is cut.
+const LOG: usize = 4096;
 
 /// The frames and the cells in use.
 #[derive(Debug, Default)]
@@ -149,10 +165,18 @@ pub(crate) struct Spatial {
     cells: Vec<CellEntry>,
     free: Vec<u32>,
     lookup: HashMap<CellKey, u32>,
-    /// Changes when a frame comes, goes or can no longer be placed.
+    /// How many frames are placed in each frame, whether it exists or not.
+    inside: HashMap<SpatialFrameId, u32>,
+    /// Frames to place again, or all of them.
+    unsettled: Vec<SpatialFrameId>,
+    all_unsettled: bool,
+    /// Frames that gained or lost their place, the last ones of `revision` in all.
+    log: Vec<SpatialFrameId>,
     revision: u64,
+    /// Changes with every pose.
+    moves: u64,
     removals: u64,
-    seen: HashMap<Option<SpatialFrameId>, Option<Seen>>,
+    seen: HashMap<Option<SpatialFrameId>, Option<(Mat3, DVec3)>>,
 }
 
 fn cell_of(position: DVec3) -> DVec3 {
@@ -188,7 +212,17 @@ impl Spatial {
                 translation: DVec3::NAN,
             }
         };
-        let placed = self.nodes.get(id).is_some_and(|node| node.placed);
+        self.moves = self.moves.wrapping_add(1);
+        let old = self.nodes.get(id).copied();
+        let placed = old.is_some_and(|node| node.placed);
+        let same = old.is_some_and(|node| {
+            node.parent == frame.parent && node.pose.translation.is_finite() == finite
+        });
+        if !same {
+            let oom = |_| RenderError::out_of_memory(CELL_BYTES);
+            self.inside.try_reserve(1).map_err(oom)?;
+            self.unsettled.try_reserve(1).map_err(oom)?;
+        }
         self.nodes.insert(
             id,
             Node {
@@ -197,6 +231,14 @@ impl Spatial {
                 placed,
             },
         )?;
+        if !same {
+            self.unhook(old.and_then(|node| node.parent));
+            if let Some(parent) = frame.parent {
+                let count = self.inside.entry(parent).or_insert(0);
+                *count = count.saturating_add(1);
+            }
+            self.unsettle(id);
+        }
         if finite {
             Ok(())
         } else {
@@ -204,48 +246,115 @@ impl Spatial {
         }
     }
 
-    pub(crate) fn remove(&mut self, id: SpatialFrameId) -> bool {
-        let known = self.nodes.remove(id).is_some();
-        if known {
-            self.revision = self.revision.wrapping_add(1);
+    /// Counts a frame less in `parent`.
+    fn unhook(&mut self, parent: Option<SpatialFrameId>) {
+        if let Some(parent) = parent
+            && let Some(count) = self.inside.get_mut(&parent)
+        {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.inside.remove(&parent);
+            }
         }
-        known
+    }
+
+    /// `id` may have won or lost its place, and what is in it with it.
+    fn unsettle(&mut self, id: SpatialFrameId) {
+        if self.inside.contains_key(&id) {
+            self.all_unsettled = true;
+        } else {
+            self.unsettled.push(id);
+        }
+    }
+
+    pub(crate) fn remove(&mut self, id: SpatialFrameId) -> bool {
+        let Some(node) = self.nodes.remove(id) else {
+            return false;
+        };
+        self.moves = self.moves.wrapping_add(1);
+        self.unhook(node.parent);
+        self.unsettle(id);
+        if node.placed {
+            self.changed(id);
+        }
+        true
+    }
+
+    fn changed(&mut self, id: SpatialFrameId) {
+        self.revision = self.revision.wrapping_add(1);
+        if self.log.try_reserve(1).is_ok() {
+            self.log.push(id);
+        } else {
+            // Nobody finds what is missing: everyone looks at everything.
+            self.log.clear();
+        }
+    }
+
+    /// Whether `id` reaches the world within the allowed depth.
+    fn reaches_world(&self, id: SpatialFrameId) -> bool {
+        let mut at = Some(id);
+        for _ in 0..MAX_FRAME_DEPTH {
+            let Some(frame) = at else {
+                return true;
+            };
+            match self.nodes.get(frame) {
+                Some(node) if node.pose.translation.is_finite() => at = node.parent,
+                _ => return false,
+            }
+        }
+        at.is_none()
     }
 
     /// Finds again which frames have a place in the world. Call after the commands of a frame.
+    /// Costs nothing when only poses changed, and looks at the frames that came or went alone
+    /// when no other is inside them.
     pub(crate) fn settle(&mut self) {
-        let mut changed = Vec::new();
-        for (id, node) in self.nodes.iter() {
-            let mut at = Some(id);
-            let mut depth = 0usize;
-            let placed = loop {
-                let Some(frame) = at else {
-                    break true;
-                };
-                depth = depth.saturating_add(1);
-                match self.nodes.get(frame) {
-                    Some(node) if depth <= MAX_FRAME_DEPTH && node.pose.translation.is_finite() => {
-                        at = node.parent;
-                    }
-                    _ => break false,
-                }
-            };
-            if placed != node.placed {
-                changed.push((id, placed));
-            }
+        let mut ids = std::mem::take(&mut self.unsettled);
+        if std::mem::take(&mut self.all_unsettled) {
+            ids.clear();
+            ids.extend(self.nodes.iter().map(|(id, _)| id));
         }
-        if !changed.is_empty() {
-            self.revision = self.revision.wrapping_add(1);
-        }
-        for (id, placed) in changed {
-            if let Some(node) = self.nodes.get_mut(id) {
+        for id in ids.drain(..) {
+            let placed = self.reaches_world(id);
+            if let Some(node) = self.nodes.get_mut(id)
+                && node.placed != placed
+            {
                 node.placed = placed;
+                self.changed(id);
             }
         }
+        self.unsettled = ids;
     }
 
     pub(crate) const fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Changes when any pose does.
+    pub(crate) const fn moves(&self) -> u64 {
+        self.moves
+    }
+
+    /// The frames that gained or lost their place since `revision`; `None` when that is too long
+    /// ago.
+    pub(crate) fn changes_since(&self, revision: u64) -> Option<&[SpatialFrameId]> {
+        let count = usize::try_from(self.revision.checked_sub(revision)?).ok()?;
+        self.log.get(self.log.len().checked_sub(count)?..)
+    }
+
+    /// Forgets old changes. Call before the commands of a frame.
+    pub(crate) fn trim_log(&mut self) {
+        if self.log.len() > LOG {
+            self.log.clear();
+        }
+    }
+
+    /// The frame and the centre of a cell in use.
+    pub(crate) fn cell(&self, index: u32) -> Option<(Option<SpatialFrameId>, DVec3)> {
+        self.cells
+            .get(index as usize)
+            .filter(|entry| entry.users > 0)
+            .map(|entry| (entry.frame, entry.centre))
     }
 
     pub(crate) const fn removals(&self) -> u64 {
@@ -371,19 +480,12 @@ impl Spatial {
         }
     }
 
-    /// The bytes of a view's table.
-    pub(crate) const fn table_size(&self) -> usize {
-        self.cells.len().saturating_mul(CELL_BYTES)
-    }
-
-    /// Writes the table of `view`: every cell relative to its camera, and its rotation into the
-    /// world.
-    pub(crate) fn write_table(&mut self, view: &ViewDesc, out: &mut [u8]) {
+    /// The camera of `view` in its own frame and in every one around it, up to the world.
+    pub(crate) fn around(&self, view: &ViewDesc) -> Around {
+        let mut around = Around::new();
         if !self.placed(view.place().0) {
-            return; // Zeros: nothing is drawn.
+            return around;
         }
-        // The camera in its own frame and in every one around it, up to the world.
-        let mut around = smallvec::SmallVec::<[(Option<SpatialFrameId>, DVec3, DQuat); 4]>::new();
         let (mut at, mut camera) = view.place();
         loop {
             around.push((at, camera, DQuat::IDENTITY));
@@ -400,23 +502,43 @@ impl Spatial {
             }
             *orientation = to_world;
         }
+        around
+    }
+
+    /// `frame` from a camera that is in the frames `around`, through the closest one of them.
+    pub(crate) fn see(&self, frame: Option<SpatialFrameId>, around: &Around) -> Option<Seen> {
+        see(&self.nodes, frame, around)
+    }
+
+    /// Writes the rows of `cells` into the table of `view`: each relative to its camera, and its
+    /// rotation into the world.
+    pub(crate) fn write_table(&mut self, view: &ViewDesc, cells: &[u32], out: &mut [u8]) {
+        let around = self.around(view);
         self.seen.clear();
-        for (entry, out) in self.cells.iter().zip(out.as_chunks_mut::<CELL_BYTES>().0) {
-            if entry.users == 0 {
-                continue;
-            }
-            let nodes = &self.nodes;
-            let seen = *self
-                .seen
-                .entry(entry.frame)
-                .or_insert_with(|| see(nodes, entry.frame, &around));
+        // Cells of one frame are often together.
+        let mut last = None;
+        for (index, out) in cells.iter().zip(out.as_chunks_mut::<CELL_BYTES>().0) {
             // Zeros put every vertex on the camera: nothing is drawn.
-            let Some(seen) = seen else {
+            let Some((frame, centre)) = self.cell(*index) else {
                 continue;
             };
-            let place = (entry.centre - seen.camera).as_vec3();
+            let seen = match last {
+                Some((of, seen)) if of == frame => seen,
+                _ => {
+                    let nodes = &self.nodes;
+                    *self.seen.entry(frame).or_insert_with(|| {
+                        let seen = see(nodes, frame, &around)?;
+                        let rows = Mat3::from_quat(seen.rotation.as_quat()).transpose();
+                        Some((rows, seen.camera))
+                    })
+                }
+            };
+            last = Some((frame, seen));
+            let Some((rows, camera)) = seen else {
+                continue;
+            };
+            let place = (centre - camera).as_vec3();
             let mut w = crate::ByteWriter::new(out);
-            let rows = seen.rotation.transpose();
             for (row, t) in [rows.x_axis, rows.y_axis, rows.z_axis]
                 .into_iter()
                 .zip(place.to_array())
@@ -431,8 +553,11 @@ impl Spatial {
 fn see(
     nodes: &IdTable<SpatialFrameId, Node>,
     frame: Option<SpatialFrameId>,
-    around: &[(Option<SpatialFrameId>, DVec3, DQuat)],
+    around: &Around,
 ) -> Option<Seen> {
+    if around.is_empty() {
+        return None;
+    }
     if let Some(id) = frame
         && !nodes.get(id)?.placed
     {
@@ -443,7 +568,7 @@ fn see(
     loop {
         if let Some(&(_, camera, to_world)) = around.iter().find(|(frame, _, _)| *frame == at) {
             return Some(Seen {
-                rotation: Mat3::from_quat((to_world * pose.rotation).as_quat()),
+                rotation: to_world * pose.rotation,
                 // In its own frame the camera is where it says, exactly.
                 camera: if at == frame {
                     camera
@@ -457,6 +582,86 @@ fn see(
         let node = nodes.get(at?)?;
         pose = node.pose * pose;
         at = node.parent;
+    }
+}
+
+/// The cells that this frame's lists name, for each view (DECISIONS.md #79). A row of a view's
+/// table is the place of its cell in the list.
+#[derive(Debug, Default)]
+pub(crate) struct ViewCells {
+    views: Vec<Vec<u32>>,
+    /// By cell: the row in the list that `turn` was given to.
+    rows: Vec<(u32, u32)>,
+    turn: u32,
+    of: usize,
+}
+
+impl ViewCells {
+    pub(crate) fn begin_frame(&mut self) {
+        for cells in &mut self.views {
+            cells.clear();
+        }
+        self.of = usize::MAX;
+    }
+
+    /// The cells of a view.
+    pub(crate) fn of(&self, view: ViewIndex) -> &[u32] {
+        self.views.get(view.0 as usize).map_or(&[], Vec::as_slice)
+    }
+
+    fn list(&mut self, view: ViewIndex) -> Result<&mut Vec<u32>, RenderError> {
+        let index = view.0 as usize;
+        if self.views.len() <= index {
+            let missing = index.saturating_add(1).saturating_sub(self.views.len());
+            self.views
+                .try_reserve(missing)
+                .map_err(|_| RenderError::out_of_memory(missing))?;
+            self.views.resize_with(index.saturating_add(1), Vec::new);
+        }
+        self.views
+            .get_mut(index)
+            .ok_or_else(|| RenderError::out_of_memory(index))
+    }
+
+    /// Adds rows for `cells` in their order, and returns the first.
+    pub(crate) fn add(&mut self, view: ViewIndex, cells: &[u32]) -> Result<u32, RenderError> {
+        let list = self.list(view)?;
+        list.try_reserve(cells.len())
+            .map_err(|_| RenderError::out_of_memory(cells.len()))?;
+        let first = u32::try_from(list.len()).unwrap_or(u32::MAX);
+        list.extend_from_slice(cells);
+        Ok(first)
+    }
+
+    /// The row of `cell`, added when no list of this view that came just before has it.
+    pub(crate) fn row(&mut self, view: ViewIndex, cell: u32) -> Result<u32, RenderError> {
+        if self.of != view.0 as usize {
+            self.of = view.0 as usize;
+            self.turn = self.turn.wrapping_add(1);
+            if self.turn == 0 {
+                self.rows.fill((0, 0));
+                self.turn = 1;
+            }
+        }
+        let index = cell as usize;
+        if self.rows.len() <= index {
+            let missing = index.saturating_add(1).saturating_sub(self.rows.len());
+            self.rows
+                .try_reserve(missing)
+                .map_err(|_| RenderError::out_of_memory(missing))?;
+            self.rows.resize(index.saturating_add(1), (0, 0));
+        }
+        let turn = self.turn;
+        if let Some(&(of, row)) = self.rows.get(index)
+            && of == turn
+        {
+            return Ok(row);
+        }
+        let row = self.add(view, &[cell])?;
+        if let Some(entry) = self.rows.get_mut(index) {
+            *entry = (turn, row);
+        }
+        Ok(row)
     }
 }
 
@@ -516,9 +721,13 @@ mod tests {
                 .spatial
                 .enter(&mut cell, frame, position, &self.limits)
                 .unwrap();
-            let mut bytes = vec![0; self.spatial.table_size()];
-            self.spatial.write_table(view, &mut bytes);
-            let at = cell.as_ref().unwrap().index() as usize * CELL_BYTES;
+            let mut bytes = vec![0; 2 * CELL_BYTES];
+            let index = cell.as_ref().unwrap().index();
+            // One that nobody holds first: zeros.
+            self.spatial
+                .write_table(view, &[u32::MAX, index], &mut bytes);
+            assert_eq!(bytes[..CELL_BYTES], [0; CELL_BYTES]);
+            let at = CELL_BYTES;
             self.spatial.leave(cell);
             let lane = |i: usize| {
                 let word = &bytes[at + 4 * i..at + 4 * i + 4];
@@ -663,5 +872,68 @@ mod tests {
             (world.spatial.lookup.len(), world.spatial.free.len()),
             (0, 3)
         );
+    }
+
+    /// Rows of a view: one for each cell in a list, whoever lists it, none for the other views.
+    #[test]
+    fn a_view_has_rows_for_what_it_lists() {
+        let (a, b) = (ViewIndex(0), ViewIndex(2));
+        let mut cells = ViewCells::default();
+        for _ in 0..3 {
+            cells.begin_frame();
+            assert!(cells.of(a).is_empty() && cells.of(b).is_empty());
+            assert_eq!(cells.row(a, 7).unwrap(), 0);
+            assert_eq!(cells.row(a, 3).unwrap(), 1);
+            assert_eq!(cells.row(a, 7).unwrap(), 0);
+            assert_eq!(cells.add(a, &[5, 7]).unwrap(), 2);
+            // Another view starts at its own first row.
+            assert_eq!(cells.row(b, 7).unwrap(), 0);
+            assert_eq!(cells.of(a), [7, 3, 5, 7]);
+            assert_eq!(cells.of(b), [7]);
+            assert!(cells.of(ViewIndex(1)).is_empty() && cells.of(ViewIndex(9)).is_empty());
+        }
+        cells.turn = u32::MAX;
+        cells.begin_frame();
+        assert_eq!(cells.row(a, 3).unwrap(), 0);
+        assert_eq!(cells.row(a, 7).unwrap(), 1);
+    }
+
+    /// The log names the frames whose place came or went, and says when it has forgotten.
+    #[test]
+    fn frames_that_came_or_went_are_named() {
+        let mut world = World::new();
+        let start = world.spatial.revision();
+        assert_eq!(world.spatial.changes_since(start), Some(&[][..]));
+        let pose = SpatialFrame::new(DVec3::X, DQuat::IDENTITY);
+        let planet = world.frame(pose);
+        let ship = world.frame(pose.in_frame(planet));
+        assert_eq!(
+            world.spatial.changes_since(start),
+            Some(&[planet, ship][..])
+        );
+        // A pose is not a change of the place.
+        let (before, moves) = (world.spatial.revision(), world.spatial.moves());
+        world.spatial.set(planet, pose).unwrap();
+        world.spatial.settle();
+        assert_eq!(world.spatial.changes_since(before), Some(&[][..]));
+        assert_ne!(world.spatial.moves(), moves);
+        // What is inside goes with it.
+        assert!(world.spatial.remove(planet));
+        world.spatial.settle();
+        let mut gone = world.spatial.changes_since(before).unwrap().to_vec();
+        gone.sort_unstable();
+        gone.dedup();
+        let mut both = vec![planet, ship];
+        both.sort_unstable();
+        assert_eq!(gone, both);
+        for _ in 0..=LOG {
+            world.frame(pose);
+        }
+        let last = world.spatial.revision();
+        world.spatial.trim_log();
+        assert_eq!(world.spatial.changes_since(before), None);
+        assert_eq!(world.spatial.changes_since(last), Some(&[][..]));
+        // Not a revision of this world.
+        assert_eq!(world.spatial.changes_since(last + 1), None);
     }
 }

@@ -328,6 +328,7 @@ fn camera(target: RenderTarget) -> Camera {
 
 /// Where the images go.
 struct Output<'a> {
+    gpu: &'a Choice,
     dir: &'a Path,
     picks: String,
     limits: Option<Limits>,
@@ -356,6 +357,7 @@ fn scene(
         ..RendererDescriptor::default()
     };
     let mut renderer = Renderer::new(adapter, &desc, features())?;
+    renderer.apply_settings(out.gpu.settings())?;
     let size = out.size;
     let surface = renderer.add_offscreen_surface(&SurfaceDesc {
         width: size.0,
@@ -832,6 +834,7 @@ fn run(options: &Options) -> Res<()> {
     std::fs::create_dir_all(&options.out)?;
     let mut out = Output {
         dir: &options.out,
+        gpu: &options.gpu,
         picks: String::new(),
         limits: options.minimum_limits.then(|| {
             let mut limits = DeviceRequirements::minimum().limits;

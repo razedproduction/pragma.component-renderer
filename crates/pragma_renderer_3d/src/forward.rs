@@ -2,16 +2,18 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
-use crate::material::{MATERIAL_SIZE, Materials, TextureSet};
-use crate::object::DrawObject;
+use crate::batch::{Batch, BatchTable, Key};
+use crate::material::{MATERIAL_SIZE, Materials};
+use crate::object::{DrawObject, frame_box, posed_bounds};
 use crate::scene::PaletteCommand;
 use pragma_math::{Affine3, Vec3};
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBinding, BufferBindingType,
     BufferDescriptor, BufferUsages, ColorTargetState, CompareFunction, DepthStencilState, Device,
-    Face, FragmentState, MultisampleState, PipelineLayoutDescriptor, PrimitiveState, RenderPass,
+    Face, FragmentState, MultisampleState, PipelineLayoutDescriptor, PrimitiveState,
     RenderPipeline, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, TextureSampleType,
     TextureViewDimension, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState,
     VertexStepMode,
@@ -19,14 +21,16 @@ use pragma_renderer_core::pragma_rhi::{
 use pragma_renderer_core::{
     ByteWriter, ColorLoad, Criticality, DepthLoad, DrawState, ExtractContext, GpuMesh,
     GraphBinding, IdTable, InitContext, LinearRgba, MaterialId, MeshId, OBJECT_ID_FORMAT, ObjectId,
-    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RingUse, SCENE_COLOR_FORMAT,
-    SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, SceneObjectIds, ViewDesc, ViewIndex,
+    PrepareContext, RawId, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RingUse,
+    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, SceneObjectIds, ViewDesc,
+    ViewIndex,
 };
 
 use crate::scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Light,
     LightId, MeshInstance, MeshInstanceId, Sky,
 };
+use crate::visibility::{CullSettings, Item, Query, Run, Shared, VisibleObjects};
 
 /// Bytes between two views' scene uniforms (the dynamic offset alignment).
 const SCENE_STRIDE: u64 = 256;
@@ -68,46 +72,16 @@ struct Pipelines {
     material_layout: BindGroupLayout,
 }
 
-/// The objects drawn at once: one mesh, materials with the same textures.
-#[derive(Debug, Clone, Copy)]
-struct Batch {
-    mesh: MeshId,
-    textures: TextureSet,
-    gpu: GpuMesh,
-    group: BindGroup,
-    /// Within the frame's list of objects.
-    first: u32,
-    count: u32,
-    /// The bind group of the wireframe, while a view shows it.
-    wire: Option<BindGroup>,
-}
-
-impl Batch {
-    /// The instances to draw, with the list of the frame at `list`.
-    fn instances(&self, list: u32) -> std::ops::Range<u32> {
-        let first = list.saturating_add(self.first);
-        first..first.saturating_add(self.count)
-    }
-
-    const fn skinned(&self) -> bool {
-        self.gpu.required_joints != 0
-    }
-
-    /// Draws it with the pipeline and the bind groups of `state`.
-    fn draw(&self, rp: &mut RenderPass<'_>, state: &mut DrawState<'_>, list: u32) {
-        let gpu = &self.gpu;
-        // Whole pages, which many meshes share.
-        state.vertex_buffer(rp, gpu.vertices, 0, None);
-        state.index_buffer(rp, gpu.indices, gpu.index_format, 0, None);
-        rp.draw_indexed(gpu.index_range(), gpu.base_vertex, self.instances(list));
-    }
-}
-
+/// What one view draws.
 #[derive(Debug, Clone, Copy)]
 struct ViewDraws {
     view: ViewIndex,
     scene_offset: u32,
     sky: bool,
+    /// The first instance of its list of objects.
+    list: u32,
+    /// Its runs in [`Frame3d::runs`].
+    runs: (usize, usize),
 }
 
 /// This frame's data of the 3D path, read by its pass closures.
@@ -116,20 +90,31 @@ struct Frame3d {
     pipelines: Option<Pipelines>,
     scene_group: Option<BindGroup>,
     views: Vec<ViewDraws>,
-    /// The draws of every view. They stay until an object, a mesh or a material changes them.
-    batches: Vec<Batch>,
-    /// The first instance of the list of objects.
-    list: u32,
-    /// Whether the ring had room for the list and for the palettes.
-    listed: bool,
+    /// By the index of the batch. They stay until a mesh or a material changes them.
+    batches: Vec<Option<Batch>>,
+    /// The runs of all views.
+    runs: Vec<Run>,
+    /// Whether the ring had room for the palettes.
     posed: bool,
 }
 
 impl Frame3d {
-    fn draws(&self) -> impl Iterator<Item = &Batch> {
-        self.batches
+    /// The batches of a view and the instances of each.
+    fn draws(
+        &self,
+        view: &ViewDraws,
+    ) -> impl Iterator<Item = (&Batch, std::ops::Range<u32>)> + use<'_> {
+        let list = view.list;
+        self.runs
+            .get(view.runs.0..view.runs.1)
+            .unwrap_or_default()
             .iter()
-            .filter(|batch| self.listed && (self.posed || !batch.skinned()))
+            .filter_map(move |run| {
+                let batch = self.batches.get(run.batch as usize)?.as_ref()?;
+                let first = list.saturating_add(run.first);
+                (self.posed || !batch.skinned())
+                    .then(|| (batch, first..first.saturating_add(run.count)))
+            })
     }
 
     fn view(&self, index: ViewIndex) -> Option<&ViewDraws> {
@@ -151,9 +136,10 @@ struct SceneSlot {
 /// behind it.
 ///
 /// The slice's internals (editor slice R1): one directional light, the simple lit material,
-/// instanced batches sorted by textures and mesh, no culling yet. The scene format — `f64`
-/// positions, spatial frames, reversed-Z depth — is the final one (DECISIONS.md #29, #73). Objects
-/// stay on the device: a frame costs what changed in it, and a moving camera changes none.
+/// instanced batches sorted by textures and mesh. The scene format — `f64` positions, spatial
+/// frames, reversed-Z depth — is the final one (DECISIONS.md #29, #73). Objects stay on the device:
+/// a frame costs what changed in it. Each view draws only what it can see ([`CullSettings`]), and
+/// [`VisibleObjects`] says what that was.
 ///
 /// ```
 /// use pragma_renderer_3d::Scene3d;
@@ -180,6 +166,16 @@ pub struct Scene3d {
     /// This frame's views.
     views: Vec<ViewEntry>,
     draws: DrawList,
+    batches: BatchTable,
+    /// Shared with the frame table between frames, and held here alone while it changes.
+    visible: Option<Arc<Shared>>,
+    /// Kept for their memory.
+    queries: Vec<(CameraId, Query)>,
+    scene_bytes: Vec<u8>,
+    changed_meshes: Vec<MeshId>,
+    despawned: Vec<RawId>,
+    /// Cameras whose views are forgotten.
+    gone_cameras: Vec<CameraId>,
 }
 
 /// A mesh instance and what of it is on the device.
@@ -189,24 +185,17 @@ struct Entry {
     draw: DrawObject,
     /// The material it holds, while it is drawn.
     material: Option<MaterialId>,
-    /// What it is drawn with, while it is drawn.
-    key: Option<Key>,
+    /// What it is drawn with and the index of that batch, while it is drawn.
+    batch: Option<(Key, u32)>,
     state: State,
     /// The joints of its palette, while it is drawn.
     joints: u32,
     /// Whether it waits in [`DrawList::dirty`].
     dirty: bool,
+    /// Whether it waits in [`DrawList::posed`].
+    posed: bool,
     /// Whether it is in [`DrawList::aside`].
     aside: bool,
-}
-
-/// The order of the draws: what costs the most to change comes first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Key {
-    /// Which pipeline of a [`Family`].
-    pipeline: (bool, bool),
-    textures: TextureSet,
-    mesh: MeshId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,35 +211,31 @@ enum State {
     Refused,
 }
 
-/// Which objects are drawn, in which order. Changed objects are found through `dirty`, so that a
-/// frame costs what changed.
+/// Which objects are drawn. Changed objects are found through `dirty`, so that a frame costs what
+/// changed.
 #[derive(Debug, Default)]
 struct DrawList {
     dirty: Vec<MeshInstanceId>,
+    /// Drawn instances with another pose.
+    posed: Vec<MeshInstanceId>,
     /// What despawned instances held.
     gone: Vec<Entry>,
-    /// Drawn instances, sorted.
-    order: Vec<(Key, MeshInstanceId)>,
     /// Instances to write, by material and mesh.
     changed: Vec<((MaterialId, MeshId), MeshInstanceId)>,
-    added: Vec<(Key, MeshInstanceId)>,
-    merged: Vec<(Key, MeshInstanceId)>,
-    /// The object slots in `order`.
-    slots: Vec<u32>,
     /// Drawn instances with a palette, and their joints.
     skinned: Vec<(MeshInstanceId, u32)>,
+    /// `skinned` misses some or has some too many.
+    skins_changed: bool,
     /// The joints of all drawn instances.
     joints: u64,
     /// Visible instances that are not drawn; they are looked at again when something changed.
     aside: Vec<MeshInstanceId>,
     /// The first reason for a refusal.
     refusal: Option<RenderError>,
-    /// `order` misses entries of `added` or has some too many.
-    unsorted: bool,
-    /// The batches do not fit `order` or the assets.
-    stale: bool,
     /// Materials that are gone or have other textures.
     moved: Vec<MaterialId>,
+    /// The batches do not fit the assets.
+    stale: bool,
     seen: Option<Seen>,
 }
 
@@ -269,6 +254,13 @@ impl DrawList {
             self.dirty.push(id);
         }
     }
+
+    /// Notes that a drawn instance has another palette.
+    fn pose(&mut self, id: MeshInstanceId, entry: &mut Entry) {
+        if entry.batch.is_some() && !std::mem::replace(&mut entry.posed, true) {
+            self.posed.push(id);
+        }
+    }
 }
 
 /// What the wireframe needs of a mesh.
@@ -283,6 +275,9 @@ struct Wire {
 #[derive(Debug, Clone, Copy)]
 struct ViewEntry {
     index: ViewIndex,
+    camera: CameraId,
+    /// Where visibility keeps what it sees.
+    state: usize,
     sky: bool,
     /// The display clear color.
     clear: LinearRgba,
@@ -651,7 +646,7 @@ impl Scene3d {
     }
 
     /// Finds again whether `id` can be drawn: it goes to `changed`, or it leaves the draws.
-    fn look_at(&mut self, cx: &mut PrepareContext<'_>, id: MeshInstanceId) {
+    fn look_at(&mut self, cx: &mut PrepareContext<'_>, visible: &mut Shared, id: MeshInstanceId) {
         let Some(entry) = self.instances.get_mut(id) else {
             return;
         };
@@ -676,23 +671,30 @@ impl Scene3d {
                 .changed
                 .push(((instance.material, instance.mesh), id));
         } else {
-            self.put_aside(cx, id);
+            self.put_aside(cx, visible, id);
         }
     }
 
     /// Takes `id` out of the draws and frees what it has on the device.
-    fn put_aside(&mut self, cx: &mut PrepareContext<'_>, id: MeshInstanceId) {
+    fn put_aside(&mut self, cx: &mut PrepareContext<'_>, visible: &mut Shared, id: MeshInstanceId) {
         let Some(entry) = self.instances.get_mut(id) else {
             return;
         };
-        lift(cx, &mut self.draws, &mut self.materials, entry);
+        lift(
+            cx,
+            &mut self.draws,
+            &mut self.materials,
+            &mut self.batches,
+            visible,
+            entry,
+        );
         if entry.state != State::Hidden && !std::mem::replace(&mut entry.aside, true) {
             self.draws.aside.push(id);
         }
     }
 
-    /// Writes `id`, which can be drawn. It goes to `added` when its place in the order is new.
-    fn put_down(&mut self, cx: &mut PrepareContext<'_>, id: MeshInstanceId) {
+    /// Writes `id`, which can be drawn, and puts it where the views look for it.
+    fn put_down(&mut self, cx: &mut PrepareContext<'_>, visible: &mut Shared, id: MeshInstanceId) {
         let Some(entry) = self.instances.get_mut(id) else {
             return;
         };
@@ -728,7 +730,7 @@ impl Scene3d {
             Err(error) => {
                 entry.state = State::Refused;
                 self.draws.refusal.get_or_insert(error);
-                self.put_aside(cx, id);
+                self.put_aside(cx, visible, id);
                 return;
             }
         };
@@ -737,23 +739,90 @@ impl Scene3d {
             textures,
             mesh: entry.instance.mesh,
         };
+        self.draws.skins_changed |=
+            (joints, mesh.required_joints) != (self.draws.joints, entry.joints);
         (self.draws.joints, entry.joints) = (joints, mesh.required_joints);
-        if entry.key.replace(key) != Some(key) {
-            self.draws.unsorted = true;
-            self.draws.added.push((key, id));
+        if entry.batch.is_none_or(|(old, _)| old != key) {
+            let held = self.batches.hold(key);
+            if let Some((_, old)) = entry.batch.take() {
+                self.batches.release(old);
+            }
+            // A batch may be new.
+            self.draws.stale = true;
+            match held {
+                Ok(index) => entry.batch = Some((key, index)),
+                Err(error) => {
+                    entry.state = State::Refused;
+                    self.draws.refusal.get_or_insert(error);
+                    self.put_aside(cx, visible, id);
+                    return;
+                }
+            }
+        }
+        self.show(cx, visible, id);
+    }
+
+    /// Tells visibility where the drawn instance `id` is and how large.
+    fn show(&mut self, cx: &mut PrepareContext<'_>, visible: &mut Shared, id: MeshInstanceId) {
+        let Some(entry) = self.instances.get_mut(id) else {
+            return;
+        };
+        entry.posed = false;
+        let instance = &entry.instance;
+        let (Some((_, batch)), Some(listed), Some(mesh)) = (
+            entry.batch,
+            entry.draw.listed(),
+            cx.assets().mesh(instance.mesh),
+        ) else {
+            return;
+        };
+        let Some((_, origin)) = cx.cell_place(listed.cell) else {
+            return;
+        };
+        let bounds = if mesh.required_joints == 0 {
+            mesh.bounds
+        } else {
+            let palette = self.palettes.get(&id).map_or(&[][..], Vec::as_slice);
+            posed_bounds(cx.assets().joint_bounds(instance.mesh), palette)
+        };
+        let (centre, half, radius) = frame_box(&instance.transform, origin, bounds);
+        let item = Item {
+            centre,
+            half,
+            radius,
+            limit: distance_limit(instance.draw_distance),
+            always: instance.always_draw,
+            layers: instance.layers,
+            slot: listed.slot,
+            batch,
+        };
+        if let Err(error) = visible.put(cx, id, listed.cell, &item) {
+            entry.state = State::Refused;
+            self.draws.refusal.get_or_insert(error);
+            self.put_aside(cx, visible, id);
         }
     }
 
-    /// Brings the objects on the device, the order and the batches up to date.
+    /// Brings the objects on the device, the batches and visibility up to date.
     fn sync_objects(
         &mut self,
         cx: &mut PrepareContext<'_>,
+        visible: &mut Shared,
         layout: BindGroupLayout,
-        batches: &mut Vec<Batch>,
+        batches: &mut Vec<Option<Batch>>,
     ) -> Result<(), RenderError> {
-        for mut entry in std::mem::take(&mut self.draws.gone) {
-            lift(cx, &mut self.draws, &mut self.materials, &mut entry);
+        let mut gone = std::mem::take(&mut self.draws.gone);
+        for mut entry in gone.drain(..) {
+            lift(
+                cx,
+                &mut self.draws,
+                &mut self.materials,
+                &mut self.batches,
+                visible,
+                &mut entry,
+            );
         }
+        self.draws.gone = gone;
         let changes = cx.assets().changes();
         let now = Seen {
             meshes: changes.meshes,
@@ -775,34 +844,49 @@ impl Scene3d {
         self.draws.moved = moved;
         if seen.is_none_or(|seen| seen.meshes != now.meshes) {
             // A batch whose mesh is another one or gone.
-            for batch in &*batches {
-                let same = cx
-                    .assets()
-                    .mesh(batch.mesh)
-                    .is_some_and(|mesh| mesh.revision == batch.gpu.revision);
-                if !same {
-                    self.draws.stale = true;
-                    let range = batch.instances(0);
-                    let of_batch = (range.start as usize)..(range.end as usize);
-                    for &(_, id) in self.draws.order.get(of_batch).unwrap_or_default() {
-                        if let Some(entry) = self.instances.get_mut(id)
-                            && !std::mem::replace(&mut entry.dirty, true)
-                        {
-                            self.draws.dirty.push(id);
+            let mut other = std::mem::take(&mut self.changed_meshes);
+            other.extend(batches.iter().flatten().filter_map(|batch| {
+                let mesh = cx.assets().mesh(batch.key.mesh);
+                mesh.is_none_or(|mesh| mesh.revision != batch.gpu.revision)
+                    .then_some(batch.key.mesh)
+            }));
+            if !other.is_empty() {
+                self.draws.stale = true;
+                for (id, entry) in self.instances.iter_mut() {
+                    if entry
+                        .batch
+                        .is_some_and(|(key, _)| other.contains(&key.mesh))
+                    {
+                        self.draws.touch(id, entry);
+                    }
+                }
+                other.clear();
+            }
+            self.changed_meshes = other;
+        }
+        // Only what is in the frames that came or went (DECISIONS.md #82). What waits for a frame
+        // is in `aside`, below.
+        if seen.is_none_or(|seen| seen.frames != now.frames) {
+            match seen.and_then(|seen| cx.frames_changed(seen.frames)) {
+                Some(frames) => {
+                    for id in frames.iter().flat_map(|&frame| visible.set.in_frame(frame)) {
+                        if let Some(entry) = self.instances.get_mut(id) {
+                            self.draws.touch(id, entry);
+                        }
+                    }
+                }
+                None => {
+                    for (id, entry) in self.instances.iter_mut() {
+                        if entry.instance.frame.is_some() {
+                            self.draws.touch(id, entry);
                         }
                     }
                 }
             }
         }
-        if seen.is_some_and(|seen| seen.frames != now.frames) {
-            for (id, entry) in self.instances.iter_mut() {
-                if entry.instance.frame.is_some() {
-                    self.draws.touch(id, entry);
-                }
-            }
-        }
         if seen != Some(now) {
-            for id in std::mem::take(&mut self.draws.aside) {
+            let mut aside = std::mem::take(&mut self.draws.aside);
+            for id in aside.drain(..) {
                 if let Some(entry) = self.instances.get_mut(id) {
                     entry.aside = false;
                     if !matches!(entry.state, State::Drawn | State::Hidden) {
@@ -810,12 +894,13 @@ impl Scene3d {
                     }
                 }
             }
+            self.draws.aside = aside;
             self.draws.refusal = None;
         }
 
         let mut dirty = std::mem::take(&mut self.draws.dirty);
         for id in dirty.drain(..) {
-            self.look_at(cx, id);
+            self.look_at(cx, visible, id);
         }
         self.draws.dirty = dirty;
         // What is drawn together gets slots close in memory, and object indices do not depend on the
@@ -823,7 +908,7 @@ impl Scene3d {
         let mut changed = std::mem::take(&mut self.draws.changed);
         changed.sort_unstable();
         for (_, id) in changed.drain(..) {
-            self.put_down(cx, id);
+            self.put_down(cx, visible, id);
         }
         self.draws.changed = changed;
         // The slots given back here are no reason to look again.
@@ -831,13 +916,24 @@ impl Scene3d {
             vacancies: cx.vacancies().wrapping_add(self.materials.removals()),
             ..now
         });
-        if self.draws.unsorted {
-            self.draws.sort(&self.instances);
+        let mut posed = std::mem::take(&mut self.draws.posed);
+        for id in posed.drain(..) {
+            if self.instances.get(id).is_some_and(|entry| entry.posed) {
+                self.show(cx, visible, id);
+            }
         }
+        self.draws.posed = posed;
         let regrouped = self.materials.sync(cx, layout)?;
         if std::mem::take(&mut self.draws.stale) || regrouped {
-            self.draws
-                .batch(cx, &self.instances, &self.materials, batches);
+            self.batches.fill(cx, &self.materials, batches);
+        }
+        if std::mem::take(&mut self.draws.skins_changed) {
+            self.draws.skinned.clear();
+            for (id, entry) in self.instances.iter() {
+                if entry.joints > 0 {
+                    self.draws.skinned.push((id, entry.joints));
+                }
+            }
         }
         self.report_skipped(cx);
         Ok(())
@@ -869,27 +965,41 @@ impl Scene3d {
         }
     }
 
-    /// Writes this frame's palettes, which the objects name.
-    fn write_palettes(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        if self.draws.skinned.is_empty() {
+    /// Writes the palettes of the objects that a view draws, which name them.
+    fn write_palettes(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        visible: &Shared,
+    ) -> Result<(), RenderError> {
+        let (skinned, instances) = (&self.draws.skinned, &self.instances);
+        let shown = || {
+            skinned.iter().filter_map(|&(id, joints)| {
+                let entry = instances.get(id)?;
+                visible
+                    .drawn(entry.draw.slot()?)
+                    .then_some((id, entry, joints))
+            })
+        };
+        let joints = shown().fold(0u64, |sum, (_, _, joints)| {
+            sum.saturating_add(joints.into())
+        });
+        if joints == 0 {
             return Ok(());
         }
-        let size = u32::try_from(self.draws.joints.saturating_mul(64)).unwrap_or(u32::MAX);
+        let size = u32::try_from(joints.saturating_mul(64)).unwrap_or(u32::MAX);
         let (alloc, bytes) = cx.ring().alloc(size, RingUse::Table)?;
         let mut writer = ByteWriter::new(bytes);
-        for (id, joints) in &self.draws.skinned {
-            let palette = self.palettes.get(id).map_or(&[][..], Vec::as_slice);
-            for matrix in palette.iter().take(*joints as usize) {
+        for (id, _, joints) in shown() {
+            let palette = self.palettes.get(&id).map_or(&[][..], Vec::as_slice);
+            for matrix in palette.iter().take(joints as usize) {
                 writer.mat4(matrix.to_mat4());
             }
         }
         // In matrices; more than 0, which means none, because the list of objects comes first.
         let mut first = alloc.offset / 64;
-        for (id, joints) in &self.draws.skinned {
-            if let Some(entry) = self.instances.get(*id) {
-                entry.draw.set_joints(cx, first);
-            }
-            first = first.saturating_add(*joints);
+        for (_, entry, joints) in shown() {
+            entry.draw.set_joints(cx, first);
+            first = first.saturating_add(joints);
         }
         Ok(())
     }
@@ -899,7 +1009,7 @@ impl Scene3d {
         &mut self,
         cx: &mut PrepareContext<'_>,
         layout: BindGroupLayout,
-        batches: &mut [Batch],
+        batches: &mut [Option<Batch>],
     ) -> Result<(), RenderError> {
         let shown = self
             .views
@@ -911,7 +1021,7 @@ impl Scene3d {
         for wire in self.wires.values_mut() {
             wire.used = false;
         }
-        for batch in batches {
+        for batch in batches.iter_mut().flatten() {
             batch.wire = None;
             if !shown {
                 continue;
@@ -933,6 +1043,240 @@ impl Scene3d {
             }
             wire.used
         });
+        Ok(())
+    }
+
+    fn prepare_views(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        visible: &mut Shared,
+    ) -> Result<(), RenderError> {
+        let mut pipelines = self
+            .pipelines
+            .ok_or(RenderError::invalid("3d feature", "not initialized"))?;
+        for family in [&mut pipelines.lit, &mut pipelines.lit_ids]
+            .into_iter()
+            .chain(pipelines.debug.iter_mut().map(|(_, f)| f))
+        {
+            for handle in [
+                &mut family.compact,
+                &mut family.wide,
+                &mut family.skin,
+                &mut family.skin_wide,
+            ] {
+                *handle = cx.current_pipeline(*handle);
+            }
+        }
+        for handle in [
+            &mut pipelines.sky,
+            &mut pipelines.sky_ids,
+            &mut pipelines.id_view,
+        ] {
+            *handle = cx.current_pipeline(*handle);
+        }
+        // A view per active camera, in id order.
+        self.views.clear();
+        self.queries.clear();
+        for camera in self.gone_cameras.drain(..) {
+            visible.forget(camera);
+        }
+        let mut frame = cx.table().take::<Frame3d>();
+        frame.views.clear();
+        frame.runs.clear();
+        let settings = cx
+            .settings()
+            .get::<CullSettings>()
+            .copied()
+            .unwrap_or_default();
+        let mut lost = 0u32;
+        for (id, camera) in self.cameras.iter().filter(|(_, camera)| camera.active) {
+            let Some((w, h)) = cx.target_size(camera.target) else {
+                continue;
+            };
+            let aspect_px = camera.viewport.map_or((w as f32, h as f32), |r| {
+                (
+                    (r.max.x - r.min.x) * w as f32,
+                    (r.max.y - r.min.y) * h as f32,
+                )
+            });
+            let aspect = if aspect_px.1 > 0.0 {
+                aspect_px.0 / aspect_px.1
+            } else {
+                1.0
+            };
+            let exposure = camera.exposure.factor();
+            let mut position = camera.position;
+            let mut rotation = camera.rotation.normalize_or(pragma_math::Quat::IDENTITY);
+            if camera.frame.is_some() {
+                let Some(pose) = cx.frame_pose(camera.frame) else {
+                    lost = lost.saturating_add(1);
+                    continue;
+                };
+                position = pose.transform_point3(position);
+                rotation = (pose.rotation * rotation.as_dquat()).as_quat();
+            }
+            let mut desc = ViewDesc::new(
+                camera.target,
+                position,
+                rotation,
+                camera.projection.matrix(aspect),
+            )
+            .with_exposure(exposure)
+            .with_order(camera.order)
+            .with_object_ids(camera.object_ids || camera.debug_view == DebugView::ObjectIds);
+            if let Some(viewport) = camera.viewport {
+                desc = desc.with_viewport(viewport);
+            }
+            if let Some(frame) = camera.frame {
+                desc = desc.with_place(frame, camera.position);
+            }
+            let (sky, clear) = match camera.background {
+                Background::Sky => (true, LinearRgba::BLACK),
+                Background::Color(color) => {
+                    (false, color.scaled(1.0 / exposure.max(f32::MIN_POSITIVE)))
+                }
+            };
+            let desc = desc.with_clear(clear);
+            if let Some(index) = cx.add_view(desc) {
+                // With its size.
+                if let Some(view) = cx.views().get(index.0 as usize) {
+                    self.queries.push((
+                        id,
+                        Query {
+                            view: *view,
+                            layers: camera.layers,
+                            limit: distance_limit(camera.draw_distance),
+                            min_size: settings.min_screen_size,
+                            enabled: settings.enabled,
+                        },
+                    ));
+                }
+                self.views.push(ViewEntry {
+                    index,
+                    camera: id,
+                    state: 0,
+                    sky,
+                    clear,
+                    mode: camera.debug_view,
+                });
+            }
+        }
+        cx.skipped(
+            "camera",
+            lost,
+            RenderError::invalid("spatial frame", "removed, in a circle or nested too deep"),
+        );
+
+        // The scene uniform of every view.
+        let frame_slot = cx.frame().slot;
+        let slot = self.scene_slot(
+            cx.device(),
+            frame_slot,
+            self.views.len(),
+            pipelines.scene_layout,
+        )?;
+        // `find_map` stays correct when point and spot lights join the enum (M3).
+        #[allow(clippy::unnecessary_find_map)]
+        let light = self.lights.iter().find_map(|(_, light)| match light {
+            Light::Directional(directional) => Some(*directional),
+        });
+        let directional_lights = self.lights.len();
+        if directional_lights > 1 {
+            cx.warn(format!(
+                "{directional_lights} lights: the slice draws only the first directional light"
+            ));
+        }
+        let sky = self.environment.sky;
+        let mut bytes = std::mem::take(&mut self.scene_bytes);
+        bytes.clear();
+        for (i, view) in self.views.iter().enumerate() {
+            let start = (i as u64).saturating_mul(SCENE_STRIDE) as usize;
+            bytes.resize(start.saturating_add(SCENE_SIZE as usize), 0);
+            let Some(chunk) = bytes.get_mut(start..) else {
+                continue;
+            };
+            write_scene(chunk, light.as_ref(), &sky, view.sky);
+        }
+        if !bytes.is_empty() {
+            cx.device().write_buffer(slot.buffer, 0, &bytes)?;
+            let counters = cx.counters();
+            counters.upload_bytes = counters.upload_bytes.saturating_add(bytes.len() as u64);
+            cx.capture(&bytes);
+        }
+
+        self.scene_bytes = bytes;
+
+        self.sync_objects(cx, visible, pipelines.material_layout, &mut frame.batches)?;
+        {
+            let _scope = cx.profile("culling");
+            visible.begin_views();
+            visible.freeze(settings.freeze, &self.queries);
+            for (view, (_, query)) in self.views.iter_mut().zip(&self.queries) {
+                view.state = visible.ask(view.camera, view.index, query)?;
+            }
+            visible.update(cx, self.batches.order())?;
+        }
+        for (i, entry) in self.views.iter().enumerate() {
+            let mut draws = ViewDraws {
+                view: entry.index,
+                scene_offset: u32::try_from((i as u64).saturating_mul(SCENE_STRIDE)).unwrap_or(0),
+                sky: entry.sky,
+                list: 0,
+                runs: (0, 0),
+            };
+            if let Some(state) = visible.view(entry.state) {
+                cx.counters().culling.add(state.counts());
+                let first_row = cx.add_cells(entry.index, &state.cells)?;
+                match cx.ring().write_list(&state.list, first_row) {
+                    Ok(list) => {
+                        draws.list = list.start;
+                        draws.runs.0 = frame.runs.len();
+                        frame.runs.extend_from_slice(&state.runs);
+                        draws.runs.1 = frame.runs.len();
+                    }
+                    Err(error @ RenderError::LimitExceeded { .. }) => {
+                        cx.skipped("mesh instance", state.counts().drawn, error);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            frame.views.push(draws);
+        }
+        frame.posed = match self.write_palettes(cx, visible) {
+            Ok(()) => true,
+            Err(error @ RenderError::LimitExceeded { .. }) => {
+                let skinned = u32::try_from(self.draws.skinned.len()).unwrap_or(u32::MAX);
+                cx.skipped("skinned mesh instance", skinned, error);
+                false
+            }
+            Err(error) => return Err(error),
+        };
+        self.sync_wires(cx, pipelines.wire_layout, &mut frame.batches)?;
+        let (mut draws, mut drawn, mut triangles) = (0u32, 0u32, 0u64);
+        for view in &frame.views {
+            for (batch, instances) in frame.draws(view) {
+                let count = instances.end.saturating_sub(instances.start);
+                draws = draws.saturating_add(1);
+                drawn = drawn.saturating_add(count);
+                triangles = triangles.saturating_add(
+                    u64::from(batch.gpu.index_count / 3).saturating_mul(count.into()),
+                );
+                let mut key = [0u8; 24];
+                let mut w = ByteWriter::new(&mut key);
+                w.put(&batch.key.textures.bits().to_le_bytes());
+                w.put(&batch.key.mesh.raw().to_bits().to_le_bytes());
+                w.u32(instances.start);
+                w.u32(count);
+                cx.capture(&key);
+            }
+        }
+        let counters = cx.counters();
+        counters.draws = counters.draws.saturating_add(draws);
+        counters.instances = counters.instances.saturating_add(drawn);
+        counters.triangles = counters.triangles.saturating_add(triangles);
+        frame.pipelines = Some(pipelines);
+        frame.scene_group = Some(slot.group);
+        cx.table().put(frame);
         Ok(())
     }
 }
@@ -987,86 +1331,32 @@ fn lift(
     cx: &mut PrepareContext<'_>,
     draws: &mut DrawList,
     materials: &mut Materials,
+    batches: &mut BatchTable,
+    visible: &mut Shared,
     entry: &mut Entry,
 ) {
+    if let Some(slot) = entry.draw.slot() {
+        visible.remove(slot);
+    }
     entry.draw.release(cx);
     draws.joints = draws.joints.saturating_sub(entry.joints.into());
+    draws.skins_changed |= entry.joints != 0;
     entry.joints = 0;
+    entry.posed = false;
     if let Some(material) = entry.material.take() {
         materials.release(cx, material);
     }
-    draws.unsorted |= entry.key.take().is_some();
+    if let Some((_, batch)) = entry.batch.take() {
+        batches.release(batch);
+    }
 }
 
-impl DrawList {
-    /// Merges `added` into the order and takes out what is no longer drawn as it was.
-    fn sort(&mut self, instances: &IdTable<MeshInstanceId, Entry>) {
-        self.unsorted = false;
-        self.stale = true;
-        self.added.sort_unstable();
-        self.merged.clear();
-        self.merged
-            .reserve(self.order.len().saturating_add(self.added.len()));
-        let mut added = self.added.drain(..).peekable();
-        for &item in &self.order {
-            while let Some(new) = added.next_if(|new| *new < item) {
-                self.merged.push(new);
-            }
-            // An instance that left and came back with the same key is in `added` too.
-            let again = added.peek() == Some(&item);
-            let (key, id) = item;
-            if !again
-                && instances
-                    .get(id)
-                    .is_some_and(|entry| entry.key == Some(key))
-            {
-                self.merged.push(item);
-            }
-        }
-        self.merged.extend(added);
-        std::mem::swap(&mut self.order, &mut self.merged);
-        self.slots.clear();
-        for (_, id) in &self.order {
-            let slot = instances.get(*id).and_then(|entry| entry.draw.slot());
-            self.slots.push(slot.unwrap_or(0));
-        }
-    }
-
-    /// Runs of equal keys become batches.
-    fn batch(
-        &mut self,
-        cx: &PrepareContext<'_>,
-        instances: &IdTable<MeshInstanceId, Entry>,
-        materials: &Materials,
-        batches: &mut Vec<Batch>,
-    ) {
-        batches.clear();
-        self.skinned.clear();
-        let mut first = 0u32;
-        for run in self.order.chunk_by(|(a, _), (b, _)| a == b) {
-            let count = u32::try_from(run.len()).unwrap_or(u32::MAX);
-            if let Some(&(Key { textures, mesh, .. }, _)) = run.first()
-                && let Some(&gpu) = cx.assets().mesh(mesh)
-                && let Some(group) = materials.group(textures)
-            {
-                batches.push(Batch {
-                    mesh,
-                    textures,
-                    gpu,
-                    group,
-                    first,
-                    count,
-                    wire: None,
-                });
-                if gpu.required_joints > 0 {
-                    for &(_, id) in run {
-                        debug_assert!(instances.contains(id));
-                        self.skinned.push((id, gpu.required_joints));
-                    }
-                }
-            }
-            first = first.saturating_add(count);
-        }
+/// The draw distance in an instance or a camera; infinite without one.
+const fn distance_limit(limit: Option<f32>) -> f32 {
+    match limit {
+        Some(limit) if limit < 0.0 => 0.0,
+        Some(limit) if !limit.is_nan() => limit,
+        _ => f32::INFINITY,
     }
 }
 
@@ -1136,10 +1426,23 @@ impl RenderFeature for Scene3d {
         Ok(())
     }
 
+    fn validate_settings(&self, settings: &RenderSettings) -> Result<(), RenderError> {
+        match settings.get::<CullSettings>() {
+            // A NaN is not at least 0.
+            Some(cull) if !(0.0..f32::INFINITY).contains(&cull.min_screen_size) => {
+                Err(RenderError::invalid(
+                    "cull settings",
+                    "min_screen_size is not finite and positive",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
         let mut stale = 0u32;
-        let commands: Vec<Command3d> = cx.commands::<Command3d>().collect();
-        for command in commands {
+        self.despawned.clear();
+        for command in cx.commands::<Command3d>() {
             match command {
                 Command3d::Mesh(id, instance) => {
                     if let Some(entry) = self.instances.get_mut(id) {
@@ -1152,10 +1455,11 @@ impl RenderFeature for Scene3d {
                                 instance,
                                 draw: DrawObject::new(),
                                 material: None,
-                                key: None,
+                                batch: None,
                                 state: State::Hidden,
                                 joints: 0,
                                 dirty: true,
+                                posed: false,
                                 aside: false,
                             },
                         )?;
@@ -1173,7 +1477,7 @@ impl RenderFeature for Scene3d {
                     self.palettes.remove(&id);
                     if let Some(entry) = self.instances.remove(id) {
                         self.draws.gone.push(entry);
-                        cx.ids().release(id);
+                        self.despawned.push(id.raw());
                     } else {
                         stale = stale.saturating_add(1);
                     }
@@ -1183,7 +1487,8 @@ impl RenderFeature for Scene3d {
                 }
                 Command3d::DespawnCamera(id) => {
                     if self.cameras.remove(id).is_some() {
-                        cx.ids().release(id);
+                        self.gone_cameras.push(id);
+                        self.despawned.push(id.raw());
                     } else {
                         stale = stale.saturating_add(1);
                     }
@@ -1193,13 +1498,16 @@ impl RenderFeature for Scene3d {
                 }
                 Command3d::DespawnLight(id) => {
                     if self.lights.remove(id).is_some() {
-                        cx.ids().release(id);
+                        self.despawned.push(id.raw());
                     } else {
                         stale = stale.saturating_add(1);
                     }
                 }
                 Command3d::Environment(environment) => self.environment = environment,
             }
+        }
+        for id in self.despawned.drain(..) {
+            cx.ids().release(MeshInstanceId::from_raw(id));
         }
         let mut pending = None;
         for command in cx.commands::<PaletteCommand>() {
@@ -1226,13 +1534,15 @@ impl RenderFeature for Scene3d {
                                 &mut self.pending_palette,
                             );
                             // A longer or shorter one may be enough now, or no more.
-                            if let Some(entry) = self.instances.get_mut(id)
-                                && entry.state != State::Hidden
-                                && (entry.state != State::Drawn
-                                    || self.palettes.get(&id).map(Vec::len)
-                                        != Some(self.pending_palette.len()))
-                            {
-                                self.draws.touch(id, entry);
+                            let same_len = self.palettes.get(&id).map(Vec::len)
+                                == Some(self.pending_palette.len());
+                            if let Some(entry) = self.instances.get_mut(id) {
+                                match entry.state {
+                                    State::Hidden => {}
+                                    // Its bounds follow the pose.
+                                    State::Drawn if same_len => self.draws.pose(id, entry),
+                                    _ => self.draws.touch(id, entry),
+                                }
                             }
                             pending = None;
                         }
@@ -1245,194 +1555,17 @@ impl RenderFeature for Scene3d {
     }
 
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        let mut pipelines = self
-            .pipelines
-            .ok_or(RenderError::invalid("3d feature", "not initialized"))?;
-        for family in [&mut pipelines.lit, &mut pipelines.lit_ids]
-            .into_iter()
-            .chain(pipelines.debug.iter_mut().map(|(_, f)| f))
-        {
-            for handle in [
-                &mut family.compact,
-                &mut family.wide,
-                &mut family.skin,
-                &mut family.skin_wide,
-            ] {
-                *handle = cx.current_pipeline(*handle);
-            }
+        // The table's share goes first, so that this one is the only one and changes in place.
+        drop(cx.table().remove::<VisibleObjects>());
+        let mut visible = std::mem::take(&mut self.visible).unwrap_or_default();
+        let result = self.prepare_views(cx, Arc::make_mut(&mut visible));
+        if result.is_err() {
+            // The batches went with the frame.
+            self.draws.stale = true;
         }
-        for handle in [
-            &mut pipelines.sky,
-            &mut pipelines.sky_ids,
-            &mut pipelines.id_view,
-        ] {
-            *handle = cx.current_pipeline(*handle);
-        }
-        // A view per active camera, in id order.
-        self.views.clear();
-        let mut frame = cx.table().remove::<Frame3d>().unwrap_or_default();
-        frame.views.clear();
-        let mut cameras: Vec<(CameraId, Camera)> = Vec::new();
-        for (id, camera) in self.cameras.iter() {
-            if camera.active {
-                cameras.push((id, *camera));
-            }
-        }
-        let mut lost = 0u32;
-        for (_, camera) in &cameras {
-            let Some((w, h)) = cx.target_size(camera.target) else {
-                continue;
-            };
-            let aspect_px = camera.viewport.map_or((w as f32, h as f32), |r| {
-                (
-                    (r.max.x - r.min.x) * w as f32,
-                    (r.max.y - r.min.y) * h as f32,
-                )
-            });
-            let aspect = if aspect_px.1 > 0.0 {
-                aspect_px.0 / aspect_px.1
-            } else {
-                1.0
-            };
-            let exposure = camera.exposure.factor();
-            let mut position = camera.position;
-            let mut rotation = camera.rotation.normalize_or(pragma_math::Quat::IDENTITY);
-            if camera.frame.is_some() {
-                let Some(pose) = cx.frame_pose(camera.frame) else {
-                    lost = lost.saturating_add(1);
-                    continue;
-                };
-                position = pose.transform_point3(position);
-                rotation = (pose.rotation * rotation.as_dquat()).as_quat();
-            }
-            let mut desc = ViewDesc::new(
-                camera.target,
-                position,
-                rotation,
-                camera.projection.matrix(aspect),
-            )
-            .with_exposure(exposure)
-            .with_order(camera.order)
-            .with_object_ids(camera.object_ids || camera.debug_view == DebugView::ObjectIds);
-            if let Some(viewport) = camera.viewport {
-                desc = desc.with_viewport(viewport);
-            }
-            if let Some(frame) = camera.frame {
-                desc = desc.with_place(frame, camera.position);
-            }
-            let (sky, clear) = match camera.background {
-                Background::Sky => (true, LinearRgba::BLACK),
-                Background::Color(color) => {
-                    (false, color.scaled(1.0 / exposure.max(f32::MIN_POSITIVE)))
-                }
-            };
-            let desc = desc.with_clear(clear);
-            if let Some(index) = cx.add_view(desc) {
-                self.views.push(ViewEntry {
-                    index,
-                    sky,
-                    clear,
-                    mode: camera.debug_view,
-                });
-            }
-        }
-        cx.skipped(
-            "camera",
-            lost,
-            RenderError::invalid("spatial frame", "removed, in a circle or nested too deep"),
-        );
-
-        // The scene uniform of every view.
-        let frame_slot = cx.frame().slot;
-        let slot = self.scene_slot(
-            cx.device(),
-            frame_slot,
-            self.views.len(),
-            pipelines.scene_layout,
-        )?;
-        // `find_map` stays correct when point and spot lights join the enum (M3).
-        #[allow(clippy::unnecessary_find_map)]
-        let light = self.lights.iter().find_map(|(_, light)| match light {
-            Light::Directional(directional) => Some(*directional),
-        });
-        let directional_lights = self.lights.len();
-        if directional_lights > 1 {
-            cx.warn(format!(
-                "{directional_lights} lights: the slice draws only the first directional light"
-            ));
-        }
-        let sky = self.environment.sky;
-        let mut bytes = Vec::new();
-        for (i, view) in self.views.iter().enumerate() {
-            let start = (i as u64).saturating_mul(SCENE_STRIDE) as usize;
-            bytes.resize(start.saturating_add(SCENE_SIZE as usize), 0);
-            let Some(chunk) = bytes.get_mut(start..) else {
-                continue;
-            };
-            write_scene(chunk, light.as_ref(), &sky, view.sky);
-        }
-        if !bytes.is_empty() {
-            cx.device().write_buffer(slot.buffer, 0, &bytes)?;
-            let counters = cx.counters();
-            counters.upload_bytes = counters.upload_bytes.saturating_add(bytes.len() as u64);
-            cx.capture(&bytes);
-        }
-
-        self.sync_objects(cx, pipelines.material_layout, &mut frame.batches)?;
-        let drawn = u32::try_from(self.draws.slots.len()).unwrap_or(u32::MAX);
-        (frame.list, frame.listed) = match cx.ring().list_objects(&self.draws.slots) {
-            Ok(list) => (list.start, true),
-            Err(error @ RenderError::LimitExceeded { .. }) => {
-                cx.skipped("mesh instance", drawn, error);
-                (0, false)
-            }
-            Err(error) => return Err(error),
-        };
-        frame.posed = match self.write_palettes(cx) {
-            Ok(()) => true,
-            Err(error @ RenderError::LimitExceeded { .. }) => {
-                let skinned = u32::try_from(self.draws.skinned.len()).unwrap_or(u32::MAX);
-                cx.skipped("skinned mesh instance", skinned, error);
-                false
-            }
-            Err(error) => return Err(error),
-        };
-        self.sync_wires(cx, pipelines.wire_layout, &mut frame.batches)?;
-        let (mut draws, mut drawn, mut triangles) = (0u32, 0u32, 0u64);
-        for batch in frame.draws() {
-            draws = draws.saturating_add(1);
-            drawn = drawn.saturating_add(batch.count);
-            triangles = triangles.saturating_add(
-                u64::from(batch.gpu.index_count / 3).saturating_mul(batch.count.into()),
-            );
-            let mut key = [0u8; 24];
-            let mut w = ByteWriter::new(&mut key);
-            w.put(&batch.textures.bits().to_le_bytes());
-            w.put(&batch.mesh.raw().to_bits().to_le_bytes());
-            w.u32(batch.instances(frame.list).start);
-            w.u32(batch.count);
-            cx.capture(&key);
-        }
-        for (i, entry) in self.views.iter().enumerate() {
-            frame.views.push(ViewDraws {
-                view: entry.index,
-                scene_offset: u32::try_from((i as u64).saturating_mul(SCENE_STRIDE)).unwrap_or(0),
-                sky: entry.sky,
-            });
-        }
-        let views = u32::try_from(self.views.len()).unwrap_or(u32::MAX);
-        let counters = cx.counters();
-        counters.draws = counters.draws.saturating_add(draws.saturating_mul(views));
-        counters.instances = counters
-            .instances
-            .saturating_add(drawn.saturating_mul(views));
-        counters.triangles = counters
-            .triangles
-            .saturating_add(triangles.saturating_mul(views.into()));
-        frame.pipelines = Some(pipelines);
-        frame.scene_group = Some(slot.group);
-        cx.table().insert(frame);
-        Ok(())
+        cx.table().insert(VisibleObjects(Arc::clone(&visible)));
+        self.visible = Some(visible);
+        result
     }
 
     fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError> {
@@ -1465,10 +1598,10 @@ impl RenderFeature for Scene3d {
             state.bind_group(rp, 0, view_group, &[view_offset]);
             state.bind_group(rp, 1, scene_group, &[draws.scene_offset]);
             state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
-            for batch in frame.draws() {
+            for (batch, instances) in frame.draws(draws) {
                 state.pipeline(rp, lit.pick(batch.gpu.compact, batch.skinned()));
                 state.bind_group(rp, 2, batch.group, &[]);
-                batch.draw(rp, &mut state, frame.list);
+                batch.draw(rp, &mut state, instances);
             }
             if draws.sky {
                 state.pipeline(rp, sky);
@@ -1506,16 +1639,16 @@ impl RenderFeature for Scene3d {
                 state.bind_group(rp, 0, group, &[offset]);
                 state.bind_group(rp, 1, scene_group, &[draws.scene_offset]);
                 state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
-                for batch in frame.draws() {
+                for (batch, instances) in frame.draws(draws) {
                     state.pipeline(rp, family.pick(batch.gpu.compact, batch.skinned()));
                     if wire {
                         state.bind_group(rp, 2, batch.wire.unwrap_or(batch.group), &[]);
                         // Corner by corner: the indices are the only attribute.
                         state.vertex_buffer(rp, batch.gpu.indices, 0, None);
-                        rp.draw(batch.gpu.index_range(), batch.instances(frame.list));
+                        rp.draw(batch.gpu.index_range(), instances);
                     } else {
                         state.bind_group(rp, 2, batch.group, &[]);
-                        batch.draw(rp, &mut state, frame.list);
+                        batch.draw(rp, &mut state, instances);
                     }
                 }
                 Ok(())
