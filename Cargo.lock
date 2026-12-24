@@ -838,6 +838,7 @@ dependencies = [
  "pragma_math",
  "pragma_renderer_core",
  "proptest",
+ "stats_alloc",
 ]
 
 [[package]]

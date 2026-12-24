@@ -18,6 +18,7 @@ pragma_math = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+stats_alloc = { workspace = true }
 
 [lints]
 workspace = true
