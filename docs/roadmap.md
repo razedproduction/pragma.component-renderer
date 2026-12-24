@@ -1321,11 +1321,11 @@ M3 above are ticked when they are wholly done and accepted.
 - [x] Clusters for any projection, with a cap; what a full one leaves out is counted and reported (#87)
 - [x] `pragma.lights` for features and materials; views without lights keep a shader without them (#88)
 - [x] Debug view "lights per cluster" (#36, #88)
-- [x] Depth prepass as a setting, with the same picture (#89)
+- [x] Depth prepass where point or spot lights shine, or by a setting, with the same picture (#89, #90)
 - [x] No light is missing where it shines, against brute force; clusters change no picture against a loop over all lights
 - [x] Results, hashes and pixels are equal on one, two and four workers, and again in every run
 - [x] Pictures and picks against the baseline, with and without the prepass, native and wgpu, on lavapipe
-- [ ] Acceptance on the GTX 650 under Windows: pictures, times, validation; the default of the prepass
+- [x] Acceptance on the GTX 650 under Windows: pictures, times, validation; the default of the prepass
 
 #### M3b implementation review — 2026-12-24
 
@@ -1464,6 +1464,65 @@ dependency tree. All pass.
   their own reach less than half as far, and cost less.
 - Are 64 lights in a cluster enough? The fullest cluster of these scenes has 17.
 
+#### M3b acceptance on Windows — 2026-12-24
+
+GTX 650, 8 logical cores, Windows 10, at `69e7c48`, and the changes below on top. The coordinator reviewed the code and found
+no error that blocks the stage.
+
+**Added here.** The Utah teapot and Suzanne had pictures by day only. `pass_images` now has them among seven lamps and two spot
+lights (`models_lamps`, `models_clusters`), and `frame_budget` has `statues`, 600 of them with 36 lamps. `DepthPrepass::Auto` is the
+default (#90).
+
+**Pictures**, native: `pass_images`, `ui_path`, `views_pick --lockstep`, and the large and night scenes of `frame_budget`.
+
+| Compared | Files | Differ |
+|---|---:|---|
+| Baseline and `5beb1ed` | 383 | 0 |
+| Baseline and `6e033fc` with `--no-lights` | 383 | 0 |
+| Baseline and `69e7c48` with `--no-lights` | 383 | 231, by rounding, see below |
+| `69e7c48` with and without the prepass; native and wgpu; both with the prepass | 407 | 0 |
+| Model scenes: prepass chosen, on and off; native and wgpu | 115 | 0 |
+
+The rounding comes with `01291a7`, which marks the clip position invariant and lets the last of equal depths win; lavapipe does not show it.
+All of it is within one step of 8 bits, but for one pixel of `around` (67 steps, the edge of an object), 9 pixels in a column of `lamps`
+(6 steps) and one of `models_wire` (2 steps). All picks are equal.
+
+**Validation and tests.** Synchronization validation has no message for `pass_images`, `views_pick`, `ui_path` and all scenes of
+`frame_budget`, each with and without the prepass, for `shared_device` and `custom_shader`, and for the `visibility`, `data_path`,
+`churn` and `lights` tests. The workspace tests on native: 258 passed, 0 failed, 5 ignored. `alloc.rs` failed at first with
+`Auto`, because few lights do not reach a view in every frame, which then has one pass less; it now compares runs with the same
+passes, and both allocate 2,464 times. Clippy, rustdoc and `fmt` have no message.
+
+**Times with lights**, native, medians in ms. Two runs agree within 0.1, except for frame times of `panels`, `statues` and `lampviews` (within 0.6):
+
+| Scene | CPU: dark | Lit | of it lights | GPU at 1280 by 720: dark | Lit | Lit, prepass | GPU at 1920 by 1080: dark | Lit | Lit, prepass |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `lamps` | 0.19 | 0.36 | 0.12 | 1.35 | 3.91 | **2.57** | 2.58 | 8.07 | **4.84** |
+| `city` | 0.33 | 0.55 | 0.17 | 1.62 | 2.52 | **2.86** | 2.48 | 4.35 | **4.48** |
+| `convoy` | 0.24 | 0.68 | 0.39 | 1.24 | 2.89 | **2.41** | 2.21 | 5.62 | **4.33** |
+| `panels` | 0.20 | 0.37 | 0.07 | 14.8 | 52.5 | **3.08** | 32.7 | 117 | **6.13** |
+| `lampviews` | 0.54 | 1.19 | 0.47 | 2.54 | 5.34 | **4.49** | 3.80 | 9.71 | **6.85** |
+| `statues` | 0.18 | 0.52 | | 4.37 | 19.95 | **10.24** | 6.72 | 40.2 | **17.75** |
+
+Bold is what the default does. Frame to frame with the prepass, at 1280 by 720: `lamps` 2.7, `city` 2.9, `convoy` 2.5, `panels` 3.1,
+`lampviews` 4.7, `statues` 11.9 ms.
+
+**Scenes without point and spot lights**, all 16 of before: GPU time at 1280 by 720 up to 2% longer than at the baseline (`overview` 6.04 and 6.18,
+`still` 1.15 and 1.17), CPU time as before. The prepass would make every one of them longer, by 2% (`dust`) to 44% (`overview`).
+
+**Lights alone**, Null, one thread: `lamps` 0.13, `city` 0.20, `convoy` 0.38, `panels` 0.07, `lampviews` 0.45 ms; the same on 4 and 8 workers.
+
+**Tried and dropped**: skipping lights in the shader that do not reach the pixel or are behind its surface: `lamps` 3.98 instead of 3.91 ms,
+`statues` 20.4 instead of 19.95.
+
+**The review's questions, the coordinator's proposals** until the owner decides otherwise: of surfaces at the same depth the last one wins; the
+cutoff stays at 0.1 lux and a cluster at 64 lights.
+
+**Left for later.** `statues` shows what lights cost where several reach every pixel: 6 ms of the 10 at 1280 by 720. Shadows will add to it, so
+the light loop is worth another look with M5 and the `Low` tier.
+
+**Not done:** a real window (resize, minimize, close by hand), for the engine's first use.
+
 #### M3b acceptance on the GTX 650: commands
 
 PowerShell, from the root of a clean clone. The first part builds every step, the second compares the pictures, the third
@@ -1482,7 +1541,7 @@ foreach ($s in $steps.Keys) {
 }
 
 # Pictures: every step against the baseline, then the end with and without the prepass, native and wgpu.
-$night = "lamps", "city", "convoy", "panels", "lampviews"
+$night = "lamps", "city", "convoy", "panels", "lampviews" # `statues` is not in the baseline.
 $day = "world", "overview", "around", "fleets", "traffic", "dust", "yard"
 function Pictures($step, $name, $more, $lit) {
   $b = "target\steps\$step"; $o = "target/m3b/$name"
@@ -1513,16 +1572,16 @@ Pictures "end" "dark" @() @("--no-lights")
 foreach ($s in "ids", "lights", "dark") { Same "base" $s }
 # `dark` may differ in the few pixels where surfaces have the same depth (#89), as in `convoy`; `ids` and `lights` may not.
 python tools/compare_passes.py target/m3b/base/night target/m3b/dark/night
-Pictures "end" "off" @() @()
+Pictures "end" "off" @("--no-prepass") @()
 Pictures "end" "on" @("--prepass") @()
-Pictures "end" "wgpu" @("--provider", "wgpu") @()
+Pictures "end" "wgpu" @("--provider", "wgpu", "--no-prepass") @()
 Same "off" "on"; Same "off" "wgpu"
 # If native and wgpu differ, by how much: at most one step of 8 bits is fine.
 python tools/compare_passes.py target/m3b/wgpu/passes target/m3b/off/passes
 
 # Times, twice, so that no step always runs on a cold or warm card.
 $runs = [ordered]@{
-  base = @("base"); dark = @("end", "--no-lights"); lit = @("end"); prepass = @("end", "--prepass")
+  base = @("base"); dark = @("end", "--no-lights"); lit = @("end", "--no-prepass"); prepass = @("end", "--prepass")
 }
 foreach ($run in 1, 2) { foreach ($size in "1280x720", "1920x1080") { foreach ($r in $runs.Keys) {
   $exe, $more = $runs[$r]; $more = @($more | Where-Object { $_ })
@@ -1541,7 +1600,7 @@ foreach ($w in 1, 2, 4, 8) { foreach ($scene in $night) {
 # With the Vulkan SDK's layer: each must end with "no message".
 git switch --detach origin/codex/renderer-m3b-lights
 $b = "$PWD\target\steps\end"
-foreach ($more in @(), @("--prepass")) {
+foreach ($more in @("--no-prepass"), @("--prepass")) {
   python tools/validated.py -- $b\pass_images.exe --adapter any --out target/m3b/validated @more
   python tools/validated.py -- $b\views_pick.exe --adapter any --lockstep @more
   python tools/validated.py -- $b\ui_path.exe --adapter any @more
