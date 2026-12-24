@@ -105,6 +105,18 @@ pub enum RenderError {
         /// The rule that was broken.
         reason: &'static str,
     },
+    /// Content needs more than a limit of the device or the renderer allows. It is left out; the
+    /// rest of the frame is drawn.
+    #[error("`{limit}` is {available}, {required} needed")]
+    #[non_exhaustive]
+    LimitExceeded {
+        /// The limit's name.
+        limit: &'static str,
+        /// What the content needs.
+        required: u64,
+        /// What there is.
+        available: u64,
+    },
     /// A data structure of the renderer could not grow.
     #[error("out of memory while allocating {bytes} bytes")]
     #[non_exhaustive]
@@ -145,6 +157,16 @@ impl RenderError {
     #[must_use]
     pub const fn invalid(what: &'static str, reason: &'static str) -> Self {
         Self::Invalid { what, reason }
+    }
+
+    /// A [`LimitExceeded`](Self::LimitExceeded) error.
+    #[must_use]
+    pub const fn limit_exceeded(limit: &'static str, required: u64, available: u64) -> Self {
+        Self::LimitExceeded {
+            limit,
+            required,
+            available,
+        }
     }
 
     /// A [`MissingFrameData`](Self::MissingFrameData) error for `T`.

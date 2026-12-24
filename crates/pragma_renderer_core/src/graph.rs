@@ -7,6 +7,7 @@
 
 use std::any::TypeId;
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use pragma_rhi::{
     BindGroup, BindGroupLayout, Buffer, BufferBinding, BufferUsages, CommandEncoder, ComputePass,
@@ -1505,6 +1506,7 @@ pub(crate) struct RingBindings {
     pub(crate) buffer: Buffer,
     pub(crate) view_group: BindGroup,
     pub(crate) draw_group: BindGroup,
+    pub(crate) instance_group: BindGroup,
 }
 
 /// What a pass closure sees while recording: the physical resources of its graph handles, its
@@ -1519,6 +1521,21 @@ pub struct PassContext<'a> {
     pub(crate) buffers: &'a [Option<Buffer>],
     pub(crate) bind_groups: &'a [BindGroup],
     pub(crate) ring: RingBindings,
+    pub(crate) state: &'a StateCounters,
+}
+
+/// Bind groups and buffers set in a frame, counted by the passes on any thread.
+#[derive(Debug, Default)]
+pub(crate) struct StateCounters {
+    pub(crate) bind_groups: AtomicU32,
+    pub(crate) buffers: AtomicU32,
+}
+
+impl StateCounters {
+    pub(crate) fn add(&self, bind_groups: u32, buffers: u32) {
+        self.bind_groups.fetch_add(bind_groups, Ordering::Relaxed);
+        self.buffers.fetch_add(buffers, Ordering::Relaxed);
+    }
 }
 
 impl std::fmt::Debug for PassContext<'_> {
@@ -1619,11 +1636,27 @@ impl PassContext<'_> {
         self.ring.draw_group
     }
 
+    /// Group 3 over the whole ring, bound with the dynamic offset 0: draws find their objects by
+    /// their first instance ([`Ring::list_objects`](crate::Ring::list_objects)), so one group
+    /// serves all of them. Indirect draws, whose first instance must be 0, take
+    /// [`draw_bind_group`](Self::draw_bind_group).
+    #[must_use]
+    pub const fn instance_bind_group(&self) -> BindGroup {
+        self.ring.instance_group
+    }
+
     /// The per-frame ring's buffer: vertex and index data written in `prepare`
     /// ([`RingUse::Vertex`](crate::RingUse::Vertex), [`RingUse::Index`](crate::RingUse::Index)).
     #[must_use]
     pub const fn ring_buffer(&self) -> Buffer {
         self.ring.buffer
+    }
+
+    /// Adds the bind groups and the vertex and index buffers this pass has set to
+    /// [`FrameCounters`](crate::FrameCounters). Once at the end of a pass is enough;
+    /// [`DrawState`](crate::DrawState) does it by itself.
+    pub fn count_state(&self, bind_groups: u32, buffers: u32) {
+        self.state.add(bind_groups, buffers);
     }
 
     /// The frame's data of type `T`, inserted by a feature in `prepare`.

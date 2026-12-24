@@ -43,9 +43,9 @@ impl RenderFeature for Cold {
         let layouts = *cx.layouts();
         let (device, cache) = cx.pipeline_parts();
         // As the 3D scene's groups 1 and 2.
-        let uniform = |has_dynamic_offset| BindingType::Buffer {
+        let uniform = BindingType::Buffer {
             ty: BufferBindingType::Uniform,
-            has_dynamic_offset,
+            has_dynamic_offset: true,
             min_binding_size: None,
         };
         let entry = |binding, visibility, ty| BindGroupLayoutEntry {
@@ -56,7 +56,7 @@ impl RenderFeature for Cold {
         let both = ShaderStages::VERTEX | ShaderStages::FRAGMENT;
         let scene = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: None,
-            entries: &[entry(0, both, uniform(true))],
+            entries: &[entry(0, both, uniform)],
         })?;
         let texture = BindingType::Texture {
             sample_type: TextureSampleType::Float { filterable: true },
@@ -67,7 +67,15 @@ impl RenderFeature for Cold {
         let material = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: None,
             entries: &[
-                entry(0, ShaderStages::FRAGMENT, uniform(false)),
+                entry(
+                    0,
+                    ShaderStages::FRAGMENT,
+                    BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
                 entry(1, ShaderStages::FRAGMENT, texture),
                 entry(2, ShaderStages::FRAGMENT, sampler),
             ],

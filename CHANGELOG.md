@@ -17,8 +17,20 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 - Shaders as Slang modules with committed SPIR-V and a manifest of hashes;
   `ShaderPackage` for the shaders of extensions; `tools/shaders.py` builds and checks
   both with a pinned `slangc`. `docs/shaders.md` documents the stable modules.
-- `object_record` and `OBJECT_RECORD_SIZE` in `pragma_renderer_3d`: draw meshes from
-  another feature with the accessors of `pragma.draw3d`. Example `custom_shader`.
+- `DrawObject` in `pragma_renderer_3d`: draw meshes from another feature with the accessors of
+  `pragma.draw3d`. Example `custom_shader`.
+- Spatial frames (decision #73): `SceneCommands::{add_spatial_frame, update_spatial_frame,
+  remove_spatial_frame}`, `SpatialFrame`, `MeshInstance::frame`, `Camera::frame` and
+  `ViewDesc::with_place`. A ship or a planet moves with everything in it for the cost of a table
+  entry; positions are precise at any distance.
+- Resident objects (decision #74): `ResidentBuffer`, `PrepareContext::{objects, sync_resident,
+  enter_cell, leave_cell, frame_pose, hold_object_index, release_object_index, skipped}`,
+  `Ring::list_objects`, `RingUse::Table` and `PassContext::instance_bind_group`.
+- `DrawState`: sets a pass's pipeline, bind groups and buffers only when they differ, and counts
+  them. The 3D and the UI passes use it.
+- `RenderError::LimitExceeded` and `RenderWarning::ContentSkipped`: what is over a limit is left
+  out alone. `Assets::changes`. `FrameCounters::{bind_groups, buffers}` and
+  `PassContext::count_state`.
 - One device for the renderer and others, such as a GPU solver whose buffers a feature
   reads: `Renderer::{from_device, device_mut, device_epoch, recover_with_device,
   release_external_buffer}`, `PrepareContext::device_epoch` and `DeviceRequirements` to join what
@@ -35,13 +47,31 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- **Breaking: objects stay on the device.** A frame uploads what changed in it: with a moving camera
+  over still objects a table of 48 bytes for each cell of 1024 m and view. Group 3 has three
+  storage buffers: draw with `instance_bind_group` and the range of `Ring::list_objects`; layouts
+  of an own `pragma::lit` pipeline take `BindLayouts::draw` as before. `object_record` (never
+  released) became `DrawObject`: keep one per instance, `update` it on a change, `release` it.
+- **Breaking:** `MeshInstance` and `Camera` have a field `frame`; set `frame: None` in a literal
+  without `..`. The view uniform is 304 bytes. A device needs 4 storage buffers per stage, which
+  Vulkan guarantees.
+- **Materials share one storage buffer** (decision #75), and a bind group belongs to a set of
+  textures: materials that differ in values only are drawn together. A changed material uploads 48
+  bytes. `object_material` in `pragma.draw3d` gives a feature with materials of its own their
+  index. Binding 0 of group 2 of an own `pragma::lit` pipeline is a read-only storage buffer now.
+- `GpuMesh::{base_vertex, first_index, index_range}`: meshes start at a multiple of their stride in
+  a page, so bind the whole page and draw with them. `vertex_offset` is no aligned offset for a
+  storage binding any more.
+- Object indices stay with an object while it lives (`PrepareContext::object_index`), and
+  `object_count` is the highest index so far.
 - **Breaking: native Vulkan by default.** The features `native` (default) and `wgpu`
   choose what is built; without `wgpu`, `Provider::Wgpu` and D3D12 are not there. Create the
   instance with `Instance::try_new(&desc, Provider::Native)` (decision #68).
 - Without `required_limits` the renderer asks for WebGPU's default limits only as far as the
   adapter has them, so smaller devices start.
 - `InitContext::shader_module` returns one shared module for each variant. Do not destroy
-  it: release it. The cap on registered pipelines is 8192.
+  it: release it. The renderer keeps it while a registered pipeline waits for its prewarm
+  (decision #77). The cap on registered pipelines is 8192.
 - A surface is configured with the window's size when it differs from the one asked for; a
   surface without a size is skipped as `Minimized`.
 - **Breaking: shaders are SPIR-V built from Slang.** `ShaderLibrary` takes
@@ -50,7 +80,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   variants come from a fixed list. `ShaderError` has new variants and is non-exhaustive.
   `Renderer::reload_shader_module` needs the feature `hot-reload` and a `SlangCompiler`.
   A replay of a stream with shader reloads needs Slang sources in it.
-- `pragma_rhi` comes from a pinned git revision until its 2.0 (decision #65).
+- `pragma_rhi` comes from a pinned git revision until its 2.0 (decision #65), now its stage S11: on
+  native Vulkan pipelines compile in the background (decision #72).
 - **Breaking for custom GPU consumers.** `GpuMesh` now references ranges of
   shared pages. Respect offsets, stride, position decoding and packed attributes.
   Static strides are 20 or 28 bytes. Skin data adds 12 bytes. Upload remaps

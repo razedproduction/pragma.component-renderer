@@ -380,6 +380,21 @@ fn surface_errors_skip_frames_never_fail_them() {
     );
     assert!(world.frame().unwrap().presented());
 
+    // The window is gone: nothing but a new one for the same id helps.
+    null_surface(&mut world, window)
+        .simulate_window_loss()
+        .unwrap();
+    assert!(!world.frame().unwrap().presented());
+    for _ in 0..2 {
+        assert_eq!(
+            world.frame().unwrap().outcome,
+            FrameOutcome::Skipped(SkipReason::WindowGone)
+        );
+    }
+    let new = world.instance.create_null_surface(64, 8).unwrap();
+    drop(world.renderer.replace_surface(window, new).unwrap());
+    assert!(world.frame().unwrap().presented());
+
     // Minimized.
     world.renderer.resize_surface(window, 0, 0).unwrap();
     assert_eq!(
@@ -1091,8 +1106,11 @@ fn shared_mesh_pages_reuse_only_retired_ranges() {
     let second = *world.renderer.assets().mesh(b).unwrap();
     assert_eq!(first.vertices, second.vertices);
     assert_eq!(first.indices, second.indices);
-    assert!(second.vertex_offset >= first.vertex_bytes);
-    assert!(second.index_offset >= first.index_bytes);
+    // Next to each other without a gap, whatever the alignment of storage bindings is.
+    assert_eq!((first.base_vertex, first.index_range()), (0, 0..3));
+    assert_eq!((second.base_vertex, second.index_range()), (3, 3..6));
+    assert_eq!(second.vertex_offset, first.vertex_bytes);
+    assert_eq!(second.index_offset, first.index_bytes);
     let mut commands = world.renderer.commands();
     commands.remove_mesh(a);
     let c = commands.add_mesh(triangle());
@@ -1292,8 +1310,8 @@ fn prewarm_publishes_completed_pipelines_and_replays() {
     let modules = |w: &World| w.renderer.device().live(ResourceKind::ShaderModule);
     let idle = modules(&world);
     assert_eq!(world.renderer.prewarm(&keys, &executor).unwrap().pending, 1);
-    // The module stays until its pipelines have arrived.
-    assert_eq!(modules(&world), idle + 1);
+    // The module of `init` waits for the prewarm, and stays until its pipelines have arrived.
+    assert_eq!(modules(&world), idle);
     let ready = |w: &mut World| {
         for _ in 0..1000 {
             let report = w.frame().unwrap();
@@ -1306,7 +1324,7 @@ fn prewarm_publishes_completed_pipelines_and_replays() {
         panic!("no completion");
     };
     ready(&mut world);
-    assert_eq!(modules(&world), idle);
+    assert_eq!(modules(&world), idle - 1);
     let bytes = world.renderer.finish_recording().unwrap().write().unwrap();
     let recording = pragma_renderer_core::FrameRecorder::read(&bytes).unwrap();
     assert_eq!(recording.prewarm_keys(), keys);

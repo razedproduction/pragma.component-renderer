@@ -162,6 +162,11 @@ pub struct FrameCounters {
     pub ui_batches: u32,
     /// UI batches not drawn: an empty scissor rectangle on the surface, or no indices.
     pub ui_culled_batches: u32,
+    /// Bind groups set by passes that count them
+    /// ([`PassContext::count_state`](crate::PassContext::count_state)): the built-in ones do.
+    pub bind_groups: u32,
+    /// Vertex and index buffers set by the same passes.
+    pub buffers: u32,
     /// Bytes uploaded to the GPU (assets and per-frame data).
     pub upload_bytes: u64,
     /// Bytes of the per-frame ring used.
@@ -231,6 +236,16 @@ pub enum RenderWarning {
     CommandsDropped {
         /// How many.
         count: usize,
+    },
+    /// Objects are not drawn, or a view, because each breaks a rule or a limit. The rest of the
+    /// frame is complete.
+    ContentSkipped {
+        /// What they are.
+        kind: &'static str,
+        /// How many.
+        count: u32,
+        /// Why; of several reasons, the first one.
+        error: crate::RenderError,
     },
     /// A feature's own degradation.
     Feature {

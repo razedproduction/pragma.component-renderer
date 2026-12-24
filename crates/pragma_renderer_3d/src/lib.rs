@@ -63,11 +63,18 @@ use pragma_renderer_core::ShaderPackage;
 
 mod debug;
 mod forward;
+mod material;
+mod object;
 mod outline;
 mod scene;
+#[cfg(test)]
+#[path = "../../pragma_renderer_core/tests/support/spirv.rs"]
+#[allow(clippy::arithmetic_side_effects)]
+mod spirv;
 
 pub use debug::{DebugCommands, DebugDraw, DebugLines, DebugShape, Grid};
-pub use forward::{OBJECT_RECORD_SIZE, Scene3d, object_record};
+pub use forward::Scene3d;
+pub use object::DrawObject;
 pub use outline::{
     MAX_OUTLINE_WIDTH, OUTLINE_GROUPS, Outline, OutlineCommand, OutlineCommands, SelectionOutline,
 };

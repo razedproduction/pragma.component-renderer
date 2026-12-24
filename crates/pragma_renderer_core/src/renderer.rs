@@ -28,6 +28,7 @@ use crate::graph::{
     RenderGraph, Res, RingBindings, TextureDesc, pass_label,
 };
 use crate::pick::{InFlightPick, ObjectTable, QueuedPick};
+use crate::spatial::{Spatial, SpatialCommand};
 use crate::view::view_uniform;
 use crate::{
     Assets, BindLayouts, Criticality, ExtractContext, FrameInput, FrameOutcome, FrameReport,
@@ -385,6 +386,9 @@ pub struct Renderer {
     layouts: BindLayouts,
     frames: u64,
     objects: ObjectTable,
+    /// The resident objects of every feature.
+    residents: crate::ResidentBuffer,
+    spatial: Spatial,
     /// Picks waiting for the next frame that renders.
     picks: Vec<QueuedPick>,
     /// Picks whose texel is being read back.
@@ -732,10 +736,17 @@ impl Renderer {
         let alignment = limits
             .min_uniform_buffer_offset_alignment
             .max(limits.min_storage_buffer_offset_alignment);
-        let ring = Ring::new(alignment, limits.max_buffer_size);
+        let ring = Ring::new(alignment, limits);
+        let mut residents = crate::ResidentBuffer::new("pragma objects", crate::OBJECT_SIZE)?;
+        let objects = residents.sync(&mut device, 0, |_, _| {})?;
         let mut ring_slots = Vec::new();
         for _ in 0..device.frames_in_flight() {
-            ring_slots.push(RingSlot::new(&mut device, &layouts, desc.ring_size)?);
+            ring_slots.push(RingSlot::new(
+                &mut device,
+                &layouts,
+                objects.buffer,
+                desc.ring_size,
+            )?);
         }
         let mut renderer = Self {
             recording: None,
@@ -775,6 +786,8 @@ impl Renderer {
             layouts,
             frames: 0,
             objects: ObjectTable::default(),
+            residents,
+            spatial: Spatial::default(),
             picks: Vec::new(),
             in_flight: Vec::new(),
             screenshot: None,
@@ -955,6 +968,8 @@ impl Renderer {
         next.settings = std::mem::take(&mut self.settings);
         next.sink = self.sink.take();
         next.frames = self.frames;
+        next.objects = std::mem::take(&mut self.objects);
+        next.spatial = std::mem::take(&mut self.spatial);
         next.next_pick = self.next_pick;
         next.picks
             .extend(self.in_flight.drain(..).map(|read| read.pick));
@@ -962,6 +977,7 @@ impl Renderer {
         if self.screenshot.is_some() {
             next.screenshot = Some(Screenshot::Failed(RhiError::DeviceLost.into()));
         }
+        next.residents.adopt(&mut self.residents, next.epoch);
         *self = next;
         Ok(())
     }
@@ -1531,9 +1547,9 @@ impl Renderer {
                         readback,
                     });
                 }
-                // The device reads only so many at a time (each takes a memory allocation of its
-                // own on native Vulkan): the next frame, once some of these are done.
-                Some(Err(RhiError::LimitExceeded { .. } | RhiError::OutOfMemory { .. }))
+                // The device has no more allocations for reads: the next frame, once some of
+                // these are done.
+                Some(Err(RhiError::LimitExceeded { .. }))
                     if !self.in_flight.is_empty() && self.picks.try_reserve(1).is_ok() =>
                 {
                     self.picks.push(*pick);
@@ -1744,7 +1760,7 @@ impl Renderer {
         }
         drop(graph_scope);
         let recording = Scope::new(&self.sink, "record");
-        match self.record(pool, frame, input, &mut compiled)? {
+        match self.record(pool, frame, input, &mut compiled, &mut report.counters)? {
             Ok(()) => {}
             Err(failure) => {
                 self.fail_feature(failure, report)?;
@@ -1913,6 +1929,7 @@ impl Renderer {
             capture.str("asset completions");
             capture.u64(input.ready_assets());
         }
+        self.extract_spatial(report);
         let commands: Vec<AssetCommand> = self.pending.drain::<AssetCommand>().collect();
         for command in commands {
             self.assets
@@ -1979,6 +1996,105 @@ impl Renderer {
         Ok(())
     }
 
+    /// The commands of spatial frames, before the features place objects in them.
+    fn extract_spatial(&mut self, report: &mut FrameReport) {
+        let (mut stale, mut bad, mut any) = (0u32, None::<(u32, RenderError)>, false);
+        for command in self.pending.drain::<SpatialCommand>() {
+            any = true;
+            match command {
+                SpatialCommand::Set(id, frame) => {
+                    if let Err(error) = self.spatial.set(id, frame) {
+                        let (count, _) = bad.get_or_insert((0, error));
+                        *count = count.saturating_add(1);
+                    }
+                }
+                SpatialCommand::Remove(id) => {
+                    if self.spatial.remove(id) {
+                        self.ids.release(id);
+                    } else {
+                        stale = stale.saturating_add(1);
+                    }
+                }
+            }
+        }
+        if any {
+            self.spatial.settle();
+        }
+        if stale > 0 {
+            report.warn(RenderWarning::StaleId {
+                kind: "spatial frame",
+                count: stale,
+            });
+        }
+        if let Some((count, error)) = bad {
+            report.warn(RenderWarning::ContentSkipped {
+                kind: "spatial frame",
+                count,
+                error,
+            });
+        }
+    }
+
+    /// Every view's table of cells and its uniform, into the ring.
+    fn write_views(
+        &mut self,
+        input: &FrameInput,
+        report: &mut FrameReport,
+    ) -> Result<(), RenderError> {
+        self.view_offsets.clear();
+        let mut dropped = None::<(u32, RenderError)>;
+        for view in &mut self.views {
+            let size = u32::try_from(self.spatial.table_size()).unwrap_or(u32::MAX);
+            let table = match self.ring.alloc(size, RingUse::Table) {
+                Ok((alloc, bytes)) => {
+                    self.spatial.write_table(view, bytes);
+                    // In elements of 16 bytes.
+                    alloc.offset / 16
+                }
+                Err(error) => {
+                    view.dropped = true;
+                    let (count, _) = dropped.get_or_insert((0, error));
+                    *count = count.saturating_add(1);
+                    0
+                }
+            };
+            let bytes = view_uniform(view, input, table);
+            let alloc = self.ring.write(&bytes, RingUse::Uniform)?;
+            self.view_offsets.push(alloc.offset);
+        }
+        if let Some((count, error)) = dropped {
+            report.warn(RenderWarning::ContentSkipped {
+                kind: "view",
+                count,
+                error,
+            });
+        }
+        Ok(())
+    }
+
+    /// Uploads the changed objects; a grown buffer goes into every ring slot's groups.
+    fn sync_objects(
+        &mut self,
+        report: &mut FrameReport,
+        capture: &mut Fnv,
+    ) -> Result<(), RenderError> {
+        let done = self
+            .residents
+            .sync(&mut self.device, self.epoch, |at, bytes| {
+                capture.u64(at);
+                capture.bytes(bytes);
+            })?;
+        for slot in &mut self.ring_slots {
+            slot.use_objects(&mut self.device, &self.layouts, done.buffer)?;
+        }
+        if let Some(old) = done.replaced {
+            self.device.destroy_buffer(old)?;
+        }
+        let counters = &mut report.counters;
+        counters.upload_bytes = counters.upload_bytes.saturating_add(done.uploaded);
+        Ok(())
+    }
+
     /// Stage 2: features prepare, views are resolved, the ring goes to the GPU.
     fn prepare(
         &mut self,
@@ -2030,6 +2146,8 @@ impl Renderer {
                     views: &mut self.views,
                     targets: &self.targets,
                     objects: &mut self.objects,
+                    residents: &mut self.residents,
+                    spatial: &mut self.spatial,
                     report,
                     capture,
                     feature: slot.name,
@@ -2049,13 +2167,8 @@ impl Renderer {
                 )?;
             }
         }
-        // The views' uniforms (group 0).
-        self.view_offsets.clear();
-        for view in &self.views {
-            let bytes = view_uniform(view, input);
-            let alloc = self.ring.write(&bytes, RingUse::Uniform)?;
-            self.view_offsets.push(alloc.offset);
-        }
+        self.write_views(input, report)?;
+        self.sync_objects(report, capture)?;
         report.counters.views = u32::try_from(self.views.len()).unwrap_or(u32::MAX);
         // The ring to the GPU.
         let slot = self
@@ -2293,7 +2406,7 @@ impl Renderer {
             let mut views: Vec<&ViewDesc> = self
                 .views
                 .iter()
-                .filter(|view| view.target() == frame_target.target)
+                .filter(|view| view.target() == frame_target.target && !view.dropped)
                 .collect();
             views.sort_by_key(|view| (view.order(), view.index()));
             for view in views {
@@ -2470,6 +2583,7 @@ impl Renderer {
         frame: FrameInfo,
         input: &FrameInput,
         compiled: &mut Compiled,
+        counters: &mut crate::FrameCounters,
     ) -> Result<Result<(), FeatureFailure>, RenderError> {
         let graph = &mut compiled.graph;
         let now = self.frames;
@@ -2488,6 +2602,7 @@ impl Renderer {
             buffer: ring_slot.buffer,
             view_group: ring_slot.view_group,
             draw_group: ring_slot.draw_group,
+            instance_group: ring_slot.instance_group,
         };
         let resources = &mut compiled.resources;
         if resources.is_empty() {
@@ -2502,6 +2617,7 @@ impl Renderer {
                 textures: vec![None; builder.textures.len()],
                 buffers: vec![None; builder.buffers.len()],
                 bindings: vec![Vec::new(); graph.order_indices().len()],
+                state: Default::default(),
                 failure: Default::default(),
             });
         }
@@ -2600,6 +2716,8 @@ impl Renderer {
             .record_into(pool, resources, &mut compiled.recorded);
         let data = resources.get_mut::<RecordingFrame>().ok_or_else(missing)?;
         data.sink = None;
+        counters.bind_groups = std::mem::take(data.state.bind_groups.get_mut());
+        counters.buffers = std::mem::take(data.state.buffers.get_mut());
         self.table = std::mem::take(&mut data.table);
         self.views = std::mem::take(&mut data.views);
         self.view_offsets = std::mem::take(&mut data.offsets);
@@ -3124,6 +3242,7 @@ struct RecordingFrame {
     buffers: Vec<Option<Buffer>>,
     bindings: Vec<Vec<BindGroup>>,
     ring: RingBindings,
+    state: crate::graph::StateCounters,
     failure: std::sync::Mutex<Option<(usize, RenderError)>>,
 }
 
@@ -3155,6 +3274,7 @@ impl RecordingFrame {
                 .get(slot)
                 .ok_or(RenderError::invalid("graph", "missing bindings"))?,
             ring: self.ring,
+            state: &self.state,
         };
         record_pass(pass, &ctx, &self.textures, encoder)
     }

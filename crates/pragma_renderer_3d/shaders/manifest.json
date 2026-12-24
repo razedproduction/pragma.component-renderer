@@ -21,7 +21,7 @@
     {
       "name": "pragma::draw3d",
       "path": "pragma/draw3d.slang",
-      "sha256": "448ad3f345c49dc0a4e73333427cd9edc8bfbcdc25ef8c44423b7a12b77cfe91"
+      "sha256": "34a80ff19225fab4891b522a4bbe99ecf7c73a93dca83f32e6fdb54270557497"
     },
     {
       "name": "pragma::fullscreen",
@@ -59,12 +59,12 @@
     },
     {
       "name": "pragma::view",
-      "sha256": "b6278f2ca347c9afbbd6acf61a034ede3e664c93e8723162013cf69b46e672f2"
+      "sha256": "b0e16209d4ee88815b56ad7128a0d47cda3acdec86f5f0d0829be471f2eb50cf"
     },
     {
       "name": "pragma::wire",
       "path": "pragma/wire.slang",
-      "sha256": "72ac3f1e86fa6c75b0e637ffa346b139e0ea518238d00f8c0b906d2bd2ba9b8a"
+      "sha256": "ae6c193e636d6126c8d55e57505778ae60bae5376b58873b415e4bd70d1b84db"
     }
   ],
   "variants": [
@@ -80,7 +80,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.debug_lines.spv",
-      "sha256": "2db3daa68dfb9207b2f0e31dc63287ab1630bc1b59e5fbe1a2d3c99067261e76"
+      "sha256": "f3cc9418e5fe514f241456565f65be70eaab3ec7e4deddc8a5e03890101a5e49"
     },
     {
       "root": "pragma::grid",
@@ -95,7 +95,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.grid.spv",
-      "sha256": "bf872ef7be03dd5e9b77589246d8428c0a8a56554b950fb08d1eb2aff9d10cc6"
+      "sha256": "922382b58314f0c452892789b571140de3bb6066c36149f359beebad58ce0211"
     },
     {
       "root": "pragma::lit",
@@ -117,7 +117,7 @@
         "fragment fs_ids"
       ],
       "file": "compiled/pragma.lit.spv",
-      "sha256": "a2db5bd61d76951fd0f97097d7b4fa6bfbe2a42d177ecc3c1b57269dde122411"
+      "sha256": "d04dcb5cb35066ffe682e49c75c47631572ee87a7ff3609b8419bbaac6da1897"
     },
     {
       "root": "pragma::object_id_view",
@@ -132,7 +132,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.object_id_view.spv",
-      "sha256": "9c347b39c7aaf9b951d65adef380caafe739664ee7fffc8b163fb76413d2223f"
+      "sha256": "0d3f4f9e73a3e8e73712a9e8687251028f8e0cd53fd718015a1c116c3b50385a"
     },
     {
       "root": "pragma::outline",
@@ -147,7 +147,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.outline.spv",
-      "sha256": "c963ace6efde468210ed7761558f420d97731fed585c9a516522f67b9743986c"
+      "sha256": "24d7df877947f802995e016d3fb0bde319f33f99721f3769a595248c48d066fe"
     },
     {
       "root": "pragma::sky",
@@ -164,7 +164,7 @@
         "fragment fs_ids"
       ],
       "file": "compiled/pragma.sky.spv",
-      "sha256": "ba2339df3485eab90c7fc485a805de22da6e60657c57dd7041af0012b0ce8040"
+      "sha256": "7e650fc412ec121918c3364002af71b39aa130c2fb050d6cd2d9415714d8ae67"
     },
     {
       "root": "pragma::wire",
@@ -179,7 +179,7 @@
         "fragment wire"
       ],
       "file": "compiled/pragma.wire.spv",
-      "sha256": "3f91f00024800276b30b692f4b802c731fdfbb63baf7b2e823e1c0dcb3832d89"
+      "sha256": "00161ad8f6b1c5a9c45d461c00ccf68a1aca0ef4acbd71b4237f4a56fd35a378"
     }
   ]
 }

@@ -19,18 +19,18 @@
 mod adapter;
 
 use std::error::Error;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use adapter::Choice;
 use pragma_renderer::core::{
-    ColorLoad, Criticality, DepthLoad, ExtractContext, FrameInput, GpuMesh, InitContext,
+    ColorLoad, Criticality, DepthLoad, DrawState, ExtractContext, FrameInput, GpuMesh, InitContext,
     LargeTransform, LinearRgba, MaterialDesc, MeshData, PrepareContext, RenderError, RenderFeature,
-    RenderGraphBuilder, RenderTarget, Renderer, RendererDescriptor, RingAlloc, RingUse,
-    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, ShaderDef, ShaderPackage,
-    SurfaceDesc, ViewDesc, ViewIndex,
+    RenderGraphBuilder, RenderTarget, Renderer, RendererDescriptor, SCENE_COLOR_FORMAT,
+    SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, ShaderDef, ShaderPackage, SurfaceDesc, ViewDesc,
 };
-use pragma_renderer::d3::{Camera, MeshInstance, Scene3d, Scene3dCommands, object_record};
+use pragma_renderer::d3::{Camera, DrawObject, MeshInstance, Scene3d, Scene3dCommands};
 use pragma_renderer::pragma_math::{DVec3, Quat};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::{
@@ -50,18 +50,25 @@ const SIZE: u32 = 256;
 /// The command of the feature: draw this instance as a hologram in the next frames.
 struct Show(MeshInstance);
 
-/// What a pass needs of one hologram in one view.
-#[derive(Clone, Copy)]
+/// A hologram and its place in the renderer's resident objects.
+struct Hologram {
+    instance: MeshInstance,
+    object: DrawObject,
+    /// The revision of the mesh that `object` was written with.
+    mesh: Option<u64>,
+}
+
+/// What a pass needs of one hologram.
+#[derive(Clone)]
 struct Draw {
-    view: ViewIndex,
     mesh: GpuMesh,
-    record: RingAlloc,
+    instances: Range<u32>,
 }
 
 /// Additive holograms over the opaque scene.
 struct Holograms {
     scanlines: bool,
-    shown: Vec<MeshInstance>,
+    shown: Vec<Hologram>,
     startup: Option<RenderPipeline>,
     /// The pipeline of this frame: a reload may have replaced the one of the start.
     pipeline: Option<RenderPipeline>,
@@ -169,45 +176,44 @@ impl RenderFeature for Holograms {
     }
 
     fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
-        self.shown.extend(cx.commands::<Show>().map(|show| show.0));
+        self.shown
+            .extend(cx.commands::<Show>().map(|show| Hologram {
+                instance: show.0,
+                object: DrawObject::new(),
+                mesh: None,
+            }));
         Ok(())
     }
 
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         self.pipeline = self.startup.map(|p| cx.current_pipeline(p));
         self.draws.clear();
-        for view in 0..cx.views().len() {
-            for instance in &self.shown {
-                let Some(mesh) = cx.assets().mesh(instance.mesh).copied() else {
-                    continue; // Not uploaded yet.
-                };
-                if !mesh.compact {
-                    continue; // The pipeline takes compact vertices only.
-                }
-                let object = cx.object_index(instance.object);
-                let Some(view) = cx.views().get(view) else {
-                    continue;
-                };
-                let (view, origin) = (view.index(), view.origin());
-                let record = object_record(instance, &mesh, origin, object)?;
-                let record = cx.ring().write(&record, RingUse::Draw)?;
-                self.draws.push(Draw { view, mesh, record });
+        for hologram in &mut self.shown {
+            let Some(mesh) = cx.assets().mesh(hologram.instance.mesh).copied() else {
+                continue; // Not uploaded yet.
+            };
+            if !mesh.compact {
+                continue; // The pipeline takes compact vertices only.
+            }
+            // Once: neither a new frame nor a moving camera changes the object.
+            if hologram.mesh != Some(mesh.revision) {
+                hologram.object.update(cx, &hologram.instance, &mesh, 0)?;
+                hologram.mesh = Some(mesh.revision);
+            }
+            if let Some(slot) = hologram.object.slot() {
+                let instances = cx.ring().list_objects(&[slot])?;
+                self.draws.push(Draw { mesh, instances });
             }
         }
         Ok(())
     }
 
-    fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError> {
+    fn build(&self, graph: &mut RenderGraphBuilder, _view: &ViewDesc) -> Result<(), RenderError> {
         let (Some(pipeline), Some(unused)) = (self.pipeline, self.unused) else {
             return Ok(());
         };
-        let index = view.index();
-        let draws: Vec<Draw> = self
-            .draws
-            .iter()
-            .filter(|draw| draw.view == index)
-            .copied()
-            .collect();
+        // Every view draws the same objects; the renderer knows where they are in each.
+        let draws = self.draws.clone();
         let color = graph.slot::<SceneColor>()?;
         let depth = graph.slot::<SceneDepth>()?;
         let mut pass = graph.raster_pass("holograms");
@@ -215,25 +221,18 @@ impl RenderFeature for Holograms {
         let depth = pass.write_depth(depth, DepthLoad::Load);
         pass.record(move |ctx, rp| {
             let (group, offset) = ctx.view_bind_group();
-            rp.set_pipeline(pipeline);
-            rp.set_bind_group(0, group, &[offset]);
-            rp.set_bind_group(1, unused, &[]);
-            rp.set_bind_group(2, unused, &[]);
-            for Draw { mesh, record, .. } in &draws {
-                rp.set_bind_group(3, ctx.draw_bind_group(), &[record.offset]);
-                rp.set_vertex_buffer(
-                    0,
-                    mesh.vertices,
-                    mesh.vertex_offset,
-                    Some(mesh.vertex_bytes),
-                );
-                rp.set_index_buffer(
-                    mesh.indices,
-                    mesh.index_format,
-                    mesh.index_offset,
-                    Some(mesh.index_bytes),
-                );
-                rp.draw_indexed(0..mesh.index_count, 0, 0..1);
+            // Sets only what the draw before has not set: meshes share pages.
+            let mut state = DrawState::new(ctx);
+            state.pipeline(rp, pipeline);
+            state.bind_group(rp, 0, group, &[offset]);
+            state.bind_group(rp, 1, unused, &[]);
+            state.bind_group(rp, 2, unused, &[]);
+            // One group for all draws: they find their objects by their first instance.
+            state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
+            for Draw { mesh, instances } in &draws {
+                state.vertex_buffer(rp, mesh.vertices, 0, None);
+                state.index_buffer(rp, mesh.indices, mesh.index_format, 0, None);
+                rp.draw_indexed(mesh.index_range(), mesh.base_vertex, instances.clone());
             }
             Ok(())
         });

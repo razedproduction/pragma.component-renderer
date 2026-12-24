@@ -1,67 +1,102 @@
 /// Access to object, material and mesh data in the 3D pass: the only module that knows how the
 /// renderer lays them out (DECISIONS.md #66).
 ///
-/// The layout will change (spatial frames, one storage buffer per material type). A shader that
-/// goes through these functions compiles again unchanged when it does; the bindings, `Record` and
-/// `MaterialData` are private to this file. The public part is the stable interface
-/// (docs/shaders.md).
+/// The layout may change: a shader that goes through these functions compiles again unchanged when
+/// it does; the bindings and the structs without `public` are private to this file. The public
+/// part is the stable interface (docs/shaders.md).
 module pragma_draw3d;
 
-// ---- Objects: group 3, two matrix-sized records per instance, then tightly packed joints. ----
+import pragma.view;
 
-// First record: the camera-relative model matrix. Its last row is implicit, so those lanes carry
-// the low corner of the local bounds and 1 for a compact mesh. Second record: the normal matrix,
-// the high corner in the same lanes, and in the last column the object index, the first joint and
-// the material's id. `write_instance` in `forward.rs` is the Rust side.
-struct Record
+// ---- Objects: group 3 (DECISIONS.md #73, #74). ----
+
+// A slot of the resident objects. The last row of an affine matrix is implicit, so those lanes
+// carry other things. `write_object` in `object.rs` is the Rust side.
+struct ObjectData
 {
-    column_major float4x4 m;
+    // The model matrix inside the object's cell; the low corner of the local bounds, and 1 for a
+    // compact mesh.
+    column_major float4x4 model;
+    // The columns of the normal matrix; the high corner.
+    float4 normal_x;
+    float4 normal_y;
+    float4 normal_z;
+    // The object index, the first joint, the material and the cell.
+    uint4 refs;
 };
 
-[[vk::binding(0, 3)]] StructuredBuffer<Record> records;
+// The slots of the draws, by instance.
+[[vk::binding(0, 3)]] StructuredBuffer<uint> object_list;
+[[vk::binding(1, 3)]] StructuredBuffer<ObjectData> objects;
+// The frame's ring. Per view and cell: the rows of its rotation into the world, and in the last
+// lanes its place relative to the camera before that rotation. Per joint: four columns.
+[[vk::binding(2, 3)]] StructuredBuffer<float4> frame_data;
 
-float4x4 model_record(uint instance)
+ObjectData object_data(uint instance)
 {
-    return records[2u * instance].m;
+    return objects[object_list[instance]];
 }
 
-float4x4 normal_record(uint instance)
+// Turns a direction from the object's cell into the world's orientation.
+float3 cell_direction(uint cell, float3 v)
 {
-    return records[2u * instance + 1u].m;
+    uint row = view.cell_table + 3u * cell;
+    return float3(dot(frame_data[row].xyz, v), dot(frame_data[row + 1u].xyz, v),
+        dot(frame_data[row + 2u].xyz, v));
 }
 
 /// What a fragment shader needs to find its object and material. Pass it on as the **last** field
 /// of the vertex output: it may grow. Read it through the functions below only.
 public struct ObjectRef
 {
-    internal nointerpolation uint object;
+    // The object index and the material.
+    internal nointerpolation uint2 refs;
 };
 
 /// The object and material of an instance; `instance` is `SV_VulkanInstanceID` everywhere here.
 public ObjectRef object_ref(uint instance)
 {
     ObjectRef o;
-    o.object = asuint(normal_record(instance)[0][3]);
+    o.refs = object_data(instance).refs.xz;
     return o;
 }
 
 /// The value for the view's object-id target; 0 is no object (DECISIONS.md #36, #57).
 public uint object_id(ObjectRef o)
 {
-    return o.object;
+    return o.refs.x;
+}
+
+/// The material that the object was written with: an index into the storage buffer of its material
+/// type. `load_material` uses it for the renderer's own; a feature with other materials binds its
+/// buffer as group 2 and gives the index to `DrawObject::update`.
+public uint object_material(ObjectRef o)
+{
+    return o.refs.y;
 }
 
 /// The camera-relative position of a point in the mesh's space, as the vertex input has it. Pass
 /// it through `clip_position` of `pragma.view`: passes that do agree in depth to the bit.
 public float3 object_position(uint instance, float3 position)
 {
-    return mul(model_record(instance), float4(position, 1.0)).xyz;
+    ObjectData o = object_data(instance);
+    uint row = view.cell_table + 3u * o.refs.w;
+    // From the camera to the cell, in the cell's orientation. The two large terms first: near the
+    // camera they cancel without an error.
+    float3 cell = float3(frame_data[row].w, frame_data[row + 1u].w, frame_data[row + 2u].w);
+    float4x4 m = o.model;
+    m[0][3] += cell.x;
+    m[1][3] += cell.y;
+    m[2][3] += cell.z;
+    return cell_direction(o.refs.w, mul(m, float4(position, 1.0)).xyz);
 }
 
 /// The direction of a mesh-space normal. Not normalized.
 public float3 object_normal(uint instance, float3 normal)
 {
-    return mul((float3x3)normal_record(instance), normal);
+    ObjectData o = object_data(instance);
+    return cell_direction(o.refs.w, o.normal_x.xyz * normal.x + o.normal_y.xyz * normal.y
+        + o.normal_z.xyz * normal.z);
 }
 
 /// Decodes the octahedral normal of a vertex.
@@ -72,27 +107,30 @@ public float3 vertex_normal(float2 encoded)
     return normalize(float3(select(z < 0.0, folded, encoded), z));
 }
 
-// The first joint of an instance in `records`; 0 without a skin.
-uint first_joint(uint instance)
+// A joint's matrix; `joint` counts from the start of the ring, 0 is none.
+float4x4 joint_matrix(uint joint)
 {
-    return asuint(normal_record(instance)[1][3]);
+    uint column = 4u * joint;
+    return transpose(float4x4(frame_data[column], frame_data[column + 1u],
+        frame_data[column + 2u], frame_data[column + 3u]));
 }
 
 /// The position of a compact skinned vertex in the mesh's space: 0..1 within the local bounds.
 /// Without a skin the model matrix already contains this step.
 public float3 unpack_position(uint instance, float3 packed)
 {
-    float3 lo = model_record(instance)[3].xyz;
-    float3 hi = normal_record(instance)[3].xyz;
+    ObjectData o = object_data(instance);
+    float3 lo = o.model[3].xyz;
+    float3 hi = float3(o.normal_x.w, o.normal_y.w, o.normal_z.w);
     return lo + packed * (hi - lo);
 }
 
 /// The blended joint matrix of a skinned vertex.
 public float4x4 skin_matrix(uint instance, uint4 joints, float4 weights)
 {
-    uint base = first_joint(instance);
-    return records[base + joints.x].m * weights.x + records[base + joints.y].m * weights.y
-        + records[base + joints.z].m * weights.z + records[base + joints.w].m * weights.w;
+    uint base = object_data(instance).refs.y;
+    return joint_matrix(base + joints.x) * weights.x + joint_matrix(base + joints.y) * weights.y
+        + joint_matrix(base + joints.z) * weights.z + joint_matrix(base + joints.w) * weights.w;
 }
 
 /// A mesh-space position moved by its joints.
@@ -121,9 +159,9 @@ public float3 skin_normal(float4x4 skin, float3 normal)
     return normalize(n);
 }
 
-// ---- Materials: group 2. ----
+// ---- Materials: group 2 (DECISIONS.md #75). ----
 
-// `material_uniform` in `forward.rs` is the Rust side.
+// `material_bytes` in `material.rs` is the Rust side.
 struct MaterialData
 {
     float4 base_color;
@@ -132,7 +170,8 @@ struct MaterialData
     float4 params;
 };
 
-[[vk::binding(0, 2)]] ConstantBuffer<MaterialData> material_data;
+// Every material of the type; the textures are those of one set.
+[[vk::binding(0, 2)]] StructuredBuffer<MaterialData> materials;
 [[vk::binding(1, 2)]] Texture2D<float4> base_color_texture;
 [[vk::binding(2, 2)]] SamplerState base_color_sampler;
 
@@ -154,34 +193,37 @@ public struct Material
 /// call it outside of branches.
 public Material load_material(ObjectRef o, float2 uv)
 {
+    MaterialData d = materials[object_material(o)];
     Material m;
-    m.base_color = material_data.base_color * base_color_texture.Sample(base_color_sampler, uv);
-    m.emissive = material_data.emissive.rgb;
-    m.metallic = clamp(material_data.params.x, 0.0, 1.0);
-    m.roughness = clamp(material_data.params.y, 0.045, 1.0);
-    m.unlit = material_data.params.z > 0.5;
+    m.base_color = d.base_color * base_color_texture.Sample(base_color_sampler, uv);
+    m.emissive = d.emissive.rgb;
+    m.metallic = clamp(d.params.x, 0.0, 1.0);
+    m.roughness = clamp(d.params.y, 0.045, 1.0);
+    m.unlit = d.params.z > 0.5;
     return m;
 }
 
 // ---- Mesh data without vertex input: group 2, only bound for the wireframe. ----
 
+// The page of the mesh, and in x its first vertex there.
 [[vk::binding(3, 2)]] StructuredBuffer<uint> mesh_vertices;
-[[vk::binding(4, 2)]] StructuredBuffer<uint> mesh_indices;
+[[vk::binding(4, 2)]] ConstantBuffer<uint4> mesh_place;
 
 float2 unorm2x16(uint word)
 {
     return unpackUnorm2x16ToFloat(word);
 }
 
-/// The camera-relative position of a corner of a non-indexed draw, read from the mesh's buffers:
-/// shared vertices get distinct corners. `corner` is `SV_VulkanVertexID`.
-public float3 pull_position(uint instance, uint corner)
+/// The camera-relative position of a vertex read from the mesh's buffer. A non-indexed draw that
+/// gets the mesh's indices as a vertex attribute has distinct corners where triangles share one.
+public float3 pull_position(uint instance, uint vertex)
 {
-    bool skinned = first_joint(instance) != 0u;
-    bool compact = model_record(instance)[3][3] == 1.0;
+    ObjectData o = object_data(instance);
+    bool skinned = o.refs.y != 0u;
+    bool compact = o.model[3][3] == 1.0;
     // Words of a vertex: position, normal and uv, then joints and weights.
     uint words = compact ? 5u : 7u;
-    uint i = mesh_indices[corner] * (words + (skinned ? 3u : 0u));
+    uint i = (mesh_place.x + vertex) * (words + (skinned ? 3u : 0u));
     float3 p;
     if (compact)
     {

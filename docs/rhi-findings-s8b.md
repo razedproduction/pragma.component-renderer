@@ -1,19 +1,20 @@
 # RHI findings of stage S8b
 
 For `pragma.component-rhi`, seen at `6398c77` on lavapipe (llvmpipe, LLVM 20.1.2). Nothing was
-changed there. The program below depends on `pragma_rhi` alone (features `native` and `wgpu`) and
+changed there. **All six are fixed in stage S11** (`9deafd4`, which the renderer uses since S8c); the
+last column says how. The program below depends on `pragma_rhi` alone (features `native` and `wgpu`) and
 runs from the root of this repository, for the SPIR-V file it reads.
 
-| # | Finding | Kind | Effect here |
-|---|---|---|---|
-| 1 | On native, `Device::compile_render_pipeline` compiles on the **calling thread**: `vkCreateGraphicsPipelines` runs in `backend::render_job`, before anything reaches the executor. The documentation says "compiles it on `executor`'s blocking pool, off the frame thread" | bug | A prewarm or hot reload stops the frame thread for as long as the driver compiles: 200 ms for 96 lit pipelines. Not worked around |
-| 2 | A pipeline that is installed after its shader module was destroyed stays in the pipeline cache: the module's `purge` ran before. Both providers. On native the cap of the cache bounds it; on wgpu nothing does | bug | The renderer did this in every hot reload. It now holds the module until the pipelines have arrived, which is right in any case (DECISIONS #71) |
-| 3 | On native each pending `read_texture_async` takes a memory allocation of its own, so about 4095 are possible (`maxMemoryAllocationCount`), then `OutOfMemory { bytes: 256 }` | gap | Picks that are refused are asked again in the next frame. `LimitExceeded`, or a shared readback pool, would say what is wrong |
-| 4 | Null cannot simulate a window that is gone, `Lost` from `configure_surface` (L-33) | gap | That path is tested with a real window only, outside of the repository |
-| 5 | On native `memory_report()` is `None` and `PassTimes` has no CPU part | gap | The churn tests watch the memory of the process; `frame_budget` prints GPU time and its own CPU time |
-| 6 | Every texel load is guarded with a branch (`image_load: ReadZeroSkipWrite` in `admit.rs`). On a GTX 650 `views_pick` takes 9.51 ms of GPU time, 8.09 ms through wgpu, and 8.61 ms with `Restrict`, the same pictures | performance | Outlines, and every later shader that loads many texels |
+| # | Finding | Kind | Effect here | Fixed in S11 |
+|---|---|---|---|---|
+| 1 | On native, `Device::compile_render_pipeline` compiles on the **calling thread**: `vkCreateGraphicsPipelines` runs in `backend::render_job`, before anything reaches the executor. The documentation says "compiles it on `executor`'s blocking pool, off the frame thread" | bug | A prewarm or hot reload stops the frame thread for as long as the driver compiles: 200 ms for 96 lit pipelines. Not worked around | pipelines compile on the executor (RHI #77) |
+| 2 | A pipeline that is installed after its shader module was destroyed stays in the pipeline cache: the module's `purge` ran before. Both providers. On native the cap of the cache bounds it; on wgpu nothing does | bug | The renderer did this in every hot reload. It now holds the module until the pipelines have arrived, which is right in any case (DECISIONS #71) | not cached when a module is gone (RHI #78) |
+| 3 | On native each pending `read_texture_async` takes a memory allocation of its own, so about 4095 are possible (`maxMemoryAllocationCount`), then `OutOfMemory { bytes: 256 }` | gap | Picks that are refused are asked again in the next frame. `LimitExceeded`, or a shared readback pool, would say what is wrong | small readbacks share buffers, and a full table is `LimitExceeded` (RHI #81) |
+| 4 | Null cannot simulate a window that is gone, `Lost` from `configure_surface` (L-33) | gap | That path is tested with a real window only, outside of the repository | `Surface::simulate_window_loss`; tested in `renderer.rs` |
+| 5 | On native `memory_report()` is `None` and `PassTimes` has no CPU part | gap | The churn tests watch the memory of the process; `frame_budget` prints GPU time and its own CPU time | both there; `frame_budget` and the churn test use them |
+| 6 | Every texel load is guarded with a branch (`image_load: ReadZeroSkipWrite` in `admit.rs`). On a GTX 650 `views_pick` takes 9.51 ms of GPU time, 8.09 ms through wgpu, and 8.61 ms with `Restrict`, the same pictures | performance | Outlines, and every later shader that loads many texels | the device checks, else `Restrict` (RHI #79) |
 
-Output:
+Output at `6398c77`:
 
 ```text
 Native 1: calls 57.977393ms, all pipelines after 58.432671ms

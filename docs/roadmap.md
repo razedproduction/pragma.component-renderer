@@ -692,6 +692,275 @@ cargo test --release --workspace --all-features
 
 Also by hand in the engine's window, once it takes this revision: resize, minimize and restore, close.
 
+## S8c — Data and draw path
+
+Third stage: what a frame uploads, binds and draws. The picture stays the same.
+
+- [x] `pragma_rhi` at stage S11 (`9deafd4`), its findings marked as fixed (DECISIONS #72)
+- [x] Objects stay on the device, in spatial frames and cells; a moving camera rewrites a table (#73, #74)
+- [x] One storage buffer of materials, a bind group for each set of textures (#75)
+- [x] One bound ring and `first_instance`: no limit of 512 instances, no group change for each draw
+- [x] `DrawState` sets only what differs; the meshes of a page share its buffers (#76)
+- [x] `frame_budget` measures objects, materials, meshes and views on both providers
+- [x] Where 96 prewarmed pipelines spend their time; the renderer's part is fixed (#77)
+- [x] Pictures, picks and hashes against the baseline and wgpu, on lavapipe
+- [x] Acceptance on the GTX 650 under Windows: pictures, times, validation
+
+### S8c implementation review — 2026-12-24
+
+Range `3df3ef9..` the commit with this record, on `codex/renderer-s8c-data-path`. The review of the whole
+change was the author's own.
+
+| Step | Commit | Decision |
+|---|---|---|
+| New RHI pin | `a895884` | #72 |
+| **Baseline**: the pin and the larger `frame_budget` | `6185623` | |
+| Design | `7ef988a` | #73, #74, #75 |
+| A3: one ring, `first_instance` | `535c3ac` | #74 |
+| W1: objects on the device, frames and cells | `be40225` | #73, #74 |
+| W2: materials in one buffer | `1cc872d` | #75 |
+| A2: equal state is not set again | `e4cf570` | #76 |
+| A4: whole pages, `base_vertex` | `8096ab6` | #76 |
+| Modules wait for the prewarm | `904741f` | #77 |
+
+A3 came first because W1 needs it: a draw's list of objects is found by its first instance.
+
+**Design.** An object's record on the device holds an `f32` transform inside a cell of 1024 m, and the
+index of its cell and material. For each view a table gives every cell's place relative to the camera,
+computed in `f64`. The renderer assigns cells; a program that knows nothing of them stays precise.
+Programs may add frames, nested up to 16 deep, for what moves as a whole. A draw's instances are a
+list of slots in the ring, the layout that GPU culling can write later. Nothing for culling, indirect
+draws or texture arrays was built.
+
+**API impact.** Breaking, with what to do:
+
+| Changed | Do |
+|---|---|
+| `object_record` became `DrawObject` | keep one for each instance, `update` it on a change with the index of its material, `release` it |
+| `MeshInstance` and `Camera` have `frame` | `frame: None` in literals without `..` |
+| Group 3 has three storage buffers | bind `PassContext::instance_bind_group` and draw the range of `Ring::list_objects`; `draw_bind_group` with a dynamic offset stays for small data and indirect draws |
+| Binding 0 of group 2 of a `pragma::lit` pipeline is a read-only storage buffer | change the layout, put `MaterialUniform`s in it |
+| Meshes start at a multiple of their stride | bind the page from 0 and draw `index_range()` with `base_vertex`; or bind from `vertex_offset`, but not as storage |
+| `pull_position` takes the number of a vertex, not of a corner | give a non-indexed draw the mesh's indices as a vertex attribute |
+| The view uniform has 304 bytes | compile shaders again that import `pragma.view` or `pragma.draw3d` |
+| A device needs 4 storage buffers per stage | Vulkan guarantees them |
+| `object_count` is the highest index so far, no longer the number of objects | |
+
+New: `SceneCommands::{add_spatial_frame, update_spatial_frame, remove_spatial_frame}`,
+`ResidentBuffer`, `DrawState`, `RenderError::LimitExceeded`, `RenderWarning::ContentSkipped`,
+`FrameCounters::{bind_groups, buffers}`, `object_material` in the shader. The changelog has all of them.
+
+**Pictures**, lavapipe (LLVM 20.1.2), `pass_images`, `ui_path`, `views_pick --lockstep`,
+`custom_shader` and `shared_device`:
+
+| Compared | Files | Differ | Largest step |
+|---|---:|---:|---:|
+| Baseline and A3 | 378 | 0 | 0 |
+| A3 and W1 | 378 | 72 | 1 of 255 |
+| W1 and each later step | 378 | 0 | 0 |
+| Baseline and the end | 378 | 72 | 1 of 255 |
+| Native and wgpu, at each step | 378 | 0 | 0 |
+| Native and native with minimum limits, one worker (`pass_images`) | 87 | 0 | 0 |
+
+W1 rounds positions in another order: the cell's place and the object's are added in the shader,
+not on the CPU. 38 files of `pass_images`, 5 of `ui_path` and 29 of `views_pick` have pixels one step
+off, 3 to 5 channels in the 1280 by 720 pictures and at most 861 in one small picture of a skinned
+mesh. Object ids are equal, and so are the 176 picks with 134 hits. Capture hashes changed by
+design; they are equal on one and four workers, and so are the pixels. Replays are exact.
+
+**Counts for each frame** on both providers, exact:
+
+| Scene | | Baseline | A3 | W1 | W2 | A2 | A4 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `batches` | bytes | 320 | 320 | 336 | 336 | 336 | 336 |
+| | draws / groups / buffers | 2000 / 4004 / 4000 | 2000 / 2005 / 4000 | 2000 / 2005 / 4000 | 40 / 45 / 80 | 40 / 4 / 80 | 40 / 4 / 3 |
+| `still` | bytes | 128 | 128 | 144 | 144 | 144 | 144 |
+| `moving` | bytes | 640,128 | 640,128 | **1,360** | 1,360 | 1,360 | 1,360 |
+| `crowd` | bytes | 640,128 | 640,128 | 129,360 | 129,360 | 129,360 | 129,360 |
+| `churn` | bytes | 903,744 | 903,744 | 41,616 | 51,920 | 51,920 | 51,920 |
+| these four | draws / groups / buffers | 70 / 144 / 140 | 70 / 75 / 140 | 70 / 75 / 140 | 10 / 15 / 20 | 10 / 4 / 20 | 10 / 4 / 2 |
+| `materials` | bytes | 128,128 | 128,128 | 656 | 656 | 656 | 656 |
+| | draws / groups / buffers | 2000 / 4004 / 4000 | 2000 / 2005 / 4000 | 2000 / 2005 / 4000 | 40 / 45 / 80 | 40 / 7 / 80 | 40 / 7 / 2 |
+| `textures` | bytes | 128,128 | 128,128 | 656 | 656 | 656 | 656 |
+| | draws / groups / buffers | 2000 / 4004 / 4000 | 2000 / 2005 / 4000 | 2000 / 2005 / 4000 | 2000 / 2005 / 4000 | 2000 / 289 / 4000 | 2000 / 289 / **2** |
+| `meshes` | bytes | 128,128 | 128,128 | 656 | 656 | 656 | 656 |
+| | draws / groups / buffers | 500 / 1004 / 1000 | 500 / 505 / 1000 | 500 / 505 / 1000 | 500 / 505 / 1000 | 500 / 4 / 1000 | 500 / 4 / 2 |
+| `views` | bytes | 641,088 | 641,088 | 3,152 | 3,152 | 3,152 | 3,152 |
+| | draws / groups / buffers | 280 / 576 / 560 | 280 / 300 / 560 | 280 / 300 / 560 | 40 / 60 / 80 | 40 / 16 / 80 | 40 / 16 / 8 |
+
+(`these four`: `still`, `moving`, `crowd`, `churn`.) `moving` uploads the view, its time and 48 bytes for each of
+its 25 cells. A test asserts that a camera over still objects uploads nothing else.
+
+**CPU `render()` on native lavapipe**, medians in ms. **Only a hint**: this machine also rasterizes on the CPU, runs
+vary by about 20%, and nothing here says how fast a real GPU is.
+
+| Scene | Baseline | A3 | W1 | W2 | A2 | A4 | Baseline, wgpu | End, wgpu |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `batches` | 6.97 | 5.45 | 4.12 | 0.36 | 0.43 | 0.35 | 6.86 | 0.49 |
+| `still` | 5.40 | 6.20 | 0.52 | 0.39 | 0.43 | 0.41 | 5.85 | 0.44 |
+| `moving` | 5.88 | 6.18 | 0.49 | 0.41 | 0.43 | 0.41 | 25.2 | 0.51 |
+| `crowd` | 5.81 | 6.15 | 1.00 | 1.11 | 1.19 | 1.11 | 25.3 | 1.05 |
+| `churn` | 6.54 | 6.85 | 2.05 | 1.93 | 1.76 | 1.87 | 15.9 | 1.69 |
+| `materials` | 7.17 | 5.05 | 4.21 | 0.37 | 0.32 | 0.24 | 9.18 | 0.32 |
+| `textures` | 7.92 | 4.80 | 3.89 | 4.11 | 3.81 | 1.38 | 9.31 | 1.88 |
+| `meshes` | 2.12 | 1.66 | 1.03 | 0.98 | 0.98 | 0.36 | 5.94 | 0.52 |
+| `views` | 5.37 | 4.53 | 0.95 | 0.58 | 0.55 | 0.51 | 21.2 | 0.68 |
+
+GPU times of lavapipe did not get worse beyond noise in any scene.
+
+**Kept or dropped.** Everything was kept.
+- **A3**: W1 needs it. It also halves the group changes and lifts the limit of 512 instances.
+- **A2**: recording, six alternating runs: `meshes` 0.33-0.36 to 0.28-0.29 ms without overlap; `textures` 1.62-1.93 to
+  1.43-1.65, which overlap a little.
+- **A4**: the same way, `textures` 1.13-1.36 to 0.42-0.53 ms and `meshes` 0.23-0.28 to 0.09-0.11.
+- **Left out of A4**: an alignment to both the stride and the storage offset, which needs up to 1,792 bytes for each mesh.
+
+**Prewarm.** 96 lit pipelines on the calling thread, native lavapipe: 6.5 to 3.9 ms, medians of eight alternating
+runs. The first prewarm had created the shader module again; it is kept now. Most of the rest is the RHI hashing the
+SPIR-V of both stages for every pipeline: finding 1 of [`rhi-findings-s8c.md`](rhi-findings-s8c.md), with
+a program. Finding 2 there records why small passes measure more on native.
+
+**Tests.** New in `data_path.rs`: what a moving camera uploads; objects 1.6e7 m and 1.5e11 m away without jitter;
+frames that turn, move and nest; objects that change frame or cell; frames that are missing, in a circle or removed;
+objects, palettes and transforms over a limit, which fail alone and come back; more than 512 instances with a
+growing and wrapping ring; materials that change in flight; meshes that share a page. A first instance and
+a base vertex above 0 are also checked in the core and shader tests.
+
+**Validation.** Khronos layer with synchronization checks, no message: `ui_path`, `views_pick` (also with
+diagnostics), `pass_images`, `custom_shader`, `shared_device`, `frame_budget`, and the core, shader, churn and
+`data_path` tests, on the last code change.
+
+**Checks run, Linux container.** `fmt`; Clippy with `-D warnings`, all targets and features; Clippy per feature with
+cargo-hack; 206 tests with doctests, 0 failed; 201 without wgpu, and no wgpu in that dependency graph; the core,
+shader and `data_path` tests through wgpu; tests and doctests on 1.88; the ignored `slangc` tests; rustdoc; cargo-deny;
+the audit; `tools/shaders.py check --spirv-val`; every example on Null. All pass. Five tests are ignored by default;
+the three that need `slangc` were run.
+
+**Gaps.**
+- A cell costs 48 bytes for each view in every frame while something is in it, seen or not, until M3 culls cells.
+- Positions are off by up to about 30 µm at the far side of a cell. That is a third of a pixel at 0.1 m from the camera.
+- Light directions, debug lines and the grid are in world space, not in frames.
+- `batches` no longer makes 2,000 draws, as its materials share their textures; `textures` is the scene that does.
+- `materials` and `textures` have 286 materials, not one for each object.
+- The CI workflow has not run: it starts for pull requests and `main` only. `data_path` joined its validated runs.
+
+**Not run in the container:** Windows, WARP, any real GPU.
+
+**Questions for the owner.** The conservative answer was taken for each.
+- Cells have a fixed 1024 m. 256 m would be four times as precise for up to 64 times the cells. Is a third of a pixel at
+  0.1 m from the camera good enough for a first-person game?
+- Frames have no scale. Should they?
+- Light directions and debug lines ignore frames. Should a lamp in a turning ship turn with it by itself?
+
+### S8c acceptance on Windows — 2026-12-24
+
+GTX 650, Windows 10, at `8afb961`. The coordinator reviewed the code and found no error that blocks the stage.
+
+**Pictures**, native: 371 files of `pass_images`, `ui_path` and `views_pick --lockstep`.
+
+| Compared | Differ | Largest step |
+|---|---:|---|
+| Baseline and W1 | 37 | 1 of 255, and one pixel by more |
+| W1 and the end | 0 | 0 |
+| End: native and wgpu, `frame` hashes included | 0 | 0 |
+
+The one pixel is in frame 173 of `views_pick`, on the edge of an object: W1's rounding gives it to what is behind.
+All 176 picks are equal, and so are the hashes on one and four workers.
+
+**Validation and tests.** Synchronization validation has no message for `pass_images`, `views_pick`, `ui_path`,
+`shared_device`, `custom_shader`, `frame_budget`, and the `data_path` and `churn` tests. The workspace tests on native:
+205 passed, 0 failed, 5 ignored.
+
+**Times**, 1280 by 720, medians in ms; two runs, which agree unless a range is given:
+
+| Scene | CPU `render()`: baseline | A3 | W1 | W2 | A2 | A4 | End, wgpu | Frame to frame: baseline | End |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `batches` | 6.46 | 5.7 | 4.3 | 0.22 | 0.20 | **0.17** | 0.28 | 6.4 | **1.58** |
+| `still` | 4.6 | 4.6 | 0.28 | 0.19 | 0.18 | **0.17** | 0.28 | 4.6 | **1.19** |
+| `moving` | 8.3 | 8.3 | 0.28 | 0.19 | 0.18 | **0.17** | 0.28 | 8.3 | **1.16** |
+| `crowd` | 8.6 | 8.6 | 0.69 | 0.72 | 0.71 | **0.71** | 0.86 | 8.7 | **1.18** |
+| `churn` | 6.8 | 6.8 | 1.00 | 0.97 | 0.96 | **0.95** | 1.56 | 6.7 | **1.16** |
+| `materials` | 6.2 | 5.3 | 3.6 | 0.21 | 0.20 | **0.16** | 0.26 | 6.1 | **0.71** |
+| `textures` | 6.6 | 5.8 | 4.1 | 3.6 | 2.7 | **1.09** | 1.21 | 6.6 | **1.07** |
+| `meshes` | 2.55 | 2.4 | 0.86 | 0.87 | 0.72 | **0.26** | 0.41 | 2.5 | **0.71** |
+| `views` | 6.6 | 6.6 | 0.69 | 0.33 | 0.32 | **0.28** | 0.54 | 6.6 | **1.11** |
+| `views_pick` | 0.53 | 0.52 | 0.51 | 0.50 | 0.48 | **0.48** | 0.99 | 8.54 | **8.60** |
+
+A2 and A4 are above the noise here as well, so they stay. Most of these scenes now wait for the GPU. 96 prewarmed
+pipelines: 9.7 to 5.8 ms on the calling thread, all ready after 7.0 instead of 10.7 ms.
+
+**GPU time went up a little where the CPU no longer hides it.** `still`: 0.97 ms at A3, 1.05 at W1, 1.16 at W2.
+`batches`: 1.34, 1.42 and 1.55. `views_pick`: 8.41 to 8.46, all of it at W2. W1 adds the table of cells to each
+vertex; W2 reads the material from a storage buffer for each pixel. wgpu is at 1.10 for `still` at the end. The
+baseline's own GPU times are not comparable: the card lowers its clock while it waits (0.96 to 2.12 ms for the same
+scene). It is far less than what the CPU saves, but it grows with the resolution.
+
+**Left for M3.**
+- Try to pass the material's values from the vertex stage, or to narrow them, and measure at 1920 by 1080.
+- A spatial frame that comes or goes makes every object in any frame be looked at again (`frames_revision`). That
+  costs CPU time only, but it is felt when ships or vehicles spawn often.
+
+**The review's questions, the coordinator's proposals** until the owner decides otherwise: cells stay at 1024 m, and
+what is held close to the camera belongs in a frame of its own; frames get no scale; lamps in frames come with the
+lights of M3.
+
+**Not done:** a real window (resize, minimize, close by hand), for the engine's first use.
+
+### S8c acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. The first part builds every step, the second compares the
+pictures, the third measures; close other programs that draw. A run of `frame_budget` takes under a minute.
+
+```powershell
+git fetch origin codex/renderer-s8c-data-path
+$steps = [ordered]@{
+  base = "6185623"; a3 = "535c3ac"; w1 = "be40225"; w2 = "1cc872d"
+  a2 = "e4cf570"; a4 = "8096ab6"; end = "origin/codex/renderer-s8c-data-path"
+}
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\steps\$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\steps\$s
+}
+
+# Pictures of every step. Against base: at most one step of 8 bits, from w1 on.
+foreach ($s in $steps.Keys) {
+  & target\steps\$s\pass_images.exe --adapter any --out target/passes/$s
+  & target\steps\$s\ui_path.exe --adapter any --out target/ui/$s > target\steps\$s\ui.txt
+  & target\steps\$s\views_pick.exe --adapter any --lockstep --out target/views/$s > target\steps\$s\views.txt
+  python tools/compare_passes.py target/passes/base target/passes/$s --tolerance 1
+}
+# Native against wgpu at the end: equal files and equal `frame` lines.
+& target\steps\end\pass_images.exe --adapter any --provider wgpu --out target/passes/wgpu
+python tools/compare_passes.py target/passes/wgpu target/passes/end
+& target\steps\end\ui_path.exe --adapter any --provider wgpu > target\steps\end\ui.wgpu.txt
+& target\steps\end\views_pick.exe --adapter any --provider wgpu --lockstep > target\steps\end\views.wgpu.txt
+foreach ($n in "ui", "views") {
+  Compare-Object (Select-String ^frame target\steps\end\$n.txt).Line (Select-String ^frame target\steps\end\$n.wgpu.txt).Line
+}
+& target\steps\end\custom_shader.exe --adapter any
+& target\steps\end\shared_device.exe --adapter any
+
+# Times, twice, so that no step always runs on a cold or warm card.
+foreach ($run in 1, 2) { foreach ($s in $steps.Keys) { foreach ($p in "native", "wgpu") {
+  & target\steps\$s\frame_budget.exe --adapter any --provider $p > target\steps\$s\budget.$p.$run.txt
+  & target\steps\$s\views_pick.exe --adapter any --provider $p --budget > target\steps\$s\views.$p.$run.txt
+} } }
+Get-Content target\steps\*\budget.native.1.txt
+
+# With the Vulkan SDK's layer: must end with "no message".
+$b = "$PWD\target\steps\end"
+python tools/validated.py -- $b\pass_images.exe --adapter any --out target/passes/validated
+python tools/validated.py -- $b\views_pick.exe --adapter any --lockstep
+python tools/validated.py -- $b\frame_budget.exe --adapter any --batches 200
+python tools/validated.py -- $b\shared_device.exe --adapter any
+
+# Tests on the GPU.
+$env:PRAGMA_RENDERER_PROVIDER = "native"
+cargo test --release --workspace --all-features
+```
+
 ## M3 — 3D base (0.3.0)
 
 - [ ] Scene: mesh instances, lights, cameras; SoA tables, bounds, render layers

@@ -1,7 +1,7 @@
 /// The frame and view uniform of bind group 0 (DECISIONS.md #17).
 ///
 /// Every position a shader handles is camera-relative: a world position minus the view's origin,
-/// in f32 (DECISIONS.md #29). This module is part of the stable interface (docs/shaders.md).
+/// in f32 (DECISIONS.md #29, #73). This module is part of the stable interface (docs/shaders.md).
 module pragma_view;
 
 /// Written by the renderer for each view; `view_uniform` in `view.rs` is the Rust side.
@@ -22,6 +22,8 @@ public struct View
     public float exposure;
     /// FrameInput's frame index (low 32 bits).
     public uint frame;
+    /// Where the view's table of cells starts in group 3 (`pragma.draw3d` reads it).
+    public uint cell_table;
 };
 
 [[vk::binding(0, 0)]] public ConstantBuffer<View> view;

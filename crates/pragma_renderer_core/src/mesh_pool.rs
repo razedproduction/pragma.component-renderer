@@ -1,4 +1,6 @@
-//! First-fit placement of mesh streams. A page never moves live allocations.
+//! First-fit placement of mesh streams. A page never moves live allocations. Each starts at a
+//! multiple of its stride, so that draws bind the page and find their mesh by the base vertex and
+//! the first index.
 
 use pragma_rhi::{Buffer, BufferDescriptor, BufferUsages, Device};
 
@@ -74,9 +76,8 @@ impl MeshPool {
         if bytes > max {
             return Err(RenderError::invalid("mesh", "stream exceeds page limit"));
         }
-        let alignment = u64::from(limits.min_storage_buffer_offset_alignment).max(4);
         for page in self.0.iter_mut().filter(|p| p.stride == stride) {
-            if let Some(offset) = page.offsets.claim(page.capacity, bytes, alignment)? {
+            if let Some(offset) = page.offsets.claim(page.capacity, bytes, stride)? {
                 return Ok((page.buffer, offset));
             }
         }
@@ -86,7 +87,7 @@ impl MeshPool {
         let capacity = bytes.max((256 * 1024).min(max));
         let mut offsets = Offsets::default();
         offsets
-            .claim(capacity, bytes, alignment)?
+            .claim(capacity, bytes, stride)?
             .ok_or(RenderError::invalid("mesh", "invalid page"))?;
         let binding = if stride == 4 {
             BufferUsages::INDEX
@@ -96,7 +97,8 @@ impl MeshPool {
         let buffer = device.create_buffer(&BufferDescriptor {
             label: Some("mesh page"),
             size: capacity,
-            usage: binding | BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            // The wire view reads indices as a vertex attribute.
+            usage: binding | BufferUsages::VERTEX | BufferUsages::STORAGE | BufferUsages::COPY_DST,
         })?;
         self.0.push(Page {
             buffer,
@@ -121,17 +123,16 @@ mod tests {
 
     proptest! {
         #[test]
-        fn first_fit_matches_byte_map(ops in prop::collection::vec((any::<bool>(),1usize..18,0u32..4),1..200)) {
+        fn first_fit_matches_byte_map(ops in prop::collection::vec((any::<bool>(),1usize..18,1usize..11),1..200)) {
             let mut offsets=Offsets::default();
             let mut occupied=[false;64];
             let mut live=Vec::<std::ops::Range<usize>>::new();
-            for (allocate,bytes,shift) in ops {
+            for (allocate,bytes,alignment) in ops {
                 if !allocate && !live.is_empty() {
                     let range=live.swap_remove(bytes.checked_rem(live.len()).unwrap_or_default());
                     offsets.release(range.start as u64);
                     occupied[range].fill(false);
                 } else {
-                    let alignment=1usize<<shift;
                     let want=occupied.windows(bytes).enumerate().find(|(i,w)| i.is_multiple_of(alignment) && !w.contains(&true)).map(|(i,_)|i);
                     let got=offsets.claim(64,bytes as u64,alignment as u64)?;
                     prop_assert_eq!(got,want.map(|i|i as u64));

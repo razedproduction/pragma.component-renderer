@@ -14,9 +14,9 @@ use pragma_renderer_core::pragma_rhi::{
     TextureViewDescriptor, TextureViewDimension, VertexBufferLayout, VertexState, VertexStepMode,
 };
 use pragma_renderer_core::{
-    ByteWriter, ColorLoad, Criticality, ExtractContext, IdTable, ImageData, InitContext, ObjectId,
-    Output, OverlayTarget, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder,
-    RenderTarget, RingUse, SurfaceId, TextureId, ViewDesc,
+    ByteWriter, ColorLoad, Criticality, DrawState, ExtractContext, IdTable, ImageData, InitContext,
+    ObjectId, Output, OverlayTarget, PrepareContext, RenderError, RenderFeature,
+    RenderGraphBuilder, RenderTarget, RingUse, SurfaceId, TextureId, ViewDesc,
 };
 
 use crate::ui::{
@@ -666,19 +666,18 @@ impl RenderFeature for UiRenderer {
                 .ok_or_else(RenderError::missing_frame_data::<UiFrameData>)?;
             let (width, height) = draws.size;
             rp.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-            rp.set_bind_group(0, empty, &[]);
-            rp.set_bind_group(1, empty, &[]);
-            let mut pipeline = None;
+            let mut state = DrawState::new(ctx);
+            state.bind_group(rp, 0, empty, &[]);
+            state.bind_group(rp, 1, empty, &[]);
             for draw in &draws.draws {
-                if pipeline != Some(draw.pipeline) {
-                    rp.set_pipeline(draw.pipeline);
-                    pipeline = Some(draw.pipeline);
-                }
-                rp.set_bind_group(2, draw.group, &[]);
-                rp.set_bind_group(3, ctx.draw_bind_group(), &[draw.screen]);
-                rp.set_vertex_buffer(0, ctx.ring_buffer(), draw.vertices.0, Some(draw.vertices.1));
-                rp.set_index_buffer(
-                    ctx.ring_buffer(),
+                let ring = ctx.ring_buffer();
+                state.pipeline(rp, draw.pipeline);
+                state.bind_group(rp, 2, draw.group, &[]);
+                state.bind_group(rp, 3, ctx.draw_bind_group(), &[draw.screen]);
+                state.vertex_buffer(rp, ring, draw.vertices.0, Some(draw.vertices.1));
+                state.index_buffer(
+                    rp,
+                    ring,
                     IndexFormat::Uint32,
                     draw.indices.0,
                     Some(draw.indices.1),

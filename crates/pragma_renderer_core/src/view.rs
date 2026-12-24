@@ -2,7 +2,7 @@
 
 use pragma_math::{DMat4, DVec3, Mat4, Quat, Rect};
 
-use crate::{LinearRgba, SurfaceId, TextureId};
+use crate::{LinearRgba, SpatialFrameId, SurfaceId, TextureId};
 
 /// Where a view renders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -54,9 +54,13 @@ pub struct ViewDesc {
     clear: LinearRgba,
     order: i32,
     object_ids: bool,
+    /// Where the camera is, in a spatial frame.
+    place: Option<(SpatialFrameId, DVec3)>,
     // Filled by the renderer.
     index: ViewIndex,
     viewport_px: [u32; 4],
+    /// Not drawn: its cell table did not fit.
+    pub(crate) dropped: bool,
 }
 
 impl ViewDesc {
@@ -79,8 +83,28 @@ impl ViewDesc {
             clear: LinearRgba::BLACK,
             order: 0,
             object_ids: false,
+            place: None,
             index: ViewIndex(0),
             viewport_px: [0; 4],
+            dropped: false,
+        }
+    }
+
+    /// The view of a camera at `position` in `frame`, for full precision however far that frame
+    /// is from the world's origin. [`origin`](Self::origin) and [`rotation`](Self::rotation) stay
+    /// what [`new`](Self::new) got: the same place and orientation in the world
+    /// ([`PrepareContext::frame_pose`](crate::PrepareContext::frame_pose)).
+    #[must_use]
+    pub const fn with_place(mut self, frame: SpatialFrameId, position: DVec3) -> Self {
+        self.place = Some((frame, position));
+        self
+    }
+
+    /// The camera's frame and its position there.
+    pub(crate) fn place(&self) -> (Option<SpatialFrameId>, DVec3) {
+        match self.place {
+            Some((frame, position)) => (Some(frame), position),
+            None => (None, self.origin),
         }
     }
 
@@ -137,7 +161,7 @@ impl ViewDesc {
         self.target
     }
 
-    /// The camera's position: the origin of the camera-relative space.
+    /// The camera's position in the world: the origin of the camera-relative space.
     #[must_use]
     pub const fn origin(&self) -> DVec3 {
         self.origin
@@ -254,12 +278,13 @@ fn viewport_pixels(viewport: Option<Rect>, (width, height): (u32, u32)) -> [u32;
 }
 
 /// The size of the `pragma::view` uniform in bytes.
-pub const VIEW_UNIFORM_SIZE: u64 = 4 * 64 + 16 + 16;
+pub const VIEW_UNIFORM_SIZE: u64 = 4 * 64 + 16 + 16 + 16;
 
 /// The bytes of a view's `pragma::view` uniform for this frame.
 pub(crate) fn view_uniform(
     view: &ViewDesc,
     input: &crate::FrameInput,
+    cell_table: u32,
 ) -> [u8; VIEW_UNIFORM_SIZE as usize] {
     let mut bytes = [0u8; VIEW_UNIFORM_SIZE as usize];
     let view_proj = view.view_projection();
@@ -275,6 +300,7 @@ pub(crate) fn view_uniform(
     cursor.f32s(&[x as f32, y as f32, w as f32, h as f32]);
     cursor.f32s(&[input.time() as f32, input.delta(), view.exposure]);
     cursor.u32((input.frame() & 0xffff_ffff) as u32);
+    cursor.u32(cell_table);
     bytes
 }
 
@@ -297,13 +323,14 @@ fn the_view_struct_matches_the_upload() {
     view.viewport_px = [1, 2, 3, 4];
     view.exposure = 0.5;
     let input = crate::FrameInput::fixed(7, 0.25);
-    let bytes = view_uniform(&view, &input);
+    let bytes = view_uniform(&view, &input, 48);
     let output = crate::SHADERS
         .variants()
         .find_map(|(root, _, spirv)| (root == "pragma::output").then_some(spirv))
         .unwrap();
     let layout = members(output, "View");
-    let end = layout.last().map(|m| m.offset + 4);
+    // The last word, and what fills the uniform up to a multiple of 16.
+    let end = layout.last().map(|m| m.offset + 16);
     assert_eq!(end, Some(VIEW_UNIFORM_SIZE as usize));
     let matrix = |name| core::array::from_fn(|lane| read(&bytes, &layout, name, lane));
     assert_eq!(matrix("projection"), view.projection.to_cols_array());
@@ -318,4 +345,5 @@ fn the_view_struct_matches_the_upload() {
     assert_eq!(value("delta", 0), 0.25);
     assert_eq!(value("exposure", 0), 0.5);
     assert_eq!(value("frame", 0).to_bits(), 7);
+    assert_eq!(value("cell_table", 0).to_bits(), 48);
 }

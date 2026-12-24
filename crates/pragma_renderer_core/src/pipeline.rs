@@ -185,6 +185,15 @@ pub struct PipelineCache {
     diagnostic: Option<RenderError>,
 }
 
+/// Whether a pipeline of the variant compiles or may still be asked for.
+fn needed(entries: &[Entry], root: &str, defs: &[(String, ShaderDef)]) -> bool {
+    entries.iter().any(|e| {
+        (e.pending.is_some() || (e.cold() && !e.failed))
+            && e.recipe.root == root
+            && e.recipe.defs == defs
+    })
+}
+
 impl PipelineCache {
     /// Number of distinct render states registered for a material shader.
     #[must_use]
@@ -344,12 +353,20 @@ impl PipelineCache {
     /// ones may be started over many frames of a loading screen.
     fn release_unused(&mut self, device: &mut Device) -> Result<(), RenderError> {
         let entries = &self.entries;
-        self.modules.release_all(device, None, |root, defs| {
-            !entries.iter().any(|e| {
-                (e.pending.is_some() || (e.cold() && !e.failed))
-                    && e.recipe.root == root
-                    && e.recipe.defs == defs
-            })
+        self.modules
+            .release_all(device, None, |root, defs| !needed(entries, root, defs))
+    }
+
+    /// Gives back a feature's use of a module; it stays while pipelines wait for it.
+    pub(crate) fn release_module(
+        &mut self,
+        device: &mut Device,
+        module: ShaderModule,
+        user: crate::modules::User,
+    ) -> Result<(), RenderError> {
+        let entries = &self.entries;
+        self.modules.release(device, module, user, |root, defs| {
+            needed(entries, root, defs)
         })
     }
 

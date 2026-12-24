@@ -63,6 +63,7 @@ mod assets;
 mod capture;
 mod color;
 mod commands;
+mod draw_state;
 mod error;
 mod feature;
 mod frame;
@@ -77,20 +78,24 @@ pub use pipeline::{PipelineCache, PipelineKey, PrewarmProgress};
 mod renderer;
 mod replay;
 mod requirements;
+mod resident;
 pub use replay::{FrameRecorder, RecordedFrame, ReplayEvent};
 mod shader;
 #[cfg(feature = "hot-reload")]
 mod slangc;
 #[cfg(feature = "hot-reload")]
 pub use slangc::SlangCompiler;
+mod spatial;
 mod view;
 
 pub use assets::{
-    AssetError, AssetState, Assets, GpuMesh, GpuTexture, ImageData, ImageFormat, MaterialDesc,
-    MaterialEntry, MeshData, RENDER_TEXTURE_FORMAT, ReloadAsset, RenderTextureDesc, Retention,
+    AssetChanges, AssetError, AssetState, Assets, GpuMesh, GpuTexture, ImageData, ImageFormat,
+    MaterialDesc, MaterialEntry, MeshData, RENDER_TEXTURE_FORMAT, ReloadAsset, RenderTextureDesc,
+    Retention,
 };
 pub use color::LinearRgba;
 pub use commands::SceneCommands;
+pub use draw_state::DrawState;
 pub use error::RenderError;
 pub use feature::{
     Criticality, ExtractContext, InitContext, OverlayTarget, PrepareContext, RenderFeature,
@@ -99,7 +104,9 @@ pub use frame::{
     FrameCounters, FrameInput, FrameOutcome, FrameReport, MAX_WARNINGS, ProfileSink,
     RenderSettings, RenderWarning, SkipReason, SurfaceOutcome,
 };
-pub use gpu::{BindLayouts, ByteWriter, DRAW_WINDOW, FrameTable, Ring, RingAlloc, RingUse};
+pub use gpu::{
+    BindLayouts, ByteWriter, DRAW_WINDOW, FrameTable, OBJECT_SIZE, Ring, RingAlloc, RingUse,
+};
 pub use graph::{
     BufferDesc, ColorLoad, ComputePassBuilder, DepthLoad, GraphBindGroup, GraphBinding,
     GraphBuffer, GraphTexture, ImportedTexture, Output, PassContext, PassKind, RasterPass,
@@ -115,9 +122,11 @@ pub use renderer::{
     SCENE_DEPTH_FORMAT, SurfaceDesc,
 };
 pub use requirements::{DeviceRequirements, ReducedLimit};
+pub use resident::{ResidentBuffer, ResidentSync};
 pub use shader::{
     SHADERS, SLANG_VERSION, ShaderDef, ShaderError, ShaderLibrary, ShaderPackage, ShaderVariant,
 };
+pub use spatial::{CELL_SIZE, Cell, MAX_FRAME_DEPTH, SpatialFrame, SpatialFrameId};
 pub use view::{RenderTarget, VIEW_UNIFORM_SIZE, ViewDesc, ViewIndex};
 
 /// The `pragma_rhi` this crate is built with; `pragma_rhi::pragma_core` is the matching

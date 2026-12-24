@@ -244,12 +244,17 @@ pub trait RenderFeature: Send + 'static {
   spot: lumens; DECISIONS #22), a range, cone angles for spots, `shadows: bool` and an optional
   shadow priority hint; everything else — which lights get shadows, at what resolution, how often
   they are redrawn — is the renderer's job (DECISIONS #21).
-- **Large worlds** (DECISIONS #29): every positioned object — mesh instances, lights,
+- **Large worlds** (DECISIONS #29, #73): every positioned object — mesh instances, lights,
   decals, probes, cameras, effect emitters — has an `f64` position; an instance group has an
-  `f64` origin and `f32` local transforms; GPU particles live in emitter-local space. Per view,
-  everything is uploaded **camera-relative** in `f32`, so precision is best where the camera is.
-  Depth is **reversed-Z** `Depth32Float` with an **infinite far plane**; culling and bounds work
-  in camera-relative space.
+  `f64` origin and `f32` local transforms; GPU particles live in emitter-local space. Depth is
+  **reversed-Z** `Depth32Float` with an **infinite far plane**.
+  - **Cells.** The renderer puts every object into a cell of 1024 m and uploads its `f32` transform
+    inside that cell once. Per view a table holds each cell relative to the camera, computed in
+    `f64`: a moving camera rewrites the table only.
+  - **Spatial frames.** A program may add moving, rotating and nested coordinate systems (a ship, a
+    planet) with `add_spatial_frame` and place objects and cameras in them. Each frame has its own
+    cells. Moving a frame rewrites the tables, not its contents.
+  - Everything a shader sees after `object_position` is camera-relative and world-oriented.
 - **Views** are first-class: a camera on a surface, a render-to-texture camera, a shadow cascade
   and a split-screen half are all views (`ViewDesc`: matrices, viewport, target, render layers).
   Multiple windows are multiple surfaces, each with its views.
@@ -274,10 +279,9 @@ pub trait RenderFeature: Send + 'static {
 - **Sort keys**: one `u64` per visible draw — opaque: pass, pipeline, material, mesh, coarse
   front-to-back depth; transparent: back-to-front depth first. A radix sort (own, no
   dependency) on the pool for large lists.
-- **Batching**: consecutive draws with the same pipeline, material and mesh become one instanced
-  `draw_indexed`; instance data is an index list into a resident per-object storage buffer
-  (transforms, previous transforms for motion vectors, flags), written per view into a
-  `PerFrame` buffer. From M6 the opaque batches draw indirectly with instance lists compacted by
+- **Batching**: consecutive draws with the same pipeline, texture set and mesh become one instanced
+  `draw_indexed`; instance data is an index list into the resident object buffer (§9), in the
+  per-frame ring. The CPU keeps the sorted list between frames and merges changes into it. From M6 the opaque batches draw indirectly with instance lists compacted by
   GPU occlusion culling (§6.11); fully GPU-driven culling (§13) fills the same layout.
 
 ### 6.3 Lighting: clustered forward+ (DECISIONS #10)
@@ -312,9 +316,11 @@ buffer paths can be added later as features writing the same slots (§13).
 
 A material is a *material type* (Slang template + parameter layout + render state: opaque,
 alpha-tested, transparent, double-sided, unlit) and a *material instance* (parameter values +
-textures). Built-in types: `Pbr`, `Unlit`. Instances of one type store parameters in one storage
-buffer indexed by material id; each instance has a cached bind group (group 2). Custom material
-types are part of the feature API (a template with the same bind group convention, §9).
+textures). Built-in types: `Pbr`, `Unlit`. Instances of one type store their parameters in one
+storage buffer, and an object's record holds the index of its material there. A bind group (group 2)
+belongs to a **texture set**: materials with the same textures share it, and their objects are
+drawn together (DECISIONS #75). Custom material types are part of the feature API: their own
+buffer and sets under the same bind group convention (§9).
 
 ### 6.4a PBR quality tiers (DECISIONS #19)
 
@@ -413,11 +419,9 @@ The palette survives a transform or mesh update and goes away on despawn.
 A missing or short palette skips the instance and produces a frame warning.
 Supply a valid palette to resume drawing.
 
-Each group 3 window starts with 128 bytes per instance. The last column
-holds the object index and the palette offset in 64-byte units. Zero offset
-selects static geometry in the wireframe pass. The remaining records hold
-one contiguous palette per instance, limited to the prefix the mesh needs.
-A batch fits `floor(65536 / (128 + 64 × slots))` instances.
+Palettes are in the per-frame ring, one contiguous run of 64-byte matrices per instance, limited
+to the prefix the mesh needs and shared by all views. The object's record holds the place of the
+first; zero selects static geometry in the wireframe pass.
 
 The vertex shader blends four affine maps. It transforms the normal by the
 inverse transpose of the blended linear part before applying the instance
@@ -657,7 +661,9 @@ input (§3.1).
 - **Bind group frequencies** (DECISIONS #17), the convention every built-in and custom shader
   follows, so features compose: group 0 — frame and view (matrices, time, viewport, cluster
   parameters); group 1 — pass / feature (lights, cluster lists, shadow maps, environment);
-  group 2 — material; group 3 — draw (dynamic offsets into the per-frame ring). Four groups is
+  group 2 — material: the type's buffer and one texture set (DECISIONS #75); group 3 — draw
+  (DECISIONS #74): 0 the draw's list of object slots, by `first_instance` or a dynamic offset,
+  1 the resident objects, 2 the ring as tables (cells per view, joint palettes). Four groups is
   WebGPU's default limit.
 - **Binding budget** (DECISIONS #17): at `Low` and `Medium` the base fits WebGPU's default limits
   (16 sampled textures and 8 storage buffers per stage). Lights, decals and probes share one
@@ -674,10 +680,17 @@ input (§3.1).
   formats** chosen at upload (DECISIONS #44): octahedral 16-bit normals and tangents, `f16` texture
   coordinates, 16-bit positions relative to the mesh's bounds within a tolerance (the scale folded
   into the object's transform), else `f32`; skinning and morph outputs in the scratch region stay
-  unquantized. Growth adds pages and preserves existing offsets. Vacated ranges are reused. This is also the
-  layout multi-draw-indirect needs (§13).
-- **Resident scene buffers**: transforms, bounds and material ids of persistent objects in
-  frame-slot storage buffers. A CPU mirror identifies adjacent dirty 64-byte chunks for writes.
+  unquantized. Growth adds pages and preserves existing offsets. Vacated ranges are reused. A mesh
+  starts at a multiple of its stride: draws bind whole pages and use the base vertex and the first
+  index (DECISIONS #76), which is also what multi-draw-indirect needs (§13).
+- **Resident objects** (DECISIONS #74): the core hands out 128-byte slots of one storage buffer. A
+  slot holds the transform inside its cell, the normal matrix, the local bounds, and the cell,
+  material, palette and object index. Only changed slots are uploaded, close ones as one range; one
+  buffer serves all frames in flight, because the queue orders the writes.
+- **Cell tables** (DECISIONS #73): per view 48 bytes for each cell in the ring; `View::cell_table`
+  is the place. With a moving camera over static objects these tables, the view uniforms and
+  nothing else go up.
+- **The ring's mirror**: a CPU copy per frame slot identifies adjacent dirty 64-byte chunks.
 - **No per-frame heap allocation**: per-frame lists are `Vec`s cleared and reused; growth is
   amortized and goes through `try_reserve` → `RenderError::OutOfMemory`.
 
@@ -690,7 +703,7 @@ input (§3.1).
   refuses SPIR-V compiled from other sources than it holds. A *shader variant* is (root, defs),
   from the fixed list of the package. `slangc` is a tool of developers and CI (DECISIONS #67).
 - **Data access** (DECISIONS #66): `pragma.draw3d` alone knows how objects, materials and meshes
-  are laid out; shaders call its functions, features outside `Scene3d` write `object_record`s.
+  are laid out; shaders call its functions, features outside `Scene3d` keep a `DrawObject` for each instance.
   Tests compare the offsets in the SPIR-V with the bytes Rust writes.
 - **Permutation policy** (DECISIONS #16, #66): defs only for what changes bindings, vertex layout or
   structure — material type, vertex layout class (static, skinned, morphed, instance group,

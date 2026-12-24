@@ -117,8 +117,8 @@ fn content_over_a_reduced_limit_fails_alone() {
 fn a_device_below_the_minimum_is_refused_by_name() {
     type Lower = fn(&mut Limits);
     let cases: [(&str, u64, u64, Lower); 3] = [
-        ("max_storage_buffers_per_shader_stage", 3, 2, |l| {
-            l.max_storage_buffers_per_shader_stage = 2;
+        ("max_storage_buffers_per_shader_stage", 4, 3, |l| {
+            l.max_storage_buffers_per_shader_stage = 3;
         }),
         ("max_storage_buffer_binding_size", 65536, 65535, |l| {
             l.max_storage_buffer_binding_size = 65535;

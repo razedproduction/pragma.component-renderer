@@ -9,5 +9,5 @@ arithmetic-side-effects-allowed = [
     "pragma_math::DVec2", "pragma_math::DVec3", "pragma_math::DVec4",
     "pragma_math::Quat", "pragma_math::DQuat",
     "pragma_math::Mat3", "pragma_math::Mat4", "pragma_math::DMat3", "pragma_math::DMat4",
-    "pragma_math::Affine3", "pragma_math::DAffine3",
+    "pragma_math::Affine3", "pragma_math::DAffine3", "pragma_math::DIsometry3",
 ]

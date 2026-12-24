@@ -63,17 +63,22 @@ impl ShaderModules {
         Ok(module)
     }
 
-    /// Gives back one use of `module`.
+    /// Gives back one use of `module`. After the last one the renderer keeps it if `needed` says
+    /// that a pipeline will be made from it: to make a module again takes longer than a pipeline.
     pub(crate) fn release(
         &mut self,
         device: &mut Device,
         module: ShaderModule,
         user: User,
+        needed: impl Fn(&str, &[(String, crate::ShaderDef)]) -> bool,
     ) -> Result<(), RenderError> {
         let users = self.0.iter_mut().find(|s| s.module == module);
         let at = users.and_then(|s| {
             let at = s.users.iter().position(|u| *u == user)?;
             s.users.swap_remove(at);
+            if s.users.is_empty() && needed(&s.root, &s.defs) {
+                s.users.push(None);
+            }
             Some(())
         });
         at.ok_or(RenderError::invalid(
@@ -141,14 +146,20 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(live(&device), 2);
 
-        modules.release(&mut device, a, None).unwrap();
-        assert!(modules.release(&mut device, a, None).is_err());
+        modules.release(&mut device, a, None, |_, _| false).unwrap();
+        assert!(modules.release(&mut device, a, None, |_, _| false).is_err());
         modules
             .release_all(&mut device, Some("a"), |root, _| root == "pragma::output")
             .unwrap();
         assert_eq!(live(&device), 1);
-        modules.release(&mut device, b, Some("a")).unwrap();
+        modules
+            .release(&mut device, b, Some("a"), |_, _| false)
+            .unwrap();
         assert_eq!(live(&device), 0);
-        assert!(modules.release(&mut device, b, Some("a")).is_err());
+        assert!(
+            modules
+                .release(&mut device, b, Some("a"), |_, _| false)
+                .is_err()
+        );
     }
 }
