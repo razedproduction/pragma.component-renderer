@@ -408,6 +408,30 @@ fn picks_go_to_the_topmost_view_and_miss_outside_views() {
     );
 }
 
+/// Picks far from each other need a readback each: only so many are under way, the others wait.
+#[test]
+fn more_picks_than_reads_at_a_time_wait_for_later_frames() {
+    let mut world = World::new();
+    let target = RenderTarget::Texture(world.render_texture(2560, 2560));
+    world.views(vec![whole(target, false)]);
+    world.frame();
+    let asked: Vec<_> = (0..400)
+        .map(|i| {
+            world
+                .renderer
+                .pick(target, i % 20 * 128 + 5, i / 20 * 128 + 9)
+        })
+        .collect();
+    let first = world.frame();
+    assert!(first.picks.is_empty());
+    let mut answers = world.answers(8);
+    assert!(answers.iter().any(|a| a.frame > first.frame), "none waited");
+    assert!(answers.iter().filter(|a| a.frame == first.frame).count() >= 256);
+    answers.sort_by_key(|a| a.request);
+    assert!(answers.iter().map(|a| a.request).eq(asked));
+    assert!(answers.iter().all(|a| a.object == NonZeroU64::new(OBJECT)));
+}
+
 #[test]
 fn picks_without_anything_to_render_answer_none() {
     let mut world = World::new();

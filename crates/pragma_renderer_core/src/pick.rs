@@ -4,6 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroU64;
 
 use pragma_rhi::{PendingReadback, TextureFormat};
+use smallvec::SmallVec;
 
 use crate::RenderTarget;
 
@@ -213,11 +214,18 @@ pub(crate) struct QueuedPick {
     pub(crate) y: u32,
 }
 
-/// A pick whose texel is being read back.
-#[derive(Debug)]
-pub(crate) struct InFlightPick {
+/// A pick and its texel in the readback.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InFlightTexel {
     pub(crate) pick: QueuedPick,
-    /// The input frame and the renderer frame counter it was read in.
+    pub(crate) texel: u32,
+}
+
+/// Picks whose texels are being read back together.
+#[derive(Debug)]
+pub(crate) struct InFlightPicks {
+    pub(crate) picks: SmallVec<[InFlightTexel; 1]>,
+    /// The input frame and the renderer frame counter they were read in.
     pub(crate) frame: u64,
     pub(crate) counter: u64,
     pub(crate) readback: PendingReadback,

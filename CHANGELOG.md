@@ -137,6 +137,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Fixed
 
+- Thousands of picks in one frame failed it, or the next one, on native Vulkan with "limit
+  `live_memory_allocations` exceeded": each pick was a readback with memory of its own. Picks close
+  to each other now share one, and too many wait for later frames (decision #91).
 - Removing a light or a camera freed the id of a *mesh instance*: after that, new instances could
   replace ones that were still there, and removed ones could stay. Every kind has its own ids again.
 - A pipeline that arrived after its shader module was destroyed stayed in the RHI's cache: every
