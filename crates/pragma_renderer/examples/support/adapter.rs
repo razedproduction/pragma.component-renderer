@@ -1,12 +1,13 @@
 //! `--provider` and `--adapter` of the examples: which GPU they run on; `--no-culling`: views draw
 //! everything; `--every-size`: they draw what is smaller than a pixel too; `--prepass`
-//! and `--no-prepass`: their depth comes first in all of them, or in none. The renderer itself never
+//! and `--no-prepass`: their depth comes first in all of them, or in none; `--no-lod`: meshes keep
+//! their finest level. The renderer itself never
 //! chooses; it takes the adapter it is given (DECISIONS.md #68).
 
 use std::error::Error;
 
 use pragma_renderer::core::RenderSettings;
-use pragma_renderer::d3::{CullSettings, DepthPrepass};
+use pragma_renderer::d3::{CullSettings, DepthPrepass, LodSettings};
 use pragma_renderer::pragma_rhi::{
     Adapter, Backend, Backends, DeviceType, Instance, InstanceDescriptor, Provider, ProviderError,
 };
@@ -23,6 +24,8 @@ pub struct Choice {
     pub every_size: bool,
     /// Whether views draw their depth first.
     pub prepass: DepthPrepass,
+    /// Meshes with levels of detail get them; not with `--no-lod`.
+    pub lod: bool,
 }
 
 impl Choice {
@@ -33,6 +36,7 @@ impl Choice {
             culling: true,
             every_size: false,
             prepass: DepthPrepass::default(),
+            lod: true,
         }
     }
 
@@ -46,6 +50,10 @@ impl Choice {
         }
         settings.set(culling);
         settings.set(self.prepass);
+        settings.set(LodSettings {
+            forced: (!self.lod).then_some(0),
+            ..LodSettings::default()
+        });
         settings
     }
 
@@ -62,6 +70,10 @@ impl Choice {
             }
             "--every-size" => {
                 self.every_size = true;
+                return Ok(true);
+            }
+            "--no-lod" => {
+                self.lod = false;
                 return Ok(true);
             }
             "--prepass" => {

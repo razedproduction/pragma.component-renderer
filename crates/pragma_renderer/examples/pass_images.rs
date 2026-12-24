@@ -6,7 +6,7 @@
 //! lines, the grid, the output pass over split viewports, the eight UI fragment entries on an
 //! sRGB and a plain target. The `models` scenes show well-known models: the Utah teapot and
 //! Suzanne in several materials on a textured floor that runs into the distance, by day and among
-//! lamps at night. For a 3D scene
+//! lamps at night; the `lod` scenes show them at every level of detail, the finest on the left. For a 3D scene
 //! both the HDR scene color (before exposure) and the displayed surface are written; object ids are
 //! read back through [`Renderer::pick`].
 //!
@@ -17,7 +17,8 @@
 //!
 //! `--adapter any` takes the first GPU, through native Vulkan; `--provider wgpu` takes the wgpu
 //! provider (cargo feature `wgpu`). `--minimum-limits` creates the devices with the least that the
-//! renderer accepts: the pictures have to be the same. Files are raw texels named
+//! renderer accepts: the pictures have to be the same. `--size WIDTHxHEIGHT` is for the scenes with
+//! models; `--only TEXT` draws the scenes whose names contain it. Files are raw texels named
 //! `<scene>.<width>x<height>.<format>`; `picks.txt` holds the pick answers.
 // An example: small integer arithmetic, fixed arrays and pixel loops.
 #![allow(
@@ -41,7 +42,7 @@ use adapter::Choice;
 use pragma_renderer::core::FrameInput;
 use pragma_renderer::core::{
     Criticality, DeviceRequirements, ImageData, ImageFormat, InitContext, LargeTransform,
-    LinearRgba, MaterialDesc, MeshData, PrepareContext, RenderError, RenderFeature,
+    LinearRgba, MaterialDesc, MeshData, MeshLod, PrepareContext, RenderError, RenderFeature,
     RenderGraphBuilder, RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands,
     SpatialFrame, SurfaceDesc, ViewDesc, ViewIndex,
 };
@@ -50,8 +51,9 @@ use pragma_renderer::d2::{
 };
 use pragma_renderer::d3::{
     Background, Camera, DebugCommands, DebugDraw, DebugLines, DebugShape, DebugView,
-    DirectionalLight, Environment, Exposure, Grid, Light, MeshInstance, Outline, OutlineCommands,
-    PointLight, Scene3d, Scene3dCommands, SelectionOutline, Sky, SpotLight,
+    DirectionalLight, Environment, Exposure, Grid, Light, LodSettings, MeshInstance,
+    MeshInstanceId, Outline, OutlineCommands, PointLight, Scene3d, Scene3dCommands,
+    SelectionOutline, Sky, SpotLight,
 };
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -69,7 +71,7 @@ use pragma_renderer::pragma_rhi::{
 type Res<T> = Result<T, Box<dyn Error>>;
 
 const SIZE: (u32, u32) = (320, 240);
-/// The models: large enough to look at.
+/// The models: large enough to look at. `--size` sets another one.
 const LARGE: (u32, u32) = (960, 540);
 
 /// Which vertex layouts a scene draws with.
@@ -405,6 +407,110 @@ fn famous_night(commands: &mut SceneCommands) -> Res<()> {
     Ok(())
 }
 
+/// Every level of detail of the teapot and of Suzanne side by side, from the finest on the left.
+/// With `fade`, the height of the picture, each object can change to the next level instead, when it
+/// gets the place that is returned.
+fn levels(
+    commands: &mut SceneCommands,
+    target: RenderTarget,
+    fade: Option<u32>,
+) -> Res<Vec<(MeshInstanceId, LargeTransform)>> {
+    let clay = commands.add_material(MaterialDesc {
+        base_color: LinearRgba::rgb(0.55, 0.6, 0.5),
+        roughness: 0.6,
+        ..MaterialDesc::default()
+    });
+    let brass = commands.add_material(MaterialDesc {
+        base_color: LinearRgba::rgb(0.95, 0.65, 0.3),
+        metallic: 1.0,
+        roughness: 0.3,
+        ..MaterialDesc::default()
+    });
+    let ground = commands.add_mesh(MeshData::plane(Vec2::splat(60.0))?);
+    let _ = commands.spawn_mesh(MeshInstance::new(ground, clay, LargeTransform::IDENTITY));
+    let mut places = Vec::new();
+    for (row, (name, levels)) in [
+        ("teapot", models::teapot_levels()?),
+        ("suzanne", models::suzanne_levels()?),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut coarser = levels.clone().into_iter().skip(1);
+        for (i, mut level) in levels.into_iter().enumerate() {
+            models::check(name, &level)?;
+            let (x, y, z, material) = if row == 0 {
+                (i as f64 * 7.4 - 7.4, 0.0, 1.0, brass)
+            } else {
+                (i as f64 * 5.0 - 7.5, 4.6, -2.0, clay)
+            };
+            let mut place = LargeTransform::new(
+                DVec3::new(x, y, z),
+                Quat::from_rotation_y(-0.4 * (1 - row) as f32),
+                Vec3::splat(1.0 + row as f32 * 0.6),
+            );
+            let object = (row * 10 + i + 31) as u64;
+            if let Some(height) = fade {
+                let Some(next) = coarser.next() else {
+                    continue;
+                };
+                let (lo, hi) = level.bounds();
+                let centre = place.transform_point3(((lo + hi) * 0.5).as_dvec3());
+                let camera = levels_camera(target);
+                let focal = camera.projection.matrix(1.0).y_axis.y * height as f32;
+                let size = (hi - lo).length() * 0.5 * place.scale.x * focal
+                    / centre.distance(camera.position) as f32;
+                level = level.with_lods(vec![MeshLod::new(next).below(size * 1.1)])?;
+            }
+            let last = place;
+            if fade.is_some() {
+                place.scale *= 1.3;
+            }
+            let mesh = commands.add_mesh(level);
+            let instance = MeshInstance::new(mesh, material, place).with_object(object);
+            places.push((commands.spawn_mesh(instance), last));
+        }
+    }
+    Ok(places)
+}
+
+/// Teapots and Suzannes further and further away, with their levels of detail.
+fn far(commands: &mut SceneCommands) -> Res<()> {
+    let mut spawn = |mesh, color, x, y: f64, first: f64, objects| {
+        let mesh = commands.add_mesh(mesh);
+        let material = commands.add_material(MaterialDesc::lit(color));
+        for i in 0..14 {
+            let away = first * 1.3f64.powi(i);
+            let place = LargeTransform::new(
+                DVec3::new(x * (away + 6.0), y, -away),
+                Quat::from_rotation_y(0.5 * (x as f32).signum()),
+                Vec3::ONE,
+            );
+            let object = objects + u64::from(i.unsigned_abs());
+            let _ =
+                commands.spawn_mesh(MeshInstance::new(mesh, material, place).with_object(object));
+        }
+    };
+    let brown = LinearRgba::rgb(0.6, 0.35, 0.2);
+    let gray = LinearRgba::rgb(0.5, 0.55, 0.6);
+    let teapot = models::with_levels(models::teapot_levels()?)?;
+    let suzanne = models::with_levels(models::suzanne_levels()?)?;
+    spawn(teapot, brown, -0.35, 0.0, 2.0, 1);
+    spawn(suzanne, gray, 0.35, 0.98, 2.0, 21);
+    let ground = MeshData::plane(Vec2::splat(400.0))?;
+    spawn(ground, LinearRgba::rgb(0.3, 0.32, 0.28), 0.0, 0.0, 0.0, 41);
+    Ok(())
+}
+
+fn levels_camera(target: RenderTarget) -> Camera {
+    Camera {
+        position: DVec3::new(0.0, 4.2, 14.0),
+        rotation: Quat::from_rotation_x(-0.1),
+        background: Background::Sky,
+        ..Camera::new(target)
+    }
+}
+
 fn famous_camera(target: RenderTarget) -> Camera {
     Camera {
         position: DVec3::new(0.4, 3.4, 9.5),
@@ -430,6 +536,11 @@ struct Output<'a> {
     picks: String,
     limits: Option<Limits>,
     size: (u32, u32),
+    /// Only scenes with this in their names.
+    only: Option<&'a str>,
+    /// The scene is shown in the middle of a cross-fade of a second, which begins with the changes
+    /// of each frame, and the time stands still.
+    fade: bool,
 }
 
 impl Output<'_> {
@@ -449,12 +560,21 @@ fn scene(
     setup: impl FnOnce(&mut SceneCommands, RenderTarget) -> Res<()>,
     each: impl Fn(&mut SceneCommands),
 ) -> Res<()> {
+    if out.only.is_some_and(|only| !name.contains(only)) {
+        return Ok(());
+    }
     let desc = RendererDescriptor {
         required_limits: out.limits,
         ..RendererDescriptor::default()
     };
     let mut renderer = Renderer::new(adapter, &desc, features())?;
-    renderer.apply_settings(out.gpu.settings())?;
+    let mut settings = out.gpu.settings();
+    if out.fade
+        && let Some(lod) = settings.get::<LodSettings>().copied()
+    {
+        settings.set(LodSettings { fade: 1.0, ..lod });
+    }
+    renderer.apply_settings(settings)?;
     let size = out.size;
     let surface = renderer.add_offscreen_surface(&SurfaceDesc {
         width: size.0,
@@ -466,6 +586,17 @@ fn scene(
     setup(&mut commands, target)?;
     renderer.apply(commands)?;
     let mut input = FrameInput::fixed(0, 1.0 / 60.0);
+    let mut delta = 1.0 / 60.0;
+    if out.fade {
+        renderer.render(pool, &input)?;
+        let mut commands = renderer.commands();
+        each(&mut commands);
+        renderer.apply(commands)?;
+        input = input.next(delta);
+        renderer.render(pool, &input)?;
+        input = input.next(0.5);
+        delta = 0.0;
+    }
     let mut picks = Vec::new();
     let mut saved = false;
     renderer.capture(ViewIndex(0))?;
@@ -501,7 +632,7 @@ fn scene(
             out.save(name, (image.width, image.height), "rgba16f", &image.pixels)?;
             saved = true;
         }
-        input = input.next(1.0 / 60.0);
+        input = input.next(delta);
     }
     if !saved {
         return Err(format!("{name}: no HDR image").into());
@@ -942,6 +1073,8 @@ fn run(options: &Options) -> Res<()> {
             limits
         }),
         size: SIZE,
+        only: options.only.as_deref(),
+        fade: false,
     };
     let nothing = |_: &mut SceneCommands| {};
 
@@ -1112,7 +1245,7 @@ fn run(options: &Options) -> Res<()> {
         nothing,
     )?;
     scene(&adapter, &pool, &mut out, "ui", false, ui, nothing)?;
-    out.size = LARGE;
+    out.size = options.size;
     for (name, debug_view, outlined) in [
         ("models", DebugView::None, false),
         ("models_outline", DebugView::None, true),
@@ -1167,7 +1300,79 @@ fn run(options: &Options) -> Res<()> {
             nothing,
         )?;
     }
-    probe(&adapter, &pool, &out)?;
+    for (name, debug_view, night, fade) in [
+        ("lod_levels", DebugView::None, false, false),
+        ("lod_levels_wire", DebugView::Wireframe, false, false),
+        ("lod_levels_night", DebugView::None, true, false),
+        ("lod_fade", DebugView::None, false, true),
+        ("lod_fade_night", DebugView::None, true, true),
+        ("lod_fade_ids", DebugView::ObjectIds, false, true),
+        ("lod_fade_view", DebugView::LodLevels, false, true),
+        ("lod_fade_wire", DebugView::Wireframe, false, true),
+    ] {
+        out.fade = fade;
+        let height = out.size.1;
+        let places = std::cell::RefCell::new(Vec::new());
+        scene(
+            &adapter,
+            &pool,
+            &mut out,
+            name,
+            fade,
+            |c, target| {
+                places.replace(levels(c, target, fade.then_some(height))?);
+                let camera = levels_camera(target);
+                let mut exposure = camera.exposure;
+                if night {
+                    famous_night(c)?;
+                    exposure = Exposure::Ev100(4.0);
+                } else {
+                    let _ = c.spawn_light(Light::Directional(DirectionalLight::default()));
+                }
+                let _ = c.spawn_camera(Camera {
+                    debug_view,
+                    exposure,
+                    ..camera
+                });
+                Ok(())
+            },
+            |c| {
+                for (id, place) in places.borrow().iter().filter(|_| fade) {
+                    c.set_mesh_transform(*id, *place);
+                }
+            },
+        )?;
+    }
+    out.fade = false;
+    for (name, debug_view) in [
+        ("lod_far", DebugView::None),
+        ("lod_far_view", DebugView::LodLevels),
+        ("lod_far_wire", DebugView::Wireframe),
+    ] {
+        scene(
+            &adapter,
+            &pool,
+            &mut out,
+            name,
+            true,
+            |c, target| {
+                far(c)?;
+                let _ = c.spawn_light(Light::Directional(DirectionalLight::default()));
+                let _ = c.spawn_camera(Camera {
+                    position: DVec3::new(0.0, 5.0, 6.0),
+                    rotation: Quat::from_rotation_x(-0.2),
+                    background: Background::Sky,
+                    debug_view,
+                    ..Camera::new(target)
+                });
+                Ok(())
+            },
+            nothing,
+        )?;
+    }
+    if out.only.is_none() {
+        probe(&adapter, &pool, &out)?;
+    }
     std::fs::write(options.out.join("picks.txt"), &out.picks)?;
     Ok(())
 }
@@ -1177,6 +1382,9 @@ struct Options {
     workers: usize,
     minimum_limits: bool,
     out: PathBuf,
+    /// Of the scenes with models.
+    size: (u32, u32),
+    only: Option<String>,
 }
 
 fn options() -> Res<Options> {
@@ -1185,6 +1393,8 @@ fn options() -> Res<Options> {
         workers: 4,
         minimum_limits: false,
         out: "target/passes".into(),
+        size: LARGE,
+        only: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -1199,6 +1409,12 @@ fn options() -> Res<Options> {
         match arg.as_str() {
             "--workers" => options.workers = value()?.parse()?,
             "--out" => options.out = value()?.into(),
+            "--only" => options.only = Some(value()?),
+            "--size" => {
+                let value = value()?;
+                let (width, height) = value.split_once('x').ok_or("--size needs WIDTHxHEIGHT")?;
+                options.size = (width.parse()?, height.parse()?);
+            }
             other => return Err(format!("unknown argument `{other}`").into()),
         }
     }

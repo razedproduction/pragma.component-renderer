@@ -1,2 +1,11 @@
-# The 3D path's shaders: every file with an entry point, no variants (tools/shaders.py).
+# The 3D path's shaders: every file with an entry point (tools/shaders.py).
 crates = ["pragma_renderer_core"]
+
+# Objects between two levels of detail (DECISIONS.md #95).
+[[variant]]
+root = "pragma::lit"
+defs = { FADE = true }
+
+[[variant]]
+root = "pragma::depth"
+defs = { FADE = true }

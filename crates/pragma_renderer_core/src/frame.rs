@@ -173,6 +173,10 @@ pub struct FrameCounters {
     pub ring_bytes: u64,
     /// What visibility did for the persistent 3D objects of all views (DECISIONS.md #81).
     pub culling: crate::CullCounts,
+    /// The levels of detail of the objects that all views draw (DECISIONS.md #93).
+    pub lods: crate::LodCounts,
+    /// The triangles that `triangles` would have more if all objects had their finest level.
+    pub lod_triangles_saved: u64,
     /// The point and spot lights of all views (DECISIONS.md #87).
     pub lights: crate::LightCounts,
 }

@@ -6,6 +6,15 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Levels of detail** (decisions #92 to #95): `MeshData::with_lods` takes coarser meshes (`MeshLod`), each with the
+  size in pixels below which it is drawn, or a default by its triangles. Every view picks a level per
+  object with hysteresis and fades between two in a dither pattern, by the time in `FrameInput`.
+  `LodSettings` has a bias, a forced level and the time of the fade; `FrameCounters::{lods,
+  lod_triangles_saved}`, `VisibleInView::{level, lods}` and `DebugView::LodLevels` show what is drawn.
+  Meshes without levels are drawn as before. `AssetError::Lod` says what is wrong with levels.
+- `pragma.draw3d` has `object_detail`, `faded_out` and `detail_level`.
+- `pass_images` shows the teapot and Suzanne at every level and between two, and takes `--size` and
+  `--only`; `frame_budget` has the scene `parade`; every example takes `--no-lod`.
 - **Point and spot lights** (decisions #86 to #88): `Light::Point` and `Light::Spot` in lumens, with
   `f64` positions, an optional spatial frame, a range and render layers. An unchanged light uploads
   nothing, and neither does one in a frame that moves. `LightSettings` has the illuminance at which a
@@ -137,6 +146,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Fixed
 
+- Thousands of picks in one frame failed it, or the next one, on native Vulkan with "limit
+  `live_memory_allocations` exceeded": each pick was a readback with memory of its own. Picks close
+  to each other now share one, and too many wait for later frames (decision #91).
 - Removing a light or a camera freed the id of a *mesh instance*: after that, new instances could
   replace ones that were still there, and removed ones could stay. Every kind has its own ids again.
 - A pipeline that arrived after its shader module was destroyed stayed in the RHI's cache: every

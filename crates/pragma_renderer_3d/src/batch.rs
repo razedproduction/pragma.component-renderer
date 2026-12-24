@@ -32,18 +32,27 @@ impl Batch {
         self.gpu.required_joints != 0
     }
 
+    /// The indices of a level of detail, 0 for the finest.
+    pub(crate) fn indices(&self, level: u8) -> std::ops::Range<u32> {
+        let lod = usize::from(level)
+            .checked_sub(1)
+            .and_then(|at| self.gpu.lods().get(at));
+        lod.map_or(self.gpu.index_range(), |lod| lod.index_range())
+    }
+
     /// Draws `instances` with the pipeline and the bind groups of `state`.
     pub(crate) fn draw(
         &self,
         rp: &mut RenderPass<'_>,
         state: &mut DrawState<'_>,
+        level: u8,
         instances: std::ops::Range<u32>,
     ) {
         let gpu = &self.gpu;
         // Whole pages, which many meshes share.
         state.vertex_buffer(rp, gpu.vertices, 0, None);
         state.index_buffer(rp, gpu.indices, gpu.index_format, 0, None);
-        rp.draw_indexed(gpu.index_range(), gpu.base_vertex, instances);
+        rp.draw_indexed(self.indices(level), gpu.base_vertex, instances);
     }
 }
 

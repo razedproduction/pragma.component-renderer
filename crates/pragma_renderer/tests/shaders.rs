@@ -14,7 +14,7 @@ use pragma_renderer::{core, d2, d3};
 /// The permutation policy (DECISIONS.md #16, #66): variants for structure only. A larger number
 /// here is a decision, not an accident.
 #[test]
-fn every_root_has_one_variant_and_every_adapter_takes_it() {
+fn variants_are_for_structure_only_and_every_adapter_takes_them() {
     let mut library = ShaderLibrary::new();
     let mut variants = BTreeMap::new();
     for package in [&core::SHADERS, &d2::SHADERS, &d3::SHADERS] {
@@ -24,7 +24,11 @@ fn every_root_has_one_variant_and_every_adapter_takes_it() {
         }
     }
     assert_eq!(variants.len(), 11, "{variants:?}");
-    assert!(variants.values().all(|&count| count == 1), "{variants:?}");
+    // What draws the scene has one with `discard`, for objects between two levels of detail (#95).
+    for (root, count) in &variants {
+        let fades = ["pragma::depth", "pragma::lit"].contains(root);
+        assert_eq!(*count, 1 + usize::from(fades), "{variants:?}");
+    }
 
     let mut adapters = gpu::gpu_adapters();
     adapters.extend(Instance::new(&InstanceDescriptor::null()).adapters());

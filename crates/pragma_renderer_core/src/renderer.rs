@@ -27,7 +27,7 @@ use crate::graph::{
     ColorLoad, DepthLoad, GraphBinding, ImportedTexture, Origin, PassContext, PassKind, Recorder,
     RenderGraph, Res, RingBindings, TextureDesc, pass_label,
 };
-use crate::pick::{InFlightPick, ObjectTable, QueuedPick};
+use crate::pick::{InFlightPicks, InFlightTexel, ObjectTable, QueuedPick};
 use crate::spatial::{CELL_BYTES, Spatial, SpatialCommand, ViewCells};
 use crate::view::view_uniform;
 use crate::{
@@ -393,7 +393,7 @@ pub struct Renderer {
     /// Picks waiting for the next frame that renders.
     picks: Vec<QueuedPick>,
     /// Picks whose texel is being read back.
-    in_flight: Vec<InFlightPick>,
+    in_flight: Vec<InFlightPicks>,
     screenshot: Option<Screenshot>,
     next_pick: u64,
     device: Device,
@@ -936,8 +936,8 @@ impl Renderer {
         next.assets.restore(&mut next.device, &self.assets)?;
         next.shaders = self.shaders.clone();
         next.picks
-            .try_reserve(self.in_flight.len().saturating_add(self.picks.len()))
-            .map_err(|_| RenderError::out_of_memory(self.in_flight.len()))?;
+            .try_reserve(self.pending_picks())
+            .map_err(|_| RenderError::out_of_memory(self.pending_picks()))?;
         for slot in &mut self.features {
             match next.init_feature(&mut *slot.feature, slot.name) {
                 Ok(()) => slot.quarantine = None,
@@ -973,8 +973,12 @@ impl Renderer {
         next.objects = std::mem::take(&mut self.objects);
         next.spatial = std::mem::take(&mut self.spatial);
         next.next_pick = self.next_pick;
-        next.picks
-            .extend(self.in_flight.drain(..).map(|read| read.pick));
+        next.picks.extend(
+            self.in_flight
+                .drain(..)
+                .flat_map(|read| read.picks)
+                .map(|read| read.pick),
+        );
         next.picks.append(&mut self.picks);
         if self.screenshot.is_some() {
             next.screenshot = Some(Screenshot::Failed(RhiError::DeviceLost.into()));
@@ -1409,10 +1413,12 @@ impl Renderer {
     /// Asks which object is drawn at pixel `(x, y)` of `target` (origin top-left, in target
     /// pixels) — the editor's click or hover (DECISIONS.md #36, #57). **Asynchronous**: the next
     /// frame that renders `target` gives the topmost view containing the pixel an object-id
-    /// target (if it has none) and copies that one texel into a readback after its submission;
+    /// target (if it has none) and copies that texel into a readback after its submission, together
+    /// with those of other picks close to it (DECISIONS.md #91);
     /// the [`PickResult`] arrives in the [`FrameReport::picks`](crate::FrameReport::picks) of a
     /// later frame, usually within [`frames in flight`](RendererDescriptor::frames_in_flight) + 1
-    /// frames, without the pipeline ever waiting. A pixel outside every view, a target that
+    /// frames, without the pipeline ever waiting. Thousands of picks all over a large target may
+    /// take a few frames more: what is too much for one frame is read in the next. A pixel outside every view, a target that
     /// does not render, or a view whose features draw no ids answer `object: None`.
     ///
     /// ```
@@ -1448,7 +1454,8 @@ impl Renderer {
     /// Picks asked and not answered yet (queued or being read back).
     #[must_use]
     pub fn pending_picks(&self) -> usize {
-        self.picks.len().saturating_add(self.in_flight.len())
+        let read = self.in_flight.iter().map(|read| read.picks.len());
+        read.fold(self.picks.len(), usize::saturating_add)
     }
 
     /// Queue the next submitted frame's HDR scene for a frame-local view index.
@@ -1528,7 +1535,9 @@ impl Renderer {
     }
 
     /// Starts the readbacks of this frame's picks (after its submission) and answers the ones
-    /// with nothing to read.
+    /// with nothing to read. Picks close to each other share a readback, and what exceeds
+    /// [`MAX_PICK_READS`] waits for a later frame: every readback is a memory allocation of its
+    /// own, and a device has few of them for everything.
     fn start_picks(
         &mut self,
         plan: &PickPlan,
@@ -1537,48 +1546,96 @@ impl Renderer {
         report: &mut FrameReport,
     ) {
         self.picks.clear();
-        for (pick, _) in &plan.assigned {
-            let Some(read) = plan.reads.iter().find(|r| r.pick.request == pick.request) else {
-                report.picks.push(unanswered(*pick, input.frame()));
-                continue;
-            };
-            let source = physical.get(read.texture as usize).copied().flatten();
-            let started = source.map(|texture| {
+        if plan.assigned.is_empty() {
+            return;
+        }
+        let mut reads = Vec::new();
+        if reads.try_reserve(plan.assigned.len()).is_err() {
+            let picks = plan.assigned.iter();
+            let none = picks.map(|(pick, _)| unanswered(*pick, input.frame()));
+            report.picks.extend(none);
+            return;
+        }
+        for (pick, view) in &plan.assigned {
+            let read = plan.views.iter().find(|read| Some(read.view) == *view);
+            match read {
+                Some(read) => reads.push(PickRead {
+                    pick: *pick,
+                    texture: read.texture,
+                    x: pick.x.saturating_sub(read.origin.0),
+                    y: pick.y.saturating_sub(read.origin.1),
+                }),
+                None => report.picks.push(unanswered(*pick, input.frame())),
+            }
+        }
+        reads.sort_unstable_by_key(|read| (read.tile(), read.pick.request));
+        let mut tiles: Vec<&[PickRead]> = reads.chunk_by(|a, b| a.tile() == b.tile()).collect();
+        // The oldest first, so that none waits for ever.
+        tiles.sort_unstable_by_key(|tile| tile.first().map(|read| read.pick.request));
+        for tile in tiles {
+            let left = tile.iter().fold((u32::MAX, u32::MAX), |(x, y), read| {
+                (x.min(read.x), y.min(read.y))
+            });
+            let right = tile
+                .iter()
+                .fold((0, 0), |(x, y), read| (x.max(read.x), y.max(read.y)));
+            let width = right.0.saturating_sub(left.0).saturating_add(1);
+            let height = right.1.saturating_sub(left.1).saturating_add(1);
+            let source = tile
+                .first()
+                .and_then(|read| physical.get(read.texture as usize).copied().flatten());
+            let mut picks = smallvec::SmallVec::<[InFlightTexel; 1]>::new();
+            let room =
+                picks.try_reserve(tile.len()).is_ok() && self.in_flight.try_reserve(1).is_ok();
+            let full = self.in_flight.len() >= MAX_PICK_READS;
+            let started = source.filter(|_| room && !full).map(|texture| {
                 self.device.read_texture_async(
                     TexelCopyTextureInfo {
                         origin: Origin3d {
-                            x: read.x,
-                            y: read.y,
+                            x: left.0,
+                            y: left.1,
                             z: 0,
                         },
                         ..TexelCopyTextureInfo::new(texture)
                     },
                     Extent3d {
-                        width: 1,
-                        height: 1,
+                        width,
+                        height,
                         depth_or_array_layers: 1,
                     },
                 )
             });
-            match started {
-                Some(Ok(readback)) if self.in_flight.try_reserve(1).is_ok() => {
-                    self.in_flight.push(InFlightPick {
-                        pick: *pick,
+            let waits = match started {
+                Some(Ok(readback)) => {
+                    picks.extend(tile.iter().map(|read| {
+                        let row = read.y.saturating_sub(left.1).saturating_mul(width);
+                        InFlightTexel {
+                            pick: read.pick,
+                            texel: row.saturating_add(read.x.saturating_sub(left.0)),
+                        }
+                    }));
+                    self.in_flight.push(InFlightPicks {
+                        picks,
                         frame: input.frame(),
                         counter: self.frames,
                         readback,
                     });
+                    continue;
                 }
-                // The device has no more allocations for reads: the next frame, once some of
-                // these are done.
-                Some(Err(RhiError::LimitExceeded { .. }))
-                    if !self.in_flight.is_empty() && self.picks.try_reserve(1).is_ok() =>
-                {
-                    self.picks.push(*pick);
+                // The device has no more allocations for reads: once some of these are done.
+                Some(Err(RhiError::LimitExceeded { .. })) => !self.in_flight.is_empty(),
+                Some(Err(_)) => false,
+                None => source.is_some() && full,
+            };
+            for read in tile {
+                if waits && self.picks.try_reserve(1).is_ok() {
+                    self.picks.push(read.pick);
+                } else {
+                    report.picks.push(unanswered(read.pick, input.frame()));
                 }
-                _ => report.picks.push(unanswered(*pick, input.frame())),
             }
         }
+        self.picks.sort_unstable_by_key(|pick| pick.request);
     }
 
     /// Answers the picks whose readback completed.
@@ -1589,18 +1646,21 @@ impl Renderer {
                 index = index.saturating_add(1);
                 continue;
             };
-            let object = result.ok().and_then(|bytes| {
-                let texel: [u8; 4] = bytes.get(..4)?.try_into().ok()?;
-                self.objects
-                    .resolve(in_flight.counter, u32::from_le_bytes(texel))
-            });
-            report.picks.push(PickResult {
-                request: in_flight.pick.request,
-                target: in_flight.pick.target,
-                position: (in_flight.pick.x, in_flight.pick.y),
-                object,
-                frame: in_flight.frame,
-            });
+            let texels = result.unwrap_or_default();
+            let texels = texels.as_chunks::<4>().0;
+            for InFlightTexel { pick, texel } in &in_flight.picks {
+                let object = texels.get(*texel as usize).and_then(|texel| {
+                    self.objects
+                        .resolve(in_flight.counter, u32::from_le_bytes(*texel))
+                });
+                report.picks.push(PickResult {
+                    request: pick.request,
+                    target: pick.target,
+                    position: (pick.x, pick.y),
+                    object,
+                    frame: in_flight.frame,
+                });
+            }
             self.in_flight.remove(index);
         }
     }
@@ -2415,7 +2475,7 @@ impl Renderer {
             });
         }
         let mut screenshot = None;
-        let mut reads: Vec<PickRead> = Vec::new();
+        let mut picked_views: Vec<PickedView> = Vec::new();
         for (ordinal, frame_target) in (0u32..).zip(targets.iter()) {
             let pipeline = self
                 .output
@@ -2528,17 +2588,14 @@ impl Renderer {
                     drop(pass);
                     graph.retain_for_readback(ids);
                     let [vx, vy, _, _] = view.viewport_px();
-                    for pick in plan.picks_of(view.index()) {
-                        reads
-                            .try_reserve(1)
-                            .map_err(|_| RenderError::out_of_memory(1))?;
-                        reads.push(PickRead {
-                            pick,
-                            texture: ids.index,
-                            x: pick.x.saturating_sub(vx),
-                            y: pick.y.saturating_sub(vy),
-                        });
-                    }
+                    picked_views
+                        .try_reserve(1)
+                        .map_err(|_| RenderError::out_of_memory(1))?;
+                    picked_views.push(PickedView {
+                        view: view.index(),
+                        texture: ids.index,
+                        origin: (vx, vy),
+                    });
                 }
             }
             // The overlay stage of a surface: after every view, at its native resolution.
@@ -2567,7 +2624,7 @@ impl Renderer {
 
         let plan = PickPlan {
             screenshot,
-            reads,
+            views: picked_views,
             ..plan
         };
         if let Some(i) = self.plans.iter().position(|p| p.graph.matches(&graph)) {
@@ -2974,35 +3031,48 @@ struct FrameTarget {
     imported: ImportedTexture,
 }
 
-/// A pick's texel to read once the frame is submitted.
+/// The most readbacks of picks at a time, far below the memory allocations of any device.
+const MAX_PICK_READS: usize = 256;
+/// The side of the squares whose picks share a readback of at most 64 KiB.
+const PICK_TILE: u32 = 128;
+
+/// A view whose object ids are read once the frame is submitted.
+#[derive(Debug, Clone, Copy)]
+struct PickedView {
+    view: ViewIndex,
+    /// The graph texture index of the view's object ids.
+    texture: u32,
+    /// Where the view begins in its target.
+    origin: (u32, u32),
+}
+
+/// A pick's texel in the object ids of its view.
 #[derive(Debug, Clone, Copy)]
 struct PickRead {
     pick: QueuedPick,
-    /// The graph texture index of the view's object ids.
     texture: u32,
-    /// The texel in the view's object-id target.
     x: u32,
     y: u32,
 }
 
-/// The frame's picks: each with the view it hit, and the texels to read.
+impl PickRead {
+    /// The picks with the same one are read together.
+    const fn tile(&self) -> (u32, u32, u32) {
+        (self.texture, self.y / PICK_TILE, self.x / PICK_TILE)
+    }
+}
+
+/// The frame's picks, each with the view it hit, and the views to read.
 #[derive(Debug, Default)]
 struct PickPlan {
     assigned: Vec<(QueuedPick, Option<ViewIndex>)>,
-    reads: Vec<PickRead>,
+    views: Vec<PickedView>,
     screenshot: Option<(u32, u32, u32)>,
 }
 
 impl PickPlan {
     fn view_has_picks(&self, view: ViewIndex) -> bool {
         self.assigned.iter().any(|(_, v)| *v == Some(view))
-    }
-
-    fn picks_of(&self, view: ViewIndex) -> impl Iterator<Item = QueuedPick> + '_ {
-        self.assigned
-            .iter()
-            .filter(move |(_, v)| *v == Some(view))
-            .map(|(pick, _)| *pick)
     }
 }
 

@@ -5,8 +5,10 @@
 
 use std::error::Error;
 
-use pragma_renderer::core::MeshData;
+use pragma_renderer::core::{MeshData, MeshLod};
 use pragma_renderer::pragma_math::{Vec2, Vec3};
+
+mod simplify;
 
 /// The first six patches are a quarter of the pot and turned to all four, the others are half of
 /// the handle and the spout and mirrored. z is up.
@@ -294,6 +296,30 @@ pub fn suzanne() -> Result<MeshData, Box<dyn Error>> {
     let indices = list.map(|i| u32::from(u16::from_le_bytes(*i))).collect();
     let mesh = MeshData::new(positions, indices)?;
     Ok(mesh.with_normals(normals)?.with_uvs(uvs)?)
+}
+
+/// The teapot from fine to coarse: the same patches with fewer steps.
+pub fn teapot_levels() -> Result<Vec<MeshData>, Box<dyn Error>> {
+    [12, 6, 3].map(teapot).into_iter().collect()
+}
+
+/// Suzanne from fine to coarse. There is no other version of the model, so the coarse ones are made
+/// from it by [`simplify::simplify`], each from the full one.
+pub fn suzanne_levels() -> Result<Vec<MeshData>, Box<dyn Error>> {
+    let full = suzanne()?;
+    let mut levels = Vec::new();
+    for triangles in [1_000, 250, 64] {
+        levels.push(simplify::simplify(&full, triangles)?);
+    }
+    levels.insert(0, full);
+    Ok(levels)
+}
+
+/// The mesh of a model with its levels from fine to coarse, at the sizes that the renderer proposes.
+pub fn with_levels(levels: Vec<MeshData>) -> Result<MeshData, Box<dyn Error>> {
+    let mut levels = levels.into_iter();
+    let finest = levels.next().ok_or("no levels")?;
+    Ok(finest.with_lods(levels.map(MeshLod::new).collect())?)
 }
 
 /// What would make a picture wrong: a face against the normals of its corners, or a normal that is

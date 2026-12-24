@@ -557,3 +557,65 @@ fn a_list_over_the_limit_fails_alone() {
         assert_eq!(report.counters.instances, 4 * 500, "{:?}", report.warnings);
     }
 }
+
+/// More picks in one frame than a device keeps memory allocations: the frame and what is read
+/// around it succeed, and every pick has the answer that it has alone.
+#[test]
+fn a_pick_for_every_pixel_never_fails_a_frame() {
+    for adapter in adapters() {
+        let mut world = World::new(&adapter, 2, true);
+        let target = RenderTarget::Surface(world.surface);
+        let _ = world.frame();
+        let mut answers = Vec::new();
+        // A few at a time, then all at once, while the scene stands still.
+        let sample = |i: u32| (i * 37 % SIZE, i * 23 % SIZE);
+        for i in 0..64 {
+            let (x, y) = sample(i);
+            let _ = world.renderer.pick(target, x, y);
+            answers.extend(world.frame().picks);
+        }
+        while world.renderer.pending_picks() > 0 {
+            answers.extend(world.frame().picks);
+        }
+        answers.sort_by_key(|pick| pick.request);
+        let alone = std::mem::take(&mut answers);
+        assert_eq!(alone.len(), 64);
+
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let _ = world.renderer.pick(target, x, y);
+            }
+        }
+        world.renderer.capture(ViewIndex(0)).unwrap();
+        let mut frames = 0;
+        while world.renderer.pending_picks() > 0 {
+            answers.extend(world.frame().picks);
+            let _ = world.renderer.read_surface(world.surface).unwrap();
+            frames += 1;
+            assert!(frames < 16, "{} left", world.renderer.pending_picks());
+        }
+        // It may arrive after the picks.
+        let captured = (0..16).find_map(|_| {
+            let captured = world.renderer.poll_capture();
+            if captured.is_none() {
+                let _ = world.frame();
+            }
+            captured
+        });
+        assert!(captured.unwrap().is_ok());
+        answers.sort_by_key(|pick| pick.request);
+        assert_eq!(answers.len(), (SIZE * SIZE) as usize);
+        for (i, pick) in (0..).zip(&answers) {
+            assert_eq!(pick.position, (i % SIZE, i / SIZE));
+        }
+        for (i, pick) in (0..).zip(&alone) {
+            let (x, y) = sample(i);
+            assert_eq!(pick.position, (x, y));
+            assert_eq!(answers[(y * SIZE + x) as usize].object, pick.object);
+        }
+        if adapter.info().backend != rhi::Backend::Null {
+            let hits = answers.iter().filter(|pick| pick.object.is_some()).count();
+            assert!(hits > 5_000, "{hits}");
+        }
+    }
+}

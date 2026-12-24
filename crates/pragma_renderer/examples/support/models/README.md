@@ -41,3 +41,12 @@ The header's licence:
 > NONINFRINGEMENT. IN NO EVENT SHALL PAWEL W. OLSZTA BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 > LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 > CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## Levels of detail
+
+The renderer has no simplifier (DECISIONS.md #31): levels come from the caller, and here from the
+example code. The teapot's are the same patches with 12, 6 and 3 steps: 9120, 2256 and 552
+triangles. There is no coarser Suzanne to be had, so `simplify.rs` makes hers from the full model of
+3936 triangles by edge collapses in the order of their quadric error, about 1000, 250 and 64. A
+collapse moves a vertex onto a neighbour, so all that is left are vertices of the original with
+their own normals and UVs. The last one has lost its face; it is meant for a few dozen pixels.

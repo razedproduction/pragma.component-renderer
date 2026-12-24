@@ -2,8 +2,10 @@
 
 use pragma_math::{Vec2, Vec3};
 
+mod lod;
 mod mips;
 mod packing;
+pub use lod::{GpuMeshLod, MeshLod};
 use pragma_rhi::{
     AddressMode, Buffer, Device, Extent3d, FilterMode, IndexFormat, Sampler, SamplerDescriptor,
     TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureDescriptor, TextureFormat,
@@ -101,6 +103,15 @@ pub enum AssetError {
     /// More vertices than 32-bit indices can name.
     #[error("{0} vertices exceed the 32-bit index range")]
     TooManyVertices(usize),
+    /// A level of detail breaks a rule of [`MeshData::with_lods`]. Level 0 is the finest.
+    #[error("level of detail {level}: {reason}")]
+    #[non_exhaustive]
+    Lod {
+        /// The level.
+        level: usize,
+        /// The rule.
+        reason: &'static str,
+    },
     /// An image with a zero or too large extent or mip count.
     #[error("invalid image extent {width}x{height} with {mip_levels} mip levels")]
     #[non_exhaustive]
@@ -161,6 +172,8 @@ pub struct MeshData {
     indices: Vec<u32>,
     min: Vec3,
     max: Vec3,
+    /// The levels after this one; all have the same bounds.
+    lods: Vec<MeshLod>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -201,7 +214,8 @@ impl MeshData {
     /// # Errors
     ///
     /// Reject mismatched lengths, slots outside 0..256, non-finite or negative
-    /// weights and sums outside 1 ± 0.0001. Normalize accepted weights once.
+    /// weights and sums outside 1 ± 0.0001. Normalize accepted weights once. A mesh whose
+    /// [levels](Self::with_lods) have no skin gets none either.
     pub fn with_skin(
         mut self,
         joints: Vec<[u16; 4]>,
@@ -224,6 +238,12 @@ impl MeshData {
             for w in lanes {
                 *w /= sum;
             }
+        }
+        if self.skin.is_none() && !self.lods.is_empty() {
+            return Err(AssetError::Lod {
+                level: 1,
+                reason: "some levels have a skin and some have none",
+            });
         }
         self.skin = Some(Skin { joints, weights });
         Ok(self)
@@ -257,10 +277,7 @@ impl MeshData {
         if !positions.iter().all(|p| p.is_finite()) {
             return Err(AssetError::NotFinite("positions"));
         }
-        let (min, max) = positions.iter().fold(
-            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-            |(min, max), p| (min.min(*p), max.max(*p)),
-        );
+        let (min, max) = bounds_of(&positions);
         let normals = smooth_normals(&positions, &indices);
         let uvs = vec![Vec2::ZERO; positions.len()];
         Ok(Self {
@@ -277,6 +294,7 @@ impl MeshData {
             indices,
             min,
             max,
+            lods: Vec::new(),
         })
     }
 
@@ -520,8 +538,25 @@ impl MeshData {
         self.indices.len() / 3
     }
 
+    /// The palette length that every level can use.
+    fn required_joints(&self) -> u32 {
+        let joints = self.levels().filter_map(|mesh| mesh.skin.as_ref());
+        joints
+            .flat_map(|skin| skin.joints.iter().flatten())
+            .max()
+            .map_or(0, |&j| u32::from(j).saturating_add(1))
+    }
+
     /// See [`Assets::joint_bounds`].
     fn joint_bounds(&self) -> Vec<Option<(Vec3, Vec3)>> {
+        let mut bounds = self.own_joint_bounds();
+        for lod in &self.lods {
+            lod::join_bounds(&mut bounds, lod.mesh.own_joint_bounds());
+        }
+        bounds
+    }
+
+    fn own_joint_bounds(&self) -> Vec<Option<(Vec3, Vec3)>> {
         let mut bounds = Vec::new();
         let Some(skin) = &self.skin else {
             return bounds;
@@ -549,7 +584,7 @@ impl MeshData {
         bounds
     }
 
-    /// The axis-aligned bounds of the positions: `(min, max)`.
+    /// The axis-aligned bounds of the positions in every level: `(min, max)`.
     #[must_use]
     pub const fn bounds(&self) -> (Vec3, Vec3) {
         (self.min, self.max)
@@ -588,8 +623,19 @@ impl MeshData {
                 hash.f32s(weights);
             }
         }
+        for lod in &self.lods {
+            hash.f32s(&[lod.below]);
+            hash.u64(lod.mesh.content_hash());
+        }
         hash.finish()
     }
+}
+
+fn bounds_of(positions: &[Vec3]) -> (Vec3, Vec3) {
+    positions.iter().fold(
+        (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+        |(min, max), p| (min.min(*p), max.max(*p)),
+    )
 }
 
 fn check_attribute(attribute: &'static str, len: usize, vertices: usize) -> Result<(), AssetError> {
@@ -949,11 +995,11 @@ pub struct GpuMesh {
     /// Byte offset in the shared vertex page: `base_vertex` times `stride`. It is no aligned
     /// offset for a storage binding; bind the page and start at the base vertex.
     pub vertex_offset: u64,
-    /// Length of the vertex stream, in bytes.
+    /// Length of the vertex stream, in bytes, with every level.
     pub vertex_bytes: u64,
     /// Byte offset in the shared index page.
     pub index_offset: u64,
-    /// Length of the index stream, in bytes.
+    /// Length of the index stream, in bytes, with every level.
     pub index_bytes: u64,
     /// The vertex buffer.
     pub vertices: Buffer,
@@ -961,16 +1007,24 @@ pub struct GpuMesh {
     pub indices: Buffer,
     /// The index format.
     pub index_format: IndexFormat,
-    /// The number of indices.
+    /// The number of indices of the finest level.
     pub index_count: u32,
     /// The mesh's bounds, `(min, max)`, in its own space.
     pub bounds: (Vec3, Vec3),
     /// Counts replacements of this mesh: changes when the data behind the id changes.
     pub revision: u64,
+    lods: lod::GpuLods,
 }
 
 impl GpuMesh {
-    /// The mesh's indices in its index page, to draw with [`Self::base_vertex`].
+    /// The levels of detail after the finest one, from fine to coarse
+    /// ([`MeshData::with_lods`]).
+    #[must_use]
+    pub fn lods(&self) -> &[GpuMeshLod] {
+        self.lods.get()
+    }
+
+    /// The indices of the finest level in the index page, to draw with [`Self::base_vertex`].
     #[must_use]
     pub const fn index_range(&self) -> std::ops::Range<u32> {
         self.first_index..self.first_index.saturating_add(self.index_count)
@@ -1907,10 +1961,11 @@ fn upload_mesh(
 ) -> Result<(GpuMesh, u64), RenderError> {
     let index_count = u32::try_from(data.indices().len())
         .map_err(|_| RenderError::invalid("mesh", "more than u32::MAX indices"))?;
+    let (all_vertices, all_indices) = data.totals();
     let compact = data.compact();
     let stride = data.stride(compact);
-    let vertex_len = (data.positions.len() as u64).saturating_mul(stride);
-    let index_len = u64::from(index_count).saturating_mul(4);
+    let vertex_len = (all_vertices as u64).saturating_mul(stride);
+    let index_len = (all_indices as u64).saturating_mul(4);
     let max = device
         .limits()
         .max_buffer_size
@@ -1956,11 +2011,7 @@ fn upload_mesh(
         GpuMesh {
             compact,
             stride,
-            required_joints: data
-                .skin
-                .as_ref()
-                .and_then(|skin| skin.joints.iter().flatten().max())
-                .map_or(0, |&j| u32::from(j).saturating_add(1)),
+            required_joints: data.required_joints(),
             base_vertex,
             first_index,
             vertices,
@@ -1973,6 +2024,7 @@ fn upload_mesh(
             index_count,
             bounds: data.bounds(),
             revision,
+            lods: lod::GpuLods::new(data, first_index),
         },
         bytes,
     ))

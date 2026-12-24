@@ -1,18 +1,28 @@
 // The depth prepass: the place of each vertex and nothing else. Every entry takes the same steps to
 // the clip position as its counterpart in `lit.slang`, and both mark it invariant: the opaque pass
-// then finds its own depth to the bit.
+// then finds its own depth to the bit. The variant FADE leaves out the same pixels as that of the lit
+// shader; the other one has no fragment stage.
+#ifndef FADE
+#define FADE 0
+#endif
 import pragma.draw3d;
 import pragma.view;
 
 struct DepthOut
 {
     [[vk::invariant]] float4 clip : SV_Position;
+#if FADE
+    nointerpolation uint detail : DETAIL;
+#endif
 };
 
 DepthOut project(uint instance, float3 position)
 {
     DepthOut o;
     o.clip = clip_position(object_position(instance, position));
+#if FADE
+    o.detail = object_detail(instance);
+#endif
     return o;
 }
 
@@ -52,3 +62,16 @@ DepthOut vs_skin_wide(
 {
     return project_skinned(instance, position, joints, weights);
 }
+
+#if FADE
+
+[shader("fragment")]
+void fs(DepthOut i)
+{
+    if (faded_out(i.detail, i.clip.xy))
+    {
+        discard;
+    }
+}
+
+#endif

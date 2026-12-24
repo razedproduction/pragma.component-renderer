@@ -7,10 +7,11 @@ use std::sync::Arc;
 use pragma_math::{Containment, DAabb, DVec3, Vec3};
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{Grain, ThreadPool};
 use pragma_renderer_core::{
-    CullCounts, LocalVolume, ObjectId, PrepareContext, RenderError, RenderLayers, SpatialFrameId,
-    ViewDesc, ViewIndex,
+    CullCounts, LocalVolume, LodCounts, ObjectId, PrepareContext, RenderError, RenderLayers,
+    SpatialFrameId, ViewDesc, ViewIndex,
 };
 
+use crate::lod::{Bucket, Clock, LodSettings, LodTable, Look, is_old, slot_of, ticks};
 use crate::{CameraId, MeshInstanceId};
 
 /// Objects in a block: a power of two that vector registers divide.
@@ -82,6 +83,9 @@ pub(crate) struct Item {
     pub slot: u32,
     /// What it is drawn with: an index that stays the same while objects have it.
     pub batch: u32,
+    /// The radius that its level of detail goes by, for a mesh that has some: unlike `radius` it
+    /// stays the same when the object turns.
+    pub sphere: Option<f32>,
 }
 
 /// Sixteen objects, an array for each value, so that a loop over one compiles to vectors.
@@ -106,12 +110,15 @@ struct Block {
 struct Tags {
     slot: [u32; LANES],
     batch: [u32; LANES],
+    /// Those with levels of detail.
+    leveled: u16,
 }
 
 impl Tags {
     const EMPTY: Self = Self {
         slot: [0; LANES],
         batch: [0; LANES],
+        leveled: 0,
     };
 }
 
@@ -170,6 +177,8 @@ impl Block {
             layers: RenderLayers(*self.layers.get(lane)?),
             slot: *tags.slot.get(lane)?,
             batch: *tags.batch.get(lane)?,
+            // The group has it.
+            sphere: None,
         })
     }
 
@@ -232,6 +241,18 @@ impl Block {
         !bits(out)
     }
 
+    /// The squares of the diameters in pixels of `spheres` around the objects, times `bias`.
+    fn sizes(&self, spheres: &[f32; LANES], volume: &LocalVolume, bias: f32) -> [f32; LANES] {
+        let mut out = self.distances(volume.camera());
+        let scale = scale(volume) * bias;
+        for (out, radius) in out.iter_mut().zip(spheres) {
+            let distance = if volume.perspective() { *out } else { 1.0 };
+            let size = radius * scale;
+            *out = size * size / distance;
+        }
+        out
+    }
+
     /// The objects smaller than `threshold` pixels.
     fn smaller(&self, distances: &[f32; LANES], volume: &LocalVolume, threshold: f32) -> u16 {
         let mut hit = [false; LANES];
@@ -262,6 +283,10 @@ fn lanes(mut mask: u16) -> impl Iterator<Item = usize> {
     })
 }
 
+const fn one_lane(lane: usize) -> u16 {
+    1u16.wrapping_shl(lane as u32)
+}
+
 /// The first `count` lanes.
 fn first_lanes(count: usize) -> u16 {
     if count >= LANES {
@@ -283,6 +308,8 @@ struct Extent {
     /// The layers of any and of all objects.
     any: u32,
     all: u32,
+    /// Whether one may have levels of detail.
+    leveled: bool,
 }
 
 impl Extent {
@@ -294,6 +321,7 @@ impl Extent {
         radius: 0.0,
         any: 0,
         all: u32::MAX,
+        leveled: false,
     };
 
     fn of(item: &Item) -> Self {
@@ -310,6 +338,7 @@ impl Extent {
             radius: item.radius,
             any: item.layers.0,
             all: item.layers.0,
+            leveled: item.sphere.is_some(),
         }
     }
 
@@ -325,6 +354,7 @@ impl Extent {
         self.radius = self.radius.max(other.radius);
         self.any |= other.any;
         self.all &= other.all;
+        self.leveled |= other.leveled;
     }
 
     /// Whether the extent of the rest may be smaller when `other` leaves.
@@ -346,6 +376,8 @@ struct Group {
     blocks: Vec<Block>,
     /// As long as `blocks`.
     tags: Vec<Tags>,
+    /// `Item::sphere` of those that have one: empty until one has, and then as long.
+    spheres: Vec<[f32; LANES]>,
     len: usize,
     extent: Extent,
     /// How often something left that the extent rests on. It is never too small, so it is
@@ -364,6 +396,7 @@ impl Group {
     const EMPTY: Self = Self {
         blocks: Vec::new(),
         tags: Vec::new(),
+        spheres: Vec::new(),
         len: 0,
         extent: Extent::EMPTY,
         loose: 0,
@@ -381,10 +414,15 @@ impl Group {
     }
 
     fn get(&self, at: usize) -> Option<Item> {
-        let block = at.div_euclid(LANES);
-        self.blocks
-            .get(block)?
-            .get(self.tags.get(block)?, at.rem_euclid(LANES))
+        let (block, lane) = (at.div_euclid(LANES), at.rem_euclid(LANES));
+        let tags = self.tags.get(block)?;
+        let item = self.blocks.get(block)?.get(tags, lane)?;
+        let sphere = if tags.leveled & one_lane(lane) == 0 {
+            None
+        } else {
+            self.spheres.get(block)?.get(lane).copied()
+        };
+        Some(Item { sphere, ..item })
     }
 
     fn put(&mut self, at: usize, item: &Item) {
@@ -393,6 +431,15 @@ impl Group {
             block.put(lane, item);
             if let (Some(slot), Some(batch)) = (tags.slot.get_mut(lane), tags.batch.get_mut(lane)) {
                 (*slot, *batch) = (item.slot, item.batch);
+            }
+            if let Some(sphere) = item.sphere {
+                let out = self.spheres.get_mut(at.div_euclid(LANES));
+                if let Some(out) = out.and_then(|spheres| spheres.get_mut(lane)) {
+                    *out = sphere;
+                }
+                tags.leveled |= one_lane(lane);
+            } else {
+                tags.leveled &= !one_lane(lane);
             }
         }
     }
@@ -454,6 +501,8 @@ pub(crate) struct CullSet {
     places: Vec<Option<Place>>,
     /// The slot of an instance, by the index of its id.
     slots: Vec<Option<(MeshInstanceId, u32)>>,
+    /// Objects with levels of detail.
+    leveled: usize,
     /// Groups that must be measured again.
     loose: Vec<u32>,
     /// Changes with every change.
@@ -520,6 +569,7 @@ impl CullSet {
             && place.group == group
             && place.id == id
         {
+            self.make_room(group, item)?;
             self.overwrite(place, item);
             return Ok(old);
         }
@@ -529,6 +579,7 @@ impl CullSet {
             grow(&mut entry.blocks, at.div_euclid(LANES), Block::EMPTY)?;
             grow(&mut entry.tags, at.div_euclid(LANES), Tags::EMPTY)?;
         }
+        self.make_room(group, item)?;
         if at == 0 {
             self.settle(cx, group, cell)?;
         }
@@ -536,6 +587,9 @@ impl CullSet {
             return Ok(old);
         };
         entry.put(at, item);
+        self.leveled = self
+            .leveled
+            .saturating_add(usize::from(item.sphere.is_some()));
         entry.len = at.saturating_add(1);
         entry.extent.join(&Extent::of(item));
         if let Some(home) = self.homes.get_mut(entry.home as usize) {
@@ -556,12 +610,28 @@ impl CullSet {
         Ok(old)
     }
 
+    /// Makes room for the spheres of the group's objects when `item` has one.
+    fn make_room(&mut self, group: u32, item: &Item) -> Result<(), RenderError> {
+        match self.groups.get_mut(group as usize) {
+            Some(group) if item.sphere.is_some() && !group.blocks.is_empty() => {
+                let last = group.blocks.len().saturating_sub(1);
+                grow(&mut group.spheres, last, [0.0; LANES])
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn overwrite(&mut self, place: Place, item: &Item) {
         let Some(group) = self.groups.get_mut(place.group as usize) else {
             return;
         };
         let old = group.get(place.at as usize);
         group.put(place.at as usize, item);
+        let had = old.is_some_and(|old| old.sphere.is_some());
+        self.leveled = self
+            .leveled
+            .saturating_sub(usize::from(had))
+            .saturating_add(usize::from(item.sphere.is_some()));
         if group.loosen(old.map(|old| Extent::of(&old)).as_ref()) {
             self.loose.push(place.group);
         }
@@ -623,6 +693,9 @@ impl CullSet {
         let group = self.groups.get_mut(place.group as usize)?;
         let (at, last) = (place.at as usize, group.len.checked_sub(1)?);
         let gone = group.get(at)?;
+        self.leveled = self
+            .leveled
+            .saturating_sub(usize::from(gone.sphere.is_some()));
         if at != last {
             let moved = group.get(last)?;
             group.put(at, &moved);
@@ -693,6 +766,7 @@ pub(crate) struct Query {
     /// In pixels.
     pub min_size: f32,
     pub enabled: bool,
+    pub lod: LodSettings,
 }
 
 impl PartialEq for Query {
@@ -702,6 +776,7 @@ impl PartialEq for Query {
             && self.limit == other.limit
             && self.min_size == other.min_size
             && self.enabled == other.enabled
+            && self.lod == other.lod
     }
 }
 
@@ -789,10 +864,13 @@ enum Marked {
     All,
 }
 
-/// The objects of a view that are drawn with one batch.
+/// The objects of a view that are drawn with one batch and one level of detail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Run {
     pub batch: u32,
+    pub level: u8,
+    /// Each object is in another run as well, with another level: both leave out pixels.
+    pub fading: bool,
     /// In the view's list.
     pub first: u32,
     pub count: u32,
@@ -821,6 +899,15 @@ pub(crate) struct ViewState {
     /// By object slot: small when it was looked at last.
     small: Vec<u64>,
     marked: Vec<Marked>,
+    /// By object slot, once there are levels of detail.
+    looks: Vec<Look>,
+    /// Counts the passes over the objects: see [`Clock::pass`].
+    pass: u32,
+    /// The view was not in the last frame.
+    away: bool,
+    /// Where the list has objects that fade, and their slots.
+    fading: Vec<(u32, u32)>,
+    lod_counts: LodCounts,
     counts: CullCounts,
     /// Objects as the ring wants them: the slot, and the row in `cells`.
     pub list: Vec<[u32; 2]>,
@@ -847,6 +934,12 @@ impl ViewState {
             rank_of: Vec::new(),
             small: Vec::new(),
             marked: Vec::new(),
+            looks: Vec::new(),
+            // Not one after what a look has when it is new.
+            pass: 1,
+            away: false,
+            fading: Vec::new(),
+            lod_counts: LodCounts::default(),
             counts: CullCounts::default(),
             list: Vec::new(),
             cells: Vec::new(),
@@ -857,6 +950,23 @@ impl ViewState {
 
     pub(crate) const fn counts(&self) -> &CullCounts {
         &self.counts
+    }
+
+    pub(crate) const fn lods(&self) -> &LodCounts {
+        &self.lod_counts
+    }
+
+    /// The first words of the entries of objects that fade: what changes while nothing else does.
+    pub(crate) fn fades(&self) -> impl Iterator<Item = u32> {
+        let at = self.fading.iter();
+        at.filter_map(|(at, _)| self.list.get(*at as usize).map(|[word, _]| *word))
+    }
+
+    /// Another mesh or object is in `slot`: it has no past.
+    fn renew(&mut self, slot: u32) {
+        if let Some(look) = self.looks.get_mut(slot as usize) {
+            *look = Look::default();
+        }
     }
 
     fn is_small(&self, slot: u32) -> bool {
@@ -904,14 +1014,39 @@ impl ViewState {
         &mut self,
         cx: &PrepareContext<'_>,
         set: &CullSet,
+        lods: &LodTable,
         order: &[u32],
         query: &Query,
         pool: Option<&ThreadPool>,
     ) -> Result<(), RenderError> {
         let of = (*query, set.revision, cx.poses_revision());
-        if self.of == Some(of) {
+        // A view that was away has no past, and new settings are seen at once.
+        let anew = std::mem::take(&mut self.away)
+            || self.of.is_none_or(|(before, ..)| before.lod != query.lod);
+        let clock = Clock {
+            now: ticks(cx.input().time()),
+            duration: query.lod.duration(),
+            forced: query.lod.forced,
+            pass: self.pass.wrapping_add(if anew { 2 } else { 1 }),
+        };
+        if self.of == Some(of) && !(anew && set.leveled > 0) {
             self.counts.groups_tested = 0;
             self.counts.tested = 0;
+            // Only the fades go on.
+            let looks = &self.looks;
+            let ended = |(_, slot): &(u32, u32)| {
+                looks
+                    .get(*slot as usize)
+                    .is_some_and(|look| look.ended(&clock))
+            };
+            if self.fading.iter().any(ended) {
+                self.of = None;
+                self.choose_levels(set, lods, query, &clock)?;
+                self.write(set, lods, order, &clock)?;
+                self.of = Some(of);
+            } else {
+                self.step_fades(&clock);
+            }
             return Ok(());
         }
         let content = self
@@ -937,8 +1072,11 @@ impl ViewState {
             self.test_objects(set, query, pool)?;
         }
         self.count();
-        if !same || (retest && self.visits != self.old_visits) {
-            self.write(set, order)?;
+        let relevel = self.choose_levels(set, lods, query, &clock)?;
+        if !same || relevel || (retest && self.visits != self.old_visits) {
+            self.write(set, lods, order, &clock)?;
+        } else {
+            self.step_fades(&clock);
         }
         self.of = Some(of);
         Ok(())
@@ -1165,6 +1303,82 @@ impl ViewState {
         Ok(())
     }
 
+    /// The level of detail of every drawn object that has some. Returns whether one is drawn in
+    /// another way than in the list.
+    fn choose_levels(
+        &mut self,
+        set: &CullSet,
+        lods: &LodTable,
+        query: &Query,
+        clock: &Clock,
+    ) -> Result<bool, RenderError> {
+        self.lod_counts = LodCounts::default();
+        if set.leveled == 0 {
+            // Those that faded are gone.
+            return Ok(!self.fading.is_empty());
+        }
+        grow(&mut self.looks, set.places.len(), Look::default())?;
+        self.pass = clock.pass;
+        let mut changed = false;
+        for visit in self.visits.iter().filter(|visit| visit.drawn != 0) {
+            let Some((survivor, group)) = self
+                .survivors
+                .get(visit.survivor as usize)
+                .and_then(|survivor| Some((survivor, set.group(survivor.group)?)))
+                .filter(|(_, group)| group.extent.leveled)
+            else {
+                continue;
+            };
+            let block = visit.block as usize;
+            let (Some(block), Some(tags), Some(spheres)) = (
+                group.blocks.get(block),
+                group.tags.get(block),
+                group.spheres.get(block),
+            ) else {
+                continue;
+            };
+            let drawn = visit.drawn & tags.leveled;
+            if drawn == 0 {
+                continue;
+            }
+            let sizes = block.sizes(spheres, &survivor.volume, query.lod.bias);
+            for lane in lanes(drawn) {
+                let (Some(&slot), Some(&batch), Some(&size)) =
+                    (tags.slot.get(lane), tags.batch.get(lane), sizes.get(lane))
+                else {
+                    continue;
+                };
+                let Some(look) = self.looks.get_mut(slot as usize) else {
+                    continue;
+                };
+                changed |= look.choose(lods, batch, size, clock);
+                let counts = &mut self.lod_counts;
+                if let Some(count) = counts.levels.get_mut(usize::from(look.level())) {
+                    *count = count.saturating_add(1);
+                }
+                let fades = u32::from(look.leaves().is_some());
+                counts.fading = counts.fading.saturating_add(fades);
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Brings the objects that fade up to date in the list, which has all of them.
+    fn step_fades(&mut self, clock: &Clock) {
+        for &(at, slot) in &self.fading {
+            if let (Some([word, _]), Some(look)) = (
+                self.list.get_mut(at as usize),
+                self.looks.get(slot as usize),
+            ) {
+                *word = if is_old(*word) {
+                    look.old_words(slot, 0, clock)[0]
+                } else {
+                    look.words(slot, 0, clock)[0]
+                };
+            }
+        }
+    }
+
     fn count(&mut self) {
         let counts = &mut self.counts;
         for visit in &self.visits {
@@ -1185,11 +1399,40 @@ impl ViewState {
     }
 
     /// The list in the order of the batches in `order`, and in each in the order of the groups: a
-    /// counting sort.
-    fn write(&mut self, set: &CullSet, order: &[u32]) -> Result<(), RenderError> {
-        let batches = order.iter().max().map_or(0, |&max| max as usize);
+    /// counting sort. The levels of a batch follow each other, and what fades comes after all else.
+    fn write(
+        &mut self,
+        set: &CullSet,
+        lods: &LodTable,
+        order: &[u32],
+        clock: &Clock,
+    ) -> Result<(), RenderError> {
+        if set.leveled > 0 {
+            self.write_as::<true>(set, lods, order, clock)
+        } else {
+            self.write_as::<false>(set, lods, order, clock)
+        }
+    }
+
+    /// Compiled twice, so that scenes without levels do not ask for them at every object: then a
+    /// batch is its own bucket.
+    fn write_as<const LEVELED: bool>(
+        &mut self,
+        set: &CullSet,
+        lods: &LodTable,
+        order: &[u32],
+        clock: &Clock,
+    ) -> Result<(), RenderError> {
+        self.fading.clear();
+        let bucket = |batch: u32| if LEVELED { lods.bucket(batch) } else { batch };
+        let leveled = |tags: &Tags| if LEVELED { tags.leveled } else { 0 };
+        let buckets = if LEVELED {
+            lods.buckets()
+        } else {
+            order.iter().max().map_or(0, |max| max.saturating_add(1))
+        };
         self.places.clear();
-        grow(&mut self.places, batches, 0)?;
+        grow(&mut self.places, buckets as usize, 0)?;
         let tags = |visit: &Visit| {
             let survivor = self.survivors.get(visit.survivor as usize)?;
             set.group(survivor.group)?.tags.get(visit.block as usize)
@@ -1199,30 +1442,57 @@ impl ViewState {
             .iter()
             .filter_map(|visit| Some((visit, tags(visit)?)))
         {
-            for lane in lanes(visit.drawn) {
-                if let Some(count) = tags
-                    .batch
-                    .get(lane)
-                    .and_then(|&batch| self.places.get_mut(batch as usize))
-                {
+            let mut add = |bucket: u32| {
+                if let Some(count) = self.places.get_mut(bucket as usize) {
                     *count = count.saturating_add(1);
+                }
+            };
+            for lane in lanes(visit.drawn & !leveled(tags)) {
+                if let Some(&batch) = tags.batch.get(lane) {
+                    add(bucket(batch));
+                }
+            }
+            for lane in lanes(visit.drawn & leveled(tags)) {
+                if let (Some(&slot), Some(&batch)) = (tags.slot.get(lane), tags.batch.get(lane))
+                    && let Some(look) = self.looks.get(slot as usize)
+                {
+                    let (new, old) = look.buckets(lods, batch);
+                    add(new);
+                    old.into_iter().for_each(&mut add);
                 }
             }
         }
         self.runs.clear();
         let mut first = 0u32;
-        for &batch in order {
-            let Some(place) = self.places.get_mut(batch as usize) else {
-                continue;
-            };
-            let count = std::mem::replace(place, first);
-            if count > 0 {
-                self.runs.push(Run {
-                    batch,
-                    first,
-                    count,
-                });
-                first = first.saturating_add(count);
+        for fading in [false, true] {
+            if fading && self.lod_counts.fading == 0 {
+                break;
+            }
+            for &batch in order {
+                let mut runs = |bucket: Bucket| {
+                    let Some(place) = self.places.get_mut(bucket.index as usize) else {
+                        return;
+                    };
+                    let count = std::mem::replace(place, first);
+                    if count > 0 {
+                        self.runs.push(Run {
+                            batch,
+                            level: bucket.level,
+                            fading,
+                            first,
+                            count,
+                        });
+                        first = first.saturating_add(count);
+                    }
+                };
+                if LEVELED {
+                    lods.of_batch(batch, fading).for_each(&mut runs);
+                } else {
+                    runs(Bucket {
+                        index: batch,
+                        level: 0,
+                    });
+                }
             }
         }
         let len = first as usize;
@@ -1231,6 +1501,11 @@ impl ViewState {
             .try_reserve(len.saturating_sub(self.list.len()))
             .map_err(|_| RenderError::out_of_memory(len.saturating_mul(8)))?;
         self.list.resize(len, [0; 2]);
+        // An object that fades is in the list twice.
+        let fading = (self.lod_counts.fading as usize).saturating_mul(2);
+        self.fading
+            .try_reserve(fading)
+            .map_err(|_| RenderError::out_of_memory(fading.saturating_mul(8)))?;
         self.cells.clear();
         let mut last = NOWHERE;
         for visit in &self.visits {
@@ -1249,13 +1524,27 @@ impl ViewState {
             let Some(tags) = tags(visit) else {
                 continue;
             };
-            for lane in lanes(visit.drawn) {
+            let mut put = |bucket: u32, words: [u32; 2]| {
+                let place = self.places.get_mut(bucket as usize)?;
+                *self.list.get_mut(*place as usize)? = words;
+                Some(std::mem::replace(place, place.saturating_add(1)))
+            };
+            for lane in lanes(visit.drawn & !leveled(tags)) {
+                if let (Some(&slot), Some(&batch)) = (tags.slot.get(lane), tags.batch.get(lane)) {
+                    let _ = put(bucket(batch), [slot, row]);
+                }
+            }
+            for lane in lanes(visit.drawn & leveled(tags)) {
                 if let (Some(&slot), Some(&batch)) = (tags.slot.get(lane), tags.batch.get(lane))
-                    && let Some(place) = self.places.get_mut(batch as usize)
-                    && let Some(out) = self.list.get_mut(*place as usize)
+                    && let Some(look) = self.looks.get(slot as usize)
                 {
-                    *out = [slot, row];
-                    *place = place.saturating_add(1);
+                    let (new, old) = look.buckets(lods, batch);
+                    let at = put(new, look.words(slot, row, clock));
+                    if let Some(old) = old {
+                        let old = put(old, look.old_words(slot, row, clock));
+                        self.fading
+                            .extend(at.into_iter().chain(old).map(|at| (at, slot)));
+                    }
                 }
             }
         }
@@ -1413,6 +1702,8 @@ impl Visit {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Shared {
     pub set: CullSet,
+    /// The levels of detail of the batches.
+    pub lods: LodTable,
     views: Vec<ViewState>,
     /// The view that culls for all of them, and whose it was.
     frozen: Option<(CameraId, Query)>,
@@ -1434,6 +1725,7 @@ impl Shared {
         if old.is_none_or(|old| old.id != id) {
             for view in &mut self.views {
                 view.mark(item.slot, false);
+                view.renew(item.slot);
             }
         }
         if old.is_none_or(|old| old.group != new.group) {
@@ -1452,15 +1744,24 @@ impl Shared {
         let empty = self.set.group(place.group).is_none_or(|g| g.len == 0);
         for view in &mut self.views {
             view.mark(slot, false);
+            view.renew(slot);
             if empty && let Some(marked) = view.marked.get_mut(place.group as usize) {
                 *marked = Marked::None;
             }
         }
     }
 
+    /// The object in `slot` has another mesh: no view fades from the old one.
+    pub(crate) fn renew(&mut self, slot: u32) {
+        for view in &mut self.views {
+            view.renew(slot);
+        }
+    }
+
     pub(crate) fn begin_views(&mut self) {
         self.set.measure();
         for view in &mut self.views {
+            view.away |= view.index.is_none();
             view.index = None;
             view.query = None;
         }
@@ -1514,7 +1815,7 @@ impl Shared {
         cx: &PrepareContext<'_>,
         order: &[u32],
     ) -> Result<(), RenderError> {
-        let set = &self.set;
+        let (set, lods) = (&self.set, &self.lods);
         let poses = cx.poses_revision();
         let changed = |view: &&ViewState| {
             view.query
@@ -1526,7 +1827,7 @@ impl Shared {
         let update = |_: usize, views: &mut [ViewState]| {
             for view in views {
                 if let Some(query) = view.query.take() {
-                    view.error = view.update(cx, set, order, &query, pool).err();
+                    view.error = view.update(cx, set, lods, order, &query, pool).err();
                 }
             }
         };
@@ -1647,13 +1948,33 @@ impl<'a> VisibleInView<'a> {
         self.state.counts
     }
 
+    /// The levels of detail of the drawn objects.
+    #[must_use]
+    pub const fn lods(&self) -> LodCounts {
+        self.state.lod_counts
+    }
+
+    /// The level of detail with which the view drew `instance`, 0 for the finest or for a mesh
+    /// without levels; the new one while it changes. `None` when the view did not draw it.
+    #[must_use]
+    pub fn level(&self, instance: MeshInstanceId) -> Option<usize> {
+        let place = place(self.set, instance).filter(|place| self.state.draws(*place))?;
+        let item = self.set.group(place.group)?.get(place.at as usize)?;
+        let look = self.state.looks.get(item.slot as usize);
+        Some(
+            look.filter(|_| item.sphere.is_some())
+                .map_or(0, |look| look.level().into()),
+        )
+    }
+
     /// The instances, in the order in which they are drawn.
     pub fn instances(&self) -> impl Iterator<Item = MeshInstanceId> + use<'a> {
         let set = self.set;
         self.state
             .list
             .iter()
-            .filter_map(move |[slot, _]| Some(set.place(*slot)?.id))
+            .filter(|[word, _]| !is_old(*word))
+            .filter_map(move |[word, _]| Some(set.place(slot_of(*word))?.id))
     }
 
     /// Whether the view drew `instance`.

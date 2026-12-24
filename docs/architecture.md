@@ -262,8 +262,10 @@ pub trait RenderFeature: Send + 'static {
 ### 6.2 Visibility and batching
 
 - **Draw distance and LOD** (DECISIONS #31): an object's draw distance (and the view's maximum)
-  is tested first (built; LOD follows); a mesh with LOD levels gets a level per view by projected size, with
-  hysteresis and an optional dithered cross-fade; shadow views pick their own levels. Beyond the
+  is tested first; a mesh with levels (`MeshData::with_lods`, made by the caller, #92) gets a level per view
+  by projected size, with hysteresis (#93). Each level in use is one draw of the batch (#94). For a quarter
+  of a second both levels are drawn, each pixel by exactly one of them, with shader variants for those
+  objects only (#95). Shadow views will pick their own levels. Beyond the
   last level an object may become an **impostor** (DECISIONS #48, M5): an octahedral grid of views
   (albedo and opacity, normal, depth, roughness/metallic) captured at run time from the last LOD,
   amortized under a budget, drawn as one lit quad.

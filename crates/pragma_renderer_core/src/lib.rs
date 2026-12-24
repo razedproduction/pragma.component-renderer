@@ -90,13 +90,15 @@ mod spatial;
 mod view;
 
 pub use assets::{
-    AssetChanges, AssetError, AssetState, Assets, GpuMesh, GpuTexture, ImageData, ImageFormat,
-    MaterialDesc, MaterialEntry, MeshData, RENDER_TEXTURE_FORMAT, ReloadAsset, RenderTextureDesc,
-    Retention,
+    AssetChanges, AssetError, AssetState, Assets, GpuMesh, GpuMeshLod, GpuTexture, ImageData,
+    ImageFormat, MaterialDesc, MaterialEntry, MeshData, MeshLod, RENDER_TEXTURE_FORMAT,
+    ReloadAsset, RenderTextureDesc, Retention,
 };
 pub use color::LinearRgba;
 pub use commands::SceneCommands;
-pub use cull::{CullCounts, FrameVolume, LightCounts, LocalVolume, RenderLayers, ViewVolume};
+pub use cull::{
+    CullCounts, FrameVolume, LightCounts, LocalVolume, LodCounts, RenderLayers, ViewVolume,
+};
 pub use draw_state::DrawState;
 pub use error::RenderError;
 pub use feature::{
