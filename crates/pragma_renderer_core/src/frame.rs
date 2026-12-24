@@ -150,7 +150,7 @@ pub struct FrameCounters {
     pub passes: u32,
     /// Graph passes culled because nothing consumed their outputs.
     pub culled_passes: u32,
-    /// Draw calls.
+    /// Draw calls, those of one object once: a depth prepass and debug views repeat them.
     pub draws: u32,
     /// Instances drawn.
     pub instances: u32,
@@ -173,6 +173,8 @@ pub struct FrameCounters {
     pub ring_bytes: u64,
     /// What visibility did for the persistent 3D objects of all views (DECISIONS.md #81).
     pub culling: crate::CullCounts,
+    /// The point and spot lights of all views (DECISIONS.md #87).
+    pub lights: crate::LightCounts,
 }
 
 /// A degradation of a frame, reported instead of failing it (DECISIONS.md #15).

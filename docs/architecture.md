@@ -297,20 +297,23 @@ pub trait RenderFeature: Send + 'static {
 
 ### 6.3 Lighting: clustered forward+ (DECISIONS #10)
 
-1. **Depth prepass** (opaque and alpha-tested): early-z for the expensive shading pass; it also
-   writes view-space normals into `SceneNormals` (SSAO #40, later SSR and contact shadows), motion
-   vectors into `SceneMotion` when TAA is on (#49) and, when picking is on, object ids (#36). With
+1. **Depth prepass** (opaque and alpha-tested): early-z for the expensive shading pass. Today it
+   runs in views that point or spot lights reach, or by a setting in all or none, and writes depth
+   alone (DECISIONS #89, #90). It will also
+   write view-space normals into `SceneNormals` (SSAO #40, later SSR and contact shadows), motion
+   vectors into `SceneMotion` when TAA is on (#49). Object ids stay in the opaque pass (#89). With
    MSAA, normals are resolved by averaging and renormalizing, depth for SSAO by the nearest sample,
    ids from sample 0 (DECISIONS #40, #36).
-2. **Cluster build** (compute): the view frustum is split into froxels (16 × 9 × 24 by default,
-   exponential depth slices up to `cluster_far` — the farthest clustered item's reach, clamped by
-   a setting, since the projection itself has no far plane; DECISIONS #29); their bounds are
-   rebuilt only when the projection or that range changes.
-3. **Light assignment** (compute): point and spot lights (by their influence radius, where a
-   windowed falloff reaches zero; DECISIONS #46), decals and reflection probes are tested against
-   the clusters, giving a per-cluster offset and count into one index list over one
-   clustered-items buffer (DECISIONS #17) (a per-cluster cap, configurable; overflow counted in
-   diagnostics). Directional lights are global.
+2. **Cluster build** (CPU, DECISIONS #87): the view frustum is split into froxels (16 × 9 × 24 by
+   default, exponential depth slices up to `cluster_far` or the farthest reach of a light in view,
+   since the projection itself has no far plane; DECISIONS #29); they are made again only when the
+   projection or that range changes.
+3. **Light assignment** (CPU, DECISIONS #87): the lights that a view may see (by their influence
+   radius, where a windowed falloff reaches zero; DECISIONS #46) are tested against the clusters,
+   giving a per-cluster offset and count into one index list over one clustered-items buffer, the
+   object buffer (DECISIONS #17, #86), which decals and reflection probes join. A cluster has a
+   cap; it keeps the strongest lights, and the others are counted and reported. A view that no
+   light reaches skips all of it. Directional lights are global.
 4. **Opaque forward pass**: metallic-roughness PBR (GGX, Smith-correlated visibility, Schlick
    Fresnel; the glTF material model), lights, decals and reflection probes from the fragment's
    cluster, shadows, image-based ambient attenuated by SSAO, height fog; MSAA 4× with resolve when
@@ -852,10 +855,10 @@ live session ── FrameRecorder ──► capture (versioned: inputs + recorde
   E4 selects the HDR scene. A graph transfer marks the final scene texture as a copy
   source. After submission the renderer starts an RHI readback and retains one pending
   handle until polled. It never uses the blocking surface reader on this path.
-- **Picking**: an optional object-id target from the depth prepass; `pick(view, x, y)` answers
+- **Picking**: an optional object-id target; `pick(view, x, y)` answers
   asynchronously. Implemented in R3 (DECISIONS #57) as `Renderer::pick(target, x, y)` over the
   `SceneObjectIds` slot (`R32Uint` indices into a per-frame table of stable `u64` object ids),
-  answered in `FrameReport::picks`; the 3D opaque pass writes the ids until the prepass exists;
+  answered in `FrameReport::picks`; the 3D opaque pass writes the ids (DECISIONS #89);
   selection outlines (`SelectionOutline`) and the object-id debug view read the same target.
 
 ## 13. Growth paths

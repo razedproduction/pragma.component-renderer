@@ -2,8 +2,10 @@
 ShaderPackage::new(
     &[
         ("pragma::debug_lines", include_str!("pragma/debug_lines.slang")),
+        ("pragma::depth", include_str!("pragma/depth.slang")),
         ("pragma::draw3d", include_str!("pragma/draw3d.slang")),
         ("pragma::grid", include_str!("pragma/grid.slang")),
+        ("pragma::lights", include_str!("pragma/lights.slang")),
         ("pragma::lit", include_str!("pragma/lit.slang")),
         ("pragma::object_id_view", include_str!("pragma/object_id_view.slang")),
         ("pragma::outline", include_str!("pragma/outline.slang")),
@@ -22,6 +24,16 @@ ShaderPackage::new(
             include_bytes!("compiled/pragma.debug_lines.spv"),
         ),
         ShaderPackage::variant(
+            "pragma::depth",
+            &[],
+            &[
+                ("pragma::depth", 0x195f_6d6f_11ab_9164),
+                ("pragma::draw3d", 0x5ecf_7675_2d3f_c500),
+                ("pragma::view", 0x1260_18a1_21e5_8f8f),
+            ],
+            include_bytes!("compiled/pragma.depth.spv"),
+        ),
+        ShaderPackage::variant(
             "pragma::grid",
             &[],
             &[
@@ -35,9 +47,10 @@ ShaderPackage::new(
             "pragma::lit",
             &[],
             &[
-                ("pragma::draw3d", 0x6313_955e_41c8_8796),
-                ("pragma::lit", 0x1683_dbde_3e75_e885),
-                ("pragma::scene3d", 0x1ccb_95f7_bff5_0370),
+                ("pragma::draw3d", 0x5ecf_7675_2d3f_c500),
+                ("pragma::lights", 0xff1f_a587_6df4_4cdf),
+                ("pragma::lit", 0x3afc_31ce_9d0e_d58f),
+                ("pragma::scene3d", 0xce55_525b_8f9a_278e),
                 ("pragma::view", 0x1260_18a1_21e5_8f8f),
             ],
             include_bytes!("compiled/pragma.lit.spv"),
@@ -67,7 +80,7 @@ ShaderPackage::new(
             &[],
             &[
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
-                ("pragma::scene3d", 0x1ccb_95f7_bff5_0370),
+                ("pragma::scene3d", 0xce55_525b_8f9a_278e),
                 ("pragma::sky", 0xf490_7d08_4391_8e74),
                 ("pragma::view", 0x1260_18a1_21e5_8f8f),
             ],
@@ -77,9 +90,9 @@ ShaderPackage::new(
             "pragma::wire",
             &[],
             &[
-                ("pragma::draw3d", 0x6313_955e_41c8_8796),
+                ("pragma::draw3d", 0x5ecf_7675_2d3f_c500),
                 ("pragma::view", 0x1260_18a1_21e5_8f8f),
-                ("pragma::wire", 0x68f8_d6e0_6a1b_9ece),
+                ("pragma::wire", 0x1284_6b67_a06b_6009),
             ],
             include_bytes!("compiled/pragma.wire.spv"),
         ),

@@ -6,6 +6,18 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Point and spot lights** (decisions #86 to #88): `Light::Point` and `Light::Spot` in lumens, with
+  `f64` positions, an optional spatial frame, a range and render layers. An unchanged light uploads
+  nothing, and neither does one in a frame that moves. `LightSettings` has the illuminance at which a
+  light ends, the clusters of a view and how many lights each takes; `FrameCounters::lights`
+  (`LightCounts`) and a warning say when a cluster was full. `DebugView::LightsPerCluster`.
+- Shader module `pragma.lights`: the built-in material's model for one light and the lights of a pixel.
+- **Depth prepass** (decisions #89, #90): the depth of a 3D view is drawn first, so that hidden
+  surfaces are not shaded. By default (`DepthPrepass::Auto`) in views that point or spot lights reach;
+  `On` and `Off` are for all views. The picture is the same. Every example takes `--prepass` and
+  `--no-prepass`.
+- `frame_budget` has scenes at night: `lamps`, `city`, `convoy`, `panels`, `lampviews` and `statues`; `--size`
+  sets the size of the picture and `--no-lights` leaves the lamps dark.
 - **A view draws only what it can see** (decisions #78 to #82): render layers, spatial frames, cells
   and objects are tested in that order against any view, perspective or orthographic, and each view
   has its own list and batches. `RenderLayers` with `MeshInstance::layers` and `Camera::layers`;
@@ -64,6 +76,11 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- Of two opaque surfaces at exactly the same depth the one drawn last is seen, not the first
+  (decision #89). Single pixels
+  change where objects stand in each other; move them apart if the other one should be seen.
+- The scene uniform of `pragma.scene3d` is 160 bytes instead of 96. Shaders that import it compile
+  again as they are: run `tools/shaders.py build` on extensions.
 - **Breaking: lists of objects belong to a view** (decision #79). `Ring::list_objects(slots)` became
   `PrepareContext::list_objects(view, &[Listed])`: list an object's `DrawObject::listed()` for each
   view and draw the range in that view alone. A feature that keeps its lists adds its cells with
@@ -120,6 +137,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Fixed
 
+- Removing a light or a camera freed the id of a *mesh instance*: after that, new instances could
+  replace ones that were still there, and removed ones could stay. Every kind has its own ids again.
 - A pipeline that arrived after its shader module was destroyed stayed in the RHI's cache: every
   hot reload and prewarm kept memory.
 - A bind group that cannot be made, such as one of a dead foreign buffer, fails its feature, not

@@ -4,7 +4,7 @@ import pragma.view;
 
 struct VertexOut
 {
-    float4 clip : SV_Position;
+    [[vk::invariant]] float4 clip : SV_Position;
     float3 bary : BARYCENTRIC;
 };
 

@@ -165,6 +165,77 @@ public float3 skin_normal(float4x4 skin, float3 normal)
     return normalize(n);
 }
 
+// ---- Lights: slots among the objects (DECISIONS.md #86). What is public here is for
+// `pragma.lights`, which is the interface for others. ----
+
+/// The second half of a slot that holds a light; `Shine::bytes` in `lights.rs` is the Rust side.
+public struct LightData
+{
+    /// Where it is in its cell, and 1 over the square of its reach.
+    public float4 position;
+    /// In candela.
+    public float4 intensity;
+    /// Against the direction of a spot light: the light at an angle is
+    /// `saturate(dot(xyz, towards the light) + w)` squared.
+    public float4 axis;
+};
+
+/// The light in `slot`.
+public LightData light_data(uint slot)
+{
+    LightData o;
+    o.position = objects[slot].normal_x;
+    o.intensity = objects[slot].normal_y;
+    o.axis = objects[slot].normal_z;
+    return o;
+}
+
+/// Where a cell is in the view.
+public struct CellPlace
+{
+    internal float4 x;
+    internal float4 y;
+    internal float4 z;
+};
+
+public CellPlace no_cell()
+{
+    CellPlace o;
+    o.x = float4(0.0);
+    o.y = float4(0.0);
+    o.z = float4(0.0);
+    return o;
+}
+
+/// The place of the cell in `row` of the view's table.
+public CellPlace cell_place(uint row)
+{
+    uint at = view.cell_table + 3u * row;
+    CellPlace o;
+    o.x = frame_data[at];
+    o.y = frame_data[at + 1u];
+    o.z = frame_data[at + 2u];
+    return o;
+}
+
+/// A direction in the cell in the world's orientation.
+public float3 turn_from_cell(CellPlace cell, float3 v)
+{
+    return float3(dot(cell.x.xyz, v), dot(cell.y.xyz, v), dot(cell.z.xyz, v));
+}
+
+/// The camera-relative position of a point in the cell.
+public float3 from_cell(CellPlace cell, float3 p)
+{
+    return turn_from_cell(cell, p + float3(cell.x.w, cell.y.w, cell.z.w));
+}
+
+/// Two words of the frame's ring.
+public uint2 frame_words(uint at)
+{
+    return object_list[at];
+}
+
 // ---- Materials: group 2 (DECISIONS.md #75). ----
 
 // `material_bytes` in `material.rs` is the Rust side.

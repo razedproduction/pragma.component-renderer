@@ -204,6 +204,10 @@ pub enum DebugView {
     Overdraw,
     /// Visible triangle edges from screen-space barycentrics.
     Wireframe,
+    /// How many point and spot lights the cluster of a pixel has: black for none, then from blue
+    /// over green to red at 32, and white where the cluster is full
+    /// ([`LightSettings::max_lights_per_cluster`](crate::LightSettings::max_lights_per_cluster)).
+    LightsPerCluster,
 }
 
 /// What a camera shows where nothing was drawn.
@@ -315,14 +319,127 @@ impl Default for DirectionalLight {
     }
 }
 
+/// A light that shines in all directions from a point: a bulb, a flame.
+///
+/// The illuminance falls with the square of the distance, and fades to nothing at the smaller one of
+/// [`range`](Self::range) and the distance where it is down to
+/// [`LightSettings::light_cutoff`](crate::LightSettings::light_cutoff) (DECISIONS.md #46).
+///
+/// ```
+/// use pragma_renderer_3d::{Light, PointLight};
+/// use pragma_renderer_core::LinearRgba;
+/// use pragma_math::DVec3;
+///
+/// // A 60 W bulb.
+/// let lamp = Light::Point(PointLight {
+///     position: DVec3::new(0.0, 2.5, 0.0),
+///     color: LinearRgba::rgb(1.0, 0.8, 0.5),
+///     lumens: 800.0,
+///     ..PointLight::default()
+/// });
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointLight {
+    /// Where it is, in [`frame`](Self::frame).
+    pub position: DVec3,
+    /// The spatial frame that it moves with, at no cost for the light: a lamp on a ship. The world
+    /// when `None`. It does not shine while the frame does not exist.
+    pub frame: Option<SpatialFrameId>,
+    /// The light's color (linear, white is 1).
+    pub color: LinearRgba,
+    /// The luminous flux (DECISIONS.md #22): about 800 for a 60 W bulb.
+    pub lumens: f32,
+    /// It lights nothing farther away than this, in metres. Infinite by default.
+    pub range: f32,
+    /// The render layers it is in: a camera that sees none of them is not lit by it. It does not
+    /// matter in which layers the lit objects are. All by default.
+    pub layers: RenderLayers,
+}
+
+impl Default for PointLight {
+    fn default() -> Self {
+        Self {
+            position: DVec3::ZERO,
+            frame: None,
+            color: LinearRgba::WHITE,
+            lumens: 800.0,
+            range: f32::INFINITY,
+            layers: RenderLayers::ALL,
+        }
+    }
+}
+
+/// A light that shines in a cone from a point: a headlight, a torch. Otherwise as a
+/// [`PointLight`]: the cone cuts from its light and does not make the rest brighter.
+///
+/// ```
+/// use pragma_renderer_3d::{Light, SpotLight};
+/// use pragma_renderer_core::SpatialFrameId;
+/// use pragma_math::{DVec3, Vec3};
+///
+/// /// It moves with the car.
+/// fn headlight(car: SpatialFrameId) -> Light {
+///     Light::Spot(SpotLight {
+///         position: DVec3::new(0.7, 0.6, 2.0),
+///         direction: Vec3::Z,
+///         frame: Some(car),
+///         lumens: 12_000.0,
+///         outer_angle: 0.4,
+///         ..SpotLight::default()
+///     })
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpotLight {
+    /// Where it is, in [`frame`](Self::frame).
+    pub position: DVec3,
+    /// Where it shines, in the axes of [`frame`](Self::frame); normalized when used.
+    pub direction: Vec3,
+    /// As [`PointLight::frame`].
+    pub frame: Option<SpatialFrameId>,
+    /// The light's color (linear, white is 1).
+    pub color: LinearRgba,
+    /// The luminous flux of a point light that is as bright in the middle of the cone
+    /// (DECISIONS.md #22).
+    pub lumens: f32,
+    /// As [`PointLight::range`].
+    pub range: f32,
+    /// The angle in radians from the axis up to which it has its full brightness, at most
+    /// [`outer_angle`](Self::outer_angle).
+    pub inner_angle: f32,
+    /// The angle in radians from the axis at which it ends, at most a quarter turn.
+    pub outer_angle: f32,
+    /// As [`PointLight::layers`].
+    pub layers: RenderLayers,
+}
+
+impl Default for SpotLight {
+    fn default() -> Self {
+        Self {
+            position: DVec3::ZERO,
+            direction: Vec3::NEG_Y,
+            frame: None,
+            color: LinearRgba::WHITE,
+            lumens: 800.0,
+            range: f32::INFINITY,
+            inner_angle: 0.0,
+            outer_angle: std::f32::consts::FRAC_PI_4,
+            layers: RenderLayers::ALL,
+        }
+    }
+}
+
 /// A light. All lights are dynamic: spawned, changed and removed at any frame (architecture
-/// §6.1). The slice draws one directional light; point and spot lights come with the clusters
-/// (M3).
+/// §6.1). Of several directional lights the first one shines.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Light {
     /// A directional light.
     Directional(DirectionalLight),
+    /// A light in all directions from a point.
+    Point(PointLight),
+    /// A light in a cone from a point.
+    Spot(SpotLight),
 }
 
 /// A simple gradient sky, in nits; also the ambient light of the scene.

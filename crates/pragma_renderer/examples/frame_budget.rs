@@ -7,7 +7,7 @@
 //! cargo run --release -p pragma_renderer --example frame_budget --features wgpu -- --adapter any --provider wgpu
 //! ```
 //!
-//! Every scene is on a 1280 by 720 offscreen surface, and nothing in it depends on time or chance:
+//! Every scene is on an offscreen surface, 1280 by 720 unless `--size WIDTHxHEIGHT` says otherwise, and nothing in it depends on time or chance:
 //!
 //! - `batches`: 40 meshes times 50 materials, two objects of each pair; the camera turns.
 //!   `--batches N` takes fewer or more materials.
@@ -32,10 +32,23 @@
 //! - `dust`: 40,000 objects smaller than a pixel, all in front of the camera.
 //! - `yard`: 20,000 objects within 1 km, about one cell.
 //!
+//! Scenes at night, for lamps and the depth prepass:
+//!
+//! - `lamps`: a map of 120 m with walls, 3,000 props and 48 lamps; the camera walks and turns.
+//! - `city`: 1,000 lamps and 8,000 props over 1 km; most lamps are out of view.
+//! - `convoy`: 80 vehicles in moving spatial frames, each with 12 objects, two headlights and a
+//!   lantern, among 3,000 props.
+//! - `panels`: 40 panels one behind the other that fill the view, the farthest drawn first, with 24
+//!   lamps: the most overdraw.
+//! - `lampviews`: `lamps` in four views.
+//! - `statues`: 600 Utah teapots and Suzannes and 36 lamps on a map of 60 m: many small triangles.
+//!
+//! `--no-lights` leaves their lamps dark: what the lights cost is the difference.
+//!
 //! `--scene NAME` measures only that one, `--scene pipelines` only the pipelines. `--workers N` sets
 //! the threads of the pool. `--no-culling` draws everything in every view, `--every-size` what is
-//! smaller than a pixel too. The scenes for culling take `--objects N` for another number of
-//! objects and `--out DIR` to write their last picture. "of it culling" is the time of the
+//! smaller than a pixel too. The scenes for culling and at night take `--objects N` for another number
+//! of objects or props and `--out DIR` to write their last picture. "of it culling" is the time of the
 //! visibility tests and lists alone, which on the null backend is the same work.
 // Measurements: small counts and placements.
 #![allow(clippy::arithmetic_side_effects, clippy::cast_precision_loss)]
@@ -44,6 +57,11 @@
 mod adapter;
 #[path = "support/budget.rs"]
 mod budget;
+#[path = "support/lamps.rs"]
+mod lamps;
+#[path = "support/models/mod.rs"]
+#[allow(dead_code)] // `check` is for `pass_images`.
+mod models;
 #[path = "support/pipelines.rs"]
 mod pipelines;
 #[path = "support/worlds.rs"]
@@ -55,9 +73,10 @@ use std::process::ExitCode;
 
 use adapter::Choice;
 use budget::Budget;
+use lamps::NIGHTS;
 use pragma_renderer::core::{
     FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc, MaterialId,
-    MeshData, MeshId, RenderFeature, RenderTarget, Renderer, SceneCommands, SurfaceDesc,
+    MeshData, MeshId, RenderFeature, RenderTarget, Renderer, SceneCommands, SurfaceDesc, SurfaceId,
 };
 use pragma_renderer::d3::{
     Camera, DirectionalLight, Light, MeshInstance, MeshInstanceId, Scene3d, Scene3dCommands,
@@ -80,12 +99,35 @@ struct Setup {
     objects: Option<u32>,
     /// Where those scenes leave their last picture.
     out: Option<PathBuf>,
+    /// Whether the lamps at night shine.
+    lights: bool,
+    /// Of the picture, in pixels.
+    size: (u32, u32),
 }
 
 impl Setup {
     fn start(&self, name: &'static str) -> Res<(Budget, Renderer)> {
         let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene3d::new())];
         Budget::start(name, &self.adapter, self.settings.settings(), features)
+    }
+
+    fn surface(&self) -> SurfaceDesc {
+        SurfaceDesc {
+            width: self.size.0,
+            height: self.size.1,
+            ..SurfaceDesc::default()
+        }
+    }
+
+    /// Writes the picture of `surface` when `--out` asked for it.
+    fn save(&self, name: &str, renderer: &mut Renderer, surface: SurfaceId) -> Res<()> {
+        if let Some(dir) = &self.out {
+            std::fs::create_dir_all(dir)?;
+            let picture = renderer.read_surface(surface)?;
+            let (width, height) = self.size;
+            std::fs::write(dir.join(format!("{name}.{width}x{height}.rgba8")), picture)?;
+        }
+        Ok(())
     }
 
     fn pool(&self) -> Res<ThreadPool> {
@@ -97,11 +139,7 @@ impl Setup {
 
 fn batches(setup: &Setup, batches: u32) -> Res<()> {
     let (mut budget, mut renderer) = setup.start("batches")?;
-    let surface = renderer.add_offscreen_surface(&SurfaceDesc {
-        width: 1280,
-        height: 720,
-        ..SurfaceDesc::default()
-    })?;
+    let surface = renderer.add_offscreen_surface(&setup.surface())?;
     let mut commands = renderer.commands();
     let mut meshes = Vec::new();
     for i in 0..MESHES {
@@ -301,11 +339,7 @@ impl Crowd {
 
     fn measure(&self, setup: &Setup) -> Res<()> {
         let (mut budget, mut renderer) = setup.start(self.name)?;
-        let surface = renderer.add_offscreen_surface(&SurfaceDesc {
-            width: 1280,
-            height: 720,
-            ..SurfaceDesc::default()
-        })?;
+        let surface = renderer.add_offscreen_surface(&setup.surface())?;
         let mut commands = renderer.commands();
         let (meshes, materials) = self.content(&mut commands)?;
         let content = (meshes.as_slice(), materials.as_slice());
@@ -369,6 +403,7 @@ impl Crowd {
 fn run() -> Res<()> {
     let (mut gpu, mut count, mut scene) = (Choice::new("null"), 2000, None);
     let (mut workers, mut objects, mut out) = (4, None, None);
+    let (mut size, mut lights) = ((1280, 720), true);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if gpu.accept(&arg, &mut args)? {
@@ -378,6 +413,12 @@ fn run() -> Res<()> {
             "--batches" => count = args.next().ok_or("--batches needs a number")?.parse()?,
             "--workers" => workers = args.next().ok_or("--workers needs a number")?.parse()?,
             "--out" => out = Some(PathBuf::from(args.next().ok_or("--out needs a directory")?)),
+            "--no-lights" => lights = false,
+            "--size" => {
+                let value = args.next().ok_or("--size needs WIDTHxHEIGHT")?;
+                let (width, height) = value.split_once('x').ok_or("--size needs WIDTHxHEIGHT")?;
+                size = (width.parse()?, height.parse()?);
+            }
             "--objects" => {
                 objects = Some(args.next().ok_or("--objects needs a number")?.parse()?);
             }
@@ -390,6 +431,7 @@ fn run() -> Res<()> {
         && !["pipelines", "batches"].contains(&name.as_str())
         && CROWDS.iter().all(|crowd| crowd.name != name)
         && WORLDS.iter().all(|world| world.name != name)
+        && NIGHTS.iter().all(|night| night.name != name)
     {
         return Err(format!("unknown scene `{name}`").into());
     }
@@ -401,6 +443,8 @@ fn run() -> Res<()> {
         workers,
         objects,
         out,
+        lights,
+        size,
     };
     if wanted("pipelines") {
         pipelines::measure(&setup.adapter)?;
@@ -413,6 +457,9 @@ fn run() -> Res<()> {
     }
     for world in WORLDS.iter().filter(|world| wanted(world.name)) {
         world.measure(&setup)?;
+    }
+    for night in NIGHTS.iter().filter(|night| wanted(night.name)) {
+        night.measure(&setup)?;
     }
     Ok(())
 }

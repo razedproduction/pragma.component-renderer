@@ -20,22 +20,23 @@ use pragma_renderer_core::pragma_rhi::{
 };
 use pragma_renderer_core::{
     ByteWriter, ColorLoad, Criticality, DepthLoad, DrawState, ExtractContext, GpuMesh,
-    GraphBinding, IdTable, InitContext, LinearRgba, MaterialId, MeshId, OBJECT_ID_FORMAT, ObjectId,
-    PrepareContext, RawId, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RingUse,
-    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, SceneObjectIds, ViewDesc,
-    ViewIndex,
+    GraphBinding, GraphTexture, IdTable, InitContext, LinearRgba, MaterialId, MeshId,
+    OBJECT_ID_FORMAT, ObjectId, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder,
+    RenderSettings, RingUse, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SceneColor, SceneDepth,
+    SceneObjectIds, ViewDesc, ViewIndex,
 };
 
+use crate::lights::{Clusters, LightSettings, Lights};
 use crate::scene::{
-    Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Light,
-    LightId, MeshInstance, MeshInstanceId, Sky,
+    Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, LightId,
+    MeshInstance, MeshInstanceId, Sky,
 };
 use crate::visibility::{CullSettings, Item, Query, Run, Shared, VisibleObjects};
 
 /// Bytes between two views' scene uniforms (the dynamic offset alignment).
 const SCENE_STRIDE: u64 = 256;
 /// The scene uniform's size.
-const SCENE_SIZE: u64 = 96;
+const SCENE_SIZE: u64 = 160;
 /// Group 2 of the wireframe: the vertices, after the bindings of a material.
 const WIRE_BINDING: u32 = 3;
 /// And the place of the mesh in them.
@@ -60,11 +61,16 @@ impl Family {
 }
 #[derive(Debug, Clone, Copy)]
 struct Pipelines {
-    debug: [(DebugView, Family); 3],
+    /// The depth prepass.
+    depth: Family,
+    debug: [(DebugView, Family); 4],
     wire_layout: BindGroupLayout,
     lit: Family,
     sky: RenderPipeline,
     lit_ids: Family,
+    /// The same in views that point or spot lights reach.
+    lights: Family,
+    lights_ids: Family,
     sky_ids: RenderPipeline,
     id_view: RenderPipeline,
     id_view_layout: BindGroupLayout,
@@ -78,6 +84,8 @@ struct ViewDraws {
     view: ViewIndex,
     scene_offset: u32,
     sky: bool,
+    /// Whether point or spot lights reach it.
+    lights: bool,
     /// The first instance of its list of objects.
     list: u32,
     /// Its runs in [`Frame3d::runs`].
@@ -130,13 +138,49 @@ struct SceneSlot {
     views: u64,
 }
 
+/// Whether opaque objects draw their depth alone first, so that only what is seen is lit. A setting:
+/// [`Renderer::apply_settings`](pragma_renderer_core::Renderer::apply_settings). The picture is the
+/// same either way.
+///
+/// It draws every triangle twice to light each pixel once: worth it where many surfaces are behind
+/// each other and lighting is expensive, a loss where triangles are small and many.
+///
+/// ```
+/// use pragma_renderer_3d::DepthPrepass;
+/// use pragma_renderer_core::RenderSettings;
+///
+/// let mut settings = RenderSettings::default();
+/// // For measurements.
+/// settings.set(DepthPrepass::Off);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum DepthPrepass {
+    /// In the views that point or spot lights reach, whose pixels cost the most. The first of them
+    /// that comes into view turns it on.
+    #[default]
+    Auto,
+    /// Objects are lit as they are drawn, roughly from front to back.
+    Off,
+    /// A pass for the depth comes before, in every view.
+    On,
+}
+
+/// An id to give back when the frame's commands are through: every kind has its own.
+#[derive(Debug, Clone, Copy)]
+enum Despawned {
+    Mesh(MeshInstanceId),
+    Camera(CameraId),
+    Light(LightId),
+}
+
 /// The built-in 3D path as a render feature (`"3d"`, essential): the scene of mesh instances,
 /// cameras and lights fed by [`Scene3dCommands`](crate::Scene3dCommands); a view per active
 /// camera; a lit opaque pass into [`SceneColor`] and [`SceneDepth`] (reversed-Z) with the sky
 /// behind it.
 ///
-/// The slice's internals (editor slice R1): one directional light, the simple lit material,
-/// instanced batches sorted by textures and mesh. The scene format — `f64` positions, spatial
+/// The slice's internals (editor slice R1): one directional light, point and spot lights in clusters
+/// ([`LightSettings`]), the simple lit material, instanced batches sorted by textures and mesh. The scene format — `f64` positions, spatial
 /// frames, reversed-Z depth — is the final one (DECISIONS.md #29, #73). Objects stay on the device:
 /// a frame costs what changed in it. Each view draws only what it can see ([`CullSettings`]), and
 /// [`VisibleObjects`] says what that was.
@@ -157,7 +201,7 @@ pub struct Scene3d {
     pending_palette: Vec<Affine3>,
     instances: IdTable<MeshInstanceId, Entry>,
     cameras: IdTable<CameraId, Camera>,
-    lights: IdTable<LightId, Light>,
+    lights: Lights,
     environment: Environment,
     pipelines: Option<Pipelines>,
     wires: HashMap<u64, Wire>,
@@ -173,7 +217,7 @@ pub struct Scene3d {
     queries: Vec<(CameraId, Query)>,
     scene_bytes: Vec<u8>,
     changed_meshes: Vec<MeshId>,
-    despawned: Vec<RawId>,
+    despawned: Vec<Despawned>,
     /// Cameras whose views are forgotten.
     gone_cameras: Vec<CameraId>,
 }
@@ -282,6 +326,8 @@ struct ViewEntry {
     /// The display clear color.
     clear: LinearRgba,
     mode: DebugView,
+    /// Whether its depth is drawn first.
+    prepass: bool,
 }
 
 impl Scene3d {
@@ -300,6 +346,7 @@ impl Scene3d {
     fn create_pipelines(cx: &mut InitContext<'_>) -> Result<Pipelines, RenderError> {
         cx.shaders().add_package(&crate::SHADERS)?;
         let lit_module = cx.shader_module("pragma::lit")?;
+        let depth_module = cx.shader_module("pragma::depth")?;
         let sky_module = cx.shader_module("pragma::sky")?;
         let id_view_module = cx.shader_module("pragma::object_id_view")?;
         let wire_module = cx.shader_module("pragma::wire")?;
@@ -493,6 +540,7 @@ impl Scene3d {
             diagnostic(DebugView::Normals, "normals")?,
             diagnostic(DebugView::Overdraw, "overdraw")?,
             diagnostic(DebugView::Wireframe, "wire")?,
+            diagnostic(DebugView::LightsPerCluster, "lights_per_cluster")?,
         ];
         let sky_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("3d sky"),
@@ -500,12 +548,14 @@ impl Scene3d {
         })?;
         let ids_target = Some(ColorTargetState::from(OBJECT_ID_FORMAT));
         let color_target = Some(ColorTargetState::from(SCENE_COLOR_FORMAT));
-        let mut lit = Vec::with_capacity(2);
-
+        let mut lit = Vec::with_capacity(4);
         let mut sky = Vec::with_capacity(2);
-        for (entry, targets) in [
-            ("fs", &[color_target][..]),
-            ("fs_ids", &[color_target, ids_target][..]),
+        let (color_only, with_ids) = ([color_target], [color_target, ids_target]);
+        for (entry, targets, behind) in [
+            ("fs", &color_only[..], true),
+            ("fs_ids", &with_ids[..], true),
+            ("fs_lights", &color_only[..], false),
+            ("fs_lights_ids", &with_ids[..], false),
         ] {
             let mut make = |skinned, compact| {
                 cache.startup(
@@ -519,7 +569,9 @@ impl Scene3d {
                             cull_mode: Some(Face::Back),
                             ..PrimitiveState::default()
                         },
-                        depth_stencil: Some(depth_state(true, CompareFunction::Greater)),
+                        // After a prepass the nearest surface finds its own depth. Without one, the last of
+                        // several surfaces in one place stays: the same one.
+                        depth_stencil: Some(depth_state(true, CompareFunction::GreaterEqual)),
                         multisample: MultisampleState::default(),
                         fragment: Some(FragmentState {
                             module: lit_module,
@@ -535,6 +587,9 @@ impl Scene3d {
                 skin: make(true, true)?,
                 skin_wide: make(true, false)?,
             });
+            if !behind {
+                continue;
+            }
             sky.push(cache.startup(
                 device,
                 "pragma::sky",
@@ -557,6 +612,49 @@ impl Scene3d {
                 },
             )?);
         }
+        // Only what the place of a vertex needs, of the same buffers.
+        let place = |[p, _, _]: [VertexAttribute; 3]| [p];
+        let posed = |[p, _, _, joints, weights]: [VertexAttribute; 5]| [p, joints, weights];
+        let (compact, wide) = (
+            place(GpuMesh::VERTEX_ATTRIBUTES),
+            place(GpuMesh::WIDE_ATTRIBUTES),
+        );
+        let (skin, skin_wide) = (
+            posed(GpuMesh::SKIN_ATTRIBUTES),
+            posed(GpuMesh::WIDE_SKIN_ATTRIBUTES),
+        );
+        let mut make = |entry, array_stride, attributes: &[VertexAttribute]| {
+            cache.startup(
+                device,
+                "pragma::depth",
+                &RenderPipelineDescriptor {
+                    label: Some("3d depth"),
+                    layout: lit_layout,
+                    vertex: VertexState {
+                        module: depth_module,
+                        entry_point: Some(entry),
+                        buffers: &[VertexBufferLayout {
+                            array_stride,
+                            step_mode: VertexStepMode::Vertex,
+                            attributes,
+                        }],
+                    },
+                    primitive: PrimitiveState {
+                        cull_mode: Some(Face::Back),
+                        ..PrimitiveState::default()
+                    },
+                    depth_stencil: Some(depth_state(true, CompareFunction::Greater)),
+                    multisample: MultisampleState::default(),
+                    fragment: None,
+                },
+            )
+        };
+        let depth = Family {
+            compact: make("vs", GpuMesh::VERTEX_STRIDE, &compact)?,
+            wide: make("vs_wide", GpuMesh::WIDE_STRIDE, &wide)?,
+            skin: make("vs_skin", GpuMesh::SKIN_STRIDE, &skin)?,
+            skin_wide: make("vs_skin_wide", GpuMesh::WIDE_SKIN_STRIDE, &skin_wide)?,
+        };
         let id_view_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("3d object id view (group 1)"),
             entries: &[BindGroupLayoutEntry {
@@ -594,20 +692,27 @@ impl Scene3d {
                 }),
             },
         )?;
-        for module in [lit_module, sky_module, id_view_module, wire_module] {
+        for module in [
+            lit_module,
+            depth_module,
+            sky_module,
+            id_view_module,
+            wire_module,
+        ] {
             cx.release_shader_module(module)?;
         }
-        let (Some(&lit), Some(&lit_ids), Some(&sky), Some(&sky_ids)) =
-            (lit.first(), lit.get(1), sky.first(), sky.get(1))
-        else {
+        let (&[lit, lit_ids, lights, lights_ids], &[sky, sky_ids]) = (&lit[..], &sky[..]) else {
             return Err(RenderError::invalid("3d feature", "pipelines missing"));
         };
         Ok(Pipelines {
+            depth,
             debug,
             wire_layout,
             lit,
             sky,
             lit_ids,
+            lights,
+            lights_ids,
             sky_ids,
             id_view,
             id_view_layout,
@@ -1046,6 +1151,63 @@ impl Scene3d {
         Ok(())
     }
 
+    /// Writes the lists of lights and the scene uniform of every view, and says which views have
+    /// lights.
+    fn write_scenes(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        layout: BindGroupLayout,
+        draws: &mut [ViewDraws],
+    ) -> Result<BindGroup, RenderError> {
+        let slot = cx.frame().slot;
+        let slot = self.scene_slot(cx.device(), slot, self.views.len(), layout)?;
+        let (sun, suns) = self.lights.directional();
+        if suns > 1 {
+            cx.warn(format!(
+                "{suns} directional lights: only the first one shines"
+            ));
+        }
+        let prepass = cx.settings().get().copied().unwrap_or_default();
+        let mut bytes = std::mem::take(&mut self.scene_bytes);
+        bytes.clear();
+        for (i, (view, draws)) in self.views.iter_mut().zip(draws).enumerate() {
+            let clusters = match self.lights.write(cx, view.index, i) {
+                Ok(clusters) => clusters,
+                Err(error @ RenderError::LimitExceeded { .. }) => {
+                    cx.skipped("lights of a view", 1, error);
+                    None
+                }
+                Err(error) => return Err(error),
+            };
+            draws.lights = clusters.is_some();
+            view.prepass = match prepass {
+                DepthPrepass::Auto => draws.lights,
+                DepthPrepass::Off => false,
+                DepthPrepass::On => true,
+            };
+            let start = (i as u64).saturating_mul(SCENE_STRIDE) as usize;
+            bytes.resize(start.saturating_add(SCENE_SIZE as usize), 0);
+            if let Some(chunk) = bytes.get_mut(start..) {
+                let clusters = clusters.unwrap_or_default();
+                write_scene(
+                    chunk,
+                    sun.as_ref(),
+                    &self.environment.sky,
+                    view.sky,
+                    &clusters,
+                );
+            }
+        }
+        if !bytes.is_empty() {
+            cx.device().write_buffer(slot.buffer, 0, &bytes)?;
+            let counters = cx.counters();
+            counters.upload_bytes = counters.upload_bytes.saturating_add(bytes.len() as u64);
+            cx.capture(&bytes);
+        }
+        self.scene_bytes = bytes;
+        Ok(slot.group)
+    }
+
     fn prepare_views(
         &mut self,
         cx: &mut PrepareContext<'_>,
@@ -1054,7 +1216,14 @@ impl Scene3d {
         let mut pipelines = self
             .pipelines
             .ok_or(RenderError::invalid("3d feature", "not initialized"))?;
-        for family in [&mut pipelines.lit, &mut pipelines.lit_ids]
+        let lit = [
+            &mut pipelines.depth,
+            &mut pipelines.lit,
+            &mut pipelines.lit_ids,
+            &mut pipelines.lights,
+            &mut pipelines.lights_ids,
+        ];
+        for family in lit
             .into_iter()
             .chain(pipelines.debug.iter_mut().map(|(_, f)| f))
         {
@@ -1158,6 +1327,7 @@ impl Scene3d {
                     sky,
                     clear,
                     mode: camera.debug_view,
+                    prepass: false,
                 });
             }
         }
@@ -1166,45 +1336,6 @@ impl Scene3d {
             lost,
             RenderError::invalid("spatial frame", "removed, in a circle or nested too deep"),
         );
-
-        // The scene uniform of every view.
-        let frame_slot = cx.frame().slot;
-        let slot = self.scene_slot(
-            cx.device(),
-            frame_slot,
-            self.views.len(),
-            pipelines.scene_layout,
-        )?;
-        // `find_map` stays correct when point and spot lights join the enum (M3).
-        #[allow(clippy::unnecessary_find_map)]
-        let light = self.lights.iter().find_map(|(_, light)| match light {
-            Light::Directional(directional) => Some(*directional),
-        });
-        let directional_lights = self.lights.len();
-        if directional_lights > 1 {
-            cx.warn(format!(
-                "{directional_lights} lights: the slice draws only the first directional light"
-            ));
-        }
-        let sky = self.environment.sky;
-        let mut bytes = std::mem::take(&mut self.scene_bytes);
-        bytes.clear();
-        for (i, view) in self.views.iter().enumerate() {
-            let start = (i as u64).saturating_mul(SCENE_STRIDE) as usize;
-            bytes.resize(start.saturating_add(SCENE_SIZE as usize), 0);
-            let Some(chunk) = bytes.get_mut(start..) else {
-                continue;
-            };
-            write_scene(chunk, light.as_ref(), &sky, view.sky);
-        }
-        if !bytes.is_empty() {
-            cx.device().write_buffer(slot.buffer, 0, &bytes)?;
-            let counters = cx.counters();
-            counters.upload_bytes = counters.upload_bytes.saturating_add(bytes.len() as u64);
-            cx.capture(&bytes);
-        }
-
-        self.scene_bytes = bytes;
 
         self.sync_objects(cx, visible, pipelines.material_layout, &mut frame.batches)?;
         {
@@ -1216,11 +1347,19 @@ impl Scene3d {
             }
             visible.update(cx, self.batches.order())?;
         }
+        let lighting = LightSettings::of(cx.settings());
+        {
+            let _scope = cx.profile("lights");
+            self.lights.sync(cx, &lighting);
+            let seen = self.queries.iter().map(|(_, q)| (q.view, q.layers));
+            self.lights.look(cx, &lighting, seen)?;
+        }
         for (i, entry) in self.views.iter().enumerate() {
             let mut draws = ViewDraws {
                 view: entry.index,
                 scene_offset: u32::try_from((i as u64).saturating_mul(SCENE_STRIDE)).unwrap_or(0),
                 sky: entry.sky,
+                lights: false,
                 list: 0,
                 runs: (0, 0),
             };
@@ -1242,6 +1381,7 @@ impl Scene3d {
             }
             frame.views.push(draws);
         }
+        let scene_group = self.write_scenes(cx, pipelines.scene_layout, &mut frame.views)?;
         frame.posed = match self.write_palettes(cx, visible) {
             Ok(()) => true,
             Err(error @ RenderError::LimitExceeded { .. }) => {
@@ -1275,7 +1415,7 @@ impl Scene3d {
         counters.instances = counters.instances.saturating_add(drawn);
         counters.triangles = counters.triangles.saturating_add(triangles);
         frame.pipelines = Some(pipelines);
-        frame.scene_group = Some(slot.group);
+        frame.scene_group = Some(scene_group);
         cx.table().put(frame);
         Ok(())
     }
@@ -1427,6 +1567,7 @@ impl RenderFeature for Scene3d {
     }
 
     fn validate_settings(&self, settings: &RenderSettings) -> Result<(), RenderError> {
+        LightSettings::of(settings).validate()?;
         match settings.get::<CullSettings>() {
             // A NaN is not at least 0.
             Some(cull) if !(0.0..f32::INFINITY).contains(&cull.min_screen_size) => {
@@ -1477,7 +1618,7 @@ impl RenderFeature for Scene3d {
                     self.palettes.remove(&id);
                     if let Some(entry) = self.instances.remove(id) {
                         self.draws.gone.push(entry);
-                        self.despawned.push(id.raw());
+                        self.despawned.push(Despawned::Mesh(id));
                     } else {
                         stale = stale.saturating_add(1);
                     }
@@ -1488,17 +1629,17 @@ impl RenderFeature for Scene3d {
                 Command3d::DespawnCamera(id) => {
                     if self.cameras.remove(id).is_some() {
                         self.gone_cameras.push(id);
-                        self.despawned.push(id.raw());
+                        self.despawned.push(Despawned::Camera(id));
                     } else {
                         stale = stale.saturating_add(1);
                     }
                 }
                 Command3d::Light(id, light) => {
-                    self.lights.insert(id, light)?;
+                    self.lights.set(id, light)?;
                 }
                 Command3d::DespawnLight(id) => {
-                    if self.lights.remove(id).is_some() {
-                        self.despawned.push(id.raw());
+                    if self.lights.remove(id) {
+                        self.despawned.push(Despawned::Light(id));
                     } else {
                         stale = stale.saturating_add(1);
                     }
@@ -1507,7 +1648,11 @@ impl RenderFeature for Scene3d {
             }
         }
         for id in self.despawned.drain(..) {
-            cx.ids().release(MeshInstanceId::from_raw(id));
+            match id {
+                Despawned::Mesh(id) => cx.ids().release(id),
+                Despawned::Camera(id) => cx.ids().release(id),
+                Despawned::Light(id) => cx.ids().release(id),
+            }
         }
         let mut pending = None;
         for command in cx.commands::<PaletteCommand>() {
@@ -1577,10 +1722,15 @@ impl RenderFeature for Scene3d {
         let depth = graph.slot::<SceneDepth>()?;
         // The object-id target, when the view has one: a second color target of the pass.
         let ids = graph.slot::<SceneObjectIds>().ok();
+        let (depth, load) = if entry.prepass {
+            (depth_prepass(graph, depth, index), DepthLoad::Load)
+        } else {
+            (depth, DepthLoad::Clear(0.0))
+        };
         let mut pass = graph.raster_pass("opaque");
         let color = pass.write_color(color, ColorLoad::Clear(entry.clear));
         let ids = ids.map(|ids| pass.write_color(ids, ColorLoad::Clear(LinearRgba::TRANSPARENT)));
-        let depth = pass.write_depth(depth, DepthLoad::Clear(0.0));
+        let depth = pass.write_depth(depth, load);
         let with_ids = ids.is_some();
         pass.record(move |ctx, rp| {
             let frame = ctx.data::<Frame3d>()?;
@@ -1589,10 +1739,11 @@ impl RenderFeature for Scene3d {
             let pipelines = frame.pipelines.ok_or_else(missing)?;
             let scene_group = frame.scene_group.ok_or_else(missing)?;
             let (view_group, view_offset) = ctx.view_bind_group();
-            let (lit, sky) = if with_ids {
-                (pipelines.lit_ids, pipelines.sky_ids)
-            } else {
-                (pipelines.lit, pipelines.sky)
+            let (lit, sky) = match (with_ids, draws.lights) {
+                (true, true) => (pipelines.lights_ids, pipelines.sky_ids),
+                (true, false) => (pipelines.lit_ids, pipelines.sky_ids),
+                (false, true) => (pipelines.lights, pipelines.sky),
+                (false, false) => (pipelines.lit, pipelines.sky),
             };
             let mut state = DrawState::new(ctx);
             state.bind_group(rp, 0, view_group, &[view_offset]);
@@ -1686,8 +1837,51 @@ impl RenderFeature for Scene3d {
     }
 }
 
+/// Draws the depth of what the opaque pass draws, from the same list and batches.
+///
+/// What the picture needs before it is lit goes here later: normals for ambient occlusion (#40) and
+/// motion (#49) are color targets of this pass, with fragment entries that write them. Occlusion
+/// culling on the GPU builds its pyramid from this depth, and draws what it then finds in a second
+/// pass of this kind.
+fn depth_prepass(
+    graph: &mut RenderGraphBuilder,
+    depth: GraphTexture,
+    index: ViewIndex,
+) -> GraphTexture {
+    let mut pass = graph.raster_pass("depth prepass");
+    let depth = pass.write_depth(depth, DepthLoad::Clear(0.0));
+    pass.record(move |ctx, rp| {
+        let frame = ctx.data::<Frame3d>()?;
+        let missing = RenderError::missing_frame_data::<Frame3d>;
+        let draws = frame.view(index).ok_or_else(missing)?;
+        let depth = frame.pipelines.ok_or_else(missing)?.depth;
+        let scene_group = frame.scene_group.ok_or_else(missing)?;
+        let (view_group, view_offset) = ctx.view_bind_group();
+        let mut state = DrawState::new(ctx);
+        state.bind_group(rp, 0, view_group, &[view_offset]);
+        state.bind_group(rp, 1, scene_group, &[draws.scene_offset]);
+        state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
+        for (i, (batch, instances)) in frame.draws(draws).enumerate() {
+            if i == 0 {
+                // The layout has materials, which nothing here reads: any will do.
+                state.bind_group(rp, 2, batch.group, &[]);
+            }
+            state.pipeline(rp, depth.pick(batch.gpu.compact, batch.skinned()));
+            batch.draw(rp, &mut state, instances);
+        }
+        Ok(())
+    });
+    depth
+}
+
 /// Writes `Scene` of `pragma::scene3d`.
-fn write_scene(out: &mut [u8], light: Option<&DirectionalLight>, sky: &Sky, background: bool) {
+fn write_scene(
+    out: &mut [u8],
+    light: Option<&DirectionalLight>,
+    sky: &Sky,
+    background: bool,
+    clusters: &Clusters,
+) {
     let mut w = ByteWriter::new(out);
     match light {
         Some(light) => {
@@ -1702,6 +1896,11 @@ fn write_scene(out: &mut [u8], light: Option<&DirectionalLight>, sky: &Sky, back
         w.f32s(&color.to_array());
     }
     w.f32s(&[0.0, 0.0, 0.0, if background { 1.0 } else { 0.0 }]);
+    w.f32s(&clusters.forward);
+    w.f32s(&clusters.tiles);
+    for word in clusters.grid.into_iter().chain(clusters.lists) {
+        w.u32(word);
+    }
 }
 
 /// Every value the shaders read is where the Rust side writes it, by the offsets and matrix
@@ -1746,14 +1945,20 @@ fn shader_structs_match_the_uploads() {
         ground: LinearRgba::rgb(7.0, 8.0, 9.0),
     };
     let mut bytes = [0; SCENE_SIZE as usize];
-    write_scene(&mut bytes, Some(&light), &sky, true);
+    let clusters = Clusters {
+        forward: [1.0, 2.0, 3.0, 4.0],
+        tiles: [5.0, 6.0, 7.0, 8.0],
+        grid: [9, 10, 11, 12],
+        lists: [13, 14, 15, 16],
+    };
+    write_scene(&mut bytes, Some(&light), &sky, true, &clusters);
     let sky_spirv = crate::SHADERS
         .variants()
         .find_map(|(root, _, spirv)| (root == "pragma::sky").then_some(spirv))
         .unwrap();
     for spirv in [lit, sky_spirv] {
         let layout = members(spirv, "Scene");
-        assert_eq!(layout.len(), 6);
+        assert_eq!(layout.len(), 10);
         let scene = |name, lane| read(&bytes, &layout, name, lane);
         assert_eq!(
             [0, 1, 2, 3].map(|i| scene("light_direction", i)),
@@ -1767,6 +1972,14 @@ fn shader_structs_match_the_uploads() {
         assert_eq!([0, 1, 2].map(|i| scene("sky_horizon", i)), [4.0, 5.0, 6.0]);
         assert_eq!([0, 1, 2].map(|i| scene("sky_ground", i)), [7.0, 8.0, 9.0]);
         assert_eq!(scene("background", 3), 1.0);
+        for (name, expected) in [
+            ("light_forward", clusters.forward),
+            ("light_tiles", clusters.tiles),
+            ("light_grid", clusters.grid.map(f32::from_bits)),
+            ("light_lists", clusters.lists.map(f32::from_bits)),
+        ] {
+            assert_eq!([0, 1, 2, 3].map(|i| scene(name, i)), expected);
+        }
     }
 
     let outline = crate::SHADERS

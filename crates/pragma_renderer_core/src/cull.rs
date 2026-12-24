@@ -1,7 +1,7 @@
 //! What a view can see (DECISIONS.md #78): its volume, turned into spatial frames and moved to
 //! cells. Any projection works: cameras now, shadows and occlusion culling later.
 
-use pragma_math::{Containment, DAabb, DFrustum, DMat4, DPlane, DVec3, Vec3};
+use pragma_math::{Containment, DAabb, DFrustum, DMat4, DPlane, DQuat, DVec3, Vec3};
 
 use crate::ViewDesc;
 use crate::spatial::Around;
@@ -92,6 +92,20 @@ impl CullCounts {
     }
 }
 
+/// The point and spot lights of a frame's views (DECISIONS.md #87).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[non_exhaustive]
+pub struct LightCounts {
+    /// Lights that a view may see, summed over the views.
+    pub visible: u32,
+    /// Lights in the lists of the clusters, summed over the clusters of all views.
+    pub listed: u32,
+    /// Lights left out of clusters that were full, summed in the same way.
+    pub overflow: u32,
+    /// The most lights that touch one cluster, whether it has room for them or not.
+    pub most: u32,
+}
+
 /// The volume that a view sees, from
 /// [`PrepareContext::view_volume`](crate::PrepareContext::view_volume). It is a value: it may be
 /// kept and used after the camera moved on.
@@ -154,13 +168,14 @@ impl ViewVolume {
 pub struct FrameVolume {
     planes: Planes,
     size: ScreenSize,
+    rotation: DQuat,
     camera: DVec3,
 }
 
 impl FrameVolume {
     /// `volume` in a frame with the orientation `rotation` in the world, where the camera is at
     /// `camera`.
-    pub(crate) fn new(volume: &ViewVolume, rotation: pragma_math::DQuat, camera: DVec3) -> Self {
+    pub(crate) fn new(volume: &ViewVolume, rotation: DQuat, camera: DVec3) -> Self {
         let inverse = rotation.conjugate();
         let turn = |plane: &DPlane| DPlane {
             normal: inverse.mul_vec3(plane.normal),
@@ -169,8 +184,34 @@ impl FrameVolume {
         Self {
             planes: volume.planes.iter().map(turn).collect(),
             size: volume.size,
+            rotation,
             camera,
         }
+    }
+
+    /// Where `position`, in the frame, is relative to the camera, in the world's orientation: as
+    /// the shaders have it.
+    #[must_use]
+    pub fn relative(&self, position: DVec3) -> Vec3 {
+        self.rotation.mul_vec3(position - self.camera).as_vec3()
+    }
+
+    /// `direction`, in the frame, in the world's orientation.
+    #[must_use]
+    pub fn direction(&self, direction: Vec3) -> Vec3 {
+        self.rotation.as_quat().mul_vec3(direction)
+    }
+
+    /// Whether a view may see something inside of a sphere: never `false` for what is visible.
+    #[must_use]
+    pub fn touches(&self, centre: DVec3, radius: f64) -> bool {
+        let at = centre - self.camera;
+        let reach = radius + (at.length() + radius) * SLACK;
+        // Not outside for a NaN.
+        !self
+            .planes
+            .iter()
+            .any(|plane| at.dot(plane.normal) + plane.d + reach < 0.0)
     }
 
     /// Where the camera is in the frame.
@@ -296,7 +337,7 @@ impl LocalVolume {
 mod tests {
     use super::*;
     use crate::{IdSpace, RenderTarget, ViewIndex};
-    use pragma_math::{DQuat, Mat4, Quat};
+    use pragma_math::{Mat4, Quat};
 
     fn volume(projection: Mat4) -> ViewVolume {
         let target = RenderTarget::Surface(IdSpace::new().reserve());
@@ -334,6 +375,21 @@ mod tests {
         }
         // The camera is inside.
         assert_eq!(see(&perspective, DVec3::ZERO), Containment::Intersecting);
+    }
+
+    #[test]
+    fn a_sphere_and_a_place_in_a_turned_frame() {
+        let v = volume(Mat4::perspective_infinite_reverse_rh(1.0, 2.0, 0.1));
+        // The frame's +X is the world's -Z, where the camera looks.
+        let turn = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+        let v = FrameVolume::new(&v, turn, DVec3::new(1.0e9, 0.0, 0.0));
+        let ahead = DVec3::new(1.0e9 + 10.0, 1.0, 0.0);
+        assert!((v.relative(ahead) - Vec3::new(0.0, 1.0, -10.0)).length() < 1.0e-5);
+        assert!((v.direction(Vec3::X) - Vec3::NEG_Z).length() < 1.0e-6);
+        assert!(v.touches(ahead, 0.0));
+        let behind = DVec3::new(1.0e9 - 10.0, 0.0, 0.0);
+        assert!(!v.touches(behind, 9.0) && v.touches(behind, 10.5));
+        assert!(v.touches(DVec3::splat(f64::NAN), 1.0));
     }
 
     #[test]

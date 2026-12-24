@@ -21,29 +21,53 @@ use pragma_renderer::pragma_rhi::{
 /// Frames before a measurement: pipelines, uploads and buffers have settled.
 const WARMUP: u64 = 30;
 
-/// How long the `culling` scopes of a frame took, in nanoseconds.
-#[derive(Default)]
-struct Culling {
+/// How long the scopes of a frame with one name took, in nanoseconds.
+struct Scope {
+    name: &'static str,
     begun: Mutex<Option<Instant>>,
     sum: AtomicU64,
 }
 
-impl ProfileSink for Culling {
-    fn begin(&self, name: &'static str) {
-        if name == "culling"
+impl Scope {
+    fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            begun: Mutex::default(),
+            sum: AtomicU64::default(),
+        }
+    }
+
+    fn begin(&self, name: &str) {
+        if name == self.name
             && let Ok(mut begun) = self.begun.lock()
         {
             *begun = Some(Instant::now());
         }
     }
 
-    fn end(&self, name: &'static str) {
-        if name == "culling"
+    fn end(&self, name: &str) {
+        if name == self.name
             && let Ok(mut begun) = self.begun.lock()
             && let Some(begun) = begun.take()
         {
             self.sum
                 .fetch_add(begun.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+    }
+}
+
+struct Scopes([Scope; 2]);
+
+impl ProfileSink for Scopes {
+    fn begin(&self, name: &'static str) {
+        for scope in &self.0 {
+            scope.begin(name);
+        }
+    }
+
+    fn end(&self, name: &'static str) {
+        for scope in &self.0 {
+            scope.end(name);
         }
     }
 }
@@ -94,8 +118,8 @@ pub struct Budget {
     /// Frames in each half.
     half: u64,
     cpu: Series,
-    culling: Series,
-    sink: Arc<Culling>,
+    scopes: [Series; 2],
+    sink: Arc<Scopes>,
     submit: Series,
     record: Series,
     queue: Series,
@@ -119,7 +143,7 @@ impl Budget {
         let device = needs.request(adapter, &desc)?;
         let mut renderer = Renderer::from_device(device, &desc, features, budget)?;
         renderer.apply_settings(settings)?;
-        let sink = Arc::new(Culling::default());
+        let sink = Arc::new(Scopes(["culling", "lights"].map(Scope::new)));
         renderer.set_profile_sink(Some(sink.clone()));
         let support = renderer
             .device_mut()
@@ -131,7 +155,7 @@ impl Budget {
             frames: 0,
             half: measured(adapter),
             cpu: Series::default(),
-            culling: Series::default(),
+            scopes: Default::default(),
             sink,
             submit: Series::default(),
             record: Series::default(),
@@ -164,11 +188,17 @@ impl Budget {
         let start = Instant::now();
         let report = renderer.render(pool, input)?;
         let end = Instant::now();
-        let culling = Duration::from_nanos(self.sink.sum.swap(0, Ordering::Relaxed));
+        let scopes = self
+            .sink
+            .0
+            .each_ref()
+            .map(|scope| Duration::from_nanos(scope.sum.swap(0, Ordering::Relaxed)));
         if self.frames >= WARMUP {
             if alone {
                 self.cpu.push(end - start);
-                self.culling.push(culling);
+                for (series, time) in self.scopes.iter_mut().zip(scopes) {
+                    series.push(time);
+                }
             } else if let Some(last) = self.last {
                 self.interval.push(end - last);
             }
@@ -233,9 +263,15 @@ impl Budget {
                 c.culling.small,
                 c.culling.frustum
             );
+            println!(
+                "{name:12} lights: {} in view, {} in clusters, at most {} in one, {} left out",
+                c.lights.visible, c.lights.listed, c.lights.most, c.lights.overflow
+            );
         }
         self.cpu.line(name, "CPU render()");
-        self.culling.line(name, "  of it culling");
+        let [culling, lights] = &mut self.scopes;
+        culling.line(name, "  of it culling");
+        lights.line(name, "  of it lights");
         self.submit.line(name, "  of it submit");
         self.record.line(name, "    of it record");
         self.queue.line(name, "    of it queue");
