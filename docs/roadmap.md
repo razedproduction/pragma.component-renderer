@@ -704,7 +704,7 @@ Third stage: what a frame uploads, binds and draws. The picture stays the same.
 - [x] `frame_budget` measures objects, materials, meshes and views on both providers
 - [x] Where 96 prewarmed pipelines spend their time; the renderer's part is fixed (#77)
 - [x] Pictures, picks and hashes against the baseline and wgpu, on lavapipe
-- [ ] Acceptance on the GTX 650 under Windows: pictures, times, validation
+- [x] Acceptance on the GTX 650 under Windows: pictures, times, validation
 
 ### S8c implementation review — 2026-12-24
 
@@ -851,6 +851,60 @@ the three that need `slangc` were run.
   0.1 m from the camera good enough for a first-person game?
 - Frames have no scale. Should they?
 - Light directions and debug lines ignore frames. Should a lamp in a turning ship turn with it by itself?
+
+### S8c acceptance on Windows — 2026-12-24
+
+GTX 650, Windows 10, at `8afb961`. The coordinator reviewed the code and found no error that blocks the stage.
+
+**Pictures**, native: 371 files of `pass_images`, `ui_path` and `views_pick --lockstep`.
+
+| Compared | Differ | Largest step |
+|---|---:|---|
+| Baseline and W1 | 37 | 1 of 255, and one pixel by more |
+| W1 and the end | 0 | 0 |
+| End: native and wgpu, `frame` hashes included | 0 | 0 |
+
+The one pixel is in frame 173 of `views_pick`, on the edge of an object: W1's rounding gives it to what is behind.
+All 176 picks are equal, and so are the hashes on one and four workers.
+
+**Validation and tests.** Synchronization validation has no message for `pass_images`, `views_pick`, `ui_path`,
+`shared_device`, `custom_shader`, `frame_budget`, and the `data_path` and `churn` tests. The workspace tests on native:
+205 passed, 0 failed, 5 ignored.
+
+**Times**, 1280 by 720, medians in ms; two runs, which agree unless a range is given:
+
+| Scene | CPU `render()`: baseline | A3 | W1 | W2 | A2 | A4 | End, wgpu | Frame to frame: baseline | End |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `batches` | 6.46 | 5.7 | 4.3 | 0.22 | 0.20 | **0.17** | 0.28 | 6.4 | **1.58** |
+| `still` | 4.6 | 4.6 | 0.28 | 0.19 | 0.18 | **0.17** | 0.28 | 4.6 | **1.19** |
+| `moving` | 8.3 | 8.3 | 0.28 | 0.19 | 0.18 | **0.17** | 0.28 | 8.3 | **1.16** |
+| `crowd` | 8.6 | 8.6 | 0.69 | 0.72 | 0.71 | **0.71** | 0.86 | 8.7 | **1.18** |
+| `churn` | 6.8 | 6.8 | 1.00 | 0.97 | 0.96 | **0.95** | 1.56 | 6.7 | **1.16** |
+| `materials` | 6.2 | 5.3 | 3.6 | 0.21 | 0.20 | **0.16** | 0.26 | 6.1 | **0.71** |
+| `textures` | 6.6 | 5.8 | 4.1 | 3.6 | 2.7 | **1.09** | 1.21 | 6.6 | **1.07** |
+| `meshes` | 2.55 | 2.4 | 0.86 | 0.87 | 0.72 | **0.26** | 0.41 | 2.5 | **0.71** |
+| `views` | 6.6 | 6.6 | 0.69 | 0.33 | 0.32 | **0.28** | 0.54 | 6.6 | **1.11** |
+| `views_pick` | 0.53 | 0.52 | 0.51 | 0.50 | 0.48 | **0.48** | 0.99 | 8.54 | **8.60** |
+
+A2 and A4 are above the noise here as well, so they stay. Most of these scenes now wait for the GPU. 96 prewarmed
+pipelines: 9.7 to 5.8 ms on the calling thread, all ready after 7.0 instead of 10.7 ms.
+
+**GPU time went up a little where the CPU no longer hides it.** `still`: 0.97 ms at A3, 1.05 at W1, 1.16 at W2.
+`batches`: 1.34, 1.42 and 1.55. `views_pick`: 8.41 to 8.46, all of it at W2. W1 adds the table of cells to each
+vertex; W2 reads the material from a storage buffer for each pixel. wgpu is at 1.10 for `still` at the end. The
+baseline's own GPU times are not comparable: the card lowers its clock while it waits (0.96 to 2.12 ms for the same
+scene). It is far less than what the CPU saves, but it grows with the resolution.
+
+**Left for M3.**
+- Try to pass the material's values from the vertex stage, or to narrow them, and measure at 1920 by 1080.
+- A spatial frame that comes or goes makes every object in any frame be looked at again (`frames_revision`). That
+  costs CPU time only, but it is felt when ships or vehicles spawn often.
+
+**The review's questions, the coordinator's proposals** until the owner decides otherwise: cells stay at 1024 m, and
+what is held close to the camera belongs in a frame of its own; frames get no scale; lamps in frames come with the
+lights of M3.
+
+**Not done:** a real window (resize, minimize, close by hand), for the engine's first use.
 
 ### S8c acceptance on the GTX 650: commands
 
