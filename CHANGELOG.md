@@ -70,7 +70,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 - Without `required_limits` the renderer asks for WebGPU's default limits only as far as the
   adapter has them, so smaller devices start.
 - `InitContext::shader_module` returns one shared module for each variant. Do not destroy
-  it: release it. The cap on registered pipelines is 8192.
+  it: release it. The renderer keeps it while a registered pipeline waits for its prewarm
+  (decision #77). The cap on registered pipelines is 8192.
 - A surface is configured with the window's size when it differs from the one asked for; a
   surface without a size is skipped as `Minimized`.
 - **Breaking: shaders are SPIR-V built from Slang.** `ShaderLibrary` takes

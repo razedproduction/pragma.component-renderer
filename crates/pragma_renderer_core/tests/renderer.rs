@@ -1310,8 +1310,8 @@ fn prewarm_publishes_completed_pipelines_and_replays() {
     let modules = |w: &World| w.renderer.device().live(ResourceKind::ShaderModule);
     let idle = modules(&world);
     assert_eq!(world.renderer.prewarm(&keys, &executor).unwrap().pending, 1);
-    // The module stays until its pipelines have arrived.
-    assert_eq!(modules(&world), idle + 1);
+    // The module of `init` waits for the prewarm, and stays until its pipelines have arrived.
+    assert_eq!(modules(&world), idle);
     let ready = |w: &mut World| {
         for _ in 0..1000 {
             let report = w.frame().unwrap();
@@ -1324,7 +1324,7 @@ fn prewarm_publishes_completed_pipelines_and_replays() {
         panic!("no completion");
     };
     ready(&mut world);
-    assert_eq!(modules(&world), idle);
+    assert_eq!(modules(&world), idle - 1);
     let bytes = world.renderer.finish_recording().unwrap().write().unwrap();
     let recording = pragma_renderer_core::FrameRecorder::read(&bytes).unwrap();
     assert_eq!(recording.prewarm_keys(), keys);

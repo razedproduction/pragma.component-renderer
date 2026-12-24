@@ -243,7 +243,8 @@ impl InitContext<'_> {
     }
 
     /// Gives back a module of [`Self::shader_module`], once for each time it was handed out.
-    /// The last user's release destroys it; pipelines made from it stay valid. What a feature
+    /// The last user's release destroys it, unless a [registered](PipelineCache::register)
+    /// pipeline still waits for its prewarm; pipelines made from it stay valid. What a feature
     /// does not give back is released when its `init` runs again.
     ///
     /// # Errors
@@ -251,8 +252,7 @@ impl InitContext<'_> {
     /// [`RenderError::Invalid`] for a module this feature does not hold.
     pub fn release_shader_module(&mut self, module: ShaderModule) -> Result<(), RenderError> {
         self.pipelines
-            .modules
-            .release(self.device, module, Some(self.feature))
+            .release_module(self.device, module, Some(self.feature))
     }
 
     /// The layouts of the renderer-owned groups 0 and 3.
