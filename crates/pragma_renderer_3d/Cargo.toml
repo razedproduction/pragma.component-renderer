@@ -16,5 +16,8 @@ publish = false
 pragma_renderer_core = { workspace = true }
 pragma_math = { workspace = true }
 
+[dev-dependencies]
+proptest = { workspace = true }
+
 [lints]
 workspace = true

@@ -72,12 +72,14 @@ built and run in CI. The steps:
    `d3::DrawObject` per instance and `update` it when the instance or its mesh changed; it stays on
    the device, and a moving camera changes nothing. With materials of your own, keep them in one
    `ResidentBuffer`, bind it as group 2 and give `update` the index: `object_material` returns it in
-   the shader, so objects of different materials go in one draw. In every frame, list the slots of each draw with
-   `cx.ring().list_objects`, which returns the range of instances to draw. `release` the object
-   when it is gone.
+   the shader, so objects of different materials go in one draw. Then, for
+   each of `cx.views()`, ask `cx.sees(view, frame, &instance.bounds(&mesh))` and list what the view
+   sees with `cx.list_objects(view, &[object.listed()…])`, which returns the range of instances to
+   draw **in that view**: its table has only the cells of what is listed for it. `release` the
+   object when it is gone.
 5. In the pass, bind the view (group 0) and `ctx.instance_bind_group()` with the offset 0 (group 3)
-   once, and draw with the ranges. Bind an empty group for a group
-   you do not use: a draw needs every group of its layout.
+   once, and draw with the ranges of `view.index()`. Bind an empty group for a group you do not
+   use: a draw needs every group of its layout.
 
 SPIR-V fits only the sources it was compiled from. The package stores a hash of every module it
 imports; after an update of the renderer that changed one, creating the shader module fails with

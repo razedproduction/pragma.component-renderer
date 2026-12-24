@@ -108,6 +108,17 @@ impl ViewDesc {
         }
     }
 
+    /// Whether `other` has the same place, orientation, projection and size in pixels, so that it
+    /// sees the same: whatever its target, viewport or exposure.
+    #[must_use]
+    pub fn sees_like(&self, other: &Self) -> bool {
+        self.origin == other.origin
+            && self.rotation == other.rotation
+            && self.projection == other.projection
+            && self.place == other.place
+            && self.extent() == other.extent()
+    }
+
     /// The view restricted to `viewport`, in fractions of the target (0..1, origin top-left):
     /// split screen, picture in picture.
     #[must_use]

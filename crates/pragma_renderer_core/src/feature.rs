@@ -1,16 +1,18 @@
 //! Render features: the extension point (DECISIONS.md #13).
 
-use pragma_math::{DIsometry3, DVec3};
+use pragma_math::{Containment, DAabb, DIsometry3, DVec3};
+use pragma_rhi::pragma_core::jobs::ThreadPool;
 use pragma_rhi::{Device, FrameInfo, ShaderModule, TextureFormat};
 
 use crate::capture::Fnv;
 use crate::commands::Queues;
 use crate::pick::ObjectTable;
-use crate::spatial::Spatial;
+use crate::spatial::{Spatial, ViewCells};
 use crate::{
-    Assets, BindLayouts, Cell, FrameCounters, FrameInput, FrameReport, FrameTable, IdSpace,
-    RenderError, RenderGraphBuilder, RenderTarget, RenderWarning, ResidentBuffer, ResidentSync,
-    Ring, ShaderLibrary, SpatialFrameId, SurfaceId, ViewDesc, ViewIndex,
+    Assets, BindLayouts, Cell, FrameCounters, FrameInput, FrameReport, FrameTable, FrameVolume,
+    IdSpace, Listed, ProfileScope, RenderError, RenderGraphBuilder, RenderTarget, RenderWarning,
+    ResidentBuffer, ResidentSync, Ring, ShaderLibrary, SpatialFrameId, SurfaceId, ViewDesc,
+    ViewIndex, ViewVolume,
 };
 
 /// What a feature's failure does to the frame (DECISIONS.md #15).
@@ -323,6 +325,8 @@ impl ExtractContext<'_> {
 /// the views.
 #[derive(Debug)]
 pub struct PrepareContext<'a> {
+    pub(crate) pool: &'a ThreadPool,
+    pub(crate) sink: &'a crate::frame::Sink,
     pub(crate) recording: Option<&'a mut crate::FrameRecorder>,
     pub(crate) pipelines: &'a crate::PipelineCache,
     pub(crate) device: &'a mut Device,
@@ -339,6 +343,7 @@ pub struct PrepareContext<'a> {
     pub(crate) objects: &'a mut ObjectTable,
     pub(crate) residents: &'a mut ResidentBuffer,
     pub(crate) spatial: &'a mut Spatial,
+    pub(crate) view_cells: &'a mut ViewCells,
     pub(crate) report: &'a mut FrameReport,
     pub(crate) capture: &'a mut Fnv,
     pub(crate) feature: &'static str,
@@ -349,6 +354,20 @@ impl PrepareContext<'_> {
     #[must_use]
     pub const fn settings(&self) -> &crate::RenderSettings {
         self.settings
+    }
+
+    /// The engine's pool, for work on many things. Split it into chunks of a fixed size and give
+    /// each result its own place, so that a frame is the same on any number of workers.
+    #[must_use]
+    pub const fn pool(&self) -> &ThreadPool {
+        self.pool
+    }
+
+    /// A scope for the renderer's [`ProfileSink`](crate::ProfileSink), within the feature's own;
+    /// it ends when the value is dropped.
+    #[must_use = "the scope ends when this is dropped"]
+    pub fn profile(&self, name: &'static str) -> ProfileScope {
+        ProfileScope::new(self.sink, name)
     }
 
     /// Resolves a registered startup handle to the latest successful reload.
@@ -540,11 +559,93 @@ impl PrepareContext<'_> {
         self.spatial.world_pose(frame)
     }
 
-    /// Changes when objects may be drawable that were not, or the other way round, because
-    /// spatial frames came or went.
+    /// The frame and the centre of the cell with this [index](Cell::index), while an object is in
+    /// it.
+    #[must_use]
+    pub fn cell_place(&self, index: u32) -> Option<(Option<SpatialFrameId>, DVec3)> {
+        self.spatial.cell(index)
+    }
+
+    /// Counts the frames that gained or lost their place in the world, because they or one around
+    /// them came or went. Give an earlier value to [`frames_changed`](Self::frames_changed).
     #[must_use]
     pub const fn frames_revision(&self) -> u64 {
         self.spatial.revision()
+    }
+
+    /// The frames that gained or lost their place in the world since `revision` (DECISIONS.md
+    /// #82): objects in them, and in no others, may be drawable that were not, or the other way
+    /// round. A frame may be there twice. `None` when that was too long ago: look at every object
+    /// in a frame.
+    #[must_use]
+    pub fn frames_changed(&self, revision: u64) -> Option<&[SpatialFrameId]> {
+        self.spatial.changes_since(revision)
+    }
+
+    /// Changes when the pose of any frame does.
+    #[must_use]
+    pub const fn poses_revision(&self) -> u64 {
+        self.spatial.moves()
+    }
+
+    /// What `view` sees, to test bounds against (DECISIONS.md #78). It may be any view with a
+    /// size: one of [`views`](Self::views), or a copy of one from an earlier frame.
+    #[must_use]
+    pub fn view_volume(&self, view: &ViewDesc) -> ViewVolume {
+        ViewVolume::new(view, self.spatial.around(view))
+    }
+
+    /// `volume` in the axes of `frame` (the world when `None`): for many bounds in one frame.
+    /// `None` when the frame, or that of the camera, has no place in the world: nothing in it is
+    /// visible.
+    #[must_use]
+    pub fn volume_in(
+        &self,
+        volume: &ViewVolume,
+        frame: Option<SpatialFrameId>,
+    ) -> Option<FrameVolume> {
+        let seen = self.spatial.see(frame, &volume.around)?;
+        Some(FrameVolume::new(volume, seen.rotation, seen.camera))
+    }
+
+    /// Whether a view may see `bounds` in `frame` (the world when `None`): the test that the
+    /// built-in objects get. Use [`view_volume`](Self::view_volume) for more than a few.
+    #[must_use]
+    pub fn sees(&self, view: ViewIndex, frame: Option<SpatialFrameId>, bounds: &DAabb) -> bool {
+        self.views
+            .get(view.0 as usize)
+            .and_then(|view| self.volume_in(&self.view_volume(view), frame))
+            .is_some_and(|volume| volume.test(bounds) != Containment::Outside)
+    }
+
+    /// Lists the objects of draws in `view` and returns their range of instances: a draw of a part
+    /// of it with [`PassContext::instance_bind_group`](crate::PassContext::instance_bind_group), in
+    /// that view, draws those objects. The view's table gets the cells that its lists name, so a
+    /// list works in no other view (DECISIONS.md #79).
+    ///
+    /// # Errors
+    ///
+    /// As [`Ring::alloc`] for a [`Table`](crate::RingUse::Table).
+    pub fn list_objects(
+        &mut self,
+        view: ViewIndex,
+        objects: &[Listed],
+    ) -> Result<std::ops::Range<u32>, RenderError> {
+        let mut list = smallvec::SmallVec::<[[u32; 2]; 16]>::new();
+        for object in objects {
+            list.push([object.slot, self.view_cells.row(view, object.cell)?]);
+        }
+        self.ring.write_list(&list, 0)
+    }
+
+    /// Adds rows for `cells` to the table of `view`, in their order, and returns the first row:
+    /// for lists written with [`Ring::write_list`].
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::OutOfMemory`].
+    pub fn add_cells(&mut self, view: ViewIndex, cells: &[u32]) -> Result<u32, RenderError> {
+        self.view_cells.add(view, cells)
     }
 
     /// Grows when an object slot or a cell is given back: content that a limit kept out may fit

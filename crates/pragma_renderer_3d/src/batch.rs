@@ -1,0 +1,147 @@
+//! What is drawn at once: objects with one mesh and materials with the same textures, in the order
+//! that changes the least state between draws (DECISIONS.md #76, #79).
+
+use std::collections::HashMap;
+
+use pragma_renderer_core::pragma_rhi::{BindGroup, RenderPass};
+use pragma_renderer_core::{DrawState, GpuMesh, MeshId, PrepareContext, RenderError};
+
+use crate::material::{Materials, TextureSet};
+
+/// The order of the draws: what costs the most to change comes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Key {
+    /// Which pipeline of a family: skinned, and not compact.
+    pub pipeline: (bool, bool),
+    pub textures: TextureSet,
+    pub mesh: MeshId,
+}
+
+/// What a draw needs besides its instances.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Batch {
+    pub key: Key,
+    pub gpu: GpuMesh,
+    pub group: BindGroup,
+    /// The bind group of the wireframe, while a view shows it.
+    pub wire: Option<BindGroup>,
+}
+
+impl Batch {
+    pub(crate) const fn skinned(&self) -> bool {
+        self.gpu.required_joints != 0
+    }
+
+    /// Draws `instances` with the pipeline and the bind groups of `state`.
+    pub(crate) fn draw(
+        &self,
+        rp: &mut RenderPass<'_>,
+        state: &mut DrawState<'_>,
+        instances: std::ops::Range<u32>,
+    ) {
+        let gpu = &self.gpu;
+        // Whole pages, which many meshes share.
+        state.vertex_buffer(rp, gpu.vertices, 0, None);
+        state.index_buffer(rp, gpu.indices, gpu.index_format, 0, None);
+        rp.draw_indexed(gpu.index_range(), gpu.base_vertex, instances);
+    }
+}
+
+/// The batches of all drawn objects. A batch keeps its index while objects hold it.
+#[derive(Debug, Default)]
+pub(crate) struct BatchTable {
+    held: Vec<(Key, u32)>,
+    free: Vec<u32>,
+    lookup: HashMap<Key, u32>,
+    /// The batches in use, by their keys.
+    order: Vec<u32>,
+}
+
+impl BatchTable {
+    /// The batch of `key`, for one object more.
+    pub(crate) fn hold(&mut self, key: Key) -> Result<u32, RenderError> {
+        let oom = |_| RenderError::out_of_memory(size_of::<Batch>());
+        if let Some(&index) = self.lookup.get(&key) {
+            if let Some((_, users)) = self.held.get_mut(index as usize) {
+                *users = users.saturating_add(1);
+            }
+            return Ok(index);
+        }
+        self.lookup.try_reserve(1).map_err(oom)?;
+        self.order.try_reserve(1).map_err(oom)?;
+        let index = match self.free.pop() {
+            Some(index) => {
+                if let Some(entry) = self.held.get_mut(index as usize) {
+                    *entry = (key, 1);
+                }
+                index
+            }
+            None => {
+                self.held.try_reserve(1).map_err(oom)?;
+                let index = self.held.len();
+                self.held.push((key, 1));
+                u32::try_from(index).map_err(|_| RenderError::out_of_memory(index))?
+            }
+        };
+        self.lookup.insert(key, index);
+        let at = self.position(key).unwrap_or_else(|at| at);
+        self.order.insert(at, index);
+        Ok(index)
+    }
+
+    /// Where `key` is in the order, or where it belongs.
+    fn position(&self, key: Key) -> Result<usize, usize> {
+        self.order.binary_search_by(|&index| {
+            self.held
+                .get(index as usize)
+                .map_or(std::cmp::Ordering::Less, |(of, _)| of.cmp(&key))
+        })
+    }
+
+    /// Gives up one [`hold`](Self::hold).
+    pub(crate) fn release(&mut self, index: u32) {
+        let Some((key, users)) = self.held.get_mut(index as usize) else {
+            return;
+        };
+        *users = users.saturating_sub(1);
+        if *users == 0 {
+            let key = *key;
+            if let Ok(at) = self.position(key) {
+                self.order.remove(at);
+            }
+            self.lookup.remove(&key);
+            self.free.push(index);
+        }
+    }
+
+    /// The batches in use, in the order in which they are drawn.
+    pub(crate) fn order(&self) -> &[u32] {
+        &self.order
+    }
+
+    /// Finds the meshes and the bind groups of all batches again. One whose mesh is gone has none:
+    /// its objects leave it in the same frame.
+    pub(crate) fn fill(
+        &self,
+        cx: &PrepareContext<'_>,
+        materials: &Materials,
+        out: &mut Vec<Option<Batch>>,
+    ) {
+        out.clear();
+        out.resize(self.held.len(), None);
+        for &index in &self.order {
+            if let (Some(&(key, _)), Some(out)) =
+                (self.held.get(index as usize), out.get_mut(index as usize))
+                && let Some(&gpu) = cx.assets().mesh(key.mesh)
+                && let Some(group) = materials.group(key.textures)
+            {
+                *out = Some(Batch {
+                    key,
+                    gpu,
+                    group,
+                    wire: None,
+                });
+            }
+        }
+    }
+}

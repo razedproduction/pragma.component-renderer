@@ -171,6 +171,8 @@ pub struct FrameCounters {
     pub upload_bytes: u64,
     /// Bytes of the per-frame ring used.
     pub ring_bytes: u64,
+    /// What visibility did for the persistent 3D objects of all views (DECISIONS.md #81).
+    pub culling: crate::CullCounts,
 }
 
 /// A degradation of a frame, reported instead of failing it (DECISIONS.md #15).
@@ -418,9 +420,23 @@ pub trait ProfileSink: Send + Sync + 'static {
     fn end(&self, name: &'static str);
 }
 
+impl std::fmt::Debug for dyn ProfileSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProfileSink")
+    }
+}
+
 pub(crate) type Sink = Option<std::sync::Arc<dyn ProfileSink>>;
-pub(crate) struct Scope(Sink, &'static str);
-impl Scope {
+/// A named scope of a [`ProfileSink`], from
+/// [`PrepareContext::profile`](crate::PrepareContext::profile).
+pub struct ProfileScope(Sink, &'static str);
+pub(crate) use ProfileScope as Scope;
+impl std::fmt::Debug for ProfileScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ProfileScope").field(&self.1).finish()
+    }
+}
+impl ProfileScope {
     pub(crate) fn new(sink: &Sink, name: &'static str) -> Self {
         if let Some(s) = sink {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.begin(name)));
@@ -428,7 +444,7 @@ impl Scope {
         Self(sink.clone(), name)
     }
 }
-impl Drop for Scope {
+impl Drop for ProfileScope {
     fn drop(&mut self) {
         if let Some(s) = &self.0 {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.end(self.1)));

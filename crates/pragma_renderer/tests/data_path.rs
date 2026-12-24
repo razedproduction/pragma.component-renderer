@@ -17,12 +17,12 @@ mod gpu;
 use pragma_renderer::core::{
     BindingBudget, DeviceRequirements, FrameInput, FrameReport, ImageData, ImageFormat,
     LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId, RenderError,
-    RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands, SpatialFrame,
-    SurfaceDesc, SurfaceId,
+    RenderSettings, RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands,
+    SpatialFrame, SurfaceDesc, SurfaceId,
 };
 use pragma_renderer::d3::{
-    Background, Camera, CameraId, DebugView, Exposure, MeshInstance, MeshInstanceId, Scene3d,
-    Scene3dCommands,
+    Background, Camera, CameraId, CullSettings, DebugView, Exposure, MeshInstance, MeshInstanceId,
+    Scene3d, Scene3dCommands,
 };
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -97,6 +97,16 @@ impl World {
         let result = fill(&mut commands, self);
         self.renderer.apply(commands).unwrap();
         result
+    }
+
+    /// Draws everything, seen or not.
+    fn draw_all(&mut self) {
+        let mut settings = RenderSettings::default();
+        settings.set(CullSettings {
+            enabled: false,
+            ..CullSettings::default()
+        });
+        self.renderer.apply_settings(settings).unwrap();
     }
 
     fn look(&mut self, position: DVec3) {
@@ -177,6 +187,7 @@ fn skipped(report: &FrameReport) -> Vec<(&'static str, u32, RenderError)> {
 fn a_moving_camera_uploads_its_tables_only() {
     for adapter in adapters() {
         let mut world = World::new(&adapter);
+        world.draw_all();
         let ids: Vec<_> = world.apply(|c, w| {
             let at = |i: u32| {
                 let (x, y) = (f64::from(i % 100) * 3.0, f64::from(i / 100) * 3.0);
@@ -396,6 +407,7 @@ fn content_over_a_limit_fails_alone_and_comes_back() {
         assert_eq!(report.counters.instances, 512);
         assert_eq!(skipped(&report), [("mesh instance", 88, full)]);
         // Palettes have half of a binding: 512 joints, so 2 of 3 instances with 200.
+        world.draw_all();
         let skinned = world.apply(|c, w| {
             let points = vec![Vec3::ZERO, Vec3::X, Vec3::Y];
             let mesh = MeshData::new(points, vec![0, 1, 2])
@@ -491,6 +503,7 @@ fn materials_change_while_frames_are_in_flight() {
     };
     for adapter in adapters() {
         let mut world = World::new(&adapter);
+        world.draw_all();
         let cubes = world.cubes(DVec3::ZERO, |cube| cube);
         let expected = world.picture();
         assert_eq!(world.frame().counters.draws, 1);

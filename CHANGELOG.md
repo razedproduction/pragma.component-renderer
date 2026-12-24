@@ -6,6 +6,22 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **A view draws only what it can see** (decisions #78 to #82): render layers, spatial frames, cells
+  and objects are tested in that order against any view, perspective or orthographic, and each view
+  has its own list and batches. `RenderLayers` with `MeshInstance::layers` and `Camera::layers`;
+  `MeshInstance::draw_distance` and `Camera::draw_distance`; objects smaller than
+  `CullSettings::min_screen_size` (1 pixel) are left out unless `MeshInstance::always_draw`;
+  `CullSettings::freeze` draws what one camera saw while others look around, and
+  `CullSettings::enabled` turns it all off.
+- `VisibleObjects`: which mesh instances each view drew, for the engine through
+  `Renderer::frame_data` and for features through the frame table. `FrameCounters::culling`
+  (`CullCounts`) says how many were left out and why.
+- Visibility for features: `PrepareContext::{view_volume, volume_in, sees}` with `ViewVolume`,
+  `FrameVolume` and `LocalVolume`, `MeshInstance::bounds`, `Assets::joint_bounds`,
+  `ViewDesc::sees_like`. `PrepareContext::{pool, profile, frames_changed, poses_revision}`;
+  `FrameTable::{take, put}` keep a value's memory from frame to frame.
+- `frame_budget` has scenes larger than a view: `world`, `overview`, `around`, `fleets`, `traffic`,
+  `dust` and `yard`.
 - Negotiate binding limits and optional BC1–7 and ASTC 4×4 LDR through
   crates.io `pragma_rhi` 1.2.0. Generate uncompressed mip levels on the GPU.
 - Schedule mesh and image producers, select ready jobs through frame input,
@@ -47,6 +63,16 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- **Breaking: lists of objects belong to a view** (decision #79). `Ring::list_objects(slots)` became
+  `PrepareContext::list_objects(view, &[Listed])`: list an object's `DrawObject::listed()` for each
+  view and draw the range in that view alone. A feature that keeps its lists adds its cells with
+  `PrepareContext::add_cells` and writes them with `Ring::write_list`. Shaders that import
+  `pragma.draw3d` must be built again; their sources stay as they are.
+- **Breaking:** `MeshInstance` has the fields `layers`, `draw_distance` and `always_draw`, `Camera`
+  has `layers` and `draw_distance`: end a literal with `..MeshInstance::new(…)` or
+  `..Camera::new(…)`. The counters of draws, instances and triangles count what each view draws.
+- A joint palette uploads only while a view draws its object. A spatial frame that comes or goes
+  costs what is in it, not every object in any frame (decision #82).
 - **Breaking: objects stay on the device.** A frame uploads what changed in it: with a moving camera
   over still objects a table of 48 bytes for each cell of 1024 m and view. Group 3 has three
   storage buffers: draw with `instance_bind_group` and the range of `Ring::list_objects`; layouts

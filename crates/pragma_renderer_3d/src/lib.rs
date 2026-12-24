@@ -61,6 +61,7 @@
 
 use pragma_renderer_core::ShaderPackage;
 
+mod batch;
 mod debug;
 mod forward;
 mod material;
@@ -71,6 +72,7 @@ mod scene;
 #[path = "../../pragma_renderer_core/tests/support/spirv.rs"]
 #[allow(clippy::arithmetic_side_effects)]
 mod spirv;
+mod visibility;
 
 pub use debug::{DebugCommands, DebugDraw, DebugLines, DebugShape, Grid};
 pub use forward::Scene3d;
@@ -82,6 +84,7 @@ pub use scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
     Light, LightId, MeshInstance, MeshInstanceId, Projection, Scene3dCommands, Sky,
 };
+pub use visibility::{CullSettings, VisibleInView, VisibleObjects};
 
 /// The shader modules of the 3D path. `pragma::scene3d` and `pragma::draw3d` are for other shaders
 /// to import: add this package next to an own one that does (`docs/shaders.md`).

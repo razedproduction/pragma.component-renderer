@@ -837,6 +837,7 @@ version = "0.0.1"
 dependencies = [
  "pragma_math",
  "pragma_renderer_core",
+ "proptest",
 ]
 
 [[package]]

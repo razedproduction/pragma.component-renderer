@@ -28,7 +28,7 @@ use crate::graph::{
     RenderGraph, Res, RingBindings, TextureDesc, pass_label,
 };
 use crate::pick::{InFlightPick, ObjectTable, QueuedPick};
-use crate::spatial::{Spatial, SpatialCommand};
+use crate::spatial::{CELL_BYTES, Spatial, SpatialCommand, ViewCells};
 use crate::view::view_uniform;
 use crate::{
     Assets, BindLayouts, Criticality, ExtractContext, FrameInput, FrameOutcome, FrameReport,
@@ -389,6 +389,7 @@ pub struct Renderer {
     /// The resident objects of every feature.
     residents: crate::ResidentBuffer,
     spatial: Spatial,
+    view_cells: ViewCells,
     /// Picks waiting for the next frame that renders.
     picks: Vec<QueuedPick>,
     /// Picks whose texel is being read back.
@@ -788,6 +789,7 @@ impl Renderer {
             objects: ObjectTable::default(),
             residents,
             spatial: Spatial::default(),
+            view_cells: ViewCells::default(),
             picks: Vec::new(),
             in_flight: Vec::new(),
             screenshot: None,
@@ -998,6 +1000,26 @@ impl Renderer {
     /// is the renderer's too: recover it, then create the resources again.
     pub const fn device_mut(&mut self) -> &mut Device {
         &mut self.device
+    }
+
+    /// What a feature left in the frame table for the engine in the last frame that rendered, such
+    /// as `d3::VisibleObjects` of `pragma_renderer` (DECISIONS.md #81).
+    ///
+    /// ```
+    /// use pragma_renderer_core::{Renderer, RendererDescriptor};
+    /// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+    ///
+    /// /// Written by a feature with `PrepareContext::table`.
+    /// struct Seen(u32);
+    ///
+    /// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+    /// let renderer = Renderer::new(&adapter, &RendererDescriptor::default(), vec![])?;
+    /// assert!(renderer.frame_data::<Seen>().is_none());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn frame_data<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.table.get()
     }
 
     /// How many times the renderer was recovered. A user of [`Self::device_mut`] keeps the value
@@ -1709,7 +1731,7 @@ impl Renderer {
         }
         {
             let _stage = Scope::new(&self.sink, "prepare");
-            self.prepare(frame, input, report, capture)?;
+            self.prepare(pool, frame, input, report, capture)?;
         }
         {
             let _stage = Scope::new(&self.sink, "acquire");
@@ -1998,6 +2020,7 @@ impl Renderer {
 
     /// The commands of spatial frames, before the features place objects in them.
     fn extract_spatial(&mut self, report: &mut FrameReport) {
+        self.spatial.trim_log();
         let (mut stale, mut bad, mut any) = (0u32, None::<(u32, RenderError)>, false);
         for command in self.pending.drain::<SpatialCommand>() {
             any = true;
@@ -2044,10 +2067,11 @@ impl Renderer {
         self.view_offsets.clear();
         let mut dropped = None::<(u32, RenderError)>;
         for view in &mut self.views {
-            let size = u32::try_from(self.spatial.table_size()).unwrap_or(u32::MAX);
+            let cells = self.view_cells.of(view.index());
+            let size = u32::try_from(cells.len().saturating_mul(CELL_BYTES)).unwrap_or(u32::MAX);
             let table = match self.ring.alloc(size, RingUse::Table) {
                 Ok((alloc, bytes)) => {
-                    self.spatial.write_table(view, bytes);
+                    self.spatial.write_table(view, cells, bytes);
                     // In elements of 16 bytes.
                     alloc.offset / 16
                 }
@@ -2098,12 +2122,14 @@ impl Renderer {
     /// Stage 2: features prepare, views are resolved, the ring goes to the GPU.
     fn prepare(
         &mut self,
+        pool: &ThreadPool,
         frame: FrameInfo,
         input: &FrameInput,
         report: &mut FrameReport,
         capture: &mut Fnv,
     ) -> Result<(), RenderError> {
         self.ring.reset();
+        self.view_cells.begin_frame();
         self.views.clear();
         self.targets.clear();
         self.objects.begin_frame(self.frames);
@@ -2132,6 +2158,8 @@ impl Renderer {
             }
             let result = {
                 let mut cx = PrepareContext {
+                    pool,
+                    sink: &self.sink,
                     recording: self.recording.as_mut(),
                     pipelines: &self.pipelines,
                     settings: &self.settings,
@@ -2148,6 +2176,7 @@ impl Renderer {
                     objects: &mut self.objects,
                     residents: &mut self.residents,
                     spatial: &mut self.spatial,
+                    view_cells: &mut self.view_cells,
                     report,
                     capture,
                     feature: slot.name,
