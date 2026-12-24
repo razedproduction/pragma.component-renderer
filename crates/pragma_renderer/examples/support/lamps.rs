@@ -4,8 +4,8 @@
 
 use std::error::Error;
 
-use crate::Setup;
 use crate::budget::Budget;
+use crate::{Setup, models};
 use pragma_renderer::core::{
     FrameInput, LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId,
     RenderTarget, SceneCommands, SpatialFrame, SpatialFrameId,
@@ -34,6 +34,8 @@ pub struct Night {
     /// Panels that fill the view one behind the other, the farthest drawn first.
     panels: u32,
     views: u32,
+    /// The props are teapots and Suzannes: many small triangles that hide each other and themselves.
+    statues: bool,
 }
 
 const PLAIN: Night = Night {
@@ -44,9 +46,10 @@ const PLAIN: Night = Night {
     vehicles: 0,
     panels: 0,
     views: 1,
+    statues: false,
 };
 
-pub const NIGHTS: [Night; 5] = [
+pub const NIGHTS: [Night; 6] = [
     PLAIN,
     Night {
         name: "city",
@@ -73,6 +76,14 @@ pub const NIGHTS: [Night; 5] = [
         views: 4,
         ..PLAIN
     },
+    Night {
+        name: "statues",
+        edge: 60.0,
+        props: 600,
+        lamps: 36,
+        statues: true,
+        ..PLAIN
+    },
 ];
 
 /// Numbers that look random and are the same in every run, from 0 to 1.
@@ -91,10 +102,12 @@ struct Content {
     meshes: Vec<MeshId>,
     materials: Vec<MaterialId>,
     glow: MaterialId,
+    /// Each with its height above the ground at a scale of 1. Empty without them.
+    statues: Vec<(MeshId, f64)>,
 }
 
 impl Content {
-    fn new(commands: &mut SceneCommands, panels: u32) -> Res<Self> {
+    fn new(commands: &mut SceneCommands, panels: u32, statues: bool) -> Res<Self> {
         let mut meshes = Vec::new();
         for i in 0..MESHES {
             let size = 1.0 - i as f32 * 0.03;
@@ -124,10 +137,19 @@ impl Content {
             emissive: LinearRgba::rgb(400.0, 320.0, 200.0),
             ..MaterialDesc::default()
         });
+        let statues = if statues {
+            vec![
+                (commands.add_mesh(models::teapot(12)?), 0.0),
+                (commands.add_mesh(models::suzanne()?), 0.95),
+            ]
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             meshes,
             materials,
             glow,
+            statues,
         })
     }
 
@@ -243,13 +265,21 @@ impl Night {
         let surface = renderer.add_offscreen_surface(&setup.surface())?;
         let target = RenderTarget::Surface(surface);
         let mut commands = renderer.commands();
-        let content = Content::new(&mut commands, self.panels)?;
+        let content = Content::new(&mut commands, self.panels, self.statues)?;
         let floor = Vec3::new(self.edge as f32, 0.2, self.edge as f32);
         let _ = commands.spawn_mesh(content.object(0, DVec3::new(0.0, -0.1, 0.0), floor, 0.0)?);
         for i in 0..setup.objects.unwrap_or(self.props) {
             let size = Vec3::splat(0.3 + chance(i, 3) as f32 * 1.2);
-            let at = self.ground(i, 1, f64::from(size.y) * 0.5);
-            let _ = commands.spawn_mesh(content.object(i, at, size, i as f32)?);
+            let statue = content
+                .statues
+                .get(i as usize % content.statues.len().max(1));
+            let above = statue.map_or(0.5, |(_, above)| *above);
+            let at = self.ground(i, 1, f64::from(size.y) * above);
+            let mut prop = content.object(i, at, size, i as f32)?;
+            if let Some((mesh, _)) = statue {
+                prop.mesh = *mesh;
+            }
+            let _ = commands.spawn_mesh(prop);
         }
         // Walls with gaps, 12 m apart.
         for i in 0..(self.edge / 12.0) as u32 * 4 {

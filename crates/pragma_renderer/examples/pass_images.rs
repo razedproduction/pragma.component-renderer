@@ -5,7 +5,8 @@
 //! and without object ids and lamps, the clusters of the lamps, the sky, the diagnostic views, the object-id view, outlines, debug
 //! lines, the grid, the output pass over split viewports, the eight UI fragment entries on an
 //! sRGB and a plain target. The `models` scenes show well-known models: the Utah teapot and
-//! Suzanne in several materials on a textured floor that runs into the distance. For a 3D scene
+//! Suzanne in several materials on a textured floor that runs into the distance, by day and among
+//! lamps at night. For a 3D scene
 //! both the HDR scene color (before exposure) and the displayed surface are written; object ids are
 //! read back through [`Renderer::pick`].
 //!
@@ -49,8 +50,8 @@ use pragma_renderer::d2::{
 };
 use pragma_renderer::d3::{
     Background, Camera, DebugCommands, DebugDraw, DebugLines, DebugShape, DebugView,
-    DirectionalLight, Grid, Light, MeshInstance, Outline, OutlineCommands, PointLight, Scene3d,
-    Scene3dCommands, SelectionOutline, SpotLight,
+    DirectionalLight, Environment, Exposure, Grid, Light, MeshInstance, Outline, OutlineCommands,
+    PointLight, Scene3d, Scene3dCommands, SelectionOutline, Sky, SpotLight,
 };
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -344,7 +345,63 @@ fn famous(commands: &mut SceneCommands) -> Res<()> {
     spawn(teapot, glazed, [2.0, 0.0, -4.6], 2.6, 1.2, 25);
     spawn(suzanne, textured, [7.2, 1.0, -5.0], -0.5, 1.1, 26);
     spawn(teapot, rough, [-9.0, 0.0, -9.0], 0.0, 1.0, 27);
-    let _ = commands.spawn_light(Light::Directional(DirectionalLight::default()));
+    Ok(())
+}
+
+/// Lamps in several colors with their bulbs among the [`famous`] models, and spot lights from above.
+fn famous_night(commands: &mut SceneCommands) -> Res<()> {
+    let bulb = commands.add_mesh(MeshData::sphere(0.06, 16, 12)?);
+    for (at, [r, g, b], lumens) in [
+        ([-1.7, 1.3, 2.4], [1.0, 0.6, 0.25], 1_500.0),
+        ([1.9, 0.7, 2.2], [0.3, 0.55, 1.0], 1_200.0),
+        ([0.4, 3.4, -1.6], [1.0, 0.85, 0.7], 3_000.0),
+        ([5.6, 1.8, -2.6], [1.0, 0.25, 0.2], 1_500.0),
+        ([-6.2, 1.2, -4.4], [0.3, 1.0, 0.4], 2_000.0),
+        ([-9.5, 2.8, -6.8], [1.0, 0.6, 0.25], 2_000.0),
+        ([3.6, 2.8, -9.0], [0.8, 0.4, 1.0], 3_000.0),
+    ] {
+        let position = DVec3::from_array(at);
+        let color = LinearRgba::rgb(r, g, b);
+        let _ = commands.spawn_light(Light::Point(PointLight {
+            position,
+            color,
+            lumens,
+            ..PointLight::default()
+        }));
+        let glow = commands.add_material(MaterialDesc {
+            base_color: LinearRgba::rgb(0.0, 0.0, 0.0),
+            emissive: LinearRgba::rgb(r * 400.0, g * 400.0, b * 400.0),
+            ..MaterialDesc::default()
+        });
+        let place = LargeTransform::new(position, Quat::IDENTITY, Vec3::ONE);
+        let _ = commands.spawn_mesh(MeshInstance::new(bulb, glow, place));
+    }
+    for (at, to) in [
+        ([-6.0, 5.0, 3.5], [-3.6, 0.6, 0.6]),
+        ([6.0, 5.0, 3.0], [3.7, 0.6, 0.2]),
+    ] {
+        let _ = commands.spawn_light(Light::Spot(SpotLight {
+            position: DVec3::from_array(at),
+            direction: Vec3::from_array(to) - DVec3::from_array(at).as_vec3(),
+            lumens: 9_000.0,
+            inner_angle: 0.25,
+            outer_angle: 0.35,
+            ..SpotLight::default()
+        }));
+    }
+    // The Moon and a dark sky.
+    let _ = commands.spawn_light(Light::Directional(DirectionalLight {
+        illuminance: 0.3,
+        ..DirectionalLight::default()
+    }));
+    let gray = |nits| LinearRgba::rgb(nits, nits, nits * 1.5);
+    commands.set_environment(Environment {
+        sky: Sky {
+            zenith: gray(0.1),
+            horizon: gray(0.3),
+            ground: gray(0.1),
+        },
+    });
     Ok(())
 }
 
@@ -1070,6 +1127,7 @@ fn run(options: &Options) -> Res<()> {
             outlined,
             |c, target| {
                 famous(c)?;
+                let _ = c.spawn_light(Light::Directional(DirectionalLight::default()));
                 let _ = c.spawn_camera(Camera {
                     debug_view,
                     object_ids: outlined,
@@ -1081,6 +1139,29 @@ fn run(options: &Options) -> Res<()> {
                     c.set_outline(0, Outline::new(vec![21, 24], orange).with_width(3.0));
                     c.set_outline(1, Outline::new(vec![25], green).with_width(5.0));
                 }
+                Ok(())
+            },
+            nothing,
+        )?;
+    }
+    for (name, debug_view) in [
+        ("models_lamps", DebugView::None),
+        ("models_clusters", DebugView::LightsPerCluster),
+    ] {
+        scene(
+            &adapter,
+            &pool,
+            &mut out,
+            name,
+            false,
+            |c, target| {
+                famous(c)?;
+                famous_night(c)?;
+                let _ = c.spawn_camera(Camera {
+                    debug_view,
+                    exposure: Exposure::Ev100(4.0),
+                    ..famous_camera(target)
+                });
                 Ok(())
             },
             nothing,

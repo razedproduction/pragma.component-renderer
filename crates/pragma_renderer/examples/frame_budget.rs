@@ -41,6 +41,7 @@
 //! - `panels`: 40 panels one behind the other that fill the view, the farthest drawn first, with 24
 //!   lamps: the most overdraw.
 //! - `lampviews`: `lamps` in four views.
+//! - `statues`: 600 Utah teapots and Suzannes and 36 lamps on a map of 60 m: many small triangles.
 //!
 //! `--no-lights` leaves their lamps dark: what the lights cost is the difference.
 //!
@@ -58,6 +59,9 @@ mod adapter;
 mod budget;
 #[path = "support/lamps.rs"]
 mod lamps;
+#[path = "support/models/mod.rs"]
+#[allow(dead_code)] // `check` is for `pass_images`.
+mod models;
 #[path = "support/pipelines.rs"]
 mod pipelines;
 #[path = "support/worlds.rs"]
