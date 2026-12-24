@@ -74,7 +74,7 @@ public uint object_id(ObjectRef o)
 }
 
 /// The material that the object was written with: an index into the storage buffer of its material
-/// type. `load_material` uses it for the renderer's own; a feature with other materials binds its
+/// type. `material_ref` uses it for the renderer's own; a feature with other materials binds its
 /// buffer as group 2 and gives the index to `DrawObject::update`.
 public uint object_material(ObjectRef o)
 {
@@ -195,11 +195,26 @@ public struct Material
     public bool unlit;
 };
 
-/// The material of `o` at `uv`. Fragment stage only: it samples with implicit derivatives, so
-/// call it outside of branches.
-public Material load_material(ObjectRef o, float2 uv)
+/// The values of a material, read once for a vertex and the same for every fragment. Pass it on as a
+/// field of the vertex output; `load_material` reads it.
+public struct MaterialRef
 {
-    MaterialData d = materials[object_material(o)];
+    internal nointerpolation MaterialData data;
+};
+
+/// The material of an instance. Vertex stage only.
+public MaterialRef material_ref(uint instance)
+{
+    MaterialRef m;
+    m.data = materials[object_data(instance).refs.z];
+    return m;
+}
+
+/// The material `r` at `uv`. Fragment stage only: it samples with implicit derivatives, so
+/// call it outside of branches.
+public Material load_material(MaterialRef r, float2 uv)
+{
+    MaterialData d = r.data;
     Material m;
     m.base_color = d.base_color * base_color_texture.Sample(base_color_sampler, uv);
     m.emissive = d.emissive.rgb;

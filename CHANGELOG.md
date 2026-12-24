@@ -72,6 +72,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 - **Breaking:** `MeshInstance` has the fields `layers`, `draw_distance` and `always_draw`, `Camera`
   has `layers` and `draw_distance`: end a literal with `..MeshInstance::new(…)` or
   `..Camera::new(…)`. The counters of draws, instances and triangles count what each view draws.
+- The vertex stage reads the material (`material_ref`) and passes its values on flat. In the layout of an
+  own `pragma::lit` pipeline, binding 0 of group 2 is visible to the vertex stage.
 - A joint palette uploads only while a view draws its object. A spatial frame that comes or goes
   costs what is in it, not every object in any frame (decision #82), and scattered
   changes of a `ResidentBuffer` no longer upload what is between them (decision #84).

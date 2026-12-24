@@ -10,6 +10,7 @@ struct VertexOut
     float3 position : POSITION;
     float3 normal : NORMAL;
     float2 uv : TEXCOORD;
+    MaterialRef material : MATERIAL;
     ObjectRef object : OBJECT;
 };
 
@@ -20,6 +21,7 @@ VertexOut project(uint instance, float3 position, float3 normal, float2 uv)
     o.clip = clip_position(o.position);
     o.normal = object_normal(instance, normal);
     o.uv = uv;
+    o.material = material_ref(instance);
     o.object = object_ref(instance);
     return o;
 }
@@ -93,7 +95,7 @@ static const float PI = 3.14159265;
 
 float4 shade(VertexOut i)
 {
-    Material m = load_material(i.object, i.uv);
+    Material m = load_material(i.material, i.uv);
     float3 base = m.base_color.rgb;
     if (m.unlit)
     {

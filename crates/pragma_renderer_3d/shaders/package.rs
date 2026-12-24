@@ -35,8 +35,8 @@ ShaderPackage::new(
             "pragma::lit",
             &[],
             &[
-                ("pragma::draw3d", 0x6313_955e_41c8_8796),
-                ("pragma::lit", 0x1683_dbde_3e75_e885),
+                ("pragma::draw3d", 0xf914_4922_ed31_0256),
+                ("pragma::lit", 0xaf0e_6b69_da92_1877),
                 ("pragma::scene3d", 0x1ccb_95f7_bff5_0370),
                 ("pragma::view", 0x1260_18a1_21e5_8f8f),
             ],
@@ -77,7 +77,7 @@ ShaderPackage::new(
             "pragma::wire",
             &[],
             &[
-                ("pragma::draw3d", 0x6313_955e_41c8_8796),
+                ("pragma::draw3d", 0xf914_4922_ed31_0256),
                 ("pragma::view", 0x1260_18a1_21e5_8f8f),
                 ("pragma::wire", 0x68f8_d6e0_6a1b_9ece),
             ],

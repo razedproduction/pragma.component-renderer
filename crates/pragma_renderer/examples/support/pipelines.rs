@@ -69,7 +69,7 @@ impl RenderFeature for Cold {
             entries: &[
                 entry(
                     0,
-                    ShaderStages::FRAGMENT,
+                    ShaderStages::VERTEX,
                     BindingType::Buffer {
                         ty: BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,

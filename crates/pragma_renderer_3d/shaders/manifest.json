@@ -21,7 +21,7 @@
     {
       "name": "pragma::draw3d",
       "path": "pragma/draw3d.slang",
-      "sha256": "13781cf08439e3c2d8fecf7fee45d4933e7821c762a9c53f0b4099045df06ef4"
+      "sha256": "2a1ee7b1a2543ebc93361efd5e54c1e5f839d46d1877135122b58fb7514297a1"
     },
     {
       "name": "pragma::fullscreen",
@@ -35,7 +35,7 @@
     {
       "name": "pragma::lit",
       "path": "pragma/lit.slang",
-      "sha256": "97769f07f506733c2202df7b73b34973ab6bc78f654fd36650af2116a473c06b"
+      "sha256": "8894a9a3aca37c2fb29c74a57fd21d9413e2d71c8f019fd8a20fe2f0190a6304"
     },
     {
       "name": "pragma::object_id_view",
@@ -117,7 +117,7 @@
         "fragment fs_ids"
       ],
       "file": "compiled/pragma.lit.spv",
-      "sha256": "1cbb9ee0b9452ee68875038c46ea2e39268c3099e01f7150e5c99e30d36162d5"
+      "sha256": "ce13eadc9b8690ea4859a4026d53afd4ec4131bc9dc4f9c8a157614028ed94ef"
     },
     {
       "root": "pragma::object_id_view",

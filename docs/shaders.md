@@ -97,7 +97,7 @@ more fields.
 | `pragma.fullscreen` | core | `fullscreen_position` |
 | `pragma.color` | core | `srgb_to_linear`, `linear_to_srgb` |
 | `pragma.scene3d` | 3d | `Scene`, `scene`, `sky_radiance` |
-| `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `load_material`, `pull_position` |
+| `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `MaterialRef`, `material_ref`, `load_material`, `pull_position` |
 
 `pragma.draw3d` is the only module that knows how objects, materials and meshes are stored; shaders
 reach that data through its functions, and Rust code through `DrawObject`. A later change of the
@@ -106,7 +106,7 @@ layout changes these functions, and shaders compile again as they are.
 Positions come out camera-relative and normals in the world's orientation, whatever spatial frame an
 object is in (DECISIONS #73).
 
-Not reachable from outside yet: `scene` (group 1), `load_material` (group 2), `pull_position` and
+Not reachable from outside yet: `scene` (group 1), `material_ref` and `load_material` (group 2), `pull_position` and
 the skinning functions read data that only `Scene3d` binds. Another feature can use them once
 materials have a public type (M3).
 
