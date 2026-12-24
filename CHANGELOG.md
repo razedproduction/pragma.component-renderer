@@ -184,6 +184,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Fixed
 
+- **Instances that wait for room.** On a device without room for another object, a drawn instance that was hidden or
+  that a limit put out left its place empty, and a waiting one got in only after some other change. It gets in
+  in the same frame now, and in the next one if the place was freed while objects were written.
 - **UI pages after a lost device.** A device lost while page commands were applied dropped the rest of them: after
   `Renderer::recover` pages were missing or old, for good. The copy that restores the pages takes every command now.
 - Thousands of picks in one frame failed it, or the next one, on native Vulkan with "limit

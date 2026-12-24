@@ -446,6 +446,76 @@ fn content_over_a_limit_fails_alone_and_comes_back() {
     }
 }
 
+/// A drawn instance that leaves its place, in whatever way, makes room for one that waits.
+#[test]
+fn an_instance_that_goes_lets_a_waiting_one_in() {
+    let desc = RendererDescriptor::default();
+    for adapter in adapters() {
+        let needs =
+            DeviceRequirements::renderer(&adapter, &desc, BindingBudget::default()).unwrap();
+        let mut limits = needs.limits;
+        limits.max_storage_buffer_binding_size = 64 << 10;
+        let device = DeviceRequirements::new(limits, needs.features)
+            .request(&adapter, &desc)
+            .unwrap();
+        let features: Vec<Box<dyn pragma_renderer::core::RenderFeature>> =
+            vec![Box::new(Scene3d::new())];
+        let renderer =
+            Renderer::from_device(device, &desc, features, BindingBudget::default()).unwrap();
+        let mut world = World::with(renderer);
+        // Room for 512: the last three wait, in the order they are written.
+        let ids: Vec<_> = world.apply(|c, w| {
+            (0..515)
+                .map(|_| c.spawn_mesh(w.cube_at(0, DVec3::ZERO)))
+                .collect()
+        });
+        let seen = |report: &FrameReport| {
+            let waiting: u32 = skipped(report).iter().map(|(_, count, _)| count).sum();
+            (report.counters.instances, waiting)
+        };
+        assert_eq!(seen(&world.render()), (512, 3));
+        assert_eq!(seen(&world.render()), (512, 3));
+
+        let hide = |world: &mut World, id| {
+            world.apply(|c, w| {
+                let mut cube = w.cube_at(0, DVec3::ZERO);
+                cube.visible = false;
+                c.update_mesh(id, cube);
+            });
+        };
+        hide(&mut world, ids[7]);
+        assert_eq!(seen(&world.render()), (512, 2));
+        // Nothing changed: nothing is written again. Every frame slot has its own ring.
+        for _ in 0..3 {
+            world.render();
+        }
+        let still = world.render();
+        assert_eq!((seen(&still), still.counters.upload_bytes), ((512, 2), 208));
+
+        // One that waited is hidden: there is no more room than before.
+        hide(&mut world, ids[514]);
+        assert_eq!(seen(&world.render()), (512, 1));
+
+        // Refused where it stood: its place is free from the next frame on.
+        world.apply(|c, _| {
+            let nowhere = LargeTransform::from_translation(DVec3::new(f64::NAN, 0.0, 0.0));
+            c.set_mesh_transform(ids[8], nowhere);
+        });
+        world.render();
+        assert_eq!(seen(&world.render()), (512, 1));
+        assert!(matches!(
+            skipped(&world.render())[..],
+            [("mesh instance", 1, RenderError::Invalid { .. })]
+        ));
+
+        // The hidden one comes back and waits, as the device is full.
+        world.apply(|c, w| c.update_mesh(ids[7], w.cube_at(0, DVec3::ZERO)));
+        assert_eq!(seen(&world.render()), (512, 2));
+        hide(&mut world, ids[9]);
+        assert_eq!(seen(&world.render()), (512, 1));
+    }
+}
+
 /// Palettes make the ring grow while frames are in flight; more than 512 instances in one draw.
 #[test]
 fn the_ring_grows_and_wraps_under_skinned_and_static_draws() {
