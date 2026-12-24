@@ -73,7 +73,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   has `layers` and `draw_distance`: end a literal with `..MeshInstance::new(…)` or
   `..Camera::new(…)`. The counters of draws, instances and triangles count what each view draws.
 - A joint palette uploads only while a view draws its object. A spatial frame that comes or goes
-  costs what is in it, not every object in any frame (decision #82).
+  costs what is in it, not every object in any frame (decision #82), and scattered
+  changes of a `ResidentBuffer` no longer upload what is between them (decision #84).
 - **Breaking: objects stay on the device.** A frame uploads what changed in it: with a moving camera
   over still objects a table of 48 bytes for each cell of 1024 m and view. Group 3 has three
   storage buffers: draw with `instance_bind_group` and the range of `PrepareContext::list_objects`; layouts
