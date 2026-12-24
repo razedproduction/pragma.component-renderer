@@ -535,6 +535,7 @@ fn material_pipeline_count_and_recovery() {
     // Four layouts times two target sets, with and without lights, and three diagnostic fragment
     // entries.
     assert_eq!(world.renderer.pipeline_variants("pragma::lit"), 28);
+    assert_eq!(world.renderer.pipeline_variants("pragma::depth"), 4);
     let adapter = Instance::new(&InstanceDescriptor::null())
         .adapters()
         .remove(0);

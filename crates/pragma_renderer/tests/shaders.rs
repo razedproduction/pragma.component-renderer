@@ -23,7 +23,7 @@ fn every_root_has_one_variant_and_every_adapter_takes_it() {
             *variants.entry(root).or_insert(0) += 1;
         }
     }
-    assert_eq!(variants.len(), 10, "{variants:?}");
+    assert_eq!(variants.len(), 11, "{variants:?}");
     assert!(variants.values().all(|&count| count == 1), "{variants:?}");
 
     let mut adapters = gpu::gpu_adapters();

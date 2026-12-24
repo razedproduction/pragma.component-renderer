@@ -19,6 +19,11 @@
       "sha256": "2e52dd4acbda2298c6611e5cf798a38cb3aa56473f2fcc02dee4a01aa02cbbc8"
     },
     {
+      "name": "pragma::depth",
+      "path": "pragma/depth.slang",
+      "sha256": "d9fde3e32009c61eee066ed335f6d5559cfa9dd86c16457a15a5d6f77a73c2c3"
+    },
+    {
       "name": "pragma::draw3d",
       "path": "pragma/draw3d.slang",
       "sha256": "005f044639f9263736c9d581e2bc1d07d1ce53954e79ed3056e53ed0fca7db98"
@@ -40,7 +45,7 @@
     {
       "name": "pragma::lit",
       "path": "pragma/lit.slang",
-      "sha256": "de722f78d60fe61180e037fafa4523e88842a0c2a7d9b2b548d72a16298508ed"
+      "sha256": "3570d02afd6499858fe240839376fdae8e08eb29106d3ac16cbb5c82d326cf60"
     },
     {
       "name": "pragma::object_id_view",
@@ -69,7 +74,7 @@
     {
       "name": "pragma::wire",
       "path": "pragma/wire.slang",
-      "sha256": "ae6c193e636d6126c8d55e57505778ae60bae5376b58873b415e4bd70d1b84db"
+      "sha256": "93a2e54e709a9b10abc606de6ee4d2b0b570fa94262071a3d86ebbeef8aa15b7"
     }
   ],
   "variants": [
@@ -86,6 +91,23 @@
       ],
       "file": "compiled/pragma.debug_lines.spv",
       "sha256": "f3cc9418e5fe514f241456565f65be70eaab3ec7e4deddc8a5e03890101a5e49"
+    },
+    {
+      "root": "pragma::depth",
+      "defs": {},
+      "modules": [
+        "pragma::depth",
+        "pragma::draw3d",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide"
+      ],
+      "file": "compiled/pragma.depth.spv",
+      "sha256": "407bc38d0e10f5896ba87b8348619f846fd951356aef2fb6ed13f9c7c6660298"
     },
     {
       "root": "pragma::grid",
@@ -126,7 +148,7 @@
         "fragment lights_per_cluster"
       ],
       "file": "compiled/pragma.lit.spv",
-      "sha256": "f4099243fd762605d52892ee8bc59043edc3204a8bc362f9bbc1ab453cb92453"
+      "sha256": "a8c4be9a49b5c28a05a35e01bfa93611c3c5df8a9b4ad3dd7056b4dea51e3b91"
     },
     {
       "root": "pragma::object_id_view",
@@ -188,7 +210,7 @@
         "fragment wire"
       ],
       "file": "compiled/pragma.wire.spv",
-      "sha256": "a2053f4e05ec1613442957c91b291bed20f7b55769e4b836a7533ea46bf090ae"
+      "sha256": "4303f095e30284daa40a92037f861401ea035c29e2afbf87ee854e121a0fc48a"
     }
   ]
 }

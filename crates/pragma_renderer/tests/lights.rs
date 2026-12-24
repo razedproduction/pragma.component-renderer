@@ -20,8 +20,8 @@ use pragma_renderer::core::{
     SpatialFrame, SpatialFrameId, SurfaceDesc, SurfaceId,
 };
 use pragma_renderer::d3::{
-    Background, Camera, CameraId, DebugView, DirectionalLight, Environment, Exposure, Light,
-    LightId, LightSettings, MeshInstance, MeshInstanceId, PointLight, Projection, Scene3d,
+    Background, Camera, CameraId, DebugView, DepthPrepass, DirectionalLight, Environment, Exposure,
+    Light, LightId, LightSettings, MeshInstance, MeshInstanceId, PointLight, Projection, Scene3d,
     Scene3dCommands, Sky, SpotLight,
 };
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
@@ -886,6 +886,83 @@ fn the_debug_view_counts_the_lights_of_clusters() {
             assert!(one[2] > one[0] && one[2] > one[1], "{one:?}");
             assert!(many[0] > 200 && many[2] == 0, "{many:?}");
             assert_eq!(full, [255; 3]);
+        }
+    }
+}
+
+/// Every pixel, object ids and picks included, with the depth prepass as without: all vertex layouts,
+/// skinned meshes, debug views, and surfaces in one place.
+#[test]
+fn a_depth_prepass_changes_no_picture() {
+    let modes = [
+        DebugView::None,
+        DebugView::Normals,
+        DebugView::Wireframe,
+        DebugView::ObjectIds,
+        DebugView::Overdraw,
+        DebugView::LightsPerCluster,
+    ];
+    for adapter in adapters() {
+        for place in PLACES {
+            let run = |prepass: DepthPrepass| {
+                let mut town = Town::new(Stage::new(&adapter, 2, LightSettings::default()), place);
+                let mut settings = RenderSettings::default();
+                settings.set(prepass);
+                town.stage.renderer.apply_settings(settings).unwrap();
+                let mut seen = Vec::new();
+                for t in 0..12u32 {
+                    town.step(t);
+                    let (home, surface) = (town.frames[0], town.stage.surface);
+                    let (cameras, ids) = (town.cameras, town.objects.clone());
+                    let twin = object(
+                        &mut Dice(u64::from(t)),
+                        t,
+                        &town.meshes,
+                        &town.materials,
+                        &town.frames,
+                    );
+                    town.stage.apply(|c| {
+                        for (i, id) in (0u32..).zip(cameras) {
+                            c.update_camera(
+                                id,
+                                Camera {
+                                    debug_view: modes[((i + t) % 6) as usize],
+                                    object_ids: i % 2 == 0,
+                                    ..look(surface, home, i, t)
+                                },
+                            );
+                        }
+                        // Two objects in one place, in different colors.
+                        for (i, id) in ids.iter().take(2).enumerate() {
+                            let mut twin = twin;
+                            twin.material = town.materials[i];
+                            c.update_mesh(*id, twin);
+                        }
+                    });
+                    let target = RenderTarget::Surface(surface);
+                    for n in 0..4 {
+                        let _ = town.stage.renderer.pick(
+                            target,
+                            (n * 37 + t * 11) % (SIZE / 2),
+                            SIZE - 1 - (n * 23 + t * 5) % (SIZE / 2),
+                        );
+                    }
+                    let report = town.stage.frame();
+                    assert_eq!(skipped(&report), []);
+                    let mut picks = report.picks.clone();
+                    picks.sort_by_key(|pick| pick.request.0);
+                    seen.push((town.stage.picture(), picks, report.counters.passes));
+                }
+                seen
+            };
+            let (without, with) = (run(DepthPrepass::Off), run(DepthPrepass::On));
+            for (t, (a, b)) in without.iter().zip(&with).enumerate() {
+                let (step, pixels) = apart(&a.0, &b.0);
+                assert_eq!((step, pixels), (0, 0), "frame {t}");
+                assert_eq!(a.1, b.1);
+                // One more pass for each view.
+                assert_eq!(b.2, a.2 + 4);
+            }
         }
     }
 }

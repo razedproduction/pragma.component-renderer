@@ -20,10 +20,10 @@ use pragma_renderer_core::pragma_rhi::{
 };
 use pragma_renderer_core::{
     ByteWriter, ColorLoad, Criticality, DepthLoad, DrawState, ExtractContext, GpuMesh,
-    GraphBinding, IdTable, InitContext, LinearRgba, MaterialId, MeshId, OBJECT_ID_FORMAT, ObjectId,
-    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RingUse,
-    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, SceneObjectIds, ViewDesc,
-    ViewIndex,
+    GraphBinding, GraphTexture, IdTable, InitContext, LinearRgba, MaterialId, MeshId,
+    OBJECT_ID_FORMAT, ObjectId, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder,
+    RenderSettings, RingUse, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SceneColor, SceneDepth,
+    SceneObjectIds, ViewDesc, ViewIndex,
 };
 
 use crate::lights::{Clusters, LightSettings, Lights};
@@ -61,6 +61,8 @@ impl Family {
 }
 #[derive(Debug, Clone, Copy)]
 struct Pipelines {
+    /// The depth prepass.
+    depth: Family,
     debug: [(DebugView, Family); 4],
     wire_layout: BindGroupLayout,
     lit: Family,
@@ -136,6 +138,30 @@ struct SceneSlot {
     views: u64,
 }
 
+/// Whether opaque objects draw their depth alone first, so that only what is seen is lit. A setting:
+/// [`Renderer::apply_settings`](pragma_renderer_core::Renderer::apply_settings). The picture is the
+/// same either way.
+///
+/// It draws every triangle twice to light each pixel once: worth it where many surfaces are behind
+/// each other and lighting is expensive, a loss where triangles are small and many.
+///
+/// ```
+/// use pragma_renderer_3d::DepthPrepass;
+/// use pragma_renderer_core::RenderSettings;
+///
+/// let mut settings = RenderSettings::default();
+/// settings.set(DepthPrepass::On);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum DepthPrepass {
+    /// Objects are lit as they are drawn, roughly from front to back.
+    #[default]
+    Off,
+    /// A pass for the depth comes before.
+    On,
+}
+
 /// An id to give back when the frame's commands are through: every kind has its own.
 #[derive(Debug, Clone, Copy)]
 enum Despawned {
@@ -172,6 +198,8 @@ pub struct Scene3d {
     instances: IdTable<MeshInstanceId, Entry>,
     cameras: IdTable<CameraId, Camera>,
     lights: Lights,
+    /// The setting for this frame.
+    prepass: DepthPrepass,
     environment: Environment,
     pipelines: Option<Pipelines>,
     wires: HashMap<u64, Wire>,
@@ -314,6 +342,7 @@ impl Scene3d {
     fn create_pipelines(cx: &mut InitContext<'_>) -> Result<Pipelines, RenderError> {
         cx.shaders().add_package(&crate::SHADERS)?;
         let lit_module = cx.shader_module("pragma::lit")?;
+        let depth_module = cx.shader_module("pragma::depth")?;
         let sky_module = cx.shader_module("pragma::sky")?;
         let id_view_module = cx.shader_module("pragma::object_id_view")?;
         let wire_module = cx.shader_module("pragma::wire")?;
@@ -536,7 +565,9 @@ impl Scene3d {
                             cull_mode: Some(Face::Back),
                             ..PrimitiveState::default()
                         },
-                        depth_stencil: Some(depth_state(true, CompareFunction::Greater)),
+                        // After a prepass the nearest surface finds its own depth. Without one, the last of
+                        // several surfaces in one place stays: the same one.
+                        depth_stencil: Some(depth_state(true, CompareFunction::GreaterEqual)),
                         multisample: MultisampleState::default(),
                         fragment: Some(FragmentState {
                             module: lit_module,
@@ -577,6 +608,49 @@ impl Scene3d {
                 },
             )?);
         }
+        // Only what the place of a vertex needs, of the same buffers.
+        let place = |[p, _, _]: [VertexAttribute; 3]| [p];
+        let posed = |[p, _, _, joints, weights]: [VertexAttribute; 5]| [p, joints, weights];
+        let (compact, wide) = (
+            place(GpuMesh::VERTEX_ATTRIBUTES),
+            place(GpuMesh::WIDE_ATTRIBUTES),
+        );
+        let (skin, skin_wide) = (
+            posed(GpuMesh::SKIN_ATTRIBUTES),
+            posed(GpuMesh::WIDE_SKIN_ATTRIBUTES),
+        );
+        let mut make = |entry, array_stride, attributes: &[VertexAttribute]| {
+            cache.startup(
+                device,
+                "pragma::depth",
+                &RenderPipelineDescriptor {
+                    label: Some("3d depth"),
+                    layout: lit_layout,
+                    vertex: VertexState {
+                        module: depth_module,
+                        entry_point: Some(entry),
+                        buffers: &[VertexBufferLayout {
+                            array_stride,
+                            step_mode: VertexStepMode::Vertex,
+                            attributes,
+                        }],
+                    },
+                    primitive: PrimitiveState {
+                        cull_mode: Some(Face::Back),
+                        ..PrimitiveState::default()
+                    },
+                    depth_stencil: Some(depth_state(true, CompareFunction::Greater)),
+                    multisample: MultisampleState::default(),
+                    fragment: None,
+                },
+            )
+        };
+        let depth = Family {
+            compact: make("vs", GpuMesh::VERTEX_STRIDE, &compact)?,
+            wide: make("vs_wide", GpuMesh::WIDE_STRIDE, &wide)?,
+            skin: make("vs_skin", GpuMesh::SKIN_STRIDE, &skin)?,
+            skin_wide: make("vs_skin_wide", GpuMesh::WIDE_SKIN_STRIDE, &skin_wide)?,
+        };
         let id_view_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("3d object id view (group 1)"),
             entries: &[BindGroupLayoutEntry {
@@ -614,13 +688,20 @@ impl Scene3d {
                 }),
             },
         )?;
-        for module in [lit_module, sky_module, id_view_module, wire_module] {
+        for module in [
+            lit_module,
+            depth_module,
+            sky_module,
+            id_view_module,
+            wire_module,
+        ] {
             cx.release_shader_module(module)?;
         }
         let (&[lit, lit_ids, lights, lights_ids], &[sky, sky_ids]) = (&lit[..], &sky[..]) else {
             return Err(RenderError::invalid("3d feature", "pipelines missing"));
         };
         Ok(Pipelines {
+            depth,
             debug,
             wire_layout,
             lit,
@@ -1126,6 +1207,7 @@ impl Scene3d {
             .pipelines
             .ok_or(RenderError::invalid("3d feature", "not initialized"))?;
         let lit = [
+            &mut pipelines.depth,
             &mut pipelines.lit,
             &mut pipelines.lit_ids,
             &mut pipelines.lights,
@@ -1255,6 +1337,7 @@ impl Scene3d {
             visible.update(cx, self.batches.order())?;
         }
         let lighting = LightSettings::of(cx.settings());
+        self.prepass = cx.settings().get().copied().unwrap_or_default();
         {
             let _scope = cx.profile("lights");
             self.lights.sync(cx, &lighting);
@@ -1629,10 +1712,14 @@ impl RenderFeature for Scene3d {
         let depth = graph.slot::<SceneDepth>()?;
         // The object-id target, when the view has one: a second color target of the pass.
         let ids = graph.slot::<SceneObjectIds>().ok();
+        let (depth, load) = match self.prepass {
+            DepthPrepass::Off => (depth, DepthLoad::Clear(0.0)),
+            DepthPrepass::On => (depth_prepass(graph, depth, index), DepthLoad::Load),
+        };
         let mut pass = graph.raster_pass("opaque");
         let color = pass.write_color(color, ColorLoad::Clear(entry.clear));
         let ids = ids.map(|ids| pass.write_color(ids, ColorLoad::Clear(LinearRgba::TRANSPARENT)));
-        let depth = pass.write_depth(depth, DepthLoad::Clear(0.0));
+        let depth = pass.write_depth(depth, load);
         let with_ids = ids.is_some();
         pass.record(move |ctx, rp| {
             let frame = ctx.data::<Frame3d>()?;
@@ -1737,6 +1824,43 @@ impl RenderFeature for Scene3d {
         graph.set_slot::<SceneDepth>(depth);
         Ok(())
     }
+}
+
+/// Draws the depth of what the opaque pass draws, from the same list and batches.
+///
+/// What the picture needs before it is lit goes here later: normals for ambient occlusion (#40) and
+/// motion (#49) are color targets of this pass, with fragment entries that write them. Occlusion
+/// culling on the GPU builds its pyramid from this depth, and draws what it then finds in a second
+/// pass of this kind.
+fn depth_prepass(
+    graph: &mut RenderGraphBuilder,
+    depth: GraphTexture,
+    index: ViewIndex,
+) -> GraphTexture {
+    let mut pass = graph.raster_pass("depth prepass");
+    let depth = pass.write_depth(depth, DepthLoad::Clear(0.0));
+    pass.record(move |ctx, rp| {
+        let frame = ctx.data::<Frame3d>()?;
+        let missing = RenderError::missing_frame_data::<Frame3d>;
+        let draws = frame.view(index).ok_or_else(missing)?;
+        let depth = frame.pipelines.ok_or_else(missing)?.depth;
+        let scene_group = frame.scene_group.ok_or_else(missing)?;
+        let (view_group, view_offset) = ctx.view_bind_group();
+        let mut state = DrawState::new(ctx);
+        state.bind_group(rp, 0, view_group, &[view_offset]);
+        state.bind_group(rp, 1, scene_group, &[draws.scene_offset]);
+        state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
+        for (i, (batch, instances)) in frame.draws(draws).enumerate() {
+            if i == 0 {
+                // The layout has materials, which nothing here reads: any will do.
+                state.bind_group(rp, 2, batch.group, &[]);
+            }
+            state.pipeline(rp, depth.pick(batch.gpu.compact, batch.skinned()));
+            batch.draw(rp, &mut state, instances);
+        }
+        Ok(())
+    });
+    depth
 }
 
 /// Writes `Scene` of `pragma::scene3d`.

@@ -12,6 +12,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   light ends, the clusters of a view and how many lights each takes; `FrameCounters::lights`
   (`LightCounts`) and a warning say when a cluster was full. `DebugView::LightsPerCluster`.
 - Shader module `pragma.lights`: the built-in material's model for one light and the lights of a pixel.
+- **Depth prepass** (decision #89): `DepthPrepass::On`, a setting that is off by default, draws the
+  depth of each 3D view first, so that hidden surfaces are not shaded. The picture is the same.
+  Every example takes `--prepass`.
 - `frame_budget` has scenes at night: `lamps`, `city`, `convoy`, `panels` and `lampviews`; `--size`
   sets the size of the picture and `--no-lights` leaves the lamps dark.
 - **A view draws only what it can see** (decisions #78 to #82): render layers, spatial frames, cells
@@ -72,6 +75,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- Of two opaque surfaces at exactly the same depth the one drawn last is seen, not the first
+  (decision #89). Nothing to do unless content relied on z-fighting being resolved the other way.
 - The scene uniform of `pragma.scene3d` is 160 bytes instead of 96. Shaders that import it compile
   again as they are: run `tools/shaders.py build` on extensions.
 - **Breaking: lists of objects belong to a view** (decision #79). `Ring::list_objects(slots)` became

@@ -297,9 +297,10 @@ pub trait RenderFeature: Send + 'static {
 
 ### 6.3 Lighting: clustered forward+ (DECISIONS #10)
 
-1. **Depth prepass** (opaque and alpha-tested): early-z for the expensive shading pass; it also
-   writes view-space normals into `SceneNormals` (SSAO #40, later SSR and contact shadows), motion
-   vectors into `SceneMotion` when TAA is on (#49) and, when picking is on, object ids (#36). With
+1. **Depth prepass** (opaque and alpha-tested): early-z for the expensive shading pass. Today it
+   is a setting, off by default, and writes depth alone (DECISIONS #89). It will also
+   write view-space normals into `SceneNormals` (SSAO #40, later SSR and contact shadows), motion
+   vectors into `SceneMotion` when TAA is on (#49). Object ids stay in the opaque pass (#89). With
    MSAA, normals are resolved by averaging and renormalizing, depth for SSAO by the nearest sample,
    ids from sample 0 (DECISIONS #40, #36).
 2. **Cluster build** (CPU, DECISIONS #87): the view frustum is split into froxels (16 × 9 × 24 by
@@ -853,10 +854,10 @@ live session ── FrameRecorder ──► capture (versioned: inputs + recorde
   E4 selects the HDR scene. A graph transfer marks the final scene texture as a copy
   source. After submission the renderer starts an RHI readback and retains one pending
   handle until polled. It never uses the blocking surface reader on this path.
-- **Picking**: an optional object-id target from the depth prepass; `pick(view, x, y)` answers
+- **Picking**: an optional object-id target; `pick(view, x, y)` answers
   asynchronously. Implemented in R3 (DECISIONS #57) as `Renderer::pick(target, x, y)` over the
   `SceneObjectIds` slot (`R32Uint` indices into a per-frame table of stable `u64` object ids),
-  answered in `FrameReport::picks`; the 3D opaque pass writes the ids until the prepass exists;
+  answered in `FrameReport::picks`; the 3D opaque pass writes the ids (DECISIONS #89);
   selection outlines (`SelectionOutline`) and the object-id debug view read the same target.
 
 ## 13. Growth paths

@@ -150,7 +150,7 @@ pub struct FrameCounters {
     pub passes: u32,
     /// Graph passes culled because nothing consumed their outputs.
     pub culled_passes: u32,
-    /// Draw calls.
+    /// Draw calls, those of one object once: a depth prepass and debug views repeat them.
     pub draws: u32,
     /// Instances drawn.
     pub instances: u32,

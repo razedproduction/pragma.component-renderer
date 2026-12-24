@@ -77,7 +77,7 @@ mod spirv;
 mod visibility;
 
 pub use debug::{DebugCommands, DebugDraw, DebugLines, DebugShape, Grid};
-pub use forward::Scene3d;
+pub use forward::{DepthPrepass, Scene3d};
 pub use lights::LightSettings;
 pub use object::DrawObject;
 pub use outline::{
@@ -90,7 +90,7 @@ pub use scene::{
 };
 pub use visibility::{CullSettings, VisibleInView, VisibleObjects};
 
-/// The shader modules of the 3D path. `pragma::scene3d` and `pragma::draw3d` are for other shaders
+/// The shader modules of the 3D path. `pragma::scene3d`, `pragma::draw3d` and `pragma::lights` are for other shaders
 /// to import: add this package next to an own one that does (`docs/shaders.md`).
 ///
 /// ```

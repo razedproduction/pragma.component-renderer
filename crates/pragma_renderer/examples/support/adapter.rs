@@ -1,11 +1,12 @@
 //! `--provider` and `--adapter` of the examples: which GPU they run on; `--no-culling`: views draw
-//! everything; `--every-size`: they draw what is smaller than a pixel too. The renderer itself never
+//! everything; `--every-size`: they draw what is smaller than a pixel too; `--prepass`: their depth comes
+//! first. The renderer itself never
 //! chooses; it takes the adapter it is given (DECISIONS.md #68).
 
 use std::error::Error;
 
 use pragma_renderer::core::RenderSettings;
-use pragma_renderer::d3::CullSettings;
+use pragma_renderer::d3::{CullSettings, DepthPrepass};
 use pragma_renderer::pragma_rhi::{
     Adapter, Backend, Backends, DeviceType, Instance, InstanceDescriptor, Provider, ProviderError,
 };
@@ -20,6 +21,8 @@ pub struct Choice {
     pub culling: bool,
     /// Views draw what is smaller than a pixel too.
     pub every_size: bool,
+    /// Views draw their depth first.
+    pub prepass: bool,
 }
 
 impl Choice {
@@ -29,6 +32,7 @@ impl Choice {
             adapter: adapter.to_owned(),
             culling: true,
             every_size: false,
+            prepass: false,
         }
     }
 
@@ -41,6 +45,9 @@ impl Choice {
             culling.min_screen_size = 0.0;
         }
         settings.set(culling);
+        if self.prepass {
+            settings.set(DepthPrepass::On);
+        }
         settings
     }
 
@@ -57,6 +64,10 @@ impl Choice {
             }
             "--every-size" => {
                 self.every_size = true;
+                return Ok(true);
+            }
+            "--prepass" => {
+                self.prepass = true;
                 return Ok(true);
             }
             _ => {}
