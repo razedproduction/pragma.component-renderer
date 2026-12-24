@@ -552,11 +552,14 @@ fn run(options: &Options, workers: usize, out: Option<&Path>) -> Res<Run> {
         Box::new(UiRenderer::new()),
     ];
     let (mut budget, mut renderer) = if options.budget {
-        let (budget, renderer) = Budget::start("views_pick", &adapter, features)?;
+        let (budget, renderer) =
+            Budget::start("views_pick", &adapter, options.gpu.settings(), features)?;
         (Some(budget), renderer)
     } else {
         let desc = RendererDescriptor::default();
-        (None, Renderer::new(&adapter, &desc, features)?)
+        let mut renderer = Renderer::new(&adapter, &desc, features)?;
+        renderer.apply_settings(options.gpu.settings())?;
+        (None, renderer)
     };
     let window: SurfaceId = renderer.add_offscreen_surface(&SurfaceDesc {
         width: initial.0,

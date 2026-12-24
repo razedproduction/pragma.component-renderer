@@ -330,6 +330,8 @@ impl RingSlot {
         self.resident
             .try_reserve(grow)
             .map_err(|_| RenderError::out_of_memory(grow))?;
+        self.resident.truncate(data.len());
+        let old = self.resident.len();
         let mut uploaded = 0u64;
         let mut begin = None;
         let mut at = 0usize;
@@ -346,11 +348,18 @@ impl RingSlot {
                     return Err(err.into());
                 }
                 uploaded = uploaded.saturating_add(bytes.len() as u64);
+                // Long lists that stay the same are not copied either.
+                if let (Some(mirror), Some(bytes)) = (
+                    self.resident.get_mut(start..at.min(old)),
+                    data.get(start..at.min(old)),
+                ) {
+                    mirror.copy_from_slice(bytes);
+                }
             }
             at = end;
         }
-        self.resident.clear();
-        self.resident.extend_from_slice(data);
+        self.resident
+            .extend_from_slice(data.get(old..).unwrap_or_default());
         Ok(uploaded)
     }
 

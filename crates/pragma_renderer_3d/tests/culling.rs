@@ -462,7 +462,7 @@ proptest! {
                             }
                         }
                         (2, Some((id, old, layers))) => {
-                            let mut new = spec.clone();
+                            let mut new = *spec;
                             new.4 = old.4;
                             c.set_mesh_transform(*id, transform(&new));
                             slots[*slot] = Some((*id, new, *layers));
@@ -480,7 +480,7 @@ proptest! {
                                 }
                                 None => c.spawn_mesh(instance),
                             };
-                            let mut spec = spec.clone();
+                            let mut spec = *spec;
                             if instance.frame.is_some_and(|f| !frames.contains(&Some(f))) {
                                 spec.4 = Some(9); // Nowhere until its next update.
                             }
@@ -788,7 +788,11 @@ fn play(workers: usize, frames: u64) -> Vec<(u64, CullCounts, Vec<MeshInstanceId
             i.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (i >> 3).wrapping_mul(0xD6E8_FEB8_6659_FD93);
         let f = |shift: u32| ((h >> shift) & 0xFFFF) as f64 / 65_536.0 - 0.5;
         // Most of them close together, some over many cells.
-        let size = if i % 8 == 0 { 60_000.0 } else { 1_800.0 };
+        let size = if i.is_multiple_of(8) {
+            60_000.0
+        } else {
+            1_800.0
+        };
         DVec3::new(f(0) * size + t as f64 * 3.0, f(16) * 300.0, f(32) * size)
     };
     let (cameras, ids, ship) = world.apply(|c, w| {

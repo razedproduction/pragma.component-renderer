@@ -262,12 +262,17 @@ impl RenderFeature for Holograms {
 }
 
 /// The capture hashes and the last picture. `scanlines` is `None` for the scene alone.
-fn run(adapter: &Adapter, workers: usize, scanlines: Option<bool>) -> Res<(Vec<u64>, Vec<u8>)> {
+fn run(
+    (gpu, adapter): (&Choice, &Adapter),
+    workers: usize,
+    scanlines: Option<bool>,
+) -> Res<(Vec<u64>, Vec<u8>)> {
     let mut features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene3d::new())];
     if let Some(scanlines) = scanlines {
         features.push(Box::new(Holograms::new(scanlines)));
     }
     let mut renderer = Renderer::new(adapter, &RendererDescriptor::default(), features)?;
+    renderer.apply_settings(gpu.settings())?;
     let surface = renderer.add_offscreen_surface(&SurfaceDesc {
         width: SIZE,
         height: SIZE,
@@ -321,11 +326,11 @@ fn sample(gpu: &Choice, out: Option<PathBuf>) -> Res<()> {
     let (_instance, adapter) = gpu.open()?;
     let null = adapter.info().backend == Backend::Null;
     println!("{}", gpu.describe(&adapter));
-    let (_, plain) = run(&adapter, 4, None)?;
+    let (_, plain) = run((gpu, &adapter), 4, None)?;
     let mut pictures = vec![("scene", plain)];
     for (name, scanlines) in [("hologram", false), ("scanlines", true)] {
-        let one = run(&adapter, 1, Some(scanlines))?;
-        let many = run(&adapter, 4, Some(scanlines))?;
+        let one = run((gpu, &adapter), 1, Some(scanlines))?;
+        let many = run((gpu, &adapter), 4, Some(scanlines))?;
         if one != many {
             return Err(format!("{name}: 1 and 4 workers differ").into());
         }

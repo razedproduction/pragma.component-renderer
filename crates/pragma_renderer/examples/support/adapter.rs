@@ -1,8 +1,11 @@
-//! `--provider` and `--adapter` of the examples: which GPU they run on. The renderer itself never
+//! `--provider`, `--adapter` and `--no-culling` of the examples: which GPU they run on, and whether
+//! views leave out what they cannot see. The renderer itself never
 //! chooses; it takes the adapter it is given (DECISIONS.md #68).
 
 use std::error::Error;
 
+use pragma_renderer::core::RenderSettings;
+use pragma_renderer::d3::CullSettings;
 use pragma_renderer::pragma_rhi::{
     Adapter, Backend, Backends, DeviceType, Instance, InstanceDescriptor, Provider, ProviderError,
 };
@@ -13,6 +16,8 @@ pub struct Choice {
     provider: Provider,
     /// `null`, `any`, `lavapipe` or `warp`.
     pub adapter: String,
+    /// Views draw what they can see; not with `--no-culling`.
+    pub culling: bool,
 }
 
 impl Choice {
@@ -20,15 +25,30 @@ impl Choice {
         Self {
             provider: Provider::Native,
             adapter: adapter.to_owned(),
+            culling: true,
         }
     }
 
-    /// Takes `flag` with its value if it is `--provider` or `--adapter`.
+    /// The settings of a renderer.
+    pub fn settings(&self) -> RenderSettings {
+        let mut settings = RenderSettings::default();
+        settings.set(CullSettings {
+            enabled: self.culling,
+            ..CullSettings::default()
+        });
+        settings
+    }
+
+    /// Takes `flag` with its value if it is `--provider`, `--adapter` or `--no-culling`.
     pub fn accept(
         &mut self,
         flag: &str,
         args: &mut impl Iterator<Item = String>,
     ) -> Result<bool, Box<dyn Error>> {
+        if flag == "--no-culling" {
+            self.culling = false;
+            return Ok(true);
+        }
         if flag != "--provider" && flag != "--adapter" {
             return Ok(false);
         }

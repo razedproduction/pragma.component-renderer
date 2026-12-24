@@ -4,18 +4,16 @@
 
 use std::error::Error;
 
+use crate::Setup;
 use crate::budget::Budget;
 use pragma_renderer::core::{
     FrameInput, LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId,
     RenderTarget, SceneCommands, SpatialFrame, SpatialFrameId, SurfaceDesc,
 };
 use pragma_renderer::d3::{
-    Camera, DirectionalLight, Light, MeshInstance, MeshInstanceId, Projection, Scene3d,
-    Scene3dCommands,
+    Camera, DirectionalLight, Light, MeshInstance, MeshInstanceId, Projection, Scene3dCommands,
 };
 use pragma_renderer::pragma_math::{DQuat, DVec3, Quat, Rect, Vec2, Vec3};
-use pragma_renderer::pragma_rhi::Adapter;
-use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
@@ -212,9 +210,8 @@ impl World {
         }
     }
 
-    pub fn measure(&self, adapter: &Adapter) -> Res<()> {
-        let (mut budget, mut renderer) =
-            Budget::start(self.name, adapter, vec![Box::new(Scene3d::new())])?;
+    pub fn measure(&self, setup: &Setup) -> Res<()> {
+        let (mut budget, mut renderer) = setup.start(self.name)?;
         let surface = renderer.add_offscreen_surface(&SurfaceDesc {
             width: 1280,
             height: 720,
@@ -241,9 +238,9 @@ impl World {
             .map(|view| commands.spawn_camera(self.camera(target, view, 0)))
             .collect();
         renderer.apply(commands)?;
-        let pool = ThreadPool::new(PoolConfig::default().with_workers(4))?;
+        let pool = setup.pool()?;
         let mut input = FrameInput::fixed(0, 1.0 / 60.0);
-        for frame in 0..Budget::total(adapter) {
+        for frame in 0..Budget::total(&setup.adapter) {
             let mut commands = renderer.commands();
             for (view, id) in (0..).zip(&cameras) {
                 commands.update_camera(*id, self.camera(target, view, frame));

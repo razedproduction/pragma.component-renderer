@@ -32,7 +32,9 @@
 //! - `dust`: 40,000 objects smaller than a pixel, all in front of the camera.
 //! - `yard`: 20,000 objects within 1 km, about one cell.
 //!
-//! `--scene NAME` measures only that one, `--scene pipelines` only the pipelines.
+//! `--scene NAME` measures only that one, `--scene pipelines` only the pipelines. `--workers N` sets
+//! the threads of the pool, `--no-culling` draws everything in every view. "of it culling" is the
+//! time of the visibility tests and lists alone, which on the null backend is the same work.
 // Measurements: small counts and placements.
 #![allow(clippy::arithmetic_side_effects, clippy::cast_precision_loss)]
 
@@ -52,7 +54,7 @@ use adapter::Choice;
 use budget::Budget;
 use pragma_renderer::core::{
     FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc, MaterialId,
-    MeshData, MeshId, RenderTarget, SceneCommands, SurfaceDesc,
+    MeshData, MeshId, RenderFeature, RenderTarget, Renderer, SceneCommands, SurfaceDesc,
 };
 use pragma_renderer::d3::{
     Camera, DirectionalLight, Light, MeshInstance, MeshInstanceId, Scene3d, Scene3dCommands,
@@ -66,9 +68,28 @@ type Res<T> = Result<T, Box<dyn Error>>;
 
 const MESHES: u32 = 40;
 
-fn batches(adapter: &Adapter, batches: u32) -> Res<()> {
-    let (mut budget, mut renderer) =
-        Budget::start("batches", adapter, vec![Box::new(Scene3d::new())])?;
+/// Where and how the scenes are measured.
+struct Setup {
+    adapter: Adapter,
+    settings: Choice,
+    workers: usize,
+}
+
+impl Setup {
+    fn start(&self, name: &'static str) -> Res<(Budget, Renderer)> {
+        let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene3d::new())];
+        Budget::start(name, &self.adapter, self.settings.settings(), features)
+    }
+
+    fn pool(&self) -> Res<ThreadPool> {
+        Ok(ThreadPool::new(
+            PoolConfig::default().with_workers(self.workers),
+        )?)
+    }
+}
+
+fn batches(setup: &Setup, batches: u32) -> Res<()> {
+    let (mut budget, mut renderer) = setup.start("batches")?;
     let surface = renderer.add_offscreen_surface(&SurfaceDesc {
         width: 1280,
         height: 720,
@@ -119,9 +140,9 @@ fn batches(adapter: &Adapter, batches: u32) -> Res<()> {
     };
     let view = commands.spawn_camera(camera(0.0));
     renderer.apply(commands)?;
-    let pool = ThreadPool::new(PoolConfig::default().with_workers(4))?;
+    let pool = setup.pool()?;
     let mut input = FrameInput::fixed(0, 1.0 / 60.0);
-    for frame in 0..Budget::total(adapter) {
+    for frame in 0..Budget::total(&setup.adapter) {
         let mut commands = renderer.commands();
         commands.update_camera(view, camera((frame % 60) as f32 * 0.0005));
         renderer.apply(commands)?;
@@ -271,9 +292,8 @@ impl Crowd {
         Ok((meshes, materials))
     }
 
-    fn measure(&self, adapter: &Adapter) -> Res<()> {
-        let (mut budget, mut renderer) =
-            Budget::start(self.name, adapter, vec![Box::new(Scene3d::new())])?;
+    fn measure(&self, setup: &Setup) -> Res<()> {
+        let (mut budget, mut renderer) = setup.start(self.name)?;
         let surface = renderer.add_offscreen_surface(&SurfaceDesc {
             width: 1280,
             height: 720,
@@ -302,9 +322,9 @@ impl Crowd {
             .map(|view| commands.spawn_camera(camera(view, 0)))
             .collect();
         renderer.apply(commands)?;
-        let pool = ThreadPool::new(PoolConfig::default().with_workers(4))?;
+        let pool = setup.pool()?;
         let mut input = FrameInput::fixed(0, 1.0 / 60.0);
-        for frame in 0..Budget::total(adapter) {
+        for frame in 0..Budget::total(&setup.adapter) {
             let mut commands = renderer.commands();
             for (view, id) in (0..).zip(&cameras) {
                 commands.update_camera(*id, camera(view, frame));
@@ -341,6 +361,7 @@ impl Crowd {
 
 fn run() -> Res<()> {
     let (mut gpu, mut count, mut scene) = (Choice::new("null"), 2000, None);
+    let mut workers = 4;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if gpu.accept(&arg, &mut args)? {
@@ -348,6 +369,7 @@ fn run() -> Res<()> {
         }
         match arg.as_str() {
             "--batches" => count = args.next().ok_or("--batches needs a number")?.parse()?,
+            "--workers" => workers = args.next().ok_or("--workers needs a number")?.parse()?,
             "--scene" => scene = Some(args.next().ok_or("--scene needs a name")?),
             other => return Err(format!("unknown argument `{other}`").into()),
         }
@@ -362,17 +384,22 @@ fn run() -> Res<()> {
     }
     let (_instance, adapter) = gpu.open()?;
     println!("{}", gpu.describe(&adapter));
+    let setup = Setup {
+        adapter,
+        settings: gpu,
+        workers,
+    };
     if wanted("pipelines") {
-        pipelines::measure(&adapter)?;
+        pipelines::measure(&setup.adapter)?;
     }
     if wanted("batches") {
-        batches(&adapter, count)?;
+        batches(&setup, count)?;
     }
     for crowd in CROWDS.iter().filter(|crowd| wanted(crowd.name)) {
-        crowd.measure(&adapter)?;
+        crowd.measure(&setup)?;
     }
     for world in WORLDS.iter().filter(|world| wanted(world.name)) {
-        world.measure(&adapter)?;
+        world.measure(&setup)?;
     }
     Ok(())
 }

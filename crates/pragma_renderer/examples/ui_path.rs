@@ -488,6 +488,7 @@ fn run(gpu: &Choice, workers: usize, out: Option<&Path>) -> Res<Run> {
         Box::new(UiRenderer::new()),
     ];
     let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), features)?;
+    renderer.apply_settings(gpu.settings())?;
     let surface: SurfaceId = renderer.add_offscreen_surface(&SurfaceDesc {
         width: SIZE.0,
         height: SIZE.1,

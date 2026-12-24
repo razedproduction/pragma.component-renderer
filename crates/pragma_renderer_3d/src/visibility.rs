@@ -95,8 +95,21 @@ struct Block {
     /// The radius; infinite for an object that is always drawn.
     size: [f32; LANES],
     layers: [u32; LANES],
+}
+
+/// What a list needs of a block, apart from what the tests need: a view of everything reads only
+/// this.
+#[derive(Debug, Clone)]
+struct Tags {
     slot: [u32; LANES],
     batch: [u32; LANES],
+}
+
+impl Tags {
+    const EMPTY: Self = Self {
+        slot: [0; LANES],
+        batch: [0; LANES],
+    };
 }
 
 impl Block {
@@ -111,8 +124,6 @@ impl Block {
         limit: [0.0; LANES],
         size: [0.0; LANES],
         layers: [0; LANES],
-        slot: [0; LANES],
-        batch: [0; LANES],
     };
 
     fn put(&mut self, lane: usize, item: &Item) {
@@ -136,18 +147,12 @@ impl Block {
                 *out = value;
             }
         }
-        for (array, value) in [
-            (&mut self.layers, item.layers.0),
-            (&mut self.slot, item.slot),
-            (&mut self.batch, item.batch),
-        ] {
-            if let Some(out) = array.get_mut(lane) {
-                *out = value;
-            }
+        if let Some(out) = self.layers.get_mut(lane) {
+            *out = item.layers.0;
         }
     }
 
-    fn get(&self, lane: usize) -> Option<Item> {
+    fn get(&self, tags: &Tags, lane: usize) -> Option<Item> {
         let radius = *self.radius.get(lane)?;
         Some(Item {
             centre: Vec3::new(*self.x.get(lane)?, *self.y.get(lane)?, *self.z.get(lane)?),
@@ -160,8 +165,8 @@ impl Block {
             limit: *self.limit.get(lane)?,
             always: *self.size.get(lane)? != radius,
             layers: RenderLayers(*self.layers.get(lane)?),
-            slot: *self.slot.get(lane)?,
-            batch: *self.batch.get(lane)?,
+            slot: *tags.slot.get(lane)?,
+            batch: *tags.batch.get(lane)?,
         })
     }
 
@@ -336,6 +341,8 @@ impl Extent {
 #[derive(Debug, Clone)]
 struct Group {
     blocks: Vec<Block>,
+    /// As long as `blocks`.
+    tags: Vec<Tags>,
     len: usize,
     extent: Extent,
     /// How often something left that the extent rests on. It is never too small, so it is
@@ -353,6 +360,7 @@ struct Group {
 impl Group {
     const EMPTY: Self = Self {
         blocks: Vec::new(),
+        tags: Vec::new(),
         len: 0,
         extent: Extent::EMPTY,
         loose: 0,
@@ -362,19 +370,28 @@ impl Group {
         centre: DVec3::ZERO,
     };
 
-    /// The blocks with objects, and which of their lanes have one.
-    fn filled(&self) -> impl Iterator<Item = (&Block, u16)> {
+    /// The lanes with an object of each block that has one.
+    fn filled(&self) -> impl Iterator<Item = u16> + use<> {
         let full = self.len.div_euclid(LANES);
-        let rest = self.len.rem_euclid(LANES);
+        let rest = first_lanes(self.len.rem_euclid(LANES));
+        std::iter::repeat_n(u16::MAX, full).chain((rest != 0).then_some(rest))
+    }
+
+    fn get(&self, at: usize) -> Option<Item> {
+        let block = at.div_euclid(LANES);
         self.blocks
-            .iter()
-            .enumerate()
-            .map(move |(i, block)| match i.cmp(&full) {
-                std::cmp::Ordering::Less => (block, u16::MAX),
-                std::cmp::Ordering::Equal => (block, first_lanes(rest)),
-                std::cmp::Ordering::Greater => (block, 0),
-            })
-            .take_while(|(_, lanes)| *lanes != 0)
+            .get(block)?
+            .get(self.tags.get(block)?, at.rem_euclid(LANES))
+    }
+
+    fn put(&mut self, at: usize, item: &Item) {
+        let (block, lane) = (at.div_euclid(LANES), at.rem_euclid(LANES));
+        if let (Some(block), Some(tags)) = (self.blocks.get_mut(block), self.tags.get_mut(block)) {
+            block.put(lane, item);
+            if let (Some(slot), Some(batch)) = (tags.slot.get_mut(lane), tags.batch.get_mut(lane)) {
+                (*slot, *batch) = (item.slot, item.batch);
+            }
+        }
     }
 
     /// Notes that an object with the extent `gone` left. Returns whether to measure the group.
@@ -392,10 +409,8 @@ impl Group {
 
     fn measure(&mut self) {
         let mut extent = Extent::EMPTY;
-        for (block, filled) in self.filled() {
-            for item in lanes(filled).filter_map(|lane| block.get(lane)) {
-                extent.join(&Extent::of(&item));
-            }
+        for item in (0..self.len).filter_map(|at| self.get(at)) {
+            extent.join(&Extent::of(&item));
         }
         self.extent = extent;
         self.loose = 0;
@@ -403,9 +418,7 @@ impl Group {
     }
 
     fn slots(&self) -> impl Iterator<Item = u32> {
-        self.filled()
-            .flat_map(|(block, filled)| lanes(filled).filter_map(|lane| block.slot.get(lane)))
-            .copied()
+        self.tags.iter().flat_map(|tags| tags.slot).take(self.len)
     }
 }
 
@@ -509,9 +522,9 @@ impl CullSet {
         }
         self.take(item.slot);
         let at = self.groups.get(group as usize).map_or(0, |entry| entry.len);
-        let block = at.div_euclid(LANES);
         if let Some(entry) = self.groups.get_mut(group as usize) {
-            grow(&mut entry.blocks, block, Block::EMPTY)?;
+            grow(&mut entry.blocks, at.div_euclid(LANES), Block::EMPTY)?;
+            grow(&mut entry.tags, at.div_euclid(LANES), Tags::EMPTY)?;
         }
         if at == 0 {
             self.settle(cx, group, cell)?;
@@ -519,9 +532,7 @@ impl CullSet {
         let Some(entry) = self.groups.get_mut(group as usize) else {
             return Ok(old);
         };
-        if let Some(block) = entry.blocks.get_mut(block) {
-            block.put(at.rem_euclid(LANES), item);
-        }
+        entry.put(at, item);
         entry.len = at.saturating_add(1);
         entry.extent.join(&Extent::of(item));
         if let Some(home) = self.homes.get_mut(entry.home as usize) {
@@ -546,13 +557,8 @@ impl CullSet {
         let Some(group) = self.groups.get_mut(place.group as usize) else {
             return;
         };
-        let at = place.at as usize;
-        let Some(block) = group.blocks.get_mut(at.div_euclid(LANES)) else {
-            return;
-        };
-        let lane = at.rem_euclid(LANES);
-        let old = block.get(lane);
-        block.put(lane, item);
+        let old = group.get(place.at as usize);
+        group.put(place.at as usize, item);
         if group.loosen(old.map(|old| Extent::of(&old)).as_ref()) {
             self.loose.push(place.group);
         }
@@ -613,18 +619,10 @@ impl CullSet {
         }
         let group = self.groups.get_mut(place.group as usize)?;
         let (at, last) = (place.at as usize, group.len.checked_sub(1)?);
-        let get = |group: &Group, at: usize| {
-            group
-                .blocks
-                .get(at.div_euclid(LANES))?
-                .get(at.rem_euclid(LANES))
-        };
-        let gone = get(group, at)?;
+        let gone = group.get(at)?;
         if at != last {
-            let moved = get(group, last)?;
-            if let Some(block) = group.blocks.get_mut(at.div_euclid(LANES)) {
-                block.put(at.rem_euclid(LANES), &moved);
-            }
+            let moved = group.get(last)?;
+            group.put(at, &moved);
             if let Some(Some(entry)) = self.places.get_mut(moved.slot as usize) {
                 entry.at = place.at;
             }
@@ -748,7 +746,9 @@ struct Candidate {
 /// A group that a view may see.
 #[derive(Debug, Clone, Copy)]
 struct Survivor {
-    /// The coarse distance above the group: the order in which groups are drawn.
+    /// The coarse distance above the group: the order in which groups are drawn. A group keeps its
+    /// step until the distance is more than one off, so that a slow camera rarely changes the
+    /// order: that writes the whole list again.
     key: u64,
     group: u32,
     needs: Needs,
@@ -808,8 +808,10 @@ pub(crate) struct ViewState {
     old_survivors: Vec<Survivor>,
     visits: Vec<Visit>,
     old_visits: Vec<Visit>,
-    /// The first visit of each group, by group; checked against the survivor there.
+    /// The first visit of each group, and its place among the survivors, by group: of the last
+    /// time, so that they are checked against what is there.
     visit_of: Vec<u32>,
+    rank_of: Vec<u32>,
     /// By object slot: small when it was looked at last.
     small: Vec<u64>,
     marked: Vec<Marked>,
@@ -834,6 +836,7 @@ impl ViewState {
             visits: Vec::new(),
             old_visits: Vec::new(),
             visit_of: Vec::new(),
+            rank_of: Vec::new(),
             small: Vec::new(),
             marked: Vec::new(),
             counts: CullCounts::default(),
@@ -910,6 +913,7 @@ impl ViewState {
         self.counts = CullCounts::default();
         grow(&mut self.small, set.places.len() / 64, 0)?;
         grow(&mut self.marked, set.groups.len(), Marked::None)?;
+        grow(&mut self.rank_of, set.groups.len(), 0)?;
         self.test_groups(cx, set, query)?;
         let same = !content
             && self.survivors.len() == self.old_survivors.len()
@@ -1022,8 +1026,16 @@ impl ViewState {
             if !needs.small {
                 self.mark_group(set, index, Marked::None);
             }
+            let depth = self
+                .rank_of
+                .get(index as usize)
+                .and_then(|&rank| self.old_survivors.get(rank as usize))
+                .filter(|old| old.group == index)
+                .and_then(|old| u32::try_from(old.key.wrapping_shr(32)).ok())
+                .filter(|old| old.abs_diff(candidate.depth) <= 1)
+                .unwrap_or(candidate.depth);
             let mut survivor = Survivor {
-                key: u64::from(candidate.depth) << 32 | u64::from(index),
+                key: u64::from(depth) << 32 | u64::from(index),
                 group: index,
                 needs,
                 volume: candidate.volume,
@@ -1042,6 +1054,11 @@ impl ViewState {
         }
         self.candidates = candidates;
         self.survivors.sort_unstable_by_key(|survivor| survivor.key);
+        for (rank, survivor) in (0u32..).zip(&self.survivors) {
+            if let Some(entry) = self.rank_of.get_mut(survivor.group as usize) {
+                *entry = rank;
+            }
+        }
         Ok(())
     }
 
@@ -1067,19 +1084,16 @@ impl ViewState {
                 tested = tested.saturating_add(u32::try_from(group.len).unwrap_or(u32::MAX));
                 blocks = blocks.saturating_add(group.len.div_ceil(LANES));
             }
-            self.visits.extend(
-                (0u32..)
-                    .zip(group.filled())
-                    .map(|(block, (_, filled))| Visit {
-                        survivor: index,
-                        block,
-                        filled,
-                        in_layers: filled,
-                        in_reach: filled,
-                        large: filled,
-                        drawn: filled,
-                    }),
-            );
+            self.visits
+                .extend((0u32..).zip(group.filled()).map(|(block, filled)| Visit {
+                    survivor: index,
+                    block,
+                    filled,
+                    in_layers: filled,
+                    in_reach: filled,
+                    large: filled,
+                    drawn: filled,
+                }));
         }
         self.counts.tested = tested;
         let (survivors, small, marked) = (&self.survivors, &self.small, &self.marked);
@@ -1090,11 +1104,14 @@ impl ViewState {
                 };
                 if survivor.needs.any()
                     && let Some(group) = set.group(survivor.group)
-                    && let Some(block) = group.blocks.get(visit.block as usize)
+                    && let (Some(block), Some(tags)) = (
+                        group.blocks.get(visit.block as usize),
+                        group.tags.get(visit.block as usize),
+                    )
                 {
                     let marks = (marked.get(survivor.group as usize) != Some(&Marked::None))
                         .then_some(small.as_slice());
-                    visit.test(block, survivor, query, marks);
+                    visit.test(block, survivor, query, marks.map(|marks| (marks, tags)));
                 }
             }
         };
@@ -1122,10 +1139,10 @@ impl ViewState {
                 continue;
             }
             for visit in run {
-                let block = set
+                let tags = set
                     .group(index)
-                    .and_then(|group| group.blocks.get(visit.block as usize));
-                for (lane, &slot) in block.iter().flat_map(|block| block.slot.iter().enumerate()) {
+                    .and_then(|group| group.tags.get(visit.block as usize));
+                for (lane, &slot) in tags.iter().flat_map(|tags| tags.slot.iter().enumerate()) {
                     let lane = first_lanes(lane.saturating_add(1)) & !first_lanes(lane);
                     if visit.filled & lane != 0 {
                         self.mark(slot, visit.large & lane == 0);
@@ -1165,16 +1182,17 @@ impl ViewState {
         let batches = order.iter().max().map_or(0, |&max| max as usize);
         self.places.clear();
         grow(&mut self.places, batches, 0)?;
-        let blocks = |visit: &Visit| {
+        let tags = |visit: &Visit| {
             let survivor = self.survivors.get(visit.survivor as usize)?;
-            set.group(survivor.group)?.blocks.get(visit.block as usize)
+            set.group(survivor.group)?.tags.get(visit.block as usize)
         };
-        for visit in &self.visits {
-            let Some(block) = blocks(visit) else {
-                continue;
-            };
+        for (visit, tags) in self
+            .visits
+            .iter()
+            .filter_map(|visit| Some((visit, tags(visit)?)))
+        {
             for lane in lanes(visit.drawn) {
-                if let Some(count) = block
+                if let Some(count) = tags
                     .batch
                     .get(lane)
                     .and_then(|&batch| self.places.get_mut(batch as usize))
@@ -1220,11 +1238,11 @@ impl ViewState {
             let row = u32::try_from(self.cells.len())
                 .unwrap_or(u32::MAX)
                 .saturating_sub(1);
-            let Some(block) = blocks(visit) else {
+            let Some(tags) = tags(visit) else {
                 continue;
             };
             for lane in lanes(visit.drawn) {
-                if let (Some(&slot), Some(&batch)) = (block.slot.get(lane), block.batch.get(lane))
+                if let (Some(&slot), Some(&batch)) = (tags.slot.get(lane), tags.batch.get(lane))
                     && let Some(place) = self.places.get_mut(batch as usize)
                     && let Some(out) = self.list.get_mut(*place as usize)
                 {
@@ -1340,7 +1358,13 @@ impl Candidate {
 }
 
 impl Visit {
-    fn test(&mut self, block: &Block, survivor: &Survivor, query: &Query, marks: Option<&[u64]>) {
+    fn test(
+        &mut self,
+        block: &Block,
+        survivor: &Survivor,
+        query: &Query,
+        marks: Option<(&[u64], &Tags)>,
+    ) {
         let needs = survivor.needs;
         if needs.layers {
             self.in_layers = self.filled & block.in_layers(query.layers);
@@ -1353,12 +1377,12 @@ impl Visit {
             if needs.small {
                 let volume = &survivor.volume;
                 let mut small = block.smaller(&distances, volume, query.min_size);
-                if let Some(marks) = marks {
+                if let Some((marks, tags)) = marks {
                     // Between the two thresholds an object stays what it was.
                     let between =
                         block.smaller(&distances, volume, query.min_size * RETURN) & !small;
                     for lane in lanes(between & self.filled) {
-                        let slot = block.slot.get(lane).copied().unwrap_or(0);
+                        let slot = tags.slot.get(lane).copied().unwrap_or(0);
                         let was = marks
                             .get(slot as usize / 64)
                             .is_some_and(|word| word & bit(slot) != 0);
