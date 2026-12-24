@@ -90,9 +90,9 @@ mod spatial;
 mod view;
 
 pub use assets::{
-    AssetChanges, AssetError, AssetState, Assets, GpuMesh, GpuTexture, ImageData, ImageFormat,
-    MaterialDesc, MaterialEntry, MeshData, RENDER_TEXTURE_FORMAT, ReloadAsset, RenderTextureDesc,
-    Retention,
+    AssetChanges, AssetError, AssetState, Assets, GpuMesh, GpuMeshLod, GpuTexture, ImageData,
+    ImageFormat, MaterialDesc, MaterialEntry, MeshData, MeshLod, RENDER_TEXTURE_FORMAT,
+    ReloadAsset, RenderTextureDesc, Retention,
 };
 pub use color::LinearRgba;
 pub use commands::SceneCommands;

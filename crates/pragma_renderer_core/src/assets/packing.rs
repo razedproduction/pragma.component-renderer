@@ -66,7 +66,12 @@ impl MeshData {
         self
     }
 
+    /// Whether every level can have the compact layout: they share one.
     pub(super) fn compact(&self) -> bool {
+        self.levels().all(Self::fits_compact)
+    }
+
+    fn fits_compact(&self) -> bool {
         self.position_tolerance.is_finite()
             && self.position_tolerance > 0.0
             && self.uv_tolerance.is_finite()
@@ -150,16 +155,34 @@ impl MeshData {
         Ok((vertices, indices))
     }
 
+    /// The streams of all levels, one after the other. Indices count from the first vertex of the
+    /// finest.
     pub(super) fn pack(
         &self,
         compact: bool,
         stride: u64,
     ) -> Result<(Vec<u8>, Vec<u8>), RenderError> {
+        let (vertices, indices) = self.totals();
+        let mut vb = storage(vertices.saturating_mul(stride as usize))?;
+        let mut ib = storage(indices.saturating_mul(4))?;
+        let mut first = 0u32;
+        for mesh in self.levels() {
+            mesh.pack_level(compact, first, &mut vb, &mut ib)?;
+            first = first.saturating_add(u32::try_from(mesh.positions.len()).unwrap_or(u32::MAX));
+        }
+        Ok((vb, ib))
+    }
+
+    fn pack_level(
+        &self,
+        compact: bool,
+        first: u32,
+        vb: &mut Vec<u8>,
+        ib: &mut Vec<u8>,
+    ) -> Result<(), RenderError> {
         let (order, indices) = self.order()?;
-        let mut vb = storage(order.len().saturating_mul(stride as usize))?;
-        let mut ib = storage(indices.len().saturating_mul(4))?;
         for index in indices {
-            ib.extend_from_slice(&index.to_le_bytes());
+            ib.extend_from_slice(&index.saturating_add(first).to_le_bytes());
         }
         let extent = self.max - self.min;
         let missing = || RenderError::invalid("mesh", "attribute missing during remap");
@@ -210,7 +233,7 @@ impl MeshData {
                 }
             }
         }
-        Ok((vb, ib))
+        Ok(())
     }
 }
 
