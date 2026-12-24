@@ -1628,7 +1628,7 @@ and accepted.
 - [x] Bias, forced level and time of the fade as settings; counters; debug view (#34, #36, #93)
 - [x] Selection agrees with a simple reference; frames repeat on one, two, four and eight workers
 - [x] Pictures and picks against `main`, in all prepass modes, native and wgpu, on lavapipe
-- [ ] Acceptance on the GTX 650 under Windows: pictures, times, validation, and how the levels look
+- [x] Acceptance on the GTX 650 under Windows: pictures, times, validation, and how the levels look
 
 #### M3c implementation review — 2026-12-24
 
@@ -1749,6 +1749,55 @@ The new test of the picks failed through wgpu at first: it expected a capture to
 - Should pipelines for fades be made only when the first mesh with levels arrives? It would spare programs without levels the startup time and
   cost the others a pause at that moment. Proposal: leave it, unless the renderer takes more than 0.1 s longer to start on the GTX 650.
 - Should a camera get a signal for a cut? Proposal: with motion vectors (#49), which need the same one.
+
+#### M3c acceptance on Windows — 2026-12-24
+
+GTX 650, 8 logical cores, Windows 10, `3946a98` against `cb6c239`. The coordinator read the selection, the lists, the fade, the picks
+and the shaders, skimmed the tests, and found no error.
+
+**Pictures**, native: `pass_images`, `ui_path`, `views_pick --lockstep` and nine scenes of `frame_budget`, byte for byte.
+
+| Compared | Files | Differ |
+|---|---:|---|
+| Baseline and the end with `--no-lod` | 414 | 0, and no line of the picks is lost |
+| Baseline and the end | 414 | `parade` alone, which is meant to |
+| The end: prepass automatic, on and off; native and wgpu | 430 of each | 0 |
+
+`pass_images` with the outlined models at 1920 by 1080, which failed in the acceptance of M3b, works.
+
+**`parade`**, 6,000 teapots and Suzannes, native, medians in ms, two runs:
+
+| | Triangles | GPU | Frame to frame | CPU `render()` |
+|---|---:|---:|---:|---:|
+| 1920 by 1080, `--no-lod` | 34.3 M | 86.9 | 81 | 0.52 |
+| **1920 by 1080, levels** | 2.1 M | **7.0** | 6.5 | 0.44 |
+| 1280 by 720, `--no-lod` | 34.3 M | 85.7 | 80 | 0.43 to 0.50 |
+| **1280 by 720, levels** | 1.9 M | **5.2** | 4.8 | 0.42 |
+
+**The other 22 scenes** have no levels and cost what they did: GPU times are within 0.02 ms of the baseline or up to 2% shorter, CPU times within
+0.05 ms. In one run at 1920 by 1080 the CPU times of several scenes were higher, up to 1.24 instead of 0.57 ms in `city`: other
+programs were in use then. The run before it and both at 1280 by 720 do not show it.
+
+**Selection alone**, Null: culling of `parade` takes 0.27 instead of 0.12 ms, and 2.6 instead of 0.77 ms with 60,000 objects, on any number of
+workers.
+
+**Startup**: a renderer is created in 159 instead of 123 ms, the first of a process in 229 instead of 193. That is under the 0.1 s of the
+review's question, so the pipelines of the fades stay as they are.
+
+**How the levels look.** In `lod_far` no level can be told from the next. In `parade` at 1280 by 720 the teapots look the same. Suzannes some 40 pixels
+wide have lost their eyes and have edges when the picture is enlarged three times; at its true size it takes a comparison to see it. The dither of a fade shows in a still, enlarged picture, for the quarter of a
+second it lasts. It was judged in still pictures only, not in motion on a screen.
+
+**Validation and tests.** Synchronization validation has no message for `pass_images`, `views_pick` and all scenes of `frame_budget`, each with
+and without the prepass and with `--no-lod`, for `ui_path`, `shared_device` and `custom_shader`, and for the `lod`, `visibility`, `data_path`,
+`churn` and `lights` tests. The workspace tests on native: 280 passed, 0 failed, 5 ignored.
+
+**The review's questions, the coordinator's proposals** until the owner decides otherwise: 16 square pixels for a triangle stay the default for levels
+without a size of their own; levels made by `pragma_assets_mesh` bring sizes that follow from their error. The fade stays at 0.25 s.
+
+**CI.** The reference scenes have a job of their own, only pushes to main write build caches, and a new push ends the run before.
+
+**Not done:** a real window, for the engine's first use.
 
 #### M3c acceptance on the GTX 650: commands
 
