@@ -1,5 +1,6 @@
 // The lit opaque pass and the diagnostic views that share its vertex stage.
 import pragma.draw3d;
+import pragma.lights;
 import pragma.scene3d;
 import pragma.view;
 
@@ -89,9 +90,8 @@ float4 overdraw(VertexOut i) : SV_Target0
     return float4(display_referred(float3(0.125)), 1.0);
 }
 
-static const float PI = 3.14159265;
-
-float4 shade(VertexOut i)
+// The light that reaches the camera; `local`: also of point and spot lights.
+float4 shade(VertexOut i, bool local)
 {
     Material m = load_material(i.object, i.uv);
     float3 base = m.base_color.rgb;
@@ -100,36 +100,32 @@ float4 shade(VertexOut i)
         return float4(display_referred(base), 1.0);
     }
     float3 n = normalize(i.normal);
-    float3 v = normalize(-i.position);
-    float a = m.roughness * m.roughness;
-    float3 diffuse = base * (1.0 - m.metallic);
-    float3 f0 = lerp(float3(0.04), base, m.metallic);
+    Surface s = lit_surface(i.position, n, m);
     float3 color = float3(0.0);
     if (scene.light_direction.w > 0.5)
     {
-        float3 l = normalize(-scene.light_direction.xyz);
-        float3 h = normalize(l + v);
-        float ndl = max(dot(n, l), 0.0);
-        float ndv = max(dot(n, v), 1e-4);
-        float ndh = max(dot(n, h), 0.0);
-        float vdh = max(dot(v, h), 0.0);
-        float a2 = a * a;
-        float denom = ndh * ndh * (a2 - 1.0) + 1.0;
-        float d = a2 / (PI * denom * denom);
-        float k = a * 0.5;
-        float vis = 0.25 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k));
-        float3 f = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
-        color = (diffuse / PI + d * vis * f) * scene.light_illuminance.rgb * ndl;
+        color = direct_light(
+            s, normalize(-scene.light_direction.xyz), scene.light_illuminance.rgb);
+    }
+    if (local)
+    {
+        color += local_lights(s, i.clip.xy);
     }
     float3 hemisphere = lerp(scene.sky_ground.rgb, scene.sky_zenith.rgb, n.y * 0.5 + 0.5);
-    color += hemisphere * (diffuse + f0 * (1.0 - m.roughness) * 0.5) + m.emissive;
+    color += hemisphere * (s.diffuse + s.f0 * (1.0 - m.roughness) * 0.5) + m.emissive;
+    if (local)
+    {
+        // The largest number of the target: next to a lamp there is more light.
+        color = min(color, 65504.0);
+    }
     return float4(color, 1.0);
 }
 
+// A view without point and spot lights does not pay for them: it has entry points of its own.
 [shader("fragment")]
 float4 fs(VertexOut i) : SV_Target0
 {
-    return shade(i);
+    return shade(i, false);
 }
 
 struct IdsOut
@@ -143,7 +139,34 @@ struct IdsOut
 IdsOut fs_ids(VertexOut i)
 {
     IdsOut o;
-    o.color = shade(i);
+    o.color = shade(i, false);
     o.object = object_id(i.object);
     return o;
+}
+
+[shader("fragment")]
+float4 fs_lights(VertexOut i) : SV_Target0
+{
+    return shade(i, true);
+}
+
+[shader("fragment")]
+IdsOut fs_lights_ids(VertexOut i)
+{
+    IdsOut o;
+    o.color = shade(i, true);
+    o.object = object_id(i.object);
+    return o;
+}
+
+// How many lights the pixel's cluster has: blue, green, red at 32, white when it is full.
+[shader("fragment")]
+float4 lights_per_cluster(VertexOut i) : SV_Target0
+{
+    uint count = lights_at(i.position, i.clip.xy).count;
+    float t = saturate(log2(float(count) + 1.0) / 5.0);
+    float3 color = float3(saturate(2.0 * t - 1.0), 1.0 - abs(2.0 * t - 1.0), saturate(1.0 - 2.0 * t));
+    color = count == 0u ? float3(0.0) : color;
+    color = count != 0u && cluster_is_full(count) ? float3(1.0) : color;
+    return float4(display_referred(color), 1.0);
 }

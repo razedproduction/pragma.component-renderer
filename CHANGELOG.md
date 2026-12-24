@@ -6,6 +6,14 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Point and spot lights** (decisions #86 to #88): `Light::Point` and `Light::Spot` in lumens, with
+  `f64` positions, an optional spatial frame, a range and render layers. An unchanged light uploads
+  nothing, and neither does one in a frame that moves. `LightSettings` has the illuminance at which a
+  light ends, the clusters of a view and how many lights each takes; `FrameCounters::lights`
+  (`LightCounts`) and a warning say when a cluster was full. `DebugView::LightsPerCluster`.
+- Shader module `pragma.lights`: the built-in material's model for one light and the lights of a pixel.
+- `frame_budget` has scenes at night: `lamps`, `city`, `convoy`, `panels` and `lampviews`; `--size`
+  sets the size of the picture and `--no-lights` leaves the lamps dark.
 - **A view draws only what it can see** (decisions #78 to #82): render layers, spatial frames, cells
   and objects are tested in that order against any view, perspective or orthographic, and each view
   has its own list and batches. `RenderLayers` with `MeshInstance::layers` and `Camera::layers`;
@@ -64,6 +72,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- The scene uniform of `pragma.scene3d` is 160 bytes instead of 96. Shaders that import it compile
+  again as they are: run `tools/shaders.py build` on extensions.
 - **Breaking: lists of objects belong to a view** (decision #79). `Ring::list_objects(slots)` became
   `PrepareContext::list_objects(view, &[Listed])`: list an object's `DrawObject::listed()` for each
   view and draw the range in that view alone. A feature that keeps its lists adds its cells with

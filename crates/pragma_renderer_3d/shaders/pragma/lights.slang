@@ -1,0 +1,159 @@
+/// The light that reaches a surface and what it reflects: the built-in material's model, the loop
+/// over the point and spot lights of a pixel, and those lights one by one.
+///
+/// Part of the stable interface (docs/shaders.md).
+module pragma_lights;
+
+import pragma.draw3d;
+import pragma.scene3d;
+
+static const float PI = 3.14159265;
+
+/// A point of a surface, ready to be lit.
+public struct Surface
+{
+    /// Camera-relative.
+    public float3 position;
+    /// Normalized, as all directions here.
+    public float3 normal;
+    /// Towards the camera.
+    public float3 view;
+    /// The color of the diffuse reflection.
+    public float3 diffuse;
+    /// The reflectance seen straight on.
+    public float3 f0;
+    /// Perceptual roughness.
+    public float roughness;
+};
+
+/// The surface at the camera-relative `position` with the normalized `normal` and a material.
+public Surface lit_surface(float3 position, float3 normal, Material m)
+{
+    Surface s;
+    s.position = position;
+    s.normal = normal;
+    s.view = normalize(-position);
+    s.diffuse = m.base_color.rgb * (1.0 - m.metallic);
+    s.f0 = lerp(float3(0.04), m.base_color.rgb, m.metallic);
+    s.roughness = m.roughness;
+    return s;
+}
+
+/// What the surface sends to the camera, in nits, of a light in the direction `l` that would give
+/// `illuminance` lux to a surface that faces it.
+public float3 direct_light(Surface s, float3 l, float3 illuminance)
+{
+    float a = s.roughness * s.roughness;
+    float3 h = normalize(l + s.view);
+    float ndl = max(dot(s.normal, l), 0.0);
+    float ndv = max(dot(s.normal, s.view), 1e-4);
+    float ndh = max(dot(s.normal, h), 0.0);
+    float vdh = max(dot(s.view, h), 0.0);
+    float a2 = a * a;
+    float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+    float d = a2 / (PI * denom * denom);
+    float k = a * 0.5;
+    float vis = 0.25 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k));
+    // Rounding makes the cosine a little larger than 1 where the light comes from the camera.
+    float3 f = s.f0 + (1.0 - s.f0) * pow(max(1.0 - vdh, 0.0), 5.0);
+    return (s.diffuse / PI + d * vis * f) * illuminance * ndl;
+}
+
+/// The point and spot lights that may reach a pixel: those of its cluster (DECISIONS.md #87).
+public struct LocalLights
+{
+    /// How many there are.
+    public uint count;
+    // Camera-relative.
+    internal float3 position;
+    // The place of their numbers, and the cell that was used last with its place in the view.
+    internal uint first;
+    internal uint row;
+    internal CellPlace cell;
+};
+
+/// One of them, as a point sees it.
+public struct LocalLight
+{
+    /// Towards the light.
+    public float3 direction;
+    /// The illuminance of a surface that faces the light, in lux; 0 out of its reach.
+    public float3 illuminance;
+};
+
+/// The lights at the camera-relative `position`, which is seen at `pixel`: the xy of `SV_Position`
+/// in the view's scene targets.
+public LocalLights lights_at(float3 position, float2 pixel)
+{
+    LocalLights lights;
+    lights.count = 0u;
+    lights.position = position;
+    lights.first = 0u;
+    lights.row = 0xffffffffu;
+    lights.cell = no_cell();
+    uint3 grid = scene.light_grid.xyz;
+    if (grid.x != 0u)
+    {
+        float depth = dot(position, scene.light_forward.xyz);
+        // Slices of a perspective are spread by the logarithm of the depth.
+        float along = scene.light_forward.w > 0.5 ? log2(max(depth, 1e-20)) : depth;
+        float slice = clamp(floor(along * scene.light_tiles.z + scene.light_tiles.w), 0.0,
+            float(grid.z - 1u));
+        uint2 tile = min(uint2(pixel * scene.light_tiles.xy), grid.xy - 1u);
+        uint2 entry = frame_words(
+            scene.light_lists.x + tile.x + grid.x * (tile.y + grid.y * uint(slice)));
+        lights.first = entry.x;
+        // The other bytes are for the counts of other things in clusters.
+        lights.count = entry.y & 255u;
+    }
+    return lights;
+}
+
+/// Whether a cluster with `count` lights has no room for more: some may be missing.
+public bool cluster_is_full(uint count)
+{
+    return count >= scene.light_lists.w;
+}
+
+/// The light `i` of `lights`, less than their count. Ask in ascending order: it is faster.
+public LocalLight local_light(inout LocalLights lights, uint i)
+{
+    // Numbers of 16 bits, four in an entry.
+    uint at = lights.first + i;
+    uint2 four = frame_words(scene.light_lists.y + (at >> 2u));
+    uint two = (at & 2u) != 0u ? four.y : four.x;
+    uint number = (at & 1u) != 0u ? two >> 16u : two & 0xffffu;
+    // The slot of the light and the row of its cell.
+    uint2 item = frame_words(scene.light_grid.w + number);
+    if (item.y != lights.row)
+    {
+        lights.row = item.y;
+        lights.cell = cell_place(item.y);
+    }
+    LightData light = light_data(item.x);
+    float3 to = from_cell(lights.cell, light.position.xyz) - lights.position;
+    float square = dot(to, to);
+    LocalLight o;
+    o.direction = to * rsqrt(max(square, 1e-12));
+    // Nothing at the end of its reach, and no infinity where the light is.
+    float part = square * light.position.w;
+    float window = saturate(1.0 - part * part);
+    // A point light has no axis, and 1 in w.
+    float cone = saturate(dot(turn_from_cell(lights.cell, light.axis.xyz), o.direction)
+        + light.axis.w);
+    o.illuminance = light.intensity.rgb * (window * window * cone * cone / max(square, 1e-4));
+    return o;
+}
+
+/// What the surface sends to the camera of all point and spot lights, in nits.
+public float3 local_lights(Surface s, float2 pixel)
+{
+    LocalLights lights = lights_at(s.position, pixel);
+    float3 color = float3(0.0);
+    for (uint i = 0u; i < lights.count; ++i)
+    {
+        LocalLight light = local_light(lights, i);
+        color += direct_light(s, light.direction, light.illuminance);
+    }
+    return color;
+}

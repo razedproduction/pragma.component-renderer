@@ -532,8 +532,9 @@ fn material_pipeline_count_and_recovery() {
         ));
     });
     assert_eq!(world.frame().counters.instances, 1);
-    // Four layouts times two target sets and two diagnostic fragment entries.
-    assert_eq!(world.renderer.pipeline_variants("pragma::lit"), 16);
+    // Four layouts times two target sets, with and without lights, and three diagnostic fragment
+    // entries.
+    assert_eq!(world.renderer.pipeline_variants("pragma::lit"), 28);
     let adapter = Instance::new(&InstanceDescriptor::null())
         .adapters()
         .remove(0);
@@ -542,5 +543,5 @@ fn material_pipeline_count_and_recovery() {
     let report = world.frame();
     assert!(report.warnings.is_empty());
     assert_eq!(report.counters.instances, 1);
-    assert_eq!(world.renderer.pipeline_variants("pragma::lit"), 16);
+    assert_eq!(world.renderer.pipeline_variants("pragma::lit"), 28);
 }

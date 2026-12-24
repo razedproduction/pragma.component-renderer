@@ -2,7 +2,7 @@
 //! two adapters or two providers (roadmap S8a).
 //!
 //! Each scene isolates one pass or shader variant: the lit pass over the four vertex layouts with
-//! and without object ids, the sky, the diagnostic views, the object-id view, outlines, debug
+//! and without object ids and lamps, the clusters of the lamps, the sky, the diagnostic views, the object-id view, outlines, debug
 //! lines, the grid, the output pass over split viewports, the eight UI fragment entries on an
 //! sRGB and a plain target. The `models` scenes show well-known models: the Utah teapot and
 //! Suzanne in several materials on a textured floor that runs into the distance. For a 3D scene
@@ -42,17 +42,17 @@ use pragma_renderer::core::{
     Criticality, DeviceRequirements, ImageData, ImageFormat, InitContext, LargeTransform,
     LinearRgba, MaterialDesc, MeshData, PrepareContext, RenderError, RenderFeature,
     RenderGraphBuilder, RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands,
-    SurfaceDesc, ViewDesc, ViewIndex,
+    SpatialFrame, SurfaceDesc, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d2::{
     UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc, UiTextureFormat, UiVertex,
 };
 use pragma_renderer::d3::{
     Background, Camera, DebugCommands, DebugDraw, DebugLines, DebugShape, DebugView,
-    DirectionalLight, Grid, Light, MeshInstance, Outline, OutlineCommands, Scene3d,
-    Scene3dCommands, SelectionOutline,
+    DirectionalLight, Grid, Light, MeshInstance, Outline, OutlineCommands, PointLight, Scene3d,
+    Scene3dCommands, SelectionOutline, SpotLight,
 };
-use pragma_renderer::pragma_math::{Affine3, DVec3, Quat, Rect, Vec2, Vec3};
+use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::{
     Adapter, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntry,
@@ -237,6 +237,46 @@ fn objects(commands: &mut SceneCommands, layout: Layout) -> Res<()> {
     spawn(cube, 0, [0.4, 0.5, -1.8], -0.4, Vec3::splat(1.4), 15)?;
     let _ = commands.spawn_light(Light::Directional(DirectionalLight::default()));
     Ok(())
+}
+
+/// Lamps as bright as daylight around the [`objects`], some on a frame that is turned.
+fn lamps(commands: &mut SceneCommands) {
+    let turn = DQuat::from_rotation_y(0.7);
+    let frame = commands.add_spatial_frame(SpatialFrame::new(DVec3::new(0.5, 0.0, 0.3), turn));
+    for i in 0..24u8 {
+        let angle = f64::from(i) * 0.9;
+        let away = 0.6 + f64::from(i) * 0.16;
+        let position = DVec3::new(
+            angle.cos() * away,
+            0.2 + f64::from(i % 4) * 0.4,
+            angle.sin() * away,
+        );
+        let part = |n: u8| 0.2 + f32::from(i / n % 3) * 0.4;
+        let color = LinearRgba::rgb(part(1), part(3), part(9));
+        let frame = i.is_multiple_of(3).then_some(frame);
+        let _ = commands.spawn_light(if i.is_multiple_of(2) {
+            Light::Point(PointLight {
+                position,
+                color,
+                frame,
+                lumens: 1.5e5,
+                range: 1.5,
+                ..PointLight::default()
+            })
+        } else {
+            Light::Spot(SpotLight {
+                position,
+                direction: Vec3::new(0.4, -1.0, part(3) - 0.6),
+                color,
+                frame,
+                lumens: 4.0e5,
+                range: 4.0,
+                inner_angle: 0.3,
+                outer_angle: 0.3 + part(9) * 0.5,
+                ..SpotLight::default()
+            })
+        });
+    }
 }
 
 /// Teapots and Suzannes in rough, metal and textured materials, one behind the other, on a
@@ -860,6 +900,30 @@ fn run(options: &Options) -> Res<()> {
                     objects(c, layout)?;
                     let _ = c.spawn_camera(Camera {
                         object_ids,
+                        ..camera(target)
+                    });
+                    Ok(())
+                },
+                nothing,
+            )?;
+        }
+        for (mode, object_ids, debug_view) in [
+            ("lamps", false, DebugView::None),
+            ("lamps_ids", true, DebugView::None),
+            ("clusters", false, DebugView::LightsPerCluster),
+        ] {
+            scene(
+                &adapter,
+                &pool,
+                &mut out,
+                &format!("{mode}_{name}"),
+                object_ids,
+                |c, target| {
+                    objects(c, layout)?;
+                    lamps(c);
+                    let _ = c.spawn_camera(Camera {
+                        object_ids,
+                        debug_view,
                         ..camera(target)
                     });
                     Ok(())

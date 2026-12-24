@@ -42,6 +42,8 @@
 //!   lamps: the most overdraw.
 //! - `lampviews`: `lamps` in four views.
 //!
+//! `--no-lights` leaves their lamps dark: what the lights cost is the difference.
+//!
 //! `--scene NAME` measures only that one, `--scene pipelines` only the pipelines. `--workers N` sets
 //! the threads of the pool. `--no-culling` draws everything in every view, `--every-size` what is
 //! smaller than a pixel too. The scenes for culling and at night take `--objects N` for another number
@@ -93,6 +95,8 @@ struct Setup {
     objects: Option<u32>,
     /// Where those scenes leave their last picture.
     out: Option<PathBuf>,
+    /// Whether the lamps at night shine.
+    lights: bool,
     /// Of the picture, in pixels.
     size: (u32, u32),
 }
@@ -395,7 +399,7 @@ impl Crowd {
 fn run() -> Res<()> {
     let (mut gpu, mut count, mut scene) = (Choice::new("null"), 2000, None);
     let (mut workers, mut objects, mut out) = (4, None, None);
-    let mut size = (1280, 720);
+    let (mut size, mut lights) = ((1280, 720), true);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if gpu.accept(&arg, &mut args)? {
@@ -405,6 +409,7 @@ fn run() -> Res<()> {
             "--batches" => count = args.next().ok_or("--batches needs a number")?.parse()?,
             "--workers" => workers = args.next().ok_or("--workers needs a number")?.parse()?,
             "--out" => out = Some(PathBuf::from(args.next().ok_or("--out needs a directory")?)),
+            "--no-lights" => lights = false,
             "--size" => {
                 let value = args.next().ok_or("--size needs WIDTHxHEIGHT")?;
                 let (width, height) = value.split_once('x').ok_or("--size needs WIDTHxHEIGHT")?;
@@ -434,6 +439,7 @@ fn run() -> Res<()> {
         workers,
         objects,
         out,
+        lights,
         size,
     };
     if wanted("pipelines") {

@@ -1283,7 +1283,7 @@ const fn bit(slot: u32) -> u64 {
     1u64.wrapping_shl(slot)
 }
 
-fn in_chunks<T: Send>(
+pub(crate) fn in_chunks<T: Send>(
     pool: &ThreadPool,
     items: &mut [T],
     size: usize,

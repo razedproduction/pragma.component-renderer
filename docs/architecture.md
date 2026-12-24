@@ -302,15 +302,16 @@ pub trait RenderFeature: Send + 'static {
    vectors into `SceneMotion` when TAA is on (#49) and, when picking is on, object ids (#36). With
    MSAA, normals are resolved by averaging and renormalizing, depth for SSAO by the nearest sample,
    ids from sample 0 (DECISIONS #40, #36).
-2. **Cluster build** (compute): the view frustum is split into froxels (16 × 9 × 24 by default,
-   exponential depth slices up to `cluster_far` — the farthest clustered item's reach, clamped by
-   a setting, since the projection itself has no far plane; DECISIONS #29); their bounds are
-   rebuilt only when the projection or that range changes.
-3. **Light assignment** (compute): point and spot lights (by their influence radius, where a
-   windowed falloff reaches zero; DECISIONS #46), decals and reflection probes are tested against
-   the clusters, giving a per-cluster offset and count into one index list over one
-   clustered-items buffer (DECISIONS #17) (a per-cluster cap, configurable; overflow counted in
-   diagnostics). Directional lights are global.
+2. **Cluster build** (CPU, DECISIONS #87): the view frustum is split into froxels (16 × 9 × 24 by
+   default, exponential depth slices up to `cluster_far` or the farthest reach of a light in view,
+   since the projection itself has no far plane; DECISIONS #29); they are made again only when the
+   projection or that range changes.
+3. **Light assignment** (CPU, DECISIONS #87): the lights that a view may see (by their influence
+   radius, where a windowed falloff reaches zero; DECISIONS #46) are tested against the clusters,
+   giving a per-cluster offset and count into one index list over one clustered-items buffer, the
+   object buffer (DECISIONS #17, #86), which decals and reflection probes join. A cluster has a
+   cap; it keeps the strongest lights, and the others are counted and reported. A view that no
+   light reaches skips all of it. Directional lights are global.
 4. **Opaque forward pass**: metallic-roughness PBR (GGX, Smith-correlated visibility, Schlick
    Fresnel; the glTF material model), lights, decals and reflection probes from the fragment's
    cluster, shadows, image-based ambient attenuated by SSAO, height fog; MSAA 4× with resolve when

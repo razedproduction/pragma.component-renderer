@@ -206,13 +206,13 @@ fn a_moving_camera_uploads_its_tables_only() {
             world.frame();
         }
         // The scene, and of the view uniform the last 48 bytes with the time.
-        assert_eq!(world.frame().counters.upload_bytes, 96 + 48);
+        assert_eq!(world.frame().counters.upload_bytes, 160 + 48);
         for step in 1..5 {
             world.look(DVec3::new(f64::from(step), 0.0, 0.0));
             // No turn: of the view uniform again the time. And the one cell, with
             // the padding of its 64 bytes.
             let moved = world.frame().counters;
-            assert_eq!(moved.upload_bytes, 96 + 48 + 64);
+            assert_eq!(moved.upload_bytes, 160 + 48 + 64);
             assert_eq!(moved.instances, 10_000);
         }
         // One object that moves costs its record.
@@ -221,7 +221,7 @@ fn a_moving_camera_uploads_its_tables_only() {
             c.set_mesh_transform(ids[77], to);
         });
         // Rings of other slots still hold older cameras.
-        assert!(world.frame().counters.upload_bytes <= 128 + 96 + 48 + 64);
+        assert!(world.frame().counters.upload_bytes <= 128 + 160 + 48 + 64);
     }
 }
 

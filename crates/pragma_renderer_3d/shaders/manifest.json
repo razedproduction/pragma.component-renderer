@@ -21,7 +21,7 @@
     {
       "name": "pragma::draw3d",
       "path": "pragma/draw3d.slang",
-      "sha256": "13781cf08439e3c2d8fecf7fee45d4933e7821c762a9c53f0b4099045df06ef4"
+      "sha256": "005f044639f9263736c9d581e2bc1d07d1ce53954e79ed3056e53ed0fca7db98"
     },
     {
       "name": "pragma::fullscreen",
@@ -33,9 +33,14 @@
       "sha256": "9f5490e076adc097952a0da1a115e3d103a2b7d0b96e6d71c055e0e0227bcf00"
     },
     {
+      "name": "pragma::lights",
+      "path": "pragma/lights.slang",
+      "sha256": "04529eb7921b9b73c03e489f1cc29b363267b7b5312e19a4de070920ddbc29aa"
+    },
+    {
       "name": "pragma::lit",
       "path": "pragma/lit.slang",
-      "sha256": "97769f07f506733c2202df7b73b34973ab6bc78f654fd36650af2116a473c06b"
+      "sha256": "de722f78d60fe61180e037fafa4523e88842a0c2a7d9b2b548d72a16298508ed"
     },
     {
       "name": "pragma::object_id_view",
@@ -50,7 +55,7 @@
     {
       "name": "pragma::scene3d",
       "path": "pragma/scene3d.slang",
-      "sha256": "c44bd9d0828e1c2a01920ffe37af522a5bac5c833fa67c2ac216540610d1fc1c"
+      "sha256": "8c8a6a46bb0aea4b1f5a5459380de7f6f09c30542443da7ac2c70b4216af815f"
     },
     {
       "name": "pragma::sky",
@@ -102,6 +107,7 @@
       "defs": {},
       "modules": [
         "pragma::draw3d",
+        "pragma::lights",
         "pragma::lit",
         "pragma::scene3d",
         "pragma::view"
@@ -114,10 +120,13 @@
         "fragment normals",
         "fragment overdraw",
         "fragment fs",
-        "fragment fs_ids"
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment lights_per_cluster"
       ],
       "file": "compiled/pragma.lit.spv",
-      "sha256": "1cbb9ee0b9452ee68875038c46ea2e39268c3099e01f7150e5c99e30d36162d5"
+      "sha256": "f4099243fd762605d52892ee8bc59043edc3204a8bc362f9bbc1ab453cb92453"
     },
     {
       "root": "pragma::object_id_view",
@@ -164,7 +173,7 @@
         "fragment fs_ids"
       ],
       "file": "compiled/pragma.sky.spv",
-      "sha256": "7e650fc412ec121918c3364002af71b39aa130c2fb050d6cd2d9415714d8ae67"
+      "sha256": "6ff73327ee1e160b27966ceb2c801eed55d4f2beea2e9b4571c0947e59215476"
     },
     {
       "root": "pragma::wire",

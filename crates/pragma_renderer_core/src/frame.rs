@@ -173,6 +173,8 @@ pub struct FrameCounters {
     pub ring_bytes: u64,
     /// What visibility did for the persistent 3D objects of all views (DECISIONS.md #81).
     pub culling: crate::CullCounts,
+    /// The point and spot lights of all views (DECISIONS.md #87).
+    pub lights: crate::LightCounts,
 }
 
 /// A degradation of a frame, reported instead of failing it (DECISIONS.md #15).

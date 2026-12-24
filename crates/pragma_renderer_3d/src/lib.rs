@@ -5,8 +5,8 @@
 //!
 //! - **The scene** ([`Scene3d`], feature `"3d"`): mesh instances, cameras and lights fed by
 //!   [`Scene3dCommands`]; `f64` positions uploaded camera-relative in `f32`, reversed-Z depth with
-//!   an infinite far plane (DECISIONS.md #29); a view per active camera; one directional light
-//!   and a simple lit metallic-roughness material with hemisphere ambient from the sky; a gradient
+//!   an infinite far plane (DECISIONS.md #29); a view per active camera; one directional light, any
+//!   number of point and spot lights in clusters ([`LightSettings`], DECISIONS.md #86, #87) and a simple lit metallic-roughness material with hemisphere ambient from the sky; a gradient
 //!   sky or a clear color behind (DECISIONS.md #22 units, manual exposure).
 //! - **Debug drawing** ([`DebugLines`], feature `"debug"`): lines, arrows, boxes, spheres,
 //!   circles and capsules from [`DebugCommands`], depth-tested or over the scene, and an infinite
@@ -17,7 +17,7 @@
 //!   [`DebugView::ObjectIds`] shows it in false colors; [`SelectionOutline`] (feature
 //!   `"outline"`) outlines groups of objects set with [`OutlineCommands`].
 //!
-//! Clustered lighting, PBR tiers, culling, shadows and the rest of M3–M5 replace the internals
+//! PBR tiers, shadows and the rest of M3–M5 replace the internals
 //! without changing this API (`docs/architecture.md` §6).
 //!
 //! ```
@@ -62,8 +62,10 @@
 use pragma_renderer_core::ShaderPackage;
 
 mod batch;
+mod clusters;
 mod debug;
 mod forward;
+mod lights;
 mod material;
 mod object;
 mod outline;
@@ -76,13 +78,15 @@ mod visibility;
 
 pub use debug::{DebugCommands, DebugDraw, DebugLines, DebugShape, Grid};
 pub use forward::Scene3d;
+pub use lights::LightSettings;
 pub use object::DrawObject;
 pub use outline::{
     MAX_OUTLINE_WIDTH, OUTLINE_GROUPS, Outline, OutlineCommand, OutlineCommands, SelectionOutline,
 };
 pub use scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
-    Light, LightId, MeshInstance, MeshInstanceId, Projection, Scene3dCommands, Sky,
+    Light, LightId, MeshInstance, MeshInstanceId, PointLight, Projection, Scene3dCommands, Sky,
+    SpotLight,
 };
 pub use visibility::{CullSettings, VisibleInView, VisibleObjects};
 

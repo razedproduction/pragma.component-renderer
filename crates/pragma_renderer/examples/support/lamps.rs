@@ -11,7 +11,8 @@ use pragma_renderer::core::{
     RenderTarget, SceneCommands, SpatialFrame, SpatialFrameId,
 };
 use pragma_renderer::d3::{
-    Camera, DirectionalLight, Environment, Exposure, Light, MeshInstance, Scene3dCommands, Sky,
+    Camera, DirectionalLight, Environment, Exposure, Light, MeshInstance, PointLight,
+    Scene3dCommands, Sky, SpotLight,
 };
 use pragma_renderer::pragma_math::{DQuat, DVec3, Quat, Rect, Vec2, Vec3};
 
@@ -178,6 +179,7 @@ impl Night {
         commands: &mut SceneCommands,
         content: &Content,
         id: SpatialFrameId,
+        lights: bool,
     ) -> Res<()> {
         for i in 0..10 {
             let at = DVec3::new(
@@ -191,6 +193,28 @@ impl Night {
         for side in [-0.7, 0.7] {
             let at = DVec3::new(side, 0.7, 2.9);
             let _ = commands.spawn_mesh(content.bulb(at)?.in_frame(id));
+            if lights {
+                let _ = commands.spawn_light(Light::Spot(SpotLight {
+                    position: at + DVec3::Z * 0.1,
+                    direction: Vec3::new(0.0, -0.08, 1.0),
+                    frame: Some(id),
+                    lumens: 9_000.0,
+                    range: 40.0,
+                    inner_angle: 0.15,
+                    outer_angle: 0.4,
+                    ..SpotLight::default()
+                }));
+            }
+        }
+        if lights {
+            let _ = commands.spawn_light(Light::Point(PointLight {
+                position: DVec3::new(0.0, 2.2, 0.0),
+                frame: Some(id),
+                color: LinearRgba::rgb(1.0, 0.5, 0.1),
+                lumens: 400.0,
+                range: 6.0,
+                ..PointLight::default()
+            }));
         }
         Ok(())
     }
@@ -252,11 +276,21 @@ impl Night {
         }
         for i in 0..self.lamps {
             let _ = commands.spawn_mesh(content.bulb(self.lamp(i))?);
+            if setup.lights {
+                let warm = 0.35 + chance(i, 51) as f32 * 0.5;
+                let _ = commands.spawn_light(Light::Point(PointLight {
+                    position: self.lamp(i) - DVec3::Y * 0.1,
+                    color: LinearRgba::rgb(1.0, 0.55 + warm * 0.4, warm),
+                    lumens: 2_000.0,
+                    range: 15.0,
+                    ..PointLight::default()
+                }));
+            }
         }
         let mut vehicles = Vec::new();
         for i in 0..self.vehicles {
             let id = commands.add_spatial_frame(self.pose(i, 0));
-            self.vehicle(&mut commands, &content, id)?;
+            self.vehicle(&mut commands, &content, id, setup.lights)?;
             vehicles.push(id);
         }
         // The Moon and a dark sky.

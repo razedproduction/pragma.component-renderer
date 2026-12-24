@@ -97,16 +97,37 @@ more fields.
 | `pragma.fullscreen` | core | `fullscreen_position` |
 | `pragma.color` | core | `srgb_to_linear`, `linear_to_srgb` |
 | `pragma.scene3d` | 3d | `Scene`, `scene`, `sky_radiance` |
+| `pragma.lights` | 3d | `Surface`, `lit_surface`, `direct_light`, `LocalLights`, `lights_at`, `LocalLight`, `local_light`, `local_lights`, `cluster_is_full` |
 | `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `load_material`, `pull_position` |
 
 `pragma.draw3d` is the only module that knows how objects, materials and meshes are stored; shaders
 reach that data through its functions, and Rust code through `DrawObject`. A later change of the
 layout changes these functions, and shaders compile again as they are.
 
+`LightData`, `CellPlace` and the functions around them in `pragma.draw3d`, and the `light_` members of
+`Scene`, are public for `pragma.lights` only and may change in any version.
+
+A material with the built-in model takes all point and spot lights in one call; one with a model of
+its own goes through them:
+
+```hlsl
+import pragma.lights;
+
+LocalLights lights = lights_at(position, sv_position.xy);
+for (uint i = 0u; i < lights.count; ++i)
+{
+    LocalLight light = local_light(lights, i);
+    color += my_model(light.direction, light.illuminance);
+}
+```
+
+`position` is camera-relative. `lights_at` finds the cluster of the pixel; a view that no light
+reaches has a count of 0 (DECISIONS #87, #88).
+
 Positions come out camera-relative and normals in the world's orientation, whatever spatial frame an
 object is in (DECISIONS #73).
 
-Not reachable from outside yet: `scene` (group 1), `load_material` (group 2), `pull_position` and
+Not reachable from outside yet: `scene` (group 1) and with it `pragma.lights`, `load_material` (group 2), `pull_position` and
 the skinning functions read data that only `Scene3d` binds. Another feature can use them once
 materials have a public type (M3).
 
