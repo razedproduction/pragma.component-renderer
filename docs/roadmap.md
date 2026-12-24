@@ -2088,7 +2088,7 @@ scenes with lamps, which are longer in both runs:
 | `city` | 4.47 | 4.50 |
 
 That is 0.6 to 1.1%, more than the runs vary. The likely cause is the shader of the lamps, whose code now goes through the generic material; it was not looked into. CPU
-times are within 0.08 ms. A renderer is created in 169 ms, before and after.
+times are within 0.09 ms. A renderer is created in 169 ms, before and after.
 
 **What the samples cost**, the gallery at 1920 by 1080, medians in ms:
 
