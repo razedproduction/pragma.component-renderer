@@ -43,7 +43,12 @@
 //! - `lampviews`: `lamps` in four views.
 //! - `statues`: 600 Utah teapots and Suzannes and 36 lamps on a map of 60 m: many small triangles.
 //!
-//! `--no-lights` leaves their lamps dark: what the lights cost is the difference.
+//! Levels of detail:
+//!
+//! - `parade`: 6,000 Utah teapots and Suzannes with their levels from 3 m to 700 m in front of the
+//!   camera, which walks towards them. `--no-lod` keeps the finest level, for comparison.
+//!
+//! `--no-lights` leaves the lamps at night dark: what the lights cost is the difference.
 //!
 //! `--scene NAME` measures only that one, `--scene pipelines` only the pipelines. `--workers N` sets
 //! the threads of the pool. `--no-culling` draws everything in every view, `--every-size` what is
@@ -62,6 +67,8 @@ mod lamps;
 #[path = "support/models/mod.rs"]
 #[allow(dead_code)] // `check` is for `pass_images`.
 mod models;
+#[path = "support/parade.rs"]
+mod parade;
 #[path = "support/pipelines.rs"]
 mod pipelines;
 #[path = "support/worlds.rs"]
@@ -428,7 +435,7 @@ fn run() -> Res<()> {
     }
     let wanted = |name: &str| scene.as_deref().is_none_or(|scene| scene == name);
     if let Some(name) = &scene
-        && !["pipelines", "batches"].contains(&name.as_str())
+        && !["pipelines", "batches", "parade"].contains(&name.as_str())
         && CROWDS.iter().all(|crowd| crowd.name != name)
         && WORLDS.iter().all(|world| world.name != name)
         && NIGHTS.iter().all(|night| night.name != name)
@@ -460,6 +467,9 @@ fn run() -> Res<()> {
     }
     for night in NIGHTS.iter().filter(|night| wanted(night.name)) {
         night.measure(&setup)?;
+    }
+    if wanted("parade") {
+        parade::measure(&setup)?;
     }
     Ok(())
 }

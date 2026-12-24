@@ -6,7 +6,7 @@
 //! lines, the grid, the output pass over split viewports, the eight UI fragment entries on an
 //! sRGB and a plain target. The `models` scenes show well-known models: the Utah teapot and
 //! Suzanne in several materials on a textured floor that runs into the distance, by day and among
-//! lamps at night. For a 3D scene
+//! lamps at night; the `lod` scenes show them at every level of detail, the finest on the left. For a 3D scene
 //! both the HDR scene color (before exposure) and the displayed surface are written; object ids are
 //! read back through [`Renderer::pick`].
 //!
@@ -17,7 +17,8 @@
 //!
 //! `--adapter any` takes the first GPU, through native Vulkan; `--provider wgpu` takes the wgpu
 //! provider (cargo feature `wgpu`). `--minimum-limits` creates the devices with the least that the
-//! renderer accepts: the pictures have to be the same. Files are raw texels named
+//! renderer accepts: the pictures have to be the same. `--size WIDTHxHEIGHT` is for the scenes with
+//! models; `--only TEXT` draws the scenes whose names contain it. Files are raw texels named
 //! `<scene>.<width>x<height>.<format>`; `picks.txt` holds the pick answers.
 // An example: small integer arithmetic, fixed arrays and pixel loops.
 #![allow(
@@ -69,7 +70,7 @@ use pragma_renderer::pragma_rhi::{
 type Res<T> = Result<T, Box<dyn Error>>;
 
 const SIZE: (u32, u32) = (320, 240);
-/// The models: large enough to look at.
+/// The models: large enough to look at. `--size` sets another one.
 const LARGE: (u32, u32) = (960, 540);
 
 /// Which vertex layouts a scene draws with.
@@ -405,6 +406,59 @@ fn famous_night(commands: &mut SceneCommands) -> Res<()> {
     Ok(())
 }
 
+/// Every level of detail of the teapot and of Suzanne as a mesh of its own, side by side from the
+/// finest on the left.
+fn levels(commands: &mut SceneCommands) -> Res<()> {
+    let clay = commands.add_material(MaterialDesc {
+        base_color: LinearRgba::rgb(0.55, 0.6, 0.5),
+        roughness: 0.6,
+        ..MaterialDesc::default()
+    });
+    let brass = commands.add_material(MaterialDesc {
+        base_color: LinearRgba::rgb(0.95, 0.65, 0.3),
+        metallic: 1.0,
+        roughness: 0.3,
+        ..MaterialDesc::default()
+    });
+    let ground = commands.add_mesh(MeshData::plane(Vec2::splat(60.0))?);
+    let _ = commands.spawn_mesh(MeshInstance::new(ground, clay, LargeTransform::IDENTITY));
+    for (row, (name, levels)) in [
+        ("teapot", models::teapot_levels()?),
+        ("suzanne", models::suzanne_levels()?),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (i, level) in levels.into_iter().enumerate() {
+            models::check(name, &level)?;
+            let mesh = commands.add_mesh(level);
+            let (x, y, z, material) = if row == 0 {
+                (i as f64 * 7.4 - 7.4, 0.0, 1.0, brass)
+            } else {
+                (i as f64 * 5.0 - 7.5, 4.6, -2.0, clay)
+            };
+            let place = LargeTransform::new(
+                DVec3::new(x, y, z),
+                Quat::from_rotation_y(-0.4 * (1 - row) as f32),
+                Vec3::splat(1.0 + row as f32 * 0.6),
+            );
+            let object = (row * 10 + i + 31) as u64;
+            let _ =
+                commands.spawn_mesh(MeshInstance::new(mesh, material, place).with_object(object));
+        }
+    }
+    Ok(())
+}
+
+fn levels_camera(target: RenderTarget) -> Camera {
+    Camera {
+        position: DVec3::new(0.0, 4.2, 14.0),
+        rotation: Quat::from_rotation_x(-0.1),
+        background: Background::Sky,
+        ..Camera::new(target)
+    }
+}
+
 fn famous_camera(target: RenderTarget) -> Camera {
     Camera {
         position: DVec3::new(0.4, 3.4, 9.5),
@@ -430,6 +484,8 @@ struct Output<'a> {
     picks: String,
     limits: Option<Limits>,
     size: (u32, u32),
+    /// Only scenes with this in their names.
+    only: Option<&'a str>,
 }
 
 impl Output<'_> {
@@ -449,6 +505,9 @@ fn scene(
     setup: impl FnOnce(&mut SceneCommands, RenderTarget) -> Res<()>,
     each: impl Fn(&mut SceneCommands),
 ) -> Res<()> {
+    if out.only.is_some_and(|only| !name.contains(only)) {
+        return Ok(());
+    }
     let desc = RendererDescriptor {
         required_limits: out.limits,
         ..RendererDescriptor::default()
@@ -942,6 +1001,7 @@ fn run(options: &Options) -> Res<()> {
             limits
         }),
         size: SIZE,
+        only: options.only.as_deref(),
     };
     let nothing = |_: &mut SceneCommands| {};
 
@@ -1112,7 +1172,7 @@ fn run(options: &Options) -> Res<()> {
         nothing,
     )?;
     scene(&adapter, &pool, &mut out, "ui", false, ui, nothing)?;
-    out.size = LARGE;
+    out.size = options.size;
     for (name, debug_view, outlined) in [
         ("models", DebugView::None, false),
         ("models_outline", DebugView::None, true),
@@ -1167,7 +1227,40 @@ fn run(options: &Options) -> Res<()> {
             nothing,
         )?;
     }
-    probe(&adapter, &pool, &out)?;
+    for (name, debug_view, night) in [
+        ("lod_levels", DebugView::None, false),
+        ("lod_levels_wire", DebugView::Wireframe, false),
+        ("lod_levels_night", DebugView::None, true),
+    ] {
+        scene(
+            &adapter,
+            &pool,
+            &mut out,
+            name,
+            false,
+            |c, target| {
+                levels(c)?;
+                let camera = levels_camera(target);
+                let mut exposure = camera.exposure;
+                if night {
+                    famous_night(c)?;
+                    exposure = Exposure::Ev100(4.0);
+                } else {
+                    let _ = c.spawn_light(Light::Directional(DirectionalLight::default()));
+                }
+                let _ = c.spawn_camera(Camera {
+                    debug_view,
+                    exposure,
+                    ..camera
+                });
+                Ok(())
+            },
+            nothing,
+        )?;
+    }
+    if out.only.is_none() {
+        probe(&adapter, &pool, &out)?;
+    }
     std::fs::write(options.out.join("picks.txt"), &out.picks)?;
     Ok(())
 }
@@ -1177,6 +1270,9 @@ struct Options {
     workers: usize,
     minimum_limits: bool,
     out: PathBuf,
+    /// Of the scenes with models.
+    size: (u32, u32),
+    only: Option<String>,
 }
 
 fn options() -> Res<Options> {
@@ -1185,6 +1281,8 @@ fn options() -> Res<Options> {
         workers: 4,
         minimum_limits: false,
         out: "target/passes".into(),
+        size: LARGE,
+        only: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -1199,6 +1297,12 @@ fn options() -> Res<Options> {
         match arg.as_str() {
             "--workers" => options.workers = value()?.parse()?,
             "--out" => options.out = value()?.into(),
+            "--only" => options.only = Some(value()?),
+            "--size" => {
+                let value = value()?;
+                let (width, height) = value.split_once('x').ok_or("--size needs WIDTHxHEIGHT")?;
+                options.size = (width.parse()?, height.parse()?);
+            }
             other => return Err(format!("unknown argument `{other}`").into()),
         }
     }
