@@ -76,7 +76,7 @@ jobs:
           set -e
           cargo test --release --workspace --all-features --no-run
           python tools/validated.py --lavapipe --log target/validation/core.log -- cargo test --release -p pragma_renderer_core --all-features --lib --test shaders -- --nocapture
-          python tools/validated.py --lavapipe --log target/validation/facade.log -- cargo test --release -p pragma_renderer --all-features --test shaders --test churn --test data_path --test visibility --test lights -- --nocapture --test-threads 1
+          python tools/validated.py --lavapipe --log target/validation/facade.log -- cargo test --release -p pragma_renderer --all-features --test shaders --test churn --test data_path --test visibility --test lights --test lod -- --nocapture --test-threads 1
       - name: ui_path
         run: python tools/validated.py --lavapipe --log target/validation/ui_path.log -- $BIN/ui_path --adapter lavapipe
       - name: views_pick

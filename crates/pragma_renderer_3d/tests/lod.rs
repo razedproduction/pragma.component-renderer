@@ -15,9 +15,9 @@ use pragma_renderer_3d::{
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
 use pragma_renderer_core::{
-    FrameInput, FrameReport, LargeTransform, MaterialDesc, MaterialId, MeshData, MeshId, MeshLod,
-    RenderSettings, RenderTarget, RenderTextureDesc, Renderer, RendererDescriptor, SceneCommands,
-    SpatialFrame, TextureId,
+    FrameInput, FrameRecorder, FrameReport, LargeTransform, MaterialDesc, MaterialId, MeshData,
+    MeshId, MeshLod, RenderSettings, RenderTarget, RenderTextureDesc, Renderer, RendererDescriptor,
+    ReplayEvent, SceneCommands, SpatialFrame, TextureId,
 };
 use proptest::prelude::*;
 
@@ -574,6 +574,59 @@ fn a_run_with_levels_repeats_on_any_number_of_workers() {
     assert!(first.iter().any(|(_, levels, _, _)| all(levels)));
     for workers in [1, 2, 4, 8] {
         assert!(play(workers) == first, "{workers} workers");
+    }
+}
+
+/// A session written to bytes, read and played again: the hashes hold the levels and the fades, so
+/// a camera that goes another way is noticed.
+#[test]
+fn a_recorded_session_with_fades_replays() {
+    let world = |workers| {
+        let mut world = World::new(LodSettings::default(), workers);
+        let camera = world.apply(|c, w| {
+            for i in 0..300u32 {
+                let at = DVec3::new(f64::from(i % 5) - 2.0, 0.0, -3.0 - f64::from(i / 5));
+                let _ = c.spawn_mesh(w.cube(at));
+            }
+            c.spawn_camera(w.camera())
+        });
+        (world, camera)
+    };
+    let step = |c: &mut SceneCommands, camera, look: Camera, t: u8| {
+        let position = DVec3::Z * f64::from(t);
+        c.update_camera(camera, Camera { position, ..look });
+    };
+    let (mut live, camera) = world(1);
+    live.renderer.start_recording();
+    let mut fading = 0;
+    for t in 0..12u8 {
+        live.renderer.record_input(&[t]).unwrap();
+        live.apply(|c, w| step(c, camera, w.camera(), t));
+        live.frame(DT);
+        fading += live.fading(camera);
+    }
+    assert!(fading > 20, "{fading}");
+    let bytes = live.renderer.finish_recording().unwrap().write().unwrap();
+    let recording = FrameRecorder::read(&bytes).unwrap();
+    for (workers, late, same) in [(1, 0, true), (4, 0, true), (1, 1, false)] {
+        let (mut other, camera) = world(workers);
+        let look = other.camera();
+        let result = recording.replay(&mut other.renderer, &other.pool, |renderer, frame| {
+            for event in &frame.events {
+                if let ReplayEvent::Payload(t) = event {
+                    let mut commands = renderer.commands();
+                    step(&mut commands, camera, look, t[0] + late);
+                    renderer.apply(commands)?;
+                }
+            }
+            Ok(())
+        });
+        assert_eq!(
+            result.is_ok(),
+            same,
+            "{workers} workers: {:?}",
+            result.err()
+        );
     }
 }
 
