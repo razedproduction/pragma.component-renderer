@@ -169,10 +169,10 @@ the meshes that it draws, so they work in material types only.
 - **No structure that ends in a runtime array.** Make two bindings, as `pragma/outline.slang`.
 - **`module` names** must not be the name of a variable you use: modules are called
   `pragma_view`, imports go by path (`import pragma.view;`).
-- While DX12 goes through wgpu, SPIR-V passes naga and FXC. Do not index a vector you write or a
-  `column_major` matrix with a dynamic index; use `select` or a loop with a constant bound.
-  `pragma/wire.slang` shows one case. Do not add up texels loaded in a loop: naga's HLSL loads them
-  again at the next turn's coordinate. Unroll with `[ForceUnroll]`, as `pragma/mips.slang`.
+- Dynamic indices into vectors and `column_major` matrices, and texels added up in a loop, were
+  forbidden while Direct3D 12 was reached through wgpu. That is over (DECISIONS #107). Comments in
+  `pragma/wire.slang`, `pragma/mips.slang` and `pragma/outline.slang` still give it as the reason for
+  how they are written; they stay as they are, because their sources are part of every hash.
 
 ## Hot reload
 

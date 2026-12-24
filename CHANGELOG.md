@@ -4,6 +4,21 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking: wgpu and Direct3D 12**, with `pragma_rhi` 2.0.0 at `99f00d2` (decision #107). To move:
+  - remove the feature `wgpu` from every line that names `pragma_renderer`, `pragma_renderer_core` or a feature
+    of yours that turned it on: Cargo refuses to resolve it. `native` stays, on by default in the facade;
+  - pin `pragma_rhi`, if you name it, at the same revision with `version = "=2.0.0"`;
+  - replace `Backends::VULKAN | Backends::DX12` with `Backends::VULKAN`, and drop `Provider::Wgpu` and
+    `Backend::Dx12`. `Instance::new` opens Vulkan too now: GPUs come first and the null adapter last, so take
+    `InstanceDescriptor::null()` where no GPU is wanted;
+  - on Windows a Vulkan 1.2 driver is needed. `Instance::try_adapters` says why there is no adapter.
+  Nothing else in the API of the renderer has changed; pictures, picks and capture hashes neither. The RHI's
+  `docs/migration-2.0.md` has the rest.
+- `--provider` of the examples and the gallery. `PRAGMA_RENDERER_PROVIDER` for the tests is
+  `PRAGMA_RENDERER_GPU=required` now, which fails them without a GPU.
+
 ### Added
 
 - **Extension points of the 3D path** (decisions #96 to #106; guide: `docs/extensions.md`). Programs that use none

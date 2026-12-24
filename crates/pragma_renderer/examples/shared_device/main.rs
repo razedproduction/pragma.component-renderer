@@ -1,7 +1,7 @@
 //! One device for the renderer and a GPU solver, through public APIs only (DECISIONS.md #70).
 //!
 //! ```text
-//! cargo run -p pragma_renderer --example shared_device -- [--adapter null|any|lavapipe] [--provider native|wgpu] [--out DIR]
+//! cargo run -p pragma_renderer --example shared_device -- [--adapter null|any|lavapipe] [--out DIR]
 //! ```
 //!
 //! Three parties that do not know each other's types:

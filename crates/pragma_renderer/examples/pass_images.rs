@@ -1,5 +1,5 @@
 //! Every pass of the renderer on its own, as raw images for a comparison between two builds,
-//! two adapters or two providers (roadmap S8a).
+//! two adapters, or a build and the expected pictures (roadmap S8a).
 //!
 //! Each scene isolates one pass or shader variant: the lit pass over the four vertex layouts with
 //! and without object ids and lamps, the clusters of the lamps, the sky, the diagnostic views, the object-id view, outlines, debug
@@ -15,8 +15,7 @@
 //! python tools/compare_passes.py target/passes/reference target/passes/new
 //! ```
 //!
-//! `--adapter any` takes the first GPU, through native Vulkan; `--provider wgpu` takes the wgpu
-//! provider (cargo feature `wgpu`). `--minimum-limits` creates the devices with the least that the
+//! `--adapter any` takes the first GPU. `--minimum-limits` creates the devices with the least that the
 //! renderer accepts: the pictures have to be the same. `--size WIDTHxHEIGHT` is for the scenes with
 //! models; `--only TEXT` draws the scenes whose names contain it. Files are raw texels named
 //! `<scene>.<width>x<height>.<format>`; `picks.txt` holds the pick answers.

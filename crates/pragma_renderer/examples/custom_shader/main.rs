@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! python tools/shaders.py build crates/pragma_renderer/examples/custom_shader/shaders
-//! cargo run -p pragma_renderer --example custom_shader -- [--adapter null|any] [--provider native|wgpu] [--out DIR]
+//! cargo run -p pragma_renderer --example custom_shader -- [--adapter null|any] [--out DIR]
 //! ```
 //!
 //! It renders on one and on four workers and fails if a capture hash or a pixel differs, or if

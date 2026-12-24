@@ -23,7 +23,7 @@ use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use sdf_geometry::{SdfGeometry, SdfKind, SdfShape};
 use toon_material::{Toon, ToonTypes};
 
-/// Which GPU: `--adapter`, `--provider` and the settings, as in the renderer's examples.
+/// Which GPU: `--adapter` and the settings, as in the renderer's examples.
 #[allow(missing_docs)]
 #[path = "../../../crates/pragma_renderer/examples/support/adapter.rs"]
 pub mod adapter;

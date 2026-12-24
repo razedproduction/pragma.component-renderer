@@ -3,7 +3,7 @@
 The principle, as in pragma.core, pragma.component-ecs and pragma.component-rhi: **a vertical
 slice before breadth**. From M1 on, a headless example (`render_sim`) runs the whole frame on the
 null backend, and every later milestone is verified on it; from M3 it also renders pixels on
-software adapters (WARP, lavapipe) against golden hashes.
+lavapipe against expected pictures (DECISIONS #108).
 
 Legend: ✅ done · 🚧 in progress · 📋 planned
 
@@ -2295,7 +2295,7 @@ Remove-Item Env:PRAGMA_RENDERER_PROVIDER, Env:CARGO_PROFILE_RELEASE_LTO, Env:CAR
 
 ## M8 — Hardening (0.8.0)
 
-- [ ] Golden-image suite for every feature on WARP and lavapipe (per-adapter hashes from CI)
+- [ ] Golden-image suite for every feature on lavapipe (`tests/expected`, DECISIONS #108)
 - [ ] Fuzzing (cargo-fuzz, separate `fuzz/` workspace): graph compiler, preprocessor, offset
       allocator, scene commands — oracles shared with proptest
 - [ ] Benchmarks (criterion, null backend): extract, culling, sorting and batching, graph
@@ -2446,7 +2446,7 @@ earlier; the milestone stays open until its remaining items land.
 The growth paths of `docs/architecture.md` §13: fully GPU-driven culling with
 multi-draw-indirect, visibility buffer / deferred, SSR and contact shadows, motion blur, bindless
 materials, GI and volumetrics, 2D GI, ray tracing, texture streaming; variable-rate shading and
-mesh shaders when wgpu exposes them — each a feature, with the `pragma_rhi` additions it needs.
+mesh shaders — each a feature, with the `pragma_rhi` additions it needs.
 
 ## Out of scope
 
@@ -2458,7 +2458,7 @@ by a later decision), font rasterization, a UI framework, animation evaluation, 
 
 | Risk | Mitigation |
 |---|---|
-| The CPU cost of submission-time validation in `pragma_rhi` (~60 ns per draw) at high draw counts | instancing and batching keep draws per frame low; render bundles for stable draw streams (DECISIONS #51); M8 benches; parallel wgpu encoding upstream if needed |
+| The CPU cost of submission-time validation in `pragma_rhi` (~60 ns per draw) at high draw counts | instancing and batching keep draws per frame low; render bundles for stable draw streams (DECISIONS #51); M8 benches; parallel encoding in `pragma_rhi` if needed |
 | Graph shapes change every frame (dynamic view counts), recompiling too often | shape cache; per-view work inside a pass where counts vary; compilation benchmarked |
 | Shader permutation explosion | defs only for bindings, layouts and structure, toggles as uniform branches (DECISIONS #16); a test bounding variant counts; prewarm lists from replays |
 | Scope creep ("the renderer could also load glTF / do UI") | "Out of scope" + DECISIONS #1 |
