@@ -208,6 +208,9 @@ pub enum DebugView {
     /// over green to red at 32, and white where the cluster is full
     /// ([`LightSettings::max_lights_per_cluster`](crate::LightSettings::max_lights_per_cluster)).
     LightsPerCluster,
+    /// The level of detail of each object in its color: green for the finest, then yellow, orange,
+    /// red, magenta, violet, blue and cyan; gray for a mesh without levels.
+    LodLevels,
 }
 
 /// What a camera shows where nothing was drawn.

@@ -66,6 +66,7 @@ mod clusters;
 mod debug;
 mod forward;
 mod lights;
+mod lod;
 mod material;
 mod object;
 mod outline;
@@ -79,6 +80,7 @@ mod visibility;
 pub use debug::{DebugCommands, DebugDraw, DebugLines, DebugShape, Grid};
 pub use forward::{DepthPrepass, Scene3d};
 pub use lights::LightSettings;
+pub use lod::LodSettings;
 pub use object::DrawObject;
 pub use outline::{
     MAX_OUTLINE_WIDTH, OUTLINE_GROUPS, Outline, OutlineCommand, OutlineCommands, SelectionOutline,

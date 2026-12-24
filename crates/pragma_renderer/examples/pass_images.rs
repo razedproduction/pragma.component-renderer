@@ -42,7 +42,7 @@ use adapter::Choice;
 use pragma_renderer::core::FrameInput;
 use pragma_renderer::core::{
     Criticality, DeviceRequirements, ImageData, ImageFormat, InitContext, LargeTransform,
-    LinearRgba, MaterialDesc, MeshData, PrepareContext, RenderError, RenderFeature,
+    LinearRgba, MaterialDesc, MeshData, MeshLod, PrepareContext, RenderError, RenderFeature,
     RenderGraphBuilder, RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands,
     SpatialFrame, SurfaceDesc, ViewDesc, ViewIndex,
 };
@@ -51,8 +51,9 @@ use pragma_renderer::d2::{
 };
 use pragma_renderer::d3::{
     Background, Camera, DebugCommands, DebugDraw, DebugLines, DebugShape, DebugView,
-    DirectionalLight, Environment, Exposure, Grid, Light, MeshInstance, Outline, OutlineCommands,
-    PointLight, Scene3d, Scene3dCommands, SelectionOutline, Sky, SpotLight,
+    DirectionalLight, Environment, Exposure, Grid, Light, LodSettings, MeshInstance,
+    MeshInstanceId, Outline, OutlineCommands, PointLight, Scene3d, Scene3dCommands,
+    SelectionOutline, Sky, SpotLight,
 };
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -406,9 +407,14 @@ fn famous_night(commands: &mut SceneCommands) -> Res<()> {
     Ok(())
 }
 
-/// Every level of detail of the teapot and of Suzanne as a mesh of its own, side by side from the
-/// finest on the left.
-fn levels(commands: &mut SceneCommands) -> Res<()> {
+/// Every level of detail of the teapot and of Suzanne side by side, from the finest on the left.
+/// With `fade`, the height of the picture, each object can change to the next level instead, when it
+/// gets the place that is returned.
+fn levels(
+    commands: &mut SceneCommands,
+    target: RenderTarget,
+    fade: Option<u32>,
+) -> Res<Vec<(MeshInstanceId, LargeTransform)>> {
     let clay = commands.add_material(MaterialDesc {
         base_color: LinearRgba::rgb(0.55, 0.6, 0.5),
         roughness: 0.6,
@@ -422,6 +428,7 @@ fn levels(commands: &mut SceneCommands) -> Res<()> {
     });
     let ground = commands.add_mesh(MeshData::plane(Vec2::splat(60.0))?);
     let _ = commands.spawn_mesh(MeshInstance::new(ground, clay, LargeTransform::IDENTITY));
+    let mut places = Vec::new();
     for (row, (name, levels)) in [
         ("teapot", models::teapot_levels()?),
         ("suzanne", models::suzanne_levels()?),
@@ -429,24 +436,69 @@ fn levels(commands: &mut SceneCommands) -> Res<()> {
     .into_iter()
     .enumerate()
     {
-        for (i, level) in levels.into_iter().enumerate() {
+        let mut coarser = levels.clone().into_iter().skip(1);
+        for (i, mut level) in levels.into_iter().enumerate() {
             models::check(name, &level)?;
-            let mesh = commands.add_mesh(level);
             let (x, y, z, material) = if row == 0 {
                 (i as f64 * 7.4 - 7.4, 0.0, 1.0, brass)
             } else {
                 (i as f64 * 5.0 - 7.5, 4.6, -2.0, clay)
             };
-            let place = LargeTransform::new(
+            let mut place = LargeTransform::new(
                 DVec3::new(x, y, z),
                 Quat::from_rotation_y(-0.4 * (1 - row) as f32),
                 Vec3::splat(1.0 + row as f32 * 0.6),
             );
             let object = (row * 10 + i + 31) as u64;
+            if let Some(height) = fade {
+                let Some(next) = coarser.next() else {
+                    continue;
+                };
+                let (lo, hi) = level.bounds();
+                let centre = place.transform_point3(((lo + hi) * 0.5).as_dvec3());
+                let camera = levels_camera(target);
+                let focal = camera.projection.matrix(1.0).y_axis.y * height as f32;
+                let size = (hi - lo).length() * 0.5 * place.scale.x * focal
+                    / centre.distance(camera.position) as f32;
+                level = level.with_lods(vec![MeshLod::new(next).below(size * 1.1)])?;
+            }
+            let last = place;
+            if fade.is_some() {
+                place.scale *= 1.3;
+            }
+            let mesh = commands.add_mesh(level);
+            let instance = MeshInstance::new(mesh, material, place).with_object(object);
+            places.push((commands.spawn_mesh(instance), last));
+        }
+    }
+    Ok(places)
+}
+
+/// Teapots and Suzannes further and further away, with their levels of detail.
+fn far(commands: &mut SceneCommands) -> Res<()> {
+    let mut spawn = |mesh, color, x, y: f64, first: f64, objects| {
+        let mesh = commands.add_mesh(mesh);
+        let material = commands.add_material(MaterialDesc::lit(color));
+        for i in 0..14 {
+            let away = first * 1.3f64.powi(i);
+            let place = LargeTransform::new(
+                DVec3::new(x * (away + 6.0), y, -away),
+                Quat::from_rotation_y(0.5 * (x as f32).signum()),
+                Vec3::ONE,
+            );
+            let object = objects + u64::from(i.unsigned_abs());
             let _ =
                 commands.spawn_mesh(MeshInstance::new(mesh, material, place).with_object(object));
         }
-    }
+    };
+    let brown = LinearRgba::rgb(0.6, 0.35, 0.2);
+    let gray = LinearRgba::rgb(0.5, 0.55, 0.6);
+    let teapot = models::with_levels(models::teapot_levels()?)?;
+    let suzanne = models::with_levels(models::suzanne_levels()?)?;
+    spawn(teapot, brown, -0.35, 0.0, 2.0, 1);
+    spawn(suzanne, gray, 0.35, 0.98, 2.0, 21);
+    let ground = MeshData::plane(Vec2::splat(400.0))?;
+    spawn(ground, LinearRgba::rgb(0.3, 0.32, 0.28), 0.0, 0.0, 0.0, 41);
     Ok(())
 }
 
@@ -486,6 +538,9 @@ struct Output<'a> {
     size: (u32, u32),
     /// Only scenes with this in their names.
     only: Option<&'a str>,
+    /// The scene is shown in the middle of a cross-fade of a second, which begins with the changes
+    /// of each frame, and the time stands still.
+    fade: bool,
 }
 
 impl Output<'_> {
@@ -513,7 +568,13 @@ fn scene(
         ..RendererDescriptor::default()
     };
     let mut renderer = Renderer::new(adapter, &desc, features())?;
-    renderer.apply_settings(out.gpu.settings())?;
+    let mut settings = out.gpu.settings();
+    if out.fade
+        && let Some(lod) = settings.get::<LodSettings>().copied()
+    {
+        settings.set(LodSettings { fade: 1.0, ..lod });
+    }
+    renderer.apply_settings(settings)?;
     let size = out.size;
     let surface = renderer.add_offscreen_surface(&SurfaceDesc {
         width: size.0,
@@ -525,6 +586,17 @@ fn scene(
     setup(&mut commands, target)?;
     renderer.apply(commands)?;
     let mut input = FrameInput::fixed(0, 1.0 / 60.0);
+    let mut delta = 1.0 / 60.0;
+    if out.fade {
+        renderer.render(pool, &input)?;
+        let mut commands = renderer.commands();
+        each(&mut commands);
+        renderer.apply(commands)?;
+        input = input.next(delta);
+        renderer.render(pool, &input)?;
+        input = input.next(0.5);
+        delta = 0.0;
+    }
     let mut picks = Vec::new();
     let mut saved = false;
     renderer.capture(ViewIndex(0))?;
@@ -560,7 +632,7 @@ fn scene(
             out.save(name, (image.width, image.height), "rgba16f", &image.pixels)?;
             saved = true;
         }
-        input = input.next(1.0 / 60.0);
+        input = input.next(delta);
     }
     if !saved {
         return Err(format!("{name}: no HDR image").into());
@@ -1002,6 +1074,7 @@ fn run(options: &Options) -> Res<()> {
         }),
         size: SIZE,
         only: options.only.as_deref(),
+        fade: false,
     };
     let nothing = |_: &mut SceneCommands| {};
 
@@ -1227,19 +1300,27 @@ fn run(options: &Options) -> Res<()> {
             nothing,
         )?;
     }
-    for (name, debug_view, night) in [
-        ("lod_levels", DebugView::None, false),
-        ("lod_levels_wire", DebugView::Wireframe, false),
-        ("lod_levels_night", DebugView::None, true),
+    for (name, debug_view, night, fade) in [
+        ("lod_levels", DebugView::None, false, false),
+        ("lod_levels_wire", DebugView::Wireframe, false, false),
+        ("lod_levels_night", DebugView::None, true, false),
+        ("lod_fade", DebugView::None, false, true),
+        ("lod_fade_night", DebugView::None, true, true),
+        ("lod_fade_ids", DebugView::ObjectIds, false, true),
+        ("lod_fade_view", DebugView::LodLevels, false, true),
+        ("lod_fade_wire", DebugView::Wireframe, false, true),
     ] {
+        out.fade = fade;
+        let height = out.size.1;
+        let places = std::cell::RefCell::new(Vec::new());
         scene(
             &adapter,
             &pool,
             &mut out,
             name,
-            false,
+            fade,
             |c, target| {
-                levels(c)?;
+                places.replace(levels(c, target, fade.then_some(height))?);
                 let camera = levels_camera(target);
                 let mut exposure = camera.exposure;
                 if night {
@@ -1252,6 +1333,37 @@ fn run(options: &Options) -> Res<()> {
                     debug_view,
                     exposure,
                     ..camera
+                });
+                Ok(())
+            },
+            |c| {
+                for (id, place) in places.borrow().iter().filter(|_| fade) {
+                    c.set_mesh_transform(*id, *place);
+                }
+            },
+        )?;
+    }
+    out.fade = false;
+    for (name, debug_view) in [
+        ("lod_far", DebugView::None),
+        ("lod_far_view", DebugView::LodLevels),
+        ("lod_far_wire", DebugView::Wireframe),
+    ] {
+        scene(
+            &adapter,
+            &pool,
+            &mut out,
+            name,
+            true,
+            |c, target| {
+                far(c)?;
+                let _ = c.spawn_light(Light::Directional(DirectionalLight::default()));
+                let _ = c.spawn_camera(Camera {
+                    position: DVec3::new(0.0, 5.0, 6.0),
+                    rotation: Quat::from_rotation_x(-0.2),
+                    background: Background::Sky,
+                    debug_view,
+                    ..Camera::new(target)
                 });
                 Ok(())
             },

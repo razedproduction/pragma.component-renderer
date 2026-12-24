@@ -92,6 +92,27 @@ impl CullCounts {
     }
 }
 
+/// The levels of detail that a frame's views drew (DECISIONS.md #93).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[non_exhaustive]
+pub struct LodCounts {
+    /// Drawn objects whose mesh has levels, by the level, the finest first. One that changes from
+    /// one level to another counts for the new one.
+    pub levels: [u32; crate::MeshData::MAX_LODS],
+    /// Those among them that are drawn with two levels, because they change.
+    pub fading: u32,
+}
+
+impl LodCounts {
+    /// Adds the counts of another view.
+    pub fn add(&mut self, other: &Self) {
+        for (level, more) in self.levels.iter_mut().zip(other.levels) {
+            *level = level.saturating_add(more);
+        }
+        self.fading = self.fading.saturating_add(other.fading);
+    }
+}
+
 /// The point and spot lights of a frame's views (DECISIONS.md #87).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[non_exhaustive]

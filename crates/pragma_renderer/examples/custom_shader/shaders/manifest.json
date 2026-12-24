@@ -25,7 +25,7 @@
     },
     {
       "name": "pragma::draw3d",
-      "sha256": "005f044639f9263736c9d581e2bc1d07d1ce53954e79ed3056e53ed0fca7db98"
+      "sha256": "0bcd7325b8a8e0f6dc4ba7bfba85c30de480051d7a13633199e543d95d41e893"
     },
     {
       "name": "pragma::view",
@@ -47,7 +47,7 @@
         "fragment fs"
       ],
       "file": "compiled/game.hologram.spv",
-      "sha256": "869d15fb16a942038a33daaade4334369c5c6ae9ee429766e03ed793293513fd"
+      "sha256": "7c80475990ce61ff25a4b2606cd340b8d56acf8857dd2dd87ba51e7cb0a3b7cb"
     },
     {
       "root": "game::hologram",
@@ -65,7 +65,7 @@
         "fragment fs"
       ],
       "file": "compiled/game.hologram-SCANLINES_1.spv",
-      "sha256": "77027b0105a8e3e208f80d70a8f978dd954ea626ec26d597a320b17dcc950f89"
+      "sha256": "09faec2e4eb68fa491070ee7f3c641cbd5d5dbfd79adb54273c649248f08dd08"
     }
   ]
 }

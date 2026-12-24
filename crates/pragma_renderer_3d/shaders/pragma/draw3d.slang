@@ -26,7 +26,8 @@ struct ObjectData
 };
 
 // The objects of the draws, by instance: the slot, and the row of the object's cell in the view's
-// table (DECISIONS.md #79).
+// table (DECISIONS.md #79). A slot has 128 bytes and a row 48, and no binding reaches 4 GiB: so the
+// highest bits of both words are free, and carry the level of detail (`Look` in `visibility.rs`).
 [[vk::binding(0, 3)]] StructuredBuffer<uint2> object_list;
 [[vk::binding(1, 3)]] StructuredBuffer<ObjectData> objects;
 // The frame's ring. Per view and cell: the rows of its rotation into the world, and in the last
@@ -35,13 +36,13 @@ struct ObjectData
 
 ObjectData object_data(uint instance)
 {
-    return objects[object_list[instance].x];
+    return objects[object_list[instance].x & 0x1ffffffu];
 }
 
 // Where the rows of the instance's cell start in `frame_data`.
 uint cell_row(uint instance)
 {
-    return view.cell_table + 3u * object_list[instance].y;
+    return view.cell_table + 3u * (object_list[instance].y & 0xfffffffu);
 }
 
 // Turns a direction from the cell at `row` into the world's orientation.
@@ -79,6 +80,36 @@ public uint object_id(ObjectRef o)
 public uint object_material(ObjectRef o)
 {
     return o.refs.y;
+}
+
+/// Which level of detail an instance is drawn with, and how far it is faded in or out: for
+/// `faded_out` and `detail_level`. Pass it to the fragments as `nointerpolation`.
+public uint object_detail(uint instance)
+{
+    uint2 item = object_list[instance];
+    return (item.y >> 28u) << 7u | item.x >> 25u;
+}
+
+/// Whether the pixel belongs to the other one of the two levels that an object is drawn with while
+/// it changes from one to the other (DECISIONS.md #95): `discard` it. Every pixel belongs to exactly
+/// one of the two, so all passes that draw an object have to ask.
+public bool faded_out(uint detail, float2 pixel)
+{
+    // A Bayer matrix of 8 by 8: the bits of x ^ y and y, the lowest first.
+    uint2 p = uint2(pixel) & 7u;
+    uint q = p.x ^ p.y;
+    uint order = (q & 1u) << 5u | (p.y & 1u) << 4u | (q & 2u) << 2u | (p.y & 2u) << 1u
+        | (q & 4u) >> 1u | (p.y & 4u) >> 2u;
+    // The new level has the pixels below the step, the old one the rest.
+    uint step = detail & 63u;
+    bool old = (detail & 64u) != 0u;
+    return step != 0u && (order < step) == old;
+}
+
+/// The level of detail, 0 for the finest; -1 for a mesh without levels.
+public int detail_level(uint detail)
+{
+    return (detail & 1024u) != 0u ? int(detail >> 7u & 7u) : -1;
 }
 
 /// The camera-relative position of a point in the mesh's space, as the vertex input has it. Pass

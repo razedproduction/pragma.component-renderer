@@ -7,7 +7,7 @@
 use std::error::Error;
 
 use pragma_renderer::core::RenderSettings;
-use pragma_renderer::d3::{CullSettings, DepthPrepass};
+use pragma_renderer::d3::{CullSettings, DepthPrepass, LodSettings};
 use pragma_renderer::pragma_rhi::{
     Adapter, Backend, Backends, DeviceType, Instance, InstanceDescriptor, Provider, ProviderError,
 };
@@ -50,6 +50,10 @@ impl Choice {
         }
         settings.set(culling);
         settings.set(self.prepass);
+        settings.set(LodSettings {
+            forced: (!self.lod).then_some(0),
+            ..LodSettings::default()
+        });
         settings
     }
 

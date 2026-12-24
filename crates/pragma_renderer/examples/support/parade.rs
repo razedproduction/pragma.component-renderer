@@ -18,12 +18,6 @@ type Res<T> = Result<T, Box<dyn Error>>;
 
 const COLUMNS: u32 = 60;
 
-/// The mesh of a model with its levels from fine to coarse.
-fn with_levels(levels: Vec<MeshData>) -> Res<MeshData> {
-    let mut levels = levels.into_iter();
-    levels.next().ok_or_else(|| "no levels".into())
-}
-
 pub fn measure(setup: &Setup) -> Res<()> {
     let (mut budget, mut renderer) = setup.start("parade")?;
     let surface = renderer.add_offscreen_surface(&setup.surface())?;
@@ -31,11 +25,11 @@ pub fn measure(setup: &Setup) -> Res<()> {
     // Each with its height above the ground.
     let models = [
         (
-            commands.add_mesh(with_levels(models::teapot_levels()?)?),
+            commands.add_mesh(models::with_levels(models::teapot_levels()?)?),
             0.0,
         ),
         (
-            commands.add_mesh(with_levels(models::suzanne_levels()?)?),
+            commands.add_mesh(models::with_levels(models::suzanne_levels()?)?),
             0.98,
         ),
     ];

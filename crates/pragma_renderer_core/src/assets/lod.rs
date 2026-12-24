@@ -171,6 +171,14 @@ pub struct GpuMeshLod {
     pub below: f32,
 }
 
+impl GpuMeshLod {
+    /// Its indices in the index page.
+    #[must_use]
+    pub const fn index_range(&self) -> std::ops::Range<u32> {
+        self.first_index..self.first_index.saturating_add(self.index_count)
+    }
+}
+
 /// The coarser levels of a mesh on the GPU.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(super) struct GpuLods {

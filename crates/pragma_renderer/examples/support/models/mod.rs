@@ -5,7 +5,7 @@
 
 use std::error::Error;
 
-use pragma_renderer::core::MeshData;
+use pragma_renderer::core::{MeshData, MeshLod};
 use pragma_renderer::pragma_math::{Vec2, Vec3};
 
 mod simplify;
@@ -313,6 +313,13 @@ pub fn suzanne_levels() -> Result<Vec<MeshData>, Box<dyn Error>> {
     }
     levels.insert(0, full);
     Ok(levels)
+}
+
+/// The mesh of a model with its levels from fine to coarse, at the sizes that the renderer proposes.
+pub fn with_levels(levels: Vec<MeshData>) -> Result<MeshData, Box<dyn Error>> {
+    let mut levels = levels.into_iter();
+    let finest = levels.next().ok_or("no levels")?;
+    Ok(finest.with_lods(levels.map(MeshLod::new).collect())?)
 }
 
 /// What would make a picture wrong: a face against the normals of its corners, or a normal that is

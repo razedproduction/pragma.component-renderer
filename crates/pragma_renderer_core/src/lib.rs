@@ -96,7 +96,9 @@ pub use assets::{
 };
 pub use color::LinearRgba;
 pub use commands::SceneCommands;
-pub use cull::{CullCounts, FrameVolume, LightCounts, LocalVolume, RenderLayers, ViewVolume};
+pub use cull::{
+    CullCounts, FrameVolume, LightCounts, LocalVolume, LodCounts, RenderLayers, ViewVolume,
+};
 pub use draw_state::DrawState;
 pub use error::RenderError;
 pub use feature::{

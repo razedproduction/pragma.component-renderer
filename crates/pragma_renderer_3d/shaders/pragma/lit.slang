@@ -1,4 +1,9 @@
-// The lit opaque pass and the diagnostic views that share its vertex stage.
+// The lit opaque pass and the diagnostic views that share its vertex stage. The variant FADE is for
+// objects between two levels of detail: `discard` costs early depth tests, and the pixel is a read
+// more, so the others do not pay for them (DECISIONS.md #95).
+#ifndef FADE
+#define FADE 0
+#endif
 import pragma.draw3d;
 import pragma.lights;
 import pragma.scene3d;
@@ -12,6 +17,9 @@ struct Varyings
     float3 position : POSITION;
     float3 normal : NORMAL;
     float2 uv : TEXCOORD;
+#if FADE
+    nointerpolation uint detail : DETAIL;
+#endif
     ObjectRef object : OBJECT;
 };
 
@@ -29,6 +37,9 @@ VertexOut project(uint instance, float3 position, float3 normal, float2 uv)
     o.clip = clip_position(o.v.position);
     o.v.normal = object_normal(instance, normal);
     o.v.uv = uv;
+#if FADE
+    o.v.detail = object_detail(instance);
+#endif
     o.v.object = object_ref(instance);
     return o;
 }
@@ -86,18 +97,6 @@ VertexOut vs_skin_wide(
     return project_skinned(instance, position, vertex_normal(normal), uv, joints, weights);
 }
 
-[shader("fragment")]
-float4 normals(Varyings i) : SV_Target0
-{
-    return float4(display_referred(normalize(i.normal) * 0.5 + 0.5), 1.0);
-}
-
-[shader("fragment")]
-float4 overdraw(Varyings i) : SV_Target0
-{
-    return float4(display_referred(float3(0.125)), 1.0);
-}
-
 // What the camera gets without the point and spot lights: of the sun, the sky and the material.
 float3 far_light(Surface s, Material m)
 {
@@ -136,6 +135,82 @@ float4 shade_with_lights(Varyings i, float4 pixel)
     // The largest number of the target: next to a lamp there is more light.
     return float4(min(color, 65504.0), 1.0);
 }
+
+#if FADE
+
+// The entries of the other variant, for the pixels that are this level's.
+[shader("fragment")]
+float4 fs(float4 pixel : SV_Position, Varyings i) : SV_Target0
+{
+    if (faded_out(i.detail, pixel.xy))
+    {
+        discard;
+    }
+    return shade(i);
+}
+
+struct IdsOut
+{
+    float4 color : SV_Target0;
+    uint object : SV_Target1;
+};
+
+[shader("fragment")]
+IdsOut fs_ids(float4 pixel : SV_Position, Varyings i)
+{
+    if (faded_out(i.detail, pixel.xy))
+    {
+        discard;
+    }
+    IdsOut o;
+    o.color = shade(i);
+    o.object = object_id(i.object);
+    return o;
+}
+
+[shader("fragment")]
+float4 fs_lights(float4 pixel : SV_Position, Varyings i) : SV_Target0
+{
+    if (faded_out(i.detail, pixel.xy))
+    {
+        discard;
+    }
+    return shade_with_lights(i, pixel);
+}
+
+[shader("fragment")]
+IdsOut fs_lights_ids(float4 pixel : SV_Position, Varyings i)
+{
+    if (faded_out(i.detail, pixel.xy))
+    {
+        discard;
+    }
+    IdsOut o;
+    o.color = shade_with_lights(i, pixel);
+    o.object = object_id(i.object);
+    return o;
+}
+
+// The level of detail in the colors of `DebugView::LodLevels`. For all objects, whether they fade or not.
+[shader("fragment")]
+float4 lod_levels(float4 pixel : SV_Position, Varyings i) : SV_Target0
+{
+    if (faded_out(i.detail, pixel.xy))
+    {
+        discard;
+    }
+    static const float3 COLORS[8] = {
+        float3(0.1, 0.8, 0.2), float3(0.9, 0.85, 0.1), float3(1.0, 0.45, 0.05),
+        float3(0.9, 0.1, 0.1), float3(0.9, 0.15, 0.7), float3(0.5, 0.2, 0.9),
+        float3(0.15, 0.3, 1.0), float3(0.1, 0.8, 0.95),
+    };
+    int level = detail_level(i.detail);
+    float3 color = level < 0 ? float3(0.35) : COLORS[level];
+    // Enough of the shape to know the objects.
+    return float4(display_referred(color * (0.7 + 0.3 * normalize(i.normal).y)), 1.0);
+}
+
+#else
 
 [shader("fragment")]
 float4 fs(Varyings i) : SV_Target0
@@ -185,3 +260,17 @@ float4 lights_per_cluster(float4 pixel : SV_Position, Varyings i) : SV_Target0
     color = count != 0u && cluster_is_full(count) ? float3(1.0) : color;
     return float4(display_referred(color), 1.0);
 }
+
+[shader("fragment")]
+float4 normals(Varyings i) : SV_Target0
+{
+    return float4(display_referred(normalize(i.normal) * 0.5 + 0.5), 1.0);
+}
+
+[shader("fragment")]
+float4 overdraw(Varyings i) : SV_Target0
+{
+    return float4(display_referred(float3(0.125)), 1.0);
+}
+
+#endif

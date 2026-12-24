@@ -198,6 +198,12 @@ pub(crate) fn frame_box(
     }
 }
 
+/// The radius of the sphere around the corners of a box in the space of the mesh. It does not depend
+/// on the rotation.
+pub(crate) fn sphere(transform: &LargeTransform, (lo, hi): (Vec3, Vec3)) -> f32 {
+    ((hi - lo) * 0.5 * transform.scale).length()
+}
+
 /// The box around a skinned mesh in the pose of `palette`, in the mesh's space. A vertex is the
 /// weighted mean of its places by each of its joints, and `joints` has the bounds of the vertices
 /// that each joint moves.

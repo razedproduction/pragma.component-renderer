@@ -27,8 +27,8 @@ ShaderPackage::new(
             "pragma::depth",
             &[],
             &[
-                ("pragma::depth", 0x195f_6d6f_11ab_9164),
-                ("pragma::draw3d", 0x5ecf_7675_2d3f_c500),
+                ("pragma::depth", 0x3bf3_50d9_8970_b2a1),
+                ("pragma::draw3d", 0xba83_2cb0_05a4_cb4e),
                 ("pragma::view", 0x1260_18a1_21e5_8f8f),
             ],
             include_bytes!("compiled/pragma.depth.spv"),
@@ -47,9 +47,9 @@ ShaderPackage::new(
             "pragma::lit",
             &[],
             &[
-                ("pragma::draw3d", 0x5ecf_7675_2d3f_c500),
+                ("pragma::draw3d", 0xba83_2cb0_05a4_cb4e),
                 ("pragma::lights", 0xff1f_a587_6df4_4cdf),
-                ("pragma::lit", 0x3afc_31ce_9d0e_d58f),
+                ("pragma::lit", 0x0681_cc92_ad3a_c455),
                 ("pragma::scene3d", 0xce55_525b_8f9a_278e),
                 ("pragma::view", 0x1260_18a1_21e5_8f8f),
             ],
@@ -90,11 +90,33 @@ ShaderPackage::new(
             "pragma::wire",
             &[],
             &[
-                ("pragma::draw3d", 0x5ecf_7675_2d3f_c500),
+                ("pragma::draw3d", 0xba83_2cb0_05a4_cb4e),
                 ("pragma::view", 0x1260_18a1_21e5_8f8f),
                 ("pragma::wire", 0x1284_6b67_a06b_6009),
             ],
             include_bytes!("compiled/pragma.wire.spv"),
+        ),
+        ShaderPackage::variant(
+            "pragma::lit",
+            &[("FADE", ShaderPackage::flag(true))],
+            &[
+                ("pragma::draw3d", 0xba83_2cb0_05a4_cb4e),
+                ("pragma::lights", 0xff1f_a587_6df4_4cdf),
+                ("pragma::lit", 0x0681_cc92_ad3a_c455),
+                ("pragma::scene3d", 0xce55_525b_8f9a_278e),
+                ("pragma::view", 0x1260_18a1_21e5_8f8f),
+            ],
+            include_bytes!("compiled/pragma.lit-FADE_1.spv"),
+        ),
+        ShaderPackage::variant(
+            "pragma::depth",
+            &[("FADE", ShaderPackage::flag(true))],
+            &[
+                ("pragma::depth", 0x3bf3_50d9_8970_b2a1),
+                ("pragma::draw3d", 0xba83_2cb0_05a4_cb4e),
+                ("pragma::view", 0x1260_18a1_21e5_8f8f),
+            ],
+            include_bytes!("compiled/pragma.depth-FADE_1.spv"),
         ),
     ],
 )

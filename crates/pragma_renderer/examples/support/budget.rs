@@ -264,6 +264,10 @@ impl Budget {
                 c.culling.frustum
             );
             println!(
+                "{name:12} levels of detail: {:?} objects, {} between two, {} triangles saved",
+                c.lods.levels, c.lods.fading, c.lod_triangles_saved
+            );
+            println!(
                 "{name:12} lights: {} in view, {} in clusters, at most {} in one, {} left out",
                 c.lights.visible, c.lights.listed, c.lights.most, c.lights.overflow
             );
