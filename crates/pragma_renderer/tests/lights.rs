@@ -806,6 +806,74 @@ fn more_lights_than_there_is_room_for() {
     }
 }
 
+/// A light that stops to shine, in whatever way, makes room for one that waits, in the same frame.
+#[test]
+fn a_light_that_goes_lets_a_waiting_one_in() {
+    let desc = RendererDescriptor::default();
+    for adapter in adapters() {
+        let needs =
+            DeviceRequirements::renderer(&adapter, &desc, BindingBudget::default()).unwrap();
+        let mut limits = needs.limits;
+        limits.max_storage_buffer_binding_size = 64 << 10;
+        let device = DeviceRequirements::new(limits, needs.features)
+            .request(&adapter, &desc)
+            .unwrap();
+        let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene3d::new())];
+        let renderer =
+            Renderer::from_device(device, &desc, features, BindingBudget::default()).unwrap();
+        let mut stage = Stage::with(renderer, 1, LightSettings::default());
+        let camera = stage.camera();
+        // Few reach a cluster, so that the lists fit.
+        let lamp = |i: usize, lumens: f32| {
+            Light::Point(PointLight {
+                position: DVec3::new((i % 24) as f64 - 11.5, (i / 24) as f64 - 11.0, -30.0),
+                range: 0.1,
+                lumens,
+                ..PointLight::default()
+            })
+        };
+        // Room for 512: the last three wait.
+        let ids: Vec<_> = stage.apply(|c| {
+            let _ = c.spawn_camera(camera);
+            (0..515).map(|i| c.spawn_light(lamp(i, 800.0))).collect()
+        });
+        let seen = |report: &FrameReport| {
+            let waiting: u32 = skipped(report).iter().map(|(_, count)| count).sum();
+            (report.counters.lights.visible, waiting)
+        };
+        let set = |stage: &mut Stage, i: usize, lumens: f32| {
+            stage.apply(|c| c.update_light(ids[i], lamp(i, lumens)));
+        };
+        assert_eq!(seen(&stage.frame()), (512, 3));
+        for _ in 0..4 {
+            stage.frame();
+        }
+        let full = stage.frame().counters.upload_bytes;
+
+        set(&mut stage, 7, 0.0);
+        assert_eq!(seen(&stage.frame()), (512, 2));
+        // It shines again, and waits.
+        set(&mut stage, 7, 800.0);
+        assert_eq!(seen(&stage.frame()), (512, 3));
+        // Those that wait are written before and after the one that goes.
+        set(&mut stage, 400, 0.0);
+        assert_eq!(seen(&stage.frame()), (512, 2));
+        // Refused where it stood: it counts with those that wait.
+        set(&mut stage, 401, f32::NAN);
+        assert_eq!(seen(&stage.frame()), (512, 2));
+        stage.apply(|c| c.despawn_light(ids[402]));
+        assert_eq!(seen(&stage.frame()), (512, 1));
+
+        // Nothing changed: nothing is written again. Every frame slot has its own ring.
+        for _ in 0..4 {
+            stage.frame();
+        }
+        let still = stage.frame();
+        assert_eq!(seen(&still), (512, 1));
+        assert!(still.counters.upload_bytes <= full);
+    }
+}
+
 /// A device with the least of everything: views whose lists of lights do not fit stay dark, the rest
 /// of the frame is complete.
 #[test]

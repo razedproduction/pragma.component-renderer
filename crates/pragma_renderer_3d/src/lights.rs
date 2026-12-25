@@ -326,45 +326,15 @@ impl Lights {
                 }
             }
         }
-        // Slots do not depend on the order of the commands.
-        self.dirty.sort_unstable();
-        for id in self.dirty.drain(..) {
-            let Some(entry) = self.entries.get_mut(id) else {
-                continue;
-            };
-            entry.dirty = false;
-            let before = u32::from(entry.refusal.take().is_some());
-            let cutoff = settings.light_cutoff;
-            let shine = match &entry.light {
-                Light::Directional(_) => None,
-                Light::Point(light) => Some(Shine::point(light, cutoff)),
-                Light::Spot(light) => Some(Shine::spot(light, cutoff)),
-            };
-            let placed = match shine {
-                Some(Ok(shine)) if shine.reach > 0.0 => put(cx, id, entry, &shine).map(Some),
-                Some(Err(error)) => Err(error),
-                _ => Ok(None),
-            };
-            let placed = placed.unwrap_or_else(|error| {
-                entry.refusal = Some(error);
-                None
-            });
-            self.refused = self
-                .refused
-                .saturating_sub(before)
-                .saturating_add(u32::from(entry.refusal.is_some()));
-            if placed.is_none() {
-                release(cx, entry);
+        // One that shone and gave a place back made room: those that found none try again. They have
+        // no place to give, so once is enough.
+        if self.write_changed(cx, settings.light_cutoff) && self.refused > 0 {
+            for (id, entry) in self.entries.iter_mut() {
+                if entry.refusal.is_some() && !std::mem::replace(&mut entry.dirty, true) {
+                    self.dirty.push(id);
+                }
             }
-            let old = std::mem::replace(&mut entry.placed, placed);
-            if old == placed {
-                continue;
-            }
-            self.revision = self.revision.wrapping_add(1);
-            match (old, placed, self.placed.get_mut(entry.at as usize)) {
-                (Some(old), Some(new), Some(place)) if new.order() == old.order() => *place = new,
-                _ => self.stale = true,
-            }
+            self.write_changed(cx, settings.light_cutoff);
         }
         // The slots given back here are no reason to look again.
         self.seen = Some(Seen {
@@ -388,6 +358,54 @@ impl Lights {
         {
             cx.skipped("light", self.refused, error);
         }
+    }
+
+    /// Writes the lights in `dirty`, or takes them out. Returns whether one that shone gave a slot
+    /// or a cell back.
+    fn write_changed(&mut self, cx: &mut PrepareContext<'_>, cutoff: f32) -> bool {
+        let mut freed = false;
+        // Slots do not depend on the order of the commands.
+        self.dirty.sort_unstable();
+        for id in self.dirty.drain(..) {
+            let Some(entry) = self.entries.get_mut(id) else {
+                continue;
+            };
+            entry.dirty = false;
+            let before = u32::from(entry.refusal.take().is_some());
+            let vacancies = cx.vacancies();
+            let shine = match &entry.light {
+                Light::Directional(_) => None,
+                Light::Point(light) => Some(Shine::point(light, cutoff)),
+                Light::Spot(light) => Some(Shine::spot(light, cutoff)),
+            };
+            let placed = match shine {
+                Some(Ok(shine)) if shine.reach > 0.0 => put(cx, id, entry, &shine).map(Some),
+                Some(Err(error)) => Err(error),
+                _ => Ok(None),
+            };
+            let placed = placed.unwrap_or_else(|error| {
+                entry.refusal = Some(error);
+                None
+            });
+            self.refused = self
+                .refused
+                .saturating_sub(before)
+                .saturating_add(u32::from(entry.refusal.is_some()));
+            if placed.is_none() {
+                release(cx, entry);
+            }
+            let old = std::mem::replace(&mut entry.placed, placed);
+            freed |= old.is_some() && cx.vacancies() != vacancies;
+            if old == placed {
+                continue;
+            }
+            self.revision = self.revision.wrapping_add(1);
+            match (old, placed, self.placed.get_mut(entry.at as usize)) {
+                (Some(old), Some(new), Some(place)) if new.order() == old.order() => *place = new,
+                _ => self.stale = true,
+            }
+        }
+        freed
     }
 
     /// Finds the lights of each view, one of `queries` for each, and their clusters.
