@@ -306,6 +306,7 @@ commands.remove_material_type(flat);
   way, and the last error. An error is also one warning in the frame that finds it.
 - **Errors in Slang** come one by one: `MaterialTypeError::messages` has severity, code, file, line and column. A generator that writes `#line 1 "node:12"`
   before the text of a node gets `node:12` back as the file, with the line in that node.
+- **SPIR-V and Slang text** need `.with_two_sides()` and `.with_maps()` on the program where the shader has them, as `MaterialType` does.
 - **SPIR-V from files:** store `SCENE_DATA_VERSION` next to it and give it to `from_spirv`, which refuses another one. `Plain` and `Fade` are
   needed, `Inputs` and `FadeInputs` as well in a scene with lighting inputs. The device validates the words, and what does not fit is an error; a shader
   that is valid and wrong draws something wrong. SPIR-V of strangers cannot make the renderer panic, but a valid endless loop can still

@@ -10,6 +10,7 @@
 //! frame waits for any of it: the slowest `render()` on the way is printed. With `--slangc` it also changes
 //! the type by Slang text, as an editor would, once with a mistake in it. The program fails when a step does
 //! not show, or when the way back does not give the same picture. `--size WIDTHxHEIGHT` is 1920x1080.
+//! `--rounds N` then replaces a type N times, each time by another program, to look at the memory of the process.
 #![allow(clippy::arithmetic_side_effects)]
 
 use std::path::PathBuf;
@@ -20,17 +21,18 @@ use gallery::adapter::Choice;
 use gallery::{Res, differing, models, pool};
 use pragma_renderer::core::{
     FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc, MaterialId,
-    MeshData, PipelineKey, RenderTarget, Renderer, RendererDescriptor, SceneCommands, SurfaceDesc,
-    SurfaceId,
+    MeshData, PipelineKey, RenderTarget, Renderer, RendererDescriptor, SceneCommands, ShaderDef,
+    ShaderLibrary, SurfaceDesc, SurfaceId,
 };
 use pragma_renderer::d3::{
     Background, Camera, DirectionalLight, Environment, Exposure, Light, MaterialProgram,
-    MaterialTypeId, MaterialTypeStates, MeshInstance, PointLight, Scene3d, Scene3dCommands, Sky,
+    MaterialTypeId, MaterialTypeStates, MaterialVariant, MeshInstance, PointLight,
+    SCENE_DATA_VERSION, Scene3d, Scene3dCommands, Sky,
 };
 use pragma_renderer::pragma_math::{DVec3, Quat, Vec2, Vec3};
-use pragma_renderer::pragma_rhi::Backend;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::ThreadPool;
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
+use pragma_renderer::pragma_rhi::{Backend, ResourceKind};
 use soft_materials::{Soft, SoftTypes};
 
 struct Options {
@@ -38,6 +40,7 @@ struct Options {
     size: (u32, u32),
     out: Option<PathBuf>,
     slangc: Option<PathBuf>,
+    rounds: u32,
 }
 
 fn options() -> Res<Options> {
@@ -46,6 +49,7 @@ fn options() -> Res<Options> {
         size: (1920, 1080),
         out: None,
         slangc: None,
+        rounds: 0,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -56,6 +60,7 @@ fn options() -> Res<Options> {
         match arg.as_str() {
             "--out" => options.out = Some(value.into()),
             "--slangc" => options.slangc = Some(value.into()),
+            "--rounds" => options.rounds = value.parse()?,
             "--size" => {
                 let (w, h) = value.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
                 options.size = (w.parse()?, h.parse()?);
@@ -382,6 +387,7 @@ fn run(options: &Options) -> Res<()> {
     show.settle("and back", &[types.solid])?;
     let back = show.picture("back")?;
     show.check("back", &soft, &back, true)?;
+    rounds(&mut show, options.rounds, types.solid)?;
 
     show.apply(|commands| {
         commands.remove_material_type(types.solid);
@@ -391,6 +397,51 @@ fn run(options: &Options) -> Res<()> {
     let gone = show.picture("removed")?;
     show.check("removed", &hard, &gone, true)?;
     show.renderer.wait_idle()?;
+    Ok(())
+}
+
+/// Replaces `id` again and again. Equal programs would share their pipelines, so each says that another tool made it.
+fn rounds(show: &mut Show, count: u32, id: MaterialTypeId) -> Res<()> {
+    let mut library = ShaderLibrary::new();
+    library.add_package(&pragma_renderer::d3::SHADERS)?;
+    library.add_package(&soft_materials::SHADERS)?;
+    let mut plain = library.code("soft::solid", &[])?.words().to_vec();
+    let fading = [("FADE", ShaderDef::Bool(true))];
+    let mut fade = library.code("soft::solid", &fading)?.words().to_vec();
+    let mut start = Instant::now();
+    for round in 1..=count {
+        for words in [&mut plain, &mut fade] {
+            *words.get_mut(2).ok_or("not SPIR-V")? = round;
+        }
+        let variants = [
+            (MaterialVariant::Plain, &plain[..]),
+            (MaterialVariant::Fade, &fade),
+        ];
+        let program =
+            MaterialProgram::from_spirv("round", SCENE_DATA_VERSION, &variants)?.with_maps();
+        show.apply(|commands| {
+            commands.replace_material_type(id, program);
+            Ok(())
+        })?;
+        loop {
+            show.frame()?;
+            let states = show.renderer.frame_data::<MaterialTypeStates>();
+            let state = states.and_then(|states| states.get(id));
+            let state = state.ok_or("the type is gone")?;
+            if let Some(error) = &state.error {
+                return Err(error.to_string().into());
+            }
+            if !state.compiling && !state.waiting {
+                break;
+            }
+        }
+        if round % 100 == 0 {
+            let live = show.renderer.device().live(ResourceKind::RenderPipeline);
+            let ms = start.elapsed().as_secs_f64() * 10.0;
+            println!("{round} programs, {ms:.1} ms for each, {live} pipelines live");
+            start = Instant::now();
+        }
+    }
     Ok(())
 }
 
