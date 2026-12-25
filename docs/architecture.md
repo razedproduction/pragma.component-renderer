@@ -360,7 +360,20 @@ drawn together (DECISIONS #75).
 `Scene3d::add_material_type`. A material gets a type and eight rows of parameters with `set_material_shading`; the
 rows live in a slot of the resident objects. Pipelines are registered cold and compiled by `prewarm`; until they are
 there, the objects are drawn with the built-in shader. Two-sided is a property of the type. Alpha test,
-blending, moved vertices and more textures come with M5.
+blending and moved vertices come with M5.
+
+**Maps** (M3f, DECISIONS #115 to #121). `MaterialDesc` has the textures of glTF 2.0: base color, normal, metallic
+and roughness (B and G), occlusion (R, for the ambient light only) and emission, each times its number, with one sampler for all of
+them. A type `with_maps` gets the same and two textures of its own.
+
+- **A second shader**, `pragma::lit_maps`, has them. A material without maps has the shader, pipelines and bind group of
+  before. With maps, bits in the material say which it has, and the shader reads only those; there is no variant for each
+  combination. Its pipelines are made in the frame that first draws such a material, or before by `prewarm`.
+- **Tangents** come from the vertices if the mesh has them, else from the derivatives of place and coordinates in each pixel.
+  Both give the same normals for mirrored coordinates, skins, any scale and spatial frames.
+- **Far away** the mean of several normals is shorter than 1, and what is missing makes the surface rougher, so highlights
+  neither sparkle nor become mirrors. That needs the third channel of a normal map; two channels are enough for the normal itself.
+- **What is missing** or has a format that a slot cannot use is neutral, with a warning in each frame.
 
 ### 6.4a PBR quality tiers (DECISIONS #19)
 
@@ -718,7 +731,8 @@ input (§3.1).
 - **Bind group frequencies** (DECISIONS #17), the convention every built-in and custom shader
   follows, so features compose: group 0 — frame and view (matrices, time, viewport, cluster
   parameters); group 1 — pass / feature (lights, cluster lists, shadow maps, environment);
-  group 2 — material: the type's buffer and one texture set (DECISIONS #75); group 3 — draw
+  group 2 — material: the type's buffer and one texture set (DECISIONS #75), in a small layout for materials without maps and
+  a larger one for those with maps (#117); group 3 — draw
   (DECISIONS #74, #79): 0 the draw's list of object slots and cell rows, by `first_instance`,
   1 the resident objects, 2 the ring as tables (cells per view, joint palettes). Four groups is
   WebGPU's default limit.

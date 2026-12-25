@@ -109,6 +109,7 @@ more fields.
 | `pragma.lights` | 3d | `Surface`, `lit_surface`, `direct_light`, `LocalLights`, `lights_at`, `LocalLight`, `local_light`, `local_lights`, `cluster_is_full`, `ViewLight`, `view_light`, `view_light_count` |
 | `pragma.shading` | 3d | `surface_color`, `shade_surface`, `far_light`, `has_sun`, `sun_light`, `ambient_light`, `ambient_radiance` |
 | `pragma.material` | 3d | `IMaterialShader`, `ShadingPoint`; with it all modules a material type needs |
+| `pragma.maps` | 3d | `type_texture_0`, `type_texture_1`; for roots with `MATERIAL_MAPS` as 1 |
 | `pragma.materials` | 3d | `load_material`, `MaterialParameters`, `material_parameters` |
 | `pragma.vertices` | 3d | `pull_position` |
 | `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `ObjectBox`, `object_box`, `MeshLayout`, `mesh_layout`, `table_row`, `object_detail`, `faded_out`, `detail_level` |
@@ -120,7 +121,8 @@ All light in these modules is in **scene units**: nits, lux or candela times `vi
 reach that data through its functions, and Rust code through `DrawObject`. A later change of the
 layout changes these functions, and shaders compile again as they are.
 
-`LightData`, `CellPlace`, `SlotRows` and the functions around them in `pragma.draw3d`, `shading_point` in `pragma.material`, and the `light_` members of
+`LightData`, `CellPlace`, `SlotRows` and the functions around them in `pragma.draw3d`, `shading_point` and `shading_point_with` in `pragma.material`,
+`MapFrame`, `map_frame`, `map_frame_skinned`, `mapped_point` and `world_normal` in `pragma.maps`, `MaterialMaps`, `material_maps` and `sample_map` in `pragma.materials`, and the `light_` members of
 `Scene`, are public for the renderer's own modules only and may change in any version.
 
 What each module binds, so that a shader of yours knows what is free:
@@ -129,7 +131,7 @@ What each module binds, so that a shader of yours knows what is free:
 |---|---|---|
 | 0 | `pragma.view` | no |
 | 1 | `pragma.scene3d`; with `INPUTS`, `pragma.shading` | if you import neither |
-| 2 | `pragma.materials`, `pragma.vertices` | if you import neither |
+| 2 | `pragma.materials` (0 to 2), `pragma.vertices` (3, 4), `pragma.maps` (5 to 10) | if you import neither |
 | 3 | `pragma.draw3d` | if you do not import it |
 
 While an object changes from one level of detail to the other, the scene's lists have it twice. A shader

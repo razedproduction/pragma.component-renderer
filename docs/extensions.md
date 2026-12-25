@@ -220,6 +220,7 @@ shading.parameters[0] = [1.0, 0.5, 0.2, 0.0];
 commands.set_material_shading(material, Some(shading));
 ```
 
+- **Maps** and two textures of the type's own: [below](#maps-and-textures-of-a-type).
 - **Parameters** are eight rows of four floats. Color, texture, metal, roughness and emission stay those of the
   `MaterialDesc`. Changing a parameter uploads 128 bytes and touches no object.
 - **Without room** for its parameters on the device a material keeps the built-in look, each frame says so in its warnings,
@@ -231,7 +232,49 @@ commands.set_material_shading(material, Some(shading));
   nothing is missing. A type has 32 of them, and 64 in a scene with lighting inputs; they are compiled off the frame thread.
 - A type whose shader is missing or stale is drawn as the built-in one, and each frame says so in its warnings.
 
-Not possible yet: alpha test, blending, moving vertices, more textures than the material's one (M5).
+Not possible yet: alpha test, blending, moving vertices (M5).
+
+### Maps and textures of a type
+
+A type gets the normal, roughness, metallic, occlusion and emission maps of its materials, and two textures of its own, when
+both sides say so: `MaterialType::new(..).with_maps()` in Rust, and in the shader
+
+```hlsl
+#define MATERIAL_MAPS 1
+import pragma.maps;
+
+struct Cloth : IMaterialShader
+{
+    static float3 shade<let LIGHTS : bool>(ShadingPoint p)
+    {
+        // Outside of branches: it samples with derivatives.
+        float thickness = type_texture_0(p.uv).r;
+        ...
+    }
+};
+#define MATERIAL Cloth
+#include "pragma/material_entries.slang"
+```
+
+`samples/toon_material/shaders/toon/cloth.slang` is a whole one. What the shader finds in `ShadingPoint`:
+
+- `p.normal()` has the normal map in it, in the world and on the side that is seen; `p.mesh_normal()` is without it.
+- `p.material` has roughness, metallic and emission times their maps. The roughness has the bumps in it that are smaller than
+  a pixel (DECISIONS #119), so use it as it is.
+- `p.occlusion` is for ambient light only: multiply `ambient_radiance` with it, or give it to `far_light`. It is 1 in a type
+  without maps.
+
+```rust,ignore
+let cloth = scene.add_material_type(MaterialType::new(&SHADERS, "my::cloth").with_maps());
+let mut shading = MaterialShading::new(cloth);
+shading.textures = [Some(thickness), None];
+```
+
+- `type_texture_0` and `type_texture_1` take any format, and are white where there is no texture. They use the sampler of the material
+  (`MaterialDesc::sampler`), as its maps do.
+- `SceneCommands::replace_texture` and the other commands for textures work as with maps: no object and no shading has to be set again.
+- A type without `with_maps` ignores maps and `textures`, and its pipelines and bind groups stay the small ones.
+- `DebugView::Normals` shows the normal map on types with one side. A type with two sides shows the normals of the mesh there.
 
 ## Scene data
 
@@ -284,5 +327,5 @@ The samples' tests are a list to copy: `samples/gallery/tests/extensions.rs`. An
 
 Vulkan guarantees 16 sampled images and 4 storage buffers for a shader stage, and 4 bound groups. The scene uses
 all four groups. In a lit fragment shader it takes 3 storage buffers in group 3 and one in group 2, and with lighting
-inputs 5 textures: a provider with a shader of its own has one storage buffer left for itself, in group 2. Do not rely on
+inputs 5 textures, or 11 with the maps of a material (7 without lighting inputs): a provider with a shader of its own has one storage buffer left for itself, in group 2. Do not rely on
 descriptor indexing or multi-draw indirect.
