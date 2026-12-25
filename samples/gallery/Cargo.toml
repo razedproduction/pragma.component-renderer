@@ -10,11 +10,14 @@ publish.workspace = true
 [features]
 default = ["native"]
 native = ["pragma_renderer/native"]
+# Material types from Slang text in the example `soft`.
+hot-reload = ["pragma_renderer/hot-reload"]
 
 [dependencies]
 bounce_light = { workspace = true }
 pragma_renderer = { workspace = true }
 sdf_geometry = { workspace = true }
+soft_materials = { workspace = true }
 toon_material = { workspace = true }
 
 [dev-dependencies]

@@ -2,7 +2,7 @@
 # uses the facade crate and its public API and nothing else.
 [workspace]
 resolver = "3"
-members = ["bounce_light", "gallery", "sdf_geometry", "toon_material"]
+members = ["bounce_light", "gallery", "sdf_geometry", "soft_materials", "toon_material"]
 
 [workspace.package]
 version = "0.0.1"
@@ -14,6 +14,7 @@ publish = false
 [workspace.dependencies]
 bounce_light = { version = "0.0.1", path = "bounce_light" }
 sdf_geometry = { version = "0.0.1", path = "sdf_geometry" }
+soft_materials = { version = "0.0.1", path = "soft_materials" }
 toon_material = { version = "0.0.1", path = "toon_material" }
 pragma_renderer = { version = "0.0.1", path = "../crates/pragma_renderer", default-features = false, features = ["3d"] }
 
