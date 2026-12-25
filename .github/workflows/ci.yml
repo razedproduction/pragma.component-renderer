@@ -362,3 +362,39 @@ jobs:
           else
             python tools/audit_workspace.py .
           fi
+
+  # For now: an intermittent crash of the samples' tests, here and before this branch.
+  crash:
+    name: Crash of ${{ matrix.ref }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [codex/renderer-m3g-runtime-materials, codex/renderer-m3f-material-maps]
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      PRAGMA_RENDERER_GPU: required
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - run: rustup show
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers gdb
+      - run: cargo test --locked --release -p gallery --test extensions --no-run
+        working-directory: samples
+      - working-directory: samples/gallery
+        run: |
+          lscpu | grep "Model name"; dpkg -s mesa-vulkan-drivers | grep Version
+          ulimit -c unlimited; sudo sysctl -w kernel.core_pattern=core
+          bin=$(ls ../target/release/deps/extensions-* | grep -v '\.d$'); n=0; bad=0
+          while [ $SECONDS -lt 420 ]; do
+            code=0; timeout -s KILL 2 "$bin" > out.txt 2>&1 || code=$?; n=$((n+1))
+            if [ $code -ne 137 ]; then
+              bad=$((bad+1)); echo "exit $code"; tail -n 5 out.txt
+              core=$(ls core* | head -1); [ -n "$core" ] && [ $bad -le 3 ] && gdb "$bin" "$core" -batch -ex "bt 25" -ex "thread apply all bt 8" 2>/dev/null | grep -E "^(#|Thread)" | head -150
+              rm -f core*
+            fi
+          done
+          echo "$bad of $n died"
