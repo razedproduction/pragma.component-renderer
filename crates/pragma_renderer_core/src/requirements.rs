@@ -41,8 +41,8 @@ macro_rules! for_each_limit {
             // View, pass, material, draw; and one vertex buffer.
             max_bind_groups: max 4,
             max_bind_groups_plus_vertex_buffers: max 5,
-            // A material with maps.
-            max_bindings_per_bind_group: max 9,
+            // A material with maps has bindings up to 10.
+            max_bindings_per_bind_group: max 11,
             // The view and the scene; the draw window.
             max_dynamic_uniform_buffers_per_pipeline_layout: max 2,
             max_dynamic_storage_buffers_per_pipeline_layout: max 1,
