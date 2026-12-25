@@ -9,14 +9,14 @@
 
 use pragma_math::{DQuat, DVec3, Quat};
 use pragma_renderer_3d::{
-    Camera, DepthPrepass, Light, LodSettings, MeshInstance, MeshInstanceId, PointLight, Scene3d,
-    Scene3dCommands, VisibleObjects,
+    Camera, DepthPrepass, Environment, Exposure, Fog, Light, LodSettings, MeshInstance,
+    MeshInstanceId, PhysicalCamera, PointLight, Scene3d, Scene3dCommands, VisibleObjects,
 };
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
 use pragma_renderer_core::{
     FrameInput, LargeTransform, MaterialDesc, MeshData, MeshLod, RenderSettings, RenderTarget,
-    Renderer, RendererDescriptor, SpatialFrame, SurfaceDesc,
+    Renderer, RendererDescriptor, SpatialFrame, SurfaceDesc, Tonemapping,
 };
 
 #[global_allocator]
@@ -25,7 +25,8 @@ static ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::I
 /// Allocations inside 32 frames of `render`, with cameras, a spatial frame, eight objects and eight
 /// lights that move.
 /// `leveled` gives the mesh levels of detail, between which objects fade all the time.
-fn allocations(objects: u32, lights: u32, workers: usize, leveled: bool) -> usize {
+/// `busy`: every camera has another exposure and tone curve in every frame, and there is fog.
+fn allocations(objects: u32, lights: u32, workers: usize, leveled: bool, busy: bool) -> usize {
     let adapter = Instance::new(&InstanceDescriptor::null())
         .adapters()
         .remove(0);
@@ -95,8 +96,27 @@ fn allocations(objects: u32, lights: u32, workers: usize, leveled: bool) -> usiz
     let camera = |t: u32, i: u8| Camera {
         position: DVec3::new(f64::from(t % 9) * 11.0, 5.0, 0.0),
         rotation: Quat::from_rotation_y((t % 9) as f32 * 0.7 + f32::from(i)),
+        exposure: if busy {
+            Exposure::Physical(PhysicalCamera {
+                iso: 100.0 + t as f32,
+                ..PhysicalCamera::default()
+            })
+        } else {
+            Exposure::default()
+        },
+        tonemapping: match (t + u32::from(i)) % 4 {
+            0 if busy => Tonemapping::Reinhard,
+            1 if busy => Tonemapping::Aces,
+            2 if busy => Tonemapping::AgX,
+            _ => Tonemapping::None,
+        },
+        fog: t.is_multiple_of(2),
         ..Camera::new(RenderTarget::Surface(surface))
     };
+    commands.set_environment(Environment {
+        fog: busy.then(Fog::default),
+        ..Environment::default()
+    });
     let cameras = [0u8, 1].map(|i| commands.spawn_camera(camera(0, i)));
     renderer.apply(commands).unwrap();
     let pool = ThreadPool::new(
@@ -139,12 +159,12 @@ fn allocations(objects: u32, lights: u32, workers: usize, leveled: bool) -> usiz
 }
 
 #[test]
-fn a_frame_allocates_the_same_for_many_objects_as_for_few() {
+fn a_frame_allocates_the_same_whatever_it_shows() {
     for (workers, leveled) in [(1, false), (4, false), (1, true), (4, true)] {
         // Now and then another thread of the process allocates once meanwhile: the smaller of two.
         let [few, many] = [(600, 40), (40_000, 2_000)].map(|(objects, lights)| {
             [0; 2]
-                .map(|_| allocations(objects, lights, workers, leveled))
+                .map(|_| allocations(objects, lights, workers, leveled, false))
                 .into_iter()
                 .min()
                 .unwrap()
@@ -156,5 +176,16 @@ fn a_frame_allocates_the_same_for_many_objects_as_for_few() {
         // double once more in a frame.
         let draws = if leveled { 32 } else { 0 };
         assert!(many <= few + draws, "{many} instead of {few}");
+    }
+    // Other exposures, tone curves and fog. In the same test, because it counts for the whole process.
+    for workers in [1, 4] {
+        let [neutral, busy] = [false, true].map(|busy| {
+            [0; 2]
+                .map(|_| allocations(600, 40, workers, false, busy))
+                .into_iter()
+                .min()
+                .unwrap()
+        });
+        assert!(busy <= neutral, "{busy} instead of {neutral}");
     }
 }
