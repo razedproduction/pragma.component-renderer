@@ -2221,9 +2221,18 @@ picture that is moved by one
 texel fails. On Windows lavapipe runs without AVX and `ui_path` differs by up to 33 where the UI is stretched, so it has a set of its own there, from which it
 differs by at most 1 (decision #110). `passes` differs by at most 1 there too. No tolerance was widened.
 
-**CI time**, single runs, in seconds. The longest job was 380 (samples) and is 361 (Windows, which took 293 before with the same steps; `native` 359).
-The three jobs that are gone took 651 together; `native` takes 311 and 359 in two runs instead of 234, with the pictures and the
-videos in it, and `features` 88 and 151 instead of 37 with the tests.
+**CI time**, in seconds. Runners differ a lot: `windows-latest` took 221 to 364 for the same steps in nine runs before this branch.
+
+| | `a8bd2b7` | Four runs of this branch | The last one, `f405030` |
+|---|---:|---:|---:|
+| Longest job | 380; 341 to 439 in the runs before, and 1,074 once | 361 to 415 | 415, `windows-latest` |
+| All jobs together | 2,438 | 1,682 to 1,998 | 1,900 |
+| `native` | 234 | 270 to 385 | 270 |
+| `windows-pictures` | | 166 and 174 | 174 |
+| `features` | 37 | 88 to 151 | 113 |
+
+`native` has the pictures, the videos and the comparison now. It came to 385 once, so the three variants of `pass_images` run side by side since `f405030`: 35 instead of 63 to 85, with the
+same checks. `features` has the tests with default features. The steps of `windows-latest` did not change.
 
 **The bugs.** The reports were right, and lights had the second bug as well.
 
@@ -2247,8 +2256,8 @@ fix for lights the scenes with lights were compared again: the 137 files of `pas
 those of culling to 1.51 and 1.51, and 1.53 and 1.53. That is within what runs vary. All counters are equal. After the fix for lights, five scenes with lights: 4.63 and 4.68 ms at `a8bd2b7`, 4.64 and 4.90 at the end, the lights in
 it 0.71 and 0.72, and 0.70 and 0.78; equal counters.
 
-**Checks run.** In CI, at `2f3b4ea`, which has all the code; later commits change text and the CI trigger. On Linux and Windows: formatting; Clippy
-with `-D warnings`, all targets and features; 294 tests with doctests, 0 failed, on Null; rustdoc; every example on Null. On Linux: Clippy per feature
+**Checks run.** In CI, at `f405030`; the commit after it changes text and the CI trigger. On Linux and Windows: formatting; Clippy
+with `-D warnings`, all targets and features; 295 tests with doctests, 0 failed, on Null; rustdoc; every example on Null. On Windows with lavapipe: `pass_images` and `ui_path`. On Linux: Clippy per feature
 with cargo-hack; the tests with default features; the tests on 1.88; cargo-deny and the audit for both lock files; `shaders.py verify` and `check
 --spirv-val`; the slangc tests; the samples. On lavapipe with synchronization validation, no message: the core, `shaders`, `churn`, `data_path`,
 `ui_recovery`, `visibility`, `lights` and `lod` tests, `pass_images` with the prepass automatic, on and off, `ui_path`, `views_pick`, `custom_shader`,
