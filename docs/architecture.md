@@ -29,7 +29,7 @@ pragma_renderer_ecs       optional bridge: ECS components → scene commands    
 pragma_renderer           facade: features `3d`, `2d`, `post`, `vfx`           <- this repository
   ├─ pragma_renderer_3d   scenes, views, culling, clustered forward+, PBR, shadows
   ├─ pragma_renderer_2d   sprites, batching, layers, 2D cameras
-  ├─ pragma_renderer_post HDR resolve, tonemapping, anti-aliasing, bloom
+  ├─ pragma_renderer_post anti-aliasing, bloom
   ├─ pragma_renderer_vfx  particles, trails, distortion
   └─ pragma_renderer_core render graph, features, frame loop, GPU data, shaders, pipelines, assets
 pragma_rhi (1.x)          devices, resources, pipelines, command recording on the frame graph
@@ -51,7 +51,7 @@ optional `pragma_renderer_ecs` bridge (M7) is the only crate that depends on `pr
 | 0 | `pragma_renderer_core` | `Renderer`, render graph, `RenderFeature`, blackboard, frame loop, transient pool, GPU data (uniform rings, mesh pool, allocators), shader library, pipeline cache, assets and asset commands, settings, profiling hooks (scope sink, counters), recording and replay, debug views |
 | 1 | `pragma_renderer_3d` | scene, views and cameras, visibility, batching, occlusion culling, depth prepass and motion vectors, clustered lighting, PBR materials, shadows, sky and IBL, fog, reflection probes, SSAO, skinning and morph targets, LOD, impostors and instance groups, clustered decals, debug lines |
 | 1 | `pragma_renderer_2d` | sprites, atlases, batching, sorting layers, 2D cameras, text quads, 2D lighting and shadows, the UI path (triangles + scissor, 9-slice, MSDF text) |
-| 1 | `pragma_renderer_post` | HDR scene color resolve, exposure and tonemapping, FXAA, temporal AA and upscaling (TAAU), bloom, the spatial upscaler, color grading and screen effects |
+| 1 | `pragma_renderer_post` | FXAA, temporal AA and upscaling (TAAU), bloom, the spatial upscaler, color grading and screen effects |
 | 1 | `pragma_renderer_vfx` | effect assets, GPU and engine-simulated particles, ribbons and trails, distortion |
 | 2 | `pragma_renderer` | facade: re-exports, prelude, features |
 | 3 | `pragma_renderer_ecs` | the `pragma_ecs` bridge (M7) |

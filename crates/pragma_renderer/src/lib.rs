@@ -17,7 +17,7 @@
 //! | — | always | `pragma_renderer_core`: render graph, features, frame loop, GPU data, assets | [`core`] |
 //! | `3d` | ✅ | `pragma_renderer_3d`: scenes, culling, clustered forward+ PBR, shadows | `d3` |
 //! | `2d` | ✅ | `pragma_renderer_2d`: the UI path, sprites, batching, layers, 2D cameras | `d2` |
-//! | `post` | ✅ | `pragma_renderer_post`: HDR resolve, tonemapping, anti-aliasing, bloom | `post` |
+//! | `post` | ✅ | `pragma_renderer_post`: bloom, anti-aliasing, scaling (tone curves are in the core) | `post` |
 //! | `vfx` | ✅ | `pragma_renderer_vfx`: particles, trails, distortion | `vfx` |
 //! | `native` | ✅ | `pragma_rhi`: the Vulkan provider, `Provider::Native`; without it only the null backend is there | [`pragma_rhi`] |
 //! | `hot-reload` | | `pragma_renderer_core`: replaces shaders at run time with a developer's `slangc` | [`core`] |

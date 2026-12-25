@@ -1,6 +1,6 @@
 [package]
 name = "pragma_renderer_post"
-description = "Post-processing for the pragma renderer: HDR resolve, tonemapping, anti-aliasing, bloom"
+description = "Post-processing for the pragma renderer: anti-aliasing, bloom"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

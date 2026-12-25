@@ -154,7 +154,7 @@ program that shows them together.
 | 0 | `pragma_renderer_core` | Render graph, features, frame loop, GPU data, shaders, pipelines, assets | always |
 | 1 | `pragma_renderer_3d` | Scene, culling, clustered forward+, PBR, shadows | `3d` |
 | 1 | `pragma_renderer_2d` | Sprites, batching, layers, 2D cameras | `2d` |
-| 1 | `pragma_renderer_post` | HDR resolve, tonemapping, anti-aliasing, bloom, screen effects | `post` |
+| 1 | `pragma_renderer_post` | anti-aliasing, bloom, screen effects | `post` |
 | 1 | `pragma_renderer_vfx` | GPU particles, trails, distortion | `vfx` |
 | 2 | `pragma_renderer` | Facade: re-exports and features | — |
 | 3 | `pragma_renderer_ecs` | Optional `pragma_ecs` bridge (M7) | — |
