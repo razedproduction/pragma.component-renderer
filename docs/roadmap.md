@@ -2746,7 +2746,7 @@ thickness and the light from behind. One made none fail, because the slot checks
 
 **Validation and checks.** Synchronization validation on lavapipe has no message for `material_types.rs`, the tests with `slangc` too, and none for the example `soft` with Slang text and 20 more programs; in CI for everything it runs. The workspace
 tests: 356 passed, 0 failed, 7 ignored, of which the ones for `slangc` ran in their own job. The samples' tests: 27 passed. Format, Clippy, documentation, each feature alone, Rust 1.88, Windows, the audit, `cargo deny`, SPIR-V compiled again to the same bytes and accepted by
-`spirv-val`, `render_sim`: all in CI.
+`spirv-val`, `render_sim`: all in CI, [run 51858083691](https://github.com/razedproduction/pragma.component-renderer/actions/runs/51858083691) on `513b082`; after it only this line and the trigger of the workflow changed.
 
 **Gaps.**
 - **One crash that is not explained.** In CI, `extensions.rs` of the samples once ended with a segmentation fault, 0.9 s after its start, on a commit that changed an example only. No crate here has unsafe code, so it is in Mesa 26.2.4, in the loader or in
