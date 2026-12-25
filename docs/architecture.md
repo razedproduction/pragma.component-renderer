@@ -375,6 +375,11 @@ them. A type `with_maps` gets the same and two textures of its own.
   neither sparkle nor become mirrors. That needs the third channel of a normal map; two channels are enough for the normal itself.
 - **What is missing** or has a format that a slot cannot use is neutral, with a warning in each frame.
 
+**Materials at run time** (planned, M3). A type will also be added, replaced and removed after the renderer is
+made, from Slang source with the `hot-reload` feature or from SPIR-V without it. A shipped game holds
+SPIR-V only. The last working version draws until a new one compiles. A graph of nodes in the
+editor generates Slang and uses this same interface; the renderer does not know graphs.
+
 ### 6.4a PBR quality tiers (DECISIONS #19)
 
 One shading model (metallic-roughness, energy-consistent) at three levels of approximation,
@@ -684,6 +689,17 @@ input (§3.1).
   100,000 lux and starlight both stay within `Rgba16Float`'s range (≤ 65 504) and precision. The output pass
   applies the rest, a factor from 1 up to 2. For automatic exposure, the pre-exposure will come from the last frame's value and
   the rest from the history buffer, in the output pass alone.
+
+### Light reference and color
+
+Planned (M3, M5, M6; [roadmap](roadmap.md)). Physical units only help if their values are at hand:
+
+- **A table** in the documentation gives illuminance of natural light and typical places in lux, lamps in
+  lumens, screens and signs in nits, each with a range, a matching EV100 and its source. It is
+  compiled from open sources and data sheets. Reference scenes use its values and a gray card checks them.
+- **The order of the picture** stays: light in physical units → global exposure → local exposure (a
+  setting) → white balance → tone curve → grading → encoding for the display. Everything before the curve is linear.
+- **HDR displays** change only the last steps: the curve gets the brightest value of the display, and the UI a paper white.
 
 ## 8a. Particles and effects (`pragma_renderer_vfx`; M6, DECISIONS #26–#28)
 

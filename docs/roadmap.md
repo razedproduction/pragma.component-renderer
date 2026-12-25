@@ -984,6 +984,19 @@ cargo test --release --workspace --all-features
       Reinhard, none) to the surface; lights in physical units (DECISIONS #22)
 - [ ] `render_sim` draws a lit scene; golden images on WARP and lavapipe in CI
 
+### Added to M3 (owner, 2026-12-25)
+
+- [ ] Materials at run time: material types added, replaced and removed while the program runs, from
+      Slang source (development) or SPIR-V (shipped game); the last working version stays on an error,
+      errors name the source line; bounded variants; recovery of a lost device. The base for
+      a shader editor with nodes. A sample type with cheap subsurface scattering (soft tinted light
+      edge, light through thin parts by a thickness)
+- [ ] Color temperature: the linear color of a lamp from kelvins (on the CPU)
+- [ ] Color chart scene beside the teapot and Suzanne: patches with known values under a known light,
+      checked in the linear capture, and pictures of each tone curve
+- [ ] [Reference of light sources](architecture.md#light-reference-and-color): a table with sources in the documentation, and scenes by a candle, in a room,
+      in a street at night and at noon, checked on a gray card
+
 ### M3a — Visibility
 
 First part of M3: a view draws only what it can see. Lights and clusters with a depth prepass, LOD, and hooks for lit
@@ -2515,6 +2528,11 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
       field rebuilt on change, soft shadows by ray marching, a budget of shadowed 2D lights
 - [ ] Dynamic sky: LUT atmosphere, sun color from transmittance, environment (SH + IBL) rebuilt
       from the sky, amortized over frames and blended (DECISIONS #23)
+- [ ] Automatic exposure in two layers: a fast one for short changes, held near a slow one; protection of
+      highlights; a restart after a cut; very bright emission held back at night
+- [ ] Local exposure, a setting: a coarse grid of luminance that follows edges
+- [ ] Light patterns: a small texture projected along the cone of a spot light, later measured (IES) profiles
+- [ ] Ground bounce: the lower half of the ambient light follows sun and sky times a color of the ground
 - [ ] Image-based lighting: prefiltered environment and irradiance on the GPU; split-sum IBL in
       the `Medium` and `High` PBR tiers
 - [ ] PBR tier `High`: multiple-scattering energy compensation, specular occlusion, clearcoat,
@@ -2523,6 +2541,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 - [ ] Morph targets in compute (DECISIONS #41)
 - [ ] Local reflection probes captured at run time, clustered, with local SH ambient (DECISIONS #39)
 - [ ] SSAO (GTAO, half resolution) with normals from the depth prepass (DECISIONS #40)
+- [ ] Occlusion of reflections, so that gaps do not shine with the sky; by bent normals if they are cheap
 - [ ] Aerial perspective from the sky's tables (DECISIONS #38)
 - [ ] Instance groups with cell culling (DECISIONS #33)
 - [ ] Impostors captured at run time as the last LOD, lit and shadow-casting (DECISIONS #48)
@@ -2579,6 +2598,8 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 - [ ] Budgets: particles and emitters, LOD by distance, culled emitters paused or slowed
 - [ ] Clustered decals in the 3D forward pass; distortion pass; color grading (LUT), vignette,
       chromatic aberration, film grain; outlines by stencil; effect materials (DECISIONS #27)
+- [ ] White balance of a camera (temperature and tint) before the tone curve, together with color grading
+- [ ] Depth of field, and large pictures drawn in tiles, for a photo mode; here or as an extension
 - [ ] Two-phase GPU occlusion culling: indirect opaque batches, HiZ, per-instance visibility
       history, an occlusion debug view (DECISIONS #50)
 - [ ] Golden scenes: particles in 3D and 2D, decals, distortion, an occluded interior; a capture
@@ -2739,6 +2760,23 @@ earlier; the milestone stays open until its remaining items land.
   counted per view and depth mode, not as distinct shapes. A per-view size-based segment
   count for tiny spheres would cut the contacts' lines about 4×. That changes the output, so
   it is left for a decision.
+
+## Decided, not yet broken down
+
+Decisions of the owner from 2026-12-23 to 2026-12-25. *What* is decided; the notes on *how* and *when* are
+proposals, and each gets its own design and DECISIONS entry when its work starts. All of it is optional
+and costs a program that does not use it nothing.
+
+| Subject | Decided | Proposal |
+|---|---|---|
+| Water | in the base; Physis simulates, the renderer draws; Physis owns the buffers and the renderer reads them on the GPU without readback | crate `pragma_renderer_water`, height field in M6, particle surfaces later; works without Physis |
+| Grass and vegetation | in the base | crate `pragma_renderer_vegetation`: trees in M5, grass in M6; bends in a wind input |
+| Terrain | in the base, two kinds to choose from: simple (height map) and SDF (caves, digging) | crate `pragma_renderer_terrain` in M5 after shadows; the SDF kind is a feature |
+| SDF | supported by the renderer in general | one brick format shared with Physis; fields of meshes and simple shapes; 2D shapes |
+| Clouds, driven by weather | in the base | crate `pragma_renderer_clouds` in M6: a flat layer for weak GPUs, volumetric above |
+| Baked light probes | optional, after M5 | a grid of spherical harmonics baked by a tool; the one exception to "no offline baking" (DECISIONS #39) |
+| HDR displays | together with the tone curve of Gran Turismo 7, not before M5 | needs surface formats in `pragma_rhi`, the range of the display from `pragma_platform`, a paper white for the UI; source and licence of the curve are checked first |
+| Weak GPUs | a GTX 650 has to run stably; a strict 60 fps there is not a goal, and no technique is dropped for it alone | every technique of M5 and later can be turned off or down |
 
 ## After 1.0
 
