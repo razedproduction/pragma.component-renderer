@@ -20,3 +20,16 @@ defs = { FADE = true, INPUTS = true }
 [[variant]]
 root = "pragma::depth"
 defs = { FADE = true }
+
+# The built-in material with maps (DECISIONS.md #116).
+[[variant]]
+root = "pragma::lit_maps"
+defs = { FADE = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { INPUTS = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { FADE = true, INPUTS = true }

@@ -264,8 +264,12 @@ impl SceneGeometry for Meshes {
                 let whole = built_in.whole.pick(pass.object_ids, lights);
                 let fading = built_in.fading.pick(pass.object_ids, lights);
                 for draw in scene.draws(&view) {
+                    let mut group = draw.batch.group;
                     let pipeline = match scene.passes(&draw) {
                         Some(own) => {
+                            if own.maps {
+                                group = draw.batch.maps.unwrap_or(group);
+                            }
                             let own = match &own.inputs {
                                 Some(inputs) if pass.inputs => inputs,
                                 _ => &own.lit,
@@ -275,7 +279,7 @@ impl SceneGeometry for Meshes {
                         None => draw.pipeline(if draw.fading { &fading } else { &whole }),
                     };
                     state.pipeline(rp, pipeline);
-                    state.bind_group(rp, 2, draw.batch.group, &[]);
+                    state.bind_group(rp, 2, group, &[]);
                     draw.draw(rp, state);
                 }
             }

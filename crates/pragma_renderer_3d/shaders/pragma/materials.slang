@@ -10,6 +10,7 @@ import pragma.view;
 struct MaterialData
 {
     float4 base_color;
+    // The alpha has the bits of `material_maps`.
     float4 emissive;
     // Metallic, roughness, unlit; the bits of the last one are the slot of the parameters of a material
     // type, 0 without (DECISIONS.md #101).
@@ -33,6 +34,42 @@ public Material load_material(ObjectRef o, float2 uv)
     m.roughness = clamp(d.params.y, 0.045, 1.0);
     m.unlit = d.params.z > 0.5;
     return m;
+}
+
+/// Which maps a material has, and their numbers: for `pragma.maps`.
+public struct MaterialMaps
+{
+    public bool normal;
+    public bool metallic_roughness;
+    public bool occlusion;
+    /// The occlusion is in the texture of metallic and roughness.
+    public bool shared_occlusion;
+    public bool emissive;
+    public float normal_scale;
+    public float occlusion_strength;
+};
+
+/// The maps of the material of `o`. Only with the bindings for maps: elsewhere the bits are something
+/// else.
+public MaterialMaps material_maps(ObjectRef o)
+{
+    // `map_bits` in `material.rs` is the Rust side.
+    uint bits = asuint(materials[object_material(o)].emissive.w);
+    MaterialMaps m;
+    m.normal_scale = float(int(bits << 16u) >> 16) / 4096.0;
+    m.occlusion_strength = float((bits >> 16u) & 255u) / 255.0;
+    m.normal = (bits & (1u << 24u)) != 0u;
+    m.metallic_roughness = (bits & (1u << 25u)) != 0u;
+    m.occlusion = (bits & (1u << 26u)) != 0u;
+    m.emissive = (bits & (1u << 27u)) != 0u;
+    m.shared_occlusion = (bits & (1u << 28u)) != 0u;
+    return m;
+}
+
+/// Samples a texture of the material with the material's sampler. Fragment stage only.
+public float4 sample_map(Texture2D<float4> map, float2 uv)
+{
+    return map.Sample(base_color_sampler, uv);
 }
 
 /// The parameters of a material with a type of its own (`MaterialShading::parameters`).

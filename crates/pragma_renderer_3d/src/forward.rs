@@ -24,8 +24,8 @@ use crate::geometry::{GeometryPassKind, Meshes, draw_geometry};
 use crate::inputs::{InputBindings, ViewInputs};
 use crate::lights::{Clusters, LightSettings, Lights};
 use crate::lod::LodSettings;
-use crate::material::Materials;
-use crate::material_type::{MaterialType, MaterialTypeId, MaterialTypes};
+use crate::material::{MaterialLayouts, Materials};
+use crate::material_type::{MapPipelines, MaterialType, MaterialTypeId, MaterialTypes};
 use crate::object::{DrawObject, frame_box, posed_bounds, sphere};
 use crate::pipelines::{Pipelines, WIRE_BINDING, WIRE_PLACE, debug_index};
 use crate::scene::PaletteCommand;
@@ -115,6 +115,7 @@ pub struct Scene3d {
     scene_bytes: Vec<u8>,
     changed_meshes: Vec<MeshId>,
     types: MaterialTypes,
+    maps: MapPipelines,
     with_inputs: bool,
     inputs: Option<InputBindings>,
     /// A view had inputs that this scene does not read.
@@ -307,6 +308,7 @@ impl Scene3d {
     ///
     /// A type whose shader is missing or stale stays that way, and the frames warn of it.
     pub fn add_material_type(&mut self, kind: MaterialType) -> MaterialTypeId {
+        self.materials.add_kind(kind.maps);
         self.types.add(kind)
     }
 
@@ -536,7 +538,7 @@ impl Scene3d {
         &mut self,
         cx: &mut PrepareContext<'_>,
         visible: &mut Shared,
-        layout: BindGroupLayout,
+        layouts: MaterialLayouts,
         batches: &mut Vec<Option<Batch>>,
     ) -> Result<(), RenderError> {
         let mut gone = std::mem::take(&mut self.draws.gone);
@@ -669,11 +671,16 @@ impl Scene3d {
             }
         }
         self.draws.posed = posed;
-        let regrouped = self.materials.sync(cx, layout)?;
+        let regrouped = self.materials.sync(cx, layouts)?;
+        self.materials.report(cx);
         if std::mem::take(&mut self.draws.stale) || regrouped {
             self.batches.fill(cx, &self.materials, batches);
             let meshes = batches.iter().map(|b| b.as_ref().map(|b| &b.gpu));
             visible.lods.fill(meshes);
+            let mapped = batches.iter().flatten();
+            let mapped = mapped.filter(|b| b.key.kind == 0 && b.maps.is_some());
+            self.maps
+                .use_for(mapped.map(|b| (b.gpu.compact, b.skinned())));
             if !self.types.is_empty() {
                 let used = batches.iter().flatten();
                 self.types
@@ -1011,7 +1018,7 @@ impl Scene3d {
             ));
         }
 
-        self.sync_objects(cx, visible, pipelines.material_layout, &mut frame.batches)?;
+        self.sync_objects(cx, visible, pipelines.materials, &mut frame.batches)?;
         {
             let _scope = cx.profile("culling");
             visible.begin_views();
@@ -1116,10 +1123,14 @@ impl Scene3d {
         counters.lod_triangles_saved = counters
             .lod_triangles_saved
             .saturating_add((halves / 2).saturating_sub(triangles));
+        let stand_in = pipelines.sky;
         if !self.types.is_empty() {
-            let stand_in = pipelines.sky;
             self.types.resolve(cx, stand_in, &mut frame.types);
         }
+        let normals = self.views.iter().any(|v| v.mode == DebugView::Normals);
+        let shown = &mut frame.map_normals;
+        self.maps
+            .resolve(cx, stand_in, normals, &mut frame.maps, shown)?;
         self.scene = Some(scene);
         frame.pipelines = Some(pipelines);
         frame.scene = Some(scene);
@@ -1261,6 +1272,7 @@ impl RenderFeature for Scene3d {
             _ => None,
         };
         self.types.init(cx, &pipelines);
+        self.maps.init(cx, &pipelines)?;
         self.pipelines = Some(pipelines);
         self.scene = None;
         self.old_scenes.clear();
@@ -1551,6 +1563,7 @@ fn debug_mesh(
     at: usize,
 ) -> Result<(), RenderError> {
     let (index, wire) = (entry.index, entry.mode == DebugView::Wireframe);
+    let normals = entry.mode == DebugView::Normals;
     let color = graph.slot::<SceneColor>()?;
     let depth = graph.slot::<SceneDepth>()?;
     let mut pass = graph.raster_pass("debug mesh");
@@ -1570,8 +1583,18 @@ fn debug_mesh(
         // Each level finds its own depth, so an object that fades needs nothing else here.
         for draw in scene.draws(&view.draws) {
             let batch = draw.batch;
-            let own = scene.passes(&draw).and_then(|own| own.sided.as_ref());
-            let own = own.and_then(|own| own.debug.get(at).copied());
+            let sided = scene.passes(&draw).and_then(|own| own.sided.as_ref());
+            let own = sided.and_then(|own| own.debug.get(at).copied());
+            // With their maps, where the pipelines are there. Two-sided ones show those of the mesh.
+            let mapped = batch.maps.filter(|_| normals && sided.is_none());
+            if let Some(group) = mapped
+                && let Some(pipeline) = scene.map_normals.pick(batch.gpu.compact, batch.skinned())
+            {
+                state.pipeline(rp, pipeline);
+                state.bind_group(rp, 2, group, &[]);
+                draw.draw(rp, &mut state);
+                continue;
+            }
             state.pipeline(rp, own.unwrap_or_else(|| draw.pipeline(family)));
             if wire {
                 state.bind_group(rp, 2, batch.wire.unwrap_or(batch.group), &[]);
@@ -1671,7 +1694,7 @@ fn shader_structs_match_the_uploads() {
         unlit: true,
         ..MaterialDesc::default()
     };
-    let bytes = material_bytes(&desc, Some(7));
+    let bytes = material_bytes(&desc, Some(7), false);
     let layout = members(lit, "MaterialData");
     let material = |name, lane| read(&bytes, &layout, name, lane);
     assert_eq!(

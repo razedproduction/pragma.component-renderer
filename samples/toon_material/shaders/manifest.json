@@ -15,7 +15,7 @@
   "modules": [
     {
       "name": "pragma::draw3d",
-      "sha256": "5a9d9eb9ca7dc26334f6abc2e07321271529cdd7aa3d40a73fcaaf2aae7c90f6"
+      "sha256": "148bd9c21d0442bfb1864f31f34a0a787a1e4d7631357dce306c1f8fd474b1d5"
     },
     {
       "name": "pragma::lights",
@@ -23,15 +23,15 @@
     },
     {
       "name": "pragma::material",
-      "sha256": "c5691e01a77f56c61c199922f1007aa84c587c72a8612606160d6b1adaf85c3a"
+      "sha256": "073cb3a9900dc6c50c63b0ad5e7cfca596b6cc1f4becee530d117978480f58be"
     },
     {
       "name": "pragma::material_entries",
-      "sha256": "49f0d96e4a6228eb147dc1e2abcf8109bf75ad7ab74ec0d1194f285d6ca75c0a"
+      "sha256": "bcd8093358b9d931e698be6cc4326e8acaca37d57a59835790c690ce1d87f774"
     },
     {
       "name": "pragma::materials",
-      "sha256": "bf2d1e57356366e575c923bc59a6637b7a295030c2294230964b4a311df6f020"
+      "sha256": "a94eae7cb734a4dfb24ab38d914e37af452ea824e4d9253dff1cd39b42e5aef8"
     },
     {
       "name": "pragma::scene3d",
@@ -39,7 +39,7 @@
     },
     {
       "name": "pragma::shading",
-      "sha256": "c56e32afe47f0ffdde50c1e56d480e3bf3d10a4d1c4a7ba91b5f352bff0d8b23"
+      "sha256": "1b0f067ad7e85b07b16b4485d58999edd9388b8ff5371e05901131cfc86ef696"
     },
     {
       "name": "pragma::view",
@@ -88,7 +88,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet.spv",
-      "sha256": "2667abecc2afc39884470b9fb9ec1e680e00d97abbed84a6f23a8b538b936b70"
+      "sha256": "ad4a2a26867baafc5ef598a8f5ee9d8c199666b44cadf96e1e482f49cf09746b"
     },
     {
       "root": "toon::solid",
@@ -116,7 +116,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid.spv",
-      "sha256": "891a00dacc1f2ffb8fcc08489d1cb7bf773bf9af776c40a2450d038d1781e3a9"
+      "sha256": "b6d524f8b86377667339e5160b0c34e8e5145fbab4ea20fb55c76664b7f74622"
     },
     {
       "root": "toon::solid",
@@ -146,7 +146,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-FADE_1.spv",
-      "sha256": "20b82b3ae8b5646e744bbc823134937fa181193d692f041d9b37b18f15962580"
+      "sha256": "a935f21ae0be466505ade47daee911126b485d6468d5200e56c26145622a74a3"
     },
     {
       "root": "toon::solid",
@@ -176,7 +176,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-INPUTS_1.spv",
-      "sha256": "049db1166a6427b25428098c3a15dcbb92c0183738995907dd812f6428ba5d5b"
+      "sha256": "49a265dbac6a88e28f8c103af5b98f85e4f0861985338075a4f1ac323838f23d"
     },
     {
       "root": "toon::solid",
@@ -207,7 +207,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-FADE_1-INPUTS_1.spv",
-      "sha256": "d58f8ccbc7ddc36218a6a4a53b80d635b176d1ea8c943dbb5145221ed6e8a008"
+      "sha256": "cf5266c5637359cceb0dbdb661e697db1d4da8a927712231ca91eb7a8c634216"
     },
     {
       "root": "toon::sheet",
@@ -237,7 +237,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-FADE_1.spv",
-      "sha256": "f08cd729254d5e3a4ae84badf62d761bfe8a5aa23dfb9d29c245064a158fb864"
+      "sha256": "6ba84f23d44e1d9fdfb164e37f9ee4579db6796da0c81b63a13a37b71a43273a"
     },
     {
       "root": "toon::sheet",
@@ -267,7 +267,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-INPUTS_1.spv",
-      "sha256": "abf218b66e38a28653b61b11a2ccba5d77f7c56262dd47f0992ed2da7a758db4"
+      "sha256": "22fa2d2187b9ff3b78b4a7651f54b0fe99668a296597c4f6591a5c9859adf9a0"
     },
     {
       "root": "toon::sheet",
@@ -298,7 +298,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-FADE_1-INPUTS_1.spv",
-      "sha256": "7d23096003c60364114fcf484e92f5e9e05c6a05c280f516594c368183212e73"
+      "sha256": "cc2ef7f32e5a18a0407037803fe2e3988d16e197a8dab505d73e4244ddadbfdb"
     }
   ]
 }
