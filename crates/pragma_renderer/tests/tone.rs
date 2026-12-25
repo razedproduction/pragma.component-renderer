@@ -5,6 +5,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects,
     clippy::cast_precision_loss
@@ -189,7 +190,7 @@ fn look(camera: Camera, step: u8) -> Camera {
         exposure: Exposure::Ev100(16.0 - f32::from(step % 5)),
         exposure_compensation: f32::from(step % 3) * 0.5,
         tonemapping: CURVES[usize::from(step) % 4],
-        fog: step % 2 == 0,
+        fog: step.is_multiple_of(2),
         ..camera
     }
 }

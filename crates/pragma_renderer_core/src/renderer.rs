@@ -229,7 +229,7 @@ struct CachedGroup {
     last_used: u64,
 }
 
-/// The blend state for [display-referred](LinearRgba) color over [`SceneColor`]: lines, outlines, a
+/// The blend state for [display-referred](crate::LinearRgba) color over [`SceneColor`]: lines, outlines, a
 /// grid. The shader writes the color as `display_referred` of `pragma.view` gives it and the opacity as
 /// alpha. The more of a texel it covers, the less the view's tone curve changes it (DECISIONS.md #113).
 pub const DISPLAY_BLEND: BlendState = BlendState {
