@@ -984,6 +984,19 @@ cargo test --release --workspace --all-features
       Reinhard, none) to the surface; lights in physical units (DECISIONS #22)
 - [ ] `render_sim` draws a lit scene; golden images on WARP and lavapipe in CI
 
+### Added to M3 (owner, 2026-12-25)
+
+- [ ] Materials at run time: material types added, replaced and removed while the program runs, from
+      Slang source (development) or SPIR-V (shipped game); the last working version stays on an error,
+      errors name the source line; bounded variants; recovery of a lost device. The base for
+      a shader editor with nodes. A sample type with cheap subsurface scattering (soft tinted light
+      edge, light through thin parts by a thickness)
+- [ ] Color temperature: the linear color of a lamp from kelvins (on the CPU)
+- [ ] Color chart scene beside the teapot and Suzanne: patches with known values under a known light,
+      checked in the linear capture, and pictures of each tone curve
+- [ ] [Reference of light sources](architecture.md#light-reference-and-color): a table with sources in the documentation, and scenes by a candle, in a room,
+      in a street at night and at noon, checked on a gray card
+
 ### M3a — Visibility
 
 First part of M3: a view draws only what it can see. Lights and clusters with a depth prepass, LOD, and hooks for lit
@@ -2328,19 +2341,6 @@ python tools/validated.py -- cargo test --release -p pragma_renderer --test ui_r
 Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 ```
 
-### Added to M3 (owner, 2026-12-25)
-
-- [ ] Materials at run time: material types added, replaced and removed while the program runs, from
-      Slang source (development) or SPIR-V (shipped game); the last working version stays on an error,
-      errors name the source line; bounded variants; recovery of a lost device. The base for
-      a shader editor with nodes. A sample type with cheap subsurface scattering (soft tinted light
-      edge, light through thin parts by a thickness)
-- [ ] Color temperature: the linear color of a lamp from kelvins (on the CPU)
-- [ ] Color chart scene beside the teapot and Suzanne: patches with known values under a known light,
-      checked in the linear capture, and pictures of each tone curve
-- [ ] [Reference of light sources](architecture.md#light-reference-and-color): a table with sources in the documentation, and scenes by a candle, in a room,
-      in a street at night and at noon, checked on a gray card
-
 ## M4 — 2D (0.4.0)
 
 - [ ] Sprites (persistent and immediate), atlases, blend modes
@@ -2368,14 +2368,14 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 - [ ] Static shadow caches: static casters cached, moving casters drawn over them (DECISIONS #47)
 - [ ] Physical light units; automatic exposure from a GPU histogram with eye adaptation;
       pre-exposure (DECISIONS #22)
-- [ ] Automatic exposure in two layers: a fast one for short changes, held near a slow one; protection of
-      highlights; a restart after a cut; very bright emission held back at night
-- [ ] Local exposure, a setting: a coarse grid of luminance that follows edges
-- [ ] Light patterns: a small texture projected along the cone of a spot light, later measured (IES) profiles
 - [ ] 2D shadows (DECISIONS #25): occluders from polygons or sprite alpha, a jump-flood distance
       field rebuilt on change, soft shadows by ray marching, a budget of shadowed 2D lights
 - [ ] Dynamic sky: LUT atmosphere, sun color from transmittance, environment (SH + IBL) rebuilt
       from the sky, amortized over frames and blended (DECISIONS #23)
+- [ ] Automatic exposure in two layers: a fast one for short changes, held near a slow one; protection of
+      highlights; a restart after a cut; very bright emission held back at night
+- [ ] Local exposure, a setting: a coarse grid of luminance that follows edges
+- [ ] Light patterns: a small texture projected along the cone of a spot light, later measured (IES) profiles
 - [ ] Ground bounce: the lower half of the ambient light follows sun and sky times a color of the ground
 - [ ] Image-based lighting: prefiltered environment and irradiance on the GPU; split-sum IBL in
       the `Medium` and `High` PBR tiers
