@@ -2190,7 +2190,7 @@ Remove-Item Env:PRAGMA_RENDERER_PROVIDER, Env:CARGO_PROFILE_RELEASE_LTO, Env:CAR
 #### Vulkan only: implementation review — 2026-12-25
 
 Range: `a8bd2b7..codex/renderer-vulkan-only`. Decisions #107 to #110. The coordinator accepted `b7efdcc` by reading and asked for two additions, which are in: the same fix for
-lights, and a CI job that draws on Windows. The GTX 650 run is open.
+lights, and a CI job that draws on Windows. The GTX 650 run is below.
 
 - [x] `pragma_rhi` 2.0.0 at `99f00d2` in the manifest and both lock files; no feature `wgpu`, no `--provider`
 - [x] No wgpu, Direct3D 12 or `gpu-allocator` in a lock file, checked by the audit
@@ -2198,7 +2198,7 @@ lights, and a CI job that draws on Windows. The GTX 650 run is open.
 - [x] UI pages survive a device that is lost while they are uploaded
 - [x] An instance or a light that waits for room gets the place of one that goes
 - [x] CI draws on Windows with lavapipe
-- [ ] The run on the GTX 650 (commands below)
+- [x] The run on the GTX 650 (results and commands below)
 
 **API impact.** Breaking for whoever names the feature `wgpu`, `Provider::Wgpu` or `Backends::DX12`; the changelog says how to move. No type or function of
 the renderer changed. The Slang sources still have comments that name WARP, FXC and naga: they are part of the shader hashes, and history.
@@ -2264,13 +2264,23 @@ with cargo-hack; the tests with default features; the tests on 1.88; cargo-deny 
 `shared_device`, all scenes of `frame_budget` and the gallery. `pass_images` with minimum limits gives the same pictures.
 
 **Gaps.**
-- No real GPU was used. On Windows only lavapipe drew, without AVX, without the validation layer and without a window.
+- The session had no real GPU; the coordinator's run is below. On Windows in CI only lavapipe drew, without AVX, without the validation layer and without a window.
 - The expected results are those of lavapipe. They say nothing about a driver of a GPU.
 - `tests/expected` does not have the pictures of the samples or of `frame_budget`; they were compared by hand.
 - The PowerShell commands below were not run: there is no PowerShell in the container. The programs and flags in them were, on Linux.
 
 **Open question.**
 - `pragma_rhi` comes from git until 2.0.0 is on crates.io (#65).
+
+#### Vulkan only: accepted on the GTX 650 — 2026-12-25
+
+Windows 10, driver 475.14, `d6e0bcb` against `a8bd2b7`, both built alike, by the coordinator, who also read the change.
+
+- **Pictures:** 37 files at 1920 by 1080 with the teapot and Suzanne (`models`, `lod`, `statues`, `parade`), 0 differ.
+- **Times** of 23 scenes, the faster of two alternating runs: the medians of the GPU passes add up to 84.227 and 84.224 ms, those of `render()` to
+  18.563 and 18.530 ms. On the GPU no scene moved by more than 0.2 %. On the CPU `crowd` took 3.2 % longer (1.526 and 1.575 ms), the others at most 0.5 %.
+- **Tests** on the GPU: 290 passed, 0 failed.
+- **A lost device** under synchronization validation: `shared_device`, and the tests `ui_recovery`, `churn`, `data_path` and `lights`, without a message.
 
 #### Vulkan only on the GTX 650: commands
 
