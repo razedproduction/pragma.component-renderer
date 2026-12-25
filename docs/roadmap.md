@@ -983,16 +983,6 @@ cargo test --release --workspace --all-features
 - [ ] Post: HDR `SceneColor`, manual exposure (EV100, physical camera), tonemapping (ACES, AgX,
       Reinhard, none) to the surface; lights in physical units (DECISIONS #22)
 - [ ] `render_sim` draws a lit scene; golden images on WARP and lavapipe in CI
-- [ ] Materials at run time: material types added, replaced and removed while the program runs, from
-      Slang source (development) or SPIR-V (shipped game); the last working version stays on an error,
-      errors name the source line; bounded variants; recovery of a lost device. The base for
-      a shader editor with nodes. A sample type with cheap subsurface scattering (soft tinted light
-      edge, light through thin parts by a thickness)
-- [ ] Color temperature: the linear color of a lamp from kelvins (on the CPU)
-- [ ] Color chart scene beside the teapot and Suzanne: patches with known values under a known light,
-      checked in the linear capture, and pictures of each tone curve
-- [ ] [Reference of light sources](architecture.md#light-reference-and-color): a table with sources in the documentation, and scenes by a candle, in a room,
-      in a street at night and at noon, checked on a gray card
 
 ### M3a — Visibility
 
@@ -2337,6 +2327,19 @@ python tools/validated.py -- target\steps\end\shared_device.exe --adapter any
 python tools/validated.py -- cargo test --release -p pragma_renderer --test ui_recovery --test churn --test data_path --test lights -- --nocapture --test-threads 1
 Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 ```
+
+### Added to M3 (owner, 2026-12-25)
+
+- [ ] Materials at run time: material types added, replaced and removed while the program runs, from
+      Slang source (development) or SPIR-V (shipped game); the last working version stays on an error,
+      errors name the source line; bounded variants; recovery of a lost device. The base for
+      a shader editor with nodes. A sample type with cheap subsurface scattering (soft tinted light
+      edge, light through thin parts by a thickness)
+- [ ] Color temperature: the linear color of a lamp from kelvins (on the CPU)
+- [ ] Color chart scene beside the teapot and Suzanne: patches with known values under a known light,
+      checked in the linear capture, and pictures of each tone curve
+- [ ] [Reference of light sources](architecture.md#light-reference-and-color): a table with sources in the documentation, and scenes by a candle, in a room,
+      in a street at night and at noon, checked on a gray card
 
 ## M4 — 2D (0.4.0)
 
