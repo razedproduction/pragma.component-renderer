@@ -26,7 +26,7 @@
     {
       "name": "pragma::mips",
       "path": "pragma/mips.slang",
-      "sha256": "2094289819d53c4d23ab4b25e922fe53c4062a5eeaa9a4277491346019eeb411"
+      "sha256": "c026b9a940e8c73cb841b627d2b0f4e294321cc7ddca9d192a6ea6cfa3845e11"
     },
     {
       "name": "pragma::output",
@@ -56,10 +56,11 @@
         "compute rgba",
         "compute gamma",
         "compute hdr",
-        "compute mask"
+        "compute mask",
+        "compute pair"
       ],
       "file": "compiled/pragma.mips.spv",
-      "sha256": "a21a93489c4488d00dfead614a77bacd0a97943653a49f33e8e9971e8160c175"
+      "sha256": "a4666316885568bcd30b2884dcd3d6c272df8c545ef85051801a705d12bef2bb"
     },
     {
       "root": "pragma::output",

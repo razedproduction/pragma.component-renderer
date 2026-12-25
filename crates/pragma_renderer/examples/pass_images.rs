@@ -180,6 +180,7 @@ fn objects(commands: &mut SceneCommands, layout: Layout) -> Res<()> {
             emissive,
             unlit,
             base_color_texture: if textured { Some(texture) } else { None },
+            ..MaterialDesc::default()
         })
     };
     let black = LinearRgba::BLACK;

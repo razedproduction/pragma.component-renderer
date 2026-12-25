@@ -24,6 +24,9 @@ fn oct(v: Vec3) -> [i16; 2] {
     [x, y].map(|n| (n * 32767.0).round() as i16)
 }
 
+/// In place of a tangent; `oct` never gives it.
+const NO_TANGENT: [i16; 2] = [i16::MIN, 0];
+
 fn unorm(value: f32) -> u16 {
     (value.clamp(0.0, 1.0) * 65535.0).round() as u16
 }
@@ -210,15 +213,13 @@ impl MeshData {
                     vb.extend_from_slice(&v.to_le_bytes());
                 }
             }
-            let [x, y, z, sign] = self
-                .tangents
-                .as_ref()
-                .and_then(|t| t.get(i))
-                .copied()
-                .unwrap_or([1., 0., 0., 1.]);
-            let [u, v] = oct(Vec3::new(x, y, z));
+            let tangent = self.tangents.as_ref().and_then(|t| t.get(i));
+            let [u, v] = tangent.map_or(NO_TANGENT, |&[x, y, z, sign]| {
+                let [u, v] = oct(Vec3::new(x, y, z));
+                [u, (v & !1) | i16::from(sign < 0.)]
+            });
             vb.extend_from_slice(&u.to_le_bytes());
-            vb.extend_from_slice(&((v & !1) | i16::from(sign < 0.)).to_le_bytes());
+            vb.extend_from_slice(&v.to_le_bytes());
             if let Some(skin) = &self.skin {
                 for &slot in skin.joints.get(i).ok_or_else(missing)? {
                     vb.push(u8::try_from(slot).map_err(|_| missing())?);

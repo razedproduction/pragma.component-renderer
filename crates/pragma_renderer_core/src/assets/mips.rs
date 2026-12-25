@@ -19,6 +19,7 @@ pub(super) struct Generator {
     gamma: ComputePipeline,
     hdr: ComputePipeline,
     mask: ComputePipeline,
+    pair: ComputePipeline,
 }
 
 impl Generator {
@@ -81,6 +82,7 @@ impl Generator {
             gamma: make("gamma")?,
             hdr: make("hdr")?,
             mask: make("mask")?,
+            pair: make("pair")?,
         };
         device.destroy_shader_module(module)?;
         Ok(generator)
@@ -95,6 +97,7 @@ impl Generator {
     ) -> Result<(), RenderError> {
         let pipeline = match data.format() {
             ImageFormat::R8Unorm => self.mask,
+            ImageFormat::Rg8Unorm => self.pair,
             ImageFormat::Rgba8Unorm => self.rgba,
             ImageFormat::Rgba8UnormSrgb => self.gamma,
             ImageFormat::Rgba16Float => self.hdr,
@@ -170,10 +173,11 @@ impl Generator {
                 pass.set_bind_group(0, self.empty, &[]);
                 pass.set_bind_group(1, group, &[]);
                 pass.dispatch_workgroups(
-                    width.div_ceil(if data.format() == ImageFormat::R8Unorm {
-                        32
-                    } else {
-                        8
+                    // Texels in a word times the size of a group.
+                    width.div_ceil(match data.format() {
+                        ImageFormat::R8Unorm => 32,
+                        ImageFormat::Rg8Unorm => 16,
+                        _ => 8,
                     }),
                     height.div_ceil(8),
                     1,
@@ -226,6 +230,7 @@ fn gpu_mips_preserve_uniform_texels_on_odd_extents() -> Result<(), RenderError> 
         let generator = Generator::new(&mut device, &crate::ShaderLibrary::new())?;
         for (format, pixel) in [
             (ImageFormat::R8Unorm, &[123u8][..]),
+            (ImageFormat::Rg8Unorm, &[12, 201][..]),
             (ImageFormat::Rgba8Unorm, &[1, 2, 3, 255][..]),
             (ImageFormat::Rgba8UnormSrgb, &[34, 111, 203, 255][..]),
             (
@@ -297,6 +302,7 @@ fn gpu_mips_match_a_box_filter() -> Result<(), RenderError> {
         let generator = Generator::new(&mut device, &crate::ShaderLibrary::new())?;
         for (format, channels) in [
             (ImageFormat::R8Unorm, 1usize),
+            (ImageFormat::Rg8Unorm, 2),
             (ImageFormat::Rgba8Unorm, 4),
             (ImageFormat::Rgba8UnormSrgb, 4),
             (ImageFormat::Rgba16Float, 4),
