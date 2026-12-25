@@ -1,9 +1,16 @@
 //! How often a frame with extensions allocates: a test of its own, because it counts for the whole process.
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
-use gallery::{Content, Gallery, pool};
-use pragma_renderer::core::RenderSettings;
+use gallery::{Content, Gallery, Types, pool};
+use pragma_renderer::core::{
+    LargeTransform, MaterialDesc, MeshData, RenderFeature, RenderSettings, Renderer,
+    RendererDescriptor,
+};
+use pragma_renderer::d3::{MaterialTypeStates, MeshInstance, Scene3d, Scene3dCommands};
+use pragma_renderer::pragma_math::DVec3;
+use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{Instance, InstanceDescriptor};
+use soft_materials::{Soft, SoftTypes};
 
 #[global_allocator]
 static ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::INSTRUMENTED_SYSTEM;
@@ -15,7 +22,46 @@ fn allocations(name: &str, workers: usize) -> [usize; 2] {
         .remove(0);
     let content = Content::named(name).unwrap();
     let settings = RenderSettings::default();
-    let mut gallery = Gallery::new(&adapter, settings, (320, 180), content).unwrap();
+    let gallery = Gallery::new(&adapter, settings, (320, 180), content).unwrap();
+    settled(gallery, workers)
+}
+
+/// The plain scene and a cube with a material type: one that came while it ran, or the same from the start.
+fn allocations_with_type(comes: bool, workers: usize) -> [usize; 2] {
+    let adapter = Instance::new(&InstanceDescriptor::null())
+        .adapters()
+        .remove(0);
+    let threads = pool(2).unwrap();
+    let executor = Executor::new(&threads, AsyncConfig::default()).unwrap();
+    let mut scene = Scene3d::new().with_executor(&executor);
+    let packaged = (!comes).then(|| SoftTypes::add_to(&mut scene));
+    let outline = pragma_renderer::d3::SelectionOutline::new();
+    let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(scene), Box::new(outline)];
+    let renderer = Renderer::new(&adapter, &RendererDescriptor::default(), features).unwrap();
+    let content = Content::named("plain").unwrap();
+    let mut gallery = Gallery::with(renderer, Types::default(), (320, 180), content).unwrap();
+    gallery.compile().unwrap();
+    let mut commands = gallery.renderer.commands();
+    let cube = commands.add_mesh(MeshData::cube(1.0).unwrap());
+    let material = commands.add_material(MaterialDesc::default());
+    let place = LargeTransform::from_translation(DVec3::new(0.0, 3.0, 0.0));
+    let _ = commands.spawn_mesh(MeshInstance::new(cube, material, place));
+    let types = packaged.unwrap_or_else(|| SoftTypes::add_with(&mut commands).unwrap());
+    commands.set_material_shading(material, Some(Soft::WAX.shading(types.solid)));
+    gallery.renderer.apply(commands).unwrap();
+    for _ in 0..10_000 {
+        gallery.frame(&threads).unwrap();
+        let states = gallery.renderer.frame_data::<MaterialTypeStates>();
+        let mut states = states.into_iter().flat_map(MaterialTypeStates::iter);
+        if states.all(|(_, state)| state.drawn.is_some() && !state.compiling && !state.waiting) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    settled(gallery, workers)
+}
+
+fn settled(mut gallery: Gallery, workers: usize) -> [usize; 2] {
     let pool = pool(workers).unwrap();
     let mut report = gallery.frame(&pool).unwrap();
     let mut run = || {
@@ -48,5 +94,12 @@ fn extensions_do_not_allocate_more_and_more() {
         }
         // An extension with nothing to do is one more feature, but takes no memory.
         assert!(idle[0] <= plain[0], "{idle:?} {plain:?}");
+        // A type that came while the scene ran takes no more than one that was there from the start.
+        let [without, with] = [false, true].map(|comes| allocations_with_type(comes, workers));
+        println!("{workers} workers: a type from the start {without:?}, one that came {with:?}");
+        assert!(
+            with[0] <= without[0] && with[1] <= with[0],
+            "{with:?} {without:?}"
+        );
     }
 }

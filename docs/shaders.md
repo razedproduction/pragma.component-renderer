@@ -194,5 +194,10 @@ switches all of them in one frame. If one fails, all old ones stay and the repor
 column. A compiler that is missing or of another version is `CompilerMissing` or
 `CompilerVersion`. `slangc` is started directly, never through a shell; sources reach it as files.
 
+`ShaderError::Compile::messages` has the same message by message, each with file, line and column.
+
+With this feature a material type can also come from Slang text while the program runs, without a file or a package:
+[Types that come and go](extensions.md#types-that-come-and-go). A reload of a module of the library compiles these types again.
+
 A reload lives in memory. Save the source and run `build` to keep it. The output pass and the UI
 path are not registered and keep their pipelines; the mip generator too.

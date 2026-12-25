@@ -4,7 +4,29 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ## [Unreleased]
 
+### Added
+
+- **Material types change while the program runs** (decisions #122 to #125): `Scene3dCommands::add_material_type`, `replace_material_type` and
+  `remove_material_type` take a `MaterialProgram` from SPIR-V, from a package or, with the feature `hot-reload`, from Slang text. The version that works
+  draws until the new one is ready and stays if it fails. `MaterialTypeStates` says what draws, and errors have file, line and column.
+  [How](docs/extensions.md#types-that-come-and-go). A scene that uses none keeps its pictures byte for byte.
+- `samples/soft_materials`: skin, wax and leaves (decision #126), and the example `soft` of the gallery, which changes them while it runs.
+- For features with shaders of their own: `PrepareContext::request_pipeline`, `runtime_pipeline` and `release_pipeline`, `ShaderCode`, `ShaderLibrary::code`,
+  `retire_pipeline`, and with `hot-reload` `compile_shader`, `take_shader` and `cancel_shader`.
+- `ShaderError::Compile` has `messages`: what the compiler said, one by one.
+
 ### Changed
+
+- **Material types at run time change three things** for those who use types already. To move:
+  - `MaterialTypeId` is an id like the others: it can be stale. It still comes from `Scene3d::add_material_type`; do not keep it for another scene.
+  - `Scene3dCommands` has three new methods. Who implements the trait has to add them; `SceneCommands` has them.
+  - `ReplayEvent` has the new values `RuntimePipeline` and `ShaderCompiled`. Recordings from before can be read; those with such events cannot be read by an older version.
+  - `pragma.component-editor`: give the scene an executor and a `SlangCompiler`, send `MaterialProgram::from_slang` with a `#line 1 "node:N"` before each
+    node, and show `MaterialTypeError::messages` at the nodes. While somebody drags, wait until `MaterialTypeState::compiling` is false before the next replacement if
+    the versions on the way should be seen.
+  - `pragma.engine`: hand its executor to `Scene3d::with_executor`, and the states on to its tools.
+  - `pragma.component-assets`: a material type is up to four SPIR-V files (`MaterialVariant`), whether it has two sides and maps, and the `SCENE_DATA_VERSION` it
+    was compiled for.
 
 - **Breaking: materials have maps** (decisions #115 to #121). A scene that uses none keeps its pictures byte for byte, its
   pipelines and its bind groups. To move:

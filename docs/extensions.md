@@ -7,7 +7,8 @@ techniques need one or two of them:
 |---|---|---|
 | Light: global illumination, reflections, occlusion, shadows of your own | [Lighting inputs](#lighting-inputs) | `samples/bounce_light` |
 | Shapes that are no meshes: voxels, distance fields, terrain, water | [Scene geometry](#scene-geometry) | `samples/sdf_geometry` |
-| Another look for meshes | [Material types](#material-types) | `samples/toon_material` |
+| Another look for meshes | [Material types](#material-types) | `samples/toon_material`, `samples/soft_materials` |
+| A look that changes while the program runs | [Types that come and go](#types-that-come-and-go) | `samples/gallery/examples/soft.rs` |
 | A need to know what the scene has: culling, decals, ray tracing | [Scene data](#scene-data) | `samples/gallery/tests/scene_data.rs` |
 
 Anything else, such as a pass after the scene or an effect on the finished picture, is an ordinary
@@ -275,6 +276,47 @@ shading.textures = [Some(thickness), None];
 - `SceneCommands::replace_texture` and the other commands for textures work as with maps: no object and no shading has to be set again.
 - A type without `with_maps` ignores maps and `textures`, and its pipelines and bind groups stay the small ones.
 - `DebugView::Normals` shows the normal map on types with one side. A type with two sides shows the normals of the mesh there.
+
+### Types that come and go
+
+A type can also be added, replaced and removed after the renderer was made (DECISIONS #122 to #125). The scene needs threads to compile on:
+
+```rust,ignore
+let scene = Scene3d::new().with_executor(&executor);
+// later, in any frame
+let program = MaterialProgram::from_package(&MaterialType::new(&SHADERS, "my::flat"))?;
+let flat = commands.add_material_type(program);
+commands.set_material_shading(material, Some(MaterialShading::new(flat)));
+commands.replace_material_type(flat, other_program);
+commands.remove_material_type(flat);
+```
+
+| A program from | Needs | For |
+|---|---|---|
+| `MaterialProgram::from_package` | nothing | types that are built with the program |
+| `MaterialProgram::from_spirv` | nothing | files of a shipped game, mods |
+| `MaterialProgram::from_slang` | the feature `hot-reload`, `slangc`, `Scene3d::with_shader_compiler` | editors |
+
+- **No frame waits.** The version that works draws until every pipeline of the new one is there; then all of it changes in one frame. A type
+  without a working version is drawn as built in. A frame does at most one module and starts four pipelines.
+- **The newest wins.** A replacement drops the one that is on its way and stops its `slangc`.
+- **Materials keep** their parameters and textures when their type is replaced. Changing those never compiles anything. If the rows mean
+  something else in the new program, set them again.
+- **What became of it:** `renderer.frame_data::<MaterialTypeStates>()`, by id: the program that draws, the newest one, whether something is on its
+  way, and the last error. An error is also one warning in the frame that finds it.
+- **Errors in Slang** come one by one: `MaterialTypeError::messages` has severity, code, file, line and column. A generator that writes `#line 1 "node:12"`
+  before the text of a node gets `node:12` back as the file, with the line in that node.
+- **SPIR-V from files:** store `SCENE_DATA_VERSION` next to it and give it to `from_spirv`, which refuses another one. `Plain` and `Fade` are
+  needed, `Inputs` and `FadeInputs` as well in a scene with lighting inputs. The device validates the words, and what does not fit is an error; a shader
+  that is valid and wrong draws something wrong. SPIR-V of strangers cannot make the renderer panic, but a valid endless loop can still
+  cost the device, as from any shader: remove the type before `Renderer::recover`.
+- **Only what is used is compiled:** the vertex layouts of the objects, the passes of the last 600 to 1200 frames, lamps when there are some. What is new
+  is drawn as built in until its pipelines are there, so a type may show as built in for some frames when, say, its first skinned object comes.
+- **A removed type** leaves its materials drawn as built in, with a warning. Its id is stale and never names a later type.
+- **Limits:** 256 types, 2048 pipelines for all types that came at run time, 256 KiB of Slang, 512 KiB of SPIR-V for a variant.
+- After a lost device all of it comes back. A recording replays if the same commands are sent, for types from Slang with the same `slangc`.
+
+`cargo run --release -p gallery --example soft -- --adapter any --out pictures`, in `samples`, does all of this and prints how long it takes.
 
 ## Scene data
 
