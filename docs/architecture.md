@@ -362,6 +362,11 @@ rows live in a slot of the resident objects. Pipelines are registered cold and c
 there, the objects are drawn with the built-in shader. Two-sided is a property of the type. Alpha test,
 blending, moved vertices and more textures come with M5.
 
+**Materials at run time** (planned, M3). A type will also be added, replaced and removed after the renderer is
+made, from Slang source with the `hot-reload` feature or from SPIR-V without it. A shipped game holds
+SPIR-V only. The last working version draws until a new one compiles. A graph of nodes in the
+editor generates Slang and uses this same interface; the renderer does not know graphs.
+
 ### 6.4a PBR quality tiers (DECISIONS #19)
 
 One shading model (metallic-roughness, energy-consistent) at three levels of approximation,
@@ -654,6 +659,17 @@ input (§3.1).
   a history buffer: no readback, no stall.
 - **Pre-exposure**: lighting is multiplied by the previous frame's exposure in the shaders, so
   values stay within `Rgba16Float`'s range (≤ 65 504) at any EV.
+
+### Light reference and color
+
+Planned (M3, M5, M6; [roadmap](roadmap.md)). Physical units only help if their values are at hand:
+
+- **A table** in the documentation gives illuminance of natural light and typical places in lux, lamps in
+  lumens, screens and signs in nits, each with a range, a matching EV100 and its source. It is
+  compiled from open sources and data sheets. Reference scenes use its values and a gray card checks them.
+- **The order of the picture** stays: light in physical units → global exposure → local exposure (a
+  setting) → white balance → tone curve → grading → encoding for the display. Everything before the curve is linear.
+- **HDR displays** change only the last steps: the curve gets the brightest value of the display, and the UI a paper white.
 
 ## 8a. Particles and effects (`pragma_renderer_vfx`; M6, DECISIONS #26–#28)
 
