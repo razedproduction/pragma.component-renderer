@@ -348,6 +348,20 @@ fn packaged_types_can_be_replaced_and_removed() {
         }
         assert_eq!(stage.picture(), built_in);
         assert!(stage.live()[1] < before[1], "its pipelines are released");
+        // Its id is of no use any more.
+        stage.apply(|c| {
+            c.set_material_shading(material, Some(shading(two)));
+            c.replace_material_type(two, program(SHEET));
+        });
+        let warnings = stage.frame().warnings;
+        // The material and the replacement.
+        let stale = |w: &RenderWarning| format!("{w:?}").contains("material type");
+        assert_eq!(
+            warnings.iter().filter(|w| stale(w)).count(),
+            2,
+            "{warnings:?}"
+        );
+        assert_eq!(stage.picture(), built_in);
         // A new device brings back what is left, and nothing else.
         stage.lose(&adapter);
         stage.apply(|c| c.set_material_shading(material, Some(shading(one))));
@@ -598,8 +612,8 @@ fn the_newest_of_many_replacements_wins() {
     }
 }
 
-/// Handles, modules and the RHI's cache of pipelines after two thousand replacements, types that come and
-/// go, and programs that fail.
+/// Handles, modules and the RHI's cache of pipelines after many replacements by programs that
+/// are all different, types that come and go, and programs that fail.
 #[test]
 fn memory_does_not_grow() {
     let mut stage = Stage::new(&null());
@@ -610,32 +624,75 @@ fn memory_does_not_grow() {
         id
     });
     stage.settle(id);
-    let programs = [program(SHEET), program(SOLID)];
-    let header = words("toon::solid")[..5].to_vec();
-    let variants = [
-        (MaterialVariant::Plain, &header[..]),
-        (MaterialVariant::Fade, &header),
-    ];
-    let bad = MaterialProgram::from_spirv("bad", SCENE_DATA_VERSION, &variants).unwrap();
-    let round = |stage: &mut Stage, count: usize| {
-        for n in 0..count {
+    let plain = words("toon::solid");
+    let mut number = 0;
+    // The third word is the tool that made the module: another one each time, or equal programs would share
+    // their pipelines and hide what is left behind.
+    let mut unique = |words: &[u32]| {
+        number += 1;
+        let mut words = words.to_vec();
+        words[2] = number;
+        let variants = [
+            (MaterialVariant::Plain, &words[..]),
+            (MaterialVariant::Fade, &words),
+        ];
+        MaterialProgram::from_spirv("game::unique", SCENE_DATA_VERSION, &variants).unwrap()
+    };
+    let mut round = |stage: &mut Stage, count: usize| {
+        for _ in 0..count {
             let extra = stage.apply(|c| {
-                c.replace_material_type(id, programs[n % 2].clone());
-                c.add_material_type(bad.clone())
+                c.replace_material_type(id, unique(&plain));
+                c.add_material_type(unique(&plain[..5]))
             });
             stage.settle(id);
-            stage.apply(|c| c.remove_material_type(extra));
+            stage.settle(extra);
+            stage.apply(|c| {
+                c.remove_material_type(extra);
+                // One that is dropped on its way.
+                c.replace_material_type(id, unique(&plain));
+            });
+            stage.frame();
         }
+        stage.settle(id);
         for _ in 0..8 {
             stage.frame();
         }
         stage.live()
     };
+    // Unoptimized, the validation of a module takes long.
+    let count = if cfg!(debug_assertions) { 150 } else { 1000 };
     let before = round(&mut stage, 20);
-    let after = round(&mut stage, 1000);
+    let after = round(&mut stage, count);
     assert_eq!(before, after);
     let states = stage.renderer.frame_data::<MaterialTypeStates>().unwrap();
     assert_eq!(states.iter().count(), 1);
+}
+
+/// More programs that fail than there may be pipelines: the next good one still finds room.
+#[test]
+fn failed_programs_leave_nothing_behind() {
+    let mut stage = Stage::new(&null());
+    let mut header = words("toon::solid")[..5].to_vec();
+    // Another one each time: equal ones share what is left behind.
+    let mut bad = || {
+        header[2] += 1;
+        let words = &header[..];
+        let variants = [
+            (MaterialVariant::Plain, words),
+            (MaterialVariant::Fade, words),
+        ];
+        MaterialProgram::from_spirv("bad", SCENE_DATA_VERSION, &variants).unwrap()
+    };
+    let id = stage.apply(|c| c.add_material_type(bad()));
+    for _ in 0..2100 {
+        stage.apply(|c| c.replace_material_type(id, bad()));
+        for _ in 0..2 {
+            stage.frame();
+        }
+        assert!(!stage.state(id).unwrap().compiling);
+    }
+    stage.apply(|c| c.replace_material_type(id, program(SOLID)));
+    assert_eq!(stage.settle(id), []);
 }
 
 /// There is room for 256 types; the next is refused with an error, and its id is stale.
