@@ -44,6 +44,9 @@ pub type Res<T> = Result<T, Box<dyn Error>>;
 pub struct Content {
     /// Some materials have the cartoon look, and there is a banner with two sides.
     pub toon: bool,
+    /// With `toon`: the banner is thin cloth with threads in its normal map, and patches of another
+    /// thickness that let light through.
+    pub cloth: bool,
     /// Two shapes from distance functions.
     pub sdf: bool,
     /// Light bounces off two colored walls. They stand there without it as well.
@@ -77,6 +80,11 @@ impl Content {
                 toon: true,
                 ..plain
             },
+            "cloth" => Self {
+                toon: true,
+                cloth: true,
+                ..plain
+            },
             "sdf" => Self { sdf: true, ..plain },
             "bounce" => Self {
                 bounce: true,
@@ -96,7 +104,15 @@ impl Content {
 }
 
 /// The names of the pictures.
-pub const PICTURES: [&str; 6] = ["plain", "toon", "sdf", "bounce", "all", "all_night"];
+pub const PICTURES: [&str; 7] = [
+    "plain",
+    "toon",
+    "cloth",
+    "sdf",
+    "bounce",
+    "all",
+    "all_night",
+];
 
 /// The object ids of the scene.
 pub mod object {
@@ -366,6 +382,24 @@ fn checker(
     Ok(commands.add_texture(image))
 }
 
+/// The normal map of round threads that cross: two channels are enough for it.
+fn threads(commands: &mut SceneCommands) -> Res<pragma_renderer::core::TextureId> {
+    let texels = (0..128 * 128)
+        .flat_map(|i| {
+            let (x, y) = (i % 128, i / 128);
+            let slope = |at: usize| (at % 16) as f32 / 15.0 * 1.4 - 0.7;
+            let (u, v) = if (x / 16 + y / 16) % 2 == 0 {
+                (slope(x), 0.0)
+            } else {
+                (0.0, -slope(y))
+            };
+            [u, v].map(|c| ((c * 0.5 + 0.5) * 255.0).round() as u8)
+        })
+        .collect();
+    let image = ImageData::new(ImageFormat::Rg8Unorm, 128, 128, texels)?;
+    Ok(commands.add_texture(image))
+}
+
 /// The mesh with two joints, blended along y.
 fn skinned(data: MeshData) -> Res<MeshData> {
     let (min, max) = data.bounds();
@@ -446,7 +480,23 @@ fn scene(
         for material in [rough, textured] {
             commands.set_material_shading(material, Some(look.shading(types.solid)));
         }
-        let shading: MaterialShading = Toon { bands: 2.0, ..look }.shading(types.sheet);
+        let look = Toon { bands: 2.0, ..look };
+        let shading: MaterialShading = if content.cloth {
+            let thickness = checker(commands, 32, [20; 3], [255; 3])?;
+            let normal_texture = Some(threads(commands)?);
+            commands.replace_material(
+                banner,
+                MaterialDesc {
+                    base_color: LinearRgba::rgb(0.85, 0.75, 0.2),
+                    roughness: 0.8,
+                    normal_texture,
+                    ..MaterialDesc::default()
+                },
+            );
+            look.cloth(types, Some(thickness))
+        } else {
+            look.shading(types.sheet)
+        };
         commands.set_material_shading(banner, Some(shading));
     }
     let mut spawn = |mesh, material, at: [f64; 3], turn: f32, scale: Vec3, object| {
@@ -486,17 +536,19 @@ fn scene(
     if toon.is_some() {
         let points = 25u32;
         let mut positions = Vec::new();
+        let mut uvs = Vec::new();
         let mut indices = Vec::new();
         for i in 0..points {
             let t = i as f32 / (points - 1) as f32;
             let (x, z) = ((t - 0.5) * 2.4, (t * 9.0).sin() * 0.7);
             positions.extend([Vec3::new(x, 0.0, z), Vec3::new(x, 1.3, z)]);
+            uvs.extend([Vec2::new(t * 3.0, 1.0), Vec2::new(t * 3.0, 0.0)]);
             if i > 0 {
                 let at = i * 2;
                 indices.extend([at - 2, at, at - 1, at - 1, at, at + 1]);
             }
         }
-        let sheet = commands.add_mesh(MeshData::new(positions, indices)?);
+        let sheet = commands.add_mesh(MeshData::new(positions, indices)?.with_uvs(uvs)?);
         let place = LargeTransform::new(DVec3::new(-1.2, 2.9, -0.4), Quat::IDENTITY, one);
         let instance = MeshInstance::new(sheet, banner, place).with_object(object::BANNER);
         let _ = commands.spawn_mesh(instance);

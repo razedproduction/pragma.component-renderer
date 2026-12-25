@@ -15,8 +15,9 @@ use pragma_renderer_3d::{
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
 use pragma_renderer_core::{
-    FrameInput, LargeTransform, MaterialDesc, MeshData, MeshLod, RenderSettings, RenderTarget,
-    Renderer, RendererDescriptor, SpatialFrame, SurfaceDesc, Tonemapping,
+    FrameInput, ImageData, ImageFormat, LargeTransform, MaterialDesc, MeshData, MeshLod,
+    RenderSettings, RenderTarget, Renderer, RendererDescriptor, SpatialFrame, SurfaceDesc,
+    Tonemapping,
 };
 
 #[global_allocator]
@@ -26,7 +27,15 @@ static ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::I
 /// lights that move.
 /// `leveled` gives the mesh levels of detail, between which objects fade all the time.
 /// `busy`: every camera has another exposure and tone curve in every frame, and there is fog.
-fn allocations(objects: u32, lights: u32, workers: usize, leveled: bool, busy: bool) -> usize {
+/// `mapped`: every other object has a material with maps, of which one is replaced in every frame.
+fn allocations(
+    objects: u32,
+    lights: u32,
+    workers: usize,
+    leveled: bool,
+    busy: bool,
+    mapped: bool,
+) -> usize {
     let adapter = Instance::new(&InstanceDescriptor::null())
         .adapters()
         .remove(0);
@@ -65,6 +74,15 @@ fn allocations(objects: u32, lights: u32, workers: usize, leveled: bool, busy: b
     }
     let mesh = commands.add_mesh(mesh);
     let material = commands.add_material(MaterialDesc::default());
+    let image = |value: u8| {
+        ImageData::new(ImageFormat::Rgba8Unorm, 1, 1, vec![value, 128, 255, 255]).unwrap()
+    };
+    let map = commands.add_texture(image(128));
+    let other = commands.add_material(MaterialDesc {
+        normal_texture: mapped.then_some(map),
+        occlusion_texture: mapped.then_some(map),
+        ..MaterialDesc::default()
+    });
     let ship = commands.add_spatial_frame(SpatialFrame::new(DVec3::ZERO, DQuat::IDENTITY));
     let place = |i: u32, t: u32| {
         let (x, z) = (
@@ -75,6 +93,7 @@ fn allocations(objects: u32, lights: u32, workers: usize, leveled: bool, busy: b
     };
     let ids: Vec<MeshInstanceId> = (0..objects)
         .map(|i| {
+            let material = if i % 2 == 0 { material } else { other };
             let mut instance = MeshInstance::new(mesh, material, place(i, 0));
             instance.always_draw = true;
             instance.frame = (i % 3 == 0).then_some(ship);
@@ -139,6 +158,9 @@ fn allocations(objects: u32, lights: u32, workers: usize, leveled: bool, busy: b
         }
         let turn = DQuat::from_rotation_y(f64::from(t % 9) * 0.01);
         commands.update_spatial_frame(ship, SpatialFrame::new(DVec3::ZERO, turn));
+        if mapped {
+            commands.replace_texture(map, image((t % 200) as u8));
+        }
         renderer.apply(commands).unwrap();
         input = input.next(1.0 / 60.0);
         let region = stats_alloc::Region::new(ALLOCATOR);
@@ -164,7 +186,7 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
         // Now and then another thread of the process allocates once meanwhile: the smaller of two.
         let [few, many] = [(600, 40), (40_000, 2_000)].map(|(objects, lights)| {
             [0; 2]
-                .map(|_| allocations(objects, lights, workers, leveled, false))
+                .map(|_| allocations(objects, lights, workers, leveled, false, false))
                 .into_iter()
                 .min()
                 .unwrap()
@@ -181,11 +203,25 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
     for workers in [1, 4] {
         let [neutral, busy] = [false, true].map(|busy| {
             [0; 2]
-                .map(|_| allocations(600, 40, workers, false, busy))
+                .map(|_| allocations(600, 40, workers, false, busy, false))
                 .into_iter()
                 .min()
                 .unwrap()
         });
         assert!(busy <= neutral, "{busy} instead of {neutral}");
+    }
+    // Maps, and a texture that is replaced as its material is in use.
+    for workers in [1, 4] {
+        let [few, many] = [(600, 40), (40_000, 2_000)].map(|(objects, lights)| {
+            [0; 2]
+                .map(|_| allocations(objects, lights, workers, false, false, true))
+                .into_iter()
+                .min()
+                .unwrap()
+        });
+        println!("{workers} workers, maps: {few} allocations with 600 objects, {many} with 40,000");
+        // Among few objects a view may see one of the two materials: a draw less, for which the lists of
+        // commands and draws are shorter by up to three allocations.
+        assert!(many <= few + 32 * 3, "{many} instead of {few}");
     }
 }

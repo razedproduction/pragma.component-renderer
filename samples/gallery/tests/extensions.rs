@@ -31,6 +31,7 @@ const SIZE: (u32, u32) = (480, 270);
 
 const PLAIN: Content = Content {
     toon: false,
+    cloth: false,
     sdf: false,
     bounce: false,
     night: false,
