@@ -42,12 +42,19 @@ const SHARES_OCCLUSION: u32 = 1 << 28;
 /// The textures of a material and how they are sampled: what tells the bind groups of two materials
 /// apart. A texture that is not there yet has its own set as well, which shows the fallback, so that
 /// its arrival changes a bind group and no object.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct TextureSet {
     /// Whether it is drawn by a shader with maps. Without, there is only the base color.
     maps: bool,
     textures: [Option<TextureId>; TEXTURES],
     sampler: TextureSampler,
+}
+
+/// Every object that moves looks its batch up, and most have no maps: one word is enough for those.
+impl std::hash::Hash for TextureSet {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.bits());
+    }
 }
 
 impl TextureSet {
@@ -83,7 +90,7 @@ impl TextureSet {
         base
     }
 
-    /// For the capture hash.
+    /// One word for all of it, for hashes.
     pub(crate) fn bits(&self) -> u64 {
         let raw = |id: Option<TextureId>| id.map_or(0, |id| id.raw().to_bits());
         if !self.maps && self.sampler == TextureSampler::default() {
