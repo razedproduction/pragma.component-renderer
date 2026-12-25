@@ -2355,7 +2355,7 @@ bloom, shadows, anti-aliasing, resolution scaling, PBR tiers, image-based light 
 - [x] Tests for all of it, which fail when the feature is taken out; validation, limits, workers, replay, lost devices, on lavapipe
 - [x] Migration notes, guide for extensions, architecture, scene data version 2
 - [ ] The CI workflow has run on this change
-- [ ] Acceptance on the GTX 650 under Windows: pictures, times, validation
+- [x] Acceptance on the GTX 650 under Windows: pictures, times, validation
 
 #### M3e implementation review — 2026-12-25
 
@@ -2497,6 +2497,11 @@ cargo test --release --manifest-path samples/Cargo.toml -p gallery --test extens
 Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 ```
 
+#### M3e acceptance on the GTX 650 — 2026-12-26
+
+GTX 650, Windows, 1920 by 1080; run and reported by the coordinator. **Pictures** against `main`: 360 files, 0 differ, 0 picks lost. **Times:** without a curve and fog those of `main`, at most 0.12 ms apart. AgX takes 0.54 to 0.56 ms more, ACES 0.36,
+Reinhard 0.21, fog 0.35 to 0.48. **Synchronization validation:** no message.
+
 ### M3f — Several textures for each material
 
 Sixth part of M3: normal, metallic, roughness, occlusion and emission maps for the built-in material and for material types, two
@@ -2513,7 +2518,7 @@ clearcoat, parallax, texture arrays and descriptor indexing are not in it.
 - [x] Missing, loading, wrong and replaced textures, lost devices, least limits, workers, replay, allocations; validation on lavapipe
 - [x] Migration notes, guide for extensions, architecture; what the import, the editor and the engine have to do is in `CHANGELOG.md`
 - [x] The CI workflow has run on this change
-- [ ] Acceptance on the GTX 650 under Windows: pictures, times, validation
+- [x] Acceptance on the GTX 650 under Windows: pictures, times, validation
 
 #### M3f implementation review — 2026-12-25
 
@@ -2660,6 +2665,11 @@ cargo run --release --manifest-path samples/Cargo.toml -p gallery -- --adapter a
 Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 ```
 
+#### M3f acceptance on the GTX 650 — 2026-12-26
+
+GTX 650, Windows, 1920 by 1080; run and reported by the coordinator. **Pictures** against M3e: 172 files, 0 differ, 0 picks lost. **Times** with maps that fill the picture: 17.3 ms with none, 20.2 with a normal map, 20.5 with all, 18.9 with all and tangents of the vertices.
+CPU `render()` of `crowd`: 1.59 to 1.66 ms. A renderer is created in 177 to 189 ms. **Synchronization validation:** no message. **Tests:** 331 passed, 0 failed, 5 ignored; samples 20 passed.
+
 ### M3g — Materials at run time
 
 Seventh part of M3: material types are added, replaced and removed while the program runs, from Slang text or from SPIR-V. It is what a later editor of
@@ -2677,7 +2687,7 @@ shaders with nodes builds on. The graph itself, watching files, alpha test, blen
 - [x] Scenes that use none of it: the pictures and picks of M3f, byte for byte, on lavapipe, in the same time
 - [x] Migration notes, guide for extensions, architecture; `normal_scale` says where its 16 bits end
 - [x] The CI workflow has run on this change
-- [ ] Acceptance on the GTX 650 under Windows: pictures, times, memory, validation
+- [x] Acceptance on the GTX 650 under Windows: pictures, times, memory, validation
 
 #### M3g implementation review — 2026-12-25
 
@@ -2752,7 +2762,8 @@ tests: 356 passed, 0 failed, 7 ignored, of which the ones for `slangc` ran in th
 - **One crash that is not explained.** In CI, `extensions.rs` of the samples once ended with a segmentation fault, 0.9 s after its start, on a commit that changed an example only. No crate here has unsafe code, so it is in Mesa 26.2.4, in the loader or in
   `pragma_rhi`. It did not come again: 0 of 203 starts in CI and 0 of 419 here, and for M3f 0 of 202 and 0 of 28. That is too few to say that it was there before. These tests add no type at run time. The job now prints a backtrace if it happens again.
 - No real GPU in the container: how long NVIDIA's compiler takes for a pipeline, what its cache keeps, and what the sample costs on Kepler.
-- **The validation of a module runs in the frame:** 1.4 to 2.7 ms for the sample types, at most one module a frame. It cannot be moved from here. The smallest addition to `pragma_rhi`: `Device::compile_shader_module(desc, &Executor) -> PendingShaderModule` with a
+- **A module is made in the frame**, at most one. (Corrected on 2026-12-26: this said 1.4 to 2.7 ms, which was measured on Null. On lavapipe `create_shader_module` takes 5 to 9 ms for the sample types, on Null 1.5 to 2.5 ms: the native device also rewrites the module, validates it
+  twice and writes SPIR-V for each entry point. On the GTX 650 a frame with a change takes up to 15 ms more. #127) It cannot be moved from here. The smallest addition to `pragma_rhi`: `Device::compile_shader_module(desc, &Executor) -> PendingShaderModule` with a
   `poll`, as pipelines have it.
 - When something is needed for the first time, as the first skinned object of a type, it is drawn as built in for some frames.
 - When object ids or lighting inputs are first switched on for a type with two sides in a view with a prepass, prepass and color pass may show different sides for one frame.
@@ -2763,7 +2774,7 @@ tests: 356 passed, 0 failed, 7 ignored, of which the ones for `slangc` ran in th
 **Questions for the owner.** The conservative answer was taken for each.
 - While somebody drags without a pause, each replacement drops the one before, so the last finished version shows until the hand rests. Should versions on the way show? Proposal: keep it, and let the editor wait for a version before it sends the next; it sees
   that in `MaterialTypeStates`.
-- Should `pragma_rhi` get the addition above? Proposal: yes, with its next version; 1.4 to 2.7 ms once for each change is fine for an editor until then.
+- Should `pragma_rhi` get the addition above? Proposal: yes, with its next version; a frame that is up to 15 ms longer, once for each change, is bearable in an editor until then, but not in a game that adds types while it is played.
 - Should materials of a removed type look wrong on purpose, as in magenta? Proposal: no, as built in and with a warning; the editor can mark them.
 - Is 256 types and 2,048 pipelines at run time the right limit? Proposal: yes; it is there against mistakes, and only a constant.
 
@@ -2832,6 +2843,19 @@ python tools/validated.py -- cargo test --release -p pragma_renderer --all-featu
 cargo test --release --manifest-path samples/Cargo.toml -p gallery --test soft
 Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 ```
+
+#### M3g acceptance on the GTX 650 — 2026-12-26
+
+GTX 650, Windows, 1920 by 1080; run and reported by the coordinator. **Pictures** against M3f: 480 files, 0 differ, 0 picks lost. **Times:** `still`, `crowd`, `lamps` and `statues` within 0.03 ms, three runs. The gallery takes 2.07 ms as built in, 2.10 with `toon`, 2.28 with `soft`.
+
+| Until a type is drawn | First run | Driver's cache warm |
+|---|---:|---:|
+| Two types added | 230 ms | 53 ms |
+| Replaced, SPIR-V | 80 ms | 23 ms |
+| Replaced, Slang text | 1,040 ms | 0.7 s |
+
+**The slowest `render()` with a change is 12 to 19 ms**, where 3.7 ms is normal: more than the record above expected, see its correction. **Memory:** 2,000 replacements stay at 87 MB, so the driver's own cache does not grow without end.
+**Synchronization validation:** no message. **Tests:** 353 passed, 1 failed: `no_light_is_missing_where_it_shines`, an error of M3b that one random case found; it is fixed after M3g. The 5 tests with `slangc` passed; samples 23 passed.
 
 ## M4 — 2D (0.4.0)
 

@@ -297,8 +297,9 @@ commands.remove_material_type(flat);
 | `MaterialProgram::from_spirv` | nothing | files of a shipped game, mods |
 | `MaterialProgram::from_slang` | the feature `hot-reload`, `slangc`, `Scene3d::with_shader_compiler` | editors |
 
-- **No frame waits.** The version that works draws until every pipeline of the new one is there; then all of it changes in one frame. A type
-  without a working version is drawn as built in. A frame does at most one module and starts four pipelines.
+- **No frame waits for a compilation.** The version that works draws until every pipeline of the new one is there; then all of it changes in one frame. A type
+  without a working version is drawn as built in. A frame makes at most one shader module and starts four pipelines.
+  Making the module is work on the frame's thread: 5 to 9 ms for the types of the samples on a desktop CPU, up to 15 ms on the PC with the GTX 650. In a game, add types on a loading screen.
 - **The newest wins.** A replacement drops the one that is on its way and stops its `slangc`.
 - **Materials keep** their parameters and textures when their type is replaced. Changing those never compiles anything. If the rows mean
   something else in the new program, set them again.

@@ -384,7 +384,7 @@ SPIR-V only. A graph of nodes in the editor generates Slang and uses this same i
 - **Compiled is what is used:** the vertex layouts of the type's objects and the passes that views have had lately. What is missing is drawn as built in,
   in the prepass and the color pass alike; only lamps are left out until their pipelines are there.
 - **Run-time pipelines** stand next to the registry in the core, with ids that go stale, shared by equal shader and recipe, and destroyed with their
-  last user once no frame on the GPU needs them. A frame validates at most one module and starts at most four pipelines; `slangc` and the driver
+  last user once no frame on the GPU needs them. A frame makes at most one module, 5 to 15 ms of its thread (#127), and starts at most four pipelines; `slangc` and the driver
   work on the executor.
 - **Which version draws** depends on when a compilation ends, so a recording has these moments and a replay waits for them.
 
