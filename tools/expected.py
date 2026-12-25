@@ -13,7 +13,9 @@ hashes: passes, draws and pick answers.
 They are the results of the last run in which native Vulkan and wgpu drew the same bytes
 (DECISIONS.md #108). Two versions of Mesa differ in single texels, by up to 12 steps of 255 in the
 passes and 57 at the horizon of the grid; that moves the mean of a block by at most 1 and 3. So a mean may
-be off by 1 in `passes` and by 4 in the others. Lines and `picks.txt` have to be equal. `--bless` writes the files instead; say in the commit why the picture is another one.
+be off by 1 in `passes` and by 4 in the others. `ui_path.sse41` is `ui_path` as lavapipe draws it without
+AVX, as on Windows in CI: where the UI is stretched by 1.25, texels end in the middle of pixels, and the
+rounding goes the other way. Its lines are those of `ui_path`. Lines and `picks.txt` have to be equal. `--bless` writes the files instead; say in the commit why the picture is another one.
 
 Standard library only.
 """
@@ -99,7 +101,8 @@ def main():
     lines = frames(options.log) if options.log else None
     if not found or lines == []:
         sys.exit("expected: no pictures, or no `frame` lines")
-    pictures_file, frames_file = (EXPECTED / f"{options.set}.{end}" for end in ("blocks", "frames"))
+    pictures_file = EXPECTED / f"{options.set}.blocks"
+    frames_file = EXPECTED / f"{options.set.split('.')[0]}.frames"
     if options.bless:
         EXPECTED.mkdir(parents=True, exist_ok=True)
         head = {"picks": digest, "pictures": [[name, *size] for name, (size, _) in found.items()]}

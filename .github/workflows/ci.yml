@@ -20,7 +20,8 @@ env:
 
 # The checks every pragma repository runs on every PR, plus the examples: on the null backend, and on
 # native Vulkan under the validation layer (the jobs `native`, which also compares the pictures with
-# the expected ones and makes the videos, and `native-scenes`; DECISIONS.md #107, #108). The golden images, fuzzing, semver-checks and the
+# the expected ones and makes the videos, and `native-scenes`; `windows-pictures` draws on Windows
+# without the layer; DECISIONS.md #107, #108, #110). The golden images, fuzzing, semver-checks and the
 # bench gate join in their milestones (docs/roadmap.md), as in pragma.component-rhi.
 #
 # pragma_math is a public git dependency pinned by `rev`: no token (DECISIONS.md #53).
@@ -192,7 +193,7 @@ jobs:
       - name: compare with the expected results
         run: |
           python tools/expected.py passes target/passes
-          python tools/expected.py ui_path target/ui_path/lavapipe/shots target/logs/ui_path.log
+          python tools/expected.py ui_path.sse41 target/ui_path/lavapipe/shots target/logs/ui_path.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

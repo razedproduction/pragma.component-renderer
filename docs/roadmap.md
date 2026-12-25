@@ -2060,7 +2060,7 @@ in depth than the surface.
 
 **Found, not changed:** hiding a mesh instance on a full device frees its slot, but an instance that waits for one comes only at the next change of
 another kind, such as a removal. `sync_objects` of `main` has it as well, and the lights look the same by reading. Proposal: a fix of its own, with a test,
-before water or vegetation fill the slots. (Fixed for instances in [Vulkan only](#vulkan-only--rhi-200-without-wgpu); not for lights.)
+before water or vegetation fill the slots. (Fixed for both in [Vulkan only](#vulkan-only--rhi-200-without-wgpu).)
 
 **Checked again:** without extensions the 426 files are byte-equal to `main`, native and through wgpu, and the counters of all scenes on Null are the
 same. No SPIR-V of the renderer changed, only that of the bounce light: 11 of 2,073,600 pixels of its picture differ, by at most 8 of 255, all in the row
@@ -2189,13 +2189,15 @@ Remove-Item Env:PRAGMA_RENDERER_PROVIDER, Env:CARGO_PROFILE_RELEASE_LTO, Env:CAR
 
 #### Vulkan only: implementation review — 2026-12-25
 
-Range: `a8bd2b7..codex/renderer-vulkan-only`. Decisions #107 to #109. Not reviewed or accepted yet; the GTX 650 run is open.
+Range: `a8bd2b7..codex/renderer-vulkan-only`. Decisions #107 to #110. The coordinator accepted `b7efdcc` by reading and asked for two additions, which are in: the same fix for
+lights, and a CI job that draws on Windows. The GTX 650 run is open.
 
 - [x] `pragma_rhi` 2.0.0 at `99f00d2` in the manifest and both lock files; no feature `wgpu`, no `--provider`
 - [x] No wgpu, Direct3D 12 or `gpu-allocator` in a lock file, checked by the audit
 - [x] Expected results in place of the comparison with wgpu
 - [x] UI pages survive a device that is lost while they are uploaded
-- [x] An instance that waits for room gets the place of one that goes
+- [x] An instance or a light that waits for room gets the place of one that goes
+- [x] CI draws on Windows with lavapipe
 - [ ] The run on the GTX 650 (commands below)
 
 **API impact.** Breaking for whoever names the feature `wgpu`, `Provider::Wgpu` or `Backends::DX12`; the changelog says how to move. No type or function of
@@ -2208,7 +2210,7 @@ the renderer changed. The Slang sources still have comments that name WARP, FXC 
 | `pass_images`: native against wgpu, 137 files byte for byte | `tests/expected`: the 76 displayed pictures as means of 8 by 8 texels, within 1 step of 255, and the picks exactly. **Not replaced:** a single wrong texel of low contrast; the HDR targets on their own, which count only through the displayed pictures |
 | `ui_path` and `views_pick`: the lines of each frame, native against wgpu | `tests/expected`: passes, draws, picks and selection of every frame exactly, and 14 pictures within 4 steps. **Not replaced:** capture and pixel hashes between two runs. In one run they are still compared between 1 and 4 workers |
 | `gpu-media` on lavapipe through wgpu | The job `native` runs the same programs under synchronization validation, and makes the videos |
-| `gpu-media` on WARP (Direct3D 12, FXC) | **Nothing**: the API is gone. With it went the only job that drew on Windows. CI builds and tests there on Null. The RHI tests its own Vulkan on Windows with lavapipe; the renderer on Windows is checked by hand on the GTX 650 |
+| `gpu-media` on WARP (Direct3D 12, FXC) | Drawing on Windows: the job `windows-pictures`, `pass_images` and `ui_path` on native Vulkan with lavapipe against `tests/expected`. **Not replaced:** Direct3D 12 and FXC, whose API is gone, and `views_pick` on Windows. The job has no validation layer; `native` has it on Linux |
 | `media`: the videos of all jobs in one artifact | The artifact `renderer-native-lavapipe` has them |
 | `without-wgpu`: a build and the tests without the feature | `[graph]` in `layers.toml`: wgpu cannot be in a lock file. The tests with default features are in the job `features` |
 | Tests through wgpu (`PRAGMA_RENDERER_PROVIDER=wgpu`) | **Nothing**, and nothing is lost but the second provider: the same tests run on native lavapipe and on Null. `PRAGMA_RENDERER_GPU=required` fails them without a GPU |
@@ -2216,18 +2218,20 @@ the renderer changed. The Slang sources still have comments that name WARP, FXC 
 **Tolerance**, measured: the same build on two versions of Mesa (LLVM 20 here, LLVM 22 on the runner) differs in 110 of 137 files, in single texels by up to
 12 steps and in the grid at the horizon by 57. The means of the blocks differ by at most 1 in the passes, 3 in `ui_path` and 1 in `views_pick`. A
 picture that is moved by one
-texel fails.
+texel fails. On Windows lavapipe runs without AVX and `ui_path` differs by up to 33 where the UI is stretched, so it has a set of its own there, from which it
+differs by at most 1 (decision #110). `passes` differs by at most 1 there too. No tolerance was widened.
 
 **CI time**, single runs, in seconds. The longest job was 380 (samples) and is 361 (Windows, which took 293 before with the same steps; `native` 359).
 The three jobs that are gone took 651 together; `native` takes 311 and 359 in two runs instead of 234, with the pictures and the
 videos in it, and `features` 88 and 151 instead of 37 with the tests.
 
-**The two bugs.** Both reports were right.
+**The bugs.** The reports were right, and lights had the second bug as well.
 
 | Bug | Cause | Test, which failed before |
 |---|---|---|
 | UI pages were lost for good with the device | `apply_pages` took the commands out of the queue, returned at the first error, and wrote the mirror after the upload | `ui_recovery.rs`: update, create, recreate, free, a page that is too large and a region that does not fit, in the frame that loses the device. The picture and the hash are those of a run without a loss |
 | A waiting instance did not get the place of a hidden one | `sync_objects` counted the slots that were given back in its own frame as seen | `data_path.rs`, 512 slots and 515 instances: hidden, hidden while waiting, refused for its position, shown again |
+| A waiting light did not get the place of one that went dark | `Lights::sync` counted the freed slots as seen in the same way | `lights.rs`, 512 slots and 515 lights: dark, lit again, refused, removed; light that waits before and after it in the order of ids |
 
 A steady frame does one comparison more and uploads the same 208 bytes. The tests of `alloc.rs` pass.
 
@@ -2235,11 +2239,13 @@ A steady frame does one comparison more and uploads the same 208 bytes. The test
 `--lockstep` and with diagnostics,
 `custom_shader` and `shared_device`, the six pictures of the samples at 960 by 540, 34 files of the models and levels at 1920 by 1080 and the scenes
 `statues` and `parade`: 0 differ. The lines of all 270 frames are equal, hashes and
-picks too. No hash or picture changed, so there is none to explain.
+picks too. No hash or picture changed, so there is none to explain. After the
+fix for lights the scenes with lights were compared again: the 137 files of `pass_images` and `lamps`, `city`, `convoy`, `panels`, `lampviews` and `statues` with 300 objects, 0 differ.
 
 **Times on Null**, 4 shared cores, two alternating runs of 23 scenes, both built alike: the medians of `render()` add up to 18.88 and 18.73 ms at
 `a8bd2b7` and to 18.96 and 18.99 at the end,
-those of culling to 1.51 and 1.51, and 1.53 and 1.53. That is within what runs vary. All counters are equal.
+those of culling to 1.51 and 1.51, and 1.53 and 1.53. That is within what runs vary. All counters are equal. After the fix for lights, five scenes with lights: 4.63 and 4.68 ms at `a8bd2b7`, 4.64 and 4.90 at the end, the lights in
+it 0.71 and 0.72, and 0.70 and 0.78; equal counters.
 
 **Checks run.** In CI, at `2f3b4ea`, which has all the code; later commits change text and the CI trigger. On Linux and Windows: formatting; Clippy
 with `-D warnings`, all targets and features; 294 tests with doctests, 0 failed, on Null; rustdoc; every example on Null. On Linux: Clippy per feature
@@ -2249,16 +2255,12 @@ with cargo-hack; the tests with default features; the tests on 1.88; cargo-deny 
 `shared_device`, all scenes of `frame_budget` and the gallery. `pass_images` with minimum limits gives the same pictures.
 
 **Gaps.**
-- No real GPU was used, and nothing was drawn on Windows.
+- No real GPU was used. On Windows only lavapipe drew, without AVX, without the validation layer and without a window.
 - The expected results are those of lavapipe. They say nothing about a driver of a GPU.
 - `tests/expected` does not have the pictures of the samples or of `frame_budget`; they were compared by hand.
 - The PowerShell commands below were not run: there is no PowerShell in the container. The programs and flags in them were, on Linux.
 
-**Open questions.**
-- **Lights have the same bug.** Confirmed with a test that is not kept: of 515 lights on a device with 512 slots three wait, and still do four frames
-  after a shining one was set to 0 lumens. `Lights::sync` counts the freed slots as seen too.
-  It was not asked for, so it is not changed. Proposal: the same fix, with a test.
-- Should CI draw on Windows again, with lavapipe as in the RHI? Proposal: yes, `pass_images` and `ui_path` in a job of their own, if the time is accepted.
+**Open question.**
 - `pragma_rhi` comes from git until 2.0.0 is on crates.io (#65).
 
 #### Vulkan only on the GTX 650: commands
@@ -2303,7 +2305,7 @@ cargo test --release --workspace
 
 # 4. A lost device, with the layer: each must end with "no message".
 python tools/validated.py -- target\steps\end\shared_device.exe --adapter any
-python tools/validated.py -- cargo test --release -p pragma_renderer --test ui_recovery --test churn --test data_path -- --nocapture --test-threads 1
+python tools/validated.py -- cargo test --release -p pragma_renderer --test ui_recovery --test churn -- --nocapture --test-threads 1
 Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 ```
 
