@@ -1,4 +1,4 @@
-//! `--provider` and `--adapter` of the examples: which GPU they run on; `--no-culling`: views draw
+//! `--adapter` of the examples: which GPU they run on; `--no-culling`: views draw
 //! everything; `--every-size`: they draw what is smaller than a pixel too; `--prepass`
 //! and `--no-prepass`: their depth comes first in all of them, or in none; `--no-lod`: meshes keep
 //! their finest level. The renderer itself never
@@ -9,14 +9,13 @@ use std::error::Error;
 use pragma_renderer::core::RenderSettings;
 use pragma_renderer::d3::{CullSettings, DepthPrepass, LodSettings};
 use pragma_renderer::pragma_rhi::{
-    Adapter, Backend, Backends, DeviceType, Instance, InstanceDescriptor, Provider, ProviderError,
+    Adapter, Backend, Backends, DeviceType, Instance, InstanceDescriptor,
 };
 
-/// What the command line asked for: native Vulkan unless told otherwise.
+/// What the command line asked for.
 #[derive(Debug, Clone)]
 pub struct Choice {
-    provider: Provider,
-    /// `null`, `any`, `lavapipe` or `warp`.
+    /// `null`, `any` or `lavapipe`.
     pub adapter: String,
     /// Views draw what they can see; not with `--no-culling`.
     pub culling: bool,
@@ -31,7 +30,6 @@ pub struct Choice {
 impl Choice {
     pub fn new(adapter: &str) -> Self {
         Self {
-            provider: Provider::Native,
             adapter: adapter.to_owned(),
             culling: true,
             every_size: false,
@@ -86,19 +84,10 @@ impl Choice {
             }
             _ => {}
         }
-        if flag != "--provider" && flag != "--adapter" {
+        if flag != "--adapter" {
             return Ok(false);
         }
-        let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
-        if flag == "--adapter" {
-            self.adapter = value;
-        } else {
-            self.provider = match value.as_str() {
-                "native" => Provider::Native,
-                "wgpu" => Provider::Wgpu,
-                _ => return Err(format!("unknown provider `{value}`: native or wgpu").into()),
-            };
-        }
+        self.adapter = args.next().ok_or("--adapter needs a value")?;
         Ok(true)
     }
 
@@ -110,37 +99,22 @@ impl Choice {
             return Ok((instance, adapter));
         }
         let desc = InstanceDescriptor {
-            backends: Backends::VULKAN | Backends::DX12,
+            backends: Backends::VULKAN,
             ..InstanceDescriptor::default()
         };
-        let named = |error| match error {
-            ProviderError::NotCompiled(provider) => {
-                let feature = format!("{provider:?}").to_lowercase();
-                format!("built without `{feature}`: add `--features {feature}`")
-            }
-            other => other.to_string(),
-        };
-        let instance = Instance::try_new(&desc, self.provider).map_err(named)?;
-        let mut adapters = instance.try_adapters().map_err(named)?;
-        // `any` is a Vulkan one if there is, so that both providers draw with the same driver.
-        adapters.sort_by_key(|adapter| adapter.info().backend != Backend::Vulkan);
-        let adapter = adapters
+        let instance = Instance::new(&desc);
+        let adapter = instance
+            .try_adapters()?
             .into_iter()
-            .filter(|adapter| adapter.info().backend != Backend::Null)
             .find(|adapter| self.adapter == "any" || software_name(adapter) == Some(&self.adapter))
-            .ok_or_else(|| format!("no `{}` adapter from {:?}", self.adapter, self.provider))?;
+            .ok_or_else(|| format!("no `{}` adapter", self.adapter))?;
         Ok((instance, adapter))
     }
 
-    /// The provider, the backend and the adapter, for the log.
+    /// The backend and the adapter, for the log.
     pub fn describe(&self, adapter: &Adapter) -> String {
         let info = adapter.info();
-        let provider = if info.backend == Backend::Null {
-            Provider::Null
-        } else {
-            self.provider
-        };
-        format!("adapter: {provider:?} {:?} {}", info.backend, info.name)
+        format!("adapter: {:?} {}", info.backend, info.name)
     }
 }
 
@@ -148,7 +122,6 @@ impl Choice {
 fn software_name(adapter: &Adapter) -> Option<&'static str> {
     let info = adapter.info();
     match (info.backend, info.device_type) {
-        (Backend::Dx12, DeviceType::Cpu) => Some("warp"),
         (Backend::Vulkan, DeviceType::Cpu) if info.name.contains("llvmpipe") => Some("lavapipe"),
         _ => None,
     }

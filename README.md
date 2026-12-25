@@ -24,7 +24,7 @@ of the core's pool and frame graph, so one engine has one scheduler.
 |---|---|---|
 | [pragma.core](https://github.com/razedproduction/pragma.core) | [`pragma_core`](https://crates.io/crates/pragma_core) | Threads, jobs, the frame graph, async tasks |
 | [pragma.component-ecs](https://github.com/razedproduction/pragma.component-ecs) | [`pragma_ecs`](https://crates.io/crates/pragma_ecs) | Entity Component System: systems run as frame-graph tasks |
-| [pragma.component-rhi](https://github.com/razedproduction/pragma.component-rhi) | [`pragma_rhi`](https://crates.io/crates/pragma_rhi) | Render Hardware Interface (native Vulkan; Vulkan and D3D12 via wgpu): command buffers recorded as frame-graph tasks |
+| [pragma.component-rhi](https://github.com/razedproduction/pragma.component-rhi) | [`pragma_rhi`](https://crates.io/crates/pragma_rhi) | Render Hardware Interface (native Vulkan and a null backend): command buffers recorded as frame-graph tasks |
 | **pragma.component-renderer** (this repository) | `pragma_renderer` | 3D and 2D renderer: render graph, features, clustered forward+ PBR, sprites, post-processing |
 
 ## Status
@@ -37,15 +37,15 @@ object-id, normals, overdraw and wireframe debug views) and the UI path (texture
 texture pages with partial updates) with their final API and simple internals, pulled ahead of
 M1–M4 for the editor (pragma.engine E1–E4). The headless `render_sim` example runs the whole frame
 on the null backend; `ui_path` (a UI layer over the scene) and `views_pick` (viewport panels on
-render textures, picking, outlines) render in CI on native Vulkan under the validation layer and,
-until the wgpu provider leaves, on WARP and lavapipe through wgpu, with images and videos. See the [roadmap](docs/roadmap.md) and the
+render textures, picking, outlines) render in CI on native Vulkan under the validation layer,
+with images and videos, and are compared with the expected results in `tests/expected`. See the [roadmap](docs/roadmap.md) and the
 [architecture](docs/architecture.md).
 
-### Choosing the provider
+### Choosing the adapter
 
-The renderer draws on the adapter it is given. By default only the native Vulkan provider of
-`pragma_rhi` is built; the feature `wgpu` adds the other one, and with
-`default-features = false` you choose yourself:
+The renderer draws on the adapter it is given. The feature `native`, on by default, builds the Vulkan
+provider of `pragma_rhi`; without it only the null backend is there. The machine needs a Vulkan 1.2
+driver with timeline semaphores. `try_adapters` says why there is none:
 
 ```rust,ignore
 let instance = Instance::try_new(&InstanceDescriptor::default(), Provider::Native)?;
@@ -186,7 +186,7 @@ The same rules as pragma.core and pragma_rhi, checked in CI on every PR:
 
 ## Platforms
 
-Windows (Vulkan, D3D12) and Linux (Vulkan), x86_64; the null backend everywhere, so CI needs no
+Windows and Linux, x86_64, with Vulkan; the null backend everywhere, so CI needs no
 GPU.
 
 ## Documentation

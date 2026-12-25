@@ -32,7 +32,19 @@ python tools/shaders.py check --spirv-val                    # the committed SPI
 PRAGMA_SLANGC=target/slang/bin/slangc cargo test -p pragma_renderer_core --all-features slangc_ -- --ignored
 ```
 
-Golden images (from M3), fuzzing, benchmarks with the bench gate and semver checks (M8) join this
+With lavapipe and the validation layer (`mesa-vulkan-drivers`, `vulkan-validationlayers`), the GPU
+part of CI, shortened; `.github/workflows/ci.yml` has all of it:
+
+```bash
+PRAGMA_RENDERER_GPU=required cargo test --release --workspace --all-features   # fails without a GPU
+cargo build --release -p pragma_renderer --all-features --examples
+python tools/validated.py --lavapipe -- target/release/examples/pass_images --adapter lavapipe --out target/passes/native
+python tools/expected.py passes target/passes/native         # against tests/expected (DECISIONS #108)
+```
+
+A picture that changes on purpose: write the new one with `--bless`, and give the reason in the commit.
+
+More golden images, fuzzing, benchmarks with the bench gate and semver checks (M8) join this
 list in their milestones, with the same tools as pragma.component-rhi.
 
 ## Module contract
@@ -60,7 +72,7 @@ A new crate, module or render feature is considered done when it has:
 ## `pragma_rhi`
 
 Something missing in `pragma_rhi` is added there first (DECISIONS #18), as a minor release with
-its own decision record, null-backend support and tests; then the renderer uses it. No wgpu type
+its own decision record, null-backend support and tests; then the renderer uses it. No Vulkan type
 is reached around the RHI.
 
 ## `unsafe`

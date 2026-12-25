@@ -1,31 +1,26 @@
-//! The GPU adapters the tests run on. `PRAGMA_RENDERER_PROVIDER` is `native` (the default) or
-//! `wgpu`; setting it makes an adapter mandatory, so a CI job cannot pass without its GPU.
+//! The GPU adapters the tests run on: every Vulkan adapter there is. `PRAGMA_RENDERER_GPU=required`
+//! makes one mandatory, so a CI job cannot pass without its GPU.
 
-use super::rhi::{Adapter, Backend, Instance, InstanceDescriptor, Provider};
+use super::rhi::{Adapter, Backends, Instance, InstanceDescriptor};
 
 pub fn gpu_adapters() -> Vec<Adapter> {
-    let asked = std::env::var("PRAGMA_RENDERER_PROVIDER").ok();
-    let provider = match asked.as_deref() {
-        None | Some("native") => Provider::Native,
-        Some("wgpu") => Provider::Wgpu,
-        Some(other) => panic!("PRAGMA_RENDERER_PROVIDER is `{other}`: native or wgpu"),
+    let required = match std::env::var("PRAGMA_RENDERER_GPU").ok().as_deref() {
+        None => false,
+        Some("required") => true,
+        Some(other) => panic!("PRAGMA_RENDERER_GPU is `{other}`: only `required` is known"),
     };
-    let found = Instance::try_new(&InstanceDescriptor::default(), provider)
-        .and_then(|instance| instance.try_adapters());
-    let adapters: Vec<_> = match found {
-        Ok(adapters) => adapters
-            .into_iter()
-            .filter(|adapter| adapter.info().backend != Backend::Null)
-            .collect(),
-        Err(error) if asked.is_some() => panic!("{provider:?}: {error}"),
+    let vulkan = InstanceDescriptor {
+        backends: Backends::VULKAN,
+        ..InstanceDescriptor::default()
+    };
+    let adapters = match Instance::new(&vulkan).try_adapters() {
+        Ok(adapters) => adapters,
+        Err(error) if required => panic!("no GPU: {error}"),
         Err(_) => Vec::new(),
     };
-    assert!(
-        asked.is_none() || !adapters.is_empty(),
-        "{provider:?} has no adapter"
-    );
+    assert!(!required || !adapters.is_empty(), "no GPU adapter");
     for adapter in &adapters {
-        println!("{provider:?}: {}", adapter.info().name);
+        println!("GPU: {}", adapter.info().name);
     }
     adapters
 }

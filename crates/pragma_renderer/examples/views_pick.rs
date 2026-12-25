@@ -25,18 +25,16 @@
 //! ```text
 //! cargo run -p pragma_renderer --example views_pick                              # null backend
 //! cargo run -p pragma_renderer --example views_pick -- --adapter lavapipe --out target/views_pick
-//! cargo run -p pragma_renderer --example views_pick --features wgpu -- --provider wgpu --adapter warp --out target/views_pick
 //! ```
 //!
 //! `--diagnostics` cycles the perspective camera through three debug modes and checks one
 //! asynchronous HDR capture per mode. `--quick-diagnostics` runs the same capture checks
 //! over 30 frames at half resolution for software adapters. With `--out` it also saves raw RGBA16Float images.
-//! The GPU is reached through native Vulkan; `--provider wgpu` takes the wgpu provider instead (cargo
-//! feature `wgpu`). `--adapter any` is the first adapter there is.
+//! `--adapter any` is the first Vulkan adapter there is.
 //!
 //! `--lockstep` waits for the GPU after every frame and uses each pick's answer three frames after
-//! it was asked, whatever the speed of the provider. The outlines and the label then change in the
-//! same frames, so the hashes of two providers can be compared.
+//! it was asked, whatever the speed of the device. The outlines and the label then change in the
+//! same frames, so the hashes of two runs can be compared.
 //!
 //! `--budget` measures the frames instead (CPU and GPU time, `support/budget.rs`), without
 //! reading pixels back. `frame_budget` measures another scene in the same way.

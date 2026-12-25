@@ -10,8 +10,6 @@ publish.workspace = true
 [features]
 default = ["native"]
 native = ["pragma_renderer/native"]
-# The reference provider, to compare pictures.
-wgpu = ["pragma_renderer/wgpu"]
 
 [dependencies]
 bounce_light = { workspace = true }

@@ -901,10 +901,10 @@ not a change of the base:
 | Bindless materials | material table in storage buffers | texture binding arrays (device feature) |
 | 2D GI (radiance cascades) | the 2D occluder distance field (§7.2), emission of sprites, compute passes | — |
 | GI (probes, DDGI), volumetric fog | compute passes, history resources, cluster grid, the sky's environment (§6.7), reflection probes (§6.9) | — (ray queries later) |
-| Hardware ray tracing | the graph's pass kinds, resident buffers | acceleration structures, ray queries (when wgpu supports them stably) |
+| Hardware ray tracing | the graph's pass kinds, resident buffers | acceleration structures, ray queries (needs `pragma_rhi`) |
 | Texture streaming, memory budgets | asset commands with replace in place (§11), mip-level debug view | — |
-| Async compute | per-pass queue hint | a second queue (not exposed by wgpu today) |
-| Variable-rate shading, mesh shaders | the graph's pass kinds, the mesh pool | not exposed by wgpu today |
+| Async compute | per-pass queue hint | a second queue (not in `pragma_rhi` today) |
+| Variable-rate shading, mesh shaders | the graph's pass kinds, the mesh pool | not in `pragma_rhi` today |
 
 ### RHI additions (planned upstream work)
 
@@ -919,10 +919,10 @@ variants of `#[non_exhaustive]` enums — so it is a minor release (1.x) of `pra
 | `RenderPass::set_stencil_reference`, `set_blend_constant` | M5 | stencil masks, outlines, decals |
 | Timestamp queries | M8 (GPU timings per pass, dynamic resolution on GPU time; DECISIONS #32, #52) | the null backend returns zeros |
 | `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect` | M6 (GPU particles and GPU occlusion culling, DECISIONS #28, #50) | `BufferUsages::INDIRECT` already exists |
-| Render bundles (recorded and validated once, executed per frame) | M8 (stable draw streams, DECISIONS #51) | wgpu's `RenderBundle` |
+| Render bundles (recorded and validated once, executed per frame) | M8 (stable draw streams, DECISIONS #51) | not in `pragma_rhi` yet; secondary command buffers on Vulkan |
 | Multi-draw-indirect (count), texture binding arrays | after 1.0 | device features |
-| Persistent pipeline cache across runs (DECISIONS #16) | after M8, if first-run compilation still shows | wgpu's pipeline cache where the backend has one |
-| Parallel wgpu encoding of a submission (pragma_rhi DECISIONS #15) | if M8 benchmarks show `submit` on the frame thread dominates | no API change |
+| Persistent pipeline cache across runs (DECISIONS #16) | after M8, if first-run compilation still shows | Vulkan's pipeline cache |
+| Parallel encoding of a submission (pragma_rhi DECISIONS #15) | if M8 benchmarks show `submit` on the frame thread dominates | no API change |
 
 ## 14. Performance rules
 
@@ -950,8 +950,7 @@ variants of `#[non_exhaustive]` enums — so it is a minor release (1.x) of `pra
   without a GPU. Draws do not change pixels there, so features are also tested through a
   **frame capture**: the renderer's own draw stream (passes, pipelines, batches, instance ranges)
   hashed per frame and compared on 1 and N workers.
-- **Golden images** on WARP and lavapipe, hashes per adapter from the CI runners (pragma_rhi
-  DECISIONS #20, #26): scenes per feature (lit spheres, clustered lights, shadows, sprites and
+- **Golden images** on lavapipe, compared with `tests/expected` (DECISIONS #108): scenes per feature (lit spheres, clustered lights, shadows, sprites and
   layers, tonemapping, 2D over 3D, TAA with motion, impostors against their meshes).
 - **Oracles** (proptest and cargo-fuzz with shared decoders): the graph compiler (order respects
   every derived edge, culling, no two live virtual resources share a physical one), the offset allocator (no overlap, full

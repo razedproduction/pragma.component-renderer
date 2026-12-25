@@ -1186,7 +1186,7 @@ impl Renderer {
 
     /// Adds an **offscreen surface**: a renderer-owned [`OFFSCREEN_FORMAT`] texture that views
     /// and overlays render to exactly as to a window, without a window or a swapchain —
-    /// headless rendering on a real GPU (CI golden images on WARP and lavapipe), screenshots,
+    /// headless rendering on a real GPU (CI on lavapipe), screenshots,
     /// thumbnails. [`read_surface`](Self::read_surface) reads what the last frame rendered;
     /// [`resize_surface`](Self::resize_surface) resizes it; a zero size skips it as minimized.
     ///

@@ -1,10 +1,9 @@
-//! Reference measurements to compare providers and versions on one machine: scenes that each stress
+//! Reference measurements to compare devices and versions on one machine: scenes that each stress
 //! one part of the data and draw path, and the creation of renderers and pipelines.
 //! `views_pick --budget` measures its own scene in the same way and prints the same lines.
 //!
 //! ```text
 //! cargo run --release -p pragma_renderer --example frame_budget -- --adapter any
-//! cargo run --release -p pragma_renderer --example frame_budget --features wgpu -- --adapter any --provider wgpu
 //! ```
 //!
 //! Every scene is on an offscreen surface, 1280 by 720 unless `--size WIDTHxHEIGHT` says otherwise, and nothing in it depends on time or chance:

@@ -21,11 +21,9 @@
 //! ```text
 //! cargo run -p pragma_renderer --example ui_path                              # null backend
 //! cargo run -p pragma_renderer --example ui_path -- --adapter lavapipe --out target/ui_path
-//! cargo run -p pragma_renderer --example ui_path --features wgpu -- --provider wgpu --adapter warp --out target/ui_path
 //! ```
 //!
-//! The GPU is reached through native Vulkan; `--provider wgpu` takes the wgpu provider instead (cargo
-//! feature `wgpu`). `--adapter any` is the first adapter there is.
+//! `--adapter any` is the first Vulkan adapter there is.
 //!
 //! `--out DIR` writes screenshots (`DIR/<adapter>/shots/*.png`) and every frame resampled to
 //! 800×450 for a video (`DIR/<adapter>/video/NNNN.png`); CI turns those into an MP4 and a GIF.

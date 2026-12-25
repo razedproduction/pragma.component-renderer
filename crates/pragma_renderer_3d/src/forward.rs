@@ -183,6 +183,8 @@ struct DrawList {
     aside: Vec<MeshInstanceId>,
     /// The first reason for a refusal.
     refusal: Option<RenderError>,
+    /// An instance that was drawn left its place after the refused ones were looked at.
+    freed: bool,
     /// Materials that are gone or have other textures.
     moved: Vec<MaterialId>,
     /// The batches do not fit the assets.
@@ -335,6 +337,32 @@ impl Scene3d {
         } else {
             self.put_aside(cx, visible, id);
         }
+    }
+
+    /// Grows when an object, a material or a list has a free place again.
+    fn vacancies(&self, cx: &PrepareContext<'_>) -> u64 {
+        cx.vacancies().wrapping_add(self.materials.removals())
+    }
+
+    /// What `id` is drawn with and its joints, while it is drawn.
+    fn held(&self, id: MeshInstanceId) -> Option<(Key, u32)> {
+        let entry = self.instances.get(id)?;
+        entry.batch.map(|(key, _)| (key, entry.joints))
+    }
+
+    /// Tries again to draw what the device had no room for.
+    fn look_at_refused(&mut self, cx: &mut PrepareContext<'_>, visible: &mut Shared) {
+        let mut aside = std::mem::take(&mut self.draws.aside);
+        for &id in &aside {
+            if let Some(entry) = self.instances.get_mut(id)
+                && entry.state == State::Refused
+            {
+                self.look_at(cx, visible, id);
+            }
+        }
+        // `aside` got nothing meanwhile: they are all in it already.
+        std::mem::swap(&mut self.draws.aside, &mut aside);
+        self.draws.refusal = None;
     }
 
     /// Takes `id` out of the draws and frees what it has on the device.
@@ -515,7 +543,7 @@ impl Scene3d {
             meshes: changes.meshes,
             materials: changes.materials,
             frames: cx.frames_revision(),
-            vacancies: cx.vacancies().wrapping_add(self.materials.removals()),
+            vacancies: self.vacancies(cx),
         };
         let seen = self.draws.seen;
         if seen.is_none_or(|seen| seen.meshes != now.meshes) {
@@ -579,17 +607,26 @@ impl Scene3d {
             self.look_at(cx, visible, id);
         }
         self.draws.dirty = dirty;
+        // Those that left the draws just now, or late in the last frame, made room.
+        if std::mem::take(&mut self.draws.freed) || self.vacancies(cx) != now.vacancies {
+            self.look_at_refused(cx, visible);
+        }
         // What is drawn together gets slots close in memory, and object indices do not depend on the
         // order of the commands.
         let mut changed = std::mem::take(&mut self.draws.changed);
         changed.sort_unstable();
         for (_, id) in changed.drain(..) {
+            let (held, before) = (self.held(id), self.vacancies(cx));
             self.put_down(cx, visible, id);
+            // Only one that was drawn makes room: others fail again and again.
+            self.draws.freed |=
+                held.is_some() && (self.held(id), self.vacancies(cx)) != (held, before);
         }
         self.draws.changed = changed;
-        // The slots given back here are no reason to look again.
+        // The slots given back here are no reason to look again: what was refused had taken them in
+        // vain. Those of a drawn instance are, which `freed` says.
         self.draws.seen = Some(Seen {
-            vacancies: cx.vacancies().wrapping_add(self.materials.removals()),
+            vacancies: self.vacancies(cx),
             ..now
         });
         let mut posed = std::mem::take(&mut self.draws.posed);

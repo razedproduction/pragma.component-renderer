@@ -19,6 +19,13 @@ pragma_renderer      = 2   # facade: re-exports, prelude, features
 
 [allow]
 
+# What the lock files may hold: every feature, every platform and the dev dependencies
+# (DECISIONS.md #107). A name ending in `*` stands for every name that begins so.
+[graph]
+locks = ["Cargo.lock", "samples/Cargo.lock"]
+# The GPU is reached through native Vulkan only, by `pragma_rhi`.
+forbidden = ["wgpu*", "d3d12*", "gpu-allocator", "pollster"]
+
 # The `unsafe` budget: the exact number of occurrences of the keyword in a file's code and the
 # decisions that allowed them. Growth only with a new entry in DECISIONS.md.
 [unsafe_budget]
