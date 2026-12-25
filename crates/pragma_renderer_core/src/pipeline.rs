@@ -47,7 +47,7 @@ pub struct PrewarmProgress {
 }
 
 #[derive(Debug, PartialEq)]
-struct Recipe {
+pub(crate) struct Recipe {
     root: String,
     defs: Vec<(String, ShaderDef)>,
     layout: PipelineLayout,
@@ -60,7 +60,7 @@ struct Recipe {
 }
 
 impl Recipe {
-    fn new(
+    pub(crate) fn new(
         root: &str,
         defs: &[(&str, ShaderDef)],
         desc: &RenderPipelineDescriptor<'_>,
@@ -96,7 +96,7 @@ impl Recipe {
         })
     }
 
-    fn start(
+    pub(crate) fn start(
         &self,
         device: &mut Device,
         module: ShaderModule,
@@ -153,12 +153,14 @@ struct Entry {
     pending: Option<PendingRenderPipeline>,
     staged: Option<RenderPipeline>,
     failed: bool,
+    /// See [`PipelineCache::retire`].
+    retired: bool,
 }
 
 impl Entry {
     /// Whether [`PipelineCache::prewarm`] would compile it.
     fn cold(&self) -> bool {
-        self.active.is_none() && self.pending.is_none()
+        self.active.is_none() && self.pending.is_none() && !self.retired
     }
 }
 
@@ -185,6 +187,7 @@ struct Compiling {
 pub struct PipelineCache {
     entries: Vec<Entry>,
     pub(crate) modules: ShaderModules,
+    pub(crate) runtime: crate::runtime::RuntimePipelines,
     /// A reload whose sources are with the compiler.
     #[cfg(feature = "hot-reload")]
     compiling: Option<Compiling>,
@@ -225,6 +228,9 @@ impl PipelineCache {
     ) -> Result<PipelineKey, RenderError> {
         let recipe = Recipe::new(root, defs, desc)?;
         if let Some(i) = self.entries.iter().position(|e| e.recipe == recipe) {
+            if let Some(e) = self.entries.get_mut(i) {
+                e.retired = false;
+            }
             return Ok(PipelineKey(i));
         }
         if self.entries.len() >= MAX_PIPELINES || self.variants(root) >= MAX_VARIANTS {
@@ -241,6 +247,7 @@ impl PipelineCache {
             pending: None,
             staged: None,
             failed: false,
+            retired: false,
         });
         Ok(key)
     }
@@ -283,6 +290,28 @@ impl PipelineCache {
         Ok(handle)
     }
 
+    /// Destroys the pipeline of `key`, which nothing asks for any more, and compiles it no more. Its
+    /// place in the registry stays, so other keys and recordings keep their meaning; it counts as
+    /// ready. To register the same recipe again ends that. For features that give something up while
+    /// the program runs; a [`startup`](Self::startup) pipeline cannot be retired.
+    ///
+    /// # Errors
+    /// An unknown key, a startup pipeline or a lost device.
+    pub fn retire(&mut self, device: &mut Device, key: PipelineKey) -> Result<(), RenderError> {
+        let entry = self
+            .entries
+            .get_mut(key.0)
+            .filter(|e| e.original.is_none())
+            .ok_or(RenderError::invalid("pipeline", "cannot be retired"))?;
+        entry.retired = true;
+        entry.failed = false;
+        // One that compiles goes when it arrives: a recording has that frame.
+        if let Some(pipeline) = entry.active.take() {
+            device.destroy_render_pipeline(pipeline)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn keys(&self) -> impl Iterator<Item = PipelineKey> {
         (0..self.entries.len()).map(PipelineKey)
     }
@@ -306,7 +335,9 @@ impl PipelineCache {
                 Some(e) if e.pending.is_some() || e.staged.is_some() => {
                     status.pending = status.pending.saturating_add(1)
                 }
-                Some(e) if e.active.is_some() => status.ready = status.ready.saturating_add(1),
+                Some(e) if e.active.is_some() || e.retired => {
+                    status.ready = status.ready.saturating_add(1)
+                }
                 Some(e) if !e.failed => status.pending = status.pending.saturating_add(1),
                 _ => status.failed = status.failed.saturating_add(1),
             }
@@ -480,7 +511,7 @@ impl PipelineCache {
         library.override_module(name, source);
         let job = executor.unblock({
             let (compiler, library) = (compiler.clone(), library.clone());
-            move || compiler.compile(&library, &variants)
+            move || compiler.compile(&library, &variants, &Default::default())
         });
         self.compiling = Some(Compiling {
             library,
@@ -545,7 +576,7 @@ impl PipelineCache {
             // The device's validation, also for a variant without a registered pipeline.
             let module = self.modules.acquire(device, candidate, root, defs, None)?;
             for (i, e) in self.entries.iter().enumerate() {
-                if e.recipe.root == *root && e.recipe.defs == *defs {
+                if !e.retired && e.recipe.root == *root && e.recipe.defs == *defs {
                     jobs.push((i, e.recipe.start(device, module, executor)?));
                 }
             }
@@ -594,6 +625,7 @@ impl PipelineCache {
                 result
             };
             arrived = true;
+            let retired = e.retired;
             if let Some(record) = recording.as_deref_mut() {
                 record.events.push(crate::ReplayEvent::Pipeline(key));
             }
@@ -601,7 +633,9 @@ impl PipelineCache {
                 Ok(handle) => {
                     report.counters.pipeline_compiles =
                         report.counters.pipeline_compiles.saturating_add(1);
-                    if self.candidate.is_some() {
+                    if retired {
+                        device.destroy_render_pipeline(handle)?;
+                    } else if self.candidate.is_some() {
                         e.staged = Some(handle);
                     } else {
                         e.active = Some(handle);
@@ -612,7 +646,7 @@ impl PipelineCache {
                     return Err(pragma_rhi::RhiError::DeviceLost.into());
                 }
                 Err(err) => {
-                    e.failed = e.active.is_none();
+                    e.failed = e.active.is_none() && !retired;
                     report.warn(RenderWarning::PipelineFailed { error: err.into() });
                     rollback = self.candidate.is_some();
                 }
@@ -625,11 +659,12 @@ impl PipelineCache {
                 && !rollback
             {
                 *lib = candidate;
+                lib.revision = lib.revision.wrapping_add(1);
             }
             for e in &mut self.entries {
                 e.pending = None;
                 if let Some(staged) = e.staged.take() {
-                    if rollback {
+                    if rollback || e.retired {
                         device.destroy_render_pipeline(staged)?;
                     } else {
                         if let Some(old) = e.active.replace(staged) {

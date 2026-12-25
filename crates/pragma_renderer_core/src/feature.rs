@@ -522,6 +522,111 @@ impl PrepareContext<'_> {
             .compile_now(self.device, self.shaders, keys, self.report)
     }
 
+    /// Asks for a pipeline from shader code that came while the program runs: nothing here waits. It
+    /// compiles on `executor` from one of the next frames on; a frame starts a few and validates one
+    /// new module. The modules in `desc` are ignored, both stages take `code`. Equal requests share a
+    /// pipeline; end each with [`release_pipeline`](Self::release_pipeline). A lost device takes all
+    /// of them along.
+    ///
+    /// # Errors
+    ///
+    /// Two different modules in `desc`, or more than 2048 such pipelines.
+    pub fn request_pipeline(
+        &mut self,
+        code: &crate::ShaderCode,
+        desc: &pragma_rhi::RenderPipelineDescriptor<'_>,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+    ) -> Result<crate::RuntimePipeline, RenderError> {
+        self.pipelines.runtime.request(code, desc, executor)
+    }
+
+    /// A pipeline of [`request_pipeline`](Self::request_pipeline), `None` until it is there.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be made: shader code that the device rejects, or an interface that does not fit.
+    pub fn runtime_pipeline(
+        &self,
+        id: crate::RuntimePipeline,
+    ) -> Result<Option<pragma_rhi::RenderPipeline>, RenderError> {
+        self.pipelines.runtime.get(id)
+    }
+
+    /// Ends one [`request_pipeline`](Self::request_pipeline). After the last one the pipeline goes as
+    /// soon as no frame on the device uses it.
+    ///
+    /// # Errors
+    ///
+    /// One that is released already, or a lost device.
+    pub fn release_pipeline(&mut self, id: crate::RuntimePipeline) -> Result<(), RenderError> {
+        self.pipelines.runtime.release(self.device, id)
+    }
+
+    /// Gives up a registered pipeline: [`PipelineCache::retire`](crate::PipelineCache::retire).
+    ///
+    /// # Errors
+    ///
+    /// As there.
+    pub fn retire_pipeline(&mut self, key: crate::PipelineKey) -> Result<(), RenderError> {
+        self.pipelines.retire(self.device, key)
+    }
+
+    /// A compiled variant of the shader library, for [`request_pipeline`](Self::request_pipeline).
+    ///
+    /// # Errors
+    ///
+    /// One that is missing or does not fit its sources.
+    pub fn shader_code(
+        &self,
+        root: &str,
+        defs: &[(&str, crate::ShaderDef)],
+    ) -> Result<crate::ShaderCode, RenderError> {
+        self.shaders.code(root, defs)
+    }
+
+    /// Counts the hot reloads of the shader library: what was compiled from its modules is outdated
+    /// when it changes.
+    #[must_use]
+    pub const fn shader_revision(&self) -> u64 {
+        self.shaders.revision
+    }
+
+    /// Compiles `source` as the module `root` for each of `variants`, on a blocking thread of
+    /// `executor`. It may import the modules of the library, and stays outside of it.
+    ///
+    /// # Errors
+    ///
+    /// An invalid name or definition. What the compiler says is in
+    /// [`take_shader`](Self::take_shader).
+    #[cfg(feature = "hot-reload")]
+    pub fn compile_shader(
+        &mut self,
+        compiler: &crate::SlangCompiler,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+        root: &str,
+        source: &str,
+        variants: &[&[(&str, crate::ShaderDef)]],
+    ) -> Result<crate::ShaderJob, RenderError> {
+        let library = self.shaders;
+        let runtime = &mut self.pipelines.runtime;
+        runtime.compile(library, compiler, executor, (root, source), variants)
+    }
+
+    /// The code of each variant when `job` is finished, once.
+    #[cfg(feature = "hot-reload")]
+    pub fn take_shader(
+        &mut self,
+        job: crate::ShaderJob,
+    ) -> Option<Result<Vec<crate::ShaderCode>, crate::ShaderError>> {
+        self.pipelines.runtime.take(job)
+    }
+
+    /// Stops a job whose result nobody needs.
+    #[cfg(feature = "hot-reload")]
+    pub fn cancel_shader(&mut self, job: crate::ShaderJob) {
+        self.pipelines.runtime.cancel(job);
+    }
+
     /// Counts the devices of this renderer: as [`Renderer::device_epoch`].
     ///
     /// [`Renderer::device_epoch`]: crate::Renderer::device_epoch

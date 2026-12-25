@@ -537,7 +537,13 @@ impl Renderer {
         let boundary = |event: &&E| {
             matches!(
                 event,
-                E::Requested(_) | E::Pass(_) | E::Outcome(_) | E::Quarantine(_) | E::Pipeline(_)
+                E::Requested(_)
+                    | E::Pass(_)
+                    | E::Outcome(_)
+                    | E::Quarantine(_)
+                    | E::Pipeline(_)
+                    | E::RuntimePipeline(_)
+                    | E::ShaderCompiled(_)
             )
         };
         let mut observed = observed.events.iter().filter(boundary);
@@ -1755,6 +1761,12 @@ impl Renderer {
         self.pipelines.poll(
             &mut self.device,
             &mut self.shaders,
+            report,
+            self.recording.as_mut(),
+            self.replay.as_ref(),
+        )?;
+        self.pipelines.runtime.poll(
+            &mut self.device,
             report,
             self.recording.as_mut(),
             self.replay.as_ref(),
