@@ -15,11 +15,11 @@
   "modules": [
     {
       "name": "pragma::draw3d",
-      "sha256": "5a605e89d880d4d68a1881a5496333661bfd2288a3a3385e299d617ff69dc264"
+      "sha256": "5a9d9eb9ca7dc26334f6abc2e07321271529cdd7aa3d40a73fcaaf2aae7c90f6"
     },
     {
       "name": "pragma::lights",
-      "sha256": "bab740aac8713b7a385b806e013db1891c56862e3a619511254892289df0714f"
+      "sha256": "f92c97bcf058e5e0a5a6c21790bd995304374bf4ab349648c014c08cb2e2dff1"
     },
     {
       "name": "pragma::material",
@@ -39,7 +39,7 @@
     },
     {
       "name": "pragma::shading",
-      "sha256": "b5171360aefdcee9ad5398332db467de7d2ca138ad252a839a022615f8cec33c"
+      "sha256": "c56e32afe47f0ffdde50c1e56d480e3bf3d10a4d1c4a7ba91b5f352bff0d8b23"
     },
     {
       "name": "pragma::view",
@@ -48,7 +48,7 @@
     {
       "name": "toon::cel",
       "path": "toon/cel.slang",
-      "sha256": "a47bd7540c5a3961316c48b1c7e189f671608121ac867dde15fe78b3d509196d"
+      "sha256": "163b3753055400aeb3a45e55134fbdea1488acbe2cf1f5006f01edd57211ae53"
     },
     {
       "name": "toon::sheet",

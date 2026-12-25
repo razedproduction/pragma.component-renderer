@@ -42,7 +42,7 @@ public Surface lit_surface(float3 position, float3 normal, Material m)
     return s;
 }
 
-/// What the surface sends to the camera, in nits, of a light in the direction `l` that would give
+/// What the surface sends to the camera, in scene units, of a light in the direction `l` that would give
 /// `illuminance` lux to a surface that faces it.
 public float3 direct_light(Surface s, float3 l, float3 illuminance)
 {
@@ -183,7 +183,7 @@ public uint view_light_count()
     return scene.light_lists.z;
 }
 
-/// What the surface sends to the camera of all point and spot lights, in nits.
+/// What the surface sends to the camera of all point and spot lights, in scene units.
 public float3 local_lights(Surface s, float2 pixel)
 {
     LocalLights lights = lights_at(s.position, pixel);

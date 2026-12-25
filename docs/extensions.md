@@ -69,14 +69,38 @@ cx.ask::<SceneDepth>(view);
 That works in the frame it is said in, and whatever `DepthPrepass` is set to. In the stage, look with
 `graph.written_slot::<SceneDepth>()` and do nothing when it is `None`.
 
+## Light and the screen
+
+Scene color is not in nits. All light that the renderer's modules give is in **scene units**: times `view.pre_exposure`, a power
+of two that belongs to the exposure of the view (DECISIONS #111). So a shader that works with light from
+`shade_surface`, `sky_radiance`, `local_light` or a `Material` has nothing to do. What you bring yourself, you scale once:
+
+| You have | Write |
+|---|---|
+| a constant or a table in nits | `radiance * view.pre_exposure` |
+| a color for the display: a marker, a label, a hologram | `display_color(rgb)`, which exposure, tone curve and fog leave alone |
+| the same, blended | the opacity in alpha and `DISPLAY_BLEND` as the blend state |
+| a value in nits to show or to store | divide by `view.pre_exposure` |
+
+**Alpha of scene color** is how much of a texel is light of the scene: 1 for what is lit, 0 for colors for the display. The tone curve
+is applied to that part. `surface_color` and `display_color` write it for you. (DECISIONS #113)
+
+**Fog.** Material types are seen through the fog without a change. Scene geometry ends with `surface_color(surface, material, pixel)`, which has light, fog and the
+alpha, or with `fogged(color, position)` once, last. Without fog that is one branch. What you draw over the scene in a pass of your
+own gets fog only if it calls `fogged`. (DECISIONS #114)
+
+**In Rust**, `ViewDesc::exposure()` is all of the exposure and `ViewDesc::pre_exposure()` the part that is in scene color already;
+`view.exposure` in shaders is the rest, from 1 up to 2. A texture that lives longer than a frame holds light in the scene units of
+the frame that wrote it: multiply by the new pre-exposure over the old one when you read it.
+
 ## Lighting inputs
 
 A lighting input is a texture of a view that the lit shaders read at the pixel.
 
 | Input | Meaning | Replaces | Needs depth |
 |---|---|---|---|
-| `IndirectDiffuse` | mean radiance around the surface, in nits, weighted by the cosine | the built-in ambient light, by its alpha | yes |
-| `Reflections` | radiance from the mirror direction, in nits, blurred for the roughness | the built-in sky's reflection, by its alpha | yes |
+| `IndirectDiffuse` | mean radiance around the surface, in scene units, weighted by the cosine | the built-in ambient light, by its alpha | yes |
+| `Reflections` | radiance from the mirror direction, in scene units, blurred for the roughness | the built-in sky's reflection, by its alpha | yes |
 | `AmbientOcclusion` | red: a factor on both of the above | | yes |
 | `SunShadow` | red: a factor on the directional light | | yes |
 
@@ -134,8 +158,8 @@ Rules that make it work everywhere:
   today and a shadow map tomorrow.
 - A shader that writes depth (`SV_Depth`) writes it **a hair farther in the depth pass** than in the color pass:
   `depth * 0.99999`. Two pipelines need not round alike, and the color pass must not fail against itself.
-- Light the surface with `shade_surface(lit_surface(position, normal, material), material, pixel)`, and it looks like a mesh
-  with that material, with lamps and lighting inputs. If you compile the shader with `INPUTS` as well, say
+- Return `surface_color(lit_surface(position, normal, material), material, pixel)`, and it looks like a mesh
+  with that material, with lamps, lighting inputs and fog; `shade_surface` is the light alone. If you compile the shader with `INPUTS` as well, say
   `const LIGHTING_INPUTS: bool = true`; without, your surface gets the built-in ambient light there.
 - Write `object_id(...)` into the second target when the pass has ids: that is all picks and outlines need.
 - Say in `is_empty` when a view shows nothing of yours. It then gets no passes; an empty pass costs time too.
@@ -241,6 +265,8 @@ The samples' tests are a list to copy: `samples/gallery/tests/extensions.rs`. An
 - the same picture with the depth prepass on and off (`DepthPrepass`);
 - the same picture with 1, 2 and 4 workers;
 - the same picture after `Renderer::simulate_device_loss` and `recover`: keep nothing from the device across `init`;
+- the same light in nits (`Renderer::capture`) at two exposures some stops apart;
+- nothing but fog in dense fog;
 - a frame without warnings on the smallest device you support;
 - no passes and no uploads when there is nothing to do;
 - no message of the validation layer: `python tools/validated.py -- your program`.
@@ -252,7 +278,7 @@ The samples' tests are a list to copy: `samples/gallery/tests/extensions.rs`. An
 | The sky | `Background::Color`, and draw your own in `BuildStage::Opaque` with a depth test against 0, the far plane |
 | Its ambient light and reflection | `IndirectDiffuse` and `Reflections` with alpha 1 |
 | The sun's shading, the lamps | not one by one; a scene without them has none |
-| Exposure and tone mapping | a feature after the others that writes `Output` |
+| Exposure and tone mapping | a feature after the others that writes `Output`: scene color times `view.exposure`, then your curve where the alpha is 1. `ViewDesc::tonemapping` says what the camera asked for |
 
 ## Limits on small cards
 

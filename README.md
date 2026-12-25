@@ -32,7 +32,7 @@ of the core's pool and frame graph, so one engine has one scheduler.
 **0.0.1 (unpublished) — M2 in review, including editor slices R1–R3 and E4.** The render core (renderer, render graph, features,
 commands, assets, shaders, offscreen surfaces, views on render textures, the object-id target and
 asynchronous picking and HDR screenshots), the 3D slice (scene, cameras, culling for each view, a directional light, point and spot lights in clusters, a depth prepass where lamps shine, a simple lit material,
-the sky, extension points for light, geometry, materials and scene data, debug lines and shapes, the infinite grid, primitive meshes, selection outlines, the
+the sky, exposure by EV100 or a physical camera, tone curves for each view, exponential height fog, extension points for light, geometry, materials and scene data, debug lines and shapes, the infinite grid, primitive meshes, selection outlines, the
 object-id, normals, overdraw and wireframe debug views) and the UI path (textured triangle lists with scissor rectangles after post,
 texture pages with partial updates) with their final API and simple internals, pulled ahead of
 M1–M4 for the editor (pragma.engine E1–E4). The headless `render_sim` example runs the whole frame
@@ -210,7 +210,7 @@ Queue `renderer.capture(ViewIndex(0))?` before rendering the first view and call
 `renderer.poll_capture()` on later frames. The index follows view registration order,
 so keep that order stable until submission. One request may be outstanding, including
 an unread result. The limit is 16,777,216 pixels. The result holds the submitted frame
-number, dimensions and tightly packed linear RGBA16Float bytes before exposure and UI.
+number, dimensions and tightly packed linear RGBA16Float bytes in nits, before exposure, tone curve and UI.
 Check for an error when the requested view has no rendered scene.
 
 Run `cargo run --release --example views_pick -- --adapter any --diagnostics --out target/e4`

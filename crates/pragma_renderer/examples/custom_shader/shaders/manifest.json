@@ -25,7 +25,7 @@
     },
     {
       "name": "pragma::draw3d",
-      "sha256": "5a605e89d880d4d68a1881a5496333661bfd2288a3a3385e299d617ff69dc264"
+      "sha256": "5a9d9eb9ca7dc26334f6abc2e07321271529cdd7aa3d40a73fcaaf2aae7c90f6"
     },
     {
       "name": "pragma::view",

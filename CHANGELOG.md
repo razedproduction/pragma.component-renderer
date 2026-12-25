@@ -4,6 +4,33 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking: the picture of 3D cameras has a tone curve by default** (decisions #111 to #114). The units of lights and
+  the meaning of `Exposure` have **not** changed: lux, lumens and nits as before, so no scene needs new numbers. To move:
+  - **The old picture, byte for byte:** `tonemapping: Tonemapping::None` in every `Camera`. `Camera::new` has
+    `Tonemapping::AgX`: middle gray stays where it is, light above white rolls off where it was cut, and strong colors
+    are a little softer. A `ViewDesc` of your own still has none.
+  - `Camera` has the new fields `exposure_compensation`, `tonemapping` and `fog`, and `Environment` has `fog`. Literals
+    that end with `..Camera::new(target)` compile as they are; `Environment { sky }` needs `..Environment::default()`.
+  - `Exposure` has a new value, `Physical`. It was `non_exhaustive` before.
+  - `pragma.engine`: compiles as it is, and gets the tone curve. `Camera3d` needs `tonemapping`,
+    `exposure_compensation` and `fog`, and the environment `fog`, to hand them on. UI, clear colors, selection outlines and gizmos
+    in debug lines keep their colors.
+  - `pragma.component-editor` and `pragma.component-ui`: nothing to change.
+  - **Extensions with shaders:** run `tools/shaders.py build` again. Light in shaders is in scene units now: multiply a
+    constant in nits by `view.pre_exposure`. Write colors for the display with `display_color`, and blend them with
+    `DISPLAY_BLEND`; with alpha 1 the tone curve would change them. Scene geometry ends with `surface_color` or `fogged` to be
+    seen through fog. `view.exposure` in a shader is what is left of the exposure, from 1 up to 2; `ViewDesc::exposure()` is all of it.
+  - `SCENE_DATA_VERSION` is 2: the scene uniform has 192 bytes, and its light is in scene units.
+- `Renderer::capture` still gives nits, but its alpha is always 1, and what is darker than 2^-24 of white is lost.
+- An exposure that is not a number, negative or infinite is replaced by the default one with a warning; it made the view black or white.
+
+### Fixed
+
+- Surfaces whose format does not encode sRGB showed 3D views too dark: the output pass encodes for them now, as the UI did.
+- Colors for the display overflowed from EV100 15.7 on, and highlights in sunlight were cut at 65,504 nits.
+
 ### Removed
 
 - **Breaking: wgpu and Direct3D 12**, with `pragma_rhi` 2.0.0 at `99f00d2` (decision #107). To move:
@@ -21,6 +48,19 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Tone curves for each view** (decision #113): `Tonemapping::{None, Reinhard, Aces, AgX}` in `Camera` and
+  `ViewDesc::with_tonemapping`, in the fullscreen pass that was there, with dithering against bands. Colors for the display (unlit
+  materials, clear colors, lines, outlines, debug views, UI) are not changed by it.
+- **Exposure as on a camera** (decision #112): `Exposure::Physical` with `PhysicalCamera` (aperture, shutter time, ISO),
+  `Exposure::ev100`, and `Camera::exposure_compensation` in stops.
+- **Pre-exposure** (decision #111): scene color holds light times a power of two next to the exposure, so that noon and starlight both fit.
+  `ViewDesc::pre_exposure`; `view.pre_exposure` in shaders.
+- **Exponential height fog** (decision #114): `Environment::fog` with `Fog` (density, falloff, height, start, color, and a spatial frame
+  for planets and ships) or `Fog::from_visibility`; `Camera::fog` turns it off for a view. On surfaces, material types, the sky and clear colors, and exact at any
+  distance from the origin. Off by default.
+- Shader functions `display_color` in `pragma.view`; `fogged`, `has_fog`, `fog_amount`, `fog_along` and `background_color` in
+  `pragma.scene3d`; `surface_color` in `pragma.shading`.
+- `pass_images` shows the models with every curve, in fog, in bright sunlight and by one weak lamp; `frame_budget` takes `--tonemap` and `--fog`.
 - **Extension points of the 3D path** (decisions #96 to #106; guide: `docs/extensions.md`). Programs that use none
   draw the same pictures with the same work.
   - **Lighting inputs:** a feature computes indirect light, reflections, ambient occlusion or a shadow of the sun

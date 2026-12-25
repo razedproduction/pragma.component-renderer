@@ -59,7 +59,7 @@ float3 hemisphere(float3 normal)
     return lerp(scene.sky_ground.rgb, scene.sky_zenith.rgb, normal.y * 0.5 + 0.5);
 }
 
-/// The mean radiance around a normal, in nits, weighted by the cosine: a white diffuse surface shows
+/// The mean radiance around a normal, in scene units, weighted by the cosine: a white diffuse surface shows
 /// it as it is. From the lighting input where that knows it, else from the built-in sky.
 public float3 ambient_radiance(float3 normal, float2 pixel)
 {
@@ -71,7 +71,7 @@ public float3 ambient_radiance(float3 normal, float2 pixel)
 #endif
 }
 
-/// What the surface sends to the camera of ambient light, in nits.
+/// What the surface sends to the camera of ambient light, in scene units.
 public float3 ambient_light(Surface s, float2 pixel)
 {
 #if INPUTS
@@ -103,7 +103,7 @@ public float3 far_light(Surface s, Material m, float2 pixel)
     return color + (ambient_light(s, pixel) + m.emissive);
 }
 
-/// The color of a surface with the built-in material model, in nits, with everything that lights it.
+/// The color of a surface with the built-in material model, in scene units, with everything that lights it.
 /// Without the fog: `surface_color` has it.
 public float3 shade_surface(Surface s, Material m, float2 pixel)
 {

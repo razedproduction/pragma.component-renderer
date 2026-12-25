@@ -27,7 +27,7 @@ public struct Cel : IMaterialShader
             return display_referred(color);
         }
         float3 n = p.normal();
-        // In nits of a white surface: the ambient light with its lighting inputs, tinted.
+        // In scene units of a white surface: the ambient light with its lighting inputs, tinted.
         float3 light = ambient_radiance(n, p.pixel) * q.rows[1].rgb;
         if (has_sun())
         {

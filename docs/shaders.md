@@ -101,17 +101,20 @@ more fields.
 
 | Module | Crate | Public |
 |---|---|---|
-| `pragma.view` | core | `View`, `view`, `clip_position`, `view_ray`, `display_referred` |
+| `pragma.view` | core | `View`, `view`, `clip_position`, `view_ray`, `display_color`, `display_referred` |
 | `pragma.fullscreen` | core | `fullscreen_position` |
 | `pragma.color` | core | `srgb_to_linear`, `linear_to_srgb` |
 | `pragma.screen` | core | `screen_position`, `screen_normal` |
-| `pragma.scene3d` | 3d | `Scene`, `scene`, `sky_radiance` |
+| `pragma.scene3d` | 3d | `Scene`, `scene`, `sky_radiance`, `has_fog`, `fogged`, `fog_amount`, `fog_along`, `background_color` |
 | `pragma.lights` | 3d | `Surface`, `lit_surface`, `direct_light`, `LocalLights`, `lights_at`, `LocalLight`, `local_light`, `local_lights`, `cluster_is_full`, `ViewLight`, `view_light`, `view_light_count` |
-| `pragma.shading` | 3d | `shade_surface`, `far_light`, `has_sun`, `sun_light`, `ambient_light`, `ambient_radiance` |
+| `pragma.shading` | 3d | `surface_color`, `shade_surface`, `far_light`, `has_sun`, `sun_light`, `ambient_light`, `ambient_radiance` |
 | `pragma.material` | 3d | `IMaterialShader`, `ShadingPoint`; with it all modules a material type needs |
 | `pragma.materials` | 3d | `load_material`, `MaterialParameters`, `material_parameters` |
 | `pragma.vertices` | 3d | `pull_position` |
 | `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `ObjectBox`, `object_box`, `MeshLayout`, `mesh_layout`, `table_row`, `object_detail`, `faded_out`, `detail_level` |
+
+All light in these modules is in **scene units**: nits, lux or candela times `view.pre_exposure`
+([Light and the screen](extensions.md#light-and-the-screen)).
 
 `pragma.draw3d` is the only module that knows how objects, materials and meshes are stored; shaders
 reach that data through its functions, and Rust code through `DrawObject`. A later change of the
