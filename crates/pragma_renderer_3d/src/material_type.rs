@@ -214,7 +214,7 @@ impl MaterialProgram {
     /// ```
     /// use pragma_renderer_3d::MaterialProgram;
     ///
-    /// let program = MaterialProgram::from_slang("flat", r"
+    /// let program = MaterialProgram::from_slang("flat", r#"
     /// import pragma.material;
     /// struct Flat : IMaterialShader
     /// {
@@ -225,7 +225,7 @@ impl MaterialProgram {
     /// };
     /// #define MATERIAL Flat
     /// #include "pragma/material_entries.slang"
-    /// ")?;
+    /// "#)?;
     /// assert_eq!(program.name(), "flat");
     /// # Ok::<(), pragma_renderer_core::ShaderError>(())
     /// ```
