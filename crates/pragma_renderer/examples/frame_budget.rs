@@ -48,6 +48,8 @@
 //!   camera, which walks towards them. `--no-lod` keeps the finest level, for comparison.
 //!
 //! `--no-lights` leaves the lamps at night dark: what the lights cost is the difference.
+//! `--tonemap reinhard|aces|agx` puts a tone curve on every view and `--fog` a fog with a visibility of
+//! 2 km into every scene; without them the views have neither.
 //!
 //! `--scene NAME` measures only that one, `--scene pipelines` only the pipelines. `--workers N` sets
 //! the threads of the pool. `--no-culling` draws everything in every view, `--every-size` what is
@@ -83,9 +85,11 @@ use lamps::NIGHTS;
 use pragma_renderer::core::{
     FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc, MaterialId,
     MeshData, MeshId, RenderFeature, RenderTarget, Renderer, SceneCommands, SurfaceDesc, SurfaceId,
+    Tonemapping,
 };
 use pragma_renderer::d3::{
-    Camera, DirectionalLight, Light, MeshInstance, MeshInstanceId, Scene3d, Scene3dCommands,
+    Camera, DirectionalLight, Environment, Fog, Light, MeshInstance, MeshInstanceId, Scene3d,
+    Scene3dCommands,
 };
 use pragma_renderer::pragma_math::{DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::Adapter;
@@ -109,12 +113,32 @@ struct Setup {
     lights: bool,
     /// Of the picture, in pixels.
     size: (u32, u32),
+    /// Of every view.
+    tonemapping: Tonemapping,
+    /// Of every scene.
+    fog: Option<Fog>,
 }
 
 impl Setup {
     fn start(&self, name: &'static str) -> Res<(Budget, Renderer)> {
         let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene3d::new())];
-        Budget::start(name, &self.adapter, self.settings.settings(), features)
+        let settings = self.settings.settings();
+        let (budget, mut renderer) = Budget::start(name, &self.adapter, settings, features)?;
+        let mut commands = renderer.commands();
+        commands.set_environment(Environment {
+            fog: self.fog,
+            ..Environment::default()
+        });
+        renderer.apply(commands)?;
+        Ok((budget, renderer))
+    }
+
+    /// A camera with the tone curve of `--tonemap`.
+    fn camera(&self, target: RenderTarget) -> Camera {
+        Camera {
+            tonemapping: self.tonemapping,
+            ..Camera::new(target)
+        }
     }
 
     fn surface(&self) -> SurfaceDesc {
@@ -187,7 +211,7 @@ fn batches(setup: &Setup, batches: u32) -> Res<()> {
     let camera = |angle: f32| Camera {
         position: DVec3::new(0.0, 0.0, 24.0),
         rotation: Quat::from_rotation_y(angle),
-        ..Camera::new(RenderTarget::Surface(surface))
+        ..setup.camera(RenderTarget::Surface(surface))
     };
     let view = commands.spawn_camera(camera(0.0));
     renderer.apply(commands)?;
@@ -362,7 +386,7 @@ impl Crowd {
                 rotation: Quat::from_rotation_x(-0.3 - view as f32 * 0.05),
                 viewport: (self.views > 1)
                     .then(|| Rect::from_min_max(half(view), half(view) + Vec2::splat(0.5))),
-                ..Camera::new(RenderTarget::Surface(surface))
+                ..setup.camera(RenderTarget::Surface(surface))
             }
         };
         let cameras: Vec<_> = (0..self.views)
@@ -410,6 +434,7 @@ fn run() -> Res<()> {
     let (mut gpu, mut count, mut scene) = (Choice::new("null"), 2000, None);
     let (mut workers, mut objects, mut out) = (4, None, None);
     let (mut size, mut lights) = ((1280, 720), true);
+    let (mut tonemapping, mut fog) = (Tonemapping::None, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if gpu.accept(&arg, &mut args)? {
@@ -420,6 +445,16 @@ fn run() -> Res<()> {
             "--workers" => workers = args.next().ok_or("--workers needs a number")?.parse()?,
             "--out" => out = Some(PathBuf::from(args.next().ok_or("--out needs a directory")?)),
             "--no-lights" => lights = false,
+            "--tonemap" => {
+                tonemapping = match args.next().as_deref() {
+                    Some("none") => Tonemapping::None,
+                    Some("reinhard") => Tonemapping::Reinhard,
+                    Some("aces") => Tonemapping::Aces,
+                    Some("agx") => Tonemapping::AgX,
+                    _ => return Err("--tonemap needs none, reinhard, aces or agx".into()),
+                };
+            }
+            "--fog" => fog = Some(Fog::from_visibility(2_000.0)),
             "--size" => {
                 let value = args.next().ok_or("--size needs WIDTHxHEIGHT")?;
                 let (width, height) = value.split_once('x').ok_or("--size needs WIDTHxHEIGHT")?;
@@ -451,6 +486,8 @@ fn run() -> Res<()> {
         out,
         lights,
         size,
+        tonemapping,
+        fog,
     };
     if wanted("pipelines") {
         pipelines::measure(&setup.adapter)?;

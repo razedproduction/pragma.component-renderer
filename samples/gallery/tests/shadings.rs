@@ -11,6 +11,7 @@ use pragma_renderer::core::{
     BindingBudget, DeviceRequirements, FrameInput, FrameReport, LargeTransform, LinearRgba,
     MaterialDesc, MaterialId, MeshData, MeshId, RenderError, RenderFeature, RenderTarget,
     RenderWarning, Renderer, RendererDescriptor, SceneCommands, SurfaceDesc, SurfaceId,
+    Tonemapping,
 };
 use pragma_renderer::d3::{
     Camera, MaterialShading, MeshInstance, MeshInstanceId, Scene3d, Scene3dCommands,
@@ -80,7 +81,10 @@ impl World {
             let at = LargeTransform::from_translation(at);
             let _ = commands.spawn_mesh(MeshInstance::new(cube, material, at));
         }
-        let _ = commands.spawn_camera(Camera::new(RenderTarget::Surface(surface)));
+        let _ = commands.spawn_camera(Camera {
+            tonemapping: Tonemapping::None,
+            ..Camera::new(RenderTarget::Surface(surface))
+        });
         renderer.apply(commands).unwrap();
         let mut world = Self {
             renderer,

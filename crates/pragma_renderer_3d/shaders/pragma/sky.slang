@@ -1,4 +1,4 @@
-// The sky behind the scene.
+// What is behind the scene: the sky, or in fog the camera's color.
 import pragma.fullscreen;
 import pragma.scene3d;
 import pragma.view;
@@ -21,7 +21,7 @@ VertexOut vs(uint vertex : SV_VulkanVertexID)
 
 float4 sky(VertexOut i)
 {
-    return float4(sky_radiance(view_ray(i.ndc)), 1.0);
+    return background_color(i.ndc);
 }
 
 [shader("fragment")]

@@ -69,7 +69,11 @@ public ShadingPoint shading_point(
 /// A material type's shader.
 public interface IMaterialShader
 {
-    /// The color of the point in nits. `LIGHTS` is false in views that no point or spot light
-    /// reaches: put the loop over them in `if (LIGHTS)`, and it is not in the shader of those views.
+    /// The color of the point in nits, in scene units as all light of the modules: multiply a constant
+    /// by `view.pre_exposure` (DECISIONS.md #111). The fog comes on top by itself. Of a material that is
+    /// `unlit` the color is shown as given, without the tone curve: return `display_referred`.
+    ///
+    /// `LIGHTS` is false in views that no point or spot light reaches: put the loop over them in
+    /// `if (LIGHTS)`, and it is not in the shader of those views.
     static float3 shade<let LIGHTS : bool>(ShadingPoint p);
 };

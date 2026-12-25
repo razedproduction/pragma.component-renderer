@@ -64,7 +64,7 @@ use budget::Budget;
 use pragma_renderer::core::{
     FrameInput, FrameOutcome, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
     MeshData, PickResult, RenderFeature, RenderTarget, RenderTextureDesc, Renderer,
-    RendererDescriptor, SceneCommands, SkipReason, SurfaceDesc, SurfaceId, TextureId,
+    RendererDescriptor, SceneCommands, SkipReason, SurfaceDesc, SurfaceId, TextureId, Tonemapping,
 };
 use pragma_renderer::d2::{
     UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc, UiTextureFormat,
@@ -621,6 +621,7 @@ fn run(options: &Options, workers: usize, out: Option<&Path>) -> Res<Run> {
         position: DVec3::new(f64::from(scalar::sin(t * 0.35)) * 1.5, 6.0, 11.5),
         rotation: Quat::from_rotation_x(-0.45),
         object_ids: true,
+        tonemapping: Tonemapping::None,
         ..Camera::new(RenderTarget::Texture(textures[0]))
     };
     let perspective = commands.spawn_camera(perspective_at(0.0));
@@ -634,6 +635,7 @@ fn run(options: &Options, workers: usize, out: Option<&Path>) -> Res<Run> {
         },
         background: Background::Color(LinearRgba::rgb(0.05, 0.06, 0.09)),
         object_ids: true,
+        tonemapping: Tonemapping::None,
         ..Camera::new(RenderTarget::Texture(textures[1]))
     });
     let ids_at = |t: f32| Camera {

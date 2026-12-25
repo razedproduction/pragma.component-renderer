@@ -102,8 +102,8 @@ pub use outline::{
 };
 pub use scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
-    Light, LightId, MeshInstance, MeshInstanceId, PointLight, Projection, Scene3dCommands, Sky,
-    SpotLight,
+    Fog, FogColor, Light, LightId, MeshInstance, MeshInstanceId, PhysicalCamera, PointLight,
+    Projection, Scene3dCommands, Sky, SpotLight,
 };
 pub use visibility::{CullSettings, VisibleInView, VisibleObjects};
 

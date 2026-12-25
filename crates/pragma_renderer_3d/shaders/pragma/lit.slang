@@ -41,7 +41,7 @@ float4 lod_levels(float4 pixel : SV_Position, Varyings i) : SV_Target0
     int level = detail_level(i.detail);
     float3 color = level < 0 ? float3(0.35) : COLORS[level];
     // Enough of the shape to know the objects.
-    return float4(display_referred(color * (0.7 + 0.3 * normalize(i.normal).y)), 1.0);
+    return display_color(color * (0.7 + 0.3 * normalize(i.normal).y));
 }
 
 #elif !INPUTS
@@ -55,19 +55,19 @@ float4 lights_per_cluster(float4 pixel : SV_Position, Varyings i) : SV_Target0
     float3 color = float3(saturate(2.0 * t - 1.0), 1.0 - abs(2.0 * t - 1.0), saturate(1.0 - 2.0 * t));
     color = count == 0u ? float3(0.0) : color;
     color = count != 0u && cluster_is_full(count) ? float3(1.0) : color;
-    return float4(display_referred(color), 1.0);
+    return display_color(color);
 }
 
 [shader("fragment")]
 float4 normals(Varyings i) : SV_Target0
 {
-    return float4(display_referred(normalize(i.normal) * 0.5 + 0.5), 1.0);
+    return display_color(normalize(i.normal) * 0.5 + 0.5);
 }
 
 [shader("fragment")]
 float4 overdraw(Varyings i) : SV_Target0
 {
-    return float4(display_referred(float3(0.125)), 1.0);
+    return display_color(float3(0.125));
 }
 
 #endif

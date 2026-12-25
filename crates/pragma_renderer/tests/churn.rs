@@ -16,7 +16,7 @@ mod gpu;
 use pragma_renderer::core::{
     FrameInput, FrameReport, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
     MaterialId, MeshData, MeshId, RenderFeature, RenderTarget, RenderTextureDesc, Renderer,
-    RendererDescriptor, SurfaceDesc, SurfaceId, TextureId,
+    RendererDescriptor, SurfaceDesc, SurfaceId, TextureId, Tonemapping,
 };
 use pragma_renderer::d2::UiRenderer;
 use pragma_renderer::d3::{
@@ -101,6 +101,7 @@ impl World {
         let mut commands = renderer.commands();
         let _ = commands.spawn_camera(Camera {
             position: DVec3::new(0.0, 0.0, 3.0),
+            tonemapping: Tonemapping::None,
             ..Camera::new(RenderTarget::Surface(surface))
         });
         renderer.apply(commands).unwrap();
@@ -242,6 +243,7 @@ fn removed_lights_and_cameras_leave_the_objects_alone() {
     });
     let hidden = Camera {
         active: false,
+        tonemapping: Tonemapping::None,
         ..Camera::new(RenderTarget::Surface(world.surface))
     };
     let mut camera = commands.spawn_camera(hidden);

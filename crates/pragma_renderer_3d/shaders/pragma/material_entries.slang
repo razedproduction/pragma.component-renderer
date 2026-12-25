@@ -136,7 +136,9 @@ float4 material_color<let LIGHTS : bool>(Varyings i, float3 facing, float2 pixel
     ShadingPoint p = shading_point(i.object, i.position, facing, i.uv, pixel);
     float3 color = MATERIAL::shade<LIGHTS>(p);
     // The largest number of the target: next to a lamp there is more light.
-    return float4(LIGHTS ? min(color, 65504.0) : color, 1.0);
+    color = LIGHTS ? min(color, 65504.0) : color;
+    // An unlit material is shown as given, so the tone curve is not for it (DECISIONS.md #113).
+    return fogged(float4(color, p.material.unlit ? 0.0 : 1.0), i.position);
 }
 
 struct IdsOut

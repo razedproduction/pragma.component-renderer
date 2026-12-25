@@ -17,7 +17,7 @@ mod gpu;
 use pragma_renderer::core::{
     FrameInput, FrameReport, LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData,
     MeshId, MeshLod, PickResult, RenderSettings, RenderTarget, Renderer, RendererDescriptor,
-    SceneCommands, SurfaceDesc, SurfaceId,
+    SceneCommands, SurfaceDesc, SurfaceId, Tonemapping,
 };
 use pragma_renderer::d3::{
     Background, Camera, CameraId, DebugView, DepthPrepass, DirectionalLight, Light, LodSettings,
@@ -164,6 +164,7 @@ impl Stage {
     fn camera(&self) -> Camera {
         Camera {
             background: Background::Color(LinearRgba::BLACK),
+            tonemapping: Tonemapping::None,
             ..Camera::new(RenderTarget::Surface(self.surface))
         }
     }

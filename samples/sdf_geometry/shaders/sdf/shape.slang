@@ -2,6 +2,7 @@
 // side, so that the camera may be in it, and the fragment writes the depth of the shape itself.
 import pragma.draw3d;
 import pragma.lights;
+import pragma.scene3d;
 import pragma.screen;
 import pragma.shading;
 import pragma.view;
@@ -160,7 +161,7 @@ float4 color<let LIGHTS : bool>(Varyings i, float2 pixel, out float depth)
     {
         light += local_lights(s, pixel);
     }
-    return float4(min(light, 65504.0), 1.0);
+    return fogged(float4(min(light, 65504.0), 1.0), h.position);
 }
 
 struct Out

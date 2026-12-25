@@ -30,7 +30,7 @@
     },
     {
       "name": "pragma::view",
-      "sha256": "b0e16209d4ee88815b56ad7128a0d47cda3acdec86f5f0d0829be471f2eb50cf"
+      "sha256": "eb9c9273a39be379b7d41f9e33530dba29ccf06e512b45cb678937d640796b3f"
     }
   ],
   "variants": [
@@ -60,7 +60,7 @@
         "fragment fs"
       ],
       "file": "compiled/demo.surface.spv",
-      "sha256": "476b28f61e2603263211814e4df6d91a9d450eb5594f73666eccfafc88d49d49"
+      "sha256": "6036e66332d3173d724ca404bf5039753e003dd3ba6ec7ceff40631d03f6d5a7"
     }
   ]
 }

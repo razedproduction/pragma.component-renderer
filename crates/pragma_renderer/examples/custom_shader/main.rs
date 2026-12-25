@@ -28,8 +28,8 @@ use pragma_renderer::core::{
     ColorLoad, Criticality, DepthLoad, DrawState, ExtractContext, FrameInput, GpuMesh, InitContext,
     LargeTransform, LinearRgba, MaterialDesc, MeshData, PrepareContext, RenderError, RenderFeature,
     RenderGraphBuilder, RenderTarget, Renderer, RendererDescriptor, SCENE_COLOR_FORMAT,
-    SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, ShaderDef, ShaderPackage, SurfaceDesc, ViewDesc,
-    ViewIndex,
+    SCENE_DEPTH_FORMAT, SceneColor, SceneDepth, ShaderDef, ShaderPackage, SurfaceDesc, Tonemapping,
+    ViewDesc, ViewIndex,
 };
 use pragma_renderer::d3::{Camera, DrawObject, MeshInstance, Scene3d, Scene3dCommands};
 use pragma_renderer::pragma_math::{DVec3, Quat};
@@ -299,6 +299,7 @@ fn run(
     let _ = commands.spawn_camera(Camera {
         position,
         rotation: Quat::from_rotation_x(-0.24),
+        tonemapping: Tonemapping::None,
         ..Camera::new(RenderTarget::Surface(surface))
     });
     renderer.apply(commands)?;

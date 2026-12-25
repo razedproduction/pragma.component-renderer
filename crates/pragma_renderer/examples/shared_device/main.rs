@@ -34,7 +34,7 @@ use pragma_renderer::core::{
     FrameInput, FrameRecorder, GraphBinding, InitContext, LargeTransform, LinearRgba, MaterialDesc,
     MeshData, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderTarget,
     Renderer, RendererDescriptor, ReplayEvent, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SceneColor,
-    SceneDepth, ShaderPackage, SurfaceDesc, SurfaceId, ViewDesc,
+    SceneDepth, ShaderPackage, SurfaceDesc, SurfaceId, Tonemapping, ViewDesc,
 };
 use pragma_renderer::d3::{Camera, MeshInstance, Scene3d, Scene3dCommands};
 use pragma_renderer::pragma_math::{DVec3, Quat};
@@ -428,6 +428,7 @@ impl Engine {
         let _ = commands.spawn_camera(Camera {
             position: DVec3::new(0.0, 2.4, 3.6),
             rotation: Quat::from_rotation_x(-0.6),
+            tonemapping: Tonemapping::None,
             ..Camera::new(RenderTarget::Surface(surface))
         });
         renderer.apply(commands)?;

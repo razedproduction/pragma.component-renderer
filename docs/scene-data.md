@@ -8,10 +8,12 @@ page is for code that reads the bytes in another way: a tool, or a shader in ano
 
 ## Version
 
-This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **1**.
+This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **2**.
 
 - The number changes whenever a layout on this page does, in any release, also a patch release.
 - Compare it in code that relies on this page, and refuse to run with another number.
+- Version 2 (DECISIONS #111, #114): the light in all of it is in scene units, `background.xyz` holds the
+  camera's color, and the scene uniform ends with the fog.
 - A test compares the tables below with the compiled shaders, and the tables with the number.
 
 ## Where it is
@@ -30,6 +32,13 @@ as pairs of `uint` at binding 0, as `float4` at binding 2.
 In Rust, `SceneData` in the frame table gives each view its instances, lights and clusters.
 `VisibleObjects` says which mesh instances are in a view, and with `resident()` what a list of all of them
 needs. Read both in `prepare` of a feature after `Scene3d`, or in any pass.
+
+## Scene units
+
+Light is stored times the view's pre-exposure: a power of two that is chosen so that what the camera is exposed
+for is close to 1. It is `view.pre_exposure` in shaders and `ViewDesc::pre_exposure` in Rust. Divide by it for
+nits and lux. The scene uniform has light in these units. Lights and materials belong to all views, so their
+slots stay in candela and nits, and `pragma.lights` and `pragma.materials` multiply when they read them.
 
 ## A view's list
 
@@ -72,26 +81,28 @@ The second half of a slot; the first half is free.
 | Offset | Content |
 |---|---|
 | 64 | Its place in its cell; `w`: 1 over the square of its reach |
-| 80 | Its color times its intensity in candela |
+| 80 | Its color times its intensity in candela, without the pre-exposure |
 | 96 | Against the direction of a spot light, scaled; `w`: the summand. (0, 0, 0, 1) for a point light |
 | 112 | 1 for a spot light, 0 for a point light |
 
 ## The scene uniform
 
-`Scene`, 160 bytes.
+`Scene`, 192 bytes. Light is in scene units.
 
 | Offset | Member | Content |
 |---|---|---|
 | 0 | `light_direction` | Where the Sun's light goes; `w`: 1 if there is one |
-| 16 | `light_illuminance` | Color times lux |
-| 32 | `sky_zenith` | In nits |
+| 16 | `light_illuminance` | Color times lux, in scene units |
+| 32 | `sky_zenith` | In nits, in scene units |
 | 48 | `sky_horizon` | |
 | 64 | `sky_ground` | |
-| 80 | `background` | `w`: 1 when the sky is drawn |
+| 80 | `background` | The color of the camera when the sky is not drawn, as shown on the screen; `w`: 1 when the sky is drawn |
 | 96 | `light_forward` | Where the camera looks; `w`: 1 with a perspective |
 | 112 | `light_tiles` | Tiles for each pixel in x and y; factor and summand of the slice |
 | 128 | `light_grid` | Columns, rows, slices; where the list of lights starts |
 | 144 | `light_lists` | Where the clusters and the numbers of lights start; how many lights; the most of a cluster |
+| 160 | `fog_axis` | Up in the world of the camera, times the falloff of the fog for each metre; `w`: the natural logarithm of the density at the camera |
+| 176 | `fog_color` | The light of dense fog; `w`: the distance where it starts, in metres; below 0: the view has no fog |
 
 The last three places count pairs of `uint` at binding 0:
 

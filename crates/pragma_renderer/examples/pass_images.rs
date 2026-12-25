@@ -43,7 +43,7 @@ use pragma_renderer::core::{
     Criticality, DeviceRequirements, ImageData, ImageFormat, InitContext, LargeTransform,
     LinearRgba, MaterialDesc, MeshData, MeshLod, PrepareContext, RenderError, RenderFeature,
     RenderGraphBuilder, RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands,
-    SpatialFrame, SurfaceDesc, ViewDesc, ViewIndex,
+    SpatialFrame, SurfaceDesc, Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d2::{
     UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc, UiTextureFormat, UiVertex,
@@ -402,6 +402,7 @@ fn famous_night(commands: &mut SceneCommands) -> Res<()> {
             horizon: gray(0.3),
             ground: gray(0.1),
         },
+        ..Environment::default()
     });
     Ok(())
 }
@@ -506,6 +507,7 @@ fn levels_camera(target: RenderTarget) -> Camera {
         position: DVec3::new(0.0, 4.2, 14.0),
         rotation: Quat::from_rotation_x(-0.1),
         background: Background::Sky,
+        tonemapping: Tonemapping::None,
         ..Camera::new(target)
     }
 }
@@ -515,6 +517,7 @@ fn famous_camera(target: RenderTarget) -> Camera {
         position: DVec3::new(0.4, 3.4, 9.5),
         rotation: Quat::from_rotation_x(-0.2),
         background: Background::Sky,
+        tonemapping: Tonemapping::None,
         ..Camera::new(target)
     }
 }
@@ -524,6 +527,7 @@ fn camera(target: RenderTarget) -> Camera {
         position: DVec3::new(0.3, 2.4, 6.4),
         rotation: Quat::from_rotation_x(-0.32),
         background: Background::Color(LinearRgba::rgb(0.05, 0.06, 0.09)),
+        tonemapping: Tonemapping::None,
         ..Camera::new(target)
     }
 }
@@ -1362,6 +1366,7 @@ fn run(options: &Options) -> Res<()> {
                     rotation: Quat::from_rotation_x(-0.2),
                     background: Background::Sky,
                     debug_view,
+                    tonemapping: Tonemapping::None,
                     ..Camera::new(target)
                 });
                 Ok(())
