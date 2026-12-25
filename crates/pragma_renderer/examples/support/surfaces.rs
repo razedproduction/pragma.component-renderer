@@ -13,7 +13,6 @@ use std::error::Error;
 
 use pragma_renderer::core::{
     ImageData, ImageFormat, LinearRgba, MaterialDesc, MeshData, SceneCommands, TextureId,
-    TextureSampler,
 };
 use pragma_renderer::pragma_math::Vec3;
 
@@ -75,7 +74,8 @@ impl Surface {
         })
     }
 
-    /// A material with all of it.
+    /// A material with all of it. Without anisotropy: two versions of a driver filter it differently, and
+    /// the pictures are compared.
     pub fn material(&self) -> MaterialDesc {
         MaterialDesc {
             base_color: LinearRgba::WHITE,
@@ -85,10 +85,6 @@ impl Surface {
             occlusion_texture: Some(self.packed),
             metallic: 1.0,
             roughness: 1.0,
-            sampler: TextureSampler {
-                anisotropy: 8,
-                ..TextureSampler::default()
-            },
             ..MaterialDesc::default()
         }
     }

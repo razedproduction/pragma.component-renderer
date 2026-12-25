@@ -2,7 +2,7 @@
 //! behind them and the ground.
 
 use pragma_renderer::core::{
-    FrameInput, LargeTransform, LinearRgba, MaterialDesc, MeshData, RenderTarget,
+    FrameInput, LargeTransform, LinearRgba, MaterialDesc, MeshData, RenderTarget, TextureSampler,
 };
 use pragma_renderer::d3::{
     Background, Camera, DirectionalLight, Light, MeshInstance, PointLight, Scene3dCommands,
@@ -57,7 +57,13 @@ pub fn measure(setup: &Setup) -> Res<()> {
         surfaces::cloth(&mut commands)?,
     ]
     .map(|surface| {
-        let all = surface.material();
+        let all = MaterialDesc {
+            sampler: TextureSampler {
+                anisotropy: 8,
+                ..TextureSampler::default()
+            },
+            ..surface.material()
+        };
         commands.add_material(match setup.maps {
             Maps::All => all,
             Maps::Normal => MaterialDesc {

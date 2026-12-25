@@ -18,9 +18,10 @@ mod gpu;
 
 use pragma_renderer::core::{
     DeviceRequirements, FrameInput, FrameRecorder, FrameReport, ImageData, ImageFormat,
-    LargeTransform, LinearRgba, MaterialDesc, MeshData, MeshId, RenderFeature, RenderTarget,
-    RenderWarning, Renderer, RendererDescriptor, SceneCommands, SpatialFrame, SurfaceDesc,
-    SurfaceId, TextureFilter, TextureId, TextureSampler, TextureWrap, Tonemapping, ViewIndex,
+    LargeTransform, LinearRgba, MaterialDesc, MeshData, MeshId, RenderError, RenderFeature,
+    RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands, SpatialFrame,
+    SurfaceDesc, SurfaceId, TextureFilter, TextureId, TextureSampler, TextureWrap, Tonemapping,
+    ViewIndex,
 };
 use pragma_renderer::d3::{
     Background, Camera, DebugView, DirectionalLight, Environment, Exposure, Light, MeshInstance,
@@ -837,6 +838,66 @@ fn bad_maps_are_neutral_and_new_ones_show_at_once() {
         stage.apply(|c| c.replace_material(material, base));
         assert!(stage.frame().warnings.is_empty());
         assert_eq!(stage.shot(), plain);
+    }
+}
+
+/// Maps that a worker still makes change nothing and are no fault, and show when they come. One that
+/// fails is named.
+#[test]
+fn maps_that_load_are_neutral() {
+    for adapter in adapters() {
+        let mut stage = Stage::new(&adapter, 32);
+        let look = stage.camera();
+        let executor = Executor::new(&stage.pool, AsyncConfig::default()).unwrap();
+        let (send, wait) = std::sync::mpsc::channel::<bool>();
+        let base = MaterialDesc {
+            roughness: 0.4,
+            ..MaterialDesc::default()
+        };
+        let material = stage.apply(|c| {
+            let _ = c.spawn_camera(look);
+            c.set_environment(even(2.0));
+            let mesh = face(c);
+            let material = c.add_material(base);
+            let _ = c.spawn_mesh(MeshInstance::new(mesh, material, LargeTransform::IDENTITY));
+            material
+        });
+        let plain = stage.pixel(0, 0);
+        let mut commands = stage.renderer.commands();
+        let map = commands.add_texture_async(&executor, move || {
+            if wait.recv() == Ok(true) {
+                ImageData::new(ImageFormat::Rgba8Unorm, 1, 1, vec![0, 255, 255, 255])
+                    .map_err(RenderError::from)
+            } else {
+                Err(RenderError::invalid("test", "no image"))
+            }
+        });
+        commands.replace_material(
+            material,
+            MaterialDesc {
+                occlusion_texture: Some(map),
+                ..base
+            },
+        );
+        stage.renderer.apply(commands).unwrap();
+        assert!(stage.frame().warnings.is_empty());
+        assert_eq!(stage.pixel(0, 0), plain);
+        send.send(draws(&adapter)).unwrap();
+        let start = std::time::Instant::now();
+        loop {
+            assert!(start.elapsed().as_secs() < 60);
+            let ready = stage.renderer.ready_assets();
+            stage.input = stage.input.with_ready_assets(ready);
+            let names = skipped(&stage.frame());
+            if draws(&adapter) {
+                assert!(names.is_empty(), "{names:?}");
+                if stage.pixel(0, 0) == Vec3::ZERO {
+                    break;
+                }
+            } else if names == [("occlusion map", 1)] {
+                break;
+            }
+        }
     }
 }
 
