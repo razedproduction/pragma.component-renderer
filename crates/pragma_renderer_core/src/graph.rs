@@ -215,8 +215,12 @@ pub trait Slot: 'static {
     const NAME: &'static str;
 }
 
-/// The view's HDR scene color (`Rgba16Float`, linear, in nits): 3D draws into it, the
-/// renderer's output pass (or a post-processing feature) reads it.
+/// The view's HDR scene color (`Rgba16Float`, linear): 3D draws into it, the renderer's output pass
+/// (or a post-processing feature) reads it.
+///
+/// It holds nits times the view's [pre-exposure](crate::ViewDesc::pre_exposure) (DECISIONS.md #111).
+/// The alpha says how much of a texel is light of the scene, which the tone curve is for: 1 for a lit
+/// surface, 0 for a color that is shown as given (DECISIONS.md #113).
 #[derive(Debug)]
 pub struct SceneColor;
 impl Slot for SceneColor {

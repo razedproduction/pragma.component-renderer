@@ -22,9 +22,10 @@ ShaderPackage::new(
             "pragma::output",
             &[],
             &[
+                ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
-                ("pragma::output", 0x5149_b4f5_86cb_dd6f),
-                ("pragma::view", 0x1260_18a1_21e5_8f8f),
+                ("pragma::output", 0xdba3_fb7e_2766_b02f),
+                ("pragma::view", 0xacb9_4a6c_7d61_463a),
             ],
             include_bytes!("compiled/pragma.output.spv"),
         ),

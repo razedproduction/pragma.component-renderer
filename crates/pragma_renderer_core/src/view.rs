@@ -16,6 +16,34 @@ pub enum RenderTarget {
     Texture(TextureId),
 }
 
+/// How a view's scene light becomes a color of the display (DECISIONS.md #113).
+///
+/// Middle gray, a display value of 0.18, stays where it is with every curve, so that changing the
+/// curve does not make the picture brighter or darker. What is shown as given (unlit materials,
+/// lines, a [clear color](ViewDesc::with_clear)) goes around the curve, and so does the UI.
+///
+/// ```
+/// use pragma_renderer_core::Tonemapping;
+///
+/// // A view that a feature adds is shown as it is; cameras of the 3D scene have AgX.
+/// assert_eq!(Tonemapping::default(), Tonemapping::None);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum Tonemapping {
+    /// The color as it is, cut off at the brightest the display has.
+    #[default]
+    None,
+    /// `c / (1 + c)` for each channel. The cheapest: flat, and never quite white.
+    Reinhard,
+    /// A fit of the ACES reference rendering and sRGB output transforms: strong contrast and strong
+    /// colors, as in films.
+    Aces,
+    /// AgX with its default contrast: colors stay close to those of the materials, and bright ones go
+    /// to white without a change of hue.
+    AgX,
+}
+
 /// The index of a view within its frame, in the order views were added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ViewIndex(pub u32);
@@ -51,6 +79,7 @@ pub struct ViewDesc {
     projection: Mat4,
     viewport: Option<Rect>,
     exposure: f32,
+    tonemapping: Tonemapping,
     clear: LinearRgba,
     order: i32,
     object_ids: bool,
@@ -80,6 +109,7 @@ impl ViewDesc {
             projection,
             viewport: None,
             exposure: 1.0,
+            tonemapping: Tonemapping::None,
             clear: LinearRgba::BLACK,
             order: 0,
             object_ids: false,
@@ -132,6 +162,13 @@ impl ViewDesc {
     #[must_use]
     pub const fn with_exposure(mut self, exposure: f32) -> Self {
         self.exposure = exposure;
+        self
+    }
+
+    /// The view with a tone curve.
+    #[must_use]
+    pub const fn with_tonemapping(mut self, tonemapping: Tonemapping) -> Self {
+        self.tonemapping = tonemapping;
         self
     }
 
@@ -203,10 +240,34 @@ impl ViewDesc {
             .as_mat4()
     }
 
-    /// The linear exposure.
+    /// The linear exposure: from nits to a display value.
     #[must_use]
     pub const fn exposure(&self) -> f32 {
         self.exposure
+    }
+
+    /// The part of the [exposure](Self::exposure) that is in the view's light already
+    /// (DECISIONS.md #111): [`SceneColor`](crate::SceneColor), the lighting inputs and everything
+    /// that the shader modules give are nits times this. It is the largest power of two that is not
+    /// above the exposure, at least 2⁻⁴⁰ and at most 2⁴⁰. Multiply light in nits that a pass gets from
+    /// the CPU by it; shaders have the same number as `view.pre_exposure`.
+    ///
+    /// ```
+    /// # use pragma_renderer_core::{RenderTarget, SurfaceId, ViewDesc, IdSpace};
+    /// # use pragma_renderer_core::pragma_math::{DVec3, Mat4, Quat};
+    /// # let target = RenderTarget::Surface(IdSpace::new().reserve());
+    /// # let view = ViewDesc::new(target, DVec3::ZERO, Quat::IDENTITY, Mat4::IDENTITY);
+    /// assert_eq!(view.with_exposure(0.3).pre_exposure(), 0.25);
+    /// ```
+    #[must_use]
+    pub fn pre_exposure(&self) -> f32 {
+        pre_exposure(self.exposure)
+    }
+
+    /// The tone curve.
+    #[must_use]
+    pub const fn tonemapping(&self) -> Tonemapping {
+        self.tonemapping
     }
 
     /// The display-referred clear color.
@@ -288,6 +349,19 @@ fn viewport_pixels(viewport: Option<Rect>, (width, height): (u32, u32)) -> [u32;
     [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
 }
 
+/// [`ViewDesc::pre_exposure`]. A power of two, so that what is multiplied by it rounds as before.
+fn pre_exposure(exposure: f32) -> f32 {
+    const LEAST: f32 = 1.0 / (1u64 << 40) as f32;
+    const MOST: f32 = (1u64 << 40) as f32;
+    if exposure > 0.0 && exposure < f32::INFINITY {
+        // The exponent without the mantissa.
+        let power = f32::from_bits(exposure.to_bits() & f32::INFINITY.to_bits());
+        pragma_math::scalar::clamp(power, LEAST, MOST)
+    } else {
+        1.0
+    }
+}
+
 /// The size of the `pragma::view` uniform in bytes.
 pub const VIEW_UNIFORM_SIZE: u64 = 4 * 64 + 16 + 16 + 16;
 
@@ -309,9 +383,11 @@ pub(crate) fn view_uniform(
     }
     let [x, y, w, h] = view.viewport_px;
     cursor.f32s(&[x as f32, y as f32, w as f32, h as f32]);
-    cursor.f32s(&[input.time() as f32, input.delta(), view.exposure]);
+    let pre = view.pre_exposure();
+    cursor.f32s(&[input.time() as f32, input.delta(), view.exposure / pre]);
     cursor.u32((input.frame() & 0xffff_ffff) as u32);
     cursor.u32(cell_table);
+    cursor.f32s(&[pre]);
     bytes
 }
 
@@ -332,7 +408,7 @@ fn the_view_struct_matches_the_upload() {
         Mat4::from_cols_array(core::array::from_fn(|i| 1.0 + i as f32)),
     );
     view.viewport_px = [1, 2, 3, 4];
-    view.exposure = 0.5;
+    view.exposure = 0.75;
     let input = crate::FrameInput::fixed(7, 0.25);
     let bytes = view_uniform(&view, &input, 48);
     let output = crate::SHADERS
@@ -341,7 +417,7 @@ fn the_view_struct_matches_the_upload() {
         .unwrap();
     let layout = members(output, "View");
     // The last word, and what fills the uniform up to a multiple of 16.
-    let end = layout.last().map(|m| m.offset + 16);
+    let end = layout.last().map(|m| m.offset + 12);
     assert_eq!(end, Some(VIEW_UNIFORM_SIZE as usize));
     let matrix = |name| core::array::from_fn(|lane| read(&bytes, &layout, name, lane));
     assert_eq!(matrix("projection"), view.projection.to_cols_array());
@@ -354,7 +430,25 @@ fn the_view_struct_matches_the_upload() {
     );
     assert_eq!(value("time", 0), input.time() as f32);
     assert_eq!(value("delta", 0), 0.25);
-    assert_eq!(value("exposure", 0), 0.5);
+    assert_eq!(value("exposure", 0), 1.5);
+    assert_eq!(value("pre_exposure", 0), 0.5);
     assert_eq!(value("frame", 0).to_bits(), 7);
     assert_eq!(value("cell_table", 0).to_bits(), 48);
+}
+
+#[test]
+fn pre_exposure_is_the_power_of_two_below() {
+    for exponent in -40..=40 {
+        let power = 2f32.powi(exponent);
+        for mantissa in [1.0f32, 1.25, 1.999] {
+            assert_eq!(pre_exposure(power * mantissa), power);
+        }
+    }
+    // The ends, and what is no exposure.
+    assert_eq!(pre_exposure(1.0e-30), 2f32.powi(-40));
+    assert_eq!(pre_exposure(f32::MIN_POSITIVE / 8.0), 2f32.powi(-40));
+    assert_eq!(pre_exposure(1.0e30), 2f32.powi(40));
+    for none in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(pre_exposure(none), 1.0);
+    }
 }
