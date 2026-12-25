@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use pragma_math::{Affine3, DVec3, Vec3, scalar};
 use pragma_renderer_core::pragma_rhi::pragma_core::tasks::Executor;
@@ -12,23 +12,26 @@ use pragma_renderer_core::pragma_rhi::{
     BufferBinding, BufferDescriptor, BufferUsages, Device,
 };
 use pragma_renderer_core::{
-    BuildStage, ByteWriter, ColorLoad, Criticality, DepthLoad, DrawState, ExtractContext, GpuMesh,
-    GraphBinding, IdTable, InitContext, LinearRgba, MaterialId, MeshId, ObjectId, PrepareContext,
-    RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RingUse, SceneColor,
-    SceneDepth, SceneObjectIds, ViewDesc, ViewIndex,
+    AntiAliasing, BuildStage, ByteWriter, ColorLoad, Criticality, DepthLoad, DrawState,
+    ExtractContext, GpuMesh, GraphBinding, IdTable, InitContext, LinearRgba, MaterialId, MeshId,
+    ObjectId, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderResolution,
+    RenderSettings, RingUse, SceneColor, SceneDepth, SceneObjectIds, ViewDesc, ViewIndex,
 };
 
 use crate::batch::{Batch, BatchTable, Key};
 use crate::data::{SCENE_SIZE, SCENE_STRIDE, SceneData, SceneSlot, ViewDraws};
-use crate::geometry::{GeometryPassKind, Meshes, draw_geometry};
+use crate::geometry::{GeometryPassKind, Meshes, PassShape, draw_geometry};
 use crate::inputs::{InputBindings, ViewInputs};
 use crate::lights::{Clusters, LightSettings, Lights};
 use crate::lod::LodSettings;
 use crate::material::{MaterialLayouts, Materials, Shaded};
 use crate::material_type::{MapPipelines, MaterialType, MaterialTypeId, MaterialTypeStates};
-use crate::material_types::MaterialTypes;
+use crate::material_types::{MaterialTypes, Passes};
 use crate::object::{DrawObject, frame_box, posed_bounds, sphere};
 use crate::pipelines::{DEPTH_BIT, Pipelines, WIRE_BINDING, WIRE_PLACE, debug_index, pass_bit};
+use crate::quality::{
+    BuiltPasses, DrawnQuality, MODES, Mode, Modes, PassWindow, PbrSettings, PbrTier, QualityStates,
+};
 use crate::scene::PaletteCommand;
 use crate::scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
@@ -116,8 +119,9 @@ pub struct Scene3d {
     scene_bytes: Vec<u8>,
     changed_meshes: Vec<MeshId>,
     types: MaterialTypes,
-    /// The passes that were built since the last `prepare`: `TypePasses::ready` has the bits.
-    passes: Arc<AtomicU8>,
+    passes: Arc<BuiltPasses>,
+    window: PassWindow,
+    modes: Modes,
     maps: MapPipelines,
     with_inputs: bool,
     inputs: Option<InputBindings>,
@@ -244,6 +248,11 @@ struct ViewEntry {
     fog: Option<ViewFog>,
     /// [`ViewDesc::pre_exposure`].
     pre_exposure: f32,
+    /// What the camera wants to be drawn in, and what it is drawn in.
+    wanted: Mode,
+    drawn: Mode,
+    /// The most lights in a cluster of it.
+    lights: u32,
 }
 
 /// The [`Fog`] of a view.
@@ -320,7 +329,9 @@ impl Scene3d {
     }
 
     /// The scene with threads to compile material types on that come while the program runs
-    /// ([`Scene3dCommands::add_material_type`](crate::Scene3dCommands::add_material_type)).
+    /// ([`Scene3dCommands::add_material_type`](crate::Scene3dCommands::add_material_type)), and what quality
+    /// tiers, multisampling and another resolution need ([`PbrSettings`]): without them every view has
+    /// the default quality, and the frames warn of it.
     ///
     /// ```
     /// use pragma_renderer_3d::Scene3d;
@@ -715,6 +726,10 @@ impl Scene3d {
             visible.lods.fill(meshes);
             let mapped = batches.iter().flatten();
             let mapped = mapped.filter(|b| b.key.kind == 0 && b.maps.is_some());
+            self.modes.use_for(batches.iter().flatten().map(|b| {
+                let fades = !b.gpu.lods().is_empty();
+                (b.gpu.compact, b.skinned(), fades, b.maps.is_some())
+            }));
             self.maps
                 .use_for(mapped.map(|b| (b.gpu.compact, b.skinned())));
             if !self.types.is_empty() {
@@ -898,6 +913,47 @@ impl Scene3d {
         Ok(slot)
     }
 
+    /// Says what each view is drawn in, and gets the pipelines for that.
+    fn choose_modes(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        passes: &[Passes; MODES],
+        with_inputs: bool,
+        frame: &mut SceneData,
+    ) {
+        let mut states = cx.table().take::<QualityStates>();
+        states.cameras.clear();
+        let mut drawn = [false; MODES];
+        for view in &mut self.views {
+            let desc = cx.views().get(view.index.0 as usize);
+            let (samples, scene_size) =
+                desc.map_or((1, (0, 0)), |desc| (desc.samples(), desc.scene_size()));
+            view.drawn = self.modes.drawn(view.wanted, samples);
+            if view.drawn.samples() != samples {
+                cx.use_one_sample(view.index);
+            }
+            let drawn_quality = DrawnQuality {
+                mode: view.drawn.public(),
+                scene_size,
+            };
+            states.cameras.push((view.camera, drawn_quality));
+            if view.drawn != Mode::DEFAULT {
+                cx.capture(&[view.drawn.index() as u8]);
+                if let Some(drawn) = drawn.get_mut(view.drawn.index()) {
+                    *drawn = true;
+                }
+            }
+        }
+        for (mode, pipelines) in Mode::ALL.into_iter().zip(&mut frame.modes) {
+            if drawn.get(mode.index()) == Some(&true) {
+                self.modes
+                    .resolve(mode, &self.types, with_inputs, pipelines);
+            }
+        }
+        self.modes.report(passes, &mut states);
+        cx.table().put(states);
+    }
+
     fn prepare_views(
         &mut self,
         cx: &mut PrepareContext<'_>,
@@ -933,6 +989,7 @@ impl Scene3d {
             .get::<LodSettings>()
             .copied()
             .unwrap_or_default();
+        let quality = Quality::of(cx, self.types.executor())?;
         let mut lost = 0u32;
         let mut no_exposure = 0u32;
         // Where its height is measured, and which way is up. `None`: there is no fog.
@@ -1005,7 +1062,15 @@ impl Scene3d {
                     (false, LinearRgba::new(r, g, b, 0.0))
                 }
             };
-            let desc = desc.with_clear(clear);
+            let mut desc = desc.with_clear(clear);
+            let (wanted, samples) = quality.of_camera(cx, camera, self.types.executor())?;
+            desc = desc.with_samples(samples);
+            let resolution = camera.resolution.unwrap_or(quality.resolution);
+            if resolution != RenderResolution::Native && resolution.validate().is_ok() {
+                cx.scaling_ready(self.types.executor())?;
+                desc = desc.with_resolution(resolution);
+            }
+            let low = camera.tier.unwrap_or(quality.tier) == PbrTier::Low;
             let fog = fog.filter(|_| camera.fog).map(|(fog, pose)| {
                 let up = pose.rotation * DVec3::Y;
                 let place = if fog.frame == camera.frame {
@@ -1042,6 +1107,9 @@ impl Scene3d {
                     prepass: false,
                     fog,
                     pre_exposure: desc.pre_exposure(),
+                    wanted,
+                    drawn: Mode::DEFAULT,
+                    lights: if low { quality.low_lights } else { u32::MAX },
                 });
             }
         }
@@ -1056,14 +1124,30 @@ impl Scene3d {
             ));
         }
 
-        let built = self.passes.swap(0, Ordering::Relaxed);
+        let seen = self.window.update(&self.passes);
+        let mut active = [false; MODES];
+        for view in &self.views {
+            if let Some(active) = active.get_mut(view.wanted.index()) {
+                *active = true;
+            }
+        }
+        let lamps = self.lights.has_lamps();
+        let with_inputs = pipelines.inputs.is_some();
+        let mut passes = Modes::passes(seen, active, quality.prepared, with_inputs, lamps);
         if !self.types.is_empty() {
             let debug = self.views.iter().filter_map(|view| debug_index(view.mode));
-            let lamps = self.lights.has_lamps();
+            if let Some(passes) = passes.first_mut() {
+                passes.debug = debug.fold(0, |all, view| {
+                    all | 1u8.checked_shl(view as u32).unwrap_or(0)
+                });
+            }
             self.types
-                .advance(cx, &pipelines, &mut self.materials, built, debug, lamps)?;
+                .advance(cx, &pipelines, &mut self.materials, &passes)?;
         }
         self.sync_objects(cx, visible, pipelines.materials, &mut frame.batches)?;
+        self.modes
+            .advance(cx, &pipelines, &self.types, &passes, quality.prepared)?;
+        self.choose_modes(cx, &passes, with_inputs, &mut frame);
         {
             let _scope = cx.profile("culling");
             visible.begin_views();
@@ -1077,12 +1161,14 @@ impl Scene3d {
         {
             let _scope = cx.profile("lights");
             self.lights.sync(cx, &lighting);
-            let seen = self.queries.iter().map(|(_, q)| (q.view, q.layers));
+            let seen = self.queries.iter().zip(&self.views);
+            let seen = seen.map(|((_, q), view)| (q.view, q.layers, view.lights));
             self.lights.look(cx, &lighting, seen)?;
         }
         for (i, entry) in self.views.iter().enumerate() {
             let mut draws = ViewDraws {
                 view: entry.index,
+                mode: entry.drawn,
                 scene_offset: u32::try_from((i as u64).saturating_mul(SCENE_STRIDE)).unwrap_or(0),
                 // The fog changes what is behind the scene, so a clear color has to be drawn.
                 sky: entry.sky || entry.fog.is_some(),
@@ -1174,10 +1260,8 @@ impl Scene3d {
             .saturating_add((halves / 2).saturating_sub(triangles));
         let stand_in = pipelines.sky;
         if !self.types.is_empty() {
-            let with_inputs = pipelines.inputs.is_some();
             self.types
                 .resolve(cx, stand_in, with_inputs, &mut frame.types);
-            frame.passes = Arc::clone(&self.passes);
             let mut states = cx.table().take::<MaterialTypeStates>();
             self.types.report(&mut states);
             cx.table().put(states);
@@ -1186,12 +1270,80 @@ impl Scene3d {
         let shown = &mut frame.map_normals;
         self.maps
             .resolve(cx, stand_in, normals, &mut frame.maps, shown)?;
+        frame.passes = Arc::clone(&self.passes);
         self.scene = Some(scene);
         frame.pipelines = Some(pipelines);
         frame.scene = Some(scene);
         frame.inputs = self.inputs;
         cx.table().put(frame);
         Ok(())
+    }
+}
+
+/// The quality settings of a frame.
+struct Quality {
+    tier: PbrTier,
+    low_lights: u32,
+    prepared: [bool; MODES],
+    anti_aliasing: AntiAliasing,
+    resolution: RenderResolution,
+}
+
+impl Quality {
+    fn of(cx: &mut PrepareContext<'_>, executor: Option<&Executor>) -> Result<Self, RenderError> {
+        let settings = cx.settings();
+        let pbr = settings.get::<PbrSettings>();
+        let mut quality = Self {
+            tier: pbr.map_or(PbrTier::Medium, |pbr| pbr.tier),
+            low_lights: pbr.map_or(16, |pbr| pbr.low_lights_per_cluster),
+            prepared: [false; MODES],
+            anti_aliasing: settings.get().copied().unwrap_or_default(),
+            resolution: settings.get().copied().unwrap_or_default(),
+        };
+        // By number, as the settings cannot be borrowed over the calls below.
+        let mut asked = [[false; 3]; 2];
+        for mode in pbr.into_iter().flat_map(|pbr| &pbr.prepare) {
+            let tier = usize::from(mode.tier != PbrTier::Low);
+            let samples = match mode.anti_aliasing {
+                AntiAliasing::Msaa4 => 2,
+                AntiAliasing::Msaa2 => 1,
+                _ => 0,
+            };
+            if let Some(asked) = asked.get_mut(tier).and_then(|tier| tier.get_mut(samples)) {
+                *asked = true;
+            }
+        }
+        for (tier, samples) in [PbrTier::Low, PbrTier::Medium].into_iter().zip(asked) {
+            let modes = [AntiAliasing::Off, AntiAliasing::Msaa2, AntiAliasing::Msaa4];
+            for (mode, _) in modes.into_iter().zip(samples).filter(|(_, asked)| *asked) {
+                let state = cx.anti_aliasing(mode, executor)?;
+                let at = Mode::new(tier, state.mode.samples()).index();
+                if let Some(prepared) = quality.prepared.get_mut(at) {
+                    *prepared = at != Mode::DEFAULT.index();
+                }
+            }
+        }
+        if quality.resolution != RenderResolution::Native {
+            cx.scaling_ready(executor)?;
+        }
+        Ok(quality)
+    }
+
+    /// The mode that `camera` wants, as the device has it, and the samples that it can have by now.
+    fn of_camera(
+        &self,
+        cx: &mut PrepareContext<'_>,
+        camera: &Camera,
+        executor: Option<&Executor>,
+    ) -> Result<(Mode, u32), RenderError> {
+        // These views draw over the scene with pipelines for one sample.
+        if camera.debug_view != DebugView::None {
+            return Ok((Mode::DEFAULT, 1));
+        }
+        let wanted = camera.anti_aliasing.unwrap_or(self.anti_aliasing);
+        let state = cx.anti_aliasing(wanted, executor)?;
+        let tier = camera.tier.unwrap_or(self.tier);
+        Ok((Mode::new(tier, state.mode.samples()), state.samples()))
     }
 }
 
@@ -1320,6 +1472,10 @@ impl RenderFeature for Scene3d {
         Criticality::Essential
     }
 
+    fn multisampled(&self) -> bool {
+        true
+    }
+
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
         let pipelines = Pipelines::new(cx, self.with_inputs)?;
         self.inputs = match pipelines.scene.scene_with_inputs {
@@ -1328,6 +1484,7 @@ impl RenderFeature for Scene3d {
         };
         self.types.init(cx, &pipelines);
         self.maps.init(cx, &pipelines)?;
+        self.modes.reset();
         self.pipelines = Some(pipelines);
         self.scene = None;
         self.old_scenes.clear();
@@ -1341,6 +1498,9 @@ impl RenderFeature for Scene3d {
 
     fn validate_settings(&self, settings: &RenderSettings) -> Result<(), RenderError> {
         LightSettings::of(settings).validate()?;
+        if let Some(quality) = settings.get::<PbrSettings>() {
+            quality.validate()?;
+        }
         if let Some(lod) = settings.get::<LodSettings>() {
             lod.validate()?;
         }
@@ -1529,11 +1689,24 @@ impl RenderFeature for Scene3d {
             return Ok(());
         };
         match stage {
-            BuildStage::Depth if entry.prepass || graph.asked::<SceneDepth>() => {
-                self.passes.fetch_or(DEPTH_BIT, Ordering::Relaxed);
-                depth_prepass(graph, entry.index)
+            // With several samples that who asked gets a depth of its own, with one.
+            BuildStage::Depth
+                if graph.asked::<SceneDepth>() && view.samples() == 1 || entry.prepass =>
+            {
+                let single = |mode: Mode| {
+                    if view.samples() == mode.samples() {
+                        mode
+                    } else {
+                        Mode::DEFAULT
+                    }
+                };
+                self.passes.note(
+                    (single(entry.drawn), DEPTH_BIT),
+                    (single(entry.wanted), DEPTH_BIT),
+                );
+                depth_prepass(graph, entry.index, view.samples())
             }
-            BuildStage::Opaque => self.opaque(graph, entry),
+            BuildStage::Opaque => self.opaque(graph, entry, view),
             _ => Ok(()),
         }
     }
@@ -1571,8 +1744,13 @@ impl RenderFeature for Scene3d {
 
 impl Scene3d {
     /// The lit meshes and the sky behind them.
-    fn opaque(&self, graph: &mut RenderGraphBuilder, entry: &ViewEntry) -> Result<(), RenderError> {
-        let index = entry.index;
+    fn opaque(
+        &self,
+        graph: &mut RenderGraphBuilder,
+        entry: &ViewEntry,
+        view: &ViewDesc,
+    ) -> Result<(), RenderError> {
+        let (index, samples) = (entry.index, view.samples());
         let color = graph.slot::<SceneColor>()?;
         let depth = graph.slot::<SceneDepth>()?;
         // The object-id target, when the view has one: a second color target of the pass.
@@ -1586,6 +1764,9 @@ impl Scene3d {
         if inputs.is_some() && self.inputs.is_none() {
             self.unread_inputs.store(true, Ordering::Relaxed);
         }
+        let wants_inputs = inputs.is_some() && self.inputs.is_some();
+        // They come when their pipelines are there.
+        let inputs = inputs.filter(|_| self.modes.has_inputs(entry.drawn));
         let mut pass = graph.raster_pass("opaque");
         let inputs = match (inputs, self.inputs, self.scene) {
             (Some(inputs), Some(bindings), Some(scene)) => {
@@ -1593,26 +1774,35 @@ impl Scene3d {
             }
             _ => None,
         };
-        let color = pass.write_color(color, ColorLoad::Clear(entry.clear));
+        let color = pass.write_color(color, ColorLoad::Clear(view.sample_color(entry.clear)));
         let ids = ids.map(|ids| pass.write_color(ids, ColorLoad::Clear(LinearRgba::TRANSPARENT)));
         let depth = pass.write_depth(depth, load);
         let with_ids = ids.is_some();
+        let built = pass_bit(inputs.is_some(), with_ids);
+        let wanted = pass_bit(wants_inputs, with_ids);
         self.passes
-            .fetch_or(pass_bit(inputs.is_some(), with_ids), Ordering::Relaxed);
+            .note((entry.drawn, built), (entry.wanted, wanted));
         pass.record(move |ctx, rp| {
             let scene = ctx.data::<SceneData>()?;
             let view = scene.require(index)?;
-            let kind = GeometryPassKind::Color;
-            let mut state = draw_geometry::<Meshes>(scene, ctx, rp, view, kind, with_ids, inputs)?;
+            let shape = PassShape {
+                kind: GeometryPassKind::Color,
+                object_ids: with_ids,
+                inputs,
+                samples,
+            };
+            let mut state = draw_geometry::<Meshes>(scene, ctx, rp, view, shape)?;
             if view.draws.sky {
                 let pipelines = scene.pipelines()?;
+                let other = scene.mode(view.draws.mode).filter(|_| samples != 1);
+                let [without, with] = other
+                    .map_or([Some(pipelines.sky), Some(pipelines.sky_ids)], |other| {
+                        other.sky
+                    });
+                let sky = if with_ids { with } else { without };
                 state.pipeline(
                     rp,
-                    if with_ids {
-                        pipelines.sky_ids
-                    } else {
-                        pipelines.sky
-                    },
+                    sky.ok_or_else(RenderError::missing_frame_data::<SceneData>)?,
                 );
                 // Its layout has no inputs.
                 let (group, offset) = view.bind_group();
@@ -1657,7 +1847,9 @@ fn debug_mesh(
         // Each level finds its own depth, so an object that fades needs nothing else here.
         for draw in scene.draws(&view.draws) {
             let batch = draw.batch;
-            let sided = scene.passes(&draw).and_then(|own| own.sided.as_ref());
+            let sided = scene
+                .passes(&draw, Mode::DEFAULT)
+                .and_then(|own| own.sided.as_ref());
             let own = sided.and_then(|own| own.debug.get(at).copied().flatten());
             // With their maps, where the pipelines are there. Two-sided ones show those of the mesh.
             let mapped = batch.maps.filter(|_| normals && sided.is_none());
@@ -1693,15 +1885,18 @@ fn debug_mesh(
 /// motion (#49) are color targets of this pass, with fragment entries that write them. Occlusion
 /// culling on the GPU builds its pyramid from this depth, and draws what it then finds in a second
 /// pass of this kind.
-fn depth_prepass(graph: &mut RenderGraphBuilder, index: ViewIndex) -> Result<(), RenderError> {
+fn depth_prepass(
+    graph: &mut RenderGraphBuilder,
+    index: ViewIndex,
+    samples: u32,
+) -> Result<(), RenderError> {
     let depth = graph.slot::<SceneDepth>()?;
     let mut pass = graph.raster_pass("depth prepass");
     let depth = pass.write_depth(depth, DepthLoad::Clear(0.0));
     pass.record(move |ctx, rp| {
         let scene = ctx.data::<SceneData>()?;
         let view = scene.require(index)?;
-        let kind = GeometryPassKind::Depth;
-        draw_geometry::<Meshes>(scene, ctx, rp, view, kind, false, None).map(drop)
+        draw_geometry::<Meshes>(scene, ctx, rp, view, PassShape::depth(samples)).map(drop)
     });
     graph.set_slot::<SceneDepth>(depth);
     Ok(())
@@ -1812,6 +2007,9 @@ fn shader_structs_match_the_uploads() {
             start: 27.0,
         }),
         pre_exposure: 0.5,
+        wanted: Mode::DEFAULT,
+        drawn: Mode::DEFAULT,
+        lights: u32::MAX,
     };
     write_scene(&mut bytes, Some(&light), &environment, &view, &clusters);
     let sky_spirv = crate::SHADERS

@@ -3,7 +3,6 @@
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
 
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
@@ -15,6 +14,7 @@ use pragma_renderer_core::{DrawState, InitContext, RenderError, ViewIndex};
 use crate::batch::Batch;
 use crate::inputs::{InputBindings, SAMPLER_BINDING};
 use crate::pipelines::{COLOR, COLOR_IDS, Family, Pipelines, ReadyPasses, TypePipelines};
+use crate::quality::{BuiltPasses, MODES, Mode, ModePipelines};
 use crate::visibility::Run;
 
 /// The version of the layouts in `docs/scene-data.md`: of the scene uniform, the resident objects and
@@ -130,6 +130,8 @@ impl SceneLayouts {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ViewDraws {
     pub view: ViewIndex,
+    /// What it is drawn in.
+    pub mode: Mode,
     pub scene_offset: u32,
     pub sky: bool,
     /// The point and spot lights that reach it, and its clusters.
@@ -214,7 +216,10 @@ pub struct SceneData {
     pub(crate) posed: bool,
     /// The passes that were built for this frame: the bits of `TypePasses::ready`. The scene and its
     /// frames share it.
-    pub(crate) passes: Arc<AtomicU8>,
+    pub(crate) passes: Arc<BuiltPasses>,
+    /// For the modes of this frame's views, by the number of the mode. The first is empty: it has the
+    /// pipelines above.
+    pub(crate) modes: [ModePipelines; MODES],
 }
 
 /// The scene buffer of one frame slot: a uniform per view at dynamic offsets.
@@ -274,17 +279,28 @@ impl SceneData {
             .ok_or_else(RenderError::missing_frame_data::<Self>)
     }
 
+    /// The pipelines of another mode than the default one.
+    pub(crate) fn mode(&self, mode: Mode) -> Option<&ModePipelines> {
+        self.modes
+            .get(mode.index())
+            .filter(|_| mode != Mode::DEFAULT)
+    }
+
     /// The pipelines of a type for a draw, and those with maps; `None` for a built-in material without
     /// maps, and while the pipelines are not ready for all passes of the frame: it is then drawn as one,
     /// and in all passes alike.
-    pub(crate) fn passes(&self, draw: &Draw<'_>) -> Option<&ReadyPasses> {
+    pub(crate) fn passes(&self, draw: &Draw<'_>, mode: Mode) -> Option<&ReadyPasses> {
         let layout = (draw.batch.gpu.compact, draw.batch.skinned());
+        let (types, maps) = match self.mode(mode) {
+            Some(other) => (&other.types, &other.maps),
+            None => (&self.types, &self.maps),
+        };
         let own = (draw.batch.key.kind as usize)
             .checked_sub(1)
-            .and_then(|at| self.types.get(at))
+            .and_then(|at| types.get(at))
             .and_then(|family| family.pick_ref(layout.0, layout.1).as_ref())
-            .filter(|own| self.passes.load(Ordering::Relaxed) & !own.ready == 0);
-        let maps = || self.maps.pick_ref(layout.0, layout.1).as_ref();
+            .filter(|own| self.passes.drawn(mode) & !own.ready == 0);
+        let maps = || maps.pick_ref(layout.0, layout.1).as_ref();
         own.or_else(|| draw.batch.maps.and_then(|_| maps()))
     }
 }

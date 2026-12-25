@@ -12,7 +12,8 @@ public struct View
     public column_major float4x4 inverse_view_proj;
     public column_major float4x4 view;
     public column_major float4x4 projection;
-    /// x, y, width, height of the viewport in pixels.
+    /// x, y, width, height of the viewport in pixels. While the scene is drawn at another resolution
+    /// than that of the view, x and y are 0 and the size is what the scene has in this frame.
     public float4 viewport;
     /// Seconds since the start, from FrameInput.
     public float time;
@@ -29,6 +30,12 @@ public struct View
     /// give is multiplied by it already: that of the scene, of lamps, of materials and of the lighting
     /// inputs. Multiply a constant in nits, or light of your own from the CPU.
     public float pre_exposure;
+    /// The part of a texture as large as the scene's targets that this frame uses, from the upper left
+    /// corner: less than 1 only with a dynamic resolution. `pixel / viewport.zw` is the place in the
+    /// picture, that times `used` where a sampler finds it.
+    public float2 used;
+    /// More than 0 while the scene is drawn into targets with several samples: `sample_color`.
+    public float sample_weight;
 };
 
 [[vk::binding(0, 0)]] public ConstantBuffer<View> view;
@@ -37,6 +44,26 @@ public struct View
 public float4 clip_position(float3 relative)
 {
     return mul(view.view_proj, float4(relative, 1.0));
+}
+
+/// How bright a color is among the samples of a pixel: what the tone curve gets of it.
+public float sample_brightness(float3 rgb)
+{
+    return dot(max(rgb, 0.0), float3(0.25, 0.5, 0.25)) * view.sample_weight;
+}
+
+/// What a shader of the opaque scene writes for `color`: the color itself, or in views with several
+/// samples for each pixel one that weighs less the brighter it is, so that a single sample of a lamp does
+/// not make a whole pixel white (DECISIONS.md #133). Call it last, for scene color only, in every
+/// shader that draws where `RenderFeature::multisampled` or `SceneGeometry::MULTISAMPLED` is true.
+public float4 sample_color(float4 color)
+{
+    if (view.sample_weight <= 0.0)
+    {
+        return color;
+    }
+    float weight = 1.0 / (1.0 + sample_brightness(color.rgb));
+    return color * weight;
 }
 
 /// The normalized direction from the camera through a point in normalized device coordinates.

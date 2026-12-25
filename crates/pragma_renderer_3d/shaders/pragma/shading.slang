@@ -18,6 +18,10 @@ import pragma.view;
 #ifndef INPUTS
 #define INPUTS 0
 #endif
+// See `pragma.lights`.
+#ifndef TIER_LOW
+#define TIER_LOW 0
+#endif
 
 #if INPUTS
 // `LightingInput` in `inputs.rs` is the Rust side. What nobody set is one texel that changes nothing.
@@ -30,7 +34,7 @@ import pragma.view;
 
 float4 input_at(Texture2D<float4> input, float2 pixel)
 {
-    return input.SampleLevel(input_sampler, pixel / view.viewport.zw, 0.0);
+    return input.SampleLevel(input_sampler, pixel / view.viewport.zw * view.used, 0.0);
 }
 #endif
 
@@ -53,11 +57,41 @@ public LocalLight sun_light(float2 pixel)
     return o;
 }
 
+#if TIER_LOW
+// The mean radiance of the built-in sky, `sky_radiance`, around a direction with the height `up`, weighted by
+// the cosine: its spherical harmonics up to the second band. The sky is the same all around, so six of the
+// nine are 0, and what is left is a polynomial of the height for each of its three colors
+// (DECISIONS.md #133). `the_harmonics_are_those_of_the_sky` has the integrals.
+float3 sky_harmonics(float up)
+{
+    float even = 51.0 / 168.0 + 15.0 / 168.0 * up * up;
+    // Where harmonics are a little less than nothing, nothing.
+    float zenith = max(even + 0.4 * up, 0.0);
+    float ground = max(even - 0.4 * up, 0.0);
+    return scene.sky_zenith.rgb * zenith + scene.sky_ground.rgb * ground
+        + scene.sky_horizon.rgb * (1.0 - zenith - ground);
+}
+
+float3 hemisphere(float3 normal)
+{
+    return sky_harmonics(normal.y);
+}
+
+// How much of the light around is mirrored to the camera: a fit of the integral over the surface's model, by
+// Karis after Lazarov, instead of a texture.
+float3 environment_reflectance(Surface s, float ndv)
+{
+    float4 r = s.roughness * float4(-1.0, -0.0275, -0.572, 0.022) + float4(1.0, 0.0425, 1.04, -0.04);
+    float a = min(r.x * r.x, exp2(-9.28 * ndv)) * r.x + r.y;
+    return max(s.f0 * (r.z - 1.04 * a) + (r.w + 1.04 * a), 0.0);
+}
+#else
 // The radiance of the built-in sky and ground around a normal: half and half at the horizon.
 float3 hemisphere(float3 normal)
 {
     return lerp(scene.sky_ground.rgb, scene.sky_zenith.rgb, normal.y * 0.5 + 0.5);
 }
+#endif
 
 /// The mean radiance around a normal, in scene units, weighted by the cosine: a white diffuse surface shows
 /// it as it is. From the lighting input where that knows it, else from the built-in sky.
@@ -74,7 +108,21 @@ public float3 ambient_radiance(float3 normal, float2 pixel)
 /// What the surface sends to the camera of ambient light, in scene units.
 public float3 ambient_light(Surface s, float2 pixel)
 {
+#if TIER_LOW
+    float3 around = hemisphere(s.normal);
+    float ndv = max(dot(s.normal, s.view), 0.0);
+    // The height of the mirrored direction is all that the sky needs.
+    float3 mirror = sky_harmonics(2.0 * ndv * s.normal.y - s.view.y);
+    float part = 1.0;
 #if INPUTS
+    float4 indirect = input_at(indirect_diffuse, pixel);
+    float4 mirrored = input_at(reflections, pixel);
+    around = lerp(around, indirect.rgb, indirect.a);
+    mirror = lerp(mirror, mirrored.rgb, mirrored.a);
+    part = input_at(ambient_occlusion, pixel).r;
+#endif
+    return (around * s.diffuse + mirror * environment_reflectance(s, ndv)) * part;
+#elif INPUTS
     float3 around = hemisphere(s.normal);
     float4 indirect = input_at(indirect_diffuse, pixel);
     float4 mirrored = input_at(reflections, pixel);

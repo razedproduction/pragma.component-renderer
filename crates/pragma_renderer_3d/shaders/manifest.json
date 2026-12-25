@@ -40,7 +40,7 @@
     {
       "name": "pragma::lights",
       "path": "pragma/lights.slang",
-      "sha256": "f92c97bcf058e5e0a5a6c21790bd995304374bf4ab349648c014c08cb2e2dff1"
+      "sha256": "79242573d38bc586950b49e25acdec48391ea5a01f0cb8c5c0e8965ce779551e"
     },
     {
       "name": "pragma::lit",
@@ -65,7 +65,7 @@
     {
       "name": "pragma::material_entries",
       "path": "pragma/material_entries.slang",
-      "sha256": "bcd8093358b9d931e698be6cc4326e8acaca37d57a59835790c690ce1d87f774"
+      "sha256": "cf559e4535fb40f5978a0d7f2c8f33250326a6eddb5619bb1d8cb534906a6382"
     },
     {
       "name": "pragma::materials",
@@ -90,12 +90,12 @@
     {
       "name": "pragma::shading",
       "path": "pragma/shading.slang",
-      "sha256": "1b0f067ad7e85b07b16b4485d58999edd9388b8ff5371e05901131cfc86ef696"
+      "sha256": "b8f356851f40429aa56ac6372d8fcea7f697051a87001085e3d2118c65624500"
     },
     {
       "name": "pragma::sky",
       "path": "pragma/sky.slang",
-      "sha256": "8536963d2a0c4e62591e85697fd49b49de4dfe7eb80e46d27a33a7556ab0ea1d"
+      "sha256": "cbf4271681b6883a300b1abe24a8c3fb49863018db034078b53c08079b10a1ad"
     },
     {
       "name": "pragma::vertices",
@@ -104,7 +104,7 @@
     },
     {
       "name": "pragma::view",
-      "sha256": "eb9c9273a39be379b7d41f9e33530dba29ccf06e512b45cb678937d640796b3f"
+      "sha256": "d7e4647935c9390454d5720ad13a602d9b56ddb4577b0d5797eafb7038be5dbe"
     },
     {
       "name": "pragma::wire",
@@ -125,7 +125,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.debug_lines.spv",
-      "sha256": "62a846f298e749e5569c107e456da737e95d9bbdb70ea36d2de3119cf9ec7e89"
+      "sha256": "ea3f240abc53d5909bc5707015d8b50fcd2b2f6448a9ebbbf03a0baffb25fb76"
     },
     {
       "root": "pragma::depth",
@@ -142,7 +142,7 @@
         "vertex vs_skin_wide"
       ],
       "file": "compiled/pragma.depth.spv",
-      "sha256": "f4ccb10371981ba41d38976e99dc4d560505f1ec6a22de2bdc3d210cb5d69a90"
+      "sha256": "994232cc6a16b50257d4beb517c147d0f5ce7604e880cc1686d26435a4c2e0d3"
     },
     {
       "root": "pragma::grid",
@@ -157,7 +157,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.grid.spv",
-      "sha256": "9daebdc7b75852bdbf16b98d98234d8d4510b983e617b50598b4ad22726a3995"
+      "sha256": "fedca8684b53b7c24d92eb8ddb883d0b923012c683e4b2af15daf8d89db68ce8"
     },
     {
       "root": "pragma::lit",
@@ -187,7 +187,7 @@
         "fragment overdraw"
       ],
       "file": "compiled/pragma.lit.spv",
-      "sha256": "48f38f2cdd77327567b13da3319722f6aa15bc1b57d9d1b642ad0665ab971454"
+      "sha256": "3e86411b16c82ffbd24b4a3bd5975b655929868b672c431433306fb6129c8116"
     },
     {
       "root": "pragma::lit_maps",
@@ -216,7 +216,7 @@
         "fragment normals"
       ],
       "file": "compiled/pragma.lit_maps.spv",
-      "sha256": "043d778d0204572ee1e39165509e0a1f9ea299a49577faa16b68d6496ac3c492"
+      "sha256": "c5ffe4bab8e9224f286c691a958a4b301e737a7961076dab2c654861c0ae3d40"
     },
     {
       "root": "pragma::object_id_view",
@@ -231,7 +231,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.object_id_view.spv",
-      "sha256": "79c34eec181447e07ef07dd081e5eaef6ed706f7aa8de0a6f05a31db6aeabe1f"
+      "sha256": "e7e32335e0815d62f5da169e4c7065734ba8c09f3c0597e18713504a06fd4612"
     },
     {
       "root": "pragma::outline",
@@ -246,7 +246,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.outline.spv",
-      "sha256": "b048f13d714444c1435236723c903f50b4788c0f4b3fa6173cb850d5c4b99a57"
+      "sha256": "755afd05b7152229306e8a4d96ba8b7373623aa679467c87aff7d017484a3190"
     },
     {
       "root": "pragma::sky",
@@ -263,7 +263,7 @@
         "fragment fs_ids"
       ],
       "file": "compiled/pragma.sky.spv",
-      "sha256": "134993d0d4a01507d632419db2091e94964e551fbd6ab9feed7074204ee77a64"
+      "sha256": "fd0902cf1e44fb0e2bb84e4b7ae5fcdb5c4d80f1a3fbc40d8ea06229b2d6c944"
     },
     {
       "root": "pragma::wire",
@@ -279,7 +279,7 @@
         "fragment wire"
       ],
       "file": "compiled/pragma.wire.spv",
-      "sha256": "9a40dd208c49f0b69f38cc6154a0a35e80cc12ae3c6b23071ec493f58308bad8"
+      "sha256": "8ab07a4d37971b00e2cd430161f27db393f61cd5ab03d984fd41c27234b87bb8"
     },
     {
       "root": "pragma::lit",
@@ -309,7 +309,7 @@
         "fragment lod_levels"
       ],
       "file": "compiled/pragma.lit-FADE_1.spv",
-      "sha256": "8229d66051432e37510696373713734f443936f6b87acf3387361f78331b47f5"
+      "sha256": "6f99ba257f0a21be9eaaafc1eac513fd63b499a095ed73982f5caacb903905e6"
     },
     {
       "root": "pragma::lit",
@@ -338,7 +338,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-INPUTS_1.spv",
-      "sha256": "99baff76e186f33db155b2f64516c0d140c70b06b2b92e662a6505ea1d02c698"
+      "sha256": "5e2c54600d469a784e8e3460833e5aa6f7e6ba821871e19d1b21dc8fa6261e39"
     },
     {
       "root": "pragma::lit",
@@ -368,7 +368,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-FADE_1-INPUTS_1.spv",
-      "sha256": "8fd6bef26714290b33567e09011aa7ff3a0cf3b6034445b16287c04f6a353942"
+      "sha256": "6f888d96f68a8ba3a7ec3af9343bf49eb3eeec05cff2edfa9b0d766b35d6bcfa"
     },
     {
       "root": "pragma::depth",
@@ -388,7 +388,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.depth-FADE_1.spv",
-      "sha256": "d2f1373cbd9b964f359651eeb61e2a46a0a59017eeb00323fd32fd5824cc0c05"
+      "sha256": "c11428615aa3b75fab241c3755c29d9268e20bf65769f28e4802989b1cca6a3d"
     },
     {
       "root": "pragma::lit_maps",
@@ -418,7 +418,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1.spv",
-      "sha256": "73d39e777871ba63f9ba756986455a461b672c844932344a86f8280c79602703"
+      "sha256": "e831287a35fe891f21eb149669ea93bf674b734c209711497000f4162fb37690"
     },
     {
       "root": "pragma::lit_maps",
@@ -448,7 +448,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-INPUTS_1.spv",
-      "sha256": "af4bf95cc4cade849bf2c6bdf80bcb81564a5d09128900e6ee5bb3f7cc3a80ae"
+      "sha256": "4a3a5bf1158e5bf549a1c5aacdd89c92f5dbfdcd2297199492ee009bf32b574e"
     },
     {
       "root": "pragma::lit_maps",
@@ -479,7 +479,256 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1-INPUTS_1.spv",
-      "sha256": "f09edd6e1ac83e1fdce7eb5bfcc270fe5e143410d520b4443944da9849bcb70e"
+      "sha256": "2318b84a888def077267092de1657cedb4fe6a67d6b33b77994c800f1ca04423"
+    },
+    {
+      "root": "pragma::lit",
+      "defs": {
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::lit",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment lights_per_cluster",
+        "fragment normals",
+        "fragment overdraw"
+      ],
+      "file": "compiled/pragma.lit-TIER_LOW_1.spv",
+      "sha256": "0fbda87c0162382f339b9bc7c818ccaf23ddcc60b0ce030395fb8f0cb63d4fd3"
+    },
+    {
+      "root": "pragma::lit",
+      "defs": {
+        "FADE": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::lit",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment lod_levels"
+      ],
+      "file": "compiled/pragma.lit-FADE_1-TIER_LOW_1.spv",
+      "sha256": "d24551b12dc07e44ef4f7054812cf7166deeaef584ad1fd917962e6324d5ef5a"
+    },
+    {
+      "root": "pragma::lit",
+      "defs": {
+        "INPUTS": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::lit",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/pragma.lit-INPUTS_1-TIER_LOW_1.spv",
+      "sha256": "36696469642820c2a36d9fb662a6a36b00c8647f56072928a10bb8a2876875dd"
+    },
+    {
+      "root": "pragma::lit",
+      "defs": {
+        "FADE": true,
+        "INPUTS": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::lit",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/pragma.lit-FADE_1-INPUTS_1-TIER_LOW_1.spv",
+      "sha256": "f4f78d37766ee7c9806b57dc79b9573f378f585f0d22636a106749a1eac42f98"
+    },
+    {
+      "root": "pragma::lit_maps",
+      "defs": {
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::lit_maps",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment normals"
+      ],
+      "file": "compiled/pragma.lit_maps-TIER_LOW_1.spv",
+      "sha256": "21e75b06544a57c05174e50a26a18c48827efd88e1ee4e4b950d85cb2a375725"
+    },
+    {
+      "root": "pragma::lit_maps",
+      "defs": {
+        "FADE": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::lit_maps",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/pragma.lit_maps-FADE_1-TIER_LOW_1.spv",
+      "sha256": "86bc50ee3827f83afc7873da83eb7df827e00756f13656f5a9a31c29a21d47c1"
+    },
+    {
+      "root": "pragma::lit_maps",
+      "defs": {
+        "INPUTS": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::lit_maps",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/pragma.lit_maps-INPUTS_1-TIER_LOW_1.spv",
+      "sha256": "a3f50b75a471af01af797e5e05038da859f355af2379f277f16f453ff1c9e69c"
+    },
+    {
+      "root": "pragma::lit_maps",
+      "defs": {
+        "FADE": true,
+        "INPUTS": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::lit_maps",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/pragma.lit_maps-FADE_1-INPUTS_1-TIER_LOW_1.spv",
+      "sha256": "e3f341bc4351582952eccbebc195eb23739442abe003fe97e2ccd6d23f9c9556"
     }
   ]
 }

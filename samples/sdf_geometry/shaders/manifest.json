@@ -19,7 +19,7 @@
     },
     {
       "name": "pragma::lights",
-      "sha256": "f92c97bcf058e5e0a5a6c21790bd995304374bf4ab349648c014c08cb2e2dff1"
+      "sha256": "79242573d38bc586950b49e25acdec48391ea5a01f0cb8c5c0e8965ce779551e"
     },
     {
       "name": "pragma::scene3d",
@@ -31,11 +31,11 @@
     },
     {
       "name": "pragma::shading",
-      "sha256": "1b0f067ad7e85b07b16b4485d58999edd9388b8ff5371e05901131cfc86ef696"
+      "sha256": "b8f356851f40429aa56ac6372d8fcea7f697051a87001085e3d2118c65624500"
     },
     {
       "name": "pragma::view",
-      "sha256": "eb9c9273a39be379b7d41f9e33530dba29ccf06e512b45cb678937d640796b3f"
+      "sha256": "d7e4647935c9390454d5720ad13a602d9b56ddb4577b0d5797eafb7038be5dbe"
     },
     {
       "name": "sdf::shape",
@@ -65,7 +65,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/sdf.shape.spv",
-      "sha256": "6da57dcbdc070195a98678070699d64bd607b682d2c9c2a6830a0789dc669f05"
+      "sha256": "074a0468f2a6a48953f00ff7d1d560dbd091a6dd31a3c28b900a6a1843e27866"
     },
     {
       "root": "sdf::shape",
@@ -90,7 +90,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/sdf.shape-INPUTS_1.spv",
-      "sha256": "2ce4731d9b9adc24b47780895357ad3ba0a1d4f1f587fd09080cac8836d8042e"
+      "sha256": "1829f5085bab56952b0f0c61eb8bffc6baa7a562c7d3a351e7de7e0cc5a458b4"
     }
   ]
 }

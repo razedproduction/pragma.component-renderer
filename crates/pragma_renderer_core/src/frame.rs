@@ -24,6 +24,7 @@ pub struct FrameInput {
     delta: f32,
     ready_assets: u64,
     decisions: Option<u64>,
+    scale: Option<crate::ResolutionScale>,
 }
 
 impl FrameInput {
@@ -50,6 +51,7 @@ impl FrameInput {
             delta,
             ready_assets: 0,
             decisions: None,
+            scale: None,
         }
     }
 
@@ -255,6 +257,14 @@ pub enum RenderWarning {
         /// Why; of several reasons, the first one.
         error: crate::RenderError,
     },
+    /// The device has no such [anti-aliasing](crate::AntiAliasing): views that ask for it have a lower
+    /// mode. Said once for each mode and device.
+    AntiAliasingReduced {
+        /// What was asked for.
+        requested: crate::AntiAliasing,
+        /// What the views have.
+        enabled: crate::AntiAliasing,
+    },
     /// A feature's own degradation.
     Feature {
         /// The feature.
@@ -382,6 +392,21 @@ impl FrameInput {
     #[must_use]
     pub const fn decisions(&self) -> Option<u64> {
         self.decisions
+    }
+
+    /// How large views with a [dynamic](crate::RenderResolution::Dynamic) resolution are in this frame,
+    /// from [`DynamicResolution`](crate::DynamicResolution) or a rule of one's own. It is recorded, and a
+    /// replay takes it from there. The next frame starts without, which is the most that they allow.
+    #[must_use]
+    pub const fn with_resolution_scale(mut self, scale: crate::ResolutionScale) -> Self {
+        self.scale = Some(scale);
+        self
+    }
+
+    /// What [`with_resolution_scale`](Self::with_resolution_scale) got.
+    #[must_use]
+    pub const fn resolution_scale(&self) -> Option<crate::ResolutionScale> {
+        self.scale
     }
 }
 

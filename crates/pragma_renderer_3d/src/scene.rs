@@ -1,10 +1,12 @@
 //! The 3D scene's objects and the commands that change them (DECISIONS.md #11, #29).
 
 use crate::material_type::{MaterialProgram, MaterialShading, MaterialTypeId};
+use crate::quality::PbrTier;
 use pragma_math::{Affine3, DAabb, DVec3, Mat4, Quat, Rect, Vec3, scalar};
 use pragma_renderer_core::{
-    AssetError, GpuMesh, LargeTransform, LinearRgba, MaterialId, MeshData, MeshId, RenderLayers,
-    RenderTarget, SceneCommands, SpatialFrameId, Tonemapping, define_id,
+    AntiAliasing, AssetError, GpuMesh, LargeTransform, LinearRgba, MaterialId, MeshData, MeshId,
+    RenderLayers, RenderResolution, RenderTarget, SceneCommands, SpatialFrameId, Tonemapping,
+    define_id,
 };
 
 define_id!(
@@ -337,6 +339,16 @@ pub struct Camera {
     /// Draws nothing farther away than this, as [`MeshInstance::draw_distance`]; the shorter one
     /// of the two counts.
     pub draw_distance: Option<f32>,
+    /// The quality tier of its shading; that of [`PbrSettings`](crate::PbrSettings) when `None`.
+    pub tier: Option<PbrTier>,
+    /// The multisampling of its opaque scene (DECISIONS.md #130); the setting, which is
+    /// [`AntiAliasing::Off`] by default, when `None`. A view with a [`debug_view`](Self::debug_view) has
+    /// none.
+    pub anti_aliasing: Option<AntiAliasing>,
+    /// The resolution of its opaque scene, from which it is brought to the size of the view
+    /// (DECISIONS.md #131); the setting, which is [`RenderResolution::Native`] by default, when `None`.
+    /// Lines, outlines, picks and everything 2D have the full size.
+    pub resolution: Option<RenderResolution>,
 }
 
 impl Camera {
@@ -367,6 +379,9 @@ impl Camera {
             debug_view: DebugView::None,
             layers: RenderLayers::ALL,
             draw_distance: None,
+            tier: None,
+            anti_aliasing: None,
+            resolution: None,
         }
     }
 }

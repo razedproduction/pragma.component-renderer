@@ -33,3 +33,36 @@ defs = { INPUTS = true }
 [[variant]]
 root = "pragma::lit_maps"
 defs = { FADE = true, INPUTS = true }
+
+# The quality tier `Low` (DECISIONS.md #128): what is lit, in each of the variants above.
+[[variant]]
+root = "pragma::lit"
+defs = { TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { FADE = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { INPUTS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { FADE = true, INPUTS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { FADE = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { INPUTS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { FADE = true, INPUTS = true, TIER_LOW = true }

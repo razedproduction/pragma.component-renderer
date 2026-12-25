@@ -21,6 +21,7 @@ use crate::pipelines::{
     Combo, DEBUG_VIEWS, DEPTH_BIT, Family, LAYOUTS, Pipelines, ReadyPasses, TypeKeys,
     TypePipelines, pass_bit, resolve, variant_defs,
 };
+use crate::quality::{MODES, Mode};
 use crate::scene::MaterialTypeCommand;
 
 /// The most types of a scene.
@@ -28,14 +29,14 @@ const MAX_TYPES: usize = 256;
 /// How many types are with the compiler at a time.
 #[cfg(feature = "hot-reload")]
 const MAX_JOBS: usize = 2;
-/// How many frames a pass counts as used: up to twice as many.
-const WINDOW: u32 = 600;
 
 /// The color passes: with lighting inputs, with object ids.
 const PASSES: [(bool, bool); 4] = [(false, false), (false, true), (true, false), (true, true)];
 
 /// A set of [`Combo`]s, a bit for each.
-type Set = u128;
+pub(crate) type Set = u128;
+/// The pipelines that are needed in each mode.
+pub(crate) type Needs = [Set; MODES];
 
 impl Combo {
     const LIT: u8 = 64;
@@ -79,41 +80,62 @@ impl Combo {
         }
     }
 
-    /// The variant of the type's own shader that it takes, if any.
-    const fn variant(self) -> Option<usize> {
+    /// The variant of the type's own shader that it takes in `mode`, if any: its place in
+    /// [`VARIANTS`].
+    const fn variant(self, mode: Mode) -> Option<usize> {
         match self {
-            Self::Lit { inputs, fade, .. } => Some(variant(fade, inputs)),
+            Self::Lit { inputs, fade, .. } => {
+                Some(fade as usize | (inputs as usize) << 1 | (mode.is_low() as usize) << 2)
+            }
             _ => None,
+        }
+    }
+
+    /// Without lamps and lighting inputs: what a view cannot do without.
+    pub(crate) const fn is_basic(self) -> bool {
+        match self {
+            Self::Lit { inputs, lights, .. } => !inputs && !lights,
+            Self::Depth { .. } | Self::Debug { .. } => true,
         }
     }
 }
 
-/// The place of a variant in [`VARIANTS`].
-const fn variant(fade: bool, inputs: bool) -> usize {
-    fade as usize | (inputs as usize) << 1
-}
-
 /// What of the frames is the same for all types.
 #[derive(Debug, Clone, Copy, Default)]
-struct Passes {
+pub(crate) struct Passes {
     /// The bits of [`TypePasses::ready`](crate::pipelines::TypePasses::ready).
-    bits: u8,
+    pub bits: u8,
     /// The debug views, by their places.
-    debug: u8,
+    pub debug: u8,
     /// Whether the scene has lamps.
-    lamps: bool,
+    pub lamps: bool,
 }
 
 /// How a type is used: the vertex layouts that batches have, and which of them have levels of detail.
 #[derive(Debug, Clone, Copy, Default)]
-struct Used {
+pub(crate) struct Used {
     layouts: Family<bool>,
     fades: Family<bool>,
 }
 
 impl Used {
-    /// The pipelines that a type needs for `passes`.
-    fn set(&self, passes: Passes, two_sided: bool) -> Set {
+    /// Every layout, with levels of detail.
+    pub(crate) fn everything() -> Self {
+        let mut all = Self::default();
+        for (compact, skinned) in LAYOUTS {
+            all.note(compact, skinned, true);
+        }
+        all
+    }
+
+    pub(crate) fn note(&mut self, compact: bool, skinned: bool, fades: bool) {
+        *self.layouts.pick_mut(compact, skinned) = true;
+        *self.fades.pick_mut(compact, skinned) |= fades;
+    }
+
+    /// The pipelines that a type needs for `passes`; `two_sided` ones have a prepass and debug views of
+    /// their own.
+    pub(crate) fn set(&self, passes: Passes, two_sided: bool) -> Set {
         let mut set = 0;
         for (at, of) in Combo::all() {
             let (compact, skinned) = of.layout();
@@ -144,12 +166,46 @@ impl Used {
     }
 }
 
+/// The pipelines in all modes.
+fn needs(used: &Used, passes: &[Passes; MODES], two_sided: bool) -> Needs {
+    passes.map(|passes| used.set(passes, two_sided))
+}
+
+/// Those of `of` that a view cannot do without.
+pub(crate) fn basic_only(of: &Needs) -> Needs {
+    let basic = Combo::all().filter(|(_, of)| of.is_basic());
+    let basic = basic.fold(0, |set, (at, _)| set | bit(at));
+    of.map(|set| set & basic)
+}
+
+/// Whether `needed` has something that `a` and `b` lack.
+fn lacks(needed: &Needs, a: &Needs, b: &Needs) -> bool {
+    let mut all = needed.iter().zip(a).zip(b);
+    all.any(|((needed, a), b)| needed & !(a | b) != 0)
+}
+
+/// The pipelines in `needed` that neither `a` nor `b` has.
+fn open<'a>(
+    needed: &'a Needs,
+    a: Needs,
+    b: Needs,
+) -> impl Iterator<Item = (Mode, u8, Combo)> + use<'a> {
+    let sets = Mode::ALL.into_iter().zip(needed).zip(a).zip(b);
+    sets.map(|(((mode, needed), a), b)| (mode, needed & !(a | b)))
+        .filter(|(_, open)| *open != 0)
+        .flat_map(|(mode, open)| {
+            let combos = Combo::all().filter(move |(at, _)| open & bit(*at) != 0);
+            combos.map(move |(at, of)| (mode, at, of))
+        })
+}
+
 const fn bit(at: u8) -> Set {
     1u128 << (at & 127)
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Pipe {
+    mode: Mode,
     at: u8,
     of: Combo,
     id: RuntimePipeline,
@@ -158,7 +214,7 @@ struct Pipe {
 
 /// A program with what the device has of it.
 #[derive(Debug)]
-struct Version {
+pub(crate) struct Version {
     program: MaterialProgram,
     /// How many programs the type had before.
     revision: u32,
@@ -168,9 +224,9 @@ struct Version {
     library: u64,
     pipes: Vec<Pipe>,
     /// The pipelines in `pipes`, those of them that are ready, and those that cannot be made.
-    asked: Set,
-    ready: Set,
-    failed: Set,
+    asked: Needs,
+    ready: Needs,
+    failed: Needs,
     /// Whether something in use is neither ready nor failed.
     waiting: bool,
     #[cfg(feature = "hot-reload")]
@@ -179,20 +235,20 @@ struct Version {
 }
 
 /// What versions work with in a frame.
-struct Work<'a> {
-    pipelines: &'a Pipelines,
-    executor: Option<&'a Executor>,
+pub(crate) struct Work<'a> {
+    pub pipelines: &'a Pipelines,
+    pub executor: Option<&'a Executor>,
     #[cfg(feature = "hot-reload")]
-    compiler: Option<&'a SlangCompiler>,
+    pub compiler: Option<&'a SlangCompiler>,
     /// How many more types may go to the compiler.
     #[cfg(feature = "hot-reload")]
-    jobs: usize,
+    pub jobs: usize,
 }
 
 impl Version {
-    fn new(program: MaterialProgram, revision: u32, library: u64) -> Self {
+    pub(crate) fn new(program: MaterialProgram, revision: u32, library: u64) -> Self {
         let code = match &program.source {
-            Source::Spirv(code) => code.clone(),
+            Source::Spirv(code) => (**code).clone(),
             #[cfg(feature = "hot-reload")]
             Source::Slang(_) => Default::default(),
         };
@@ -202,9 +258,9 @@ impl Version {
             code,
             library,
             pipes: Vec::new(),
-            asked: 0,
-            ready: 0,
-            failed: 0,
+            asked: Needs::default(),
+            ready: Needs::default(),
+            failed: Needs::default(),
             waiting: true,
             #[cfg(feature = "hot-reload")]
             job: None,
@@ -212,9 +268,9 @@ impl Version {
     }
 
     /// Forgets a lost device. What the compiler had is started again.
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.pipes.clear();
-        (self.asked, self.ready, self.failed) = (0, 0, 0);
+        (self.asked, self.ready, self.failed) = Default::default();
         self.waiting = true;
         #[cfg(feature = "hot-reload")]
         {
@@ -222,31 +278,62 @@ impl Version {
         }
     }
 
+    fn code(&self, at: usize) -> Option<&ShaderCode> {
+        let own = self.code.get(at)?.as_ref();
+        match &self.program.source {
+            // What was given without variants for `Low` has those for `Medium` there.
+            Source::Spirv(_) => own.or_else(|| self.code.get(at & 3)?.as_ref()),
+            #[cfg(feature = "hot-reload")]
+            Source::Slang(_) => own,
+        }
+    }
+
+    fn fail(&mut self, mode: Mode, at: u8) {
+        if let Some(set) = self.failed.get_mut(mode.index()) {
+            *set |= bit(at);
+        }
+    }
+
+    /// Whether everything in `needed` is there or cannot be made.
+    pub(crate) fn settled(&self, needed: &Needs) -> bool {
+        !lacks(needed, &self.ready, &self.failed)
+    }
+
+    /// Those that are there, and those that were asked for.
+    pub(crate) fn counts(&self, mode: Mode) -> (usize, usize) {
+        let count = |sets: &Needs| {
+            let set = sets.get(mode.index()).copied().unwrap_or(0);
+            set.count_ones() as usize
+        };
+        (count(&self.ready), count(&self.asked))
+    }
+
     /// Goes on with the pipelines in `needed`. An error comes once; the pipelines that it is about are
     /// in `failed` then.
-    fn advance(
+    pub(crate) fn advance(
         &mut self,
         cx: &mut PrepareContext<'_>,
         work: &mut Work<'_>,
-        needed: Set,
+        needed: &Needs,
     ) -> Result<(), RenderError> {
-        if needed & !(self.ready | self.failed) == 0 {
+        if self.settled(needed) {
             return Ok(());
         }
         let Some(executor) = work.executor else {
-            self.failed |= needed;
+            for (failed, needed) in self.failed.iter_mut().zip(needed) {
+                *failed |= needed;
+            }
             return Err(RenderError::invalid(
                 "material type",
                 "the scene has no executor: see `Scene3d::with_executor`",
             ));
         };
         self.compile(cx, work, executor, needed)?;
-        let open = needed & !(self.asked | self.failed);
-        for (at, of) in Combo::all().filter(|(at, _)| open & bit(*at) != 0) {
-            let code = match of.variant().map(|at| self.code.get(at)) {
-                Some(Some(Some(code))) => Some(code),
+        for (mode, at, of) in open(needed, self.asked, self.failed) {
+            let code = match of.variant(mode).map(|at| self.code(at)) {
+                Some(Some(code)) => Some(code.clone()),
                 // It is with the compiler.
-                Some(_) => continue,
+                Some(None) => continue,
                 None => None,
             };
             let sides = (self.program.two_sided, self.program.maps);
@@ -254,24 +341,36 @@ impl Version {
                 .pipes
                 .try_reserve(1)
                 .map_err(|_| RenderError::out_of_memory(1))
-                .and_then(|()| work.pipelines.request(cx, executor, of, sides, code));
-            let id = asked.inspect_err(|_| self.failed |= bit(at))?;
+                .and_then(|()| {
+                    let samples = mode.samples();
+                    let pipelines = work.pipelines;
+                    pipelines.request(cx, executor, of, samples, sides, code.as_ref())
+                });
+            let id = asked.inspect_err(|_| self.fail(mode, at))?;
             self.pipes.push(Pipe {
+                mode,
                 at,
                 of,
                 id,
                 ready: None,
             });
-            self.asked |= bit(at);
+            if let Some(asked) = self.asked.get_mut(mode.index()) {
+                *asked |= bit(at);
+            }
         }
         for pipe in self.pipes.iter_mut().filter(|pipe| pipe.ready.is_none()) {
-            if self.failed & bit(pipe.at) != 0 {
+            let at = pipe.mode.index();
+            let (Some(failed), Some(ready)) = (self.failed.get_mut(at), self.ready.get_mut(at))
+            else {
+                continue;
+            };
+            if *failed & bit(pipe.at) != 0 {
                 continue;
             }
             let found = cx.runtime_pipeline(pipe.id);
-            pipe.ready = found.inspect_err(|_| self.failed |= bit(pipe.at))?;
+            pipe.ready = found.inspect_err(|_| *failed |= bit(pipe.at))?;
             if pipe.ready.is_some() {
-                self.ready |= bit(pipe.at);
+                *ready |= bit(pipe.at);
             }
         }
         Ok(())
@@ -283,13 +382,12 @@ impl Version {
         cx: &mut PrepareContext<'_>,
         work: &mut Work<'_>,
         executor: &Executor,
-        needed: Set,
+        needed: &Needs,
     ) -> Result<(), RenderError> {
-        let open = needed & !(self.asked | self.failed);
         let mut missing = [false; VARIANTS.len()];
-        for (_, of) in Combo::all().filter(|(at, _)| open & bit(*at) != 0) {
-            if let Some(at) = of.variant()
-                && let (Some(missing), Some(None)) = (missing.get_mut(at), self.code.get(at))
+        for (mode, _, of) in open(needed, self.asked, self.failed) {
+            if let Some(at) = of.variant(mode)
+                && let (Some(missing), None) = (missing.get_mut(at), self.code(at))
             {
                 *missing = true;
             }
@@ -305,8 +403,8 @@ impl Version {
         let result = match &self.program.source {
             Source::Spirv(_) => Err(variants().next().map_or(
                 RenderError::invalid("material type", "missing variant"),
-                |(_, (fade, inputs))| {
-                    let defs = variant_defs(fade, inputs);
+                |(_, of)| {
+                    let defs = variant_defs(of);
                     let names: Vec<_> = defs.iter().map(|(name, _)| *name).collect();
                     ShaderError::unknown_variant(self.program.name(), &names.join(", ")).into()
                 },
@@ -334,9 +432,7 @@ impl Version {
                 (None, Some(_)) if work.jobs == 0 => Ok(()),
                 (None, Some(compiler)) => {
                     work.jobs = work.jobs.saturating_sub(1);
-                    let defs: Vec<_> = variants()
-                        .map(|(_, (fade, inputs))| variant_defs(fade, inputs))
-                        .collect();
+                    let defs: Vec<_> = variants().map(|(_, of)| variant_defs(of)).collect();
                     let root = self.program.root();
                     cx.compile_shader(compiler, executor, &root, source, &defs)
                         .map(|job| self.job = Some((job, variants().map(|(at, _)| at).collect())))
@@ -346,22 +442,23 @@ impl Version {
         let _ = (&cx, &executor, &work);
         // Everything that waits for the code.
         result.inspect_err(|_| {
-            for (at, of) in Combo::all().filter(|(at, _)| open & bit(*at) != 0) {
-                let without = of.variant().and_then(|at| missing.get(at));
+            let (asked, failed) = (self.asked, self.failed);
+            for (mode, at, of) in open(needed, asked, failed) {
+                let without = of.variant(mode).and_then(|at| missing.get(at));
                 if without == Some(&true) {
-                    self.failed |= bit(at);
+                    self.fail(mode, at);
                 }
             }
         })
     }
 
     /// Whether everything in `needed` is there.
-    const fn has(&self, needed: Set) -> bool {
-        needed & !self.ready == 0
+    pub(crate) fn has(&self, needed: &Needs) -> bool {
+        !lacks(needed, &self.ready, &self.ready)
     }
 
     /// Gives everything back.
-    fn release(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+    pub(crate) fn release(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         #[cfg(feature = "hot-reload")]
         if let Some((job, _)) = self.job.take() {
             cx.cancel_shader(job);
@@ -371,17 +468,37 @@ impl Version {
             .try_for_each(|pipe| cx.release_pipeline(pipe.id))
     }
 
-    /// The pipelines for the layouts in use.
-    fn resolve(&self, used: &Used, with_inputs: bool) -> TypePipelines {
+    /// The pipelines of `mode` for the layouts in use.
+    pub(crate) fn resolve(&self, used: &Used, with_inputs: bool, mode: Mode) -> TypePipelines {
+        self.resolve_with(used, with_inputs, mode, self.program.two_sided)
+    }
+
+    /// The same for a version of the built-in shading, which has the prepass with several samples.
+    pub(crate) fn resolve_built_in(
+        &self,
+        used: &Used,
+        with_inputs: bool,
+        mode: Mode,
+    ) -> TypePipelines {
+        self.resolve_with(used, with_inputs, mode, mode.samples() != 1)
+    }
+
+    fn resolve_with(
+        &self,
+        used: &Used,
+        with_inputs: bool,
+        mode: Mode,
+        two_sided: bool,
+    ) -> TypePipelines {
         let mut all = TypePipelines::default();
-        let (two_sided, maps) = (self.program.two_sided, self.program.maps);
+        let maps = self.program.maps;
         for (compact, skinned) in LAYOUTS {
             if used.layouts.pick(compact, skinned) {
                 *all.pick_mut(compact, skinned) =
                     Some(ReadyPasses::empty(with_inputs, two_sided, maps));
             }
         }
-        for pipe in &self.pipes {
+        for pipe in self.pipes.iter().filter(|pipe| pipe.mode == mode) {
             let (compact, skinned) = pipe.of.layout();
             if let Some(passes) = all.pick_mut(compact, skinned)
                 && let Some(place) = passes.place(pipe.of)
@@ -427,6 +544,8 @@ struct Packaged {
     kind: MaterialType,
     /// Why it cannot be used.
     keys: Result<TypeKeys, RenderError>,
+    /// For the modes that the registered pipelines are not for (DECISIONS.md #129).
+    other_modes: Option<Version>,
 }
 
 #[derive(Debug, Default)]
@@ -450,6 +569,51 @@ impl Slot {
             (Some(version), _) => Some(version.revision),
             (None, Some(packaged)) => packaged.keys.is_ok().then_some(0),
             (None, None) => None,
+        }
+    }
+
+    /// Goes on with what a type from before the renderer needs in the modes that it has no registered
+    /// pipelines for.
+    fn advance_packaged(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        work: &mut Work<'_>,
+        passes: &[Passes; MODES],
+        library: u64,
+    ) -> Result<(), RenderError> {
+        let Some(packaged) = &mut self.packaged else {
+            return Ok(());
+        };
+        let superseded = self.active.is_some() || self.id.is_none() || packaged.keys.is_err();
+        let old = packaged.other_modes.as_mut();
+        if let Some(old) = old.filter(|old| superseded || old.library != library) {
+            old.release(cx)?;
+            packaged.other_modes = None;
+        }
+        if superseded {
+            return Ok(());
+        }
+        let kind = packaged.kind;
+        let mut needed = needs(&self.used, passes, kind.two_sided);
+        if let Some(registered) = needed.first_mut() {
+            *registered = 0;
+        }
+        if needed == Needs::default() {
+            return Ok(());
+        }
+        let result = match packaged.other_modes.take() {
+            Some(version) => Ok(version),
+            None => MaterialProgram::from_library(cx, &kind)
+                .map(|program| Version::new(program, 0, library)),
+        };
+        let result = result.and_then(|mut version| {
+            let result = version.advance(cx, work, &needed);
+            packaged.other_modes = Some(version);
+            result
+        });
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) => self.fail(cx, kind.root, 0, error),
         }
     }
 
@@ -486,9 +650,6 @@ pub(crate) struct MaterialTypes {
     retired: Vec<PipelineKey>,
     /// Types that found no room in this frame.
     refused: u32,
-    /// The passes of the last frames, and of those before.
-    seen: [u8; 2],
-    frames: u32,
     executor: Option<Executor>,
     #[cfg(feature = "hot-reload")]
     compiler: Option<SlangCompiler>,
@@ -497,6 +658,10 @@ pub(crate) struct MaterialTypes {
 impl MaterialTypes {
     pub(crate) fn set_executor(&mut self, executor: &Executor) {
         self.executor = Some(executor.clone());
+    }
+
+    pub(crate) const fn executor(&self) -> Option<&Executor> {
+        self.executor.as_ref()
     }
 
     #[cfg(feature = "hot-reload")]
@@ -515,6 +680,7 @@ impl MaterialTypes {
             packaged: Some(Packaged {
                 kind,
                 keys: Err(RenderError::invalid("material type", "not initialized")),
+                other_modes: None,
             }),
             ..Slot::default()
         });
@@ -611,6 +777,8 @@ impl MaterialTypes {
                 };
                 // A packaged one stays here for its registered pipelines.
                 slot.id = None;
+                let packaged = slot.packaged.as_mut();
+                self.old.extend(packaged.and_then(|p| p.other_modes.take()));
                 self.old.extend(slot.active.take());
                 self.old.extend(slot.next.take());
                 (slot.error, slot.used) = (None, Used::default());
@@ -653,6 +821,7 @@ impl MaterialTypes {
             }
             // Also one that is replaced: the keys of an application stay what they were.
             if let Some(packaged) = &mut slot.packaged {
+                packaged.other_modes = None;
                 let kind = packaged.kind;
                 packaged.keys = cx
                     .shaders()
@@ -678,36 +847,20 @@ impl MaterialTypes {
         for (kind, compact, skinned, fades) in batches {
             let at = (kind as usize).checked_sub(1);
             if let Some(slot) = at.and_then(|at| self.slots.get_mut(at)) {
-                *slot.used.layouts.pick_mut(compact, skinned) = true;
-                *slot.used.fades.pick_mut(compact, skinned) |= fades;
+                slot.used.note(compact, skinned, fades);
             }
         }
     }
 
-    /// Goes on with everything that is on its way, before the materials are looked at. `built` are the
-    /// passes of the last frame, `debug` the debug views of this one.
+    /// Goes on with everything that is on its way, before the materials are looked at. `passes` are
+    /// those of the last frames in each mode.
     pub(crate) fn advance(
         &mut self,
         cx: &mut PrepareContext<'_>,
         pipelines: &Pipelines,
         materials: &mut Materials,
-        built: u8,
-        debug: impl Iterator<Item = usize>,
-        lamps: bool,
+        passes: &[Passes; MODES],
     ) -> Result<(), RenderError> {
-        let [now, before] = &mut self.seen;
-        *now |= built;
-        self.frames = self.frames.wrapping_add(1);
-        if self.frames.is_multiple_of(WINDOW) {
-            *before = std::mem::replace(now, built);
-        }
-        let passes = Passes {
-            bits: *now | *before,
-            debug: debug.fold(0, |all, view| {
-                all | 1u8.checked_shl(view as u32).unwrap_or(0)
-            }),
-            lamps,
-        };
         let refused = std::mem::take(&mut self.refused);
         let most = MAX_TYPES as u64;
         cx.skipped(
@@ -740,6 +893,7 @@ impl MaterialTypes {
         let library = cx.shader_revision();
         let mut superseded = Vec::new();
         for (place, slot) in self.slots.iter_mut().enumerate() {
+            slot.advance_packaged(cx, &mut work, passes, library)?;
             if slot.active.is_none() && slot.next.is_none() {
                 continue;
             }
@@ -760,9 +914,9 @@ impl MaterialTypes {
                 }
             }
             if let Some(mut active) = slot.active.take() {
-                let needed = slot.used.set(passes, active.program.two_sided);
-                let result = active.advance(cx, &mut work, needed);
-                active.waiting = needed & !(active.ready | active.failed) != 0;
+                let needed = needs(&slot.used, passes, active.program.two_sided);
+                let result = active.advance(cx, &mut work, &needed);
+                active.waiting = !active.settled(&needed);
                 let (name, revision) = (active.program.clone(), active.revision);
                 slot.active = Some(active);
                 if let Err(error) = result {
@@ -772,8 +926,8 @@ impl MaterialTypes {
             let Some(mut next) = slot.next.take() else {
                 continue;
             };
-            let mut needed = slot.used.set(passes, next.program.two_sided);
-            if needed == 0 {
+            let mut needed = needs(&slot.used, passes, next.program.two_sided);
+            if needed == Needs::default() {
                 // One pipeline, to know that the shader is good.
                 let used = Used {
                     layouts: {
@@ -783,7 +937,8 @@ impl MaterialTypes {
                     },
                     ..Used::default()
                 };
-                let first = passes.bits & passes.bits.wrapping_neg() & !DEPTH_BIT;
+                let bits = passes.first().map_or(0, |passes| passes.bits);
+                let first = bits & bits.wrapping_neg() & !DEPTH_BIT;
                 let probe = Passes {
                     bits: if first == 0 {
                         pass_bit(false, false)
@@ -792,14 +947,16 @@ impl MaterialTypes {
                     },
                     ..Passes::default()
                 };
-                needed = used.set(probe, false);
+                if let Some(needed) = needed.first_mut() {
+                    *needed = used.set(probe, false);
+                }
             }
-            match next.advance(cx, &mut work, needed) {
+            match next.advance(cx, &mut work, &needed) {
                 Err(error) => {
                     slot.fail(cx, next.program.name(), next.revision, error)?;
                     next.release(cx)?;
                 }
-                Ok(()) if next.has(needed) => {
+                Ok(()) if next.has(&needed) => {
                     let order = u32::try_from(place.saturating_add(1)).unwrap_or(u32::MAX);
                     materials.set_kind(order, next.program.maps)?;
                     next.waiting = false;
@@ -818,6 +975,37 @@ impl MaterialTypes {
         Ok(())
     }
 
+    /// Whether what draws has all that `passes` of `mode` need, as far as it can be made.
+    pub(crate) fn settled(&self, mode: Mode, passes: &[Passes; MODES]) -> bool {
+        let only = mode.only(passes);
+        self.slots.iter().all(|slot| {
+            let packaged = slot.packaged.as_ref();
+            let packaged = packaged.filter(|p| slot.id.is_some() && p.keys.is_ok());
+            let (version, two_sided) = match (&slot.active, packaged) {
+                (Some(version), _) => (Some(version), version.program.two_sided),
+                (None, Some(packaged)) => (packaged.other_modes.as_ref(), packaged.kind.two_sided),
+                (None, None) => return true,
+            };
+            let needed = needs(&slot.used, &only, two_sided);
+            needed == Needs::default() || version.is_some_and(|v| v.settled(&needed))
+        })
+    }
+
+    /// The pipelines of this frame in another mode than the first, by the type's number less one.
+    pub(crate) fn resolve_mode(&self, mode: Mode, with_inputs: bool, out: &mut Vec<TypePipelines>) {
+        out.clear();
+        out.extend(self.slots.iter().map(|slot| {
+            let packaged = slot.packaged.as_ref();
+            let other = packaged.and_then(|packaged| packaged.other_modes.as_ref());
+            let version = slot.active.as_ref().or(other);
+            version
+                .filter(|_| slot.id.is_some())
+                .map_or_else(TypePipelines::default, |version| {
+                    version.resolve(&slot.used, with_inputs, mode)
+                })
+        }));
+    }
+
     /// The pipelines of this frame, by the type's number less one.
     pub(crate) fn resolve(
         &self,
@@ -830,7 +1018,7 @@ impl MaterialTypes {
         for slot in &self.slots {
             out.push(match (&slot.active, &slot.packaged) {
                 _ if slot.id.is_none() => TypePipelines::default(),
-                (Some(version), _) => version.resolve(&slot.used, with_inputs),
+                (Some(version), _) => version.resolve(&slot.used, with_inputs, Mode::DEFAULT),
                 (None, Some(packaged)) => match &packaged.keys {
                     Ok(keys) => resolve(keys, &slot.used.layouts, cx, stand_in),
                     Err(error) => {

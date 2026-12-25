@@ -10,6 +10,11 @@ import pragma.draw3d;
 import pragma.scene3d;
 import pragma.view;
 
+// The quality tier `Low` (DECISIONS.md #128): a definition for the whole root. Without it, `Medium`.
+#ifndef TIER_LOW
+#define TIER_LOW 0
+#endif
+
 static const float PI = 3.14159265;
 
 /// A point of a surface, ready to be lit.
@@ -54,12 +59,23 @@ public float3 direct_light(Surface s, float3 l, float3 illuminance)
     float vdh = max(dot(s.view, h), 0.0);
     float a2 = a * a;
     float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+#if TIER_LOW
+    // The same terms with one division, and the power as products.
+    float k = a * 0.5;
+    float below = (ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k);
+    float mirrored = 0.25 * a2 / (PI * denom * denom * below);
+    float away = max(1.0 - vdh, 0.0);
+    float square = away * away;
+    float3 f = s.f0 + (1.0 - s.f0) * (square * square * away);
+    return (s.diffuse * (1.0 / PI) + mirrored * f) * illuminance * ndl;
+#else
     float d = a2 / (PI * denom * denom);
     float k = a * 0.5;
     float vis = 0.25 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k));
     // Rounding makes the cosine a little larger than 1 where the light comes from the camera.
     float3 f = s.f0 + (1.0 - s.f0) * pow(max(1.0 - vdh, 0.0), 5.0);
     return (s.diffuse / PI + d * vis * f) * illuminance * ndl;
+#endif
 }
 
 /// The point and spot lights that may reach a pixel: those of its cluster (DECISIONS.md #87).

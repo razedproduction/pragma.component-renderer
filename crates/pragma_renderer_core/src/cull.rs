@@ -363,7 +363,7 @@ mod tests {
     fn volume(projection: Mat4) -> ViewVolume {
         let target = RenderTarget::Surface(IdSpace::new().reserve());
         let mut view = ViewDesc::new(target, DVec3::ZERO, Quat::IDENTITY, projection);
-        view.resolve(ViewIndex(0), (200, 100));
+        view.resolve(ViewIndex(0), (200, 100), None);
         ViewVolume::new(&view, Around::new())
     }
 

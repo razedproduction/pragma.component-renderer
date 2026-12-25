@@ -206,14 +206,14 @@ fn a_moving_camera_uploads_its_tables_only() {
         for _ in 0..3 {
             world.frame();
         }
-        // The scene, and of the view uniform the last 48 bytes with the time.
-        assert_eq!(world.frame().counters.upload_bytes, 192 + 48);
+        // The scene, and of the view uniform the last 64 bytes with the time.
+        assert_eq!(world.frame().counters.upload_bytes, 192 + 64);
         for step in 1..5 {
             world.look(DVec3::new(f64::from(step), 0.0, 0.0));
             // No turn: of the view uniform again the time. And the one cell, with
             // the padding of its 64 bytes.
             let moved = world.frame().counters;
-            assert_eq!(moved.upload_bytes, 192 + 48 + 64);
+            assert_eq!(moved.upload_bytes, 192 + 64 + 64);
             assert_eq!(moved.instances, 10_000);
         }
         // One object that moves costs its record.
@@ -222,7 +222,7 @@ fn a_moving_camera_uploads_its_tables_only() {
             c.set_mesh_transform(ids[77], to);
         });
         // Rings of other slots still hold older cameras.
-        assert!(world.frame().counters.upload_bytes <= 128 + 192 + 48 + 64);
+        assert!(world.frame().counters.upload_bytes <= 128 + 192 + 64 + 64);
     }
 }
 
@@ -493,7 +493,7 @@ fn an_instance_that_goes_lets_a_waiting_one_in() {
         let still = world.render();
         assert_eq!(
             (seen(&still), still.counters.upload_bytes),
-            ((512, 2), 192 + 48)
+            ((512, 2), 192 + 64)
         );
 
         // One that waited is hidden: there is no more room than before.

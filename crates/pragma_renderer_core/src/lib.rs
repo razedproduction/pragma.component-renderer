@@ -67,6 +67,7 @@ mod cull;
 mod draw_state;
 mod error;
 mod feature;
+mod finish;
 mod frame;
 pub mod gpu;
 mod graph;
@@ -84,6 +85,7 @@ pub use runtime::ShaderJob;
 pub use runtime::{RuntimePipeline, ShaderCode};
 mod requirements;
 mod resident;
+mod resolution;
 pub use replay::{FrameRecorder, RecordedFrame, ReplayEvent};
 mod shader;
 #[cfg(feature = "hot-reload")]
@@ -109,6 +111,7 @@ pub use feature::{
     BuildStage, Criticality, ExtractContext, InitContext, OverlayTarget, PrepareContext,
     RenderFeature,
 };
+pub use finish::AntiAliasingState;
 pub use frame::{
     FrameCounters, FrameInput, FrameOutcome, FrameReport, MAX_WARNINGS, ProfileScope, ProfileSink,
     RenderSettings, RenderWarning, SkipReason, SurfaceOutcome,
@@ -132,12 +135,15 @@ pub use renderer::{
 };
 pub use requirements::{DeviceRequirements, ReducedLimit};
 pub use resident::{ResidentBuffer, ResidentSync};
+pub use resolution::{
+    DynamicResolution, DynamicResolutionSettings, RenderResolution, ResolutionScale,
+};
 pub use shader::{
     SHADERS, SLANG_VERSION, ShaderDef, ShaderDiagnostic, ShaderError, ShaderLibrary, ShaderPackage,
     ShaderSeverity, ShaderVariant,
 };
 pub use spatial::{CELL_SIZE, Cell, Listed, MAX_FRAME_DEPTH, SpatialFrame, SpatialFrameId};
-pub use view::{RenderTarget, Tonemapping, VIEW_UNIFORM_SIZE, ViewDesc, ViewIndex};
+pub use view::{AntiAliasing, RenderTarget, Tonemapping, VIEW_UNIFORM_SIZE, ViewDesc, ViewIndex};
 
 /// The `pragma_rhi` this crate is built with; `pragma_rhi::pragma_core` is the matching
 /// `pragma_core`. Naming them through this re-export keeps the versions equal.

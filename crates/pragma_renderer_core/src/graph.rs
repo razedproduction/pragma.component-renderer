@@ -151,6 +151,8 @@ pub struct TextureDesc {
     pub height: u32,
     /// Texel format.
     pub format: TextureFormat,
+    /// Samples of each texel: 1, or 4 for a target that a pass resolves.
+    pub samples: u32,
 }
 
 impl TextureDesc {
@@ -161,7 +163,15 @@ impl TextureDesc {
             width,
             height,
             format,
+            samples: 1,
         }
+    }
+
+    /// The texture with `samples` for each texel (DECISIONS.md #130).
+    #[must_use]
+    pub const fn with_samples(mut self, samples: u32) -> Self {
+        self.samples = samples;
+        self
     }
 
     /// A reversed-Z depth target (`Depth32Float`, DECISIONS.md #29).
@@ -332,6 +342,8 @@ struct Access {
 pub(crate) struct ColorTarget {
     pub(crate) texture: u32,
     pub(crate) load: ColorLoad,
+    /// The texture with one sample that gets the mean of the samples. Those are not kept.
+    pub(crate) resolve: Option<u32>,
 }
 
 pub(crate) struct DepthTarget {
@@ -344,12 +356,45 @@ pub(crate) struct BindGroupDecl {
     pub(crate) entries: Vec<(u32, GraphBinding)>,
 }
 
+/// The uniforms of a view, by their place in the renderer's list of offsets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Uniform {
+    View = 0,
+    /// At the internal resolution.
+    Scene = 1,
+    /// The same, for shaders that write several samples.
+    Samples = 2,
+}
+
+/// How a pass relates to the internal resolution of its view (DECISIONS.md #131).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Part {
+    /// Which uniform of the view it gets.
+    pub(crate) uniform: Uniform,
+    /// It is built for the view with the extent of the scene's targets.
+    pub(crate) scene: bool,
+    /// It covers its attachments, not only the part that the scene uses.
+    pub(crate) whole: bool,
+}
+
+impl Part {
+    /// Nothing special.
+    pub(crate) const VIEW: Self = Self {
+        uniform: Uniform::View,
+        scene: false,
+        whole: true,
+    };
+}
+
 pub(crate) struct PassDecl {
     pub(crate) name: &'static str,
     pub(crate) view: Option<ViewIndex>,
     pub(crate) surface: Option<u32>,
     pub(crate) feature: Option<usize>,
     pub(crate) kind: PassKind,
+    pub(crate) part: Part,
+    /// The size of its attachments.
+    pub(crate) extent: (u32, u32),
     reads: Vec<Access>,
     writes: Vec<Access>,
     pub(crate) colors: Vec<ColorTarget>,
@@ -438,6 +483,9 @@ pub struct RenderGraphBuilder {
     view: Option<ViewIndex>,
     surface: Option<u32>,
     feature: Option<usize>,
+    /// What new passes get.
+    part: Part,
+    needed: Option<TypeId>,
     slots: Vec<(TypeId, &'static str, GraphTexture)>,
     /// What features asked for in this frame.
     asks: Vec<crate::feature::Ask>,
@@ -479,6 +527,8 @@ impl RenderGraphBuilder {
             view: None,
             surface: None,
             feature: None,
+            part: Part::VIEW,
+            needed: None,
             slots: Vec::new(),
             asks: Vec::new(),
             error: None,
@@ -502,6 +552,8 @@ impl RenderGraphBuilder {
         self.view = None;
         self.surface = None;
         self.feature = None;
+        self.part = Part::VIEW;
+        self.needed = None;
         self.error = None;
     }
 
@@ -538,6 +590,16 @@ impl RenderGraphBuilder {
 
     pub(crate) const fn set_feature(&mut self, feature: Option<usize>) {
         self.feature = feature;
+    }
+
+    /// Of the passes that follow.
+    /// Slot `S` counts as asked for, or none does but those that are.
+    pub(crate) fn set_needed(&mut self, slot: Option<TypeId>) {
+        self.needed = slot;
+    }
+
+    pub(crate) const fn set_part(&mut self, part: Part) {
+        self.part = part;
     }
 
     /// The view whose passes are being built, if any.
@@ -717,9 +779,10 @@ impl RenderGraphBuilder {
     /// before the opaque scene. For the feature that makes it.
     #[must_use]
     pub fn asked<S: Slot>(&self) -> bool {
-        self.asks
-            .iter()
-            .any(|(view, id)| *id == TypeId::of::<S>() && (view.is_none() || *view == self.view))
+        self.needed == Some(TypeId::of::<S>())
+            || self.asks.iter().any(|(view, id)| {
+                *id == TypeId::of::<S>() && (view.is_none() || *view == self.view)
+            })
     }
 
     /// Slot `S` of the view being built, if a pass wrote it.
@@ -788,6 +851,8 @@ impl RenderGraphBuilder {
             pass.surface = self.surface;
             pass.feature = self.feature;
             pass.kind = kind;
+            pass.part = self.part;
+            pass.extent = (0, 0);
             pass.reads.clear();
             pass.writes.clear();
             pass.colors.clear();
@@ -803,6 +868,8 @@ impl RenderGraphBuilder {
             surface: self.surface,
             feature: self.feature,
             kind,
+            part: self.part,
+            extent: (0, 0),
             reads: Vec::new(),
             writes: Vec::new(),
             colors: Vec::new(),
@@ -1201,6 +1268,13 @@ impl std::fmt::Debug for PassBuilder<'_> {
 }
 
 impl RasterPass<'_> {
+    fn covers(&mut self, texture: GraphTexture) {
+        let desc = self.pass.graph.texture_desc(texture);
+        if let (Some(desc), Some(decl)) = (desc, self.pass.decl()) {
+            decl.extent = (desc.width, desc.height);
+        }
+    }
+
     /// Writes `texture` as the next color attachment; returns its new version.
     pub fn write_color(&mut self, texture: GraphTexture, load: ColorLoad) -> GraphTexture {
         let version = self.pass.write(
@@ -1209,14 +1283,32 @@ impl RasterPass<'_> {
             Use::Color,
             matches!(load, ColorLoad::Load),
         );
+        self.covers(texture);
         if let Some(decl) = self.pass.decl() {
             decl.colors.push(ColorTarget {
                 texture: texture.index,
                 load,
+                resolve: None,
             });
         }
         GraphTexture {
             index: texture.index,
+            version,
+        }
+    }
+
+    /// Resolves the samples of `from` into `to` by the fixed function: the mean, or one sample of an
+    /// integer format. Returns the new version of `to`.
+    pub(crate) fn resolve_color(&mut self, from: GraphTexture, to: GraphTexture) -> GraphTexture {
+        self.write_color(from, ColorLoad::Load);
+        let version = self
+            .pass
+            .write(Res::Texture(to.index), to.version, Use::Color, false);
+        if let Some(target) = self.pass.decl().and_then(|decl| decl.colors.last_mut()) {
+            target.resolve = Some(to.index);
+        }
+        GraphTexture {
+            index: to.index,
             version,
         }
     }
@@ -1229,6 +1321,7 @@ impl RasterPass<'_> {
             Use::Depth,
             matches!(load, DepthLoad::Load),
         );
+        self.covers(texture);
         if let Some(decl) = self.pass.decl() {
             decl.depth = Some(DepthTarget {
                 texture: texture.index,
@@ -1245,6 +1338,7 @@ impl RasterPass<'_> {
     pub fn read_depth(&mut self, texture: GraphTexture) {
         self.pass
             .read(Res::Texture(texture.index), texture.version, Use::DepthRead);
+        self.covers(texture);
         if let Some(decl) = self.pass.decl() {
             decl.depth = Some(DepthTarget {
                 texture: texture.index,
@@ -1278,6 +1372,17 @@ impl RasterPass<'_> {
     pub fn side_effects(&mut self) {
         if let Some(decl) = self.pass.decl() {
             decl.side_effects = true;
+        }
+    }
+
+    /// Draws to all of its attachments. In a view with a [dynamic](crate::RenderResolution::Dynamic)
+    /// resolution the scene uses a part of its targets, and the renderer sets the viewport of every pass
+    /// of a [`BuildStage`](crate::BuildStage) to that part of the attachments, whatever their size. A pass
+    /// that makes something that is not a picture of the view, such as a table or a shadow map, says so
+    /// with this.
+    pub fn full_size(&mut self) {
+        if let Some(decl) = self.pass.decl() {
+            decl.part.whole = true;
         }
     }
 

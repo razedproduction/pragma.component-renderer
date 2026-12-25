@@ -84,6 +84,7 @@ mod material_types;
 mod object;
 mod outline;
 mod pipelines;
+mod quality;
 mod scene;
 #[cfg(test)]
 #[path = "../../pragma_renderer_core/tests/support/spirv.rs"]
@@ -106,6 +107,7 @@ pub use object::DrawObject;
 pub use outline::{
     MAX_OUTLINE_WIDTH, OUTLINE_GROUPS, Outline, OutlineCommand, OutlineCommands, SelectionOutline,
 };
+pub use quality::{DrawnQuality, PbrSettings, PbrTier, QualityMode, QualityState, QualityStates};
 pub use scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
     Fog, FogColor, Light, LightId, MaterialTypeCommand, MeshInstance, MeshInstanceId,
