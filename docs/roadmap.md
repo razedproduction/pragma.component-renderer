@@ -2305,7 +2305,7 @@ cargo test --release --workspace
 
 # 4. A lost device, with the layer: each must end with "no message".
 python tools/validated.py -- target\steps\end\shared_device.exe --adapter any
-python tools/validated.py -- cargo test --release -p pragma_renderer --test ui_recovery --test churn -- --nocapture --test-threads 1
+python tools/validated.py -- cargo test --release -p pragma_renderer --test ui_recovery --test churn --test data_path --test lights -- --nocapture --test-threads 1
 Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 ```
 

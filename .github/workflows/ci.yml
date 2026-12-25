@@ -98,23 +98,23 @@ jobs:
           python tools/validated.py --lavapipe --log target/validation/diagnostics.log -- $BIN/views_pick --adapter lavapipe --quick-diagnostics
       - name: pass_images
         run: python tools/validated.py --lavapipe --log target/validation/pass_images.log -- $BIN/pass_images --adapter lavapipe --out target/passes/native
-      - name: pass_images with a depth prepass in every view and in none
+      # With the least a device may offer the pictures are the same too. Side by side: one run leaves cores idle.
+      - name: pass_images with a depth prepass in every view, in none, and with minimum limits
         run: |
           set -e
-          python tools/validated.py --lavapipe --log target/validation/prepass.log -- $BIN/pass_images --adapter lavapipe --prepass --out target/passes/prepass
-          python tools/validated.py --lavapipe --log target/validation/no_prepass.log -- $BIN/pass_images --adapter lavapipe --no-prepass --out target/passes/no_prepass
-          python tools/compare_passes.py target/passes/native target/passes/prepass --tolerance 0
-          python tools/compare_passes.py target/passes/native target/passes/no_prepass --tolerance 0
+          validated() { python tools/validated.py --lavapipe --log "target/validation/$1.log" -- $BIN/pass_images --adapter lavapipe "--${1/_/-}" --out "target/passes/$1"; }
+          validated prepass & prepass=$!
+          validated no_prepass & no_prepass=$!
+          $BIN/pass_images --adapter lavapipe --minimum-limits --workers 1 --out target/passes/minimum
+          wait $prepass
+          wait $no_prepass
+          for other in prepass no_prepass minimum; do
+            python tools/compare_passes.py target/passes/native "target/passes/$other" --tolerance 0
+          done
       - name: custom_shader
         run: python tools/validated.py --lavapipe --log target/validation/custom_shader.log -- $BIN/custom_shader --adapter lavapipe
       - name: shared_device
         run: python tools/validated.py --lavapipe --log target/validation/shared_device.log -- $BIN/shared_device --adapter lavapipe
-      # The least a device may offer gives the same pictures.
-      - name: pass_images with minimum limits
-        run: |
-          set -e
-          $BIN/pass_images --adapter lavapipe --minimum-limits --workers 1 --out target/passes/minimum
-          python tools/compare_passes.py target/passes/native target/passes/minimum --tolerance 0
       # What native Vulkan and wgpu drew alike before wgpu left; `tools/expected.py` says how exactly.
       - name: compare with the expected results
         run: |
