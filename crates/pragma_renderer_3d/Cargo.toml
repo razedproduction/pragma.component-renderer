@@ -12,6 +12,10 @@ categories.workspace = true
 # Unpublished until the API review (DECISIONS.md #4).
 publish = false
 
+[features]
+# Development only: material types from Slang text (DECISIONS.md #122).
+hot-reload = ["pragma_renderer_core/hot-reload"]
+
 [dependencies]
 pragma_renderer_core = { workspace = true }
 pragma_math = { workspace = true }

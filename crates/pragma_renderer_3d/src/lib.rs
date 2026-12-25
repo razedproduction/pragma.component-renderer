@@ -80,6 +80,7 @@ mod lights;
 mod lod;
 mod material;
 mod material_type;
+mod material_types;
 mod object;
 mod outline;
 mod pipelines;
@@ -97,15 +98,18 @@ pub use geometry::{GeometryFeature, GeometryPass, GeometryPassKind, SceneGeometr
 pub use inputs::LightingInput;
 pub use lights::LightSettings;
 pub use lod::LodSettings;
-pub use material_type::{MaterialShading, MaterialType, MaterialTypeId};
+pub use material_type::{
+    MaterialProgram, MaterialShading, MaterialType, MaterialTypeError, MaterialTypeId,
+    MaterialTypeState, MaterialTypeStates, MaterialVariant,
+};
 pub use object::DrawObject;
 pub use outline::{
     MAX_OUTLINE_WIDTH, OUTLINE_GROUPS, Outline, OutlineCommand, OutlineCommands, SelectionOutline,
 };
 pub use scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
-    Fog, FogColor, Light, LightId, MeshInstance, MeshInstanceId, PhysicalCamera, PointLight,
-    Projection, Scene3dCommands, Sky, SpotLight,
+    Fog, FogColor, Light, LightId, MaterialTypeCommand, MeshInstance, MeshInstanceId,
+    PhysicalCamera, PointLight, Projection, Scene3dCommands, Sky, SpotLight,
 };
 pub use visibility::{CullSettings, VisibleInView, VisibleObjects};
 

@@ -240,6 +240,11 @@ pub(crate) struct Lights {
 }
 
 impl Lights {
+    /// Whether a point or spot light was there in the last frame.
+    pub(crate) const fn has_lamps(&self) -> bool {
+        !self.placed.is_empty()
+    }
+
     pub(crate) const fn len(&self) -> usize {
         self.entries.len()
     }

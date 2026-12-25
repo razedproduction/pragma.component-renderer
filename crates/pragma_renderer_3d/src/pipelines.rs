@@ -3,6 +3,7 @@
 
 use std::num::NonZeroU64;
 
+use pragma_renderer_core::pragma_rhi::pragma_core::tasks::Executor;
 use pragma_renderer_core::pragma_rhi::{
     BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlendComponent,
     BlendFactor, BlendOperation, BlendState, BufferBindingType, ColorTargetState, CompareFunction,
@@ -13,7 +14,7 @@ use pragma_renderer_core::pragma_rhi::{
 };
 use pragma_renderer_core::{
     GpuMesh, InitContext, OBJECT_ID_FORMAT, PipelineKey, PrepareContext, RenderError,
-    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, ShaderDef,
+    RuntimePipeline, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, ShaderCode, ShaderDef,
 };
 
 use crate::data::SceneLayouts;
@@ -206,7 +207,27 @@ pub(crate) struct TypePasses<T = RenderPipeline> {
     pub sided: Option<Sided<T>>,
     /// Whether the color passes bind the group with maps.
     pub maps: bool,
+    /// Which of the passes of a frame it can draw, a bit for each: see [`pass_bit`].
+    pub ready: u8,
 }
+
+/// The pipelines that a type draws with. For passes that it is not ready for, and for lamps, they may be
+/// missing.
+pub(crate) type ReadyPasses = TypePasses<Option<RenderPipeline>>;
+
+/// The bit of a color pass in [`TypePasses::ready`].
+pub(crate) const fn pass_bit(inputs: bool, ids: bool) -> u8 {
+    match (inputs, ids) {
+        (false, false) => 1,
+        (false, true) => 2,
+        (true, false) => 4,
+        (true, true) => 8,
+    }
+}
+/// The bit of the depth prepass.
+pub(crate) const DEPTH_BIT: u8 = 16;
+/// Every pass.
+const ALL_PASSES: u8 = 31;
 
 /// The passes that need not know the type, but whether it is two-sided.
 #[derive(Debug, Clone, Copy)]
@@ -218,20 +239,24 @@ pub(crate) struct Sided<T = RenderPipeline> {
 impl TypePasses<PipelineKey> {
     /// The pipelines, when all of them are compiled. A part of them would let the prepass and the
     /// color pass disagree about what is seen.
-    fn resolve(&self, cx: &mut PrepareContext<'_>, stand_in: RenderPipeline) -> Option<TypePasses> {
+    fn resolve(
+        &self,
+        cx: &mut PrepareContext<'_>,
+        stand_in: RenderPipeline,
+    ) -> Option<ReadyPasses> {
         let mut all = true;
         let mut get = |key: &PipelineKey| {
             // Ask for all of them, so that the report counts them and a replay sees them.
             let found = cx.pipeline(*key, Some(stand_in)).unwrap_or(stand_in);
             all &= found != stand_in;
-            Some(found)
+            Some(Some(found))
         };
         let mut lit = |passes: &Fading<Lit<PipelineKey>>| passes.try_map(|p| p.try_map(&mut get));
         let (plain, inputs) = (lit(&self.lit)?, self.inputs.as_ref().map(&mut lit));
         let sided = match &self.sided {
             Some(sided) => Some(Sided {
                 depth: sided.depth.try_map(&mut get)?,
-                debug: sided.debug.map(|key| get(&key).unwrap_or(stand_in)),
+                debug: sided.debug.map(|key| get(&key).flatten()),
             }),
             None => None,
         };
@@ -240,6 +265,7 @@ impl TypePasses<PipelineKey> {
             inputs: inputs.flatten(),
             sided,
             maps: self.maps,
+            ready: ALL_PASSES,
         })
     }
 
@@ -252,10 +278,17 @@ impl TypePasses<PipelineKey> {
         };
         of(self.lit).chain(self.inputs.into_iter().flat_map(of))
     }
+
+    /// All of them.
+    pub(crate) fn all_keys(&self) -> impl Iterator<Item = PipelineKey> + use<> {
+        let sided = self.sided.into_iter();
+        let sided = sided.flat_map(|s| [s.depth.whole, s.depth.fading].into_iter().chain(s.debug));
+        self.keys().chain(sided)
+    }
 }
 
 /// The pipelines of a material type by vertex layout, for those layouts that are ready.
-pub(crate) type TypePipelines = Family<Option<TypePasses>>;
+pub(crate) type TypePipelines = Family<Option<ReadyPasses>>;
 pub(crate) type TypeKeys = Family<TypePasses<PipelineKey>>;
 
 /// Resolves the vertex layouts in `used`.
@@ -274,6 +307,106 @@ pub(crate) fn resolve(
     all
 }
 
+/// The definitions of a variant of a type.
+pub(crate) const fn variant_defs(fade: bool, inputs: bool) -> &'static Defs {
+    match (fade, inputs) {
+        (false, false) => NONE,
+        (true, false) => FADE,
+        (false, true) => INPUTS,
+        (true, true) => FADE_INPUTS,
+    }
+}
+
+/// One pipeline of a run-time type (DECISIONS.md #123). `layout` is whether compact, whether skinned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Combo {
+    Lit {
+        layout: (bool, bool),
+        inputs: bool,
+        ids: bool,
+        lights: bool,
+        fade: bool,
+    },
+    /// Only for two-sided types, like the next.
+    Depth { layout: (bool, bool), fade: bool },
+    /// The view is its place in [`debug_index`].
+    Debug { layout: (bool, bool), view: usize },
+}
+
+/// How many views [`debug_index`] knows.
+pub(crate) const DEBUG_VIEWS: usize = DEBUG.len();
+
+impl ReadyPasses {
+    /// One without pipelines.
+    pub(crate) const fn empty(inputs: bool, two_sided: bool, maps: bool) -> Self {
+        const LIT: Fading<Lit<Option<RenderPipeline>>> = {
+            let lit = Lit {
+                plain: None,
+                ids: None,
+                lights: None,
+                lights_ids: None,
+            };
+            Fading {
+                whole: lit,
+                fading: lit,
+            }
+        };
+        const SIDED: Sided<Option<RenderPipeline>> = Sided {
+            depth: Fading {
+                whole: None,
+                fading: None,
+            },
+            debug: [None; DEBUG.len()],
+        };
+        Self {
+            lit: LIT,
+            inputs: if inputs { Some(LIT) } else { None },
+            sided: if two_sided { Some(SIDED) } else { None },
+            maps,
+            ready: 0,
+        }
+    }
+
+    /// Where the pipeline of `of` belongs.
+    pub(crate) fn place(&mut self, of: Combo) -> Option<&mut Option<RenderPipeline>> {
+        match of {
+            Combo::Lit {
+                inputs,
+                ids,
+                lights,
+                fade,
+                ..
+            } => {
+                let passes = if inputs {
+                    self.inputs.as_mut()?
+                } else {
+                    &mut self.lit
+                };
+                let lit = if fade {
+                    &mut passes.fading
+                } else {
+                    &mut passes.whole
+                };
+                Some(match (ids, lights) {
+                    (true, true) => &mut lit.lights_ids,
+                    (true, false) => &mut lit.ids,
+                    (false, true) => &mut lit.lights,
+                    (false, false) => &mut lit.plain,
+                })
+            }
+            Combo::Depth { fade, .. } => {
+                let depth = &mut self.sided.as_mut()?.depth;
+                Some(if fade {
+                    &mut depth.fading
+                } else {
+                    &mut depth.whole
+                })
+            }
+            Combo::Debug { view, .. } => self.sided.as_mut()?.debug.get_mut(view),
+        }
+    }
+}
+
 /// The built-in pipelines and all layouts.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Pipelines {
@@ -290,6 +423,8 @@ pub(crate) struct Pipelines {
     pub scene: SceneLayouts,
     pub materials: MaterialLayouts,
     layouts: Layouts,
+    /// For recipes, which ignore it. It is gone.
+    no_module: ShaderModule,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -803,6 +938,7 @@ impl Pipelines {
             scene,
             materials,
             layouts,
+            no_module: depth_module,
         })
     }
 
@@ -881,10 +1017,83 @@ impl Pipelines {
                     None
                 },
                 maps,
+                ready: ALL_PASSES,
             })
         });
         cx.release_shader_module(module)?;
         keys
+    }
+
+    /// Asks for the pipeline `of` of a run-time type. `code` is that of its variant.
+    pub(crate) fn request(
+        &self,
+        cx: &mut PrepareContext<'_>,
+        executor: &Executor,
+        of: Combo,
+        (two_sided, maps): (bool, bool),
+        code: Option<&ShaderCode>,
+    ) -> Result<RuntimePipeline, RenderError> {
+        let module = self.no_module;
+        let mut make = |root: &str, defs: &Defs, desc: &RenderPipelineDescriptor<'_>| {
+            // The passes that need not know the type have shaders of the library.
+            let code = match code {
+                Some(code) => code.clone(),
+                None => cx.shader_code(root, defs)?,
+            };
+            cx.request_pipeline(&code, desc, executor)
+        };
+        match of {
+            Combo::Lit {
+                layout: (compact, skinned),
+                inputs,
+                ids,
+                lights,
+                fade,
+            } => {
+                let layout = match (maps, inputs) {
+                    (false, false) => self.layouts.lit,
+                    (false, true) => self.layouts.inputs,
+                    (true, false) => self.layouts.maps,
+                    (true, true) => self.layouts.maps_inputs,
+                };
+                let shader = Shader {
+                    root: code.map_or("", ShaderCode::name),
+                    defs: variant_defs(fade, inputs),
+                    module,
+                    tangents: maps,
+                };
+                let entry = match (ids, lights) {
+                    (false, false) => "fs",
+                    (true, false) => "fs_ids",
+                    (false, true) => "fs_lights",
+                    (true, true) => "fs_lights_ids",
+                };
+                let place = (skinned, compact);
+                lit(shader, layout, two_sided, place, (entry, ids), &mut make)
+            }
+            Combo::Depth {
+                layout: (compact, skinned),
+                fade,
+            } => {
+                let place = (skinned, compact);
+                depth(module, fade, self.layouts.lit, two_sided, place, &mut make)
+            }
+            Combo::Debug {
+                layout: (compact, skinned),
+                view,
+            } => {
+                let modules = DebugModules {
+                    lit: module,
+                    lit_fade: module,
+                    wire: module,
+                };
+                let view = *DEBUG
+                    .get(view)
+                    .ok_or(RenderError::invalid("debug view", "unknown"))?;
+                let place = (skinned, compact);
+                debug(view, modules, &self.layouts, two_sided, place, &mut make)
+            }
+        }
     }
 
     /// Registers those of [`DebugView::Normals`] for materials with maps.

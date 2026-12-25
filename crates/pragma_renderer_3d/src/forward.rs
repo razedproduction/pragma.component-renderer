@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::sync::Arc;
-
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use pragma_math::{Affine3, DVec3, Vec3, scalar};
+use pragma_renderer_core::pragma_rhi::pragma_core::tasks::Executor;
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
     BufferBinding, BufferDescriptor, BufferUsages, Device,
@@ -24,14 +24,15 @@ use crate::geometry::{GeometryPassKind, Meshes, draw_geometry};
 use crate::inputs::{InputBindings, ViewInputs};
 use crate::lights::{Clusters, LightSettings, Lights};
 use crate::lod::LodSettings;
-use crate::material::{MaterialLayouts, Materials};
-use crate::material_type::{MapPipelines, MaterialType, MaterialTypeId, MaterialTypes};
+use crate::material::{MaterialLayouts, Materials, Shaded};
+use crate::material_type::{MapPipelines, MaterialType, MaterialTypeId, MaterialTypeStates};
+use crate::material_types::MaterialTypes;
 use crate::object::{DrawObject, frame_box, posed_bounds, sphere};
-use crate::pipelines::{Pipelines, WIRE_BINDING, WIRE_PLACE, debug_index};
+use crate::pipelines::{DEPTH_BIT, Pipelines, WIRE_BINDING, WIRE_PLACE, debug_index, pass_bit};
 use crate::scene::PaletteCommand;
 use crate::scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
-    Fog, FogColor, LightId, MeshInstance, MeshInstanceId,
+    Fog, FogColor, LightId, MaterialTypeCommand, MeshInstance, MeshInstanceId,
 };
 use crate::visibility::{CullSettings, Item, Query, Shared, VisibleObjects};
 
@@ -115,6 +116,8 @@ pub struct Scene3d {
     scene_bytes: Vec<u8>,
     changed_meshes: Vec<MeshId>,
     types: MaterialTypes,
+    /// The passes that were built since the last `prepare`: `TypePasses::ready` has the bits.
+    passes: Arc<AtomicU8>,
     maps: MapPipelines,
     with_inputs: bool,
     inputs: Option<InputBindings>,
@@ -308,8 +311,41 @@ impl Scene3d {
     ///
     /// A type whose shader is missing or stale stays that way, and the frames warn of it.
     pub fn add_material_type(&mut self, kind: MaterialType) -> MaterialTypeId {
-        self.materials.add_kind(kind.maps);
-        self.types.add(kind)
+        let id = self.types.add(kind);
+        if let Some(order) = self.types.order(id) {
+            // Only fails without memory: then its materials have no maps.
+            let _ = self.materials.set_kind(order, kind.maps);
+        }
+        id
+    }
+
+    /// The scene with threads to compile material types on that come while the program runs
+    /// ([`Scene3dCommands::add_material_type`](crate::Scene3dCommands::add_material_type)).
+    ///
+    /// ```
+    /// use pragma_renderer_3d::Scene3d;
+    /// use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+    /// use pragma_renderer_core::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
+    ///
+    /// let pool = ThreadPool::new(PoolConfig::default().with_workers(1))?;
+    /// let executor = Executor::new(&pool, AsyncConfig::default())?;
+    /// let scene = Scene3d::new().with_executor(&executor);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_executor(mut self, executor: &Executor) -> Self {
+        self.types.set_executor(executor);
+        self
+    }
+
+    /// The scene with a compiler for types from Slang text
+    /// ([`MaterialProgram::from_slang`](crate::MaterialProgram::from_slang), cargo feature `hot-reload`).
+    /// It runs on the threads of [`with_executor`](Self::with_executor).
+    #[cfg(feature = "hot-reload")]
+    #[must_use]
+    pub fn with_shader_compiler(mut self, compiler: &pragma_renderer_core::SlangCompiler) -> Self {
+        self.types.set_compiler(compiler);
+        self
     }
 
     /// The scene buffer of `slot`, grown to hold `views` uniforms.
@@ -683,8 +719,10 @@ impl Scene3d {
                 .use_for(mapped.map(|b| (b.gpu.compact, b.skinned())));
             if !self.types.is_empty() {
                 let used = batches.iter().flatten();
-                self.types
-                    .use_for(used.map(|b| (b.key.kind, b.gpu.compact, b.skinned())));
+                self.types.use_for(used.map(|b| {
+                    let fades = !b.gpu.lods().is_empty();
+                    (b.key.kind, b.gpu.compact, b.skinned(), fades)
+                }));
             }
         }
         if std::mem::take(&mut self.draws.skins_changed) {
@@ -1018,6 +1056,13 @@ impl Scene3d {
             ));
         }
 
+        let built = self.passes.swap(0, Ordering::Relaxed);
+        if !self.types.is_empty() {
+            let debug = self.views.iter().filter_map(|view| debug_index(view.mode));
+            let lamps = self.lights.has_lamps();
+            self.types
+                .advance(cx, &pipelines, &mut self.materials, built, debug, lamps)?;
+        }
         self.sync_objects(cx, visible, pipelines.materials, &mut frame.batches)?;
         {
             let _scope = cx.profile("culling");
@@ -1113,6 +1158,10 @@ impl Scene3d {
                 }
                 if batch.key.kind != 0 {
                     cx.capture(&batch.key.kind.to_le_bytes());
+                    if let Some((id, revision)) = self.types.drawn_version(batch.key.kind) {
+                        cx.capture(&id.to_le_bytes());
+                        cx.capture(&revision.to_le_bytes());
+                    }
                 }
             }
         }
@@ -1125,7 +1174,13 @@ impl Scene3d {
             .saturating_add((halves / 2).saturating_sub(triangles));
         let stand_in = pipelines.sky;
         if !self.types.is_empty() {
-            self.types.resolve(cx, stand_in, &mut frame.types);
+            let with_inputs = pipelines.inputs.is_some();
+            self.types
+                .resolve(cx, stand_in, with_inputs, &mut frame.types);
+            frame.passes = Arc::clone(&self.passes);
+            let mut states = cx.table().take::<MaterialTypeStates>();
+            self.types.report(&mut states);
+            cx.table().put(states);
         }
         let normals = self.views.iter().any(|v| v.mode == DebugView::Normals);
         let shown = &mut frame.map_normals;
@@ -1304,6 +1359,19 @@ impl RenderFeature for Scene3d {
     fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
         let (mut stale, mut no_type) = (0u32, 0u32);
         self.despawned.clear();
+        let (ids, mut stale_types, mut untyped) = (cx.ids().clone(), 0u32, 0u32);
+        for command in cx.commands::<MaterialTypeCommand>() {
+            let materials = &mut self.materials;
+            if !self.types.command(command, materials, &ids, &mut untyped)? {
+                stale_types = stale_types.saturating_add(1);
+            }
+        }
+        cx.stale_ids(MaterialTypeId::KIND, stale_types);
+        if untyped != 0 {
+            cx.warn(format!(
+                "{untyped} materials had a material type that was removed: they are drawn as built in"
+            ));
+        }
         for command in cx.commands::<Command3d>() {
             match command {
                 Command3d::Mesh(id, instance) => {
@@ -1368,7 +1436,10 @@ impl RenderFeature for Scene3d {
                 }
                 Command3d::Environment(environment) => self.environment = environment,
                 Command3d::MaterialShading(material, shading) => {
-                    let known = shading.filter(|shading| self.types.contains(shading.kind));
+                    let known = shading.and_then(|shading| {
+                        let order = self.types.order(shading.kind)?;
+                        Some(Shaded { order, shading })
+                    });
                     if known.is_none() && shading.is_some() {
                         no_type = no_type.saturating_add(1);
                     }
@@ -1459,6 +1530,7 @@ impl RenderFeature for Scene3d {
         };
         match stage {
             BuildStage::Depth if entry.prepass || graph.asked::<SceneDepth>() => {
+                self.passes.fetch_or(DEPTH_BIT, Ordering::Relaxed);
                 depth_prepass(graph, entry.index)
             }
             BuildStage::Opaque => self.opaque(graph, entry),
@@ -1525,6 +1597,8 @@ impl Scene3d {
         let ids = ids.map(|ids| pass.write_color(ids, ColorLoad::Clear(LinearRgba::TRANSPARENT)));
         let depth = pass.write_depth(depth, load);
         let with_ids = ids.is_some();
+        self.passes
+            .fetch_or(pass_bit(inputs.is_some(), with_ids), Ordering::Relaxed);
         pass.record(move |ctx, rp| {
             let scene = ctx.data::<SceneData>()?;
             let view = scene.require(index)?;
@@ -1584,7 +1658,7 @@ fn debug_mesh(
         for draw in scene.draws(&view.draws) {
             let batch = draw.batch;
             let sided = scene.passes(&draw).and_then(|own| own.sided.as_ref());
-            let own = sided.and_then(|own| own.debug.get(at).copied());
+            let own = sided.and_then(|own| own.debug.get(at).copied().flatten());
             // With their maps, where the pipelines are there. Two-sided ones show those of the mesh.
             let mapped = batch.maps.filter(|_| normals && sided.is_none());
             if let Some(group) = mapped
