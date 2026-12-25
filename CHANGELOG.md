@@ -16,9 +16,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   - **Devices need** 7 sampled textures for a stage (1 before; 11 with lighting inputs, 5 before), 11 bindings in a group and
     6 vertex attributes. Vulkan guarantees more than that of each. Applications that make their own device with
     `DeviceRequirements` get them without a change.
-  - **`Renderer::pipeline_keys`** has the pipelines for maps as well: at most 16 for each vertex layout more in a scene with
-    lighting inputs, 8 without. Who prewarms all keys compiles them too. Who does not gets those of a vertex
-    layout in the frame that first draws a material with maps in it; that frame waits for them. Prewarm on the loading screen.
+  - **`Renderer::pipeline_keys`** has the pipelines for maps as well: 8 for each of the four vertex layouts, 16 in a scene with
+    lighting inputs, and one for the view of normals. Who prewarms all keys compiles them too. Who does not gets those of a vertex
+    layout in the frame that first draws a material with maps in it; that frame waits for them, so prewarm on the loading screen.
   - **Extensions with shaders:** run `tools/shaders.py build` again. `ShadingPoint` has `occlusion`, which is 1 without
     maps: multiply ambient light with it.
   - `pragma.component-assets`: read the textures of a glTF material into these fields, without repacking. Tangents of the file
