@@ -6,7 +6,8 @@
 //! lines, the grid, the output pass over split viewports, the eight UI fragment entries on an
 //! sRGB and a plain target. The `models` scenes show well-known models: the Utah teapot and
 //! Suzanne in several materials on a textured floor that runs into the distance, by day and among
-//! lamps at night, and these again with every tone curve and with fog; the `lod` scenes show them at every level of detail, the finest on the left. For a 3D scene
+//! lamps at night, and these again with every tone curve and with fog; the `lod` scenes show them at every level of detail, the finest on the left; the `maps` scenes
+//! show them in bricks, brushed metal and cloth, near and far and in every diagnostic view. For a 3D scene
 //! both the HDR scene color (before exposure) and the displayed surface are written; object ids are
 //! read back through [`Renderer::pick`].
 //!
@@ -31,6 +32,8 @@
 mod adapter;
 #[path = "support/models/mod.rs"]
 mod models;
+#[path = "support/surfaces.rs"]
+mod surfaces;
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -522,6 +525,81 @@ fn levels_camera(target: RenderTarget) -> Camera {
         tonemapping: Tonemapping::None,
         ..Camera::new(target)
     }
+}
+
+/// The models in bricks, brushed metal and cloth on a floor of bricks that runs into the distance. With
+/// `tangents` those of the vertices, else those of the pixels.
+fn mapped(commands: &mut SceneCommands, tangents: bool) -> Res<()> {
+    let prepare = |levels: Vec<MeshData>| {
+        let with = |mesh| {
+            if tangents {
+                surfaces::with_tangents(mesh)
+            } else {
+                Ok(mesh)
+            }
+        };
+        models::with_levels(levels.into_iter().map(with).collect::<Res<_>>()?)
+    };
+    let teapot = commands.add_mesh(prepare(models::teapot_levels()?)?);
+    let suzanne = commands.add_mesh(prepare(models::suzanne_levels()?)?);
+    let corners = [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)];
+    let floor = MeshData::new(
+        corners
+            .map(|(x, z)| Vec3::new(x * 200.0, 0.0, z * 200.0))
+            .into(),
+        vec![0, 1, 2, 0, 2, 3],
+    )?
+    .with_normals(vec![Vec3::Y; 4])?
+    .with_uvs(corners.map(|(x, z)| Vec2::new(x * 100.0, z * 100.0)).into())?;
+    let floor = commands.add_mesh(prepare(vec![floor])?);
+    let bricks = surfaces::bricks(commands)?.material();
+    let brushed = surfaces::brushed(commands)?.material();
+    let cloth = surfaces::cloth(commands)?.material();
+    // One map alone, and mortar that glows.
+    let bumps = MaterialDesc {
+        base_color: LinearRgba::rgb(0.05, 0.3, 0.12),
+        normal_texture: cloth.normal_texture,
+        normal_scale: 0.6,
+        roughness: 0.25,
+        ..MaterialDesc::default()
+    };
+    let glowing = MaterialDesc {
+        emissive: LinearRgba::rgb(30.0, 9.0, 2.0),
+        emissive_texture: brushed.normal_texture,
+        ..bricks
+    };
+    let [bricks, brushed, cloth, bumps, glowing] =
+        [bricks, brushed, cloth, bumps, glowing].map(|desc| commands.add_material(desc));
+    let mut spawn = |mesh, material, at: [f64; 3], turn: f32, scale: f32, object| {
+        let place = LargeTransform::new(
+            DVec3::from_array(at),
+            Quat::from_rotation_y(turn),
+            Vec3::splat(scale),
+        );
+        let _ = commands.spawn_mesh(MeshInstance::new(mesh, material, place).with_object(object));
+    };
+    spawn(floor, bricks, [0.0; 3], 0.0, 1.0, 0);
+    spawn(teapot, brushed, [-3.6, 0.0, 0.6], -0.5, 1.0, 21);
+    spawn(suzanne, cloth, [0.1, 1.0, 1.6], 0.25, 1.05, 22);
+    spawn(teapot, bricks, [3.7, 0.0, 0.2], 0.6, 1.0, 23);
+    spawn(suzanne, brushed, [-1.6, 1.9, -3.4], 0.5, 2.0, 24);
+    spawn(teapot, cloth, [2.0, 0.0, -4.6], 2.6, 1.2, 25);
+    spawn(suzanne, bumps, [7.2, 1.0, -5.0], -0.5, 1.1, 26);
+    spawn(teapot, glowing, [-9.0, 0.0, -9.0], 0.0, 1.0, 27);
+    // The same to the horizon, for the small mips.
+    for i in 0..24u8 {
+        let (row, column) = (f64::from(i / 6), f64::from(i % 6));
+        let at = [(column - 2.5) * (9.0 + row * 4.0), 0.0, -18.0 * (row + 1.0)];
+        let material = [brushed, bricks, cloth][usize::from(i) % 3];
+        let (mesh, lift) = if i % 2 == 0 {
+            (teapot, 0.0)
+        } else {
+            (suzanne, 1.0)
+        };
+        let at = [at[0], lift, at[2]];
+        spawn(mesh, material, at, f32::from(i), 1.0, 30 + u64::from(i));
+    }
+    Ok(())
 }
 
 fn famous_camera(target: RenderTarget) -> Camera {
@@ -1532,6 +1610,52 @@ fn run(options: &Options) -> Res<()> {
                     tonemapping: Tonemapping::None,
                     ..Camera::new(target)
                 });
+                Ok(())
+            },
+            nothing,
+        )?;
+    }
+    for (name, night, near, tangents, debug_view) in [
+        ("maps", false, false, false, DebugView::None),
+        ("maps_tangents", false, false, true, DebugView::None),
+        ("maps_near", false, true, false, DebugView::None),
+        ("maps_near_tangents", false, true, true, DebugView::None),
+        ("maps_lamps", true, false, false, DebugView::None),
+        ("maps_near_lamps", true, true, false, DebugView::None),
+        ("maps_normals", false, false, false, DebugView::Normals),
+        ("maps_wire", false, false, false, DebugView::Wireframe),
+        ("maps_overdraw", false, false, false, DebugView::Overdraw),
+        ("maps_id_view", false, false, false, DebugView::ObjectIds),
+        ("maps_lod_view", false, false, false, DebugView::LodLevels),
+        (
+            "maps_clusters",
+            true,
+            false,
+            false,
+            DebugView::LightsPerCluster,
+        ),
+    ] {
+        scene(
+            &adapter,
+            &pool,
+            &mut out,
+            name,
+            false,
+            |c, target| {
+                mapped(c, tangents)?;
+                let mut camera = famous_camera(target);
+                if near {
+                    camera.position = DVec3::new(1.5, 1.9, 4.6);
+                    camera.rotation = Quat::from_rotation_x(-0.2);
+                }
+                camera.debug_view = debug_view;
+                if night {
+                    famous_night(c)?;
+                    camera.exposure = Exposure::Ev100(4.0);
+                } else {
+                    let _ = c.spawn_light(Light::Directional(DirectionalLight::default()));
+                }
+                let _ = c.spawn_camera(camera);
                 Ok(())
             },
             nothing,

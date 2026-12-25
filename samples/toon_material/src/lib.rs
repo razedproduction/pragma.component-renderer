@@ -17,19 +17,22 @@
 //! }
 //! ```
 
-use pragma_renderer::core::{LinearRgba, ShaderPackage};
+use pragma_renderer::core::{LinearRgba, ShaderPackage, TextureId};
 use pragma_renderer::d3::{MaterialShading, MaterialType, MaterialTypeId, Scene3d};
 
 /// The compiled shaders.
 pub static SHADERS: ShaderPackage = include!("../shaders/package.rs");
 
-/// The two types of a scene.
+/// The types of a scene.
 #[derive(Debug, Clone, Copy)]
 pub struct ToonTypes {
     /// For closed meshes.
     pub solid: MaterialTypeId,
     /// For meshes that are seen from both sides, such as leaves and cloth.
     pub sheet: MaterialTypeId,
+    /// For thin cloth: as [`sheet`](Self::sheet), with the maps of the material, and light comes through
+    /// where the first texture of the type is dark ([`Toon::cloth`]).
+    pub cloth: MaterialTypeId,
 }
 
 impl ToonTypes {
@@ -39,6 +42,11 @@ impl ToonTypes {
             solid: scene.add_material_type(MaterialType::new(&SHADERS, "toon::solid")),
             sheet: scene
                 .add_material_type(MaterialType::new(&SHADERS, "toon::sheet").with_two_sides()),
+            cloth: scene.add_material_type(
+                MaterialType::new(&SHADERS, "toon::cloth")
+                    .with_two_sides()
+                    .with_maps(),
+            ),
         }
     }
 }
@@ -85,6 +93,15 @@ impl Toon {
         for (to, from) in shading.parameters.iter_mut().zip(rows) {
             *to = from;
         }
+        shading
+    }
+
+    /// The shading for [`ToonTypes::cloth`]. `thickness` has it in the red channel, 0 to 1; without a
+    /// texture no light comes through.
+    #[must_use]
+    pub fn cloth(&self, types: ToonTypes, thickness: Option<TextureId>) -> MaterialShading {
+        let mut shading = self.shading(types.cloth);
+        shading.textures = [thickness, None];
         shading
     }
 }

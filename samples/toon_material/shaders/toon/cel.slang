@@ -28,7 +28,7 @@ public struct Cel : IMaterialShader
         }
         float3 n = p.normal();
         // In scene units of a white surface: the ambient light with its lighting inputs, tinted.
-        float3 light = ambient_radiance(n, p.pixel) * q.rows[1].rgb;
+        float3 light = ambient_radiance(n, p.pixel) * q.rows[1].rgb * p.occlusion;
         if (has_sun())
         {
             LocalLight sun = sun_light(p.pixel);

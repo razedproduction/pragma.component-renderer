@@ -452,7 +452,7 @@ fn a_recording_replays_with_extensions() {
 }
 
 /// A device that can do no more than the renderer asks for takes all extensions at once, but for the
-/// lighting inputs: these need four textures, a sampler and a binding more, and stay neutral without them.
+/// lighting inputs: these need four textures and a sampler more, and stay neutral without them.
 #[test]
 fn the_smallest_device_takes_all_extensions() {
     for adapter in adapters() {
@@ -467,8 +467,7 @@ fn the_smallest_device_takes_all_extensions() {
             least.max_buffer_size = 16 << 20;
             least.max_storage_buffer_binding_size = 16 << 20;
             if bounce {
-                least.max_bindings_per_bind_group = 6;
-                least.max_sampled_textures_per_shader_stage = 5;
+                least.max_sampled_textures_per_shader_stage = 11;
                 least.max_samplers_per_shader_stage = 2;
             }
             let device = DeviceRequirements::new(least, needs.features)
@@ -576,6 +575,7 @@ fn a_failing_extension_is_left_out() {
                 Some(toon_material::ToonTypes {
                     solid: id,
                     sheet: id,
+                    cloth: id,
                 })
             } else {
                 None
