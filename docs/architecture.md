@@ -568,19 +568,31 @@ draw stream (and the capture hash) does not depend on occlusion results.
 
 ## 7. 2D (`pragma_renderer_2d`; M4)
 
-- **Sprites**: textured quads (position, rotation, scale, pivot, UV rect, color, layer, z) from
-  persistent objects or an immediate per-frame list; atlases as textures with named rects.
-- **Batching**: instanced quads, one draw per run of sprites with the same texture and pipeline
-  (blend mode, material); sprites are sorted by `(layer, z or y-sort, texture)`, stable.
-- **2D cameras** are views with an orthographic projection; pixel-perfect mode (integer scaling,
-  nearest filtering, snapped positions).
-- **Sprites in 3D views** (DECISIONS #24): 2D lights light 2D views; in a 3D view a world
-  sprite is unlit with a luminance in nits, or lit per vertex by the 3D clusters, as its
-  material says.
-- **Composition with 3D**: a sprite layer is either *world* (drawn into `SceneColor` after the 3D
-  transparent pass, depth-tested optionally, tonemapped with the scene) or *overlay* (drawn into
-  `Output` after post, in display space: HUDs, 2D games without HDR). A pure 2D game enables the
-  2D feature alone; 3D features are simply not in the list.
+Built in M4a (DECISIONS #144 to #153), the feature `Scene2d`:
+
+- **Sprites**: textured quads (position, rotation, scale, pivot, rectangle in texels, color, layer, z) from
+  persistent objects or an immediate per-frame list; both share one order. They lie in the xy plane of a
+  spatial frame at the height z, so a 3D camera sees the same sprite at the same place. Atlases are
+  textures with numbered and named rectangles; the shader keeps every tap inside of them.
+- **Order**: `(layer, z or y-sort, order of spawning)`, the same in every view. A draw is a run of
+  neighbours with the same texture, filter and pipeline; nothing is moved to make a run longer.
+- **Data**: a record of 64 bytes for each sprite in a resident buffer, corrected where it changed, and for
+  each view a list of 8 bytes for each sprite it sees, as the stream of instances. The list stays while
+  nothing the view sees changes: still sprites cost nothing. Lists are made in chunks on the pool; a
+  sprite that covers a whole 2D view begins its list.
+- **2D cameras** are views with an orthographic projection. Pixel-perfect mode draws at the size of
+  the picture and brings it to the view by a whole number, with bars or cut.
+- **Composition**: a layer is either *world* (drawn into `SceneColor` after the opaque scene, in nits,
+  optionally depth-tested, tonemapped with the scene) or *overlay* (drawn into `Output` in display space).
+  Overlay layers have views of their own (`ViewDesc::with_overlay`) which come after all views with a scene;
+  the UI is on top. A program without `Scene3d` in its list has 2D alone.
+- **With the quality modes**: sprites come after the samples are resolved and at the view's full size.
+
+Still to come:
+
+- **Light** (M4c, DECISIONS #24): 2D lights light 2D views; in a 3D view a world sprite may be lit per
+  vertex by the 3D clusters. Until then world sprites are unlit.
+- **Sprite materials** (DECISIONS #153): a run already ends where the pipeline changes.
 - **Text**: glyph quads from an atlas the engine rasterizes (a font rasterizer is out of scope).
 
 ### 7.1 2D lighting (M4, DECISIONS #24)

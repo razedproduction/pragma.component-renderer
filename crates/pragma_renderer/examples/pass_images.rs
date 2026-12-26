@@ -9,7 +9,9 @@
 //! lamps at night, and these again with every tone curve and with fog; the `quality` scenes in every quality tier, with
 //! several samples and at other resolutions; the `lod` scenes show them at every level of detail, the finest on the left; the `maps` scenes
 //! show them in bricks, brushed metal and cloth, near and far and in every diagnostic view; the `reference` scenes a color
-//! chart and four places with the light of `docs/light-reference.md`. For a 3D scene
+//! chart and four places with the light of `docs/light-reference.md`; the `sprites` scenes order, blending, turned and scaled
+//! sprites, the edges of an atlas, several cameras and pixel-perfect pictures with 2D alone, and sprites in and over a
+//! scene with the models. For a 3D scene
 //! both the HDR scene color (before exposure) and the displayed surface are written; object ids are
 //! read back through [`Renderer::pick`].
 //!
@@ -21,7 +23,8 @@
 //! `--adapter any` takes the first GPU. `--minimum-limits` creates the devices with the least that the
 //! renderer accepts: the pictures have to be the same. `--size WIDTHxHEIGHT` is for the scenes with
 //! models; `--only TEXT` draws the scenes whose names contain it, `--skip TEXT` the others. Files are raw texels named
-//! `<scene>.<width>x<height>.<format>`; `picks.txt` holds the pick answers.
+//! `<scene>.<width>x<height>.<format>`; `picks.txt` holds the pick answers,
+//! `sprite_picks.txt` those of the sprite scenes.
 // An example: small integer arithmetic, fixed arrays and pixel loops.
 #![allow(
     clippy::arithmetic_side_effects,

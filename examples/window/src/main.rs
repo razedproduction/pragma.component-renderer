@@ -20,7 +20,7 @@ mod models;
 mod reference;
 mod script;
 #[path = "../../../crates/pragma_renderer/examples/support/sprites.rs"]
-#[allow(missing_docs, clippy::indexing_slicing)]
+#[allow(missing_docs)]
 mod sprites;
 mod view;
 

@@ -345,6 +345,18 @@ commands.remove_material_type(flat);
 
 `cargo run --release -p gallery --example soft -- --adapter any --out pictures`, in `samples`, does all of this and prints how long it takes.
 
+## 2D: views, layers and passes
+
+What a feature of your own meets when sprites are there (DECISIONS #149, #152):
+
+- `ViewDesc::is_overlay()`: a view over the finished picture, for overlay layers. It has no scene and no output pass. Skip it in `prepare` if you draw into `SceneColor`.
+- A view of a 2D camera has a `SceneColor` and no `SceneDepth`: its version in the graph is 0. Clear depth to 0 there, or do not ask for it.
+- `RasterPass::read_depth` tests against the scene without writing. The pass loads and stores the texture: `pragma_rhi` has no depth attachment for reading alone.
+- `ViewDesc::with_layers` and `RenderLayers` say what a view shows, for sprites and meshes alike.
+- Give ids only when `PrepareContext::may_have_object_ids(view)` says that somebody may ask.
+- `Assets::missing_texture()` is what to draw when a texture has failed or gone.
+- The place in the list of features is the order inside of a stage: `Scene3d`, `Scene2d`, `SelectionOutline`, `DebugLines`, `UiRenderer`.
+
 ## Scene data
 
 Features after `Scene3d` read in `prepare`, and all passes with `PassContext::data`:

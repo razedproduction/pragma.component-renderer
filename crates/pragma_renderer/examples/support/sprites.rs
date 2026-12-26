@@ -1,5 +1,5 @@
 //! Textures made in code and scenes of sprites, for the pictures, the budget and the window.
-#![allow(dead_code)]
+#![allow(dead_code, clippy::indexing_slicing)]
 
 use std::error::Error;
 

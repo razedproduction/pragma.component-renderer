@@ -4,7 +4,8 @@
 //! **M1 render core and editor slices R1–R3 and E4.** The render core (renderer, render graph, features,
 //! commands, assets, shaders, offscreen surfaces, views on render textures, the object-id target
 //! and asynchronous picking), the 3D slice (scene, cameras, a directional light, a simple lit
-//! material, the sky, debug lines and shapes, the infinite grid, selection outlines) and the UI
+//! material, the sky, debug lines and shapes, the infinite grid, selection outlines), sprites and 2D
+//! cameras, alone or with 3D (`d2::Scene2d`), and the UI
 //! path (`d2::UiRenderer`: textured triangle lists with scissor rectangles after post) with their
 //! final API; the facade re-exports the renderer's crates behind features. `docs/architecture.md`
 //! in the repository describes the design and `docs/roadmap.md` the order it lands in;
