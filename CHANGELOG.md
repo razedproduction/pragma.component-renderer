@@ -6,6 +6,15 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **The sky of an atmosphere** (decisions #177 to #179). A program that sets none of this and of the next keeps its pictures and picks byte for byte and its GPU times.
+  - `Environment::atmosphere` with an `Atmosphere`: the sky, the color of the sun by its height and the haze of what is far away, from what the air is made of. The directional light is then the sun above the air, `Atmosphere::SUN`;
+    `Atmosphere::sunlight` says what arrives. `aerial_perspective` is how much air is between the camera and what it sees.
+  - `Surroundings::Sky` mirrors this sky. When the sun moves, reflections and ambient light are made in parts over several frames and blended in, `SurroundingsSettings::blend_frames`, also without an atmosphere.
+- **The eye and the lens** (decisions #180 to #182): the feature `post::Develop`, listed after those that draw the scene.
+  - `Exposure::Auto` with `AutoExposure`: the exposure follows the light in two layers, protects highlights and shows nights dark. It is the same in every replay. `Camera::cuts` goes up when the camera jumped, and it starts anew.
+  - `LocalExposureSettings` brings dark and bright places of a picture nearer to each other; `BloomSettings` lets bright things glow. Both are off by default.
+- For extensions: `ViewDesc::{with_auto_exposure, auto_exposure, with_identity, identity}`; the slots `ViewExposure`, `SceneBloom` and `SurroundingLight`, with which another feature can take the place of `Develop`. [How](docs/extensions.md#exposure-bloom-and-what-is-remembered).
+- `window` shows the sky of an atmosphere with the key `E` and the eye with `B`; `frame_budget` measures with `--air none|still|moving` and `--develop exposure,bloom,local`. [Numbers](docs/roadmap.md#m5c--sky-and-exposure).
 - **Light of the surroundings** (decision #172), so that metal mirrors what is around it. A program that sets none of this and the next two keeps its pictures and picks byte for byte and its GPU times.
   - `Environment::surroundings`: `Surroundings::Sky`, or `Surroundings::Image` with a `SurroundingsImage`: an equirectangular texture, its turn and its brightness. The renderer makes reflections for each roughness and the diffuse light
     on the GPU, only when something changed. The image is also the background where a camera shows the sky.
@@ -85,6 +94,14 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- **Reading the shadows of lamps takes less time** (decision #176). Pictures with them differ in single texels by rounding. Shadows need a device with 4 uniform buffers for a shader stage, 10 bindings in a group and uniform bindings of
+  8,464 bytes, surroundings one with 5 and 14; on others they are off with a warning.
+- **The sky and the eye, for those who do not use them yet.** To move:
+  - New fields: `Environment::atmosphere`, `Camera::cuts`, `SurroundingsSettings::blend_frames`. End literals with `..Default::default()`, or `..Camera::new(target)`. `Exposure` has the variant `Auto`.
+  - Surroundings of a sky or sun that changes a little in every frame follow it within some 24 frames. `blend_frames: 0` makes them at once, as before.
+  - `SCENE_DATA_VERSION` is 4: the scene uniform has 48 bytes more. Build shader packages of extensions again with `tools/shaders.py build`, and compile stored SPIR-V of material types again; their sources stay as they are.
+  - `pragma.engine`: put `Develop` after the features that draw the scene, count `cuts` up when a camera is moved to another place at once, and hand on the time of the game's clock in `FrameInput`, so that replays show the same.
+  - `pragma.component-editor`: a new number for `cuts` when the user jumps to an object; a fixed exposure as a switch for the viewport.
 - **Breaking:** `Environment` has two fields more, `ground` and `surroundings` (decisions #172 and #173). Write `Environment { sky, fog, ..Environment::default() }`; the picture stays the same.
 - **Shadows and transparency, for those who do not use them yet.** To move:
   - New fields: `MaterialDesc::alpha`, `MeshInstance::{cast_shadows, receive_shadows, is_static}`, `DirectionalLight::shadows`, `PointLight::shadows`, `SpotLight::shadows`, `FrameCounters::shadows`.

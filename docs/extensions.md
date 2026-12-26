@@ -134,6 +134,17 @@ The depth texture is bound as `TextureSampleType::Float { filterable: false }`, 
 
 Transparent surfaces will not see these inputs: the textures hold one surface for each pixel.
 
+## Exposure, bloom and what is remembered
+
+A view that asks for [automatic exposure](architecture.md#exposure-m3-manual-m5-automatic-decisions-22) says so with `ViewDesc::auto_exposure`. `Develop` answers it, and so can a feature of yours, listed in its place: write
+the slot `ViewExposure` in `build`, and if you like `SceneBloom` and `SurroundingLight`; their documentation says what is in them. The output pass reads what was written. If nobody writes `ViewExposure`, the view is shown with the
+middle of its range and the next report has a warning.
+
+What you draw **before** `Develop` is measured and glows, what comes after it does not: list a feature that adds light to `SceneColor` ahead of it.
+
+To remember something of a view from one frame to the next, as an exposure or the picture itself, key it by `ViewDesc::identity`: the number of the camera, and its cuts. Another number of cuts means that what was before does not count. Views without an
+identity remember nothing. A view that a feature of yours adds gets one by `with_identity`. Take the time between frames from `FrameInput` and never from a clock, or replays differ.
+
 ## Quality, samples and resolution
 
 A camera or the settings choose a tier, a number of samples and a resolution for the scene. An extension that knows nothing of it keeps working:
@@ -451,5 +462,6 @@ The samples' tests are a list to copy: `samples/gallery/tests/extensions.rs`. An
 Vulkan guarantees 16 sampled images and 4 storage buffers for a shader stage, and 4 bound groups. The scene uses
 all four groups. In a lit fragment shader it takes 3 storage buffers in group 3 and one in group 2, and with lighting
 inputs 5 textures, or 11 with the maps of a material (7 without lighting inputs): a provider with a shader of its own has one storage buffer left for itself, in group 2. A shader without resident objects takes
-`BindLayouts::draw_data` and `PassContext::draw_data_bind_group` for group 3, and has two left (decision #156). Do not rely on
+`BindLayouts::draw_data` and `PassContext::draw_data_bind_group` for group 3, and has two left (decision #156). Of the 12 uniform buffers that
+are guaranteed for a stage the lit shaders take 5 at most. Do not rely on
 descriptor indexing or multi-draw indirect.

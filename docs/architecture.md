@@ -502,7 +502,7 @@ image ──────────────────┘                 
 ```
 
 - **When:** in one compute pass, in the frame in which something that it is made of changed: a color, the image, its turn, the sun if there is a color of the ground, or the settings. In all other frames it costs
-  nothing. While an image is on its way the scene has the light of the sky. Without memory for the maps too, with a warning, and the device is asked again every 30 frames.
+  nothing. What changes little by little, as with a sun that moves, is made over several frames (§6.7). While an image is on its way the scene has the light of the sky. Without memory for the maps too, with a warning, and the device is asked again every 30 frames.
 - **Only the first step knows the source.** The dynamic sky (§6.7) and local probes (§6.9) put another one before the same rest.
 - **`Medium`**: diffuse light from the harmonics; reflections from the level of the roughness, times two numbers of a table for reflectance and roughness (split-sum) that has the height-correlated visibility of the lamps.
   The table is made once for each device.
@@ -512,21 +512,23 @@ image ──────────────────┘                 
   background stays. It works without surroundings too, there with the two colors of the sky.
 - **The background** is the image where a camera shows the sky.
 
-### 6.7 Dynamic sky and environment (M5, DECISIONS #23)
+### 6.7 The sky of an atmosphere (M5c, DECISIONS #23, #177, #179)
 
-A `Sky` feature for outdoor scenes with a moving sun, so time of day needs no intervention:
+`Environment::atmosphere` says what the air of the planet is made of. Everything that is outdoors follows from it and from the direction of the sun.
 
-- **Atmosphere** from precomputed look-up tables: transmittance and multiple-scattering tables
-  computed in compute when the atmosphere's parameters change; a small sky-view table per frame
-  from the sun direction. It draws the background into `SceneColor`.
-- **The sun follows the sky**: the directional light's color and illuminance reaching the ground
-  are its own multiplied by the atmosphere's transmittance — orange and dim at sunset without
-  the game animating colors.
-- **Environment from the sky**: when the sun moved past a threshold (or on a timer), the sky is
-  rendered into a small cubemap, then spherical-harmonics irradiance and the prefiltered
-  specular mips are recomputed — **amortized**, a face or a mip per frame over several frames,
-  and the new environment is blended in over the old one, so updates never spike a frame or pop.
-- An engine-provided environment map stays the alternative (indoor levels, stylized skies).
+```text
+air, color of the ground ── light left from space 256×64 ── light scattered often 32×32 ─┐
+sun, height of the camera ───────────────────────────────────────────────────────────────┴─ sky 192×108 ─┬─ background, with the sun
+                                                                                                         └─ surroundings (§6.6a)
+on the CPU: the sun as it arrives, two colors of the sky, the air around the camera ── scene uniform and lights
+```
+
+- **The directional light is the sun above the air.** The CPU works out what arrives and gives that to the lights: white at noon, red and dim in the evening, none at night. No shader has to know.
+- **The two colors of the built-in sky** are fitted to it on the CPU, about 0.2 ms in a frame in which the sun moved. `Low`, types without variants and the first frames read them.
+- **Tables are made when what they depend on changed**: the first two with the air, the third with the sun or the height of the camera, in steps. In all other frames the sky is one fetch for each pixel of the background.
+- **Surroundings in parts:** if they change by less than a quarter, new maps are made beside the old in 8 frames and then blended in over 16; then the next round begins. A jump is made at once, and what has stood still for
+  30 frames ends as if made at once. It counts frames, so a replay shows the same.
+- An image stays the alternative for indoor levels and painted skies. Clouds (C5) come between the table and those that read it.
 
 **Limit until GI (§13):** indirect light comes from the environment only. In the base, local
 reflection probes with their own ambient (§6.9), SSAO (§6.10) and specular occlusion (the `High`
@@ -543,8 +545,8 @@ the forward pass — opaque, transparent, world sprites and particles alike — 
 `f64` in the fog's own spatial frame, so it is exact at any distance from the origin and on a planet. It is one uniform
 branch when it is off. Debug views, lines, the grid and outlines have none.
 
-With
-the dynamic sky, aerial perspective from the atmosphere's tables colors the distance. Volumetric
+**Air (M5c, DECISIONS #178):** with an atmosphere (§6.7), `fogged` also has the light that the air scatters into the way to a surface and what it takes, before the fog: a formula by the height of both ends and the angle to the
+sun, with the light around the camera. Volumetric
 fog with light shafts is a growth path on the cluster grid.
 
 ### 6.9 Local reflection probes (M5, DECISIONS #39)
@@ -688,15 +690,24 @@ commands.set_ui(frame);                                        // retained until
 ## 8. Post-processing (`pragma_renderer_post`; M3, M5)
 
 HDR scene color (linear, `Rgba16Float`) → exposure → tonemapping (ACES fitted, AgX, Reinhard, none)
-→ output in the surface format (sRGB encoding by the format or in the shader). Bloom
-(downsample/upsample chain, M5).
+→ output in the surface format (sRGB encoding by the format or in the shader).
 
 **The output pass** (M3e, DECISIONS #113) belongs to the core, not to `pragma_renderer_post`: one fullscreen triangle for each
 3D view, with one pipeline for each curve and target format, made when a view first needs it. `ViewDesc::tonemapping` picks
 the curve; a `Camera` has `AgX` unless told otherwise. All curves leave middle gray where it is. The alpha of scene color says
 how much of a texel is light of the scene: colors for the display (unlit materials, clear colors, lines, debug views) have 0
 and go around the curve. UI comes after it, at native resolution, and never sees it. With a curve, half a step of
-fixed noise prevents bands. Bloom, anti-aliasing, scaling and grading will come before or inside of it.
+fixed noise prevents bands. Anti-aliasing and grading will come before or inside of it.
+
+**`Develop`** (M5c, DECISIONS #180 to #182) is one feature for what a camera or an eye does with the light of a view. All of it is raster passes into small textures, and a view that wants none of it has none:
+
+```text
+SceneColor ─ meter, at most 96×54 ─┬─ histogram 64×1 ─ exposure 4×1, kept for the next frame ─ ViewExposure ─────┐
+                                   └─ light around: 16×9 places × 16 parts of the range ─ SurroundingLight ─────┤─ output pass
+SceneColor ─ halved up to 7 times ─ and back up ─ SceneBloom ───────────────────────────────────────────────────┘
+```
+
+The output pass has a variant for views in which `ViewExposure` was written; all others keep the shader that they had. Another feature may write these slots instead.
 
 ### Multisampling (M3h, DECISIONS #130, #133, #134)
 
@@ -747,15 +758,15 @@ application: it feeds it with times and hands the scale on with `FrameInput::wit
   coexist in one scene with one exposure model.
 - **Camera exposure**: manual EV100, or a physical camera (aperture, shutter time, ISO) giving
   EV100; plus exposure compensation.
-- **Automatic exposure** (default on, M5): a luminance histogram of `SceneColor` in compute
-  (center-weighted, extremes discarded), clamped to `[min_ev, max_ev]`, adapted over time with
-  separate speeds for brightening and darkening (eye adaptation). The exposure stays on the GPU in
-  a history buffer: no readback, no stall.
+- **Automatic exposure** (M5c, DECISIONS #180; not the default): `Exposure::Auto`, measured by `Develop` (§8): the mean of the
+  middle of a histogram that counts the middle of the picture more, in `[min_ev, max_ev]`. A slow layer adapts like an eye, a quick one answers small
+  changes, highlights are protected by up to a stop, and nights stay dark. `Camera::cuts` starts it anew. The exposure stays on the GPU in
+  a history texture: no readback, no stall, and the same bytes in every replay.
 - **Pre-exposure** (M3e, DECISIONS #111): scene color is not in nits but in **scene units**, nits times a power of two next to
   the view's exposure (`ViewDesc::pre_exposure`, `view.pre_exposure` in shaders). White is stored as 0.5 to 1 at any EV, so
   100,000 lux and starlight both stay within `Rgba16Float`'s range (≤ 65 504) and precision. The output pass
-  applies the rest, a factor from 1 up to 2. For automatic exposure, the pre-exposure will come from the last frame's value and
-  the rest from the history buffer, in the output pass alone.
+  applies the rest, a factor from 1 up to 2. With automatic exposure the scene is stored for the middle of the range, and the output pass
+  applies the rest from the history texture: 9 stops to each side by default, for which half floats have room.
 
 ### Light reference and color
 
