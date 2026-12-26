@@ -4124,6 +4124,8 @@ and costs a program that does not use it nothing.
 | Water | in the base; Physis simulates, the renderer draws; Physis owns the buffers and the renderer reads them on the GPU without readback | crate `pragma_renderer_water`, height field in M6, particle surfaces later; works without Physis |
 | Caustics, imitated | under water, with the water crate (2026-12-26) | a pattern times the direct light of the sun below the surface: projected along its direction, weaker with depth, none in shadow. A moving texture on weak GPUs, above that from the waves themselves, so that a splash changes it. Light from glass, or from water onto walls, is a light pattern of a spot light, painted or made by itself (next row) |
 | Light patterns made by themselves | what glass and water do to the light of a lamp, instead of only textures by hand (2026-12-26) | after the light patterns of M5: from the lamp a grid of rays is bent by the normals of the surface, those of its normal map too, and gathered where it lands, with the color of the glass; a cheaper kind takes the brightness straight from how the normal map curves; the result is the pattern of that lamp. Made anew only when lamp, glass or what lies behind changed, under a budget. A setting of a lamp, off by default; a texture by hand stays possible, and the editor can save a made one for weak GPUs. Exact for one or two layers of glass, approximate beyond |
+| Planar reflections | exact mirrors and calm water, optional (2026-12-26) | after the probes of M5: the scene drawn once more from behind the mirror into a texture, at a chosen resolution and rate, with its own culling and draw distance. For one or two mirrors in view; a budget says when one is left out |
+| Screen-space reflections | in M6 instead of after 1.0, a setting (2026-12-26) | wet streets and polished floors show signs and lamps: a ray through the depth buffer, given to the materials through the input `Reflections` (DECISIONS #98); where it finds nothing the probe or the sky stays. Needs normals and motion vectors of M5. Off by default on weak GPUs |
 | Grass and vegetation | in the base | crate `pragma_renderer_vegetation`: trees in M5, grass in M6; bends in a wind input |
 | Terrain | in the base, two kinds to choose from: simple (height map) and SDF (caves, digging) | crate `pragma_renderer_terrain` in M5 after shadows; the SDF kind is a feature |
 | Shadows of terrain far away | mountains shade valleys beyond the cascades of the sun (2026-12-26) | with the terrain crate: a ray to the sun through the height map, kept in a small texture around the camera that is renewed in parts when sun or ground changed; a soft change from the cascades to it. Up close terrain casts and receives shadows in the cascades like everything else. The SDF kind uses a coarse height map there |
@@ -4137,7 +4139,7 @@ and costs a program that does not use it nothing.
 ## After 1.0
 
 The growth paths of `docs/architecture.md` §13: fully GPU-driven culling with
-multi-draw-indirect, visibility buffer / deferred, SSR and contact shadows, motion blur, bindless
+multi-draw-indirect, visibility buffer / deferred, contact shadows, motion blur, bindless
 materials, GI and volumetrics, 2D GI, ray tracing, texture streaming; variable-rate shading and
 mesh shaders — each a feature, with the `pragma_rhi` additions it needs.
 
