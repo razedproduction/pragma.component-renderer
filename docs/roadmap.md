@@ -3301,7 +3301,7 @@ its glyphs, tiles and shapes in the layers, cameras and order of M4a; M4c lights
 - [x] Pictures: sorting, blending, pixel-perfect, atlas edges, rotation and scale, over and in 3D, 2D alone. eleven scenes `sprites_*` in `pass_images`, expected on Linux and on Windows, and under the validation layer
 - [x] A 2D scene and a composition in `examples/window` (DECISIONS #37, #142); a target time for its dynamic scale. keys `6`, `7` and `P`, and `--target-ms`; both in `--frames` and in CI (#154)
 - [x] Pictures and picks of before are the same; the default 3D times do not grow. 255 files, 0 differ; times on lavapipe equal within the spread. The card has to confirm the times
-- [ ] Acceptance on the GTX 650 under Windows
+- [x] Acceptance on the GTX 650 under Windows: pictures, times, validation, the window
 
 #### M4a implementation review — 2026-12-26
 
@@ -3402,6 +3402,53 @@ new in M4a are built on both systems.
 - A draw without instances was faster on the software driver (60 in place of 75 ms for 100,000 sprites), but needs a fifth storage buffer in the vertex stage. If `sprites100k` is slow on the GTX 650: try it there? Proposal: only then.
 - Should pipelines of sprites be made ahead, as for the quality modes? Proposal: with M4b, when text and shapes add theirs.
 - Custom sprite materials are designed and not built (#153). Proposal: after M4c, which settles what a lit sprite needs.
+
+#### M4a acceptance on Windows — 2026-12-26
+
+**Accepted** by the coordinator at `8c52cd5` on the GTX 650 under Windows, at 1920 by 1080, but for the defect below; [PR 22](https://github.com/razedproduction/pragma.component-renderer/pull/22) is open.
+
+| Check | Result |
+|---|---|
+| Pictures against M3i | 538 files, 0 differ, 0 picks lost. The new sprite pictures were looked at and are right |
+| Tests | 446 passed, 0 failed, 7 ignored; samples 24 passed |
+| Synchronization validation | no message, for the window, `--only sprites` and the test `sprites` |
+| `window --frames 900 --size 1920x1080` | 884 frames, all steps, one device lost, exit code 0 |
+| `--target-ms 3` and `--target-ms 1` | met at full size (1.33 ms at 1061 by 577); at rest at 0.5 |
+| Start, 2D alone and with 3D | 69 to 73 and 195 to 200 ms for the renderer, 93 and 217 ms to the first picture |
+
+3D, medians of three runs in ms, M3i and then M4a; the CPU is equal within the spread:
+
+| Scene | `GPU passes` |
+|---|---|
+| `still` | 2.024 and 2.024 |
+| `lamps` | 4.948 and 4.944 |
+| `statues` | 18.184 and 18.182 |
+
+Sprites, medians in ms:
+
+| Scene | `GPU passes` | CPU `render()` | of it sprites |
+|---|---|---|---|
+| `sprites1k` | 1.42 | 0.15 | 0.008 |
+| `sprites10k` | 1.83 | 0.15 | 0.008 |
+| `sprites100k` | 4.45 | 0.16 | 0.009 |
+| `moving1k` | 1.42 | 0.50 | 0.29 |
+| `moving10k` | 1.84 | 3.8 | 2.96 |
+| `moving100k` | 4.4 to 17.4 between runs | 36 | 28 |
+| `instant10k` | 2.02 | 1.04 | 0.012 |
+
+- Drawing without instances is not needed: `sprites100k` is fast on the card.
+- A moving sprite costs 0.28 microseconds there, three times what it does on the machine of the review above. M4b begins with that.
+- At a scale of 0.5 the room took 1.85 ms, at full size 1.55: the upscaler costs about as much as the scene saves. It matters only in scenes as cheap as this one, and the docs of the dynamic scale say so.
+- The memory of the process is unknown on Windows, and `start` says that.
+
+**Fixed after it.** A pixel-perfect picture larger than a texture may be made every `render()` fail with `LimitExceeded`: one wrong value stopped all views. Such a camera is left out with a
+warning now, as others that see nothing. Read in the code by the coordinator, and tried then:
+
+- A luminance that is negative or not finite was taken as it was: such a layer is left out with a warning now. So is a camera with a background that is not finite.
+- A color above 65504 did not become infinite in the record, because the shader unpacks half floats by hand and makes 65536 of it. It could in scene color, as could a color times the luminance:
+  that is limited to 65504 now, and the background too. lavapipe rounds toward zero there and hides a missing limit; the sum of blended sprites is not limited, as nowhere in 3D.
+- The parallel sort of more than 8,192 new sprites had no test. It has one now, with 1, 2 and 4 workers against a plain sort, and it was right.
+- `window --target-ms` says "scale:" once.
 
 #### M4a acceptance on the GTX 650: commands
 
