@@ -23,6 +23,15 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   - `Shape`: circle, ring, rounded rectangle, line, arc, pie and triangle, with border and soft edge, smooth at every scale.
   - `Renderer::prewarm` makes the pipelines of sprites and all of these ahead of time.
   - [Numbers](docs/roadmap.md#m4b--tile-maps-text-and-shapes). `window` shows them with the key `8`.
+- **Light in 2D** (decisions #162 to #168). A program without 2D lights keeps its pictures and picks byte for byte.
+  - `Light2d::{Global, Directional, Point, Spot}` with `spawn_light_2d`, `update_light_2d` and `despawn_light_2d`: hundreds in a view, at most 64 for a tile of it by default (`Light2dSettings`). They light every world layer in views of 2D
+    cameras that shares one of their `light_layers`; as soon as there is one for a layer, the layer is black where none reaches.
+  - `Sprite::{normal_map, emission, emission_map, unlit}` for sprites, 9-slices and tile maps; text and shapes are lit flat and have emission. `Additive` and `Multiply` stay as they are.
+  - `LayerDesc::scene_lights`: world sprites in 3D views in the light of the sun, the sky and the lamps of the 3D scene.
+  - Pixel-perfect pictures have one light for each of their pixels.
+  - `Scene2d::with_prewarmed_lights` for the pipelines ahead of time.
+  - `window` shows it with the keys `9` and `0`. [Numbers](docs/roadmap.md#m4c--light-in-2d).
+- For extensions: `pragma_renderer_core::clusters`, the assignment of lights to clusters, and in it `SceneLights`, the lights of 3D views for features that ask; `ExtractContext::table`.
 - For extensions: `BindLayouts::draw_data` and `PassContext::draw_data_bind_group`, a group 3 without the resident objects, for shaders that need the storage buffers themselves; `PrepareContext::register_pipeline`, for a format that is known only in a frame.
 - Many moving sprites take less time (decision #155): 15 % less for 1,000, 30 % for 10,000, 40 to 57 % for 100,000. For extensions: `ResidentBuffer::parts` and `PrepareContext::places`, to work on resident data from many tasks.
 - `window`: a world of sprites and a composition by key, and `--target-ms` for the dynamic scale (decision #154).
@@ -134,6 +143,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Fixed
 
+- After a lost device sprites were not drawn any more if a tile map, a 9-slice, a text or a shape had been there before and was gone.
 - Surfaces whose format does not encode sRGB showed 3D views too dark: the output pass encodes for them now, as the UI did.
 - Colors for the display overflowed from EV100 15.7 on, and highlights in sunlight were cut at 65,504 nits.
 

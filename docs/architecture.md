@@ -568,7 +568,7 @@ draw stream (and the capture hash) does not depend on occlusion results.
 
 ## 7. 2D (`pragma_renderer_2d`; M4)
 
-Built in M4a and M4b (DECISIONS #144 to #161), the feature `Scene2d`:
+Built in M4a to M4c (DECISIONS #144 to #168), the feature `Scene2d`:
 
 - **Sprites**: textured quads (position, rotation, scale, pivot, rectangle in texels, color, layer, z) from
   persistent objects or an immediate per-frame list; both share one order. They lie in the xy plane of a
@@ -601,29 +601,26 @@ Built in M4a and M4b (DECISIONS #144 to #161), the feature `Scene2d`:
 
 Still to come:
 
-- **Light** (M4c, DECISIONS #24): 2D lights light 2D views; in a 3D view a world sprite may be lit per
-  vertex by the 3D clusters. Until then world sprites are unlit.
 - **Sprite materials** (DECISIONS #153): a run already ends where the pipeline changes.
 
-### 7.1 2D lighting (M4, DECISIONS #24)
+### 7.1 2D lighting (M4c, DECISIONS #24, #162 to #168)
 
-- **Lights**: global (ambient), point, spot (cone) and directional, all dynamic through
-  `SceneCommands` like 3D lights. Intensities are relative (a multiplier), not physical units:
-  2D games author colors directly, and automatic exposure is off by default for 2D views
-  (DECISIONS #22 applies to 3D).
-- **Tiled forward shading**: the screen is split into tiles; a compute pass assigns lights to
-  tiles (the 3D cluster assignment of §6.3 without depth slices), and the sprite shader loops
-  over its tile's lights (influence radius from the same cutoff rule as 3D, DECISIONS #46).
-  Hundreds of lights per frame are the normal case, and **alpha-blended
-  sprites are lit exactly like opaque ones** — the reason a deferred 2D light buffer was not
-  chosen.
-- **Sprite materials**: an optional normal map (and emission); lights have a height above the
-  sprite plane, so normal maps give relief. A per-sprite *unlit* flag, and **light layers**: each
-  sorting layer chooses which light masks affect it (UI, particles and effects stay unlit).
-- **Pixel art**: in pixel-perfect mode lighting is quantized to scene pixels, so gradients do not
-  break the style.
-- Emissive sprites glow through bloom (§8) but do not light their neighbours (that is 2D GI,
-  below).
+- **Lights**: `Light2d::{Global, Directional, Point, Spot}`, through `SceneCommands` like 3D lights. Intensities are
+  relative, not physical units: in a light of 1 a surface shows its color as it is. Lamps have a height above the
+  plane, so normal maps give relief.
+- **Tiled forward shading**: the clusters of 3D (`pragma_renderer_core::clusters`, §6.3) with one slice assign the lamps
+  to the tiles of a view on the CPU. The pixel shader goes through the lamps of its tile. Blended sprites are lit
+  like opaque ones.
+- **When a layer is lit**: when there is a light that the camera has and that is for the layer (`light_layers` on both). Else
+  it is drawn by the shaders without light, unchanged. Overlay layers never are lit.
+- **What light does**: sprites, 9-slices and tile maps have a normal map, emission and an emission map; text and shapes are
+  flat. `Additive` and `Multiply` and what is `unlit` stay as they are.
+- **In 3D views** a world layer with `scene_lights` gets the sun, the sky and the lamps of the 3D scene per pixel,
+  diffuse, on the side that is seen. `Scene3d` publishes them in view space as `SceneLights` when somebody asks.
+- **Data**: a header, the lights and the lists lie in the ring that the shaders read already; no further storage buffer.
+- **Pixel art**: in pixel-perfect mode a pixel of the picture has one light, and lamps move by whole pixels.
+- **Room for shadows** (§7.2): each lamp has a free number, and one function says how much of a light arrives.
+- Emissive sprites do not light their neighbours (that is 2D GI, below); they glow through bloom (§8) once that exists.
 
 ### 7.2 2D shadows (M5, DECISIONS #25)
 

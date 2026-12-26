@@ -357,6 +357,13 @@ What a feature of your own meets when sprites are there (DECISIONS #149, #152):
 - `Assets::missing_texture()` is what to draw when a texture has failed or gone.
 - The place in the list of features is the order inside of a stage: `Scene3d`, `Scene2d`, `SelectionOutline`, `DebugLines`, `UiRenderer`.
 
+### The lights of the 3D scene in your own shaders
+
+`Scene3d` hands out what lights a 3D view, in view space and with its lists of lamps for each cluster, when a feature asks: call
+`SceneLights::ask` on the one in `ExtractContext::table` in every `extract`, and read `SceneLights::of(view)` in `prepare`, after
+`Scene3d` in the list of features. It is `None` in a program without `Scene3d`. The sprites of a layer with `scene_lights` do it this way.
+For lights of your own, `pragma_renderer_core::clusters` does the assignment: `Grid::fit`, then `Lists::assign`.
+
 ## Scene data
 
 Features after `Scene3d` read in `prepare`, and all passes with `PassContext::data`:

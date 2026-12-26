@@ -18,7 +18,7 @@ mod stage;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use pragma_renderer::core::{
-    FrameReport, ImageData, ImageFormat, LinearRgba, RenderLayers, RenderResolution,
+    FrameReport, ImageData, ImageFormat, LinearRgba, RenderFeature, RenderLayers, RenderResolution,
     RenderSettings, RenderWarning, SceneCommands, SpatialFrame, TextureId, Tonemapping,
 };
 use pragma_renderer::d2::{
@@ -28,8 +28,8 @@ use pragma_renderer::d2::{
     SpriteTransform, TexelRect, Text, Tile, TileMap, TileSet, Tiles,
 };
 use pragma_renderer::d3::{
-    Background, Camera, DirectionalLight, Environment, Exposure, Light, PointLight,
-    Scene3dCommands, Sky, SpotLight,
+    Background, Camera, DirectionalLight, Environment, Exposure, Light, PointLight, QualityStates,
+    Scene3d, Scene3dCommands, Sky, SpotLight,
 };
 use pragma_renderer::pragma_math::{DQuat, DVec2, DVec3, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -907,12 +907,18 @@ fn world_sprites_take_the_light_of_the_scene() {
     }
 }
 
-/// The clusters are those of the scene's own pixels: many lamps on a sprite look alike at full and half size.
+/// Sprites have all pixels of the view also where the 3D scene has fewer, and find the same lamps.
 #[test]
 fn lamps_of_the_scene_are_found_at_any_scale() {
     for adapter in adapters() {
         let pictures = [1.0, 0.5].map(|scale| {
-            let mut stage = Stage::solid(&adapter);
+            let pool = ThreadPool::new(PoolConfig::default().with_workers(2)).unwrap();
+            let executor = Executor::new(&pool, AsyncConfig::default()).unwrap();
+            let features: Vec<Box<dyn RenderFeature>> = vec![
+                Box::new(Scene3d::new().with_executor(&executor)),
+                Box::new(Scene2d::new().unwrap()),
+            ];
+            let mut stage = Stage::with(&adapter, 2, features);
             let mut settings = RenderSettings::default();
             settings.set(if scale < 1.0 {
                 RenderResolution::Scale(scale)
@@ -959,8 +965,20 @@ fn lamps_of_the_scene_are_found_at_any_scale() {
                 }
                 let _ = c.spawn_sprite(Sprite::new(None, Vec2::splat(40.0)));
             });
-            let _ = stage.any_frame();
-            stage.frame();
+            // Until the pipelines for the other size are there.
+            let size = if scale < 1.0 { SIDE / 2 } else { SIDE };
+            let start = std::time::Instant::now();
+            loop {
+                stage.frame();
+                let states = stage.renderer.frame_data::<QualityStates>().unwrap();
+                if states
+                    .cameras()
+                    .all(|(_, drawn)| drawn.scene_size == (size, size))
+                {
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 60, "{states:?}");
+            }
             stage.picture()
         });
         let [Some(full), Some(half)] = pictures else {

@@ -575,7 +575,8 @@ pub(super) fn write_scene(
     }
     let [towards, sun] = lights.sun;
     let [zenith, ground] = lights.sky;
-    let (width, height) = view.scene_size();
+    // Not of the scene, which may have fewer: sprites come after it is at full size.
+    let (width, height) = view.extent();
     let tiles = |n: u32, pixels: u32| n as f32 / pixels.max(1) as f32;
     let [columns, lines, _] = lights.grid;
     let slicing = lights.slicing;
