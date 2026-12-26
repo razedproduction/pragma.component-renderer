@@ -14,7 +14,7 @@ use pragma_renderer::post::Upscale;
 use pragma_renderer::pragma_math::DVec2;
 
 use crate::budget::Budget;
-use crate::{Res, Setup, kinds, sprites};
+use crate::{Res, Setup, kinds, lit, sprites};
 
 /// A number of sprites, all in view, and what they do.
 pub struct Flat {
@@ -24,6 +24,8 @@ pub struct Flat {
     moving: bool,
     /// Pushed anew in every frame, unchanged, instead of being spawned once.
     immediate: bool,
+    /// Lamps with normal maps; none without.
+    lamps: u32,
 }
 
 const fn flat(name: &'static str, count: u32, moving: bool) -> Flat {
@@ -32,10 +34,19 @@ const fn flat(name: &'static str, count: u32, moving: bool) -> Flat {
         count,
         moving,
         immediate: false,
+        lamps: 0,
     }
 }
 
-pub const FLATS: [Flat; 7] = [
+/// 10,000 sprites with relief and these lamps.
+const fn lit(name: &'static str, lamps: u32) -> Flat {
+    Flat {
+        lamps,
+        ..flat(name, 10_000, false)
+    }
+}
+
+pub const FLATS: [Flat; 9] = [
     flat("sprites1k", 1_000, false),
     flat("sprites10k", 10_000, false),
     flat("sprites100k", 100_000, false),
@@ -46,6 +57,8 @@ pub const FLATS: [Flat; 7] = [
         immediate: true,
         ..flat("instant10k", 10_000, false)
     },
+    lit("lamps4", 4),
+    lit("lamps400", 400),
 ];
 
 /// Tile maps, text and shapes: what is in the picture and what happens to it.
@@ -60,6 +73,8 @@ enum What {
     Map {
         scrolls: bool,
         changes: u32,
+        /// As for sprites.
+        lamps: u32,
     },
     /// Letters, with an outline or without.
     Text {
@@ -73,12 +88,13 @@ const fn mix(name: &'static str, what: What) -> Mix {
     Mix { name, what }
 }
 
-pub const MIXES: [Mix; 7] = [
+pub const MIXES: [Mix; 9] = [
     mix(
         "tilemap",
         What::Map {
             scrolls: false,
             changes: 0,
+            lamps: 0,
         },
     ),
     mix(
@@ -86,6 +102,7 @@ pub const MIXES: [Mix; 7] = [
         What::Map {
             scrolls: true,
             changes: 0,
+            lamps: 0,
         },
     ),
     mix(
@@ -93,6 +110,23 @@ pub const MIXES: [Mix; 7] = [
         What::Map {
             scrolls: true,
             changes: 100,
+            lamps: 0,
+        },
+    ),
+    mix(
+        "tilelamps4",
+        What::Map {
+            scrolls: false,
+            changes: 0,
+            lamps: 4,
+        },
+    ),
+    mix(
+        "tilelamps400",
+        What::Map {
+            scrolls: false,
+            changes: 0,
+            lamps: 400,
         },
     ),
     mix(
@@ -124,8 +158,13 @@ impl Mix {
         let mut commands = renderer.commands();
         let mut map = None;
         match self.what {
-            What::Map { .. } => {
-                let (camera, below) = kinds::large_map(&mut commands, target, 4096)?;
+            What::Map { lamps, .. } => {
+                let mut relief = None;
+                if lamps > 0 {
+                    lit::spread(&mut commands, lamps, 67.5);
+                    relief = Some(commands.add_texture(lit::tile_relief()?));
+                }
+                let (camera, below) = kinds::large_map(&mut commands, target, 4096, relief)?;
                 map = Some((camera, commands.spawn_camera_2d(camera), below));
             }
             What::Text { letters, outline } => {
@@ -141,8 +180,12 @@ impl Mix {
         let mut input = FrameInput::fixed(0, 1.0 / 60.0);
         for frame in 0..Budget::total(&setup.adapter) {
             let mut commands: SceneCommands = renderer.commands();
-            if let (What::Map { scrolls, changes }, Some((mut camera, view, below))) =
-                (self.what, map)
+            if let (
+                What::Map {
+                    scrolls, changes, ..
+                },
+                Some((mut camera, view, below)),
+            ) = (self.what, map)
             {
                 if scrolls {
                     let t = frame as f64;
@@ -182,7 +225,14 @@ impl Flat {
         let count = setup.objects.unwrap_or(self.count);
         let crowd = sprites::crowd(&mut commands, target, count)?;
         let (mut ids, mut list) = (Vec::new(), Vec::new());
-        for (sprite, transform) in crowd {
+        let mut relief = None;
+        if self.lamps > 0 {
+            relief = Some(lit::crowd_relief(&mut commands)?);
+            let columns = (f64::from(count) * 16.0 / 9.0).sqrt().ceil();
+            lit::spread(&mut commands, self.lamps, columns * 9.0 / 16.0);
+        }
+        for (mut sprite, transform) in crowd {
+            sprite.normal_map = relief;
             if self.immediate {
                 list.push(sprite);
             } else {

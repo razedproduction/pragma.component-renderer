@@ -59,6 +59,8 @@
 //! - `sprites1k`, `sprites10k`, `sprites100k`: as many sprites that stay, all in view.
 //! - `moving1k`, `moving10k`, `moving100k`: the same, all of them move in every frame.
 //! - `instant10k`: 10,000 sprites that the program gives anew in every frame, unchanged.
+//! - `lamps4`, `lamps400`: the 10,000 sprites with a normal map in the light of as many lamps;
+//!   `tilelamps4`, `tilelamps400`: `tilemap` in the same way.
 //! - `tilemap`: two maps of 4096 by 4096 tiles over each other, 120 by 67 tiles in view; `scrolling`: the
 //!   camera moves over them; `digging`: and 100 tiles change in every frame.
 //! - `text8k`, `outlined8k`: 7,680 glyphs of distances in 192 texts, without and with an outline.
@@ -92,6 +94,8 @@ mod flats;
 mod kinds;
 #[path = "support/lamps.rs"]
 mod lamps;
+#[path = "support/lit.rs"]
+mod lit;
 #[path = "support/models/mod.rs"]
 mod models;
 #[path = "support/parade.rs"]
