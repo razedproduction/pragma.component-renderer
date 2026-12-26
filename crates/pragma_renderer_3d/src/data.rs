@@ -35,7 +35,7 @@ use crate::visibility::Run;
 ///
 /// ```
 /// // The layouts this program knows.
-/// assert_eq!(pragma_renderer_3d::SCENE_DATA_VERSION, 3);
+/// assert_eq!(pragma_renderer_3d::SCENE_DATA_VERSION, 4);
 /// ```
 pub const SCENE_DATA_VERSION: u32 = 4;
 
