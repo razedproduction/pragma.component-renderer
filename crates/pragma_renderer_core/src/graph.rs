@@ -1674,6 +1674,7 @@ pub(crate) struct RingBindings {
     pub(crate) view_group: BindGroup,
     pub(crate) draw_group: BindGroup,
     pub(crate) instance_group: BindGroup,
+    pub(crate) data_group: BindGroup,
 }
 
 /// What a pass closure sees while recording: the physical resources of its graph handles, its
@@ -1801,6 +1802,14 @@ impl PassContext<'_> {
     #[must_use]
     pub const fn draw_bind_group(&self) -> BindGroup {
         self.ring.draw_group
+    }
+
+    /// Group 3 without the resident objects, for pipelines with
+    /// [`BindLayouts::draw_data`](crate::BindLayouts::draw_data); bound as
+    /// [`draw_bind_group`](Self::draw_bind_group) is.
+    #[must_use]
+    pub const fn draw_data_bind_group(&self) -> BindGroup {
+        self.ring.data_group
     }
 
     /// Group 3 over the whole ring, bound with the dynamic offset 0: draws find their objects by

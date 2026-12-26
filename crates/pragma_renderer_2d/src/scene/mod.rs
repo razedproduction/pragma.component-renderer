@@ -930,17 +930,19 @@ fn record(
         let Some(pipeline) = (if ids { draw.ids } else { Some(draw.pipeline) }) else {
             continue;
         };
-        let Some(group) = (if draw.details {
-            view.details
+        // Kinds with details bind no objects of the 3D scene: a stage may have four storage buffers.
+        let (group, data) = if draw.details {
+            (view.details, ctx.draw_data_bind_group())
         } else {
-            Some(records)
-        }) else {
+            (Some(records), ctx.draw_bind_group())
+        };
+        let Some(group) = group else {
             continue;
         };
         state.pipeline(rp, pipeline);
         state.bind_group(rp, 1, group, &[]);
         state.bind_group(rp, 2, draw.image, &[]);
-        state.bind_group(rp, 3, ctx.draw_bind_group(), &[draw.params]);
+        state.bind_group(rp, 3, data, &[draw.params]);
         rp.draw(0..4, draw.first..draw.first.saturating_add(draw.count));
     }
     Ok(())

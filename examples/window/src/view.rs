@@ -30,6 +30,8 @@ pub enum Kind {
     Place(Place),
     /// Sprites alone.
     Flat,
+    /// A tile map with a panel, text and shapes over it.
+    Level,
     /// Sprites in and over the scene at noon.
     Both,
 }
@@ -39,7 +41,7 @@ impl Kind {
     fn place(self) -> Option<Place> {
         match self {
             Self::Place(place) => Some(place),
-            Self::Flat => None,
+            Self::Flat | Self::Level => None,
             Self::Both => Some(Place::Noon),
         }
     }
@@ -49,6 +51,7 @@ impl Kind {
         match self {
             Self::Place(place) => place.name(),
             Self::Flat => "sprites",
+            Self::Level => "tile map",
             Self::Both => "noon with sprites",
         }
     }
@@ -228,7 +231,7 @@ impl View {
             self.clear()?;
         }
         if let Some(flat) = &mut self.flat
-            && look.kind == Kind::Flat
+            && look.kind.place().is_none()
             && look.fit != self.look.fit
         {
             let mut commands = self.renderer.commands();
@@ -283,7 +286,7 @@ impl View {
     /// Whether the last frame had the tier and samples that were asked for: their pipelines take a
     /// moment the first time.
     pub fn settled(&self) -> bool {
-        if self.look.kind == Kind::Flat {
+        if self.look.kind.place().is_none() {
             return true;
         }
         self.renderer
@@ -294,7 +297,7 @@ impl View {
 
     /// The pixels of the 3D scene in the last frame.
     pub fn scene_size(&self) -> (u32, u32) {
-        if self.look.kind == Kind::Flat {
+        if self.look.kind.place().is_none() {
             return self.size();
         }
         self.renderer
@@ -371,8 +374,11 @@ impl View {
                             ..Camera::new(target)
                         },
                     );
-                    let field = Flat::field(&mut commands, target, self.textures, self.look.fit)?;
-                    none.insert(field)
+                    let make = match self.look.kind {
+                        Kind::Level => Flat::level,
+                        _ => Flat::field,
+                    };
+                    none.insert(make(&mut commands, target, self.textures, self.look.fit)?)
                 }
             };
             flat.step(&mut commands, self.time);

@@ -2857,6 +2857,7 @@ impl Renderer {
             view_group: ring_slot.view_group,
             draw_group: ring_slot.draw_group,
             instance_group: ring_slot.instance_group,
+            data_group: ring_slot.data_group,
         };
         let resources = &mut compiled.resources;
         if resources.is_empty() {

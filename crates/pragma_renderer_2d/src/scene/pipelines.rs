@@ -198,12 +198,17 @@ impl Pipelines {
             })
         };
         let [sprites_layout, kinds_layout, maps_layout] = [
-            ("sprites", records_layout, image_layout),
-            ("sprite kinds", details_layout, image_layout),
-            ("tile maps", details_layout, tiles_layout),
+            ("sprites", records_layout, image_layout, layouts.draw),
+            (
+                "sprite kinds",
+                details_layout,
+                image_layout,
+                layouts.draw_data,
+            ),
+            ("tile maps", details_layout, tiles_layout, layouts.draw_data),
         ]
-        .map(|(label, records, image)| {
-            pipeline_layout(label, &[layouts.view, records, image, layouts.draw])
+        .map(|(label, records, image, draw)| {
+            pipeline_layout(label, &[layouts.view, records, image, draw])
         });
         let (sprites_layout, kinds_layout, maps_layout) =
             (sprites_layout?, kinds_layout?, maps_layout?);

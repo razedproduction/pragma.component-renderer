@@ -42,6 +42,11 @@ pub struct BindLayouts {
     /// Group 3, read-only storage (DECISIONS.md #74): binding 0, the ring with a dynamic offset;
     /// 1, the resident objects; 2, the ring from its start.
     pub draw: BindGroupLayout,
+    /// Group 3 without the resident objects, for shaders that have none and need the two storage buffers
+    /// that a stage has left then (DECISIONS.md #156): binding 0, the ring with a dynamic offset; 2, the
+    /// ring from its start. Its group is
+    /// [`PassContext::draw_data_bind_group`](crate::PassContext::draw_data_bind_group).
+    pub draw_data: BindGroupLayout,
 }
 
 impl BindLayouts {
@@ -58,19 +63,28 @@ impl BindLayouts {
                 },
             }],
         })?;
+        let storage = |binding| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: binding == 0,
+                min_binding_size: None,
+            },
+        };
         let draw = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("pragma draw (group 3)"),
-            entries: &[0, 1, 2].map(|binding| BindGroupLayoutEntry {
-                binding,
-                visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: binding == 0,
-                    min_binding_size: None,
-                },
-            }),
+            entries: &[0, 1, 2].map(storage),
         })?;
-        Ok(Self { view, draw })
+        let draw_data = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("pragma draw data (group 3)"),
+            entries: &[0, 2].map(storage),
+        })?;
+        Ok(Self {
+            view,
+            draw,
+            draw_data,
+        })
     }
 }
 
@@ -282,6 +296,7 @@ pub(crate) struct RingSlot {
     pub(crate) view_group: BindGroup,
     pub(crate) draw_group: BindGroup,
     pub(crate) instance_group: BindGroup,
+    pub(crate) data_group: BindGroup,
     /// The object buffer that the draw groups name.
     objects: Buffer,
 }
@@ -307,13 +322,14 @@ impl RingSlot {
         })?;
         let groups = Self::groups(device, layouts, buffer, objects, capacity);
         match groups {
-            Ok([view_group, draw_group, instance_group]) => Ok(Self {
+            Ok([view_group, draw_group, instance_group, data_group]) => Ok(Self {
                 resident: Vec::new(),
                 buffer,
                 capacity,
                 view_group,
                 draw_group,
                 instance_group,
+                data_group,
                 objects,
             }),
             Err(err) => {
@@ -363,14 +379,14 @@ impl RingSlot {
         Ok(uploaded)
     }
 
-    /// The groups of the view, of a draw's window and of the whole ring.
+    /// The groups of the view, of a draw's window, of the whole ring, and of a window without objects.
     fn groups(
         device: &mut Device,
         layouts: &BindLayouts,
         buffer: Buffer,
         objects: Buffer,
         capacity: u64,
-    ) -> Result<[BindGroup; 3], RenderError> {
+    ) -> Result<[BindGroup; 4], RenderError> {
         let entry = |binding, buffer, size| BindGroupEntry {
             binding,
             resource: BindingResource::Buffer(BufferBinding {
@@ -380,18 +396,22 @@ impl RingSlot {
             }),
         };
         let whole = capacity.min(device.limits().max_storage_buffer_binding_size);
-        let mut made = smallvec::SmallVec::<[BindGroup; 3]>::new();
+        let mut made = smallvec::SmallVec::<[BindGroup; 4]>::new();
         for (label, layout, size) in [
             ("pragma view", layouts.view, VIEW_UNIFORM_SIZE),
             ("pragma draw", layouts.draw, DRAW_WINDOW),
             ("pragma instances", layouts.draw, whole),
+            ("pragma draw data", layouts.draw_data, DRAW_WINDOW),
         ] {
-            let entries = [
-                entry(0, buffer, NonZeroU64::new(size)),
-                entry(1, objects, None),
-                entry(2, buffer, NonZeroU64::new(whole)),
-            ];
-            let used = if layout == layouts.view { 1 } else { 3 };
+            let first = entry(0, buffer, NonZeroU64::new(size));
+            let table = entry(2, buffer, NonZeroU64::new(whole));
+            let (entries, used) = if layout == layouts.view {
+                ([first, table, table], 1)
+            } else if layout == layouts.draw {
+                ([first, entry(1, objects, None), table], 3)
+            } else {
+                ([first, table, table], 2)
+            };
             let group = device.create_bind_group(
                 layout,
                 &BindGroupDescriptor {
@@ -423,12 +443,13 @@ impl RingSlot {
         if self.objects == objects {
             return Ok(());
         }
-        let [view, draw, instances] =
+        let [view, draw, instances, data] =
             Self::groups(device, layouts, self.buffer, objects, self.capacity)?;
         for (group, new) in [
             (&mut self.view_group, view),
             (&mut self.draw_group, draw),
             (&mut self.instance_group, instances),
+            (&mut self.data_group, data),
         ] {
             let _ = device.destroy_bind_group(std::mem::replace(group, new));
         }
@@ -441,6 +462,7 @@ impl RingSlot {
         let _ = device.destroy_bind_group(self.view_group);
         let _ = device.destroy_bind_group(self.draw_group);
         let _ = device.destroy_bind_group(self.instance_group);
+        let _ = device.destroy_bind_group(self.data_group);
         let _ = device.destroy_buffer(self.buffer);
     }
 

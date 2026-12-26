@@ -109,6 +109,17 @@ impl Script {
                 ..plain
             }),
             Step::Look(Look {
+                kind: Kind::Level,
+                fit: Some(PixelFit::Letterbox),
+                ..plain
+            }),
+            Step::LoseDevice,
+            Step::Look(Look {
+                kind: Kind::Level,
+                fit: None,
+                ..plain
+            }),
+            Step::Look(Look {
                 kind: Kind::Both,
                 ..plain
             }),
@@ -164,7 +175,10 @@ impl Script {
         let done = match step {
             Some(Step::Minimize) => time > AWAY && self.was_minimized,
             _ => {
-                let recovered = step != Some(Step::LoseDevice) || self.recovered == 1;
+                // One new device for each that was lost so far.
+                let so_far = self.steps.iter().take(self.now.map_or(0, |now| now + 1));
+                let lost = so_far.filter(|step| **step == Step::LoseDevice).count();
+                let recovered = usize::try_from(self.recovered) == Ok(lost);
                 // The picture is as large as the window, which has another size than before. That need not
                 // be the one that was asked for: the display may be too small.
                 let resized = !matches!(step, Some(Step::Resize(..))) || window != self.size;
