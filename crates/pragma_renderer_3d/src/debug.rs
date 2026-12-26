@@ -2,16 +2,16 @@
 
 use pragma_math::{DVec3, Quat, Vec3, scalar};
 use pragma_renderer_core::pragma_rhi::{
-    BindGroup, BindGroupDescriptor, BindGroupLayoutDescriptor, BlendState, ColorTargetState,
-    ColorWrites, CompareFunction, DepthStencilState, FragmentState, MultisampleState,
-    PipelineLayoutDescriptor, PrimitiveState, PrimitiveTopology, RenderPipeline,
-    RenderPipelineDescriptor, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState,
-    VertexStepMode,
+    BindGroup, BindGroupDescriptor, BindGroupLayoutDescriptor, ColorTargetState, ColorWrites,
+    CompareFunction, DepthStencilState, FragmentState, MultisampleState, PipelineLayoutDescriptor,
+    PrimitiveState, PrimitiveTopology, RenderPipeline, RenderPipelineDescriptor, VertexAttribute,
+    VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
 };
 use pragma_renderer_core::{
-    ByteWriter, ColorLoad, Criticality, DepthLoad, ExtractContext, InitContext, LinearRgba,
-    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RingUse, SCENE_COLOR_FORMAT,
-    SCENE_DEPTH_FORMAT, SceneColor, SceneCommands, SceneDepth, ViewDesc, ViewIndex,
+    ByteWriter, ColorLoad, Criticality, DISPLAY_BLEND, DepthLoad, ExtractContext, InitContext,
+    LinearRgba, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RingUse,
+    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SceneColor, SceneCommands, SceneDepth, ViewDesc,
+    ViewIndex,
 };
 
 /// An infinite grid on a horizontal plane, drawn per pixel with distance fade: the editor's
@@ -291,7 +291,7 @@ impl DebugLines {
 fn blend_target() -> ColorTargetState {
     ColorTargetState {
         format: SCENE_COLOR_FORMAT,
-        blend: Some(BlendState::ALPHA_BLENDING),
+        blend: Some(DISPLAY_BLEND),
         write_mask: ColorWrites::ALL,
     }
 }

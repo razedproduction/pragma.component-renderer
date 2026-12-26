@@ -451,6 +451,7 @@ fn debug<T>(
                 dst_factor: BlendFactor::One,
                 operation: BlendOperation::Add,
             },
+            // Shown as given (DECISIONS.md #113).
             alpha: BlendComponent::REPLACE,
         });
     }

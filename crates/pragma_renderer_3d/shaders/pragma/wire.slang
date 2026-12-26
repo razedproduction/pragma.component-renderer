@@ -30,5 +30,5 @@ float4 wire(VertexOut i) : SV_Target0
 {
     float3 d = i.bary / max(fwidth(i.bary), 1e-6);
     float edge = 1.0 - smoothstep(0.25, 1.25, min(d.x, min(d.y, d.z)));
-    return float4(display_referred(float3(edge)), 1.0);
+    return display_color(float3(edge));
 }

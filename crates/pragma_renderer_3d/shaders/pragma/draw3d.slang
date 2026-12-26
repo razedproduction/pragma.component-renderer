@@ -362,7 +362,7 @@ public struct Material
 {
     /// The material's color times its texture.
     public float4 base_color;
-    /// In nits.
+    /// In scene units: `load_material` has multiplied it by the pre-exposure.
     public float3 emissive;
     public float metallic;
     /// Perceptual roughness.

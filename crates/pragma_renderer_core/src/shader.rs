@@ -609,7 +609,12 @@ mod tests {
         dependencies.sort_unstable();
         assert_eq!(
             dependencies,
-            ["pragma::fullscreen", "pragma::output", "pragma::view"]
+            [
+                "pragma::color",
+                "pragma::fullscreen",
+                "pragma::output",
+                "pragma::view"
+            ]
         );
         assert_eq!(library.dependencies("pragma::view").count(), 0);
     }

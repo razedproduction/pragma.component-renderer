@@ -18,12 +18,17 @@ public struct View
     public float time;
     /// Seconds since the previous frame.
     public float delta;
-    /// Scene luminance (nits) to display value.
+    /// Scene color to display value: what is left of the camera's exposure after `pre_exposure`,
+    /// from 1 up to 2.
     public float exposure;
     /// FrameInput's frame index (low 32 bits).
     public uint frame;
     /// Where the view's table of cells starts in group 3 (`pragma.draw3d` reads it).
     public uint cell_table;
+    /// Nits to scene color, a power of two (DECISIONS.md #111). All light that the renderer's modules
+    /// give is multiplied by it already: that of the scene, of lamps, of materials and of the lighting
+    /// inputs. Multiply a constant in nits, or light of your own from the CPU.
+    public float pre_exposure;
 };
 
 [[vk::binding(0, 0)]] public ConstantBuffer<View> view;
@@ -42,7 +47,16 @@ public float3 view_ray(float2 ndc)
 }
 
 /// Scene color that is shown as `rgb` whatever the exposure: undoes what the output pass applies.
+/// The tone curve of the view still changes it, unless the alpha of the texel is 0: `display_color`.
 public float3 display_referred(float3 rgb)
 {
     return rgb / max(view.exposure, 1e-20);
+}
+
+/// A whole texel of scene color that is shown as `rgb`, whatever the exposure and the tone curve. The
+/// alpha of scene color is how much of a texel is light of the scene (DECISIONS.md #113). To blend it
+/// over the scene, write its color with the opacity as alpha, and draw with `DISPLAY_BLEND`.
+public float4 display_color(float3 rgb)
+{
+    return float4(display_referred(rgb), 0.0);
 }

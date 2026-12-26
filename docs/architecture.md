@@ -29,7 +29,7 @@ pragma_renderer_ecs       optional bridge: ECS components → scene commands    
 pragma_renderer           facade: features `3d`, `2d`, `post`, `vfx`           <- this repository
   ├─ pragma_renderer_3d   scenes, views, culling, clustered forward+, PBR, shadows
   ├─ pragma_renderer_2d   sprites, batching, layers, 2D cameras
-  ├─ pragma_renderer_post HDR resolve, tonemapping, anti-aliasing, bloom
+  ├─ pragma_renderer_post anti-aliasing, bloom
   ├─ pragma_renderer_vfx  particles, trails, distortion
   └─ pragma_renderer_core render graph, features, frame loop, GPU data, shaders, pipelines, assets
 pragma_rhi (1.x)          devices, resources, pipelines, command recording on the frame graph
@@ -51,7 +51,7 @@ optional `pragma_renderer_ecs` bridge (M7) is the only crate that depends on `pr
 | 0 | `pragma_renderer_core` | `Renderer`, render graph, `RenderFeature`, blackboard, frame loop, transient pool, GPU data (uniform rings, mesh pool, allocators), shader library, pipeline cache, assets and asset commands, settings, profiling hooks (scope sink, counters), recording and replay, debug views |
 | 1 | `pragma_renderer_3d` | scene, views and cameras, visibility, batching, occlusion culling, depth prepass and motion vectors, clustered lighting, PBR materials, shadows, sky and IBL, fog, reflection probes, SSAO, skinning and morph targets, LOD, impostors and instance groups, clustered decals, debug lines |
 | 1 | `pragma_renderer_2d` | sprites, atlases, batching, sorting layers, 2D cameras, text quads, 2D lighting and shadows, the UI path (triangles + scissor, 9-slice, MSDF text) |
-| 1 | `pragma_renderer_post` | HDR scene color resolve, exposure and tonemapping, FXAA, temporal AA and upscaling (TAAU), bloom, the spatial upscaler, color grading and screen effects |
+| 1 | `pragma_renderer_post` | FXAA, temporal AA and upscaling (TAAU), bloom, the spatial upscaler, color grading and screen effects |
 | 1 | `pragma_renderer_vfx` | effect assets, GPU and engine-simulated particles, ribbons and trails, distortion |
 | 2 | `pragma_renderer` | facade: re-exports, prelude, features |
 | 3 | `pragma_renderer_ecs` | the `pragma_ecs` bridge (M7) |
@@ -498,7 +498,14 @@ Emissive materials glow but light nothing around them.
 ### 6.8 Fog (M3 height fog, M5 aerial perspective; DECISIONS #38)
 
 Exponential height fog (density, height falloff, color, start distance) evaluated analytically in
-the forward pass — opaque, transparent, world sprites and particles alike — and on the sky. With
+the forward pass — opaque, transparent, world sprites and particles alike — and on the sky.
+
+**Built (M3e, DECISIONS #114):** `Environment::fog`, for lit surfaces, material types, scene geometry that calls
+`fogged`, the sky and clear colors. The CPU gives the shaders the logarithm of the density at the camera, worked out in
+`f64` in the fog's own spatial frame, so it is exact at any distance from the origin and on a planet. It is one uniform
+branch when it is off. Debug views, lines, the grid and outlines have none.
+
+With
 the dynamic sky, aerial perspective from the atmosphere's tables colors the distance. Volumetric
 fog with light shafts is a growth path on the cluster grid.
 
@@ -623,6 +630,13 @@ HDR scene color (linear, `Rgba16Float`) → exposure → tonemapping (ACES fitte
 → output in the surface format (sRGB encoding by the format or in the shader). Bloom
 (downsample/upsample chain, M5).
 
+**The output pass** (M3e, DECISIONS #113) belongs to the core, not to `pragma_renderer_post`: one fullscreen triangle for each
+3D view, with one pipeline for each curve and target format, made when a view first needs it. `ViewDesc::tonemapping` picks
+the curve; a `Camera` has `AgX` unless told otherwise. All curves leave middle gray where it is. The alpha of scene color says
+how much of a texel is light of the scene: colors for the display (unlit materials, clear colors, lines, debug views) have 0
+and go around the curve. UI comes after it, at native resolution, and never sees it. With a curve, half a step of
+fixed noise prevents bands. Bloom, anti-aliasing, scaling and grading will come before or inside of it.
+
 ### Anti-aliasing and temporal upscaling (M5, DECISIONS #49)
 
 - **One mode per 3D view**: off, FXAA, MSAA 4× (§6.3) or TAA; MSAA and TAA never combine. Presets
@@ -657,8 +671,11 @@ input (§3.1).
   (center-weighted, extremes discarded), clamped to `[min_ev, max_ev]`, adapted over time with
   separate speeds for brightening and darkening (eye adaptation). The exposure stays on the GPU in
   a history buffer: no readback, no stall.
-- **Pre-exposure**: lighting is multiplied by the previous frame's exposure in the shaders, so
-  values stay within `Rgba16Float`'s range (≤ 65 504) at any EV.
+- **Pre-exposure** (M3e, DECISIONS #111): scene color is not in nits but in **scene units**, nits times a power of two next to
+  the view's exposure (`ViewDesc::pre_exposure`, `view.pre_exposure` in shaders). White is stored as 0.5 to 1 at any EV, so
+  100,000 lux and starlight both stay within `Rgba16Float`'s range (≤ 65 504) and precision. The output pass
+  applies the rest, a factor from 1 up to 2. For automatic exposure, the pre-exposure will come from the last frame's value and
+  the rest from the history buffer, in the output pass alone.
 
 ### Light reference and color
 

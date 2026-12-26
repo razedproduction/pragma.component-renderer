@@ -4,7 +4,7 @@ use crate::material_type::MaterialShading;
 use pragma_math::{Affine3, DAabb, DVec3, Mat4, Quat, Rect, Vec3, scalar};
 use pragma_renderer_core::{
     AssetError, GpuMesh, LargeTransform, LinearRgba, MaterialId, MeshData, MeshId, RenderLayers,
-    RenderTarget, SceneCommands, SpatialFrameId, define_id,
+    RenderTarget, SceneCommands, SpatialFrameId, Tonemapping, define_id,
 };
 
 define_id!(
@@ -157,7 +157,48 @@ impl Projection {
     }
 }
 
-/// How bright the scene appears (DECISIONS.md #22: manual exposure; automatic exposure in M5).
+/// The settings of a real camera, as far as they matter for the brightness: nothing gets out of focus
+/// or blurred by them.
+///
+/// ```
+/// use pragma_renderer_3d::{Exposure, PhysicalCamera};
+///
+/// // The rule of photographers for a sunny day: f/16 and one over the ISO number.
+/// let sunny = PhysicalCamera { aperture: 16.0, shutter: 1.0 / 100.0, iso: 100.0 };
+/// assert!((sunny.ev100() - 14.64).abs() < 0.01);
+/// assert_eq!(Exposure::Physical(sunny).ev100(), sunny.ev100());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PhysicalCamera {
+    /// The f-number: 1.4 is wide open, 16 nearly closed.
+    pub aperture: f32,
+    /// How long the shutter is open, in seconds.
+    pub shutter: f32,
+    /// The sensitivity.
+    pub iso: f32,
+}
+
+impl Default for PhysicalCamera {
+    /// A sunny day: f/16, 1/125 s, ISO 100. EV100 14.97.
+    fn default() -> Self {
+        Self {
+            aperture: 16.0,
+            shutter: 1.0 / 125.0,
+            iso: 100.0,
+        }
+    }
+}
+
+impl PhysicalCamera {
+    /// The exposure value at ISO 100: log2(N² / t · 100 / ISO).
+    #[must_use]
+    pub fn ev100(self) -> f32 {
+        scalar::log2(self.aperture * self.aperture / self.shutter * 100.0 / self.iso)
+    }
+}
+
+/// How bright the scene appears (DECISIONS.md #22, #112: manual exposure; automatic exposure in M5).
+/// [`Camera::exposure_compensation`] comes on top.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Exposure {
@@ -165,6 +206,8 @@ pub enum Exposure {
     Ev100(f32),
     /// The factor from nits to display values directly.
     Linear(f32),
+    /// By aperture, shutter time and sensitivity.
+    Physical(PhysicalCamera),
 }
 
 impl Default for Exposure {
@@ -185,6 +228,17 @@ impl Exposure {
         match self {
             Self::Ev100(ev) => 1.0 / (1.2 * scalar::exp2(ev)),
             Self::Linear(factor) => factor,
+            Self::Physical(camera) => Self::Ev100(camera.ev100()).factor(),
+        }
+    }
+
+    /// The exposure value at ISO 100 with the same [factor](Self::factor).
+    #[must_use]
+    pub fn ev100(self) -> f32 {
+        match self {
+            Self::Ev100(ev) => ev,
+            Self::Linear(factor) => -scalar::log2(1.2 * factor),
+            Self::Physical(camera) => camera.ev100(),
         }
     }
 }
@@ -259,6 +313,13 @@ pub struct Camera {
     pub viewport: Option<Rect>,
     /// The exposure.
     pub exposure: Exposure,
+    /// Stops on top of [`exposure`](Self::exposure), whichever kind it is: 1 is twice as bright, -1
+    /// half as bright. 0 by default.
+    pub exposure_compensation: f32,
+    /// The tone curve (DECISIONS.md #113). [`Tonemapping::AgX`] by default.
+    pub tonemapping: Tonemapping,
+    /// Whether it sees the scene's [fog](Environment::fog). It does by default.
+    pub fog: bool,
     /// The background.
     pub background: Background,
     /// Draw order among the cameras of one target, lower first.
@@ -279,6 +340,12 @@ pub struct Camera {
 }
 
 impl Camera {
+    /// The factor from nits to display values, with the compensation.
+    #[must_use]
+    pub fn exposure_factor(&self) -> f32 {
+        self.exposure.factor() * scalar::exp2(self.exposure_compensation)
+    }
+
     /// An active camera at the origin looking down −Z, on `target`.
     #[must_use]
     pub fn new(target: RenderTarget) -> Self {
@@ -290,6 +357,9 @@ impl Camera {
             projection: Projection::default(),
             viewport: None,
             exposure: Exposure::default(),
+            exposure_compensation: 0.0,
+            tonemapping: Tonemapping::AgX,
+            fog: true,
             background: Background::default(),
             order: 0,
             active: true,
@@ -467,11 +537,89 @@ impl Default for Sky {
     }
 }
 
+/// The light of dense fog.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub enum FogColor {
+    /// The [horizon](Sky::horizon) of the sky, so that what is far away goes over into it.
+    #[default]
+    Horizon,
+    /// In nits.
+    Nits(LinearRgba),
+}
+
+/// Fog that is densest near the ground and thins out exponentially above it (DECISIONS.md #38, #114).
+/// Surfaces, material types, scene geometry that asks for it, the sky and a clear color are seen through
+/// it; lines, outlines, the grid and debug views are not.
+///
+/// ```
+/// use pragma_renderer_3d::{Environment, Fog};
+///
+/// // Things fade away over 400 metres; 20 metres up the fog is a third as dense.
+/// let fog = Fog { falloff: 0.055, ..Fog::from_visibility(400.0) };
+/// let environment = Environment { fog: Some(fog), ..Environment::default() };
+/// assert!((fog.density - 0.00978).abs() < 1.0e-5);
+/// # let _ = environment;
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fog {
+    /// How much light is lost for each metre at [`height`](Self::height): after 1 / `density` metres a
+    /// third is left.
+    pub density: f32,
+    /// How fast it thins out: after 1 / `falloff` metres up, a third of the density is left. With 0 it is
+    /// the same everywhere, and the sky is not to be seen.
+    pub falloff: f32,
+    /// Where it has its [`density`](Self::density): the y coordinate in [`frame`](Self::frame).
+    pub height: f64,
+    /// The spatial frame whose y axis is up, for fog on a planet or in a ship; the world when `None`.
+    /// There is no fog while the frame does not exist.
+    pub frame: Option<SpatialFrameId>,
+    /// Nothing nearer than this is in the fog, in metres from the camera.
+    pub start: f32,
+    /// The light that comes from the fog.
+    pub color: FogColor,
+}
+
+impl Default for Fog {
+    /// Light fog on the ground: a visibility of 400 metres, half as dense 14 metres up.
+    fn default() -> Self {
+        Self::from_visibility(400.0)
+    }
+}
+
+impl Fog {
+    /// Fog in which contrast is down to a fiftieth after so many metres on the ground.
+    #[must_use]
+    pub const fn from_visibility(metres: f32) -> Self {
+        Self {
+            // ln(50), the law of Koschmieder.
+            density: 3.912 / metres,
+            falloff: 0.05,
+            height: 0.0,
+            frame: None,
+            start: 0.0,
+            color: FogColor::Horizon,
+        }
+    }
+
+    /// Whether all of it can be drawn.
+    pub(crate) fn is_valid(&self) -> bool {
+        let color = match self.color {
+            FogColor::Horizon => true,
+            FogColor::Nits(color) => color.to_array().iter().all(|c| c.is_finite()),
+        };
+        let numbers = [self.density, self.falloff, self.start];
+        color && self.height.is_finite() && numbers.iter().all(|n| (0.0..f32::INFINITY).contains(n))
+    }
+}
+
 /// The scene's environment.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Environment {
     /// The sky: the background of cameras that show it, and the ambient light.
     pub sky: Sky,
+    /// The fog. None by default, and it costs nothing then.
+    pub fog: Option<Fog>,
 }
 
 /// A command of the 3D scene, recorded by [`Scene3dCommands`].

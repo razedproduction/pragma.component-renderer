@@ -53,10 +53,10 @@ pub(crate) const SAMPLER_BINDING: u32 = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LightingInput {
-    /// The mean radiance around the surface in nits, weighted by the cosine to its normal: the
+    /// The mean radiance around the surface in scene units (nits times `view.pre_exposure`), weighted by the cosine to its normal: the
     /// irradiance over pi. Alpha is how much of the built-in ambient light it replaces, 0 to 1.
     IndirectDiffuse,
-    /// The radiance from the mirror direction in nits, blurred as the roughness asks. The material
+    /// The radiance from the mirror direction in scene units, blurred as the roughness asks. The material
     /// adds its own reflectance. Alpha is how much of the built-in sky's reflection it replaces.
     Reflections,
     /// Red is a factor on all ambient light, the two above as well.

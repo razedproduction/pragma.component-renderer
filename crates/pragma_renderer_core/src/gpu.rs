@@ -489,17 +489,20 @@ pub struct ByteWriter<'a> {
 
 impl<'a> ByteWriter<'a> {
     /// A writer at the start of `bytes`.
+    #[inline]
     pub fn new(bytes: &'a mut [u8]) -> Self {
         Self { bytes, at: 0 }
     }
 
     /// Bytes written (or skipped) so far.
+    #[inline]
     #[must_use]
     pub const fn written(&self) -> usize {
         self.at
     }
 
     /// Raw bytes.
+    #[inline]
     pub fn put(&mut self, value: &[u8]) {
         let end = self.at.saturating_add(value.len());
         if let Some(dst) = self.bytes.get_mut(self.at..end) {
@@ -509,6 +512,7 @@ impl<'a> ByteWriter<'a> {
     }
 
     /// `f32`s.
+    #[inline]
     pub fn f32s(&mut self, values: &[f32]) {
         for value in values {
             self.put(&value.to_le_bytes());
@@ -516,16 +520,19 @@ impl<'a> ByteWriter<'a> {
     }
 
     /// A `u32`.
+    #[inline]
     pub fn u32(&mut self, value: u32) {
         self.put(&value.to_le_bytes());
     }
 
     /// A column-major `mat4x4<f32>`.
+    #[inline]
     pub fn mat4(&mut self, matrix: pragma_math::Mat4) {
         self.f32s(&matrix.to_cols_array());
     }
 
     /// Skips `count` bytes (padding).
+    #[inline]
     pub fn pad(&mut self, count: usize) {
         self.at = self.at.saturating_add(count);
     }

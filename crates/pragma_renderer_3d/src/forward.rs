@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use pragma_math::{Affine3, Vec3};
+use pragma_math::{Affine3, DVec3, Vec3, scalar};
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
     BufferBinding, BufferDescriptor, BufferUsages, Device,
@@ -30,8 +30,8 @@ use crate::object::{DrawObject, frame_box, posed_bounds, sphere};
 use crate::pipelines::{Pipelines, WIRE_BINDING, WIRE_PLACE, debug_index};
 use crate::scene::PaletteCommand;
 use crate::scene::{
-    Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, LightId,
-    MeshInstance, MeshInstanceId, Sky,
+    Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
+    Fog, FogColor, LightId, MeshInstance, MeshInstanceId,
 };
 use crate::visibility::{CullSettings, Item, Query, Shared, VisibleObjects};
 
@@ -237,6 +237,39 @@ struct ViewEntry {
     mode: DebugView,
     /// Whether its depth is drawn first.
     prepass: bool,
+    fog: Option<ViewFog>,
+    /// [`ViewDesc::pre_exposure`].
+    pre_exposure: f32,
+}
+
+/// The [`Fog`] of a view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ViewFog {
+    /// Up in the world, times the falloff.
+    axis: Vec3,
+    /// The logarithm of the density at the camera.
+    density: f32,
+    /// In nits.
+    color: LinearRgba,
+    start: f32,
+}
+
+impl ViewFog {
+    /// The fog for a camera at `height` metres above the place where it has its density, `up` being
+    /// the fog's own axis in the world.
+    fn new(fog: &Fog, sky: LinearRgba, up: Vec3, height: f64) -> Self {
+        let density = scalar::ln(f64::from(fog.density)) - f64::from(fog.falloff) * height;
+        Self {
+            axis: up * fog.falloff,
+            // Outside of what `exp` can give in either direction, but finite for the shader.
+            density: density.clamp(-1.0e9, 1.0e9) as f32,
+            color: match fog.color {
+                FogColor::Horizon => sky,
+                FogColor::Nits(color) => color,
+            },
+            start: fog.start,
+        }
+    }
 }
 
 impl Scene3d {
@@ -807,13 +840,7 @@ impl Scene3d {
             bytes.resize(start.saturating_add(SCENE_SIZE as usize), 0);
             if let Some(chunk) = bytes.get_mut(start..) {
                 let clusters = clusters.unwrap_or_default();
-                write_scene(
-                    chunk,
-                    sun.as_ref(),
-                    &self.environment.sky,
-                    view.sky,
-                    &clusters,
-                );
+                write_scene(chunk, sun.as_ref(), &self.environment, view, &clusters);
             }
         }
         if !bytes.is_empty() {
@@ -862,6 +889,22 @@ impl Scene3d {
             .copied()
             .unwrap_or_default();
         let mut lost = 0u32;
+        let mut no_exposure = 0u32;
+        // Where its height is measured, and which way is up. `None`: there is no fog.
+        let fog = self.environment.fog.filter(|fog| fog.density != 0.0);
+        let fog = match fog.map(|fog| (fog.is_valid(), fog, cx.frame_pose(fog.frame))) {
+            None => None,
+            Some((true, fog, Some(pose))) => Some((fog, pose)),
+            Some((valid, ..)) => {
+                let reason = if valid {
+                    RenderError::invalid("spatial frame", "removed, in a circle or nested too deep")
+                } else {
+                    RenderError::invalid("fog", "not finite, or less than 0")
+                };
+                cx.skipped("fog", 1, reason);
+                None
+            }
+        };
         for (id, camera) in self.cameras.iter().filter(|(_, camera)| camera.active) {
             let Some((w, h)) = cx.target_size(camera.target) else {
                 continue;
@@ -877,7 +920,11 @@ impl Scene3d {
             } else {
                 1.0
             };
-            let exposure = camera.exposure.factor();
+            let mut exposure = camera.exposure_factor();
+            if !(0.0..f32::INFINITY).contains(&exposure) {
+                no_exposure = no_exposure.saturating_add(1);
+                exposure = Exposure::default().factor();
+            }
             let mut position = camera.position;
             let mut rotation = camera.rotation.normalize_or(pragma_math::Quat::IDENTITY);
             if camera.frame.is_some() {
@@ -895,6 +942,7 @@ impl Scene3d {
                 camera.projection.matrix(aspect),
             )
             .with_exposure(exposure)
+            .with_tonemapping(camera.tonemapping)
             .with_order(camera.order)
             .with_object_ids(camera.object_ids || camera.debug_view == DebugView::ObjectIds);
             if let Some(viewport) = camera.viewport {
@@ -906,10 +954,24 @@ impl Scene3d {
             let (sky, clear) = match camera.background {
                 Background::Sky => (true, LinearRgba::BLACK),
                 Background::Color(color) => {
-                    (false, color.scaled(1.0 / exposure.max(f32::MIN_POSITIVE)))
+                    let color = color.scaled(1.0 / exposure.max(f32::MIN_POSITIVE));
+                    // Shown as given: not for the tone curve (DECISIONS.md #113).
+                    let LinearRgba { r, g, b, .. } = color.scaled(desc.pre_exposure());
+                    (false, LinearRgba::new(r, g, b, 0.0))
                 }
             };
             let desc = desc.with_clear(clear);
+            let fog = fog.filter(|_| camera.fog).map(|(fog, pose)| {
+                let up = pose.rotation * DVec3::Y;
+                let place = if fog.frame == camera.frame {
+                    // However far the frame is from the world's origin.
+                    camera.position.y
+                } else {
+                    (position - pose.translation).dot(up)
+                };
+                let horizon = self.environment.sky.horizon;
+                ViewFog::new(&fog, horizon, up.as_vec3(), place - fog.height)
+            });
             if let Some(index) = cx.add_view(desc) {
                 // With its size.
                 if let Some(view) = cx.views().get(index.0 as usize) {
@@ -933,6 +995,8 @@ impl Scene3d {
                     clear,
                     mode: camera.debug_view,
                     prepass: false,
+                    fog,
+                    pre_exposure: desc.pre_exposure(),
                 });
             }
         }
@@ -941,6 +1005,11 @@ impl Scene3d {
             lost,
             RenderError::invalid("spatial frame", "removed, in a circle or nested too deep"),
         );
+        if no_exposure > 0 {
+            cx.warn(format!(
+                "{no_exposure} cameras have an exposure that is not finite and positive: the default is used"
+            ));
+        }
 
         self.sync_objects(cx, visible, pipelines.material_layout, &mut frame.batches)?;
         {
@@ -963,7 +1032,8 @@ impl Scene3d {
             let mut draws = ViewDraws {
                 view: entry.index,
                 scene_offset: u32::try_from((i as u64).saturating_mul(SCENE_STRIDE)).unwrap_or(0),
-                sky: entry.sky,
+                // The fog changes what is behind the scene, so a clear color has to be drawn.
+                sky: entry.sky || entry.fog.is_some(),
                 lights: 0,
                 clusters: [0; 3],
                 list: 0,
@@ -1484,7 +1554,7 @@ fn debug_mesh(
     let color = graph.slot::<SceneColor>()?;
     let depth = graph.slot::<SceneDepth>()?;
     let mut pass = graph.raster_pass("debug mesh");
-    let color = pass.write_color(color, ColorLoad::Clear(LinearRgba::BLACK));
+    let color = pass.write_color(color, ColorLoad::Clear(LinearRgba::TRANSPARENT));
     let depth = pass.write_depth(depth, DepthLoad::Load);
     pass.record(move |ctx, rp| {
         let scene = ctx.data::<SceneData>()?;
@@ -1540,32 +1610,43 @@ fn depth_prepass(graph: &mut RenderGraphBuilder, index: ViewIndex) -> Result<(),
     Ok(())
 }
 
-/// Writes `Scene` of `pragma::scene3d`.
+/// Writes `Scene` of `pragma::scene3d`: all light times the view's pre-exposure (DECISIONS.md #111).
 fn write_scene(
     out: &mut [u8],
     light: Option<&DirectionalLight>,
-    sky: &Sky,
-    background: bool,
+    environment: &Environment,
+    view: &ViewEntry,
     clusters: &Clusters,
 ) {
+    let (sky, pre) = (&environment.sky, view.pre_exposure);
     let mut w = ByteWriter::new(out);
     match light {
         Some(light) => {
             let d = light.direction.normalize_or(Vec3::NEG_Y);
             w.f32s(&[d.x, d.y, d.z, 1.0]);
-            let c = light.color.scaled(light.illuminance);
+            let c = light.color.scaled(light.illuminance).scaled(pre);
             w.f32s(&[c.r, c.g, c.b, 0.0]);
         }
         None => w.f32s(&[0.0; 8]),
     }
     for color in [sky.zenith, sky.horizon, sky.ground] {
-        w.f32s(&color.to_array());
+        w.f32s(&color.scaled(pre).to_array());
     }
-    w.f32s(&[0.0, 0.0, 0.0, if background { 1.0 } else { 0.0 }]);
+    // The clear color has it already.
+    let LinearRgba { r, g, b, .. } = view.clear;
+    w.f32s(&[r, g, b, if view.sky { 1.0 } else { 0.0 }]);
     w.f32s(&clusters.forward);
     w.f32s(&clusters.tiles);
     for word in clusters.grid.into_iter().chain(clusters.lists) {
         w.u32(word);
+    }
+    match view.fog {
+        Some(fog) => {
+            w.f32s(&[fog.axis.x, fog.axis.y, fog.axis.z, fog.density]);
+            let c = fog.color.scaled(pre);
+            w.f32s(&[c.r, c.g, c.b, fog.start]);
+        }
+        None => w.f32s(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0]),
     }
 }
 
@@ -1606,7 +1687,7 @@ fn shader_structs_match_the_uploads() {
         color: LinearRgba::rgb(1.0, 2.0, 3.0),
         illuminance: 2.0,
     };
-    let sky = Sky {
+    let sky = crate::Sky {
         zenith: LinearRgba::rgb(1.0, 2.0, 3.0),
         horizon: LinearRgba::rgb(4.0, 5.0, 6.0),
         ground: LinearRgba::rgb(7.0, 8.0, 9.0),
@@ -1618,14 +1699,31 @@ fn shader_structs_match_the_uploads() {
         grid: [9, 10, 11, 12],
         lists: [13, 14, 15, 16],
     };
-    write_scene(&mut bytes, Some(&light), &sky, true, &clusters);
+    let environment = Environment { sky, fog: None };
+    let mut view = ViewEntry {
+        index: ViewIndex(0),
+        camera: pragma_renderer_core::IdSpace::new().reserve(),
+        state: 0,
+        sky: false,
+        clear: LinearRgba::new(17.0, 18.0, 19.0, 0.0),
+        mode: DebugView::None,
+        prepass: false,
+        fog: Some(ViewFog {
+            axis: Vec3::new(20.0, 21.0, 22.0),
+            density: 23.0,
+            color: LinearRgba::rgb(24.0, 25.0, 26.0),
+            start: 27.0,
+        }),
+        pre_exposure: 0.5,
+    };
+    write_scene(&mut bytes, Some(&light), &environment, &view, &clusters);
     let sky_spirv = crate::SHADERS
         .variants()
         .find_map(|(root, _, spirv)| (root == "pragma::sky").then_some(spirv))
         .unwrap();
     for spirv in [lit, sky_spirv] {
         let layout = members(spirv, "Scene");
-        assert_eq!(layout.len(), 10);
+        assert_eq!(layout.len(), 12);
         let scene = |name, lane| read(&bytes, &layout, name, lane);
         assert_eq!(
             [0, 1, 2, 3].map(|i| scene("light_direction", i)),
@@ -1633,13 +1731,15 @@ fn shader_structs_match_the_uploads() {
         );
         assert_eq!(
             [0, 1, 2].map(|i| scene("light_illuminance", i)),
-            [2.0, 4.0, 6.0]
+            [1.0, 2.0, 3.0]
         );
-        assert_eq!([0, 1, 2].map(|i| scene("sky_zenith", i)), [1.0, 2.0, 3.0]);
-        assert_eq!([0, 1, 2].map(|i| scene("sky_horizon", i)), [4.0, 5.0, 6.0]);
-        assert_eq!([0, 1, 2].map(|i| scene("sky_ground", i)), [7.0, 8.0, 9.0]);
-        assert_eq!(scene("background", 3), 1.0);
+        assert_eq!([0, 1, 2].map(|i| scene("sky_zenith", i)), [0.5, 1.0, 1.5]);
+        assert_eq!([0, 1, 2].map(|i| scene("sky_horizon", i)), [2.0, 2.5, 3.0]);
+        assert_eq!([0, 1, 2].map(|i| scene("sky_ground", i)), [3.5, 4.0, 4.5]);
         for (name, expected) in [
+            ("background", [17.0, 18.0, 19.0, 0.0]),
+            ("fog_axis", [20.0, 21.0, 22.0, 23.0]),
+            ("fog_color", [12.0, 12.5, 13.0, 27.0]),
             ("light_forward", clusters.forward),
             ("light_tiles", clusters.tiles),
             ("light_grid", clusters.grid.map(f32::from_bits)),
@@ -1648,6 +1748,12 @@ fn shader_structs_match_the_uploads() {
             assert_eq!([0, 1, 2, 3].map(|i| scene(name, i)), expected);
         }
     }
+    (view.sky, view.fog) = (true, None);
+    write_scene(&mut bytes, None, &environment, &view, &clusters);
+    let layout = members(sky_spirv, "Scene");
+    assert_eq!(read(&bytes, &layout, "background", 3), 1.0);
+    // Less than 0: no fog.
+    assert_eq!(read(&bytes, &layout, "fog_color", 3), -1.0);
 
     let outline = crate::SHADERS
         .variants()

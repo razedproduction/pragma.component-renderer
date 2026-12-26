@@ -16,7 +16,7 @@
     {
       "name": "game::hologram",
       "path": "game/hologram.slang",
-      "sha256": "1f06244c57c19ebee0e31215ac9d3616640ea61d50133fdfb200c990a1f2b560"
+      "sha256": "80a8804760eb79fe1f64cada17b7a692251fb38b1df5d8a6f751a93282613076"
     },
     {
       "name": "game::rim",
@@ -25,11 +25,11 @@
     },
     {
       "name": "pragma::draw3d",
-      "sha256": "5a605e89d880d4d68a1881a5496333661bfd2288a3a3385e299d617ff69dc264"
+      "sha256": "5a9d9eb9ca7dc26334f6abc2e07321271529cdd7aa3d40a73fcaaf2aae7c90f6"
     },
     {
       "name": "pragma::view",
-      "sha256": "b0e16209d4ee88815b56ad7128a0d47cda3acdec86f5f0d0829be471f2eb50cf"
+      "sha256": "eb9c9273a39be379b7d41f9e33530dba29ccf06e512b45cb678937d640796b3f"
     }
   ],
   "variants": [
@@ -47,7 +47,7 @@
         "fragment fs"
       ],
       "file": "compiled/game.hologram.spv",
-      "sha256": "7c80475990ce61ff25a4b2606cd340b8d56acf8857dd2dd87ba51e7cb0a3b7cb"
+      "sha256": "5c0d5f1ac2f6e3db2909382a21c99307c23c9efdcb79243ed59d76df63434c37"
     },
     {
       "root": "game::hologram",
@@ -65,7 +65,7 @@
         "fragment fs"
       ],
       "file": "compiled/game.hologram-SCANLINES_1.spv",
-      "sha256": "09faec2e4eb68fa491070ee7f3c641cbd5d5dbfd79adb54273c649248f08dd08"
+      "sha256": "186f8b7cac64b96ffddc202e559157c6d5f993ab81bcd128b4fb79999b012bc2"
     }
   ]
 }

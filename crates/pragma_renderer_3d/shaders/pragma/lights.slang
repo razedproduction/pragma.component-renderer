@@ -1,11 +1,14 @@
 /// The light that reaches a surface and what it reflects: the built-in material's model, the loop
 /// over the point and spot lights of a pixel, and those lights one by one.
 ///
+/// All light is in scene units: times `view.pre_exposure` (DECISIONS.md #111).
+///
 /// Part of the stable interface (docs/shaders.md).
 module pragma_lights;
 
 import pragma.draw3d;
 import pragma.scene3d;
+import pragma.view;
 
 static const float PI = 3.14159265;
 
@@ -39,7 +42,7 @@ public Surface lit_surface(float3 position, float3 normal, Material m)
     return s;
 }
 
-/// What the surface sends to the camera, in nits, of a light in the direction `l` that would give
+/// What the surface sends to the camera, in scene units, of a light in the direction `l` that would give
 /// `illuminance` lux to a surface that faces it.
 public float3 direct_light(Surface s, float3 l, float3 illuminance)
 {
@@ -141,7 +144,8 @@ public LocalLight local_light(inout LocalLights lights, uint i)
     // A point light has no axis, and 1 in w.
     float cone = saturate(dot(turn_from_cell(lights.cell, light.axis.xyz), o.direction)
         + light.axis.w);
-    o.illuminance = light.intensity.rgb * (window * window * cone * cone / max(square, 1e-4));
+    o.illuminance = light.intensity.rgb
+        * (window * window * cone * cone / max(square, 1e-4) * view.pre_exposure);
     return o;
 }
 
@@ -152,7 +156,7 @@ public struct ViewLight
     public float3 position;
     /// Nothing is lit beyond this distance.
     public float reach;
-    /// In candela, at the brightest.
+    /// In candela (scene units), at the brightest.
     public float3 intensity;
     /// The light in a direction `d` away from it is `saturate(dot(-d, axis.xyz) + axis.w)` squared:
     /// (0, 0, 0, 1) for a point light.
@@ -168,7 +172,7 @@ public ViewLight view_light(uint i)
     ViewLight o;
     o.position = from_cell(cell, light.position.xyz);
     o.reach = rsqrt(light.position.w);
-    o.intensity = light.intensity.rgb;
+    o.intensity = light.intensity.rgb * view.pre_exposure;
     o.axis = float4(turn_from_cell(cell, light.axis.xyz), light.axis.w);
     return o;
 }
@@ -179,7 +183,7 @@ public uint view_light_count()
     return scene.light_lists.z;
 }
 
-/// What the surface sends to the camera of all point and spot lights, in nits.
+/// What the surface sends to the camera of all point and spot lights, in scene units.
 public float3 local_lights(Surface s, float2 pixel)
 {
     LocalLights lights = lights_at(s.position, pixel);

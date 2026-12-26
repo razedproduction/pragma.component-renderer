@@ -3,16 +3,16 @@
 use std::num::NonZeroU64;
 
 use pragma_renderer_core::pragma_rhi::{
-    BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlendState,
-    Buffer, BufferBinding, BufferBindingType, BufferDescriptor, BufferUsages, ColorTargetState,
+    BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, Buffer,
+    BufferBinding, BufferBindingType, BufferDescriptor, BufferUsages, ColorTargetState,
     ColorWrites, FragmentState, MultisampleState, PipelineLayoutDescriptor, PrimitiveState,
     RenderPipeline, RenderPipelineDescriptor, ShaderStages, TextureSampleType,
     TextureViewDimension, VertexState,
 };
 use pragma_renderer_core::{
-    ByteWriter, ColorLoad, Criticality, ExtractContext, GraphBinding, InitContext, LinearRgba,
-    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, SCENE_COLOR_FORMAT, SceneColor,
-    SceneCommands, SceneObjectIds, ViewDesc,
+    ByteWriter, ColorLoad, Criticality, DISPLAY_BLEND, ExtractContext, GraphBinding, InitContext,
+    LinearRgba, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, SCENE_COLOR_FORMAT,
+    SceneColor, SceneCommands, SceneObjectIds, ViewDesc,
 };
 
 /// How many outline groups there are: e.g. the selection, the hovered object, and two more.
@@ -276,7 +276,7 @@ impl RenderFeature for SelectionOutline {
                     entry_point: Some("fs"),
                     targets: &[Some(ColorTargetState {
                         format: SCENE_COLOR_FORMAT,
-                        blend: Some(BlendState::ALPHA_BLENDING),
+                        blend: Some(DISPLAY_BLEND),
                         write_mask: ColorWrites::ALL,
                     })],
                 }),

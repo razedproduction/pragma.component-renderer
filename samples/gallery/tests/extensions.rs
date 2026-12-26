@@ -13,11 +13,12 @@ use pragma_renderer::core::{
     BindingBudget, BuildStage, ColorLoad, Criticality, DeviceRequirements, FrameRecorder,
     FrameReport, InitContext, LinearRgba, PrepareContext, RenderError, RenderFeature,
     RenderGraphBuilder, RenderSettings, RenderWarning, Renderer, RendererDescriptor, TextureDesc,
-    ViewDesc,
+    ViewDesc, ViewIndex,
 };
 use pragma_renderer::d3::{
-    Camera, DebugView, DepthPrepass, GeometryFeature, GeometryPass, LightingInput, LodSettings,
-    MaterialType, Projection, Scene3d, Scene3dCommands, SceneGeometry, SceneLayouts,
+    Camera, DebugView, DepthPrepass, Environment, Exposure, Fog, FogColor, GeometryFeature,
+    GeometryPass, LightingInput, LodSettings, MaterialType, Projection, Scene3d, Scene3dCommands,
+    SceneGeometry, SceneLayouts,
 };
 use pragma_renderer::pragma_math::{DVec3, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi as rhi;
@@ -716,5 +717,75 @@ fn each_lighting_input_does_what_it_says() {
         // Both kinds of ambient light replaced by none is what full occlusion leaves.
         let none = with(&[(IndirectDiffuse, black), (Reflections, black)]);
         assert_eq!(against(&none, &occluded), (0, 0));
+    }
+}
+
+fn half(bits: [u8; 2]) -> f32 {
+    let bits = u32::from(u16::from_le_bytes(bits));
+    let mantissa = f32::from((bits & 1023) as u16) / 1024.0;
+    match bits >> 10 & 31 {
+        0 => mantissa / 16384.0,
+        exponent => (1.0 + mantissa) * 2f32.powi(exponent as i32 - 15),
+    }
+}
+
+/// The light that extensions give is in scene units as all other: a view has the same nits, whatever its
+/// camera is set to (DECISIONS.md #111).
+#[test]
+fn light_of_extensions_goes_with_the_exposure() {
+    for adapter in adapters().iter().filter(|a| draws(a)) {
+        let pool = pool(2).unwrap();
+        let nits = |ev| -> Vec<f32> {
+            let mut gallery = gallery(adapter, ALL);
+            let mut commands = gallery.renderer.commands();
+            let exposure = Exposure::Ev100(ev);
+            commands.update_camera(
+                gallery.camera,
+                Camera {
+                    exposure,
+                    ..gallery.view
+                },
+            );
+            gallery.renderer.apply(commands).unwrap();
+            for _ in 0..3 {
+                clean(&gallery.frame(&pool).unwrap());
+            }
+            let image = gallery.capture(&pool, ViewIndex(0)).unwrap();
+            image.as_chunks::<2>().0.iter().map(|b| half(*b)).collect()
+        };
+        let (bright, dark) = (nits(15.0), nits(9.0));
+        assert_eq!(bright.len(), dark.len());
+        for (i, (a, b)) in bright.iter().zip(&dark).enumerate() {
+            let near = (a - b).abs() <= 0.004 * a.max(*b) + 0.01;
+            assert!(near, "texel {}: {a} and {b}", i / 4);
+        }
+    }
+}
+
+/// Dense fog hides what extensions draw as it hides the rest: nothing else is left.
+#[test]
+fn extensions_are_in_the_fog() {
+    for adapter in adapters().iter().filter(|a| draws(a)) {
+        let pool = pool(2).unwrap();
+        for night in [false, true] {
+            let mut gallery = gallery(adapter, Content { night, ..ALL });
+            more_views(&mut gallery);
+            let mut commands = gallery.renderer.commands();
+            let nits = LinearRgba::rgb(9_000.0, 5_000.0, 2_000.0);
+            commands.set_environment(Environment {
+                fog: Some(Fog {
+                    falloff: 0.0,
+                    color: FogColor::Nits(nits),
+                    ..Fog::from_visibility(0.05)
+                }),
+                ..Environment::default()
+            });
+            gallery.renderer.apply(commands).unwrap();
+            let picture = gallery.picture(&pool, 3).unwrap();
+            assert_eq!(
+                differing(&picture, &picture[..4].repeat(picture.len() / 4)),
+                0
+            );
+        }
     }
 }

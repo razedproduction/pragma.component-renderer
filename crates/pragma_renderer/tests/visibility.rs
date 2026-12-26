@@ -18,7 +18,7 @@ use pragma_renderer::core::{
     LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId, PickResult,
     PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderLayers, RenderSettings,
     RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands, SpatialFrame,
-    SpatialFrameId, SurfaceDesc, SurfaceId, ViewDesc, ViewIndex,
+    SpatialFrameId, SurfaceDesc, SurfaceId, Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d3::{
     Background, Camera, CameraId, CullSettings, DebugView, DirectionalLight, Light, MeshInstance,
@@ -283,6 +283,7 @@ fn look(surface: SurfaceId, i: u32, t: u32) -> Camera {
         } else {
             RenderLayers::ALL
         },
+        tonemapping: Tonemapping::None,
         ..Camera::new(RenderTarget::Surface(surface))
     }
 }
@@ -472,6 +473,7 @@ fn a_feature_outside_the_scene_reads_what_views_see() {
         let _ = c.spawn_camera(Camera {
             rotation: Quat::from_rotation_y(yaw),
             order,
+            tonemapping: Tonemapping::None,
             ..Camera::new(RenderTarget::Surface(surface))
         });
     }
@@ -523,6 +525,7 @@ fn a_list_over_the_limit_fails_alone() {
             .map(|order| {
                 c.spawn_camera(Camera {
                     order,
+                    tonemapping: Tonemapping::None,
                     ..Camera::new(RenderTarget::Surface(surface))
                 })
             })

@@ -51,5 +51,5 @@ float4 fs(float4 position : SV_Position) : SV_Target0
             color *= 0.35;
         }
     }
-    return float4(display_referred(color), 1.0);
+    return display_color(color);
 }

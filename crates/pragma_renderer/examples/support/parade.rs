@@ -68,7 +68,7 @@ pub fn measure(setup: &Setup) -> Res<()> {
         position: DVec3::new(0.0, 6.0, 8.0 - frame as f64 * 0.1),
         rotation: Quat::from_rotation_x(-0.12),
         background: Background::Sky,
-        ..Camera::new(RenderTarget::Surface(surface))
+        ..setup.camera(RenderTarget::Surface(surface))
     };
     let view = commands.spawn_camera(camera(0));
     renderer.apply(commands)?;

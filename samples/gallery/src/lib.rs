@@ -9,7 +9,7 @@ use bounce_light::{BounceLight, Patch};
 use pragma_renderer::core::{
     FrameInput, FrameReport, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
     MeshData, PipelineKey, RenderFeature, RenderSettings, RenderTarget, RenderWarning, Renderer,
-    RendererDescriptor, SceneCommands, SurfaceDesc, SurfaceId, ViewIndex,
+    RendererDescriptor, SceneCommands, SurfaceDesc, SurfaceId, Tonemapping, ViewIndex,
 };
 use pragma_renderer::d3::{
     Background, Camera, CameraId, DirectionalLight, Environment, Exposure, GeometryFeature, Light,
@@ -209,6 +209,7 @@ impl Gallery {
             } else {
                 Exposure::default()
             },
+            tonemapping: Tonemapping::None,
             ..Camera::new(RenderTarget::Surface(surface))
         };
         let camera = commands.spawn_camera(view);
@@ -590,5 +591,6 @@ fn night(commands: &mut SceneCommands) {
             horizon: gray(0.8),
             ground: gray(0.3),
         },
+        ..Environment::default()
     });
 }

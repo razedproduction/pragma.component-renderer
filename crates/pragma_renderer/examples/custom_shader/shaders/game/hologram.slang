@@ -41,5 +41,6 @@ float4 fs(VertexOut i) : SV_Target0
 #if SCANLINES
     glow *= 0.75 + 0.25 * sin(i.clip.y * 0.8 + view.time * 6.0);
 #endif
-    return float4(display_referred(tint * glow), 1.0);
+    // Added to the picture, and shown as given.
+    return display_color(tint * glow);
 }

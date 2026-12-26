@@ -42,10 +42,10 @@ float4 fs(VertexOut i) : SV_Target0
     uint count = uint(table_row(i.table).x);
     for (uint n = 0u; n < count; ++n)
     {
-        // Camera-relative place and radius; the normal; the radiance. `Patch::rows` in `lib.rs`.
+        // Camera-relative place and radius; the normal; the radiance in nits. `Patch::rows` in `lib.rs`.
         float4 place = table_row(i.table + 1u + 3u * n);
         float3 facing = table_row(i.table + 2u + 3u * n).xyz;
-        float3 radiance = table_row(i.table + 3u + 3u * n).rgb;
+        float3 radiance = table_row(i.table + 3u + 3u * n).rgb * view.pre_exposure;
         float3 to = place.xyz - position;
         float square = dot(to, to);
         float3 dir = to * rsqrt(max(square, 1e-8));

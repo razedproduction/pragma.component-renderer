@@ -4,6 +4,7 @@
 module pragma_materials;
 
 import pragma.draw3d;
+import pragma.view;
 
 // `material_bytes` in `material.rs` is the Rust side.
 struct MaterialData
@@ -27,7 +28,7 @@ public Material load_material(ObjectRef o, float2 uv)
     MaterialData d = materials[object_material(o)];
     Material m;
     m.base_color = d.base_color * base_color_texture.Sample(base_color_sampler, uv);
-    m.emissive = d.emissive.rgb;
+    m.emissive = d.emissive.rgb * view.pre_exposure;
     m.metallic = clamp(d.params.x, 0.0, 1.0);
     m.roughness = clamp(d.params.y, 0.045, 1.0);
     m.unlit = d.params.z > 0.5;

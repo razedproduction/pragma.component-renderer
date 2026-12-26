@@ -2341,6 +2341,162 @@ python tools/validated.py -- cargo test --release -p pragma_renderer --test ui_r
 Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 ```
 
+### M3e — From light to the screen
+
+Fifth part of M3: scene color that holds any light, exposure as on a camera, tone curves, and height fog. Automatic exposure,
+bloom, shadows, anti-aliasing, resolution scaling, PBR tiers, image-based light and grading are not in it.
+
+- [x] The design with the rejected alternatives, committed before the code (DECISIONS #111 to #114)
+- [x] HDR `SceneColor` for every 3D view, on surfaces and render textures, with a pre-exposure that keeps any light in range that the camera is set for, tested from 1e-6 to 4e8 nits (#111)
+- [x] Lux, lumens and nits; EV100, a physical camera, compensation (#112)
+- [x] Tone curves for each view: none, Reinhard, ACES, AgX, in the fullscreen pass that was there; sRGB encoded once; dithering (#113)
+- [x] Exponential height fog, exact far from the origin and in spatial frames, on surfaces, sky, clear colors and extensions (#114)
+- [x] Without a curve and fog the pictures and picks of `main`, byte for byte, on lavapipe
+- [x] Tests for all of it, which fail when the feature is taken out; validation, limits, workers, replay, lost devices, on lavapipe
+- [x] Migration notes, guide for extensions, architecture, scene data version 2
+- [ ] The CI workflow has run on this change
+- [ ] Acceptance on the GTX 650 under Windows: pictures, times, validation
+
+#### M3e implementation review — 2026-12-25
+
+Range `6bd7baa..` the commit with this record, on `codex/renderer-m3e-hdr`. The review of the whole change was the author's own.
+
+| Step | Commit | Decision |
+|---|---|---|
+| Design | the first | #111 to #114 |
+| `#[inline]` for `ByteWriter` | `a63d8c0` | |
+| Output pass, pre-exposure in the core | `d3b12b7` | #111, #113 |
+| Cameras, units in the shaders, fog | `c8f3172` | #111 to #114 |
+| New pictures, options of `frame_budget` | `7e82fe2` | |
+| Tests | `01b00ec`, `d941753`, `31c0db7`, `c2defe4` | |
+| Documents, this record | the last | |
+
+**What `main` had already.** Scene color was `Rgba16Float`, lights were in lux and lumens, emission and sky in nits, `Exposure::Ev100` was there, and an output pass
+clamped the result. Missing were the range (nits above 65,504 were cut; `display_referred` overflowed from EV 15.7 on), the curves, the physical camera and
+the encoding for surfaces without sRGB, which was a bug. So scenes keep their numbers, and what changes for users is the default curve.
+
+**API impact.** `CHANGELOG.md` has the notes for `pragma.engine`, `pragma.component-editor` and `pragma.component-ui`. In short: `Camera` and `Environment` have
+new fields, a `Camera` has `AgX` by default, `Tonemapping::None` is the old picture, and shaders of extensions are built again.
+`pragma.engine` at `33eb772` was built against this branch in a scratch copy, together with the editor and UI components it pins: it compiles without a change,
+and the tests of its `pragma_engine_renderer` pass.
+
+**Pictures against `main`**, lavapipe (LLVM 20.1.2), byte for byte, with `Tonemapping::None` and no fog:
+
+| Compared | Displayed pictures and hashes | Linear captures |
+|---|---|---|
+| `pass_images`, 137 files, `picks.txt` | equal | 9 of 60 differ |
+| the models at 1920 by 1080 | equal | 2 of 6 differ |
+| the gallery, 6 pictures; `ui_path`; `views_pick --lockstep` | equal | |
+
+The captures differ in 1 to 401 texels of a picture, all of them nearly black: lines in the wireframe views and single channels. What was stored as nits is now
+stored as light on the display, where the smallest steps of a half float are 2^-24 of white, and these texels are at that end. No displayed pixel can show it.
+
+**Expected pictures.** `tests/expected/passes` has 18 pictures more; the 76 from before are unchanged. The models by day and at night with every curve, with and without
+fog, `models_bright` (100,000 lux at f/11 and 1/125 s), `models_dark` (one lamp of 400 lm at f/1.4, 1/15 s, ISO 1600), `models_fog_color`, and `models_views`:
+four views with other curves, exposures and fog. All of them are equal on 1 and 4 workers, and with the least limits. To look at them:
+`cargo run --release -p pragma_renderer --example pass_images -- --adapter any --size 1920x1080 --only models --out target/m3e`.
+
+**Which curve is the default.** AgX. By day the four differ little. At night `None` cuts lamps and highlights on metal off to flat patches; ACES darkens shadows and makes the red
+of the checkered teapot and the blue glaze stronger than the material; Reinhard is gray and never reaches white; AgX keeps the hues, and lights go to white.
+
+**Times.** lavapipe on 4 cores, 1280 by 720, medians of 4 runs in turns, in ms, with the range of the runs. It is a software rasterizer: the
+share of a cost says something, the milliseconds do not.
+
+| `GPU passes` | `lamps` | `panels` |
+|---|---:|---:|
+| `main` | 59.9 (56.4 to 60.4) | 85.3 (84.6 to 86.3) |
+| No curve, no fog | 59.4 (58.9 to 60.3) | 86.9 (83.0 to 88.1) |
+| Reinhard | 61.1 (58.1 to 61.5) | 87.5 (85.8 to 88.6) |
+| ACES | 61.5 (60.2 to 62.4) | 87.4 (86.6 to 90.4) |
+| AgX | 63.0 (61.6 to 64.0) | 89.0 (86.0 to 91.6) |
+| Fog, no curve | 61.0 (57.8 to 63.0) | 86.9 (85.8 to 87.4) |
+
+Neutral settings cannot be told from `main`. AgX, the dearest, takes 2 to 4 ms, 2 to 5% of these frames; fog up to 1.6 ms.
+CPU `render()` on Null, eight scenes in two series of 7 and 5 rounds: the end is between 0.07 ms faster and 0.16 ms slower than `main`. The largest differences are in `still` and `batches`, change
+sign between the series, and are gone with fog and AgX in the same program, so they are taken for noise, not measured to be zero. Each view uploads 32 bytes more. A frame allocates the same as before.
+`#[inline]` on `ByteWriter`: `render()` of a UI of 20,000 rectangles 5.7 to 4.9 ms, with thin LTO off as in the commands below.
+
+**Tests.** New: `output.rs` of the core draws every entry of the output pass over nine colors and compares with a second implementation of the curves, on targets with and without
+sRGB: means within 0.2 of a step, and every pixel one of the values beside it. `tone.rs`: exposures of the books; a gray card from 1e-6 to 4e8 nits; all kinds of light scaled together; colors for the display and UI under every
+curve; four views together and alone; render textures; captures in nits; exposures that are no numbers; 1, 2 and 4 workers, a lost device, a replay. `fog.rs`: against a numerical integral of the density
+in 80 cases, at 8.6e9 metres from the origin and in a turned spatial frame; the background; lit surfaces; no difference when it is off; what cannot be drawn; extremes. The gallery: extensions in
+dense fog, and the same nits at EV 15 and 9. `alloc.rs`: other exposures, curves and fog in every frame allocate nothing more.
+
+**Taken out, one at a time**, each made at least one test fail: the dithering; the encoding in the shader; the way around the curve for display colors; the pre-exposure; the curve; the
+integral over the height; the `f64` height; the fog on the background; `fogged` in the marched shapes; the pre-exposure in the bounced light.
+
+**Validation and checks**, all in the container on lavapipe, at `c2defe4`: the only later change is this record and text in docs. Synchronization validation has no message for `pass_images`, `ui_path`, `views_pick`,
+`custom_shader`, `shared_device`, the gallery's bounced light, and the GPU tests that CI runs. The workspace tests: 317 passed, 0 failed, 5 ignored. The samples' tests pass, and so do the 208 on Rust 1.88. Format, Clippy, documentation, each feature
+alone, the audit, `cargo deny`, SPIR-V compiled again to the same bytes and accepted by `spirv-val`, `render_sim`.
+
+**Gaps.**
+- No real GPU and no Windows in the container. The price of the uniform branch and of the curves on Kepler is not known.
+- The encoding for surfaces without sRGB is tested in the shader, not on a window: offscreen surfaces always have sRGB.
+- A surface that prefers a float or HDR format is encoded as sRGB, as the UI is. HDR displays need a decision of their own.
+- Compiling: the first frame of a view with a curve that no view had before makes one small pipeline on the frame thread. The output pass is not reloaded with `hot-reload`.
+- Above a height times falloff of about 1e5, the logarithm of the density at the camera has steps of 1/128 and more in `f32`. There is no fog to be seen from there but on rays that go far down.
+- A material type on a material that is `unlit` counts as a color for the display.
+- Fog has no glow around the Sun, no largest amount and one layer. Fog on a view with a clear color draws one more triangle.
+
+**Questions for the owner.** The conservative answer was taken for each but the first.
+- Is AgX right as the default, although it changes the picture of every program that says nothing? Proposal: yes; it is what a new user expects of a modern picture, and one field brings the old one back.
+- Should automatic exposure be on by default when it comes (#22)? Proposal: decide with M5's pictures; `Exposure::Auto` will need no change of what is here.
+- Should the engine show fog and curves in its own components now? Proposal: yes, with the move of the pin: three fields and one.
+- Should there be curves with settings (contrast, saturation), or a table for grading? Proposal: with color grading in M5, not before.
+
+#### M3e acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. Apart from the builds, about five minutes; that is an estimate. The commands were not run on Windows. Close other programs that draw.
+
+```powershell
+git fetch origin main codex/renderer-m3e-hdr
+$env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+$steps = [ordered]@{ base = "6bd7baaa5d5441f9809f7da2988941c359704501"; end = "origin/codex/renderer-m3e-hdr" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\m3e\bin.$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\m3e\bin.$s
+}
+```
+
+```powershell
+# 1. Pictures against `main` at 1920 by 1080: must say "0 differ". New ones to look at are in target\m3e\end\models.
+foreach ($s in "base", "end") {
+  $b = "target\m3e\bin.$s"; $o = "target/m3e/$s"
+  & $b\pass_images.exe --adapter any --size 1920x1080 --out $o/models | Out-Null
+  & $b\ui_path.exe --adapter any --out $o/ui | Out-Null
+  & $b\views_pick.exe --adapter any --lockstep --out $o/views | Out-Null
+}
+$root = (Resolve-Path target\m3e\base).Path; $other = (Resolve-Path target\m3e\end).Path
+$files = @(Get-ChildItem -Recurse -File $root | Where-Object { $_.Extension -in ".rgba8", ".png" })
+$bad = @($files | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $_.FullName.Replace($root, $other)).Hash })
+"$($files.Count) pictures, $($bad.Count) differ"; $bad.Name
+$new = Get-Content target\m3e\end\models\picks.txt
+"picks that differ: $(@(Get-Content target\m3e\base\models\picks.txt | Where-Object { $_ -notin $new }).Count)"
+```
+
+```powershell
+# 2. Times in turns: `main`, neutral, each curve, fog.
+$looks = [ordered]@{ main = @(); none = @(); reinhard = "--tonemap", "reinhard"; aces = "--tonemap", "aces"; agx = "--tonemap", "agx"; fog = @("--fog") }
+foreach ($run in 1, 2, 3) { foreach ($scene in "still", "lamps", "panels", "statues", "lampviews") { foreach ($look in $looks.Keys) {
+  $b = if ($look -eq "main") { "base" } else { "end" }; $more = $looks[$look]
+  $out = & target\m3e\bin.$b\frame_budget.exe --adapter any --size 1920x1080 --scene $scene @more
+  $out | Select-String "CPU render", "GPU passes" | ForEach-Object { "$look $run $($_.Line)" } | Tee-Object -Append target\m3e\times.txt
+} } }
+```
+
+```powershell
+# 3. With the Vulkan SDK's layer: each must end with "no message". Then the tests on the GPU.
+python tools/validated.py -- target\m3e\bin.end\pass_images.exe --adapter any --out target/m3e/validated
+python tools/validated.py -- target\m3e\bin.end\frame_budget.exe --adapter any --scene lamps --fog --tonemap agx
+$env:PRAGMA_RENDERER_GPU = "required"
+cargo test --release -p pragma_renderer_core --all-features --test output
+cargo test --release -p pragma_renderer --all-features --test tone --test fog
+cargo test --release --manifest-path samples/Cargo.toml -p gallery --test extensions
+Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
+
 ## M4 — 2D (0.4.0)
 
 - [ ] Sprites (persistent and immediate), atlases, blend modes
@@ -2366,8 +2522,8 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 - [ ] Shadow budget: priorities with hysteresis, quadtree atlas allocation, fade instead of pop,
       caching of unchanged tiles, a per-frame update budget, report counters (DECISIONS #21)
 - [ ] Static shadow caches: static casters cached, moving casters drawn over them (DECISIONS #47)
-- [ ] Physical light units; automatic exposure from a GPU histogram with eye adaptation;
-      pre-exposure (DECISIONS #22)
+- [ ] Automatic exposure from a GPU histogram with eye adaptation (DECISIONS #22); units and
+      pre-exposure are built in M3e (#111, #112)
 - [ ] 2D shadows (DECISIONS #25): occluders from polygons or sprite alpha, a jump-flood distance
       field rebuilt on change, soft shadows by ray marching, a budget of shadowed 2D lights
 - [ ] Dynamic sky: LUT atmosphere, sun color from transmittance, environment (SH + IBL) rebuilt

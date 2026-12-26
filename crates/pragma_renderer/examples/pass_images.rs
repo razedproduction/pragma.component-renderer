@@ -6,7 +6,7 @@
 //! lines, the grid, the output pass over split viewports, the eight UI fragment entries on an
 //! sRGB and a plain target. The `models` scenes show well-known models: the Utah teapot and
 //! Suzanne in several materials on a textured floor that runs into the distance, by day and among
-//! lamps at night; the `lod` scenes show them at every level of detail, the finest on the left. For a 3D scene
+//! lamps at night, and these again with every tone curve and with fog; the `lod` scenes show them at every level of detail, the finest on the left. For a 3D scene
 //! both the HDR scene color (before exposure) and the displayed surface are written; object ids are
 //! read back through [`Renderer::pick`].
 //!
@@ -43,15 +43,15 @@ use pragma_renderer::core::{
     Criticality, DeviceRequirements, ImageData, ImageFormat, InitContext, LargeTransform,
     LinearRgba, MaterialDesc, MeshData, MeshLod, PrepareContext, RenderError, RenderFeature,
     RenderGraphBuilder, RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands,
-    SpatialFrame, SurfaceDesc, ViewDesc, ViewIndex,
+    SpatialFrame, SurfaceDesc, Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d2::{
     UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc, UiTextureFormat, UiVertex,
 };
 use pragma_renderer::d3::{
     Background, Camera, DebugCommands, DebugDraw, DebugLines, DebugShape, DebugView,
-    DirectionalLight, Environment, Exposure, Grid, Light, LodSettings, MeshInstance,
-    MeshInstanceId, Outline, OutlineCommands, PointLight, Scene3d, Scene3dCommands,
+    DirectionalLight, Environment, Exposure, Fog, Grid, Light, LodSettings, MeshInstance,
+    MeshInstanceId, Outline, OutlineCommands, PhysicalCamera, PointLight, Scene3d, Scene3dCommands,
     SelectionOutline, Sky, SpotLight,
 };
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
@@ -70,6 +70,13 @@ use pragma_renderer::pragma_rhi::{
 type Res<T> = Result<T, Box<dyn Error>>;
 
 const SIZE: (u32, u32) = (320, 240);
+/// The tone curves with the names their pictures have.
+const CURVES: [(&str, Tonemapping); 4] = [
+    ("none", Tonemapping::None),
+    ("reinhard", Tonemapping::Reinhard),
+    ("aces", Tonemapping::Aces),
+    ("agx", Tonemapping::AgX),
+];
 /// The models: large enough to look at. `--size` sets another one.
 const LARGE: (u32, u32) = (960, 540);
 
@@ -395,15 +402,20 @@ fn famous_night(commands: &mut SceneCommands) -> Res<()> {
         illuminance: 0.3,
         ..DirectionalLight::default()
     }));
+    commands.set_environment(night_sky());
+    Ok(())
+}
+
+fn night_sky() -> Environment {
     let gray = |nits| LinearRgba::rgb(nits, nits, nits * 1.5);
-    commands.set_environment(Environment {
+    Environment {
         sky: Sky {
             zenith: gray(0.1),
             horizon: gray(0.3),
             ground: gray(0.1),
         },
-    });
-    Ok(())
+        ..Environment::default()
+    }
 }
 
 /// Every level of detail of the teapot and of Suzanne side by side, from the finest on the left.
@@ -506,6 +518,7 @@ fn levels_camera(target: RenderTarget) -> Camera {
         position: DVec3::new(0.0, 4.2, 14.0),
         rotation: Quat::from_rotation_x(-0.1),
         background: Background::Sky,
+        tonemapping: Tonemapping::None,
         ..Camera::new(target)
     }
 }
@@ -515,6 +528,7 @@ fn famous_camera(target: RenderTarget) -> Camera {
         position: DVec3::new(0.4, 3.4, 9.5),
         rotation: Quat::from_rotation_x(-0.2),
         background: Background::Sky,
+        tonemapping: Tonemapping::None,
         ..Camera::new(target)
     }
 }
@@ -524,6 +538,7 @@ fn camera(target: RenderTarget) -> Camera {
         position: DVec3::new(0.3, 2.4, 6.4),
         rotation: Quat::from_rotation_x(-0.32),
         background: Background::Color(LinearRgba::rgb(0.05, 0.06, 0.09)),
+        tonemapping: Tonemapping::None,
         ..Camera::new(target)
     }
 }
@@ -1054,6 +1069,156 @@ fn shapes(commands: &mut SceneCommands) {
     }
 }
 
+/// The [`famous`] models from physical light to the screen: every tone curve by day and by night, fog,
+/// a bright beach, a dark room, and views that differ in all of it.
+fn tones(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let sun = |illuminance| {
+        Light::Directional(DirectionalLight {
+            illuminance,
+            ..DirectionalLight::default()
+        })
+    };
+    // The haze of a morning: thin above the models, dense at the end of the floor.
+    let haze = Fog {
+        falloff: 0.15,
+        ..Fog::from_visibility(120.0)
+    };
+    let nothing = |_: &mut SceneCommands| {};
+    for (curve, tonemapping) in CURVES {
+        let night = Exposure::Ev100(4.0);
+        for (name, exposure, fog) in [
+            ("day", Exposure::default(), None),
+            ("night", night, None),
+            ("fog_day", Exposure::default(), Some(haze)),
+            ("fog_night", night, Some(haze)),
+        ] {
+            // Without a curve and fog these are `models` and `models_lamps`.
+            if tonemapping == Tonemapping::None && fog.is_none() {
+                continue;
+            }
+            let name = format!("models_{name}_{curve}");
+            let setup = |c: &mut SceneCommands, target| {
+                famous(c)?;
+                if exposure == night {
+                    famous_night(c)?;
+                    c.set_environment(Environment { fog, ..night_sky() });
+                } else {
+                    let _ = c.spawn_light(Light::Directional(DirectionalLight::default()));
+                    c.set_environment(Environment {
+                        fog,
+                        ..Environment::default()
+                    });
+                }
+                let _ = c.spawn_camera(Camera {
+                    exposure,
+                    tonemapping,
+                    ..famous_camera(target)
+                });
+                Ok(())
+            };
+            scene(adapter, pool, out, &name, false, setup, nothing)?;
+        }
+    }
+    // The Sun at noon, one stop more than the rule of a sunny day has: f/11 at 1/125 s.
+    let beach = PhysicalCamera {
+        aperture: 11.0,
+        shutter: 1.0 / 125.0,
+        iso: 100.0,
+    };
+    // One lamp of 400 lm, some 4 lux on the models: f/1.4 at 1/15 s with ISO 1600.
+    let room = PhysicalCamera {
+        aperture: 1.4,
+        shutter: 1.0 / 15.0,
+        iso: 1600.0,
+    };
+    let lamp = |c: &mut SceneCommands| {
+        let _ = c.spawn_light(Light::Point(PointLight {
+            position: DVec3::new(1.2, 3.6, 3.0),
+            color: LinearRgba::rgb(1.0, 0.72, 0.42),
+            lumens: 400.0,
+            range: 30.0,
+            ..PointLight::default()
+        }));
+        c.set_environment(Environment {
+            sky: Sky {
+                zenith: LinearRgba::BLACK,
+                horizon: LinearRgba::BLACK,
+                ground: LinearRgba::BLACK,
+            },
+            ..Environment::default()
+        });
+    };
+    let setup = |c: &mut SceneCommands, target| {
+        famous(c)?;
+        let _ = c.spawn_light(sun(100_000.0));
+        let _ = c.spawn_camera(Camera {
+            exposure: Exposure::Physical(beach),
+            tonemapping: Tonemapping::AgX,
+            ..famous_camera(target)
+        });
+        Ok(())
+    };
+    scene(adapter, pool, out, "models_bright", true, setup, nothing)?;
+    let setup = |c: &mut SceneCommands, target| {
+        famous(c)?;
+        lamp(c);
+        let _ = c.spawn_camera(Camera {
+            exposure: Exposure::Physical(room),
+            tonemapping: Tonemapping::AgX,
+            ..famous_camera(target)
+        });
+        Ok(())
+    };
+    scene(adapter, pool, out, "models_dark", false, setup, nothing)?;
+    // A plain color in the background, which fog covers as it covers the sky.
+    let setup = |c: &mut SceneCommands, target| {
+        famous(c)?;
+        let _ = c.spawn_light(sun(100_000.0));
+        c.set_environment(Environment {
+            fog: Some(haze),
+            ..Environment::default()
+        });
+        let _ = c.spawn_camera(Camera {
+            background: Background::Color(LinearRgba::rgb(0.8, 0.1, 0.1)),
+            ..famous_camera(target)
+        });
+        Ok(())
+    };
+    scene(
+        adapter,
+        pool,
+        out,
+        "models_fog_color",
+        false,
+        setup,
+        nothing,
+    )?;
+    // Four views of one scene, each with its own curve, exposure and fog.
+    let setup = |c: &mut SceneCommands, target| {
+        famous(c)?;
+        let _ = c.spawn_light(sun(20_000.0));
+        c.set_environment(Environment {
+            fog: Some(haze),
+            ..Environment::default()
+        });
+        let half = Vec2::splat(0.5);
+        for (order, (_, tonemapping)) in (0..).zip(CURVES) {
+            let corner = Vec2::new((order % 2) as f32 * 0.5, (order / 2) as f32 * 0.5);
+            let _ = c.spawn_camera(Camera {
+                viewport: Some(Rect::from_min_size(corner, half)),
+                order,
+                tonemapping,
+                exposure: Exposure::Ev100(13.0),
+                exposure_compensation: order as f32 * 0.7 - 1.0,
+                fog: order % 2 == 1,
+                ..famous_camera(target)
+            });
+        }
+        Ok(())
+    };
+    scene(adapter, pool, out, "models_views", false, setup, nothing)
+}
+
 fn run(options: &Options) -> Res<()> {
     let (_instance, adapter) = options.gpu.open()?;
     println!("{}", options.gpu.describe(&adapter));
@@ -1299,6 +1464,7 @@ fn run(options: &Options) -> Res<()> {
             nothing,
         )?;
     }
+    tones(&adapter, &pool, &mut out)?;
     for (name, debug_view, night, fade) in [
         ("lod_levels", DebugView::None, false, false),
         ("lod_levels_wire", DebugView::Wireframe, false, false),
@@ -1362,6 +1528,7 @@ fn run(options: &Options) -> Res<()> {
                     rotation: Quat::from_rotation_x(-0.2),
                     background: Background::Sky,
                     debug_view,
+                    tonemapping: Tonemapping::None,
                     ..Camera::new(target)
                 });
                 Ok(())

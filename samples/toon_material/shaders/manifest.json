@@ -15,40 +15,40 @@
   "modules": [
     {
       "name": "pragma::draw3d",
-      "sha256": "5a605e89d880d4d68a1881a5496333661bfd2288a3a3385e299d617ff69dc264"
+      "sha256": "5a9d9eb9ca7dc26334f6abc2e07321271529cdd7aa3d40a73fcaaf2aae7c90f6"
     },
     {
       "name": "pragma::lights",
-      "sha256": "2d992ccb2d3af46702e80cd08aa8b1ecec023bf5dd25a6ed8ee6a6fe44132cfe"
+      "sha256": "f92c97bcf058e5e0a5a6c21790bd995304374bf4ab349648c014c08cb2e2dff1"
     },
     {
       "name": "pragma::material",
-      "sha256": "da970ab14d932dcf77689f27f3bb682280334911e5d18e81169cb74022ded671"
+      "sha256": "c5691e01a77f56c61c199922f1007aa84c587c72a8612606160d6b1adaf85c3a"
     },
     {
       "name": "pragma::material_entries",
-      "sha256": "7e52490b4f4a56b1f30c59e28a372acb353252183e54a6a8373bcdf6960e2a4f"
+      "sha256": "49f0d96e4a6228eb147dc1e2abcf8109bf75ad7ab74ec0d1194f285d6ca75c0a"
     },
     {
       "name": "pragma::materials",
-      "sha256": "f09c9188caae772632a5df6fe285ec54de4d271c5d3852cc73f975d4a64fa6f8"
+      "sha256": "bf2d1e57356366e575c923bc59a6637b7a295030c2294230964b4a311df6f020"
     },
     {
       "name": "pragma::scene3d",
-      "sha256": "8c8a6a46bb0aea4b1f5a5459380de7f6f09c30542443da7ac2c70b4216af815f"
+      "sha256": "7917085bdd93aff79d93d395913cb8119642f82e791ee4a1ffe84dbb52b8cdcd"
     },
     {
       "name": "pragma::shading",
-      "sha256": "6348ea3beaa5aa4ebf8d3fef85c37bce8f304bddd479f79c14edf778c58accde"
+      "sha256": "c56e32afe47f0ffdde50c1e56d480e3bf3d10a4d1c4a7ba91b5f352bff0d8b23"
     },
     {
       "name": "pragma::view",
-      "sha256": "b0e16209d4ee88815b56ad7128a0d47cda3acdec86f5f0d0829be471f2eb50cf"
+      "sha256": "eb9c9273a39be379b7d41f9e33530dba29ccf06e512b45cb678937d640796b3f"
     },
     {
       "name": "toon::cel",
       "path": "toon/cel.slang",
-      "sha256": "a47bd7540c5a3961316c48b1c7e189f671608121ac867dde15fe78b3d509196d"
+      "sha256": "163b3753055400aeb3a45e55134fbdea1488acbe2cf1f5006f01edd57211ae53"
     },
     {
       "name": "toon::sheet",
@@ -88,7 +88,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet.spv",
-      "sha256": "65e5a420c5e14e424f27233d4f0a5dafea8740282745447bd42659415b97e54b"
+      "sha256": "2667abecc2afc39884470b9fb9ec1e680e00d97abbed84a6f23a8b538b936b70"
     },
     {
       "root": "toon::solid",
@@ -116,7 +116,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid.spv",
-      "sha256": "b8fd2a6df309af9731b6d5bdc4602e5ef0d9dd848282b6c2b32e148a9f90d1cf"
+      "sha256": "891a00dacc1f2ffb8fcc08489d1cb7bf773bf9af776c40a2450d038d1781e3a9"
     },
     {
       "root": "toon::solid",
@@ -146,7 +146,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-FADE_1.spv",
-      "sha256": "fbd73f8b7c87d170ecb815f78f49357e0ac8b534bf6738074a0bd49f2dc1f08d"
+      "sha256": "20b82b3ae8b5646e744bbc823134937fa181193d692f041d9b37b18f15962580"
     },
     {
       "root": "toon::solid",
@@ -176,7 +176,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-INPUTS_1.spv",
-      "sha256": "44899c8abb5396fe2252646f15df58447da3bce7fee5fcae8a5e557e8f3bc8ff"
+      "sha256": "049db1166a6427b25428098c3a15dcbb92c0183738995907dd812f6428ba5d5b"
     },
     {
       "root": "toon::solid",
@@ -207,7 +207,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-FADE_1-INPUTS_1.spv",
-      "sha256": "7808fde7fbc131f6b0330eadf2c6dc4cd9557666aa905966509824077635f02a"
+      "sha256": "d58f8ccbc7ddc36218a6a4a53b80d635b176d1ea8c943dbb5145221ed6e8a008"
     },
     {
       "root": "toon::sheet",
@@ -237,7 +237,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-FADE_1.spv",
-      "sha256": "a7952a3aa6a366765933321f147446954a6c42b8f58c98f90ad7ba181059f72f"
+      "sha256": "f08cd729254d5e3a4ae84badf62d761bfe8a5aa23dfb9d29c245064a158fb864"
     },
     {
       "root": "toon::sheet",
@@ -267,7 +267,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-INPUTS_1.spv",
-      "sha256": "89f68ef6df92e61c5bac9fff13c354ab20466c9a3768080b0f32e6709877f0ab"
+      "sha256": "abf218b66e38a28653b61b11a2ccba5d77f7c56262dd47f0992ed2da7a758db4"
     },
     {
       "root": "toon::sheet",
@@ -298,7 +298,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-FADE_1-INPUTS_1.spv",
-      "sha256": "3bd53f7e1ef83aa18f829c293ed9150de9be59ce83312b6b46378ad5c5f8ff9d"
+      "sha256": "7d23096003c60364114fcf484e92f5e9e05c6a05c280f516594c368183212e73"
     }
   ]
 }

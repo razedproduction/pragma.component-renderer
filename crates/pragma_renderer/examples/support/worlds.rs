@@ -183,7 +183,7 @@ impl World {
         Ok((frame, crew))
     }
 
-    fn camera(&self, target: RenderTarget, view: u32, frame: u64) -> Camera {
+    fn camera(&self, setup: &Setup, target: RenderTarget, view: u32, frame: u64) -> Camera {
         let step = frame as f32;
         let (position, rotation) = match self.look {
             Look::Outside => (
@@ -206,7 +206,7 @@ impl World {
             },
             viewport: (self.look == Look::Around)
                 .then(|| Rect::from_min_max(half(view), half(view) + Vec2::splat(0.5))),
-            ..Camera::new(target)
+            ..setup.camera(target)
         }
     }
 
@@ -232,7 +232,7 @@ impl World {
         let _ = commands.spawn_light(Light::Directional(DirectionalLight::default()));
         let views = if self.look == Look::Around { 4 } else { 1 };
         let cameras: Vec<_> = (0..views)
-            .map(|view| commands.spawn_camera(self.camera(target, view, 0)))
+            .map(|view| commands.spawn_camera(self.camera(setup, target, view, 0)))
             .collect();
         renderer.apply(commands)?;
         let pool = setup.pool()?;
@@ -240,7 +240,7 @@ impl World {
         for frame in 0..Budget::total(&setup.adapter) {
             let mut commands = renderer.commands();
             for (view, id) in (0..).zip(&cameras) {
-                commands.update_camera(*id, self.camera(target, view, frame));
+                commands.update_camera(*id, self.camera(setup, target, view, frame));
             }
             for (i, (id, _)) in (0..self.moved_frames).zip(&fleets) {
                 commands.update_spatial_frame(*id, self.pose(i, frame));

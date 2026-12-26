@@ -24,14 +24,14 @@ use crate::visibility::Run;
 ///
 /// ```
 /// // The layouts this program knows.
-/// assert_eq!(pragma_renderer_3d::SCENE_DATA_VERSION, 1);
+/// assert_eq!(pragma_renderer_3d::SCENE_DATA_VERSION, 2);
 /// ```
-pub const SCENE_DATA_VERSION: u32 = 1;
+pub const SCENE_DATA_VERSION: u32 = 2;
 
 /// Bytes between two views' scene uniforms (the dynamic offset alignment).
 pub(crate) const SCENE_STRIDE: u64 = 256;
 /// The scene uniform's size.
-pub(crate) const SCENE_SIZE: u64 = 160;
+pub(crate) const SCENE_SIZE: u64 = 192;
 
 /// The bind group layouts of the 3D path, to make pipelines against: a pipeline layout is
 /// `[view, scene, …, objects]`, with a group of one's own as the third.
@@ -357,7 +357,7 @@ fn the_documented_layouts_are_those_of_the_version() {
     });
     assert_eq!(
         (SCENE_DATA_VERSION, hash),
-        (1, 0x09a8_b0f5_ea0a_b7aa),
+        (2, 0xabf5_ebce_2b38_85f1),
         "{hash:#x}"
     );
 }

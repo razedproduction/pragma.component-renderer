@@ -7,7 +7,9 @@
 //!   [`Scene3dCommands`]; `f64` positions uploaded camera-relative in `f32`, reversed-Z depth with
 //!   an infinite far plane (DECISIONS.md #29); a view per active camera; one directional light, any
 //!   number of point and spot lights in clusters ([`LightSettings`], DECISIONS.md #86, #87) and a simple lit metallic-roughness material with hemisphere ambient from the sky; a gradient
-//!   sky or a clear color behind (DECISIONS.md #22 units, manual exposure).
+//!   sky or a clear color behind.
+//! - **From light to the screen**: lux, lumens and nits; [`Exposure`] by EV100 or a [`PhysicalCamera`]; a tone
+//!   curve for each camera ([`Camera::tonemapping`]); exponential height [`Fog`] (DECISIONS.md #111 to #114).
 //! - **Levels of detail**: a mesh with coarser levels
 //!   ([`MeshData::with_lods`](pragma_renderer_core::MeshData::with_lods)) is drawn by its size in each
 //!   view, with a dithered cross-fade ([`LodSettings`], DECISIONS.md #92 to #95).
@@ -102,8 +104,8 @@ pub use outline::{
 };
 pub use scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
-    Light, LightId, MeshInstance, MeshInstanceId, PointLight, Projection, Scene3dCommands, Sky,
-    SpotLight,
+    Fog, FogColor, Light, LightId, MeshInstance, MeshInstanceId, PhysicalCamera, PointLight,
+    Projection, Scene3dCommands, Sky, SpotLight,
 };
 pub use visibility::{CullSettings, VisibleInView, VisibleObjects};
 

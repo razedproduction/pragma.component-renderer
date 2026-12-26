@@ -5,15 +5,16 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use pragma_rhi::pragma_core::jobs::ThreadPool;
 use pragma_rhi::{
     Adapter, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
-    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, Buffer,
-    BufferBinding, BufferDescriptor, BufferUsages, Color, ColorTargetState, CommandBuffer,
-    CommandEncoder, ComputePassDescriptor, Device, Extent3d, FragmentState, FrameInfo, Limits,
-    LoadOp, MultisampleState, Operations, Origin3d, PipelineLayout, PipelineLayoutDescriptor,
-    PresentMode, PrimitiveState, RenderPassColorAttachment, RenderPassDepthStencilAttachment,
-    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, RhiError, ShaderModule,
-    ShaderStages, StoreOp, Surface, SurfaceConfiguration, SurfaceError, TexelCopyTextureInfo,
-    Texture, TextureDescriptor, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-    TextureViewDescriptor, TextureViewDimension, VertexState,
+    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendComponent,
+    BlendFactor, BlendOperation, BlendState, Buffer, BufferBinding, BufferDescriptor, BufferUsages,
+    Color, ColorTargetState, CommandBuffer, CommandEncoder, ComputePassDescriptor, Device,
+    Extent3d, FragmentState, FrameInfo, Limits, LoadOp, MultisampleState, Operations, Origin3d,
+    PipelineLayout, PipelineLayoutDescriptor, PresentMode, PrimitiveState,
+    RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
+    RenderPipeline, RenderPipelineDescriptor, RhiError, ShaderModule, ShaderStages, StoreOp,
+    Surface, SurfaceConfiguration, SurfaceError, TexelCopyTextureInfo, Texture, TextureDescriptor,
+    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
+    TextureViewDimension, VertexState,
 };
 
 use crate::assets::RENDER_TEXTURE_USAGE;
@@ -36,7 +37,7 @@ use crate::{
     PickRequest, PickResult, PrepareContext, RENDER_TEXTURE_FORMAT, RenderError, RenderFeature,
     RenderGraphBuilder, RenderTarget, RenderWarning, Ring, RingUse, SceneColor, SceneCommands,
     SceneDepth, SceneObjectIds, ShaderLibrary, SkipReason, SurfaceId, SurfaceOutcome, TextureId,
-    ViewDesc, ViewIndex,
+    Tonemapping, ViewDesc, ViewIndex,
 };
 
 /// The format of the HDR scene color ([`SceneColor`]).
@@ -228,13 +229,25 @@ struct CachedGroup {
     last_used: u64,
 }
 
-/// The renderer's output pass: HDR scene color to the surface, with the view's exposure.
+/// The blend state for [display-referred](crate::LinearRgba) color over [`SceneColor`]: lines, outlines, a
+/// grid. The shader writes the color as `display_referred` of `pragma.view` gives it and the opacity as
+/// alpha. The more of a texel it covers, the less the view's tone curve changes it (DECISIONS.md #113).
+pub const DISPLAY_BLEND: BlendState = BlendState {
+    color: BlendState::ALPHA_BLENDING.color,
+    alpha: BlendComponent {
+        src_factor: BlendFactor::Zero,
+        dst_factor: BlendFactor::OneMinusSrcAlpha,
+        operation: BlendOperation::Add,
+    },
+};
+
+/// The renderer's output pass: HDR scene color to the surface, with the view's exposure and tone curve.
 #[derive(Debug)]
 struct OutputPipelines {
     module: ShaderModule,
     layout: BindGroupLayout,
     pipeline_layout: PipelineLayout,
-    pipelines: Vec<(TextureFormat, RenderPipeline)>,
+    pipelines: Vec<((TextureFormat, Tonemapping), RenderPipeline)>,
 }
 
 impl OutputPipelines {
@@ -244,7 +257,7 @@ impl OutputPipelines {
         layouts: &BindLayouts,
         modules: &mut crate::modules::ShaderModules,
     ) -> Result<Self, RenderError> {
-        // Kept: a surface of another format needs one more pipeline.
+        // Kept: a surface of another format or a view with another curve needs one more pipeline.
         let module = modules.acquire(device, shaders, "pragma::output", &[], Some("output"))?;
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("pragma output (group 1)"),
@@ -274,10 +287,23 @@ impl OutputPipelines {
         &mut self,
         device: &mut Device,
         format: TextureFormat,
+        curve: Tonemapping,
     ) -> Result<RenderPipeline, RenderError> {
-        if let Some((_, pipeline)) = self.pipelines.iter().find(|(f, _)| *f == format) {
+        let key = (format, curve);
+        if let Some((_, pipeline)) = self.pipelines.iter().find(|(made, _)| *made == key) {
             return Ok(*pipeline);
         }
+        // An sRGB target encodes what it gets, the others are encoded in the shader, as the UI is.
+        let entry = match (curve, format.is_srgb()) {
+            (Tonemapping::None, true) => "fs",
+            (Tonemapping::None, false) => "fs_encode",
+            (Tonemapping::Reinhard, true) => "fs_reinhard",
+            (Tonemapping::Reinhard, false) => "fs_reinhard_encode",
+            (Tonemapping::Aces, true) => "fs_aces",
+            (Tonemapping::Aces, false) => "fs_aces_encode",
+            (Tonemapping::AgX, true) => "fs_agx",
+            (Tonemapping::AgX, false) => "fs_agx_encode",
+        };
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("pragma output"),
             layout: self.pipeline_layout,
@@ -291,14 +317,14 @@ impl OutputPipelines {
             multisample: MultisampleState::default(),
             fragment: Some(FragmentState {
                 module: self.module,
-                entry_point: Some("fs"),
+                entry_point: Some(entry),
                 targets: &[Some(ColorTargetState::from(format))],
             }),
         })?;
         self.pipelines
             .try_reserve(1)
             .map_err(|_| RenderError::out_of_memory(1))?;
-        self.pipelines.push((format, pipeline));
+        self.pipelines.push((key, pipeline));
         Ok(pipeline)
     }
 }
@@ -306,7 +332,7 @@ impl OutputPipelines {
 /// Per-view data of the output pass, in the frame table.
 #[derive(Debug, Default)]
 struct OutputFrame {
-    /// The pipeline of each surface, by its ordinal among the frame's acquired surfaces.
+    /// The pipeline of each view that has an output pass, in the order of the passes.
     pipelines: Vec<RenderPipeline>,
 }
 
@@ -1496,14 +1522,22 @@ impl Renderer {
                     return None;
                 }
             }
-            Screenshot::Reading(width, height, frame, readback) => self
+            Screenshot::Reading {
+                size,
+                frame,
+                pre_exposure,
+                readback,
+            } => self
                 .device
                 .poll_readback(readback)?
-                .map(|pixels| HdrImage {
-                    width: *width,
-                    height: *height,
-                    frame: *frame,
-                    pixels,
+                .map(|mut pixels| {
+                    to_nits(&mut pixels, *pre_exposure);
+                    HdrImage {
+                        width: size.0,
+                        height: size.1,
+                        frame: *frame,
+                        pixels,
+                    }
                 })
                 .map_err(RenderError::from),
         };
@@ -1888,14 +1922,14 @@ impl Renderer {
         self.history.extend(graph.builder.submitted_histories());
         if matches!(self.screenshot, Some(Screenshot::Queued(_))) {
             self.screenshot = Some(
-                match plan.screenshot.and_then(|(id, w, h)| {
-                    Some((physical.get(id as usize).copied().flatten()?, w, h))
+                match plan.screenshot.and_then(|(id, w, h, pre)| {
+                    Some((physical.get(id as usize).copied().flatten()?, w, h, pre))
                 }) {
                     None => Screenshot::Failed(RenderError::invalid(
                         "capture",
                         "missing scene or more than 16 megapixels",
                     )),
-                    Some((texture, w, h)) => match self.device.read_texture_async(
+                    Some((texture, w, h, pre)) => match self.device.read_texture_async(
                         TexelCopyTextureInfo::new(texture),
                         Extent3d {
                             width: w,
@@ -1903,7 +1937,12 @@ impl Renderer {
                             depth_or_array_layers: 1,
                         },
                     ) {
-                        Ok(readback) => Screenshot::Reading(w, h, input.frame(), readback),
+                        Ok(readback) => Screenshot::Reading {
+                            size: (w, h),
+                            frame: input.frame(),
+                            pre_exposure: pre,
+                            readback,
+                        },
                         Err(err) => Screenshot::Failed(err.into()),
                     },
                 },
@@ -2483,10 +2522,6 @@ impl Renderer {
         let mut screenshot = None;
         let mut picked_views: Vec<PickedView> = Vec::new();
         for (ordinal, frame_target) in (0u32..).zip(targets.iter()) {
-            let pipeline = self
-                .output
-                .pipeline(&mut self.device, frame_target.imported.desc.format)?;
-            output.pipelines.push(pipeline);
             graph.begin_surface(ordinal);
             let name = if frame_target.overlay.is_some() {
                 "surface"
@@ -2554,8 +2589,14 @@ impl Renderer {
                 current = graph.slot::<Output>()?;
                 let scene = graph.slot::<SceneColor>()?;
                 // The scene was drawn and no feature (post-processing) resolved it: the
-                // renderer's output pass does, with the view's exposure.
+                // renderer's output pass does, with the view's exposure and tone curve.
                 if scene.version() > 0 && current == before {
+                    let format = frame_target.imported.desc.format;
+                    let pipeline =
+                        self.output
+                            .pipeline(&mut self.device, format, view.tonemapping())?;
+                    let at = output.pipelines.len();
+                    output.pipelines.push(pipeline);
                     let mut pass = graph.raster_pass("output");
                     let group =
                         pass.bind_group(output_layout, &[(0, GraphBinding::Texture(scene))]);
@@ -2563,7 +2604,7 @@ impl Renderer {
                     let viewport = view.viewport_px();
                     pass.record(move |ctx, rp| {
                         let frame = ctx.data::<OutputFrame>()?;
-                        let pipeline = frame.pipelines.get(ordinal as usize).copied().ok_or(
+                        let pipeline = frame.pipelines.get(at).copied().ok_or(
                             RenderError::MissingFrameData {
                                 type_name: "OutputFrame",
                             },
@@ -2588,7 +2629,7 @@ impl Renderer {
                     pass.side_effects();
                     drop(pass);
                     graph.retain_for_readback(scene);
-                    screenshot = Some((scene.index, width, height));
+                    screenshot = Some((scene.index, width, height, view.pre_exposure()));
                 }
                 // Picks on this view read their texel once the frame is submitted.
                 if picked
@@ -3080,7 +3121,7 @@ impl PickRead {
 struct PickPlan {
     assigned: Vec<(QueuedPick, Option<ViewIndex>)>,
     views: Vec<PickedView>,
-    screenshot: Option<(u32, u32, u32)>,
+    screenshot: Option<(u32, u32, u32, f32)>,
 }
 
 impl PickPlan {
@@ -3252,6 +3293,29 @@ fn record_pass(
     }
 }
 
+/// Texels of [`SceneColor`] without the pre-exposure (DECISIONS.md #111) and opaque.
+fn to_nits(pixels: &mut [u8], pre_exposure: f32) {
+    use half::f16;
+    let most = f16::MAX.to_f32();
+    let scale = 1.0 / pre_exposure;
+    for texel in pixels.as_chunks_mut::<8>().0 {
+        let [r, g, b, alpha] = {
+            let [r0, r1, g0, g1, b0, b1, _, _] = *texel;
+            let nits = |low, high| {
+                let value = f16::from_le_bytes([low, high]).to_f32() * scale;
+                f16::from_f32(value.clamp(-most, most))
+            };
+            [nits(r0, r1), nits(g0, g1), nits(b0, b1), f16::ONE]
+        };
+        crate::ByteWriter::new(texel).put(&u64::to_le_bytes(
+            u64::from(r.to_bits())
+                | u64::from(g.to_bits()) << 16
+                | u64::from(b.to_bits()) << 32
+                | u64::from(alpha.to_bits()) << 48,
+        ));
+    }
+}
+
 /// A view's linear HDR scene before the output transform and surface overlays.
 #[derive(Debug)]
 pub struct HdrImage {
@@ -3261,12 +3325,18 @@ pub struct HdrImage {
     pub height: u32,
     /// Submitted input frame.
     pub frame: u64,
-    /// Tightly packed RGBA16Float rows, top first.
+    /// Tightly packed RGBA16Float rows, top first: the light in nits, at most 65,504, whatever the
+    /// view's exposure, and an alpha of 1.
     pub pixels: Vec<u8>,
 }
 enum Screenshot {
     Queued(ViewIndex),
-    Reading(u32, u32, u64, pragma_rhi::PendingReadback),
+    Reading {
+        size: (u32, u32),
+        frame: u64,
+        pre_exposure: f32,
+        readback: pragma_rhi::PendingReadback,
+    },
     Failed(RenderError),
 }
 

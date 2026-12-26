@@ -46,7 +46,7 @@ use adapter::Choice;
 use pragma_renderer::core::{
     FrameInput, FrameOutcome, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
     MeshData, RenderFeature, RenderTarget, Renderer, RendererDescriptor, SceneCommands, SkipReason,
-    SurfaceDesc, SurfaceId, TextureId,
+    SurfaceDesc, SurfaceId, TextureId, Tonemapping,
 };
 use pragma_renderer::d2::{
     UiBatch, UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc, UiTextureFormat,
@@ -539,6 +539,7 @@ fn run(gpu: &Choice, workers: usize, out: Option<&Path>) -> Res<Run> {
     let camera_at = |t: f32| Camera {
         position: DVec3::new(f64::from(scalar::sin(t * 0.5)) * 2.0, 4.0, 10.0),
         rotation: Quat::from_rotation_x(-0.35),
+        tonemapping: Tonemapping::None,
         ..Camera::new(target)
     };
     let camera = commands.spawn_camera(camera_at(0.0));

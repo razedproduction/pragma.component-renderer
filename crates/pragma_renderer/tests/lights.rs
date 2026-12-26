@@ -17,7 +17,7 @@ use pragma_renderer::core::{
     BindingBudget, DeviceRequirements, FrameInput, FrameReport, LargeTransform, LightCounts,
     LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId, RenderFeature, RenderLayers,
     RenderSettings, RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands,
-    SpatialFrame, SpatialFrameId, SurfaceDesc, SurfaceId,
+    SpatialFrame, SpatialFrameId, SurfaceDesc, SurfaceId, Tonemapping,
 };
 use pragma_renderer::d3::{
     Background, Camera, CameraId, DebugView, DepthPrepass, DirectionalLight, Environment, Exposure,
@@ -106,6 +106,7 @@ impl Stage {
                     horizon: dark,
                     ground: dark,
                 },
+                ..Environment::default()
             });
         });
         stage
@@ -133,6 +134,7 @@ impl Stage {
         Camera {
             exposure: Exposure::Linear(1.0),
             background: Background::Color(LinearRgba::BLACK),
+            tonemapping: Tonemapping::None,
             ..Camera::new(RenderTarget::Surface(self.surface))
         }
     }
@@ -488,6 +490,7 @@ fn look(surface: SurfaceId, home: SpatialFrameId, i: u32, t: u32) -> Camera {
         } else {
             RenderLayers::ALL
         },
+        tonemapping: Tonemapping::None,
         ..Camera::new(RenderTarget::Surface(surface))
     }
 }

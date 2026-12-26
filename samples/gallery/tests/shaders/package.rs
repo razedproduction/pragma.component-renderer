@@ -10,7 +10,7 @@ ShaderPackage::new(
             &[],
             &[
                 ("pragma::screen", 0xf5b3_8f63_221c_aea6),
-                ("pragma::view", 0x1260_18a1_21e5_8f8f),
+                ("pragma::view", 0xacb9_4a6c_7d61_463a),
                 ("probe::normal", 0x7c08_5af4_3b06_0dec),
             ],
             include_bytes!("compiled/probe.normal.spv"),
@@ -19,10 +19,10 @@ ShaderPackage::new(
             "probe::scene",
             &[],
             &[
-                ("pragma::draw3d", 0x295f_94b1_b9f6_3e43),
-                ("pragma::lights", 0x3e7e_a557_0ac1_c9d7),
-                ("pragma::scene3d", 0xce55_525b_8f9a_278e),
-                ("pragma::view", 0x1260_18a1_21e5_8f8f),
+                ("pragma::draw3d", 0x5608_691f_10e9_bab9),
+                ("pragma::lights", 0x5505_1ac7_5961_1e04),
+                ("pragma::scene3d", 0x7e32_8bc4_d7b1_ffdb),
+                ("pragma::view", 0xacb9_4a6c_7d61_463a),
                 ("probe::scene", 0x29f6_a56a_3ec9_7fbf),
             ],
             include_bytes!("compiled/probe.scene.spv"),

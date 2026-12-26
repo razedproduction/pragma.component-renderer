@@ -241,7 +241,7 @@ impl Night {
         Ok(())
     }
 
-    fn camera(&self, target: RenderTarget, view: u32, frame: u64) -> Camera {
+    fn camera(&self, setup: &Setup, target: RenderTarget, view: u32, frame: u64) -> Camera {
         let step = frame as f32;
         let half = |n: u32| Vec2::new((n % 2) as f32 * 0.5, (n / 2) as f32 * 0.5);
         let (position, turn) = if self.panels > 0 {
@@ -256,7 +256,7 @@ impl Night {
             exposure: Exposure::Ev100(4.0),
             viewport: (self.views > 1)
                 .then(|| Rect::from_min_max(half(view), half(view) + Vec2::splat(0.5))),
-            ..Camera::new(target)
+            ..setup.camera(target)
         }
     }
 
@@ -335,9 +335,10 @@ impl Night {
                 horizon: gray(0.2),
                 ground: gray(0.05),
             },
+            fog: setup.fog,
         });
         let cameras: Vec<_> = (0..self.views)
-            .map(|view| commands.spawn_camera(self.camera(target, view, 0)))
+            .map(|view| commands.spawn_camera(self.camera(setup, target, view, 0)))
             .collect();
         renderer.apply(commands)?;
         let pool = setup.pool()?;
@@ -345,7 +346,7 @@ impl Night {
         for frame in 0..Budget::total(&setup.adapter) {
             let mut commands = renderer.commands();
             for (view, id) in (0..).zip(&cameras) {
-                commands.update_camera(*id, self.camera(target, view, frame));
+                commands.update_camera(*id, self.camera(setup, target, view, frame));
             }
             for (i, id) in (0..).zip(&vehicles) {
                 commands.update_spatial_frame(*id, self.pose(i, frame));

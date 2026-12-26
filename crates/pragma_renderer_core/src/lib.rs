@@ -123,8 +123,8 @@ pub use pick::{OBJECT_ID_FORMAT, PickRequest, PickResult};
 /// The transform of every positioned object (DECISIONS.md #29): `pragma_math`'s.
 pub use pragma_math::LargeTransform;
 pub use renderer::{
-    BindingBudget, HdrImage, OFFSCREEN_FORMAT, Renderer, RendererDescriptor, SCENE_COLOR_FORMAT,
-    SCENE_DEPTH_FORMAT, SurfaceDesc,
+    BindingBudget, DISPLAY_BLEND, HdrImage, OFFSCREEN_FORMAT, Renderer, RendererDescriptor,
+    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SurfaceDesc,
 };
 pub use requirements::{DeviceRequirements, ReducedLimit};
 pub use resident::{ResidentBuffer, ResidentSync};
@@ -132,7 +132,7 @@ pub use shader::{
     SHADERS, SLANG_VERSION, ShaderDef, ShaderError, ShaderLibrary, ShaderPackage, ShaderVariant,
 };
 pub use spatial::{CELL_SIZE, Cell, Listed, MAX_FRAME_DEPTH, SpatialFrame, SpatialFrameId};
-pub use view::{RenderTarget, VIEW_UNIFORM_SIZE, ViewDesc, ViewIndex};
+pub use view::{RenderTarget, Tonemapping, VIEW_UNIFORM_SIZE, ViewDesc, ViewIndex};
 
 /// The `pragma_rhi` this crate is built with; `pragma_rhi::pragma_core` is the matching
 /// `pragma_core`. Naming them through this re-export keeps the versions equal.

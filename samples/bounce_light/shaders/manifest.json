@@ -16,11 +16,11 @@
     {
       "name": "bounce::gather",
       "path": "bounce/gather.slang",
-      "sha256": "84fa98d3c708db8cd0ed31fcac80d7ef075eda254d956580e5ba5c57ba801872"
+      "sha256": "bc6b4390ccb2ac655a766fad26faa637c71e2c70c52cf89b2c72f121adf29a1c"
     },
     {
       "name": "pragma::draw3d",
-      "sha256": "5a605e89d880d4d68a1881a5496333661bfd2288a3a3385e299d617ff69dc264"
+      "sha256": "5a9d9eb9ca7dc26334f6abc2e07321271529cdd7aa3d40a73fcaaf2aae7c90f6"
     },
     {
       "name": "pragma::fullscreen",
@@ -28,11 +28,11 @@
     },
     {
       "name": "pragma::lights",
-      "sha256": "2d992ccb2d3af46702e80cd08aa8b1ecec023bf5dd25a6ed8ee6a6fe44132cfe"
+      "sha256": "f92c97bcf058e5e0a5a6c21790bd995304374bf4ab349648c014c08cb2e2dff1"
     },
     {
       "name": "pragma::scene3d",
-      "sha256": "8c8a6a46bb0aea4b1f5a5459380de7f6f09c30542443da7ac2c70b4216af815f"
+      "sha256": "7917085bdd93aff79d93d395913cb8119642f82e791ee4a1ffe84dbb52b8cdcd"
     },
     {
       "name": "pragma::screen",
@@ -40,11 +40,11 @@
     },
     {
       "name": "pragma::shading",
-      "sha256": "6348ea3beaa5aa4ebf8d3fef85c37bce8f304bddd479f79c14edf778c58accde"
+      "sha256": "c56e32afe47f0ffdde50c1e56d480e3bf3d10a4d1c4a7ba91b5f352bff0d8b23"
     },
     {
       "name": "pragma::view",
-      "sha256": "b0e16209d4ee88815b56ad7128a0d47cda3acdec86f5f0d0829be471f2eb50cf"
+      "sha256": "eb9c9273a39be379b7d41f9e33530dba29ccf06e512b45cb678937d640796b3f"
     }
   ],
   "variants": [
@@ -66,7 +66,7 @@
         "fragment fs"
       ],
       "file": "compiled/bounce.gather.spv",
-      "sha256": "ef72063dd162dcdaea9271e1d4c01d04f74944d6689a469d622cfe41fbf1c9da"
+      "sha256": "831da812df8577c28536fa6c77adbdce06cef3ef439fd627161c5fc4084cc51c"
     }
   ]
 }
