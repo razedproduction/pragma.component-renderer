@@ -3528,7 +3528,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 - [x] Pipelines ahead of time. `everything_can_be_made_ahead_of_time`: nothing is compiled at first use (#161)
 - [x] Pictures: six scenes `kinds_*` in `pass_images`, over and in 3D with the teapot and Suzanne, 2D alone, pixel-perfect; the key `8` of `examples/window`, also in `--frames`
 - [x] Pictures and picks of before are the same. 278 files, 0 differ
-- [ ] Acceptance on the GTX 650 under Windows: pictures, times, validation, the window
+- [x] Acceptance on the GTX 650 under Windows: pictures, times, validation, the window
 
 #### M4b implementation review — 2026-12-26
 
@@ -3624,6 +3624,43 @@ shorter (8.1 and 6.9 ms); two runs before gave 270 and 307 against 289 and 298. 
 - Row 0 of a map is the uppermost, as in map editors and textures, while y grows upward. Proposal: leave it.
 - Translucent text shows its outline through the face. Proposal: leave it, and say so; whole texts fade better as a layer.
 - A shadow does not count for picks, an outline does. Proposal: leave it.
+
+#### M4b acceptance on Windows — 2026-12-26
+
+**Accepted** by the coordinator at `9e9c41b` on the GTX 650 under Windows, at 1920 by 1080, three runs in turns with `1ddc311`, but for the defect below.
+
+| Check | Result |
+|---|---|
+| Pictures against M4a | 560 files, 0 differ, 0 picks lost. The six pictures `kinds_*` were looked at and are right |
+| Tests | 487 passed, 0 failed, 7 ignored; samples 24 passed |
+| Synchronization validation | no message, for `window --frames 200`, `pass_images --only kinds` and the tests `sprites` and `kinds` |
+| `window --frames 900`, twice | all steps, two devices lost, exit code 0 |
+| Not checked | the window by hand, `hot-reload` |
+
+Medians in ms, M4a and then M4b:
+
+| Scene | `GPU passes` | CPU `render()` |
+|---|---|---|
+| `still`, `lamps`, `statues` | 2.02 and 2.02, 4.95 and 4.94, 18.17 and 18.18 | |
+| `sprites10k`, `sprites100k` | 1.856 and 1.862, 4.502 and 4.570 | |
+| `moving1k`, `moving10k`, `moving100k` | as before | 0.50 and 0.47, 3.89 and 2.52, 36.3 and 21.3 |
+| First picture, 2D alone and with 3D | | 90.7 and 92.3, 213.6 and 217.8 |
+
+| New scene | `GPU passes` | CPU `render()` |
+|---|---|---|
+| `tilemap`, `scrolling`, `digging` | 3.77, 3.78, 3.78 | 0.17, 0.19, 0.27 |
+| `text8k`, `outlined8k` | 1.99, 3.41 | 0.16, 0.16 |
+| `shapes1k`, `shapes10k` | 1.59, 2.53 | 0.15, 0.16 |
+
+- What `statues` took more on lavapipe was chance. A buffer read for each pixel of a map is fine on the card.
+- 100,000 still sprites take 1.5% more GPU time, in every run. The code of `pragma.sprite` does the same as before, but the compiler puts it in another order since the shared part is a module of its
+  own; which part of that costs the time is not known. Accepted.
+- The start takes 2 to 4 ms more until the first picture.
+
+**Fixed after it.** The shader of tile maps took its derivatives behind the way out for an empty tile. Where only some of four neighbouring pixels have a tile, their value is undefined, and with it the mip
+level. Read in the code by the coordinator; no picture showed it, on lavapipe or on the card, and all pictures are the same after the correction. A test now looks for this in the SPIR-V of all packages
+(`no_shader_takes_derivatives_where_only_some_pixels_come_by`). It found this one place, in all three fragment shaders, and no other. It lets two things pass, and `docs/shaders.md` says so: derivatives after
+a `discard`, as in the grid and the levels of detail of 3D, and four in `pragma/maps.slang` behind a branch that is the same for a whole triangle.
 
 #### M4b acceptance on the GTX 650: commands
 

@@ -54,7 +54,7 @@
     {
       "name": "pragma::tiles",
       "path": "pragma/tiles.slang",
-      "sha256": "215e9e0e311de1885e4a44825f515519cefc57025e5c72bd0f5ac8ea8079f808"
+      "sha256": "e4eb580ceec09d35c3e987d7938a66c7788bd4139b70a764d468aec230288804"
     },
     {
       "name": "pragma::ui",
@@ -170,7 +170,7 @@
         "fragment fs_id"
       ],
       "file": "compiled/pragma.tiles.spv",
-      "sha256": "59982dd296185f441f8c357df7b1a068737b9d9fcbf52408fd1588711c300ec3"
+      "sha256": "e805cae8dc9ace81bbd98b58a53d5df84c57eedde4ee7199cefe8443f94a7ce8"
     },
     {
       "root": "pragma::ui",

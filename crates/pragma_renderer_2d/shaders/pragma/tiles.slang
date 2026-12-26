@@ -63,6 +63,9 @@ VertexOut vs(uint vertex: SV_VulkanVertexID, [[vk::location(0)]] uint2 item)
 float4 texel(VertexOut i)
 {
     float2 size = i.tile.xy;
+    // Before the branches: which way a pixel goes is its own matter, and then these are undefined.
+    float2 dx = ddx(i.at);
+    float2 dy = ddy(i.at);
     // A border of tiles or texels in the middle of a pixel: the same way on every driver.
     float2 at = clamp(i.at + (1.0 / 256.0) / size, 0.0, i.part);
     float2 tile = min(floor(at), i.part - 1.0);
@@ -89,7 +92,7 @@ float4 texel(VertexOut i)
         float2 texel = clamp(floor(within * size), 0.0, size - 1.0);
         return image.Load(int3(int2(from + texel), 0));
     }
-    float level = settled_level_of(ddx(i.at) * size, ddy(i.at) * size, i.shared.w);
+    float level = settled_level_of(dx * size, dy * size, i.shared.w);
     float2 from_here = inside(from + within * size, float4(from, from + size), level);
     return image.SampleLevel(image_sampler, from_here * i.shared.xy, level);
 }

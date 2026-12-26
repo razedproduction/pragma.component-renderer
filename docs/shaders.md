@@ -184,6 +184,13 @@ the meshes that it draws, so they work in material types only.
   `static const` array becomes a variable as well. Buffers and textures are not meant. A test looks
   for it in the SPIR-V of all packages here; `dynamic_arrays` in
   `crates/pragma_renderer_core/tests/support/spirv.rs` does it, if you want it for yours.
+- **Derivatives before any branch that differs between pixels**: `ddx`, `ddy`, `fwidth` and `Sample`, which
+  takes them by itself. Behind one, or behind such a `return`, their value is undefined. A test looks for
+  it in the SPIR-V of all packages here (`torn_derivatives`, in the same file). It takes everything
+  interpolated, sampled or loaded from a texture for different in each pixel, and what comes from flat
+  inputs and buffers for the same. It lets a `discard` before a derivative pass: SPIR-V does not promise the
+  value there either, but GPUs keep such pixels for their neighbours, and the shaders for levels of detail
+  have always relied on it.
 - **`module` names** must not be the name of a variable you use: modules are called
   `pragma_view`, imports go by path (`import pragma.view;`).
 - Dynamic indices into vectors and `column_major` matrices, and texels added up in a loop, were

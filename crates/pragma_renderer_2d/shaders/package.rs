@@ -70,7 +70,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0x0f8c_ca87_0d0a_e292),
-                ("pragma::tiles", 0x6e81_68c8_7f88_a3a2),
+                ("pragma::tiles", 0xfaf7_7267_61dd_4ac5),
                 ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
             include_bytes!("compiled/pragma.tiles.spv"),
