@@ -1127,9 +1127,20 @@ dependencies = [
 name = "pragma_renderer"
 version = "0.0.1"
 dependencies = [
+ "pragma_renderer_2d",
  "pragma_renderer_3d",
  "pragma_renderer_core",
  "pragma_renderer_post",
+]
+
+[[package]]
+name = "pragma_renderer_2d"
+version = "0.0.1"
+dependencies = [
+ "half",
+ "pragma_math",
+ "pragma_renderer_core",
+ "thiserror 2.0.24",
 ]
 
 [[package]]

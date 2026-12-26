@@ -24,8 +24,8 @@ use pragma_renderer::d2::{
     Scene2dCommands, Sprite, SpriteBlend, SpriteFilter, SpriteTransform, TexelRect, UiRenderer,
 };
 use pragma_renderer::d3::{
-    Background, Camera, Exposure, MeshInstance, Outline, OutlineCommands, Scene3d, Scene3dCommands,
-    SelectionOutline,
+    Background, Camera, DebugCommands, DebugLines, Exposure, MeshInstance, Outline,
+    OutlineCommands, Scene3d, Scene3dCommands, SelectionOutline,
 };
 use pragma_renderer::pragma_math::{DQuat, DVec2, DVec3, Rect, Vec2};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -749,6 +749,44 @@ fn a_capture_has_the_world_sprites() {
         }
         if let Some(picture) = stage.picture() {
             near(picture.at(32, 32), [0.0, 1.0, 0.0]);
+        }
+    }
+}
+
+/// Debug lines over the scene of a 2D camera, without `Scene3d`, and an overlay view that has none.
+#[test]
+fn debug_lines_are_drawn_in_2d_views() {
+    for adapter in adapters() {
+        let features: Vec<Box<dyn RenderFeature>> = vec![
+            Box::new(Scene2d::new().unwrap()),
+            Box::new(DebugLines::new()),
+        ];
+        let mut stage = Stage::with(&adapter, 2, features);
+        let camera = stage.camera();
+        stage.apply(|c| {
+            c.set_layer(
+                Layer(1),
+                LayerDesc {
+                    space: LayerSpace::Overlay,
+                    ..LayerDesc::default()
+                },
+            );
+            let _ = c.spawn_camera_2d(camera);
+            let _ = c.spawn_sprite(block(40.0, 0.0, 0.0, GREEN));
+            let _ = c.spawn_sprite(Sprite {
+                layer: Layer(1),
+                ..block(8.0, -24.0, 24.0, GREEN)
+            });
+            let ends = [-30.0, 30.0].map(|x| DVec3::new(x, 0.5, 0.0));
+            c.debug_line(ends[0], ends[1], RED);
+        });
+        let report = stage.frame();
+        assert_eq!((report.counters.views, report.counters.debug_lines), (2, 1));
+        if let Some(picture) = stage.picture() {
+            for x in [4, 32, 60] {
+                near(picture.at(x, 31), [1.0, 0.0, 0.0]);
+            }
+            near(picture.at(32, 40), [0.0, 1.0, 0.0]);
         }
     }
 }

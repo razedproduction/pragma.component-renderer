@@ -1,6 +1,6 @@
 [package]
 name = "window"
-description = "A 3D scene in a window: resize, minimize, a lost device, tone curves, exposure and quality by key"
+description = "3D and 2D scenes in a window: resize, minimize, a lost device, tone curves, exposure and quality by key"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

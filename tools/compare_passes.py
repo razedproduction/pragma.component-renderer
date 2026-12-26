@@ -78,7 +78,7 @@ def main():
         print("| Pass | Texels | Differ | Above tolerance | Largest |\n|---|---:|---:|---:|---:|")
     for name in sorted(reference & new):
         a, b = (options.reference / name).read_bytes(), (options.new / name).read_bytes()
-        if name == "picks.txt":
+        if name.endswith("picks.txt"):
             print(f"{name}: {'equal' if a == b else 'DIFFERENT'}", file=sys.stderr)
             if a != b:
                 failures.append("pick answers differ")
