@@ -89,7 +89,7 @@ jobs:
           set -e
           cargo test --release --workspace --all-features --no-run
           python tools/validated.py --lavapipe --log target/validation/core.log -- cargo test --release -p pragma_renderer_core --all-features --lib --test shaders --test output -- --nocapture
-          python tools/validated.py --lavapipe --log target/validation/facade.log -- cargo test --release -p pragma_renderer --all-features --test shaders --test churn --test data_path --test ui_recovery --test visibility --test lights --test lod --test tone --test fog --test maps --test material_types --test quality --test sprites --test kinds -- --nocapture --test-threads 1
+          python tools/validated.py --lavapipe --log target/validation/facade.log -- cargo test --release -p pragma_renderer --all-features --test shaders --test churn --test data_path --test ui_recovery --test visibility --test lights --test lod --test tone --test fog --test maps --test material_types --test quality -- --nocapture --test-threads 1
           cargo test --release -p pragma_renderer --all-features --test reference
       - name: ui_path
         run: python tools/validated.py --lavapipe --log target/validation/ui_path.log -- $BIN/ui_path --adapter lavapipe --out target/ui_path
@@ -208,6 +208,10 @@ jobs:
       - run: cargo build --release -p pragma_renderer --all-features --example frame_budget
       # The longest of the validated programs, so it does not wait for the others.
       - run: python tools/validated.py --lavapipe --log target/validation/frame_budget.log -- target/release/examples/frame_budget --adapter lavapipe --batches 200
+      # Those of 2D are here, and not with the others in `native`, which is the longest job.
+      - run: python tools/validated.py --lavapipe --log target/validation/flat.log -- cargo test --release -p pragma_renderer --all-features --test sprites --test kinds -- --nocapture --test-threads 1
+        env:
+          PRAGMA_RENDERER_GPU: required
       - uses: actions/upload-artifact@v4
         if: always()
         with:
