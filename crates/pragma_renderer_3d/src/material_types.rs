@@ -918,11 +918,13 @@ impl MaterialTypes {
                 let needed = needs(&slot.used, passes, active.program.two_sided);
                 let result = active.advance(cx, &mut work, &needed);
                 active.waiting = !active.settled(&needed);
-                let (name, revision) = (active.program.clone(), active.revision);
+                let noted = match result {
+                    Err(error) => slot.fail(cx, active.program.name(), active.revision, error),
+                    Ok(()) => Ok(()),
+                };
+                // Also when the device is lost: what is in it has to be given back.
                 slot.active = Some(active);
-                if let Err(error) = result {
-                    slot.fail(cx, name.name(), revision, error)?;
-                }
+                noted?;
             }
             let Some(mut next) = slot.next.take() else {
                 continue;

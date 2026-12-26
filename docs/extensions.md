@@ -57,6 +57,7 @@ the passes are declared in stages. Every feature is called for a stage before th
 | `Depth` | `Scene3d`, scene geometry | `SceneDepth`, if the view has a prepass |
 | `Lighting` | your light | what `LightingInput::set` was given |
 | `Opaque` | `Scene3d`, scene geometry | `SceneColor`, `SceneDepth`, `SceneObjectIds` if the view has ids |
+| `Upscale` | `Upscale` of the post crate, or yours | `SceneColor` in the size of the view; only in views with another [resolution](#quality-samples-and-resolution) |
 | `build` | outlines, debug lines, post, your effects | `Output` |
 
 List `Scene3d` first and your features after it.
@@ -131,6 +132,30 @@ let (table, bytes) = cx.ring().alloc(size, RingUse::Table)?;   // read with `tab
 The depth texture is bound as `TextureSampleType::Float { filterable: false }`, which is what Slang's `Texture2D<float>` is.
 
 Transparent surfaces will not see these inputs: the textures hold one surface for each pixel.
+
+## Quality, samples and resolution
+
+A camera or the settings choose a tier, a number of samples and a resolution for the scene. An extension that knows nothing of it keeps working:
+
+| Yours | In `Low` | With four samples | At another resolution |
+|---|---|---|---|
+| Material type | its own variant with `TIER_LOW`, else that of `Medium` | nothing to do: the renderer makes the pipelines | nothing to do |
+| Scene geometry | nothing to do; compile with `TIER_LOW` for the cheaper light | drawn after the meshes with one sample, without smooth edges, or say `MULTISAMPLED` | nothing to do |
+| Lighting input | nothing to do | nothing to do: `SceneDepth` has one sample | nothing to do in a raster pass; in a compute pass read the used part, see below |
+| Pass in `build` | nothing to do | nothing to do | nothing to do: everything has the view's size |
+
+**Tiers.** Everything that a type calls from the renderer's modules is cheaper in `Low` once it is compiled with `TIER_LOW = true`: add the four variants
+to `shaders.toml`, each with and without `FADE` and `INPUTS`, as `samples/toon_material` does. `samples/soft_materials` has none and is drawn as in `Medium`.
+
+**Smooth edges for scene geometry.** Say `const MULTISAMPLED: bool = true`, and make a second set of pipelines whose `MultisampleState` has a count of 4; `pass.samples()` says
+which one a pass needs. The depth pass comes with both. End the color with `sample_color`: `surface_color` and `display_color` do that already,
+a color of your own does not. A feature that draws in `BuildStage::Opaque` itself does the same with `RenderFeature::multisampled` and `ViewDesc::samples`.
+
+**A part of the targets.** With `RenderResolution::Dynamic` a frame uses the upper left part of its textures. The renderer sets the viewport of each raster pass in `Depth`, `Lighting` and
+`Opaque` to that part; a pass that draws no picture of the view, as a table or a shadow map, says `RasterPass::full_size`. `view.viewport` is the used part in pixels and
+`view.used` the same as a part of the texture: multiply texture coordinates with it. `ViewDesc::scene_size` has it for a compute pass.
+
+**Pipelines.** They need threads: give the scene an executor with `Scene3d::with_executor`. Without, every view stays in the default mode and a warning says why.
 
 ## Scene geometry
 
@@ -352,6 +377,7 @@ The samples' tests are a list to copy: `samples/gallery/tests/extensions.rs`. An
 - the same picture with the depth prepass on and off (`DepthPrepass`);
 - the same picture with 1, 2 and 4 workers;
 - the same picture after `Renderer::simulate_device_loss` and `recover`: keep nothing from the device across `init`;
+- a picture that looks alike in each tier, with four samples and at half the resolution;
 - the same light in nits (`Renderer::capture`) at two exposures some stops apart;
 - nothing but fog in dense fog;
 - a frame without warnings on the smallest device you support;
@@ -365,6 +391,7 @@ The samples' tests are a list to copy: `samples/gallery/tests/extensions.rs`. An
 | The sky | `Background::Color`, and draw your own in `BuildStage::Opaque` with a depth test against 0, the far plane |
 | Its ambient light and reflection | `IndirectDiffuse` and `Reflections` with alpha 1 |
 | The sun's shading, the lamps | not one by one; a scene without them has none |
+| The upscaler | a feature with `BuildStage::Upscale` |
 | Exposure and tone mapping | a feature after the others that writes `Output`: scene color times `view.exposure`, then your curve where the alpha is 1. `ViewDesc::tonemapping` says what the camera asked for |
 
 ## Limits on small cards

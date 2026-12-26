@@ -6,6 +6,15 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Quality against speed for each 3D view** (decisions #128 to #135), all off by default. A program that sets none of it keeps its pictures byte for byte and its pipelines.
+  - `PbrTier::Low`: cheaper light and ambient light from the harmonics of the sky. `Camera::tier`, or `PbrSettings` for all.
+  - `AntiAliasing::Msaa4`: four samples for the 3D scene, smooth also at edges against lamps. `Camera::anti_aliasing`, or as a setting. `Msaa2` becomes off until `pragma_rhi` has two samples.
+  - `RenderResolution`: the scene with fewer pixels, a part, a fixed size or a scale that changes with every frame. UI, 2D, lines and outlines keep all of theirs. `Camera::resolution`, or as a setting.
+  - `Upscale` in `pragma_renderer_post`: brings such a scene to full size along its edges and sharpens it. Without this feature it is filtered.
+  - `DynamicResolution` finds the scale from the times of the frames; `FrameInput::with_resolution_scale` hands it on, and a recording has it.
+  - A change never stops a frame: `QualityStates` says how far the pipelines of a mode are, `PbrSettings::prepare` makes them on a loading screen.
+- For extensions: `BuildStage::Upscale`, `RenderFeature::multisampled`, `SceneGeometry::MULTISAMPLED`, `RasterPass::full_size`, `ViewDesc::{samples, scene_size, sample_color}`,
+  and `sample_color` in `pragma.view`. [How](docs/extensions.md#quality-samples-and-resolution).
 - **Material types change while the program runs** (decisions #122 to #125): `Scene3dCommands::add_material_type`, `replace_material_type` and
   `remove_material_type` take a `MaterialProgram` from SPIR-V, from a package or, with the feature `hot-reload`, from Slang text. The version that works
   draws until the new one is ready and stays if it fails. `MaterialTypeStates` says what draws, and errors have file, line and column.
@@ -16,6 +25,17 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 - `ShaderError::Compile` has `messages`: what the compiler said, one by one.
 
 ### Changed
+
+- **Quality, samples and resolution change five things.** To move:
+  - `Camera` has the new fields `tier`, `anti_aliasing` and `resolution`, all `None` for what the settings say. Literals that end with `..Camera::new(target)` compile as they are.
+  - `TextureDesc` of the graph has `samples`: 1 in a full literal.
+  - **Extensions with shaders:** run `tools/shaders.py build` again. The view's uniform has 320 bytes, and shaders from before fail with `ShaderError::Stale`.
+  - `SCENE_DATA_VERSION` is 3: compile stored SPIR-V of material types again; `MaterialProgram::from_spirv` refuses that of version 2. The layouts are the same.
+  - Recordings have version 2. Those from before can be read.
+  - `pragma.engine`: give the scene an executor (`Scene3d::with_executor`), or tiers and samples stay off with a warning. Add `Upscale` to the features. Hand the three fields of `Camera` on in its camera component,
+    and feed `DynamicResolution` with the time of `render()` and the time between two presents.
+  - `pragma.component-editor`: a menu for the three settings; show `QualityStates` while a mode is on its way, and `DrawnQuality::scene_size` beside the frame rate. Picks and gizmos need no change.
+  - `pragma.component-assets`: material types may bring variants for `Low`: `MaterialProgram::from_spirv` takes them as further `MaterialVariant`s.
 
 - **Material types at run time change three things** for those who use types already. To move:
   - `MaterialTypeId` is an id like the others: it can be stale. It still comes from `Scene3d::add_material_type`; do not keep it for another scene.

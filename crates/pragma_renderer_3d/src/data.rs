@@ -18,7 +18,8 @@ use crate::quality::{BuiltPasses, MODES, Mode, ModePipelines};
 use crate::visibility::Run;
 
 /// The version of the layouts in `docs/scene-data.md`: of the scene uniform, the resident objects and
-/// lights, the lists of a view and its clusters. It changes when one of them does, in any release.
+/// lights, the lists of a view and its clusters. It changes when one of them does, in any release, and when
+/// a compiled shader has to write something else: `MaterialProgram::from_spirv` compares nothing else.
 ///
 /// The functions of `pragma.draw3d` and `pragma.lights` need no version: a shader that uses them
 /// is compiled again after an update, and its package is refused until then. Compare this number in
@@ -26,9 +27,9 @@ use crate::visibility::Run;
 ///
 /// ```
 /// // The layouts this program knows.
-/// assert_eq!(pragma_renderer_3d::SCENE_DATA_VERSION, 2);
+/// assert_eq!(pragma_renderer_3d::SCENE_DATA_VERSION, 3);
 /// ```
-pub const SCENE_DATA_VERSION: u32 = 2;
+pub const SCENE_DATA_VERSION: u32 = 3;
 
 /// Bytes between two views' scene uniforms (the dynamic offset alignment).
 pub(crate) const SCENE_STRIDE: u64 = 256;
@@ -387,7 +388,7 @@ fn the_documented_layouts_are_those_of_the_version() {
     });
     assert_eq!(
         (SCENE_DATA_VERSION, hash),
-        (2, 0xabf5_ebce_2b38_85f1),
+        (3, 0xabf5_ebce_2b38_85f1),
         "{hash:#x}"
     );
 }

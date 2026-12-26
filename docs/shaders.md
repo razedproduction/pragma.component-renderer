@@ -101,7 +101,7 @@ more fields.
 
 | Module | Crate | Public |
 |---|---|---|
-| `pragma.view` | core | `View`, `view`, `clip_position`, `view_ray`, `display_color`, `display_referred` |
+| `pragma.view` | core | `View`, `view`, `clip_position`, `view_ray`, `display_color`, `display_referred`, `sample_color`, `sample_brightness` |
 | `pragma.fullscreen` | core | `fullscreen_position` |
 | `pragma.color` | core | `srgb_to_linear`, `linear_to_srgb` |
 | `pragma.screen` | core | `screen_position`, `screen_normal` |
@@ -113,6 +113,12 @@ more fields.
 | `pragma.materials` | 3d | `load_material`, `MaterialParameters`, `material_parameters` |
 | `pragma.vertices` | 3d | `pull_position` |
 | `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `ObjectBox`, `object_box`, `MeshLayout`, `mesh_layout`, `table_row`, `object_detail`, `faded_out`, `detail_level` |
+
+**Definitions** that these modules know: `INPUTS` for lighting inputs and `TIER_LOW` for the cheaper light of `PbrTier::Low`. What they give keeps
+its meaning, so a shader is the same text with and without them.
+
+**What a pass writes into scene color goes through `sample_color`** if the pass can have four samples. `surface_color` and `display_color` do it. In a view
+with one sample it changes nothing.
 
 All light in these modules is in **scene units**: nits, lux or candela times `view.pre_exposure`
 ([Light and the screen](extensions.md#light-and-the-screen)).
