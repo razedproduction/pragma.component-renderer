@@ -41,6 +41,9 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
         let expected = match *root {
             "pragma::lit" | "pragma::lit_maps" => 8,
             "pragma::depth" => 2,
+            // Without light, in that of 2D and in that of the 3D scene (#167).
+            "pragma::sprite" | "pragma::slices" | "pragma::tiles" | "pragma::glyphs"
+            | "pragma::shapes" => 3,
             _ => 1,
         };
         assert_eq!(*count, expected, "{variants:?}");
