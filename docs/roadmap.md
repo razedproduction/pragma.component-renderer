@@ -3658,7 +3658,9 @@ Medians in ms, M4a and then M4b:
 - The start takes 2 to 4 ms more until the first picture.
 
 **Fixed after it.** The shader of tile maps took its derivatives behind the way out for an empty tile. Where only some of four neighbouring pixels have a tile, their value is undefined, and with it the mip
-level. Read in the code by the coordinator; no picture showed it, on lavapipe or on the card, and all pictures are the same after the correction. A test now looks for this in the SPIR-V of all packages
+level. Read in the code by the coordinator. lavapipe shows nothing of it: all pictures are the same after the correction. The GTX 650 does, `9e9c41b` against `d4159fc` at 1920 by 1080: of 572 pictures only
+`kinds_models` is another, in `rgba8` and `rgba16f`, by 11 pixels at the edges of tiles and up to 22 of 255 in a channel; no pick is lost. Tile maps got faster there, `tilemap` from 3.77 to 3.62 ms and
+`scrolling` from 3.78 to 3.63 (GPU, medians of three runs in turns). So the test guards against something real: it looks for this in the SPIR-V of all packages
 (`no_shader_takes_derivatives_where_only_some_pixels_come_by`). It found this one place, in all three fragment shaders, and no other. It lets two things pass, and `docs/shaders.md` says so: derivatives after
 a `discard`, as in the grid and the levels of detail of 3D, and four in `pragma/maps.slang` behind a branch that is the same for a whole triangle.
 

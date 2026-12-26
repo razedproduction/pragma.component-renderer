@@ -61,6 +61,7 @@
 
 mod assets;
 mod capture;
+pub mod clusters;
 mod color;
 mod commands;
 mod cull;

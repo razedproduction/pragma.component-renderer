@@ -2,12 +2,14 @@
 //! the lights it may see in clusters.
 
 use pragma_math::{DVec3, Vec3};
+use pragma_renderer_core::clusters::{
+    Cone, Grid, Item, Lists, MAX_CLUSTERS, MAX_ITEMS, MAX_PER_CLUSTER,
+};
 use pragma_renderer_core::{
     ByteWriter, Cell, IdTable, PrepareContext, RenderError, RenderLayers, RenderSettings, RingUse,
     SpatialFrameId, ViewDesc, ViewIndex,
 };
 
-use crate::clusters::{Cone, Grid, Item, Lists, MAX_CLUSTERS, MAX_ITEMS, MAX_PER_CLUSTER};
 use crate::scene::{DirectionalLight, Light, LightId, PointLight, SpotLight};
 use crate::visibility::in_chunks;
 

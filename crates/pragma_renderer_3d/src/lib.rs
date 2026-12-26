@@ -70,7 +70,6 @@
 use pragma_renderer_core::ShaderPackage;
 
 mod batch;
-mod clusters;
 mod data;
 mod debug;
 mod forward;
