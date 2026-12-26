@@ -400,7 +400,7 @@ draw path.
 - [x] Extension sample `custom_shader`, public API only
 - [x] Object and material data behind the functions of `pragma.draw3d`
 - [x] Every pass within one 8-bit step of `main` on lavapipe
-- [ ] WARP jobs in CI
+- ~~WARP jobs in CI~~ Dropped: WARP draws no Vulkan; the job `windows-pictures` took its place (#107, #110)
 - [x] GTX 650 acceptance; the same pictures as before on WARP
 
 ### S8a implementation review — 2026-12-23
@@ -963,39 +963,46 @@ cargo test --release --workspace --all-features
 
 ## M3 — 3D base (0.3.0)
 
-- [ ] Scene: mesh instances, lights, cameras; SoA tables, bounds, render layers
-- [ ] Views: cameras on surfaces and textures; split screen
-- [ ] Visibility: parallel frustum culling, `u64` sort keys, radix sort, instanced batching
-- [ ] Depth prepass (normals; MSAA resolves of DECISIONS #40, #36); cluster build with
+The points below were gone through at the end of M3i: each has the place where it is, and what moved says where to (#142, #143).
+
+- [x] Scene: mesh instances, lights, cameras; SoA tables, bounds, render layers. `pragma_renderer_3d/src/scene.rs`, `tests/scene.rs`; layers #78
+- [x] Views: cameras on surfaces and textures; split screen by `Camera::viewport`. `views_pick`, `tone.rs` `render_textures_have_the_curves_too`, `visibility.rs` with four views on a surface
+- [x] Visibility: parallel frustum culling, instanced batching. In place of `u64` sort keys and a radix sort: groups by distance and a counting sort by batch (#78, #79). M3a, `tests/culling.rs`, `visibility.rs`
+- [x] Depth prepass (#89, #90); cluster build with
       `cluster_far` and light assignment (on the CPU, #87; clustered-items buffer); forward PBR (metallic
-      roughness) with clustered point and spot lights and directional lights; MSAA
-- [ ] PBR quality tiers (DECISIONS #19): the tier as a shader def, per view with a renderer
-      default, switching without a stall; `Low` and `Medium` with spherical-harmonics ambient
-- [ ] Sky / clear color; debug lines and shapes; exponential height fog (DECISIONS #38)
-- [ ] Mesh LOD with hysteresis and dithered cross-fade; draw distance (DECISIONS #31)
-- [ ] Small-object culling; windowed light falloff with an influence radius from a cutoff
-      (DECISIONS #46)
-- [ ] Resolution scaling: internal resolution, edge-adaptive upscaler with sharpening, dynamic
-      resolution on CPU frame time and present interval (DECISIONS #32)
-- [ ] Debug view modes, asynchronous screenshots, picking by an object-id target (DECISIONS #36)
-- [ ] `examples/` workspace with a `winit` window: 3D, 2D, composition, resize, minimize,
-      simulated device loss (DECISIONS #37)
-- [ ] Post: HDR `SceneColor`, manual exposure (EV100, physical camera), tonemapping (ACES, AgX,
-      Reinhard, none) to the surface; lights in physical units (DECISIONS #22)
-- [ ] `render_sim` draws a lit scene; golden images on WARP and lavapipe in CI
+      roughness) with clustered point and spot lights and directional lights; MSAA with four samples and its resolves (#133, #134; two samples
+      wait for `pragma_rhi`). M3b, M3h, `lights.rs`, `quality.rs`. **Moved to M5:** normals of the prepass, with SSAO, which alone reads them
+- [x] PBR quality tiers `Low` and `Medium` (DECISIONS #19): the tier as a shader def, per view with a renderer
+      default, switching without a stall. M3h, `quality.rs` `a_switch_leaves_no_hole`. **Moved to M5:** harmonics as ambient light and
+      height-correlated visibility for `Medium`, which change its picture
+- [x] Sky / clear color; debug lines and shapes; exponential height fog (DECISIONS #38). `sky.rs`, `debug.rs`, `fog.rs` and their tests, M3e
+- [x] Mesh LOD with hysteresis and dithered cross-fade; draw distance (DECISIONS #31). M3c, M3a (#80), `lod.rs`
+- [x] Small-object culling; windowed light falloff with an influence radius from a cutoff
+      (DECISIONS #46). M3a (#80), M3b, `lights.rs` `a_lamp_is_as_bright_as_its_lumens`
+- [x] Resolution scaling: internal resolution, edge-adaptive upscaler with sharpening, dynamic
+      resolution on CPU frame time and present interval (DECISIONS #32). M3h, `quality.rs`; from real frame times in `examples/window`
+- [x] Debug view modes: ids, normals, overdraw, wireframe, lights for each cluster, levels of detail; the linear picture read without a stall (`Renderer::capture`); picking by an
+      object-id target (DECISIONS #36). `views_pick`, `tests/picking.rs`, `tone.rs` `a_capture_is_in_nits`. **Moved to M5:** views of albedo, roughness, metallic, mip level and shadows,
+      and screenshots of the finished picture without a stall: `read_surface` waits, and only offscreen surfaces have it
+- [x] `examples/` workspace with a `winit` window: 3D, resize, minimize,
+      simulated device loss (DECISIONS #37, #141). **Moved to M4:** 2D and composition in it
+- [x] Post: HDR `SceneColor`, manual exposure (EV100, physical camera), tonemapping (ACES, AgX,
+      Reinhard, none) to the surface; lights in physical units (DECISIONS #22). M3e, `tone.rs`
+- [x] `render_sim` draws a lit scene; expected pictures on lavapipe in CI, on Linux and Windows (`tests/expected`, of `pass_images`, `ui_path` and
+      `views_pick`; #107, #110). **Dropped:** WARP, which draws no Vulkan
 
 ### Added to M3 (owner, 2026-12-25)
 
-- [ ] Materials at run time: material types added, replaced and removed while the program runs, from
+- [x] Materials at run time: material types added, replaced and removed while the program runs, from
       Slang source (development) or SPIR-V (shipped game); the last working version stays on an error,
       errors name the source line; bounded variants; recovery of a lost device. The base for
       a shader editor with nodes. A sample type with cheap subsurface scattering (soft tinted light
-      edge, light through thin parts by a thickness)
-- [ ] Color temperature: the linear color of a lamp from kelvins (on the CPU)
-- [ ] Color chart scene beside the teapot and Suzanne: patches with known values under a known light,
-      checked in the linear capture, and pictures of each tone curve
-- [ ] [Reference of light sources](architecture.md#light-reference-and-color): a table with sources in the documentation, and scenes by a candle, in a room,
-      in a street at night and at noon, checked on a gray card
+      edge, light through thin parts by a thickness). M3g, `material_types.rs`, `samples/soft_materials`
+- [x] Color temperature: the linear color of a lamp from kelvins (on the CPU). M3i, `color.rs`
+- [x] Color chart scene beside the teapot and Suzanne: patches with known values under a known light,
+      checked in the linear capture, and pictures of each tone curve. M3i, `reference.rs`, `pass_images`
+- [x] [Reference of light sources](architecture.md#light-reference-and-color): a table with sources in the documentation, and scenes by a candle, in a room,
+      in a street at night and at noon, checked on a gray card. M3i, [light-reference.md](light-reference.md), `reference.rs`
 
 ### M3a — Visibility
 
@@ -2354,7 +2361,7 @@ bloom, shadows, anti-aliasing, resolution scaling, PBR tiers, image-based light 
 - [x] Without a curve and fog the pictures and picks of `main`, byte for byte, on lavapipe
 - [x] Tests for all of it, which fail when the feature is taken out; validation, limits, workers, replay, lost devices, on lavapipe
 - [x] Migration notes, guide for extensions, architecture, scene data version 2
-- [ ] The CI workflow has run on this change
+- [x] The CI workflow has run on this change: with every later run, as that of M3h
 - [x] Acceptance on the GTX 650 under Windows: pictures, times, validation
 
 #### M3e implementation review — 2026-12-25
@@ -3136,6 +3143,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
       assignment in compute; normal-mapped and emissive sprites; light layers and unlit sprites;
       quantized lighting in pixel-perfect mode
 - [ ] Golden scenes: sorting, blending, pixel-perfect, 2D over 3D, lit and normal-mapped sprites
+- [ ] 2D and its composition with the 3D scene in `examples/window`, from M3 (DECISIONS #37, #142)
 
 ## M5 — 3D completeness (0.5.0)
 
@@ -3164,7 +3172,10 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 - [x] Current-pose GPU skinning with joint matrices from the engine (#58)
 - [ ] Morph targets in compute (DECISIONS #41)
 - [ ] Local reflection probes captured at run time, clustered, with local SH ambient (DECISIONS #39)
-- [ ] SSAO (GTAO, half resolution) with normals from the depth prepass (DECISIONS #40)
+- [ ] SSAO (GTAO, half resolution) with normals from the depth prepass and their resolve, from M3 (DECISIONS #40, #142)
+- [ ] Ambient light from harmonics and height-correlated visibility for `Medium`, from M3, in one step with environments from images (DECISIONS #19, #142)
+- [ ] Debug views of albedo, roughness, metallic, mip level and shadows, from M3 (DECISIONS #36, #142)
+- [ ] Screenshots of the finished picture, with UI, of windows too and without a stall, from M3 (DECISIONS #36, #143)
 - [ ] Occlusion of reflections, so that gaps do not shine with the sky; by bent normals if they are cheap
 - [ ] Aerial perspective from the sky's tables (DECISIONS #38)
 - [ ] Instance groups with cell culling (DECISIONS #33)
