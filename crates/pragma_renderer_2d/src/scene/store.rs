@@ -7,15 +7,27 @@ use std::collections::HashMap;
 
 use pragma_math::{DVec3, Vec3};
 use pragma_renderer_core::{
-    Cell, IdTable, PrepareContext, RenderError, ResidentBuffer, SpatialFrameId, TextureId,
+    Cell, IdTable, Places, PrepareContext, RenderError, ResidentBuffer, ResidentPart,
+    SpatialFrameId, TextureId,
 };
 
+use super::kinds::{DETAILS, Extra, Family, Kind, More};
+use super::maps::MapState;
 use super::oom;
 use super::record::{Bounds, RECORD, Shape, TURNS, key};
-use crate::{Layer, LayerDesc, Sprite, SpriteBlend, SpriteId, SpriteOrder, SpriteTransform};
+use crate::{
+    Drawable, Layer, LayerDesc, Sprite, SpriteBlend, SpriteId, SpriteOrder, SpriteTransform, Tile,
+    TileRegion,
+};
 
 /// No place in the order.
 const NOWHERE: u32 = u32::MAX;
+/// Changed sprites from which on they are worked out in ranges of slots, and on the pool.
+const SOME: usize = 64;
+const MANY: usize = 2048;
+/// The most tasks for that, and the fewest slots of one.
+const PARTS: usize = 64;
+const PART: usize = 256;
 /// The first turn of the sprites of one frame: after all others.
 const FRAME_TURNS: u64 = 1 << 47;
 
@@ -24,6 +36,9 @@ const FRAME_TURNS: u64 = 1 << 47;
 pub(super) struct Look {
     pub(super) texture: Option<TextureId>,
     pub(super) mix: Mix,
+    pub(super) family: Family,
+    /// The number of a tile map, whose tiles are bound for its draw; 0 for all else.
+    pub(super) map: u32,
 }
 
 /// The blend states there are: alpha and additive share one (DECISIONS.md #147).
@@ -35,8 +50,14 @@ pub(super) enum Mix {
 }
 
 impl Look {
-    fn of(sprite: &Sprite) -> Self {
+    fn of(entry: &Entry) -> Self {
+        let sprite = &entry.sprite;
         Self {
+            family: entry.family,
+            map: match entry.family {
+                Family::Tiles => entry.extra,
+                _ => 0,
+            },
             texture: sprite.texture,
             mix: match sprite.blend {
                 SpriteBlend::Alpha | SpriteBlend::Additive => Mix::Over,
@@ -51,11 +72,16 @@ impl Look {
 struct Entry {
     sprite: Sprite,
     turn: u64,
+    /// What else it is than a sprite, and where that is in `extras`.
+    family: Family,
+    extra: u32,
     cell: Option<Cell>,
     /// The object it holds an index of, and that.
     object: (u64, u32),
     /// Whether it waits in `dirty`.
     dirty: bool,
+    /// Set when all of it is worked out but its place in the order: whether its bounds are others.
+    risen: Option<bool>,
 }
 
 /// A place in the order.
@@ -91,6 +117,15 @@ pub(super) struct Store {
     free_looks: Vec<u32>,
     look_of: HashMap<Look, u32>,
     pub(super) records: ResidentBuffer,
+    /// What kinds other than sprites have on top of a record.
+    pub(super) details: ResidentBuffer,
+    extras: Vec<Option<Extra>>,
+    free_extras: Vec<u32>,
+    /// Those that nothing has any more, still on the device.
+    gone: Vec<Extra>,
+    gone_maps: Vec<MapState>,
+    /// The tile maps among them.
+    maps: Vec<u32>,
     /// By cell index: how many sprites hold it.
     cells: Vec<u32>,
     /// By slot.
@@ -107,6 +142,8 @@ pub(super) struct Store {
     /// Counts the frames in which only that changed, and the sprites of the last one.
     pub(super) moves: u64,
     pub(super) moved: Vec<u32>,
+    /// Whether there are so many that `moved` has not all.
+    pub(super) moved_many: bool,
     /// The counters of the spatial frames that were looked at.
     frames: (u64, u64),
     /// Sprites that a limit left out, and the counter of vacancies then.
@@ -129,6 +166,12 @@ impl Store {
             free_looks: Vec::new(),
             look_of: HashMap::new(),
             records: ResidentBuffer::new("sprites", RECORD)?,
+            details: ResidentBuffer::new("sprite details", DETAILS)?,
+            extras: Vec::new(),
+            free_extras: Vec::new(),
+            gone: Vec::new(),
+            gone_maps: Vec::new(),
+            maps: Vec::new(),
             cells: Vec::new(),
             bounds: Vec::new(),
             places: Vec::new(),
@@ -140,6 +183,7 @@ impl Store {
             revision: 0,
             moves: 0,
             moved: Vec::new(),
+            moved_many: false,
             frames: (0, 0),
             waiting: Vec::new(),
             vacancies: 0,
@@ -147,13 +191,21 @@ impl Store {
     }
 
     /// Room for a sprite.
-    fn add(&mut self, sprite: Sprite, turn: u64) -> Result<u32, RenderError> {
+    fn add(&mut self, drawable: Drawable, turn: u64) -> Result<u32, RenderError> {
+        let (sprite, kind) = Kind::of(drawable)?;
+        let (family, extra) = match kind {
+            None => (Family::Sprite, 0),
+            Some(kind) => (kind.family, self.add_extra(kind)?),
+        };
         let entry = Entry {
             sprite,
             turn,
+            family,
+            extra,
             cell: None,
             object: (0, 0),
             dirty: false,
+            risen: None,
         };
         let slot = match self.free.pop() {
             Some(slot) => slot,
@@ -184,6 +236,89 @@ impl Store {
         Ok(slot)
     }
 
+    fn add_extra(&mut self, kind: Kind) -> Result<u32, RenderError> {
+        let index = match self.free_extras.pop() {
+            Some(index) => index,
+            None => {
+                let index = u32::try_from(self.extras.len())
+                    .map_err(|_| RenderError::out_of_memory(DETAILS as usize))?;
+                self.extras.try_reserve(1).map_err(oom)?;
+                let all = self.extras.len().saturating_add(1);
+                self.free_extras
+                    .try_reserve(all.saturating_sub(self.free_extras.len()))
+                    .map_err(oom)?;
+                self.extras.push(None);
+                index
+            }
+        };
+        if matches!(kind.more, More::Map(_)) {
+            self.maps.try_reserve(1).map_err(oom)?;
+            self.maps.push(index);
+        }
+        if let Some(place) = self.extras.get_mut(index as usize) {
+            *place = Some(Extra::new(kind));
+        }
+        Ok(index)
+    }
+
+    /// Takes an extra out; the device has it until `update`.
+    fn drop_extra(&mut self, family: Family, index: u32) {
+        if family == Family::Sprite {
+            return;
+        }
+        if family == Family::Tiles {
+            self.maps.retain(|map| *map != index);
+        }
+        let place = self.extras.get_mut(index as usize);
+        if let Some(extra) = place.and_then(Option::take) {
+            self.gone.push(extra);
+            self.free_extras.push(index);
+        }
+    }
+
+    /// What is drawn for a sprite that is another kind.
+    pub(super) fn extra(&self, slot: u32) -> Option<&Extra> {
+        let entry = self.entries.get(slot as usize)?.as_ref()?;
+        if entry.family == Family::Sprite {
+            return None;
+        }
+        self.extras.get(entry.extra as usize)?.as_ref()
+    }
+
+    /// The tile map with this number: [`Look::map`].
+    pub(super) fn map(&self, index: u32) -> Option<&MapState> {
+        match &self.extras.get(index as usize)?.as_ref()?.kind.more {
+            More::Map(map) => Some(map),
+            _ => None,
+        }
+    }
+
+    /// Changes tiles: `None` when there is no such map, `Some(false)` when they do not fit.
+    pub(super) fn set_tiles(
+        &mut self,
+        id: SpriteId,
+        region: TileRegion,
+        tiles: &[Tile],
+    ) -> Option<bool> {
+        let slot = *self.ids.get(id)?;
+        let entry = self.entries.get(slot as usize)?.as_ref()?;
+        let index = entry.extra as usize;
+        if entry.family != Family::Tiles {
+            return None;
+        }
+        let extra = self.extras.get_mut(index)?.as_mut()?;
+        let More::Map(map) = &mut extra.kind.more else {
+            return None;
+        };
+        let Some(parts) = map.set(region, tiles) else {
+            return Some(false);
+        };
+        extra.changed = true;
+        extra.relist |= parts;
+        self.touch(slot);
+        Some(true)
+    }
+
     fn touch(&mut self, slot: u32) {
         if let Some(Some(entry)) = self.entries.get_mut(slot as usize)
             && !entry.dirty
@@ -193,25 +328,49 @@ impl Store {
         }
     }
 
-    pub(super) fn set(&mut self, id: SpriteId, sprite: Sprite) -> Result<(), RenderError> {
+    pub(super) fn set(&mut self, id: SpriteId, drawable: Drawable) -> Result<(), RenderError> {
         if let Some(&slot) = self.ids.get(id) {
-            self.replace(slot, sprite);
-            return Ok(());
+            return self.replace(slot, drawable);
         }
         let turn = self.turns;
-        let slot = self.add(sprite, turn)?;
+        let slot = self.add(drawable, turn)?;
         self.turns = turn.saturating_add(1);
         self.ids.insert(id, slot)?;
         Ok(())
     }
 
-    fn replace(&mut self, slot: u32, sprite: Sprite) {
-        if let Some(Some(entry)) = self.entries.get_mut(slot as usize)
-            && entry.sprite != sprite
+    fn replace(&mut self, slot: u32, drawable: Drawable) -> Result<(), RenderError> {
+        let (sprite, kind) = Kind::of(drawable)?;
+        let Some(Some(entry)) = self.entries.get_mut(slot as usize) else {
+            return Ok(());
+        };
+        let mut changed = entry.sprite != sprite;
+        entry.sprite = sprite;
+        let family = kind.as_ref().map_or(Family::Sprite, |kind| kind.family);
+        let (before, index) = (entry.family, entry.extra);
+        if family != before {
+            let extra = match kind {
+                None => 0,
+                Some(kind) => self.add_extra(kind)?,
+            };
+            if let Some(Some(entry)) = self.entries.get_mut(slot as usize) {
+                (entry.family, entry.extra) = (family, extra);
+            }
+            self.gone.try_reserve(1).map_err(oom)?;
+            self.drop_extra(before, index);
+            changed = true;
+        } else if let Some(kind) = kind
+            && let Some(Some(extra)) = self.extras.get_mut(index as usize)
+            && extra.kind != kind
         {
-            entry.sprite = sprite;
+            self.gone_maps.try_reserve(1).map_err(oom)?;
+            extra.replace(&mut self.gone_maps, kind);
+            changed = true;
+        }
+        if changed {
             self.touch(slot);
         }
+        Ok(())
     }
 
     /// `false` when there is no such sprite.
@@ -251,13 +410,13 @@ impl Store {
     }
 
     /// Adds a sprite of this frame. One that is as in the last frame costs a comparison.
-    pub(super) fn draw(&mut self, sprite: Sprite) -> Result<(), RenderError> {
+    pub(super) fn draw(&mut self, drawable: Drawable) -> Result<(), RenderError> {
         if let Some(&slot) = self.frame.get(self.drawn) {
-            self.replace(slot, sprite);
+            self.replace(slot, drawable)?;
         } else {
             self.frame.try_reserve(1).map_err(oom)?;
             let turn = FRAME_TURNS.saturating_add(self.drawn as u64).min(TURNS);
-            let slot = self.add(sprite, turn)?;
+            let slot = self.add(drawable, turn)?;
             self.frame.push(slot);
         }
         self.drawn = self.drawn.saturating_add(1);
@@ -302,16 +461,16 @@ impl Store {
         }
         self.revision = self.revision.wrapping_add(1);
         if old.order != desc.order {
-            self.touch_all(|sprite| sprite.layer == layer);
+            self.touch_all(|entry| entry.sprite.layer == layer);
         }
         Ok(())
     }
 
-    fn touch_all(&mut self, which: impl Fn(&Sprite) -> bool) {
+    fn touch_all(&mut self, which: impl Fn(&Entry) -> bool) {
         for (slot, entry) in (0u32..).zip(&mut self.entries) {
             if let Some(entry) = entry
                 && !entry.dirty
-                && which(&entry.sprite)
+                && which(entry)
             {
                 entry.dirty = true;
                 self.dirty.push(slot);
@@ -322,6 +481,11 @@ impl Store {
     #[cfg(test)]
     pub(super) fn sprite(&self, slot: u32) -> Option<&Sprite> {
         Some(&self.entries.get(slot as usize)?.as_ref()?.sprite)
+    }
+
+    pub(super) fn family(&self, slot: u32) -> Family {
+        let entry = self.entries.get(slot as usize).and_then(Option::as_ref);
+        entry.map_or(Family::Sprite, |entry| entry.family)
     }
 
     pub(super) fn layer_of(&self, slot: u32) -> Option<Layer> {
@@ -390,6 +554,12 @@ impl Store {
 
     /// Works out what changed.
     pub(super) fn update(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        for extra in self.gone.drain(..) {
+            extra.release(&mut self.details, cx.device());
+        }
+        for map in self.gone_maps.drain(..) {
+            map.release(cx.device());
+        }
         self.follow_frames(cx);
         if cx.vacancies() != self.vacancies {
             self.vacancies = cx.vacancies();
@@ -398,17 +568,32 @@ impl Store {
             }
         }
         self.moved.clear();
+        self.moved_many = false;
         if self.dirty.is_empty() {
             return Ok(());
         }
         let revision = self.revision;
+        // Slots of a part, and a bit for each part that has something left to do.
+        let (mut size, mut left) = (usize::MAX, u64::MAX);
+        // What is far apart is found faster one by one.
+        if self.dirty.len() >= SOME && self.dirty.len().saturating_mul(4) >= self.entries.len() {
+            (size, left) = self.refresh_many(cx)?;
+        }
         let mut failed: Option<(u32, RenderError)> = None;
         let mut dirty = std::mem::take(&mut self.dirty);
         for &slot in &dirty {
+            let part = (slot as usize).checked_div(size).unwrap_or(0);
+            if left & 1u64.wrapping_shl(part as u32) == 0 {
+                continue;
+            }
             if let Err(error) = self.refresh(cx, slot) {
-                if matches!(error, RenderError::OutOfMemory { .. }) {
+                if matches!(error, RenderError::OutOfMemory { .. }) || error.is_device_lost() {
                     // What is left stays to be done.
                     self.dirty = dirty;
+                    for entry in self.entries.iter_mut().flatten() {
+                        // They may change before that.
+                        entry.risen = None;
+                    }
                     return Err(error);
                 }
                 if matches!(error, RenderError::LimitExceeded { .. })
@@ -433,6 +618,18 @@ impl Store {
         Ok(())
     }
 
+    /// Shows the tiles of this time and brings those that changed to the device.
+    pub(super) fn sync_maps(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        for map in &self.maps {
+            if let Some(Some(extra)) = self.extras.get_mut(*map as usize)
+                && let More::Map(map) = &mut extra.kind.more
+            {
+                map.sync(cx)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Looks at the sprites whose frames came, went or moved.
     fn follow_frames(&mut self, cx: &PrepareContext<'_>) {
         let now = (cx.frames_revision(), cx.poses_revision());
@@ -443,8 +640,9 @@ impl Store {
             let changed: Option<std::collections::HashSet<SpatialFrameId>> = cx
                 .frames_changed(self.frames.0)
                 .map(|frames| frames.iter().copied().collect());
-            self.touch_all(|sprite| {
-                sprite
+            self.touch_all(|entry| {
+                entry
+                    .sprite
                     .frame
                     .is_some_and(|frame| changed.as_ref().is_none_or(|all| all.contains(&frame)))
             });
@@ -453,7 +651,8 @@ impl Store {
         let mut by_height = self.layers.iter();
         if by_height.any(|(_, desc)| desc.order == SpriteOrder::Y) {
             let layers = std::mem::take(&mut self.layers);
-            self.touch_all(|sprite| {
+            self.touch_all(|entry| {
+                let sprite = &entry.sprite;
                 sprite.frame.is_some()
                     && layers
                         .binary_search_by_key(&sprite.layer, |&(layer, _)| layer)
@@ -473,12 +672,24 @@ impl Store {
         let Some(entry) = place else {
             return Ok(());
         };
+        if !entry.dirty {
+            // Done on the pool.
+            return Ok(());
+        }
         entry.dirty = false;
+        if let Some(moved) = entry.risen.take() {
+            let (sprite, turn, look) = (entry.sprite, entry.turn, Look::of(entry));
+            let height = height(&sprite, self.layer(sprite.layer).order, cx.places());
+            let key = key(sprite.layer, height, turn);
+            return self.put(slot, key, look, (moved, true));
+        }
         if entry.turn == u64::MAX {
             let gone = place.take();
             self.free.push(slot);
             self.take_out(slot);
             if let Some(entry) = gone {
+                self.gone.try_reserve(1).map_err(oom)?;
+                self.drop_extra(entry.family, entry.extra);
                 if let Some(cell) = entry.cell {
                     count_cell(&mut self.cells, Some(cell.index()), None)?;
                     cx.leave_cell(cell);
@@ -512,34 +723,33 @@ impl Store {
             entry.object = (sprite.object, index);
         }
         let object = entry.object.1;
+        let look = Look::of(entry);
         let Some(shape) = Shape::of(&sprite, centre)? else {
             self.take_out(slot);
             return Ok(());
         };
+        let mut detail = 0;
+        if look.family != Family::Sprite
+            && let Some(Some(extra)) = self.extras.get_mut(entry.extra as usize)
+        {
+            if extra.changed {
+                extra.sync(cx, &mut self.details, slot)?;
+            }
+            if std::mem::take(&mut extra.relist) {
+                self.revision = self.revision.wrapping_add(1);
+            }
+            detail = extra.detail();
+        }
         if self.records.len() <= slot as usize {
             let limits = *cx.device().limits();
             while self.records.len() <= slot as usize {
                 self.records.insert(&[], &limits)?;
             }
         }
-        self.records.write(slot, 0, &shape.record(&sprite, object));
+        let record = shape.record(&sprite, object, detail);
+        self.records.write(slot, 0, &record);
 
-        let height = match self.layer(sprite.layer).order {
-            SpriteOrder::Z => transform.z,
-            SpriteOrder::Y => {
-                let point = DVec3::new(
-                    at.x + f64::from(sprite.sort_point.x),
-                    at.y + f64::from(sprite.sort_point.y),
-                    at.z,
-                );
-                -match sprite.frame {
-                    None => point.y,
-                    frame => cx
-                        .frame_pose(frame)
-                        .map_or(point.y, |pose| pose.transform_point3(point).y),
-                }
-            }
-        };
+        let height = height(&sprite, self.layer(sprite.layer).order, cx.places());
         let bounds = shape.bounds(&sprite, cell);
         let moved = self.bounds.get_mut(slot as usize).is_some_and(|old| {
             let moved = *old != bounds;
@@ -550,9 +760,56 @@ impl Store {
         self.put(
             slot,
             key(sprite.layer, height, turn),
-            Look::of(&sprite),
+            look,
             (moved, same_cell),
         )
+    }
+
+    /// Works out, on the pool if there are many, the sprites that are where and what they were but for their transform,
+    /// size and color. The others stay to be done, one after the other: whatever gives an order to what
+    /// happens is left to that.
+    fn refresh_many(&mut self, cx: &PrepareContext<'_>) -> Result<(usize, u64), RenderError> {
+        let size = self.entries.len().div_ceil(PARTS).max(PART);
+        let (layers, order) = (&self.layers, &self.order);
+        let shared = Shared {
+            spatial: cx.places(),
+            layers,
+            order,
+            looks: &self.looks,
+            extras: &self.extras,
+        };
+        // On the stack: no memory is taken in a frame.
+        let mut parts: [Option<Part<'_>>; PARTS] = [const { None }; PARTS];
+        let entries = self.entries.chunks_mut(size);
+        let bounds = self.bounds.chunks_mut(size);
+        let of_part = entries.zip(bounds).zip(self.places.chunks(size));
+        for (part, ((entries, bounds), places)) in parts.iter_mut().zip(of_part) {
+            *part = Some(Part {
+                entries,
+                bounds,
+                places,
+                records: None,
+                moved: false,
+                left: true,
+            });
+        }
+        // Fewer when sprites are new.
+        for (part, records) in parts.iter_mut().zip(self.records.parts(size)) {
+            if let Some(part) = part {
+                part.records = Some(records);
+            }
+        }
+        let grain = if self.dirty.len() < MANY { PARTS } else { 1 };
+        super::in_chunks(cx.pool(), &mut parts, grain, |_, parts| {
+            for part in parts.iter_mut().flatten() {
+                part.refresh(&shared);
+            }
+        })?;
+        self.moved_many = parts.iter().flatten().any(|part| part.moved);
+        let left = parts.iter().rev().fold(0u64, |bits, part| {
+            bits << 1 | u64::from(part.as_ref().is_some_and(|part| part.left))
+        });
+        Ok((size, left))
     }
 
     /// Puts a sprite where it belongs in the order.
@@ -656,6 +913,115 @@ impl Store {
         }
         self.revision = self.revision.wrapping_add(1);
         Ok(())
+    }
+}
+
+/// What the tasks of [`Store::refresh_many`] read.
+struct Shared<'a> {
+    spatial: Places<'a>,
+    layers: &'a [(Layer, LayerDesc)],
+    order: &'a [Item],
+    looks: &'a [(Look, u32)],
+    extras: &'a [Option<Extra>],
+}
+
+/// The slots of one of them.
+struct Part<'a> {
+    entries: &'a mut [Option<Entry>],
+    bounds: &'a mut [Bounds],
+    places: &'a [u32],
+    records: Option<ResidentPart<'a>>,
+    moved: bool,
+    /// Whether something is still to be done.
+    left: bool,
+}
+
+impl Part<'_> {
+    fn refresh(&mut self, shared: &Shared<'_>) {
+        let Some(records) = &mut self.records else {
+            return;
+        };
+        let mut left = 0usize;
+        let slots = self.entries.iter_mut().zip(self.bounds.iter_mut());
+        for (at, ((entry, bounds), place)) in slots.zip(self.places).enumerate() {
+            let Some(entry) = entry.as_mut().filter(|entry| entry.dirty) else {
+                continue;
+            };
+            // Until it is done.
+            left = left.saturating_add(1);
+            let sprite = &entry.sprite;
+            let Some(cell) = &entry.cell else {
+                continue;
+            };
+            let Some(item) = shared.order.get(*place as usize) else {
+                continue;
+            };
+            let look = shared.looks.get(item.look as usize);
+            if entry.turn == u64::MAX
+                || entry.object.0 != sprite.object
+                || look.is_none_or(|&(look, _)| look != Look::of(entry))
+            {
+                continue;
+            }
+            let mut detail = 0;
+            if entry.family != Family::Sprite {
+                match shared.extras.get(entry.extra as usize) {
+                    Some(Some(extra)) if !extra.changed => detail = extra.detail(),
+                    _ => continue,
+                }
+            }
+            let transform = &sprite.transform;
+            let position = DVec3::new(transform.position.x, transform.position.y, transform.z);
+            let Some(centre) = shared.spatial.stays(cell, sprite.frame, position) else {
+                continue;
+            };
+            // What is wrong, empty or hidden goes the long way.
+            let Ok(Some(shape)) = Shape::of(sprite, centre) else {
+                continue;
+            };
+            if !records.write(at, &shape.record(sprite, entry.object.1, detail)) {
+                continue;
+            }
+            let now = shape.bounds(sprite, cell.index());
+            let moved = *bounds != now;
+            *bounds = now;
+            let order = shared
+                .layers
+                .binary_search_by_key(&sprite.layer, |&(layer, _)| layer)
+                .ok()
+                .and_then(|at| shared.layers.get(at))
+                .map_or_else(SpriteOrder::default, |(_, desc)| desc.order);
+            let height = height(sprite, order, shared.spatial);
+            if item.key == key(sprite.layer, height, entry.turn) {
+                entry.dirty = false;
+                self.moved |= moved;
+                left = left.saturating_sub(1);
+            } else {
+                entry.risen = Some(moved);
+            }
+        }
+        self.left = left > 0;
+    }
+}
+
+/// What the order within a layer goes by.
+fn height(sprite: &Sprite, order: SpriteOrder, spatial: Places<'_>) -> f64 {
+    let at = &sprite.transform;
+    match order {
+        SpriteOrder::Z => at.z,
+        SpriteOrder::Y => {
+            let point = DVec3::new(
+                at.position.x + f64::from(sprite.sort_point.x),
+                at.position.y + f64::from(sprite.sort_point.y),
+                at.z,
+            );
+            -match sprite.frame {
+                None => point.y,
+                frame => spatial
+                    .frame_pose(frame)
+                    .map_or(point.y, |pose| pose.transform_point3(point).y),
+            }
+        }
     }
 }
 

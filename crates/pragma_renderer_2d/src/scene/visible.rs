@@ -9,8 +9,9 @@ use pragma_renderer_core::{
     pragma_rhi::{Buffer, BufferUsages, Limits},
 };
 
+use super::kinds::Family;
 use super::record::Bounds;
-use super::store::{Item, Span, Store};
+use super::store::{Span, Store};
 use super::{in_chunks, oom};
 use crate::{LayerDesc, LayerSpace};
 
@@ -18,7 +19,8 @@ use crate::{LayerDesc, LayerSpace};
 const CHUNK: usize = 4096;
 /// Entries of the list in one slot of its buffer: a slot is what is compared and uploaded.
 const BLOCK: usize = 64;
-/// Bytes of an entry: the sprite's slot and the row of its cell.
+/// Bytes of an entry: the sprite's slot and the row of its cell. Of glyphs and parts of tile maps see
+/// their shaders.
 pub(super) const ENTRY: u32 = 8;
 /// More moved sprites than this, and the list is made anew without looking at each.
 const FEW: usize = 256;
@@ -38,6 +40,8 @@ pub(super) struct Run {
     pub(super) common: u32,
     pub(super) first: u32,
     pub(super) count: u32,
+    /// Of a tile map: the row of its cell.
+    pub(super) row: u32,
 }
 
 /// How a view sees sprites, besides what its description says.
@@ -82,8 +86,18 @@ pub(super) struct ViewList {
     pub(super) cells: Vec<u32>,
     /// A bit for each slot: whether the test let it through.
     passed: Vec<u64>,
+    /// Entries of the list, and the sprites that they are of.
     pub(super) count: u32,
+    pub(super) sprites: u32,
     pub(super) culled: u32,
+}
+
+/// A sprite that a view sees.
+#[derive(Debug, Clone, Copy)]
+struct Found {
+    slot: u32,
+    look: u32,
+    cell: u32,
 }
 
 /// A part of a span for one task, and what it found.
@@ -92,7 +106,7 @@ struct Chunk {
     from: usize,
     to: usize,
     common: u32,
-    found: Vec<Item>,
+    found: Vec<Found>,
     /// How many of `found` a sprite covers that may fill the view.
     cover: Option<usize>,
     failed: bool,
@@ -135,6 +149,7 @@ impl ViewList {
             cells: Vec::new(),
             passed: Vec::new(),
             count: 0,
+            sprites: 0,
             culled: 0,
         })
     }
@@ -186,6 +201,7 @@ impl ViewList {
                 return Ok(());
             }
             if seen.moves.wrapping_add(1) == now.moves
+                && !store.moved_many
                 && store.moved.len() <= FEW
                 && self.still_right(cx, store, scratch, &now)
             {
@@ -217,8 +233,9 @@ impl ViewList {
             if !layer.is_some_and(|desc| common(&desc, now).is_some()) {
                 return true;
             }
-            // One that covers others is more than its own place in the list.
-            if bounds.opaque && now.eye.flat {
+            // One that covers others is more than its own place in the list, and of a tile map there are
+            // the parts that are seen.
+            if (bounds.opaque && now.eye.flat) || store.family(slot) == Family::Tiles {
                 return false;
             }
             let place = cx.cell_place(bounds.cell);
@@ -247,6 +264,7 @@ impl ViewList {
         self.cells.clear();
         self.passed.clear();
         self.count = 0;
+        self.sprites = 0;
         self.culled = 0;
         let chunks = self.plan(store, scratch, now)?;
         if chunks == 0 {
@@ -298,6 +316,9 @@ impl ViewList {
             .iter()
             .map(|chunk| chunk.to.saturating_sub(chunk.from))
             .fold(0, usize::saturating_add);
+        let mut last = None;
+        // The look of the last one, and its shader.
+        let mut family = (u32::MAX, Family::Sprite);
         let mut out = Writer {
             block: [[0; 2]; BLOCK],
             filled: 0,
@@ -315,32 +336,60 @@ impl ViewList {
                 std::cmp::Ordering::Greater => 0,
             };
             for item in chunk.found.get(from..).unwrap_or_default() {
-                let cell = store
-                    .bounds
-                    .get(item.slot as usize)
-                    .map_or(0, |bounds| bounds.cell);
-                let row = row_of(rows, &mut self.cells, cell)?;
-                out.push(self, limits, [item.slot, row])?;
-                match self.runs.last_mut() {
-                    Some(run) if run.look == item.look && run.common == chunk.common => {
-                        run.count = run.count.saturating_add(1);
+                let row = match last {
+                    Some((cell, row)) if cell == item.cell => row,
+                    _ => row_of(rows, &mut self.cells, item.cell)?,
+                };
+                last = Some((item.cell, row));
+                if family.0 != item.look {
+                    let look = store.look(item.look);
+                    family = (item.look, look.map_or(Family::Sprite, |look| look.family));
+                }
+                let of_map = family.1 == Family::Tiles;
+                let same =
+                    |run: &&mut Run| run.look == item.look && run.common == chunk.common && !of_map;
+                if self.runs.last_mut().filter(same).is_none() {
+                    self.runs.try_reserve(1).map_err(oom)?;
+                    self.runs.push(Run {
+                        look: item.look,
+                        common: chunk.common,
+                        first: self.count,
+                        count: 0,
+                        row,
+                    });
+                }
+                let before = self.count;
+                match family.1 {
+                    Family::Sprite | Family::Slices | Family::Shapes => {
+                        out.push(self, limits, [item.slot, row])?;
                     }
-                    _ => {
-                        self.runs.try_reserve(1).map_err(oom)?;
-                        self.runs.push(Run {
-                            look: item.look,
-                            common: chunk.common,
-                            first: self.count,
-                            count: 1,
-                        });
+                    Family::Glyphs => {
+                        let extra = store.extra(item.slot);
+                        for (glyph, part) in extra.into_iter().flat_map(|extra| extra.glyphs()) {
+                            out.push(self, limits, [glyph, row | part << 30])?;
+                        }
+                    }
+                    Family::Tiles => {
+                        let map = store.look(item.look).and_then(|look| store.map(look.map));
+                        let volume = volumes.get(item.cell as usize).copied().flatten();
+                        if let (Some(map), Some(volume), Some(corner)) =
+                            (map, volume, store.corner(item.slot))
+                        {
+                            map.parts(&volume, corner, now.eye.slack, |part| {
+                                out.push(self, limits, [part, item.slot])
+                            })?;
+                        }
                     }
                 }
-                self.count = self.count.saturating_add(1);
+                self.sprites = self.sprites.saturating_add(1);
+                if let Some(run) = self.runs.last_mut() {
+                    run.count = run.count.saturating_add(self.count.saturating_sub(before));
+                }
             }
         }
         out.finish(self, limits)?;
         let tested = u32::try_from(tested).unwrap_or(u32::MAX);
-        self.culled = tested.saturating_sub(self.count);
+        self.culled = tested.saturating_sub(self.sprites);
         Ok(())
     }
 
@@ -428,7 +477,11 @@ impl Chunk {
                 if bounds.opaque && covering.is_some_and(|c| c.may_cover(Some(bounds))) {
                     self.cover = Some(self.found.len());
                 }
-                self.found.push(*item);
+                self.found.push(Found {
+                    slot: item.slot,
+                    look: item.look,
+                    cell: bounds.cell,
+                });
             }
         }
     }
@@ -500,6 +553,7 @@ impl Writer {
             *place = entry;
         }
         self.filled = self.filled.saturating_add(1);
+        list.count = list.count.saturating_add(1);
         if self.filled == BLOCK {
             self.finish(list, limits)?;
         }

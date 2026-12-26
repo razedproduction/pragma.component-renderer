@@ -3519,10 +3519,221 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ### M4b — Tile maps, text and shapes
 
-- [ ] Tile maps that stay on the GPU, culled by chunk
-- [ ] 9-slice sprites
-- [ ] Text as glyph quads from an atlas of the engine; MSDF text
-- [ ] Vector shapes from distance functions
+- [x] Moving sprites on the pool, in ranges of slots (DECISIONS #155)
+- [x] Tile maps that stay on the GPU, culled by part: flips, quarter turns, animated tiles, changes of single tiles, several maps, spatial frames. `a_map_is_like_a_sprite_for_each_tile`, `maps_have_no_seams`, `a_map_uploads_what_changed`, `tiles_are_animated` (#157)
+- [x] 9-slice sprites, edges stretched or repeated, in the world and in overlays. `a_slice_is_like_its_parts` (#158)
+- [x] Text as glyph quads from an atlas of the engine, coverage and MSDF, with outline and shadow; an atlas shared with the UI. `coverage_is_like_sprites`, `distances_are_sharp`, `the_ui_path_shares_an_atlas` (#159)
+- [x] Vector shapes from distance functions: circle, ring, rectangle, line, arc, pie, triangle. `shapes_cover_what_they_should`, against coverage counted from 144 points in each pixel, turned, scaled and stretched (#160)
+- [x] One order with sprites, the same layers, blend modes, cameras, picks, captures and lost device. `kinds_have_one_order`, `changes_repeat_and_leave_nothing`, `nonsense_is_left_out` (#156)
+- [x] Pipelines ahead of time. `everything_can_be_made_ahead_of_time`: nothing is compiled at first use (#161)
+- [x] Pictures: six scenes `kinds_*` in `pass_images`, over and in 3D with the teapot and Suzanne, 2D alone, pixel-perfect; the key `8` of `examples/window`, also in `--frames`
+- [x] Pictures and picks of before are the same. 278 files, 0 differ
+- [x] Acceptance on the GTX 650 under Windows: pictures, times, validation, the window
+
+#### M4b implementation review — 2026-12-26
+
+Range `1ddc311..` the commit with this record, on `codex/renderer-m4b-2d-content`. The review was the author's own.
+
+**API impact.** New: `Drawable`, `TileMap` and what belongs to it, `NineSlice`, `Text`, `Shape`, `Scene2dCommands::set_tiles`, `UiTexture::AssetCoverage`; the changelog has the list. `spawn_sprite`, `update_sprite` and
+`draw_sprite` take `impl Into<Drawable>` in place of `Sprite`: calls with a sprite compile as they are, implementations of the trait and calls that leave the type to be inferred (`..Default::default()` alone) do not.
+For extensions: `ResidentBuffer::parts`, `PrepareContext::places`, `PrepareContext::register_pipeline`, `BindLayouts::draw_data`, `PassContext::draw_data_bind_group`. No shader of the 3D scene changed.
+
+**Checks**, on lavapipe (LLVM 20.1.2) if nothing else is said:
+
+| Check | Result |
+|---|---|
+| `pass_images` against `1ddc311` at 960 by 540, picks included | 278 files, 0 differ |
+| Expected pictures | 6 more, 152 in all; the 146 of before unchanged |
+| Tests, release, all features, GPU required | 489 passed, 0 failed, 7 ignored |
+| All pictures under synchronization validation; the test `kinds`; `window --frames 120` with two lost devices | no message |
+| The new scenes with the least limits a device may have, on 1 worker | the same pictures |
+| Allocations of a frame with a map, texts and shapes that change, and 500 or 40,000 moving sprites | 928 each, on 1 and on 4 workers |
+| Format, Clippy, docs, each feature, samples, audit, shader hashes | pass |
+| MSRV 1.88, `cargo deny` over three lock files, Windows | in CI only |
+| CI | [run 51918039845](https://github.com/razedproduction/pragma.component-renderer/actions/runs/51918039845) on `eed37da`, the last commit with code: 13 jobs green, the longest 10:36 min. The tests of 2D are in the job of the scenes: in the longest one they brought it to 14:41 on a slow machine. After it only this record changed, and `ci.yml`: the trigger is out |
+
+**What the tests catch.** Each of these was made, looked at with the test `kinds`, and taken back:
+
+| Changed | Fails |
+|---|---|
+| Tile: taps may leave their tile | `a_map_is_like_a_sprite_for_each_tile`, `maps_have_no_seams` |
+| Tile: quarter turns ignored; a pixel on the border of two texels takes the one before | `a_map_is_like_a_sprite_for_each_tile` |
+| Map: a changed tile goes to another row | the same, `tiles_are_animated` |
+| Map: a part that got its first tile is not noticed | `a_map_uploads_what_changed` |
+| 9-slice: the last repeat is cut | `a_slice_is_like_its_parts` * |
+| Text: one channel in place of the median of three; edges twice as wide; a shadow counts for picks | `distances_are_sharp` (* the first and the last) |
+| Shape: the border outside of the edge; two radii exchanged; the direction of the distance lost | `shapes_cover_what_they_should` (* the last) |
+
+Those with a star went unnoticed at first; the tests have fractional repeats, channels that differ, opaque shadows and stretched shapes for them now.
+
+**Found on the way.**
+- With the least limits a device may have, all of the new kinds were missing from the pictures, with a warning: their stages had five storage buffers. The picture run with those limits found it, no test did. Hence
+  the group 3 without objects (#156).
+- A 9-slice at a mip level of exactly 1 read its edges in two ways, for each four pixels anew: rounding decided. Lavapipe on Windows and on Linux disagreed, and CI saw it. Levels that are nearly whole are whole now
+  in the new kinds. Sprites have the same line and keep it, as their pictures were to stay; see the questions.
+- Tiles in a texture were slow to change (#157). A shadow from three channels had specks (#159).
+- All shaders of 2D were loaded at the start, 12 ms more for a program with sprites alone. They come with their first pipeline now (#161).
+- A pick on the edge of a small text differed between two versions of lavapipe: half of that pixel was covered, exactly. The scene has moved by a third of a pixel.
+- The script of `window` waited for one lost device only.
+
+**Speed.** Four cores without a GPU, 1 worker on Null. "All" is `render()`; on Null about 0.5 ms of it is the copy of the picture. GPU time is that of a software driver at 640 by 360, and says nothing about a card.
+
+| Scene | Null: all / sprites, ms | Lavapipe: `render()` / GPU, ms | Uploaded |
+|---|---|---|---:|
+| `tilemap`: two maps of 4,096 by 4,096, still | 0.70 / 0.011 | 0.15 / 4.9 | 64 B |
+| `scrolling`: they move | 0.63 / 0.051 | 0.15 / 4.9 | 128 B |
+| `digging`: they move, and 100 tiles change in each frame | 0.59 / 0.064 | 0.28 / 5.4 | 8 KB |
+| `text8k`: 7,296 glyphs | 0.66 / 0.009 | 0.18 / 10.6 | 64 B |
+| `outlined8k`: the same with outlines | 0.60 / 0.009 | 0.21 / 16.9 | 64 B |
+| `shapes1k` | 0.65 / 0.009 | 0.14 / 4.0 | 64 B |
+| `shapes10k` | 0.78 / 0.011 | 0.17 / 12.4 | 64 B |
+
+The two maps are 32 instances. A map of that size takes 32 MB on the device, and as much for the copy that says what changed, beside the tiles of the program.
+
+**As before.** M4a and then M4b, in turns:
+
+| Scene | Times, ms |
+|---|---|
+| Still sprites, 10,000 and 100,000, Null, eight runs, median `render()` | 0.607 and 0.612; 0.622 and 0.630 |
+| `moving1k`, sprites alone, 1 and 4 workers | 0.126 and 0.099; 0.114 and 0.096 |
+| `moving100k`, the same | 11.6 and 7.6; 12.1 and 6.0 |
+| `sprites10k`, lavapipe, GPU, two runs | 11.3, 13.5 and 11.6, 12.2 |
+| Start of 2D alone, lavapipe, renderer made and first picture, medians of three runs | 27.1 and 60.4; 26.1 and 61.7 |
+| Start with 3D, the same | 283.8 and 316.6; 302.1 and 337.5 |
+| `statues`, lavapipe, GPU, medians of four runs | 185.9 and 188.5 |
+
+The last line is 1.4% more; the runs of the two overlap (183.5 to 189.3 and 187.6 to 189.7), and neither shaders nor passes of that scene changed. The start with 3D is 6% more in these runs (278 to 286 and 288 to 304), while on Null it is
+shorter (8.1 and 6.9 ms); two runs before gave 270 and 307 against 289 and 298. Whether either is more than chance the card has to say: both are among the commands.
+
+**Gaps.**
+- No real GPU saw any of this. Two things are open for the GTX 650: a tile is read from a storage buffer for every pixel, and shapes have a branch for each form.
+- A pick gives the map, not the tile: `Camera2d::position_at` and `TileMap::tile_at` do, for 2D cameras.
+- Tiles of a map are at most 8,191 different ones, in one texture. Parts without tiles take memory.
+- Glyphs are not culled one by one: a text is in view or not. Long documents should be a text for each paragraph.
+- A new glyph in an atlas that is a texture asset replaces the whole page (`replace_texture`); there are no partial updates of assets. The UI path has them for pages of its own.
+- The UI path itself draws no MSDF.
+- Polygons are triangles only.
+- `hot-reload` was not tried with the new shaders.
+- `pragma_rhi`: a draw allocates about once where the pipeline changes, so many changes of kind within a layer make a frame allocate; and an upload of a texture region allocates several times. Neither was changed there.
+
+**Questions for the owner.** The conservative answer was taken for each.
+- `SliceFill::Repeat` repeats a whole number of times, a little stretched. Another one that cuts the last? Proposal: when somebody needs it.
+- Shapes and distance text have hard edges in pixel-perfect pictures, as sprites have. Proposal: leave it.
+- The border of a shape lies inside of its edge. Proposal: leave it; so the size of a shape is what one gives.
+- Should sprites take whole mip levels too where they nearly are? At exactly half size the texels at the edge of a rectangle may differ between drivers. It can change single pixels of old pictures. Proposal: yes, with M4c.
+- Row 0 of a map is the uppermost, as in map editors and textures, while y grows upward. Proposal: leave it.
+- Translucent text shows its outline through the face. Proposal: leave it, and say so; whole texts fade better as a layer.
+- A shadow does not count for picks, an outline does. Proposal: leave it.
+
+#### M4b acceptance on Windows — 2026-12-26
+
+**Accepted** by the coordinator at `9e9c41b` on the GTX 650 under Windows, at 1920 by 1080, three runs in turns with `1ddc311`, but for the defect below.
+
+| Check | Result |
+|---|---|
+| Pictures against M4a | 560 files, 0 differ, 0 picks lost. The six pictures `kinds_*` were looked at and are right |
+| Tests | 487 passed, 0 failed, 7 ignored; samples 24 passed |
+| Synchronization validation | no message, for `window --frames 200`, `pass_images --only kinds` and the tests `sprites` and `kinds` |
+| `window --frames 900`, twice | all steps, two devices lost, exit code 0 |
+| Not checked | the window by hand, `hot-reload` |
+
+Medians in ms, M4a and then M4b:
+
+| Scene | `GPU passes` | CPU `render()` |
+|---|---|---|
+| `still`, `lamps`, `statues` | 2.02 and 2.02, 4.95 and 4.94, 18.17 and 18.18 | |
+| `sprites10k`, `sprites100k` | 1.856 and 1.862, 4.502 and 4.570 | |
+| `moving1k`, `moving10k`, `moving100k` | as before | 0.50 and 0.47, 3.89 and 2.52, 36.3 and 21.3 |
+| First picture, 2D alone and with 3D | | 90.7 and 92.3, 213.6 and 217.8 |
+
+| New scene | `GPU passes` | CPU `render()` |
+|---|---|---|
+| `tilemap`, `scrolling`, `digging` | 3.77, 3.78, 3.78 | 0.17, 0.19, 0.27 |
+| `text8k`, `outlined8k` | 1.99, 3.41 | 0.16, 0.16 |
+| `shapes1k`, `shapes10k` | 1.59, 2.53 | 0.15, 0.16 |
+
+- What `statues` took more on lavapipe was chance. A buffer read for each pixel of a map is fine on the card.
+- 100,000 still sprites take 1.5% more GPU time, in every run. The code of `pragma.sprite` does the same as before, but the compiler puts it in another order since the shared part is a module of its
+  own; which part of that costs the time is not known. Accepted.
+- The start takes 2 to 4 ms more until the first picture.
+
+**Fixed after it.** The shader of tile maps took its derivatives behind the way out for an empty tile. Where only some of four neighbouring pixels have a tile, their value is undefined, and with it the mip
+level. Read in the code by the coordinator; no picture showed it, on lavapipe or on the card, and all pictures are the same after the correction. A test now looks for this in the SPIR-V of all packages
+(`no_shader_takes_derivatives_where_only_some_pixels_come_by`). It found this one place, in all three fragment shaders, and no other. It lets two things pass, and `docs/shaders.md` says so: derivatives after
+a `discard`, as in the grid and the levels of detail of 3D, and four in `pragma/maps.slang` behind a branch that is the same for a whole triangle.
+
+#### M4b acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. The commands were not run on Windows.
+
+```powershell
+git fetch origin codex/renderer-m4a-2d codex/renderer-m4b-2d-content
+$env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+$steps = [ordered]@{ base = "1ddc311"; end = "origin/codex/renderer-m4b-2d-content" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\m4b\bin.$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\m4b\bin.$s
+}
+cargo build --release --locked --manifest-path examples/Cargo.toml
+```
+
+```powershell
+# 1. Pictures against M4a at 1920 by 1080: must say "0 differ" and 0 picks.
+#    The new pictures kinds_*.rgba8 in target\m4b\end are to look at.
+foreach ($s in "base", "end") { & target\m4b\bin.$s\pass_images.exe --adapter any --size 1920x1080 --out target/m4b/$s | Out-Null }
+$root = (Resolve-Path target\m4b\base).Path; $other = (Resolve-Path target\m4b\end).Path
+$files = @(Get-ChildItem -File $root | Where-Object { $_.Extension -in ".rgba8", ".rgba16f" })
+$bad = @($files | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $_.FullName.Replace($root, $other)).Hash })
+"$($files.Count) pictures, $($bad.Count) differ"; $bad.Name
+foreach ($picks in "picks.txt", "sprite_picks.txt") {
+  $new = Get-Content target\m4b\end\$picks
+  "$picks that differ: $(@(Get-Content target\m4b\base\$picks | Where-Object { $_ -notin $new }).Count)"
+}
+```
+
+```powershell
+# 2. In turns with M4a: 3D and still sprites must be equal within the spread, moving ones faster.
+foreach ($run in 1, 2, 3) { foreach ($scene in "still", "lamps", "statues", "sprites10k", "sprites100k", "moving1k", "moving10k", "moving100k") { foreach ($s in "base", "end") {
+  $out = & target\m4b\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene
+  $out | Select-String "CPU render", "of it sprites", "GPU passes" | ForEach-Object { "$s $run $scene $($_.Line)" } | Tee-Object -Append target\m4b\times.txt
+} } }
+```
+
+```powershell
+# 2b. Start of 2D alone and with 3D, in turns: equal within the spread.
+foreach ($run in 1, 2, 3) { foreach ($s in "base", "end") {
+  & target\m4b\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene start | ForEach-Object { "$s $run $_" } | Tee-Object -Append target\m4b\start.txt
+} }
+```
+
+```powershell
+# 3. The new kinds. Of interest: GPU passes of tilemap (a buffer read for each pixel) and of shapes10k.
+foreach ($run in 1, 2, 3) { foreach ($scene in "tilemap", "scrolling", "digging", "text8k", "outlined8k", "shapes1k", "shapes10k") {
+  $out = & target\m4b\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene $scene
+  $out | Select-String "uploaded", "CPU render", "of it sprites", "GPU passes" | ForEach-Object { "$run $scene $($_.Line)" } | Tee-Object -Append target\m4b\kinds.txt
+} }
+```
+
+```powershell
+# 4. The window without a hand: must say "all steps done, 2 device lost" and 0.
+examples\target\release\window.exe --frames 900 --size 1920x1080; $LASTEXITCODE
+```
+
+```powershell
+# 5. With the Vulkan SDK's layer: each must end with "no message".
+python tools/validated.py -- examples\target\release\window.exe --frames 200
+python tools/validated.py -- target\m4b\bin.end\pass_images.exe --adapter any --only kinds --size 1920x1080 --out target/m4b/validated
+$env:PRAGMA_RENDERER_GPU = "required"
+python tools/validated.py -- cargo test --release -p pragma_renderer --all-features --test sprites --test kinds -- --nocapture --test-threads 1
+```
+
+```powershell
+# 6. By hand, a minute: 8 for the map with a panel, text and a shape; P twice, pull at the border, L.
+examples\target\release\window.exe --size 1920x1080
+Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
 
 ### M4c — Light in 2D
 

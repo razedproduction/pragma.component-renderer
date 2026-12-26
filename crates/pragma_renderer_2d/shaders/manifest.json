@@ -18,8 +18,18 @@
       "sha256": "e18d38eff351da7222865379971a2f75a6fb81a6a58a759bc1ab83927484494b"
     },
     {
+      "name": "pragma::flat",
+      "path": "pragma/flat.slang",
+      "sha256": "a0e84e8cb9fc1d36662b8493c3cfa62615b4aa6b70264f2b6aff46410b345450"
+    },
+    {
       "name": "pragma::fullscreen",
       "sha256": "eb43dc966ad6960202a221f1d9ed65f08d278b73e14216ae313824d5e0c5aeb9"
+    },
+    {
+      "name": "pragma::glyphs",
+      "path": "pragma/glyphs.slang",
+      "sha256": "e988f2db28c4fe90071c2140bb56170eb47d6623e94a696b001d0bdd71fcca83"
     },
     {
       "name": "pragma::pixels",
@@ -27,9 +37,24 @@
       "sha256": "ad6a5b06506fad42a760179341b50a68feff8928cc13d49588bd5734d6384926"
     },
     {
+      "name": "pragma::shapes",
+      "path": "pragma/shapes.slang",
+      "sha256": "32aafe0f258cce65ad0c096141286b15bbcf725fc3a64ca2de1dc396a7e53033"
+    },
+    {
+      "name": "pragma::slices",
+      "path": "pragma/slices.slang",
+      "sha256": "d83f04c31e983e86261e6c7b137a6c7e9d2f91ca3406faf419e6bde5cb9ed53a"
+    },
+    {
       "name": "pragma::sprite",
       "path": "pragma/sprite.slang",
-      "sha256": "8301ca35fadc8541b56f524d56bc928bd230d2d5a82a1c8471df4e4db451f261"
+      "sha256": "e6a211e22bfb550c6da21491ec349768f0fb680a613394b0cc3293aafbbe70b3"
+    },
+    {
+      "name": "pragma::tiles",
+      "path": "pragma/tiles.slang",
+      "sha256": "e4eb580ceec09d35c3e987d7938a66c7788bd4139b70a764d468aec230288804"
     },
     {
       "name": "pragma::ui",
@@ -42,6 +67,24 @@
     }
   ],
   "variants": [
+    {
+      "root": "pragma::glyphs",
+      "defs": {},
+      "modules": [
+        "pragma::color",
+        "pragma::flat",
+        "pragma::glyphs",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_encode",
+        "fragment fs_id"
+      ],
+      "file": "compiled/pragma.glyphs.spv",
+      "sha256": "90f1aa80f64a0959758aa6eed18baefc255275f1a0de9646e45fbd8ab5a55a25"
+    },
     {
       "root": "pragma::pixels",
       "defs": {},
@@ -58,10 +101,47 @@
       "sha256": "76d80c86e4a62b364541fe6d6bbdcb31767a06c1ed700aa61cf428092e1dc777"
     },
     {
+      "root": "pragma::shapes",
+      "defs": {},
+      "modules": [
+        "pragma::color",
+        "pragma::flat",
+        "pragma::shapes",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_encode",
+        "fragment fs_id"
+      ],
+      "file": "compiled/pragma.shapes.spv",
+      "sha256": "f410d6fcffdf9ea22ecf3f177db4ec453612fa688339fbbb429efcdc1a2e60da"
+    },
+    {
+      "root": "pragma::slices",
+      "defs": {},
+      "modules": [
+        "pragma::color",
+        "pragma::flat",
+        "pragma::slices",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_encode",
+        "fragment fs_id"
+      ],
+      "file": "compiled/pragma.slices.spv",
+      "sha256": "b2967569723dfb352064ff2690c86a9c8354008282b88bda82bf1ce3fab49f32"
+    },
+    {
       "root": "pragma::sprite",
       "defs": {},
       "modules": [
         "pragma::color",
+        "pragma::flat",
         "pragma::sprite",
         "pragma::view"
       ],
@@ -72,7 +152,25 @@
         "fragment fs_id"
       ],
       "file": "compiled/pragma.sprite.spv",
-      "sha256": "b0293c24122cb75c8768334dfee1e11098225099296e9a54989493bd146c842c"
+      "sha256": "c225a023e56c79fe386af91bb4297f0ddecef97ac3a5c0537561c8a2e8762c9c"
+    },
+    {
+      "root": "pragma::tiles",
+      "defs": {},
+      "modules": [
+        "pragma::color",
+        "pragma::flat",
+        "pragma::tiles",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_encode",
+        "fragment fs_id"
+      ],
+      "file": "compiled/pragma.tiles.spv",
+      "sha256": "e805cae8dc9ace81bbd98b58a53d5df84c57eedde4ee7199cefe8443f94a7ce8"
     },
     {
       "root": "pragma::ui",

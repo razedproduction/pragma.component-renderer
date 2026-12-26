@@ -14,12 +14,15 @@ use pragma_math::{DVec2, Vec2};
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::PoolConfig;
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
 use pragma_renderer_core::{
-    FrameInput, FrameReport, RenderLayers, RenderTarget, Renderer, RendererDescriptor,
-    SpatialFrame, SpatialFrameId, SurfaceDesc, TextureId,
+    FrameInput, FrameReport, ImageData, ImageFormat, RenderLayers, RenderTarget, Renderer,
+    RendererDescriptor, SpatialFrame, SpatialFrameId, SurfaceDesc, TextureId,
 };
 
 use super::*;
-use crate::{CameraSize, SpriteBlend, SpriteOrder};
+use crate::{
+    CameraSize, Glyph, GlyphAtlas, Shape, ShapeForm, SpriteBlend, SpriteOrder, TexelRect, Text,
+    TileMap, TileSet, Tiles,
+};
 
 /// The feature in the renderer, with a hand of the test's on it.
 struct Shared(Arc<Mutex<Scene2d>>);
@@ -496,6 +499,150 @@ fn many_new_sprites_are_sorted_alike_by_any_number_of_workers() {
     assert_eq!(hashes[..2], hashes[4..]);
 }
 
+/// Thousands that move at once are worked out in ranges on the pool: records, bounds and order are those
+/// of a sprite that is worked out alone, whatever else happens to some of them, for any number of workers.
+#[test]
+fn many_that_move_are_right_on_any_number_of_workers() {
+    let mut hashes = Vec::new();
+    for workers in [1, 2, 4] {
+        let mut stage = Stage::new(workers);
+        let target = stage.target;
+        let mut dice = Dice(11);
+        let mut all: Vec<(SpriteId, Sprite)> = Vec::new();
+        let sunk = Layer(1);
+        let mut order = SpriteOrder::Y;
+        stage.frame(|c| {
+            let _ = c.spawn_camera_2d(Camera2d::new(target));
+            c.set_layer(
+                sunk,
+                LayerDesc {
+                    order,
+                    ..LayerDesc::default()
+                },
+            );
+            for i in 0..6000 {
+                let sprite = Sprite {
+                    layer: Layer(dice.below(2) as i16),
+                    object: i % 7,
+                    // Some are over the border of a cell.
+                    transform: SpriteTransform::at(512.0 + dice.float(9.0), dice.float(9.0)),
+                    ..Sprite::default()
+                };
+                all.push((c.spawn_sprite(sprite), sprite));
+            }
+        });
+        for step in 0..12 {
+            // Few, so many that it is worth it to go through all, and enough for the pool.
+            let share = [100, 40, 2][step % 3];
+            let report = stage.frame(|c| {
+                if step == 6 {
+                    order = SpriteOrder::Z;
+                    c.set_layer(sunk, LayerDesc::default());
+                }
+                let mut gone = Vec::new();
+                for (at, (id, sprite)) in all.iter_mut().enumerate() {
+                    if dice.below(share) == 0 {
+                        continue;
+                    }
+                    sprite.transform.position += DVec2::new(dice.float(0.1), dice.float(0.1));
+                    sprite.transform.rotation = dice.float(3.0) as f32;
+                    match dice.below(200) {
+                        0 => sprite.visible = !sprite.visible,
+                        1 => sprite.object = dice.below(9),
+                        2 => sprite.blend = SpriteBlend::Multiply,
+                        3 => sprite.transform.z = dice.float(4.0),
+                        4 => sprite.size.x = 0.0,
+                        5 => sprite.layer = Layer(dice.below(3) as i16),
+                        6 => {
+                            gone.push(at);
+                            c.despawn_sprite(*id);
+                            continue;
+                        }
+                        7 => sprite.size.x = 1.0,
+                        _ => {
+                            c.set_sprite_transform(*id, sprite.transform);
+                            continue;
+                        }
+                    }
+                    c.update_sprite(*id, *sprite);
+                }
+                for at in gone.into_iter().rev() {
+                    all.remove(at);
+                }
+            });
+            hashes.push((report.capture_hash, report.counters.upload_bytes));
+            let scene = stage.scene.lock().unwrap();
+            let store = &scene.store;
+            // Those that are left are in the order of spawning.
+            let seen = |sprite: &Sprite| sprite.visible && sprite.size.x > 0.0;
+            let mut right: Vec<_> = all.iter().filter(|(_, sprite)| seen(sprite)).collect();
+            right.sort_by(|(_, a), (_, b)| {
+                let height = |s: &Sprite| match order {
+                    SpriteOrder::Y if s.layer == sunk => -s.transform.position.y,
+                    _ => s.transform.z,
+                };
+                (a.layer.cmp(&b.layer)).then(height(a).total_cmp(&(height(b))))
+            });
+            assert_eq!(store.order.len(), right.len(), "step {step}");
+            for (item, (_, sprite)) in store.order.iter().zip(right) {
+                let slot = item.slot;
+                assert_eq!(store.sprite(slot), Some(sprite), "step {step}");
+                let bounds = &store.bounds[slot as usize];
+                let centre = DVec3::new(
+                    (sprite.transform.position.x / 1024.0).round() * 1024.0,
+                    0.0,
+                    0.0,
+                );
+                let shape = record::Shape::of(sprite, centre).unwrap().unwrap();
+                assert_eq!(*bounds, shape.bounds(sprite, bounds.cell), "step {step}");
+                let record = store.records.get(slot).unwrap();
+                let object = u32::from_le_bytes(record[12..16].try_into().unwrap());
+                assert_eq!(object == 0, sprite.object == 0, "step {step}");
+                assert_eq!(record, shape.record(sprite, object, 0), "step {step}");
+            }
+        }
+    }
+    assert_eq!(hashes[..12], hashes[12..24]);
+    assert_eq!(hashes[..12], hashes[24..]);
+}
+
+/// A crowd that leaves the view and comes back, each at its place in the order.
+#[test]
+fn a_crowd_leaves_the_view_and_comes_back() {
+    for order in [SpriteOrder::Z, SpriteOrder::Y] {
+        for count in [100u32, 3000] {
+            let mut stage = Stage::new(2);
+            let target = stage.target;
+            let mut ids = Vec::new();
+            let place = |i: u32, x: f64| {
+                // A little up as well: the key of a y-sorted one changes, its place does not.
+                SpriteTransform::at(x, f64::from(i) * 1.0e-3 + x * 1.0e-6)
+            };
+            stage.frame(|c| {
+                let _ = c.spawn_camera_2d(Camera2d::new(target));
+                c.set_layer(
+                    Layer(0),
+                    LayerDesc {
+                        order,
+                        ..LayerDesc::default()
+                    },
+                );
+                for i in 0..count {
+                    ids.push(c.spawn_sprite(Sprite::default().with_transform(place(i, 0.0))));
+                }
+            });
+            for (x, seen) in [(1.0, count), (100.0, 0), (101.0, 0), (2.0, count)] {
+                let report = stage.frame(|c| {
+                    for (i, id) in (0..).zip(&ids) {
+                        c.set_sprite_transform(*id, place(i, x));
+                    }
+                });
+                assert_eq!(report.counters.sprites, seen, "{order:?}, {count} at {x}");
+            }
+        }
+    }
+}
+
 #[test]
 fn still_sprites_cost_nothing() {
     let mut stage = Stage::new(2);
@@ -545,4 +692,71 @@ fn still_sprites_cost_nothing() {
         (report.counters.sprites, report.counters.culled_sprites),
         (5000, 1)
     );
+}
+
+/// Whatever becomes of texts, shapes and maps, their memory comes back.
+#[test]
+fn kinds_give_back_what_they_had() {
+    let mut stage = Stage::new(2);
+    let target = stage.target;
+    let glyphs = |count: u8| {
+        let glyph = |i| {
+            let at = Vec2::new(f32::from(i), 0.0);
+            Glyph::new(at, Vec2::ONE, TexelRect::new(0, 0, 8, 8))
+        };
+        (0..count).map(glyph)
+    };
+    let mut ids = Vec::new();
+    let mut texture = None;
+    let circle = Shape::new(ShapeForm::Circle { radius: 1.0 });
+    stage.frame(|c| {
+        let _ = c.spawn_camera_2d(Camera2d::new(target));
+        let image = ImageData::new(ImageFormat::Rgba8Unorm, 8, 8, vec![255; 256]).unwrap();
+        let image = c.add_texture(image);
+        texture = Some(image);
+        for i in 0..40u8 {
+            let tiles = Tiles::new(4, 4, vec![Tile::new(0); 16]).unwrap();
+            ids.push(match i % 3 {
+                0 => c.spawn_sprite(Text::new(image, GlyphAtlas::Coverage, glyphs(i))),
+                1 => c.spawn_sprite(circle),
+                _ => c.spawn_sprite(TileMap::new(
+                    image,
+                    TileSet::new((8, 8), 1),
+                    tiles,
+                    Vec2::ONE,
+                )),
+            });
+        }
+        c.draw_sprite(circle);
+    });
+    let used = |stage: &Stage| stage.scene.lock().unwrap().store.details.len();
+    // One slot and one for two glyphs each; the first text is empty and not there.
+    let texts = (3..40)
+        .step_by(3)
+        .map(|i: usize| 1 + i.div_ceil(2))
+        .sum::<usize>();
+    assert_eq!(used(&stage), texts + 27);
+    // All of them another kind, one of them a longer text.
+    stage.frame(|c| {
+        for (i, id) in ids.iter().enumerate() {
+            match i % 3 {
+                0 => c.update_sprite(*id, circle),
+                1 => c.update_sprite(*id, Sprite::default()),
+                _ => {
+                    let atlas = GlyphAtlas::Coverage;
+                    c.update_sprite(*id, Text::new(texture.unwrap(), atlas, glyphs(3)));
+                }
+            }
+        }
+    });
+    // What is gone gives its memory back in the frame after.
+    stage.frame(|_| {});
+    assert_eq!(used(&stage), 14 + 13 * 3);
+    stage.frame(|c| {
+        for id in &ids {
+            c.despawn_sprite(*id);
+        }
+    });
+    stage.frame(|_| {});
+    assert_eq!(used(&stage), 0);
 }

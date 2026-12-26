@@ -442,7 +442,7 @@ impl UiRenderer {
                 Some(page) => (page.group, Kind::of(page.desc.format)),
                 None => (shared.missing.group, Kind::Linear),
             },
-            UiTexture::Asset(id) => {
+            UiTexture::Asset(id) | UiTexture::AssetCoverage(id) => {
                 let gpu = *cx.assets().texture_or_fallback(Some(id));
                 let current = self.assets.get(&id).copied();
                 let group = match current {
@@ -462,7 +462,10 @@ impl UiRenderer {
                         used: true,
                     },
                 );
-                (group, Kind::Straight)
+                match texture {
+                    UiTexture::AssetCoverage(_) => (group, Kind::Coverage),
+                    _ => (group, Kind::Straight),
+                }
             }
             _ => (shared.white.group, Kind::Linear),
         })
@@ -876,7 +879,7 @@ impl UiRenderer {
             // The draw stream, without GPU handles: texture identity, kind, scissor, range.
             let texture_bits = match batch.texture {
                 UiTexture::Page(id) => id.raw().to_bits(),
-                UiTexture::Asset(id) => id.raw().to_bits(),
+                UiTexture::Asset(id) | UiTexture::AssetCoverage(id) => id.raw().to_bits(),
                 _ => u64::MAX,
             };
             let mut key = [0u8; 40];

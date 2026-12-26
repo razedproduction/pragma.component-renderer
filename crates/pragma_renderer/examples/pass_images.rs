@@ -24,7 +24,7 @@
 //! renderer accepts: the pictures have to be the same. `--size WIDTHxHEIGHT` is for the scenes with
 //! models; `--only TEXT` draws the scenes whose names contain it, `--skip TEXT` the others. Files are raw texels named
 //! `<scene>.<width>x<height>.<format>`; `picks.txt` holds the pick answers,
-//! `sprite_picks.txt` those of the sprite scenes.
+//! `sprite_picks.txt` those of the sprite scenes, `kind_picks.txt` those of tile maps, 9-slices, text and shapes.
 // An example: small integer arithmetic, fixed arrays and pixel loops.
 #![allow(
     clippy::arithmetic_side_effects,
@@ -35,6 +35,8 @@
 
 #[path = "support/adapter.rs"]
 mod adapter;
+#[path = "support/kinds.rs"]
+mod kinds;
 #[path = "support/models/mod.rs"]
 mod models;
 #[path = "support/reference.rs"]
@@ -642,6 +644,8 @@ struct Output<'a> {
     picks: String,
     /// In scenes with sprites.
     sprite_picks: String,
+    /// And of the kinds beside them.
+    kind_picks: String,
     limits: Option<Limits>,
     size: (u32, u32),
     /// Only scenes with this in their names.
@@ -838,6 +842,7 @@ fn shown_scene(
         // The answers for sprites have a file of their own, so that those of before stay as they are.
         let answered = match flat {
             None => &mut out.picks,
+            Some(_) if name.starts_with("kinds") => &mut out.kind_picks,
             Some(_) => &mut out.sprite_picks,
         };
         answered.push_str(&format!("{name}: {}\n", answers.join(" ")));
@@ -1481,7 +1486,7 @@ fn sprite_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> 
     type Setup = fn(&mut SceneCommands, RenderTarget) -> Res<()>;
     let nothing = |_: &mut SceneCommands| {};
     out.size = SIZE;
-    let alone: [(&str, bool, Setup); 8] = [
+    let alone: [(&str, bool, Setup); 13] = [
         ("sprites_order", true, sprites::order),
         ("sprites_blend", false, sprites::blends),
         ("sprites_turns", false, sprites::turns),
@@ -1496,6 +1501,11 @@ fn sprite_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> 
         ("sprites_pixels_over", true, |c, t| {
             sprites::pixels(c, t, PixelFit::Letterbox, true)
         }),
+        ("kinds_maps", true, kinds::maps),
+        ("kinds_slices", true, kinds::slices),
+        ("kinds_texts", true, kinds::texts),
+        ("kinds_shapes", true, kinds::shapes),
+        ("kinds_pixels", true, kinds::pixels),
     ];
     for (name, pick, setup) in alone {
         let shown = Shown {
@@ -1543,6 +1553,18 @@ fn sprite_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> 
         shown_scene(adapter, pool, out, &shown, setup, nothing)?;
     }
     out.quality = default;
+    let shown = Shown {
+        name: "kinds_models",
+        pick: true,
+        flat: Some(false),
+    };
+    let setup = |c: &mut SceneCommands, target| {
+        famous(c)?;
+        let _ = c.spawn_light(Light::Directional(DirectionalLight::default()));
+        let _ = c.spawn_camera(famous_camera(target));
+        kinds::composition(c, target, 8000.0)
+    };
+    shown_scene(adapter, pool, out, &shown, setup, nothing)?;
     Ok(())
 }
 
@@ -1556,6 +1578,7 @@ fn run(options: &Options) -> Res<()> {
         gpu: &options.gpu,
         picks: String::new(),
         sprite_picks: String::new(),
+        kind_picks: String::new(),
         limits: options.minimum_limits.then(|| {
             let mut limits = DeviceRequirements::minimum().limits;
             // A mesh has to fit into a binding, and the teapot is larger than the base needs.
@@ -1924,6 +1947,9 @@ fn run(options: &Options) -> Res<()> {
     }
     if !out.sprite_picks.is_empty() {
         std::fs::write(options.out.join("sprite_picks.txt"), &out.sprite_picks)?;
+    }
+    if !out.kind_picks.is_empty() {
+        std::fs::write(options.out.join("kind_picks.txt"), &out.kind_picks)?;
     }
     Ok(())
 }

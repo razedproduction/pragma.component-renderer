@@ -573,7 +573,7 @@ draw stream (and the capture hash) does not depend on occlusion results.
 
 ## 7. 2D (`pragma_renderer_2d`; M4)
 
-Built in M4a (DECISIONS #144 to #153), the feature `Scene2d`:
+Built in M4a and M4b (DECISIONS #144 to #161), the feature `Scene2d`:
 
 - **Sprites**: textured quads (position, rotation, scale, pivot, rectangle in texels, color, layer, z) from
   persistent objects or an immediate per-frame list; both share one order. They lie in the xy plane of a
@@ -591,6 +591,17 @@ Built in M4a (DECISIONS #144 to #153), the feature `Scene2d`:
   optionally depth-tested, tonemapped with the scene) or *overlay* (drawn into `Output` in display space).
   Overlay layers have views of their own (`ViewDesc::with_overlay`) which come after all views with a scene;
   the UI is on top. A program without `Scene3d` in its list has 2D alone.
+- **Other kinds of items** (M4b, DECISIONS #156 to #161): a `Drawable` is a sprite, a tile map, a 9-slice, a
+  text or a shape. All of them share the order, the lists, layers, cameras and picks above; each has a shader
+  of its own, and a run ends where the kind changes. What a kind has beyond a sprite lies in a second
+  resident buffer that the record names.
+  - *Tile maps*: 2 bytes for each tile in a resident buffer, one quad for each visible part of 32 by 32; the
+    pixel shader finds the tile. A changed tile sends 64 bytes. Animated tiles are a small table.
+  - *9-slice*: one quad, borders in texels, edges stretched or repeated.
+  - *Text*: glyphs from an atlas that the program brings, as coverage, distances (MSDF) or pictures; outline
+    and shadow from the distance. Fonts, shaping and layout are out of scope.
+  - *Shapes*: circle, ring, rectangle, line, arc, pie, triangle from their exact distance.
+- **Pipelines** of all kinds are registered for `Renderer::prewarm`.
 - **With the quality modes**: sprites come after the samples are resolved and at the view's full size.
 
 Still to come:
@@ -598,7 +609,6 @@ Still to come:
 - **Light** (M4c, DECISIONS #24): 2D lights light 2D views; in a 3D view a world sprite may be lit per
   vertex by the 3D clusters. Until then world sprites are unlit.
 - **Sprite materials** (DECISIONS #153): a run already ends where the pipeline changes.
-- **Text**: glyph quads from an atlas the engine rasterizes (a font rasterizer is out of scope).
 
 ### 7.1 2D lighting (M4, DECISIONS #24)
 

@@ -5,18 +5,23 @@ use std::error::Error;
 
 use pragma_renderer::core::{LinearRgba, RenderTarget, SceneCommands, TextureId};
 use pragma_renderer::d2::{
-    Camera2d, Camera2dId, CameraSize, Layer, LayerDesc, LayerSpace, PixelFit, PixelPerfect,
-    Scene2dCommands, Sprite, SpriteBlend, SpriteFilter, SpriteId, SpriteOrder, SpriteTransform,
+    Camera2d, Camera2dId, CameraSize, GlyphAtlas, Layer, LayerDesc, LayerSpace, LineCap, PixelFit,
+    PixelPerfect, Scene2dCommands, Shape, ShapeBorder, ShapeForm, SliceFill, Sprite, SpriteBlend,
+    SpriteFilter, SpriteId, SpriteOrder, SpriteTransform, Text, TextOutline, Tile, TileMap,
+    TileRegion,
 };
 use pragma_renderer::pragma_math::{DVec2, Vec2};
 
-use crate::sprites;
+use crate::{kinds, sprites};
 
 /// Textures made in code, for as long as the program runs.
 #[derive(Clone, Copy)]
 pub struct Textures {
     sheet: TextureId,
     glow: TextureId,
+    tiles: TextureId,
+    frame: TextureId,
+    letters: TextureId,
 }
 
 impl Textures {
@@ -24,6 +29,9 @@ impl Textures {
         Ok(Self {
             sheet: commands.add_texture(sprites::sheet()?),
             glow: commands.add_texture(sprites::glow(64)?),
+            tiles: commands.add_texture(kinds::tiles()?),
+            frame: commands.add_texture(kinds::frame()?),
+            letters: commands.add_texture(kinds::letters(true)?),
         })
     }
 }
@@ -32,6 +40,9 @@ impl Textures {
 const GROUND: Layer = Layer(-10);
 const WORLD: Layer = Layer(0);
 const LIGHT: Layer = Layer(10);
+
+/// Tiles of the large map to each side.
+const SIDE: f64 = 1024.0;
 
 /// A sprite that walks around a place.
 struct Walker {
@@ -48,6 +59,8 @@ pub struct Flat {
     over: bool,
     still: Vec<SpriteId>,
     walkers: Vec<Walker>,
+    /// A tile map that the camera moves over.
+    map: Option<SpriteId>,
 }
 
 impl Flat {
@@ -149,6 +162,56 @@ impl Flat {
         Ok(flat)
     }
 
+    /// A land of tiles that scrolls, with water that moves, and over it a panel with text, and shapes.
+    pub fn level(
+        c: &mut SceneCommands,
+        target: RenderTarget,
+        textures: Textures,
+        fit: Option<PixelFit>,
+    ) -> Result<Self, Box<dyn Error>> {
+        layers(c, 1.0);
+        let mut flat = Self::new(c, target, false);
+        flat.fit(c, fit);
+        let ground = kinds::ground(SIDE as u32, SIDE as u32)?;
+        let mut map = TileMap::new(textures.tiles, kinds::tile_set(), ground, Vec2::ONE);
+        map.sprite.layer = GROUND;
+        flat.map = Some(c.spawn_sprite(map));
+        let mut panel = kinds::panel(textures.frame, Vec2::new(9.0, 2.5), 1.0 / 16.0);
+        (panel.across, panel.down) = (SliceFill::Repeat, SliceFill::Repeat);
+        panel.sprite.transform = SpriteTransform::at(-4.5, 3.75);
+        let atlas = GlyphAtlas::Distances {
+            range: kinds::RANGE,
+            alpha: true,
+        };
+        let mut title = Text::new(textures.letters, atlas, kinds::line("PRAGMA", 1.0));
+        title.sprite.transform = SpriteTransform::at(-7.2, 3.25).with_z(1.0);
+        title.sprite.color = LinearRgba::rgb(1.0, 0.8, 0.4);
+        title.outline = Some(TextOutline {
+            width: 0.1,
+            color: LinearRgba::rgb(0.2, 0.03, 0.01),
+        });
+        let mut ring = Shape::new(ShapeForm::Arc {
+            radius: 0.8,
+            width: 0.35,
+            start: std::f32::consts::FRAC_PI_2,
+            sweep: -4.4,
+            cap: LineCap::Round,
+        });
+        ring.fill = LinearRgba::rgb(0.1, 0.7, 0.9);
+        ring.border = Some(ShapeBorder {
+            width: 0.08,
+            color: LinearRgba::WHITE,
+        });
+        ring.sprite.transform = SpriteTransform::at(8.2, 4.0);
+        panel.sprite.layer = sprites::HUD;
+        title.sprite.layer = sprites::HUD;
+        ring.sprite.layer = sprites::HUD;
+        flat.still.push(c.spawn_sprite(panel));
+        flat.still.push(c.spawn_sprite(title));
+        flat.still.push(c.spawn_sprite(ring));
+        Ok(flat)
+    }
+
     fn new(c: &mut SceneCommands, target: RenderTarget, over: bool) -> Self {
         let settings = Camera2d {
             size: CameraSize::Height(11.25),
@@ -162,6 +225,7 @@ impl Flat {
             over,
             still: Vec::new(),
             walkers: Vec::new(),
+            map: None,
         }
     }
 
@@ -200,6 +264,22 @@ impl Flat {
             };
             c.set_sprite_transform(walker.id, at);
         }
+        if let Some(map) = self.map {
+            // What lies over the picture is part of the same world, and moves along.
+            let at = DVec2::new(
+                time.sin() * 30.0 - (time * 0.1).cos() * 300.0,
+                (time * 0.3).sin() * 60.0,
+            );
+            c.set_sprite_transform(
+                map,
+                SpriteTransform::at(at.x - SIDE * 0.5, at.y - SIDE * 0.5),
+            );
+            // Somebody builds a wall, always at the same place of the picture.
+            let column = |x: f64| (x + SIDE * 0.5).clamp(0.0, SIDE - 1.0) as u32;
+            let region = TileRegion::one(column(-at.x), column(at.y));
+            c.set_tiles(map, region, vec![Tile::new(6)]);
+            return;
+        }
         // The bar stays where it is only if the camera does: it is part of the same world.
         if !self.over && self.settings.pixel_perfect.is_none() {
             self.settings.rotation = (time * 0.2).sin() as f32 * 0.05;
@@ -210,7 +290,7 @@ impl Flat {
     /// Takes everything away.
     pub fn remove(self, c: &mut SceneCommands) {
         let walkers = self.walkers.into_iter().map(|walker| walker.id);
-        for id in self.still.into_iter().chain(walkers) {
+        for id in self.still.into_iter().chain(walkers).chain(self.map) {
             c.despawn_sprite(id);
         }
         c.despawn_camera_2d(self.camera);

@@ -16,6 +16,15 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   - Still sprites cost nothing on the CPU: 5 microseconds for the feature with 1,000 or 100,000 of them. [Numbers](docs/roadmap.md#m4a--sprites-2d-cameras-and-composition).
 - For extensions: `ViewDesc::{with_overlay, is_overlay, with_layers, layers, pixels_on}`, `PrepareContext::may_have_object_ids`, `Assets::missing_texture`, `ResidentBuffer::with_usage`, the counters `sprites` and
   `culled_sprites`. [How](docs/extensions.md#2d-views-layers-and-passes).
+- **Tile maps, 9-slice, text and shapes** (decisions #156 to #161), in the same layers, order, blend modes, cameras and picks as sprites. `spawn_sprite`, `update_sprite` and `draw_sprite` take any of them.
+  - `TileMap`: up to 8,192 by 8,192 tiles that stay on the GPU, flips and quarter turns, animated tiles, no seams at any zoom. `set_tiles` changes some of them and sends only those; `TileMap::tile_at` says which tile is at a place.
+  - `NineSlice`: panels and frames with borders in texels, edges stretched or repeated.
+  - `Text`: glyphs from an atlas of coverage, distances (MSDF, MTSDF) or pictures, with `TextOutline` and `TextShadow`. Layout stays with who has the font. `UiTexture::AssetCoverage` shares such an atlas with the UI.
+  - `Shape`: circle, ring, rounded rectangle, line, arc, pie and triangle, with border and soft edge, smooth at every scale.
+  - `Renderer::prewarm` makes the pipelines of sprites and all of these ahead of time.
+  - [Numbers](docs/roadmap.md#m4b--tile-maps-text-and-shapes). `window` shows them with the key `8`.
+- For extensions: `BindLayouts::draw_data` and `PassContext::draw_data_bind_group`, a group 3 without the resident objects, for shaders that need the storage buffers themselves; `PrepareContext::register_pipeline`, for a format that is known only in a frame.
+- Many moving sprites take less time (decision #155): 15 % less for 1,000, 30 % for 10,000, 40 to 57 % for 100,000. For extensions: `ResidentBuffer::parts` and `PrepareContext::places`, to work on resident data from many tasks.
 - `window`: a world of sprites and a composition by key, and `--target-ms` for the dynamic scale (decision #154).
 - **Color from kelvins** (decision #138): `LinearRgba::black_body` for lamps and candles, `LinearRgba::daylight` for the Sun and the sky, and `LinearRgba::luminance`. Both
   colors have a luminance of 1, so a lamp keeps its lumens at every temperature. `pragma.component-editor`: a slider in kelvins beside the color of a light, 1,000 to 15,000.
@@ -51,7 +60,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   - `pragma.engine`: put `Scene2d` after `Scene3d` and before `SelectionOutline` in the list, hand its sprites on as commands, and pick with `object`.
   - `pragma.component-editor`: sprites give their `object` to picks where their alpha is at least one half. A sprite without `object` hides what is below from a pick.
   - `pragma.component-assets`: an atlas is a texture and rectangles in texels; say whether its alpha is premultiplied.
-  - `pragma.component-ecs` bridges: `set_sprite_transform` for what only moves; `update_sprite` for the rest.
+  - `pragma.component-ui`: a glyph atlas that is a texture asset can be shared with `Text` by `UiTexture::AssetCoverage`; pages of its own work as before. A new glyph in such an asset replaces the whole page.
+  - `pragma.component-ecs` bridges: `set_tiles` for tiles that change, not `update_sprite` with a new map. `set_sprite_transform` for what only moves; `update_sprite` for the rest.
 
 - **Quality, samples and resolution change five things.** To move:
   - `Camera` has the new fields `tier`, `anti_aliasing` and `resolution`, all `None` for what the settings say. Literals that end with `..Camera::new(target)` compile as they are.

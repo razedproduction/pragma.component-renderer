@@ -8,12 +8,13 @@ use std::time::Instant;
 use pragma_renderer::core::{
     FrameInput, RenderFeature, RenderTarget, Renderer, RendererDescriptor, SceneCommands,
 };
-use pragma_renderer::d2::{Scene2d, UiRenderer};
+use pragma_renderer::d2::{Scene2d, Scene2dCommands, Tile, TileRegion, UiRenderer};
 use pragma_renderer::d3::Scene3d;
 use pragma_renderer::post::Upscale;
+use pragma_renderer::pragma_math::DVec2;
 
 use crate::budget::Budget;
-use crate::{Res, Setup, sprites};
+use crate::{Res, Setup, kinds, sprites};
 
 /// A number of sprites, all in view, and what they do.
 pub struct Flat {
@@ -46,6 +47,128 @@ pub const FLATS: [Flat; 7] = [
         ..flat("instant10k", 10_000, false)
     },
 ];
+
+/// Tile maps, text and shapes: what is in the picture and what happens to it.
+pub struct Mix {
+    pub name: &'static str,
+    what: What,
+}
+
+#[derive(Clone, Copy)]
+enum What {
+    /// Two maps over each other of 4096 by 4096 tiles.
+    Map {
+        scrolls: bool,
+        changes: u32,
+    },
+    /// Letters, with an outline or without.
+    Text {
+        letters: u32,
+        outline: bool,
+    },
+    Shapes(u32),
+}
+
+const fn mix(name: &'static str, what: What) -> Mix {
+    Mix { name, what }
+}
+
+pub const MIXES: [Mix; 7] = [
+    mix(
+        "tilemap",
+        What::Map {
+            scrolls: false,
+            changes: 0,
+        },
+    ),
+    mix(
+        "scrolling",
+        What::Map {
+            scrolls: true,
+            changes: 0,
+        },
+    ),
+    mix(
+        "digging",
+        What::Map {
+            scrolls: true,
+            changes: 100,
+        },
+    ),
+    mix(
+        "text8k",
+        What::Text {
+            letters: 7_680,
+            outline: false,
+        },
+    ),
+    mix(
+        "outlined8k",
+        What::Text {
+            letters: 7_680,
+            outline: true,
+        },
+    ),
+    mix("shapes1k", What::Shapes(1_000)),
+    mix("shapes10k", What::Shapes(10_000)),
+];
+
+impl Mix {
+    pub fn measure(&self, setup: &Setup) -> Res<()> {
+        let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene2d::new()?)];
+        let settings = setup.settings.settings();
+        let (mut budget, mut renderer) =
+            Budget::start(self.name, &setup.adapter, settings, features)?;
+        let surface = renderer.add_offscreen_surface(&setup.surface())?;
+        let target = RenderTarget::Surface(surface);
+        let mut commands = renderer.commands();
+        let mut map = None;
+        match self.what {
+            What::Map { .. } => {
+                let (camera, below) = kinds::large_map(&mut commands, target, 4096)?;
+                map = Some((camera, commands.spawn_camera_2d(camera), below));
+            }
+            What::Text { letters, outline } => {
+                let letters = setup.objects.unwrap_or(letters);
+                kinds::pages(&mut commands, target, letters, outline)?;
+            }
+            What::Shapes(count) => {
+                kinds::many_shapes(&mut commands, target, setup.objects.unwrap_or(count))?;
+            }
+        }
+        renderer.apply(commands)?;
+        let pool = setup.pool()?;
+        let mut input = FrameInput::fixed(0, 1.0 / 60.0);
+        for frame in 0..Budget::total(&setup.adapter) {
+            let mut commands: SceneCommands = renderer.commands();
+            if let (What::Map { scrolls, changes }, Some((mut camera, view, below))) =
+                (self.what, map)
+            {
+                if scrolls {
+                    let t = frame as f64;
+                    camera.position = DVec2::new(t * 0.4 - 900.0, (t * 0.01).sin() * 200.0);
+                    commands.update_camera_2d(view, camera);
+                }
+                for i in 0..changes {
+                    let i = u64::from(i) + frame * 100;
+                    let at = |n: u64| u32::try_from(i.wrapping_mul(n) >> 7 & 4095);
+                    let region = TileRegion::one(at(2_654_435_761)?, at(1_640_531_527)?);
+                    let tile = Tile::new(u16::try_from(i % 7)?);
+                    commands.set_tiles(below, region, vec![tile]);
+                }
+            }
+            renderer.apply(commands)?;
+            let report = budget.render(&mut renderer, &pool, &input)?;
+            if !report.presented() || (frame > 8 && !report.warnings.is_empty()) {
+                return Err(format!("{:?} {:?}", report.outcome, report.warnings).into());
+            }
+            input = input.next(1.0 / 60.0);
+        }
+        renderer.wait_idle()?;
+        budget.print();
+        setup.save(self.name, &mut renderer, surface)
+    }
+}
 
 impl Flat {
     pub fn measure(&self, setup: &Setup) -> Res<()> {

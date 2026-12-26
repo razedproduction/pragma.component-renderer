@@ -1,7 +1,7 @@
 //! Struct layouts read from compiled SPIR-V, for the tests that compare them with the bytes the
 //! Rust side writes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A member of a struct in a buffer.
 #[derive(Debug, Clone, PartialEq)]
@@ -167,5 +167,216 @@ pub fn dynamic_arrays(spirv: &[u8]) -> Vec<String> {
     }
     found.sort_unstable();
     found.dedup();
+    found
+}
+
+/// A block of a function: where it goes on, and what decides that.
+#[derive(Default)]
+struct Block {
+    next: Vec<u32>,
+    decides: Option<u32>,
+    unreachable: bool,
+    // Operation, result and operands that are values.
+    code: Vec<(u32, u32, Vec<u32>)>,
+}
+
+/// The functions with derivatives, or samples that take them by themselves, where only some of four
+/// neighbouring pixels may come by, once for each of them: their value is undefined there. Whether they do is worked out from what
+/// decides the way to them. What every pixel may have for its own is so: inputs without
+/// `nointerpolation`, texels, derivatives, and all that is made from those.
+#[allow(dead_code)]
+pub fn torn_derivatives(spirv: &[u8]) -> Vec<String> {
+    let words: Vec<u32> = spirv
+        .as_chunks()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
+        .collect();
+    let (mut names, mut own) = (HashMap::new(), HashSet::new());
+    let mut flat = HashSet::new();
+    // What a pointer points into.
+    let mut roots: HashMap<u32, u32> = HashMap::new();
+    let mut functions: Vec<(u32, Vec<(u32, Block)>)> = Vec::new();
+    let mut at = 5;
+    while at < words.len() {
+        let (count, opcode) = ((words[at] >> 16) as usize, words[at] & 0xffff);
+        let args = &words[at + 1..at + count];
+        at += count;
+        let block = functions
+            .last_mut()
+            .and_then(|(_, blocks)| blocks.last_mut());
+        match (opcode, block) {
+            (5, _) => {
+                names.insert(args[0], text(&args[1..]));
+            }
+            // OpDecorate with Flat.
+            (71, _) if args[1] == 14 => {
+                flat.insert(args[0]);
+            }
+            (54, _) => functions.push((args[1], Vec::new())),
+            // Who calls is not looked at.
+            (55, _) => {
+                own.insert(args[1]);
+                roots.insert(args[1], args[1]);
+            }
+            (59, _) => {
+                roots.insert(args[1], args[1]);
+                if args[2] == 1 && !flat.contains(&args[1]) {
+                    own.insert(args[1]);
+                }
+            }
+            (248, _) => {
+                let (_, blocks) = functions.last_mut().unwrap();
+                blocks.push((args[0], Block::default()));
+            }
+            (249, Some((_, block))) => block.next = vec![args[0]],
+            (250, Some((_, block))) => {
+                (block.decides, block.next) = (Some(args[0]), args[1..3].to_vec());
+            }
+            // The selectors have 32 bits.
+            (251, Some((_, block))) => {
+                let cases = args[2..].chunks(2).map(|case| case[1]);
+                block.next = std::iter::once(args[1]).chain(cases).collect();
+                block.decides = Some(args[0]);
+            }
+            // OpKill as well: GPUs keep such a pixel for the derivatives of its neighbours.
+            (252 | 255, Some((_, block))) => block.unreachable = true,
+            (62, Some((_, block))) => block.code.push((62, args[0], vec![args[1]])),
+            (_, Some((_, block))) if args.len() >= 2 && !matches!(opcode, 246 | 247 | 254) => {
+                let of = match opcode {
+                    // Numbers that are no values: an index, a mask, an instruction of a set.
+                    12 => &args[4..],
+                    61 | 81 => &args[2..3],
+                    79 | 82 => &args[2..4],
+                    _ => &args[2..],
+                };
+                if matches!(opcode, 65 | 66) {
+                    roots.insert(args[1], *roots.get(&args[2]).unwrap_or(&args[2]));
+                }
+                block.code.push((opcode, args[1], of.to_vec()));
+            }
+            _ => {}
+        }
+    }
+
+    // Blocks by their number, and for each those that every way from it comes by.
+    let after: Vec<Vec<Vec<bool>>> = functions
+        .iter()
+        .map(|(_, blocks)| {
+            let number: HashMap<_, _> = blocks.iter().map(|b| b.0).zip(0usize..).collect();
+            let mut all = vec![vec![true; blocks.len()]; blocks.len()];
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for (i, (_, block)) in blocks.iter().enumerate().rev() {
+                    if block.unreachable {
+                        continue;
+                    }
+                    let mut new = vec![!block.next.is_empty(); blocks.len()];
+                    for next in &block.next {
+                        for (new, one) in new.iter_mut().zip(&all[number[next]]) {
+                            *new &= one;
+                        }
+                    }
+                    new[i] = true;
+                    changed |= new != all[i];
+                    all[i] = new;
+                }
+            }
+            all
+        })
+        .collect();
+
+    // And those that some way from it comes by.
+    let some: Vec<Vec<Vec<bool>>> = functions
+        .iter()
+        .map(|(_, blocks)| {
+            let number: HashMap<_, _> = blocks.iter().map(|b| b.0).zip(0usize..).collect();
+            (0..blocks.len())
+                .map(|from| {
+                    let (mut seen, mut left) = (vec![false; blocks.len()], vec![from]);
+                    while let Some(at) = left.pop() {
+                        if !std::mem::replace(&mut seen[at], true) {
+                            left.extend(blocks[at].1.next.iter().map(|next| number[next]));
+                        }
+                    }
+                    seen
+                })
+                .collect()
+        })
+        .collect();
+
+    let mut takes = HashSet::new();
+    let mut found = Vec::new();
+    let mut torn: Vec<Vec<bool>> = functions.iter().map(|f| vec![false; f.1.len()]).collect();
+    let mut before = (usize::MAX, 0, 0);
+    loop {
+        found.clear();
+        for (f, (name, blocks)) in functions.iter().enumerate() {
+            let (after, some, torn) = (&after[f], &some[f], &mut torn[f]);
+            let number: HashMap<_, _> = blocks.iter().map(|b| b.0).zip(0usize..).collect();
+            for (i, (_, block)) in blocks.iter().enumerate() {
+                if torn[i] || block.decides.is_some_and(|value| own.contains(&value)) {
+                    for next in &block.next {
+                        for (to, _) in blocks.iter().enumerate() {
+                            // It is on this way, and not on every way.
+                            let next = number[next];
+                            torn[to] |=
+                                after[next][to] && some[next][to] && (to == i || !after[i][to]);
+                        }
+                    }
+                }
+            }
+            for (i, (_, block)) in blocks.iter().enumerate() {
+                for (opcode, result, of) in &block.code {
+                    let mut is_own = of.iter().any(|value| own.contains(value));
+                    match opcode {
+                        // A store: into what it points to.
+                        62 => {
+                            if is_own || torn[i] || own.contains(result) {
+                                own.insert(*roots.get(result).unwrap_or(result));
+                            }
+                            continue;
+                        }
+                        61 => is_own |= roots.get(&of[0]).is_some_and(|root| own.contains(root)),
+                        // Value and block in turns: the way that was taken counts too.
+                        245 => {
+                            is_own |= of.chunks(2).any(|from| {
+                                let from = number[&from[1]];
+                                let decides = blocks[from].1.decides;
+                                torn[from] || decides.is_some_and(|value| own.contains(&value))
+                            });
+                        }
+                        // Samples, fetches and gathers.
+                        87..=98 | 207..=215 => is_own = true,
+                        // A call: what it gives and what it writes to.
+                        57 => {
+                            is_own = true;
+                            own.extend(of[1..].iter().filter_map(|value| roots.get(value)));
+                        }
+                        _ => {}
+                    }
+                    if is_own {
+                        own.insert(*result);
+                    }
+                    let derives = matches!(opcode, 87 | 89 | 91 | 93 | 105 | 207..=215)
+                        || (*opcode == 57 && takes.contains(&of[0]));
+                    if derives {
+                        takes.insert(*name);
+                        if torn[i] {
+                            found.push(names.get(name).cloned().unwrap_or_default());
+                        }
+                    }
+                }
+            }
+        }
+        let marks = torn.iter().flatten().filter(|torn| **torn).count();
+        let now = (own.len(), takes.len(), marks);
+        if now == before {
+            break;
+        }
+        before = now;
+    }
+    found.sort_unstable();
     found
 }

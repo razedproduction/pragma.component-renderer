@@ -32,7 +32,8 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
             *variants.entry(root).or_insert(0) += 1;
         }
     }
-    assert_eq!(variants.len(), 16, "{variants:?}");
+    // One each for sprites, 9-slices, glyphs, shapes and tile maps (#156): what they do has little in common.
+    assert_eq!(variants.len(), 20, "{variants:?}");
     // What draws the scene has one with `discard`, for objects between two levels of detail (#95). The
     // lit shader has both again with lighting inputs, for scenes that ask for them (#98), and there is a
     // second one for materials with maps (#116). All of these have a cheaper form (#128).
@@ -73,20 +74,52 @@ fn compiled(directory: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// On a GTX 650 such arrays made the upscaler 13 times as expensive (DECISIONS.md #137).
-#[test]
-fn no_shader_indexes_an_array_in_its_own_memory_with_what_it_learns_while_running() {
+/// The files of all of them.
+fn all_compiled() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
     for directory in ["crates", "samples"] {
         compiled(&root.join(directory), &mut files);
     }
     assert!(files.len() > 60, "{}", files.len());
-    let bad: Vec<_> = files
-        .iter()
-        .map(|file| (file, spirv::dynamic_arrays(&std::fs::read(file).unwrap())))
+    files
+}
+
+/// On a GTX 650 such arrays made the upscaler 13 times as expensive (DECISIONS.md #137).
+#[test]
+fn no_shader_indexes_an_array_in_its_own_memory_with_what_it_learns_while_running() {
+    let bad: Vec<_> = all_compiled()
+        .into_iter()
+        .map(|file| (spirv::dynamic_arrays(&std::fs::read(&file).unwrap()), file))
+        .map(|(arrays, file)| (file, arrays))
         .filter(|(_, arrays)| !arrays.is_empty())
         .collect();
+    assert!(
+        bad.is_empty(),
+        "docs/shaders.md, rules for shaders: {bad:#?}"
+    );
+}
+
+/// The value of a derivative is undefined where one of four neighbouring pixels does not take it.
+#[test]
+fn no_shader_takes_derivatives_where_only_some_pixels_come_by() {
+    let mut bad = Vec::new();
+    for file in all_compiled() {
+        let mut functions = BTreeMap::new();
+        for function in spirv::torn_derivatives(&std::fs::read(&file).unwrap()) {
+            *functions.entry(function).or_insert(0) += 1;
+        }
+        // `world_normal` in `pragma/maps.slang` takes four behind a branch that is the same for a whole
+        // triangle, which SPIR-V does not tell.
+        let name = file.file_name().unwrap().to_str().unwrap();
+        let maps = ["pragma.lit_maps", "soft.", "toon.cloth"];
+        if maps.iter().any(|maps| name.starts_with(maps)) {
+            functions.retain(|_, count| *count > 4);
+        }
+        if !functions.is_empty() {
+            bad.push((file, functions));
+        }
+    }
     assert!(
         bad.is_empty(),
         "docs/shaders.md, rules for shaders: {bad:#?}"

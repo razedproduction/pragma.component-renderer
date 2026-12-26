@@ -33,7 +33,7 @@ of the core's pool and frame graph, so one engine has one scheduler.
 commands, assets, shaders, offscreen surfaces, views on render textures, the object-id target and
 asynchronous picking and HDR screenshots), the 3D slice (scene, cameras, culling for each view, a directional light, point and spot lights in clusters, a depth prepass where lamps shine, a simple lit material with the maps of glTF 2.0 (normal, metallic and roughness, occlusion, emission),
 the sky, exposure by EV100 or a physical camera, tone curves for each view, exponential height fog, extension points for light, geometry, materials and scene data, debug lines and shapes, the infinite grid, primitive meshes, selection outlines, the
-object-id, normals, overdraw and wireframe debug views), sprites and 2D cameras (order by layer and by z or y, four blend modes, atlases that do not bleed, pixel-perfect pictures, layers in the 3D world or over it, 2D alone without anything of 3D) and the UI path (textured triangle lists with scissor rectangles after post,
+object-id, normals, overdraw and wireframe debug views), sprites, tile maps, 9-slice panels, text from distance fields, shapes and 2D cameras (order by layer and by z or y, four blend modes, atlases that do not bleed, pixel-perfect pictures, layers in the 3D world or over it, 2D alone without anything of 3D) and the UI path (textured triangle lists with scissor rectangles after post,
 texture pages with partial updates) with their final API and simple internals, pulled ahead of
 M1–M4 for the editor (pragma.engine E1–E4). The headless `render_sim` example runs the whole frame
 on the null backend; `ui_path` (a UI layer over the scene) and `views_pick` (viewport panels on
@@ -153,7 +153,7 @@ program that shows them together.
 |---|---|---|---|
 | 0 | `pragma_renderer_core` | Render graph, features, frame loop, GPU data, shaders, pipelines, assets | always |
 | 1 | `pragma_renderer_3d` | Scene, culling, clustered forward+, PBR, shadows | `3d` |
-| 1 | `pragma_renderer_2d` | Sprites, atlases, layers, 2D cameras, the UI path | `2d` |
+| 1 | `pragma_renderer_2d` | Sprites, tile maps, text, shapes, atlases, layers, 2D cameras, the UI path | `2d` |
 | 1 | `pragma_renderer_post` | anti-aliasing, bloom, screen effects | `post` |
 | 1 | `pragma_renderer_vfx` | GPU particles, trails, distortion | `vfx` |
 | 2 | `pragma_renderer` | Facade: re-exports and features | — |

@@ -3,22 +3,27 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
+use std::sync::Arc;
+
 use pragma_math::{DVec2, Vec2};
 use pragma_renderer_2d::{
-    Camera2d, CameraSize, Layer, LayerDesc, Scene2d, Scene2dCommands, Sprite, SpriteOrder,
-    SpriteTransform,
+    Camera2d, CameraSize, Glyph, GlyphAtlas, Layer, LayerDesc, Scene2d, Scene2dCommands, Shape,
+    ShapeForm, Sprite, SpriteOrder, SpriteTransform, TexelRect, Text, Tile, TileAnimation,
+    TileFrame, TileMap, TileRegion, TileSet, Tiles,
 };
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
 use pragma_renderer_core::{
-    FrameInput, RenderTarget, Renderer, RendererDescriptor, SceneCommands, SurfaceDesc,
+    FrameInput, ImageData, ImageFormat, RenderTarget, Renderer, RendererDescriptor, SceneCommands,
+    SurfaceDesc,
 };
 
 #[global_allocator]
 static ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::INSTRUMENTED_SYSTEM;
 
 /// Allocations inside 32 frames of `render`. A tenth of the sprites moves up and down past others, some
-/// are given anew for each frame, and the camera moves.
+/// are given anew for each frame, and the camera moves. Behind them is a map with animated tiles, some of
+/// which change, and among them are texts and shapes, which move too.
 fn allocations(sprites: u32, workers: usize) -> usize {
     let adapter = Instance::new(&InstanceDescriptor::null())
         .adapters()
@@ -58,6 +63,49 @@ fn allocations(sprites: u32, workers: usize) -> usize {
     let ids: Vec<_> = (0..sprites)
         .map(|i| commands.spawn_sprite(sprite(i, 0)))
         .collect();
+    let texels = vec![255; 16 * 16 * 4];
+    let image = ImageData::new(ImageFormat::Rgba8Unorm, 16, 16, texels).unwrap();
+    let texture = commands.add_texture(image);
+    let frames = [0, 2].map(|tile| TileFrame {
+        tile,
+        seconds: 0.05,
+    });
+    let set = TileSet {
+        animations: Arc::from([TileAnimation {
+            tile: 1,
+            frames: frames.to_vec(),
+        }]),
+        ..TileSet::new((8, 8), 2)
+    };
+    let side = 64 + sprites / 100;
+    let tiles = vec![Tile::new(1); (side * side) as usize];
+    let tiles = Tiles::new(side, side, tiles).unwrap();
+    let mut map = TileMap::new(texture, set, tiles, Vec2::ONE);
+    map.sprite.layer = Layer(-1);
+    map.sprite.transform = SpriteTransform::at(-40.0, -40.0);
+    let map = commands.spawn_sprite(map);
+    let others: Vec<_> = (0..sprites / 50)
+        .map(|i| {
+            let transform = place(i * 50, 0);
+            let id = if i % 2 == 0 {
+                let glyph = |x| {
+                    let at = Vec2::new(f32::from(x), 0.0);
+                    Glyph::new(at, Vec2::ONE, TexelRect::new(0, 0, 8, 8))
+                };
+                let mut text = Text::new(texture, GlyphAtlas::Coverage, (0..12u8).map(glyph));
+                text.sprite.transform = transform;
+                // In layers of their own: a draw allocates in the RHI, and these are few.
+                text.sprite.layer = Layer(1);
+                commands.spawn_sprite(text)
+            } else {
+                let mut shape = Shape::new(ShapeForm::Circle { radius: 1.0 });
+                shape.sprite.transform = transform;
+                shape.sprite.layer = Layer(2);
+                commands.spawn_sprite(shape)
+            };
+            (id, i * 50)
+        })
+        .collect();
     renderer.apply(commands).unwrap();
     let config = PoolConfig::default().with_workers(workers);
     let pool = ThreadPool::new(config.with_watchdog(None)).unwrap();
@@ -69,6 +117,13 @@ fn allocations(sprites: u32, workers: usize) -> usize {
         commands.update_camera_2d(view, camera(t));
         for (i, id) in (0u32..).zip(&ids).step_by(10) {
             commands.set_sprite_transform(*id, place(i, t));
+        }
+        for (id, i) in others.iter().step_by(5) {
+            commands.set_sprite_transform(*id, place(*i, t));
+        }
+        for i in 0..sprites / 100 {
+            let at = TileRegion::one(i % side, t % side);
+            commands.set_tiles(map, at, vec![Tile::new((t % 3) as u16)]);
         }
         for i in 0..sprites / 10 {
             commands.draw_sprite(sprite(i, t / 3));

@@ -12,6 +12,9 @@
 //! `README.md` beside the workspace has the keys.
 
 mod flat;
+#[path = "../../../crates/pragma_renderer/examples/support/kinds.rs"]
+#[allow(missing_docs)]
+mod kinds;
 #[path = "../../../crates/pragma_renderer/examples/support/models/mod.rs"]
 #[allow(missing_docs)]
 mod models;
@@ -49,6 +52,7 @@ const KEYS: &str = "\
 1 to 5  color chart, by a candle, in a room, in a street at night, at noon
 6       sprites: a world in pixel art
 7       sprites in and over the scene at noon
+8       a large tile map with a panel, text and shapes over it
 P       pixel art: whole pixels with bars, whole pixels cut, smooth
 T       tone curve: AgX, ACES, Reinhard, none
 + -     exposure, half a stop (also up and down)
@@ -247,6 +251,7 @@ impl App {
             KeyCode::Digit5 => look.kind = Kind::Place(Place::Noon),
             KeyCode::Digit6 => look.kind = Kind::Flat,
             KeyCode::Digit7 => look.kind = Kind::Both,
+            KeyCode::Digit8 => look.kind = Kind::Level,
             KeyCode::KeyP => {
                 look.fit = match look.fit {
                     Some(PixelFit::Letterbox) => Some(PixelFit::Cut),

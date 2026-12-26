@@ -1,20 +1,32 @@
-//! Pipelines and bind groups of the sprites, made when something first needs them.
+//! Pipelines and bind groups of everything in the order of the layers. The pipelines are registered, so a
+//! program can have them made ahead of time (DECISIONS.md #161); what nobody asked for is made when
+//! something first needs it.
 
 use std::collections::HashMap;
 
 use pragma_renderer_core::pragma_rhi::*;
 use pragma_renderer_core::{
-    GpuTexture, InitContext, OBJECT_ID_FORMAT, PrepareContext, RenderError, RenderTarget,
-    SCENE_DEPTH_FORMAT, TextureId,
+    GpuTexture, InitContext, OBJECT_ID_FORMAT, PipelineKey, PrepareContext, RenderError,
+    RenderTarget, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, TextureId,
 };
 
+use super::kinds::Family;
 use super::oom;
-use super::store::Mix;
+use super::store::{Look, Mix, Store};
 use super::visible::ENTRY;
 
-/// What a pipeline of sprites is for.
+/// The formats whose pipelines can be made ahead of time: scene color, and what windows and pictures of
+/// their own have for layers over them. Any other is made when it is first drawn to.
+const FORMATS: [TextureFormat; 3] = [
+    SCENE_COLOR_FORMAT,
+    TextureFormat::Bgra8UnormSrgb,
+    TextureFormat::Rgba8UnormSrgb,
+];
+
+/// What a pipeline is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Key {
+    family: Family,
     /// The color format; `None` for object ids.
     format: Option<TextureFormat>,
     mix: Mix,
@@ -32,24 +44,47 @@ pub(super) enum Depth {
     Test,
 }
 
+/// What brings a picture to a format, over what is there or in place of it; without one, its ids.
+type PixelsKey = (Option<TextureFormat>, bool);
+
+/// `None` when it could not be made.
+fn made(
+    cx: &mut PrepareContext<'_>,
+    key: PipelineKey,
+) -> Result<Option<RenderPipeline>, RenderError> {
+    cx.compile_now([key])?;
+    Ok(cx.pipeline(key, None))
+}
+
+/// The shader and the layout of a family.
+#[derive(Debug, Clone, Copy)]
+struct Shader {
+    root: &'static str,
+    layout: PipelineLayout,
+}
+
 #[derive(Debug)]
 pub(super) struct Pipelines {
-    sprites: ShaderModule,
-    layout: PipelineLayout,
-    made: Vec<(Key, RenderPipeline)>,
+    /// By [`Family`].
+    shaders: [Shader; 5],
+    made: Vec<(Key, PipelineKey)>,
+    /// Also for descriptors of the others: their shaders are made when a pipeline needs them, so what a
+    /// program does not draw costs it nothing at the start.
     pixels: ShaderModule,
     pixels_layout: PipelineLayout,
     /// Of the picture, and of its ids: group 1.
     pub(super) picture_layouts: [BindGroupLayout; 2],
-    pixels_made: Vec<((TextureFormat, bool), RenderPipeline)>,
-    pixels_ids: Option<RenderPipeline>,
+    pixels_made: Vec<(PixelsKey, PipelineKey)>,
     ids_layout: PipelineLayout,
     /// For unused groups.
     pub(super) empty: BindGroup,
     records_layout: BindGroupLayout,
+    details_layout: BindGroupLayout,
     image_layout: BindGroupLayout,
+    tiles_layout: BindGroupLayout,
     sampler: Sampler,
     records: Option<(Buffer, BindGroup)>,
+    details: Option<([Buffer; 2], BindGroup)>,
     images: HashMap<Image, Group>,
 }
 
@@ -59,11 +94,13 @@ enum Image {
     Asset(Option<TextureId>),
     /// In place of a render texture within its own picture.
     Missing,
+    /// The tile map with this number, and the picture for its tiles.
+    Map(u32, Option<TextureId>, bool),
 }
 
 #[derive(Debug)]
 struct Group {
-    revision: (u64, TextureView),
+    revision: (u64, TextureView, Option<[Buffer; 2]>),
     group: BindGroup,
     used: bool,
 }
@@ -83,8 +120,13 @@ const fn texture_entry(binding: u32, sample_type: TextureSampleType) -> BindGrou
 impl Pipelines {
     pub(super) fn new(cx: &mut InitContext<'_>) -> Result<Self, RenderError> {
         cx.shaders().add_package(&crate::SHADERS)?;
-        // Kept: a target of another format needs more pipelines.
-        let sprites = cx.shader_module("pragma::sprite")?;
+        let roots = Family::ALL.map(|family| match family {
+            Family::Sprite => "pragma::sprite",
+            Family::Slices => "pragma::slices",
+            Family::Glyphs => "pragma::glyphs",
+            Family::Shapes => "pragma::shapes",
+            Family::Tiles => "pragma::tiles",
+        });
         let pixels = cx.shader_module("pragma::pixels")?;
         let layouts = *cx.layouts();
         let device = cx.device();
@@ -95,29 +137,34 @@ impl Pipelines {
             })
         };
         let empty_layout = group_layout("sprite empty", &[])?;
-        let records_layout = group_layout(
-            "sprite records (group 1)",
-            &[BindGroupLayoutEntry {
-                binding: 0,
-                visibility: ShaderStages::VERTEX,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-            }],
-        )?;
+        let buffer = |binding| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::VERTEX,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+        };
+        let records_layout = group_layout("sprite records (group 1)", &[buffer(0)])?;
+        let details_layout = group_layout("sprite details (group 1)", &[buffer(0), buffer(1)])?;
         let float = TextureSampleType::Float { filterable: true };
+        let sampled = BindGroupLayoutEntry {
+            binding: 1,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+        };
         let image_layout = group_layout(
             "sprite image (group 2)",
-            &[
-                texture_entry(0, float),
-                BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
-                },
-            ],
+            &[texture_entry(0, float), sampled],
+        )?;
+        let in_pixels = |binding| BindGroupLayoutEntry {
+            visibility: ShaderStages::FRAGMENT,
+            ..buffer(binding)
+        };
+        let tiles_layout = group_layout(
+            "tile map (group 2)",
+            &[texture_entry(0, float), sampled, in_pixels(2), in_pixels(3)],
         )?;
         let picture_layouts = [
             group_layout("sprite picture (group 1)", &[texture_entry(0, float)])?,
@@ -139,10 +186,21 @@ impl Pipelines {
                 bind_group_layouts: groups,
             })
         };
-        let layout = pipeline_layout(
-            "sprites",
-            &[layouts.view, records_layout, image_layout, layouts.draw],
-        )?;
+        let [sprites_layout, kinds_layout, maps_layout] = [
+            ("sprites", records_layout, image_layout, layouts.draw),
+            (
+                "sprite kinds",
+                details_layout,
+                image_layout,
+                layouts.draw_data,
+            ),
+            ("tile maps", details_layout, tiles_layout, layouts.draw_data),
+        ]
+        .map(|(label, records, image, draw)| {
+            pipeline_layout(label, &[layouts.view, records, image, draw])
+        });
+        let (sprites_layout, kinds_layout, maps_layout) =
+            (sprites_layout?, kinds_layout?, maps_layout?);
         let [colors, ids] = picture_layouts;
         let pixels_layout = pipeline_layout(
             "sprite pixels",
@@ -162,40 +220,129 @@ impl Pipelines {
             mipmap_filter: FilterMode::Linear,
             ..SamplerDescriptor::default()
         })?;
-        Ok(Self {
-            sprites,
-            layout,
+        let [sprites, slices, glyphs, shapes, tiles] = roots;
+        let shaders = [
+            (sprites, sprites_layout),
+            (slices, kinds_layout),
+            (glyphs, kinds_layout),
+            (shapes, kinds_layout),
+            (tiles, maps_layout),
+        ]
+        .map(|(root, layout)| Shader { root, layout });
+        let mut new = Self {
+            shaders,
             made: Vec::new(),
             pixels,
             pixels_layout,
             picture_layouts,
             pixels_made: Vec::new(),
-            pixels_ids: None,
             ids_layout,
             empty,
             records_layout,
+            details_layout,
             image_layout,
+            tiles_layout,
             sampler,
             records: None,
+            details: None,
             images: HashMap::new(),
-        })
+        };
+        new.register(cx)?;
+        Ok(new)
     }
 
-    /// The pipeline for sprites of `mix` on `format`, or for their object ids.
-    pub(super) fn sprites(
+    /// Registers what is known now, for [`Renderer::prewarm`](pragma_renderer_core::Renderer::prewarm).
+    fn register(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        let (_, cache) = cx.pipeline_parts();
+        for family in Family::ALL {
+            for format in FORMATS.map(Some).into_iter().chain([None]) {
+                let scene = format.is_none_or(|format| format == SCENE_COLOR_FORMAT);
+                for mix in [Mix::Over, Mix::Multiply, Mix::Opaque] {
+                    // Only pictures can be opaque; ids are never mixed.
+                    let has = match format {
+                        None => mix == Mix::Opaque,
+                        Some(_) => {
+                            mix != Mix::Opaque || matches!(family, Family::Sprite | Family::Slices)
+                        }
+                    };
+                    for depth in [Depth::None, Depth::Always, Depth::Test] {
+                        if !has || (!scene && depth != Depth::None) {
+                            continue;
+                        }
+                        let key = Key {
+                            family,
+                            format,
+                            mix,
+                            depth,
+                        };
+                        let root = self.shader(family).root;
+                        let made = self.describe(key, |desc| cache.register(root, &[], desc))?;
+                        self.made.push((key, made));
+                    }
+                }
+            }
+        }
+        let keys = FORMATS.map(|format| (Some(format), format != SCENE_COLOR_FORMAT));
+        for key in keys.into_iter().chain([(None, false)]) {
+            let made =
+                self.describe_pixels(key, |desc| cache.register("pragma::pixels", &[], desc))?;
+            self.pixels_made.push((key, made));
+        }
+        Ok(())
+    }
+
+    const fn shader(&self, family: Family) -> &Shader {
+        let [sprites, slices, glyphs, shapes, tiles] = &self.shaders;
+        match family {
+            Family::Sprite => sprites,
+            Family::Slices => slices,
+            Family::Glyphs => glyphs,
+            Family::Shapes => shapes,
+            Family::Tiles => tiles,
+        }
+    }
+
+    /// The pipeline for `look` on `format`, or for its object ids. `None` when it could not be made.
+    pub(super) fn draws(
         &mut self,
-        device: &mut Device,
+        cx: &mut PrepareContext<'_>,
         format: Option<TextureFormat>,
-        mix: Mix,
+        look: Look,
         depth: Depth,
-    ) -> Result<RenderPipeline, RenderError> {
-        // Ids are not blended.
-        let mix = if format.is_none() { Mix::Opaque } else { mix };
-        let key = Key { format, mix, depth };
-        if let Some((_, pipeline)) = self.made.iter().find(|(other, _)| *other == key) {
-            return Ok(*pipeline);
+    ) -> Result<Option<RenderPipeline>, RenderError> {
+        let key = Key {
+            family: look.family,
+            format,
+            // Ids are not blended.
+            mix: if format.is_none() {
+                Mix::Opaque
+            } else {
+                look.mix
+            },
+            depth,
+        };
+        if let Some((_, known)) = self.made.iter().find(|(other, _)| *other == key) {
+            return made(cx, *known);
         }
         self.made.try_reserve(1).map_err(oom)?;
+        let root = self.shader(look.family).root;
+        let new = self.describe(key, |desc| cx.register_pipeline(root, &[], desc))?;
+        self.made.push((key, new));
+        made(cx, new)
+    }
+
+    fn describe<T>(
+        &self,
+        Key {
+            family,
+            format,
+            mix,
+            depth,
+        }: Key,
+        make: impl FnOnce(&RenderPipelineDescriptor<'_>) -> Result<T, RenderError>,
+    ) -> Result<T, RenderError> {
+        let layout = self.shader(family).layout;
+        let module = self.pixels;
         let keep = BlendComponent {
             src_factor: BlendFactor::Zero,
             dst_factor: BlendFactor::One,
@@ -218,11 +365,11 @@ impl Pipelines {
             Some(format) if encodes(format) => "fs",
             Some(_) => "fs_encode",
         };
-        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+        make(&RenderPipelineDescriptor {
             label: Some("sprites"),
-            layout: self.layout,
+            layout,
             vertex: VertexState {
-                module: self.sprites,
+                module,
                 entry_point: Some("vs"),
                 buffers: &[VertexBufferLayout {
                     array_stride: u64::from(ENTRY),
@@ -251,7 +398,7 @@ impl Pipelines {
             }),
             multisample: MultisampleState::default(),
             fragment: Some(FragmentState {
-                module: self.sprites,
+                module,
                 entry_point: Some(entry),
                 targets: &[Some(ColorTargetState {
                     format: format.unwrap_or(OBJECT_ID_FORMAT),
@@ -259,51 +406,37 @@ impl Pipelines {
                     write_mask: ColorWrites::ALL,
                 })],
             }),
-        })?;
-        self.made.push((key, pipeline));
-        Ok(pipeline)
+        })
     }
 
-    /// The pipeline that brings a picture to `format`: over what is there, or in place of it.
+    /// The pipeline that brings a picture to `format`: over what is there, or in place of it. The one for
+    /// its object ids without a format.
     pub(super) fn pixels(
         &mut self,
-        device: &mut Device,
-        format: TextureFormat,
-        over: bool,
-    ) -> Result<RenderPipeline, RenderError> {
-        let key = (format, over);
-        if let Some((_, pipeline)) = self.pixels_made.iter().find(|(other, _)| *other == key) {
-            return Ok(*pipeline);
+        cx: &mut PrepareContext<'_>,
+        key: PixelsKey,
+    ) -> Result<Option<RenderPipeline>, RenderError> {
+        if let Some((_, known)) = self.pixels_made.iter().find(|(other, _)| *other == key) {
+            return made(cx, *known);
         }
         self.pixels_made.try_reserve(1).map_err(oom)?;
-        let blend = over.then_some(BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        let pipeline = self.pixels_pipeline(device, self.pixels_layout, "fs", (format, blend))?;
-        self.pixels_made.push((key, pipeline));
-        Ok(pipeline)
+        let new = self.describe_pixels(key, |desc| {
+            cx.register_pipeline("pragma::pixels", &[], desc)
+        })?;
+        self.pixels_made.push((key, new));
+        made(cx, new)
     }
 
-    /// The same for its object ids.
-    pub(super) fn pixels_ids(
-        &mut self,
-        device: &mut Device,
-    ) -> Result<RenderPipeline, RenderError> {
-        if let Some(pipeline) = self.pixels_ids {
-            return Ok(pipeline);
-        }
-        let target = (OBJECT_ID_FORMAT, None);
-        let pipeline = self.pixels_pipeline(device, self.ids_layout, "fs_id", target)?;
-        self.pixels_ids = Some(pipeline);
-        Ok(pipeline)
-    }
-
-    fn pixels_pipeline(
+    fn describe_pixels<T>(
         &self,
-        device: &mut Device,
-        layout: PipelineLayout,
-        entry: &'static str,
-        (format, blend): (TextureFormat, Option<BlendState>),
-    ) -> Result<RenderPipeline, RenderError> {
-        Ok(device.create_render_pipeline(&RenderPipelineDescriptor {
+        (format, over): PixelsKey,
+        make: impl FnOnce(&RenderPipelineDescriptor<'_>) -> Result<T, RenderError>,
+    ) -> Result<T, RenderError> {
+        let (layout, entry) = match format {
+            Some(_) => (self.pixels_layout, "fs"),
+            None => (self.ids_layout, "fs_id"),
+        };
+        make(&RenderPipelineDescriptor {
             label: Some("sprite pixels"),
             layout,
             vertex: VertexState {
@@ -318,12 +451,52 @@ impl Pipelines {
                 module: self.pixels,
                 entry_point: Some(entry),
                 targets: &[Some(ColorTargetState {
-                    format,
-                    blend,
+                    format: format.unwrap_or(OBJECT_ID_FORMAT),
+                    blend: over.then_some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: ColorWrites::ALL,
                 })],
             }),
-        })?)
+        })
+    }
+
+    /// Group 1 over the records and what kinds other than sprites have besides.
+    pub(super) fn details(
+        &mut self,
+        device: &mut Device,
+        buffers: [Buffer; 2],
+    ) -> Result<BindGroup, RenderError> {
+        if let Some((of, group)) = self.details {
+            if of == buffers {
+                return Ok(group);
+            }
+            let _ = device.destroy_bind_group(group);
+            self.details = None;
+        }
+        let [records, details] = buffers.map(|buffer| {
+            BindingResource::Buffer(BufferBinding {
+                buffer,
+                offset: 0,
+                size: None,
+            })
+        });
+        let group = device.create_bind_group(
+            self.details_layout,
+            &BindGroupDescriptor {
+                label: Some("sprite details"),
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: records,
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: details,
+                    },
+                ],
+            },
+        )?;
+        self.details = Some((buffers, group));
+        Ok(group)
     }
 
     /// Group 1 over the records in `buffer`.
@@ -357,46 +530,76 @@ impl Pipelines {
         Ok(group)
     }
 
-    /// Group 2 with `texture`, in a view of `target`.
+    /// Group 2 with what `look` shows, in a view of `target`. `None` for a map that is not there.
     pub(super) fn image(
         &mut self,
         cx: &mut PrepareContext<'_>,
-        texture: Option<TextureId>,
+        store: &Store,
+        look: Look,
         target: RenderTarget,
-    ) -> Result<BindGroup, RenderError> {
+    ) -> Result<Option<BindGroup>, RenderError> {
+        let texture = look.texture;
         let own = texture.is_some_and(|id| target == RenderTarget::Texture(id));
-        let (key, gpu): (_, GpuTexture) = if own {
-            (Image::Missing, *cx.assets().missing_texture())
+        let gpu: GpuTexture = if own {
+            *cx.assets().missing_texture()
         } else {
-            (
-                Image::Asset(texture),
-                *cx.assets().texture_or_fallback(texture),
-            )
+            *cx.assets().texture_or_fallback(texture)
         };
-        let revision = (gpu.revision, gpu.view);
+        let (key, map) = if look.family == Family::Tiles {
+            let Some(buffers) = store.map(look.map).and_then(|map| map.buffers()) else {
+                return Ok(None);
+            };
+            (Image::Map(look.map, texture, own), Some(buffers))
+        } else if own {
+            (Image::Missing, None)
+        } else {
+            (Image::Asset(texture), None)
+        };
+        let revision = (gpu.revision, gpu.view, map);
         if let Some(entry) = self.images.get_mut(&key) {
             entry.used = true;
             if entry.revision == revision {
-                return Ok(entry.group);
+                return Ok(Some(entry.group));
             }
         }
         self.images.try_reserve(1).map_err(oom)?;
-        let group = cx.device().create_bind_group(
-            self.image_layout,
-            &BindGroupDescriptor {
-                label: Some("sprite image"),
-                entries: &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: BindingResource::TextureView(gpu.view),
-                    },
-                    BindGroupEntry {
-                        binding: 1,
-                        resource: BindingResource::Sampler(self.sampler),
-                    },
-                ],
+        let image = [
+            BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::TextureView(gpu.view),
             },
-        )?;
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::Sampler(self.sampler),
+            },
+        ];
+        let group = match map {
+            None => cx.device().create_bind_group(
+                self.image_layout,
+                &BindGroupDescriptor {
+                    label: Some("sprite image"),
+                    entries: &image,
+                },
+            )?,
+            Some([tiles, shown]) => {
+                let [picture, sampler] = image;
+                let entry = |binding, buffer| BindGroupEntry {
+                    binding,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer,
+                        offset: 0,
+                        size: None,
+                    }),
+                };
+                cx.device().create_bind_group(
+                    self.tiles_layout,
+                    &BindGroupDescriptor {
+                        label: Some("tile map"),
+                        entries: &[picture, sampler, entry(2, tiles), entry(3, shown)],
+                    },
+                )?
+            }
+        };
         let entry = Group {
             revision,
             group,
@@ -405,7 +608,7 @@ impl Pipelines {
         if let Some(old) = self.images.insert(key, entry) {
             let _ = cx.device().destroy_bind_group(old.group);
         }
-        Ok(group)
+        Ok(Some(group))
     }
 
     /// Gives back the groups of textures that no view draws any more.
@@ -422,5 +625,5 @@ impl Pipelines {
 
 /// Whether a target takes linear values: scene color, or one that encodes sRGB itself.
 fn encodes(format: TextureFormat) -> bool {
-    format.is_srgb() || format == pragma_renderer_core::SCENE_COLOR_FORMAT
+    format.is_srgb() || format == SCENE_COLOR_FORMAT
 }
