@@ -1562,6 +1562,13 @@ fn shadow_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> 
     let low = Some((low, AntiAliasing::Off, native));
     let smooth = Some((medium, AntiAliasing::Msaa4, native));
     let none = DebugView::None;
+    // The least with which there are shadows: more than the base needs.
+    if let Some(limits) = &mut out.limits {
+        limits.max_sampled_textures_per_shader_stage = 12;
+        limits.max_samplers_per_shader_stage = 3;
+        limits.max_bindings_per_bind_group = limits.max_bindings_per_bind_group.max(9);
+        limits.max_texture_dimension_2d = 4096;
+    }
     // Every light in the first frame.
     out.shadows = Some(ShadowSettings {
         max_views_per_frame: 64,

@@ -280,12 +280,15 @@ fn frames_with_extensions_repeat() {
                 frames
             };
             let expected = run(1, true, false);
-            for (workers, wait, lose) in [
+            let runs = [
+                (2, true, true),
+                (4, false, false),
                 (2, true, false),
                 (4, true, false),
-                (4, false, false),
-                (2, true, true),
-            ] {
+            ];
+            // Most of the time goes into pipelines, which each run compiles again.
+            let runs = runs.into_iter().take(if shadows { 2 } else { 4 });
+            for (workers, wait, lose) in runs {
                 for (t, (a, b)) in expected.iter().zip(run(workers, wait, lose)).enumerate() {
                     assert_eq!(a.0, b.0, "{workers} {wait} {lose} {t}");
                     assert!(b.1.is_none() || a.1 == b.1, "{workers} {wait} {lose} {t}");

@@ -14,7 +14,7 @@ use pragma_renderer::core::{
 use pragma_renderer::d3::{
     Background, Camera, CameraId, DirectionalLight, Environment, Exposure, GeometryFeature, Light,
     MaterialShading, MeshInstance, MeshInstanceId, PointLight, Scene3d, Scene3dCommands,
-    SelectionOutline, Sky,
+    SelectionOutline, ShadowSettings, Sky,
 };
 use pragma_renderer::pragma_math::{Affine3, DVec3, Quat, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::Adapter;
@@ -231,6 +231,14 @@ impl Gallery {
         let (features, types) = features(content);
         let desc = RendererDescriptor::default();
         let mut renderer = Renderer::new(adapter, &desc, features)?;
+        let mut settings = settings;
+        if settings.get::<ShadowSettings>().is_none() {
+            // Every shadow in the first frame, also after a lost device.
+            settings.set(ShadowSettings {
+                max_views_per_frame: 1000,
+                ..ShadowSettings::default()
+            });
+        }
         renderer.apply_settings(settings)?;
         let mut gallery = Self::with(renderer, types, size, content)?;
         gallery.compile()?;
