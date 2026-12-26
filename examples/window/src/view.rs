@@ -231,7 +231,12 @@ impl View {
             &adapter,
             &RendererDescriptor::default(),
             vec![
-                Box::new(Scene3d::new().with_executor(&executor)),
+                // The inputs are for the ambient occlusion.
+                Box::new(
+                    Scene3d::new()
+                        .with_executor(&executor)
+                        .with_lighting_inputs(),
+                ),
                 // Off without settings.
                 Box::new(AmbientOcclusion::new()),
                 Box::new(Scene2d::new()?),

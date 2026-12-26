@@ -205,10 +205,14 @@ impl Setup {
         let mode = QualityMode::new(self.tier, self.samples);
         let native = self.resolution == RenderResolution::Native;
         let mut features: Vec<Box<dyn RenderFeature>> = Vec::new();
+        let mut scene = Scene3d::new();
+        if self.occlusion != AmbientOcclusionQuality::Off {
+            scene = scene.with_lighting_inputs();
+        }
         if mode == QualityMode::default() && native {
-            features.push(Box::new(Scene3d::new()));
+            features.push(Box::new(scene));
         } else {
-            features.push(Box::new(Scene3d::new().with_executor(&self.executor)));
+            features.push(Box::new(scene.with_executor(&self.executor)));
             if let Some(sharpness) = self.upscaler {
                 features.push(Box::new(Upscale::new()));
                 settings.set(UpscaleSettings { sharpness });

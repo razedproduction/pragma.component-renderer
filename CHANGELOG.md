@@ -11,7 +11,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
     on the GPU, only when something changed. The image is also the background where a camera shows the sky.
   - `SurroundingsSettings`: on or off, the size of the reflections, and how many directions they are made of. `PbrTier::Low` takes only two colors from them.
 - **Light of the ground** (decision #173): `Environment::ground`, a color, lights what faces down as the sky and the sun light the ground.
-- **Ambient occlusion** (decision #174): the feature `d3::AmbientOcclusion`, on with `AmbientOcclusionSettings`: quality, radius and power. It darkens ambient light and reflections where things are near each other.
+- **Ambient occlusion** (decision #174): the feature `d3::AmbientOcclusion`, for a scene made `with_lighting_inputs`, on with `AmbientOcclusionSettings`: quality, radius and power. It darkens ambient light and reflections where things are near each other.
 - `DebugView::{Albedo, Roughness, Metallic, MipLevel}` (decision #175).
 - `window` shows the surroundings with the key `E`; `frame_budget` measures with `--around none|sky|image` and `--occlusion off|low|medium|high`. [Numbers](docs/roadmap.md#m5b--light-of-the-surroundings).
 - For extensions: the slot `SceneNormals`, with `SCENE_NORMALS_FORMAT` and the shader module `pragma.normals`; `RenderGraphBuilder::remove_slot`; `SceneGeometry::{SURROUNDINGS, NORMALS}`, `GeometryPass::{surroundings, normals}`,

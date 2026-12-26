@@ -80,7 +80,7 @@
     {
       "name": "pragma::material_views",
       "path": "pragma/material_views.slang",
-      "sha256": "8e15940bc0571ce654f8a27753f46490f67f016a1d77d3300c6f2e55b97267ff"
+      "sha256": "63c252281ebd9e5f8d1058415cc8ea226729870dc2f3a8d11cf51d2930012bc3"
     },
     {
       "name": "pragma::materials",
@@ -2044,7 +2044,7 @@
         "fragment view_mip"
       ],
       "file": "compiled/pragma.lit-VIEWS_1.spv",
-      "sha256": "b827fb4f9d169102af67f5aa8cfc032774bb0c2f279c62e7b61f8a4978b6a6dd"
+      "sha256": "207c7ebe23f6dfe065688bba1d76eb3af13cd81997ad5dc10da2d50b052a84b2"
     },
     {
       "root": "pragma::lit_maps",
@@ -2079,7 +2079,7 @@
         "fragment view_mip"
       ],
       "file": "compiled/pragma.lit_maps-VIEWS_1.spv",
-      "sha256": "760620bfa7ad906220e0ac1fdaffab38524eb8ed13f462c4695a4af7dc74d32d"
+      "sha256": "dd8d8f73356155dd19bb5dfbe762a4355ff5542f49af9885d39ea89b8ddd9332"
     }
   ]
 }

@@ -45,7 +45,8 @@ fn radiance(d: Vec3, around: f32) -> Vec3 {
     light += Vec3::new(260.0, 230.0, 180.0) * smooth(0.975, 0.995, sun);
     light += Vec3::new(20.0, 15.0, 9.0) * smooth(0.6, 1.0, sun);
     let ground = Vec3::new(0.9, 1.3, 0.6) * (0.6 + 4.0 * d.y);
-    ground.lerp(light, smooth(hills - 0.004, hills + 0.004, d.y))
+    // Over a few texels: versions of a driver differ in how exactly they filter a hard edge.
+    ground.lerp(light, smooth(hills - 0.03, hills + 0.03, d.y))
 }
 
 /// The image: 1 is a thousand nits.
