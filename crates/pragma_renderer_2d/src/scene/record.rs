@@ -6,7 +6,7 @@ use pragma_renderer_core::{LocalVolume, RenderError};
 
 use crate::{Sprite, SpriteBlend, SpriteFilter, TextureAlpha};
 
-/// Bytes of a sprite: `Sprite` in `pragma/sprite.slang`.
+/// Bytes of a sprite: `Sprite` in `pragma/flat.slang`.
 pub(super) const RECORD: u32 = 64;
 /// Bytes of a layer's data: `Layer` in the same file.
 pub(super) const PARAMS: u32 = 32;
@@ -102,7 +102,12 @@ impl Shape {
         }
     }
 
-    pub(super) fn record(&self, sprite: &Sprite, object: u32) -> [u8; RECORD as usize] {
+    pub(super) fn record(
+        &self,
+        sprite: &Sprite,
+        object: u32,
+        detail: u32,
+    ) -> [u8; RECORD as usize] {
         let rect = sprite.rect.unwrap_or(crate::TexelRect::new(0, 0, 0, 0));
         let pair = |low: u16, high: u16| u32::from(low) | (u32::from(high) << 16);
         let [r, g, b, a] = sprite
@@ -126,7 +131,7 @@ impl Shape {
             sprite.pivot.x.to_bits(),
             sprite.pivot.y.to_bits(),
             flags(sprite),
-            0,
+            detail,
         ];
         let mut bytes = [0u8; RECORD as usize];
         for (to, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
@@ -253,7 +258,7 @@ mod tests {
         let shape = Shape::of(&sprite, DVec3::new(-1.0, -2.0, -3.0))
             .unwrap()
             .unwrap();
-        let bytes = shape.record(&sprite, 0);
+        let bytes = shape.record(&sprite, 0, 9);
         let members = spirv::members(module("pragma::sprite"), "Sprite");
         let read = |name, lane| spirv::read(&bytes, &members, name, lane);
         assert_eq!(
@@ -269,6 +274,7 @@ mod tests {
         assert_eq!(bits("rect", 0), 16 | 32 << 16);
         assert_eq!(bits("rect", 1), 48 | 64 << 16);
         assert_eq!(bits("flags", 0), 4 | FLIP_Y | MULTIPLY);
+        assert_eq!(bits("detail", 0), 9);
         let half = |bits: u32| f16::from_bits(bits as u16).to_f32();
         assert_eq!(half(bits("color", 0) >> 16), 2.0);
         assert_eq!(half(bits("color", 1)), 0.25);

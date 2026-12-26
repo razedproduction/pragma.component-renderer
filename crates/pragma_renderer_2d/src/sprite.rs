@@ -299,6 +299,14 @@ pub enum SpriteError {
     /// [`premultiply`] takes 8-bit RGBA with one mip level.
     #[error("only an 8-bit RGBA image with one mip level can be premultiplied")]
     UnsupportedImage,
+    /// [`Tiles`](crate::Tiles) have a tile for each place, and at least one.
+    #[error("a map of {expected} places was given {found} tiles")]
+    TileCount {
+        /// Columns times rows.
+        expected: u64,
+        /// How many there were.
+        found: u64,
+    },
 }
 
 /// `image` with its colors multiplied by alpha in linear light, for [`TextureAlpha::Premultiplied`]:

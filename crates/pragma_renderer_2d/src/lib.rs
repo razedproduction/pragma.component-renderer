@@ -39,19 +39,29 @@ mod spirv;
 
 mod atlas;
 mod camera;
+mod drawable;
 mod layer;
 mod scene;
+mod shape;
+mod slice;
 mod sprite;
+mod text;
+mod tiles;
 mod ui;
 
 pub use atlas::SpriteAtlas;
 pub use camera::{Camera2d, Camera2dId, CameraSize, PixelFit, PixelPerfect};
+pub use drawable::Drawable;
 pub use layer::{Layer, LayerDesc, LayerSpace, SpriteOrder};
 pub use scene::{Scene2d, Scene2dCommands};
+pub use shape::{LineCap, Shape, ShapeBorder, ShapeForm};
+pub use slice::{Borders, NineSlice, SliceFill};
 pub use sprite::{
     Sprite, SpriteBlend, SpriteError, SpriteFilter, SpriteId, SpriteTransform, TexelRect,
     TextureAlpha, premultiply,
 };
+pub use text::{Glyph, GlyphAtlas, Text, TextOutline, TextShadow};
+pub use tiles::{Tile, TileAnimation, TileFrame, TileMap, TileRegion, TileSet, Tiles};
 
 pub use ui::{
     UiBatch, UiCommand, UiCommands, UiError, UiFilter, UiFrame, UiRenderer, UiTexture,
@@ -62,7 +72,8 @@ pub use ui::{
 ///
 /// ```
 /// let modules: Vec<_> = pragma_renderer_2d::SHADERS.modules().collect();
-/// assert_eq!(modules, ["pragma::pixels", "pragma::sprite", "pragma::ui"]);
+/// let kinds = ["pragma::glyphs", "pragma::shapes", "pragma::slices", "pragma::sprite", "pragma::tiles"];
+/// assert!(kinds.iter().all(|kind| modules.contains(kind)));
 /// ```
 pub static SHADERS: ShaderPackage = include!("../shaders/package.rs");
 

@@ -595,7 +595,7 @@ fn many_that_move_are_right_on_any_number_of_workers() {
                 let record = store.records.get(slot).unwrap();
                 let object = u32::from_le_bytes(record[12..16].try_into().unwrap());
                 assert_eq!(object == 0, sprite.object == 0, "step {step}");
-                assert_eq!(record, shape.record(sprite, object), "step {step}");
+                assert_eq!(record, shape.record(sprite, object, 0), "step {step}");
             }
         }
     }

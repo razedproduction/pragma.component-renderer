@@ -13,9 +13,12 @@ use pragma_renderer_core::{
 
 use crate::camera::Picture;
 use crate::{
-    Camera2d, Camera2dId, Layer, LayerDesc, LayerSpace, Sprite, SpriteId, SpriteTransform,
+    Camera2d, Camera2dId, Drawable, Layer, LayerDesc, LayerSpace, Sprite, SpriteId,
+    SpriteTransform, Tile, TileRegion,
 };
 
+mod kinds;
+mod maps;
 mod pipelines;
 mod record;
 mod store;
@@ -23,6 +26,7 @@ mod store;
 mod tests;
 mod visible;
 
+use kinds::Family;
 use pipelines::{Depth, Pipelines};
 use record::{PARAMS, PIXELS};
 use store::Store;
@@ -33,6 +37,10 @@ enum Command2d {
     Transform(SpriteId, SpriteTransform),
     Despawn(SpriteId),
     Draw(Sprite),
+    // Boxed: commands about sprites stay small.
+    Other(SpriteId, Box<Drawable>),
+    DrawOther(Box<Drawable>),
+    Tiles(SpriteId, TileRegion, Vec<Tile>),
     Camera(Camera2dId, Camera2d),
     DespawnCamera(Camera2dId),
     Layer(Layer, LayerDesc),
@@ -55,10 +63,12 @@ enum Command2d {
 /// assert_eq!(commands.len(), 4);
 /// ```
 pub trait Scene2dCommands {
-    /// Adds a sprite that stays until it is despawned.
-    fn spawn_sprite(&mut self, sprite: Sprite) -> SpriteId;
-    /// Replaces a sprite. It keeps its turn among those at the same height of its layer.
-    fn update_sprite(&mut self, id: SpriteId, sprite: Sprite);
+    /// Adds a sprite, or anything else that a layer can have ([`Drawable`]), that stays until it is
+    /// despawned.
+    fn spawn_sprite(&mut self, sprite: impl Into<Drawable>) -> SpriteId;
+    /// Replaces a sprite, also by another kind. It keeps its turn among those at the same height of its
+    /// layer. Of what a tile map or a text was, only what is different goes up.
+    fn update_sprite(&mut self, id: SpriteId, sprite: impl Into<Drawable>);
     /// Moves a sprite.
     fn set_sprite_transform(&mut self, id: SpriteId, transform: SpriteTransform);
     /// Removes a sprite.
@@ -66,7 +76,10 @@ pub trait Scene2dCommands {
     /// Draws a sprite in the next frame only. At the same height of a layer they come after those that
     /// stay, in the order of the calls. One that is given again in every frame, unchanged and at the
     /// same place among the calls, costs little more than one that stays.
-    fn draw_sprite(&mut self, sprite: Sprite);
+    fn draw_sprite(&mut self, sprite: impl Into<Drawable>);
+    /// Puts `tiles`, row by row, into `region` of a tile map: nothing else of it goes up. Left out with a
+    /// warning when they are not as many, or not all inside.
+    fn set_tiles(&mut self, id: SpriteId, region: TileRegion, tiles: Vec<Tile>);
     /// Adds a 2D camera.
     fn spawn_camera_2d(&mut self, camera: Camera2d) -> Camera2dId;
     /// Replaces a 2D camera.
@@ -78,14 +91,17 @@ pub trait Scene2dCommands {
 }
 
 impl Scene2dCommands for SceneCommands {
-    fn spawn_sprite(&mut self, sprite: Sprite) -> SpriteId {
+    fn spawn_sprite(&mut self, sprite: impl Into<Drawable>) -> SpriteId {
         let id = self.reserve();
-        self.push(Command2d::Sprite(id, sprite));
+        self.update_sprite(id, sprite);
         id
     }
 
-    fn update_sprite(&mut self, id: SpriteId, sprite: Sprite) {
-        self.push(Command2d::Sprite(id, sprite));
+    fn update_sprite(&mut self, id: SpriteId, sprite: impl Into<Drawable>) {
+        self.push(match sprite.into() {
+            Drawable::Sprite(sprite) => Command2d::Sprite(id, sprite),
+            other => Command2d::Other(id, Box::new(other)),
+        });
     }
 
     fn set_sprite_transform(&mut self, id: SpriteId, transform: SpriteTransform) {
@@ -96,8 +112,15 @@ impl Scene2dCommands for SceneCommands {
         self.push(Command2d::Despawn(id));
     }
 
-    fn draw_sprite(&mut self, sprite: Sprite) {
-        self.push(Command2d::Draw(sprite));
+    fn draw_sprite(&mut self, sprite: impl Into<Drawable>) {
+        self.push(match sprite.into() {
+            Drawable::Sprite(sprite) => Command2d::Draw(sprite),
+            other => Command2d::DrawOther(Box::new(other)),
+        });
+    }
+
+    fn set_tiles(&mut self, id: SpriteId, region: TileRegion, tiles: Vec<Tile>) {
+        self.push(Command2d::Tiles(id, region, tiles));
     }
 
     fn spawn_camera_2d(&mut self, camera: Camera2d) -> Camera2dId {
@@ -124,6 +147,8 @@ impl Scene2dCommands for SceneCommands {
 struct Draw {
     pipeline: RenderPipeline,
     ids: Option<RenderPipeline>,
+    /// Whether group 1 has the details too.
+    details: bool,
     image: BindGroup,
     params: u32,
     first: u32,
@@ -148,6 +173,7 @@ struct ViewDraws {
     draws: Vec<Draw>,
     list: Option<Buffer>,
     records: Option<BindGroup>,
+    details: Option<BindGroup>,
     empty: Option<BindGroup>,
     pixels: Option<PixelDraw>,
     pixel_ids: Option<PixelDraw>,
@@ -451,17 +477,19 @@ impl Scene2d {
         if any {
             let first_row = cx.add_cells(index, &list.cells)?;
             self.offsets.clear();
-            for common in &list.commons {
+            let (map, size) = picture.map_or(([0.0; 4], [0.0; 2]), of_view);
+            let params = |cx: &mut PrepareContext<'_>, luminance: f32, row: u32| {
                 let mut bytes = [0u8; PARAMS as usize];
                 let mut w = ByteWriter::new(&mut bytes);
-                let (map, size) = picture.map_or(([0.0; 4], [0.0; 2]), of_view);
                 w.f32s(&map);
                 w.f32s(&size);
-                w.f32s(&[common.luminance]);
-                w.u32(first_row);
+                w.f32s(&[luminance]);
+                w.u32(first_row.saturating_add(row));
+                Ok::<u32, RenderError>(cx.ring().write(&bytes, RingUse::Draw)?.offset)
+            };
+            for common in &list.commons {
                 self.offsets.try_reserve(1).map_err(oom)?;
-                let written = cx.ring().write(&bytes, RingUse::Draw)?;
-                self.offsets.push(written.offset);
+                self.offsets.push(params(cx, common.luminance, 0)?);
             }
             let done = list.sync(cx)?;
             if let Some(old) = done.replaced {
@@ -474,9 +502,13 @@ impl Scene2d {
                 .buffer()
                 .ok_or_else(RenderError::missing_frame_data::<Store>)?;
             out.records = Some(pipelines.records(cx.device(), buffer)?);
+            out.details = match self.store.details.buffer() {
+                Some(details) => Some(pipelines.details(cx.device(), [buffer, details])?),
+                None => None,
+            };
             out.draws.try_reserve(list.runs.len()).map_err(oom)?;
             for run in &list.runs {
-                let (Some(look), Some(common), Some(&params)) = (
+                let (Some(look), Some(common), Some(&params_of_all)) = (
                     self.store.look(run.look),
                     list.commons.get(run.common as usize),
                     self.offsets.get(run.common as usize),
@@ -488,17 +520,27 @@ impl Scene2d {
                     (true, false) => Depth::Always,
                     (true, true) => Depth::Test,
                 };
-                let device = cx.device();
-                let pipeline = pipelines.sprites(device, Some(format), look.mix, test)?;
+                // One that could not be made was reported.
+                let Some(pipeline) = pipelines.draws(cx, Some(format), look, test)? else {
+                    continue;
+                };
                 let ids = if ids {
-                    Some(pipelines.sprites(device, None, look.mix, test)?)
+                    pipelines.draws(cx, None, look, test)?
                 } else {
                     None
                 };
-                let image = pipelines.image(cx, look.texture, view.target())?;
+                let Some(image) = pipelines.image(cx, &self.store, look, view.target())? else {
+                    continue;
+                };
+                // The entries of a tile map have the map where others have the row of their cell.
+                let params = match look.family {
+                    Family::Tiles => params(cx, common.luminance, run.row)?,
+                    _ => params_of_all,
+                };
                 out.draws.push(Draw {
                     pipeline,
                     ids,
+                    details: look.family != Family::Sprite,
                     image,
                     params,
                     first: run.first,
@@ -509,7 +551,7 @@ impl Scene2d {
                 let mut w = ByteWriter::new(&mut key);
                 let texture = look.texture.map_or(u64::MAX, |id| id.raw().to_bits());
                 w.put(&texture.to_le_bytes());
-                w.u32(look.mix as u32);
+                w.u32(look.mix as u32 | (look.family as u32) << 8 | look.map << 16);
                 w.u32(run.common);
                 w.u32(run.first);
                 w.u32(run.count);
@@ -517,7 +559,7 @@ impl Scene2d {
             }
             let draws = u32::try_from(out.draws.len()).unwrap_or(u32::MAX);
             let counters = cx.counters();
-            counters.sprites = counters.sprites.saturating_add(list.count);
+            counters.sprites = counters.sprites.saturating_add(list.sprites);
             counters.instances = counters.instances.saturating_add(list.count);
             counters.draws = counters.draws.saturating_add(draws);
             let triangles = u64::from(list.count).saturating_mul(2);
@@ -529,10 +571,13 @@ impl Scene2d {
             // The output is as large as the target, everything else as the view.
             let [x, y, ..] = view.viewport_px();
             let corner = if view.is_overlay() { (x, y) } else { (0, 0) };
-            let pipeline = pipelines.pixels(cx.device(), format, view.is_overlay())?;
-            out.pixels = pixels(cx, pipeline, picture, corner, view.extent())?;
-            if ids && any {
-                let pipeline = pipelines.pixels_ids(cx.device())?;
+            if let Some(pipeline) = pipelines.pixels(cx, (Some(format), view.is_overlay()))? {
+                out.pixels = pixels(cx, pipeline, picture, corner, view.extent())?;
+            }
+            if ids
+                && any
+                && let Some(pipeline) = pipelines.pixels(cx, (None, false))?
+            {
                 out.pixel_ids = pixels(cx, pipeline, picture, (0, 0), view.extent())?;
             }
         }
@@ -554,6 +599,7 @@ impl Scene2d {
         frame: &mut SpriteFrame,
     ) -> Result<(), RenderError> {
         self.store.update(cx)?;
+        self.store.animate(cx)?;
         let spans = self.store.spans.iter();
         let dark = spans.filter(|span| !self.store.layer(span.layer).has_light());
         let dark = u32::try_from(dark.count()).unwrap_or(u32::MAX);
@@ -573,6 +619,12 @@ impl Scene2d {
         }
         if !self.store.records.is_empty() {
             let done = cx.sync_resident(&mut self.store.records)?;
+            if let Some(old) = done.replaced {
+                let _ = cx.device().destroy_buffer(old);
+            }
+        }
+        if !self.store.details.is_empty() {
+            let done = cx.sync_resident(&mut self.store.details)?;
             if let Some(old) = done.replaced {
                 let _ = cx.device().destroy_buffer(old);
             }
@@ -656,18 +708,26 @@ impl RenderFeature for Scene2d {
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
         // After a lost device everything here is new; the sprites and the lists go up again by
         // themselves.
+        self.store.device_lost();
         self.pipelines = Some(Pipelines::new(cx)?);
         Ok(())
     }
 
     fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
-        let (mut sprites, mut cameras) = (0u32, 0u32);
+        let (mut sprites, mut cameras, mut misfits) = (0u32, 0u32, 0u32);
         let ids = cx.ids().clone();
         let store = &mut self.store;
         store.begin_frame();
         for command in cx.commands::<Command2d>() {
             match command {
-                Command2d::Sprite(id, sprite) => store.set(id, sprite)?,
+                Command2d::Sprite(id, sprite) => store.set(id, sprite.into())?,
+                Command2d::Other(id, other) => store.set(id, *other)?,
+                Command2d::DrawOther(other) => store.draw(*other)?,
+                Command2d::Tiles(id, region, tiles) => match store.set_tiles(id, region, &tiles) {
+                    Some(true) => {}
+                    Some(false) => misfits = misfits.saturating_add(1),
+                    None => sprites = sprites.saturating_add(1),
+                },
                 Command2d::Transform(id, transform) => {
                     if !store.set_transform(id, transform) {
                         sprites = sprites.saturating_add(1);
@@ -680,7 +740,7 @@ impl RenderFeature for Scene2d {
                         sprites = sprites.saturating_add(1);
                     }
                 }
-                Command2d::Draw(sprite) => store.draw(sprite)?,
+                Command2d::Draw(sprite) => store.draw(sprite.into())?,
                 Command2d::Camera(id, camera) => {
                     self.cameras.insert(id, camera)?;
                 }
@@ -695,6 +755,11 @@ impl RenderFeature for Scene2d {
             }
         }
         store.end_frame();
+        if misfits > 0 {
+            cx.warn(format!(
+                "{misfits} changes of tiles do not fit into their maps"
+            ));
+        }
         cx.stale_ids(SpriteId::KIND, sprites);
         cx.stale_ids(Camera2dId::KIND, cameras);
         Ok(())
@@ -861,13 +926,20 @@ fn record(
     let (view_group, offset) = ctx.view_bind_group();
     let mut state = DrawState::new(ctx);
     state.bind_group(rp, 0, view_group, &[offset]);
-    state.bind_group(rp, 1, records, &[]);
     state.vertex_buffer(rp, list, 0, None);
     for draw in &view.draws {
         let Some(pipeline) = (if ids { draw.ids } else { Some(draw.pipeline) }) else {
             continue;
         };
+        let Some(group) = (if draw.details {
+            view.details
+        } else {
+            Some(records)
+        }) else {
+            continue;
+        };
         state.pipeline(rp, pipeline);
+        state.bind_group(rp, 1, group, &[]);
         state.bind_group(rp, 2, draw.image, &[]);
         state.bind_group(rp, 3, ctx.draw_bind_group(), &[draw.params]);
         rp.draw(0..4, draw.first..draw.first.saturating_add(draw.count));
