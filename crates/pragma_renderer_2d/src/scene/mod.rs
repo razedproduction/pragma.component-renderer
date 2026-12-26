@@ -578,7 +578,10 @@ impl Scene2d {
                 .buffer()
                 .ok_or_else(RenderError::missing_frame_data::<Store>)?;
             out.records = Some(pipelines.records(cx.device(), buffer)?);
-            out.details = match self.store.details.buffer() {
+            // An empty one is not brought up to date, so after a lost device it is still of the old one.
+            let details = &self.store.details;
+            let details = details.buffer().filter(|_| !details.is_empty());
+            out.details = match details {
                 Some(details) => Some(pipelines.details(cx.device(), [buffer, details])?),
                 None => None,
             };
