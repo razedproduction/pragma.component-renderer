@@ -16,7 +16,7 @@
     {
       "name": "pragma::ambient_occlusion",
       "path": "pragma/ambient_occlusion.slang",
-      "sha256": "e5c59df7c1d5e38b97369f408afc248780ea41e50ae9b0886b4d9ae868ea5051"
+      "sha256": "b713e9d49acbf7adb5a1492a59328c3b3111e5c87dd0b7efe43b4b949042e32c"
     },
     {
       "name": "pragma::debug_lines",
@@ -178,7 +178,7 @@
         "fragment fs_spread"
       ],
       "file": "compiled/pragma.ambient_occlusion.spv",
-      "sha256": "af46ee84007db1e4a79c9421ebabc8828772f71f91bc55254d3b9a4c57db2a98"
+      "sha256": "4da91a48d8e80df0a055a032744d654353ca768adfb9d00196c2048eceaf0761"
     },
     {
       "root": "pragma::debug_lines",

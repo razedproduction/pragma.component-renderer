@@ -626,15 +626,16 @@ fn light_from_the_ground() {
     }
 }
 
-/// Along the foot of a wall the part of the sky is missing that the wall covers, and nowhere else.
+/// Along the foot of a wall the part of the sky is missing that the wall covers. Between the places that are
+/// looked at the top of the wall is missed, so a little less is missing, the less the more there are.
 #[test]
 fn a_wall_takes_light_from_the_floor() {
     const HEIGHT: f64 = 0.5;
     for adapter in adapters() {
         for (quality, most) in [
-            (AmbientOcclusionQuality::Low, 0.05),
-            (AmbientOcclusionQuality::Medium, 0.03),
-            (AmbientOcclusionQuality::High, 0.02),
+            (AmbientOcclusionQuality::Low, 0.065),
+            (AmbientOcclusionQuality::Medium, 0.055),
+            (AmbientOcclusionQuality::High, 0.045),
         ] {
             let from = DVec3::new(0.0, 3.0, 2.5);
             let to = DVec3::new(0.0, 0.0, 0.3);
@@ -686,7 +687,8 @@ fn a_wall_takes_light_from_the_floor() {
                 for x in 60..140 {
                     let along = ray(rotation, x, y);
                     let floor = from + along * (from.y / -along.y);
-                    if floor.z < 0.04 {
+                    // Farther away the wall is outside of the quarter of the view that is searched.
+                    if !(0.04..0.8).contains(&floor.z) {
                         continue;
                     }
                     let angle = (HEIGHT / floor.z).atan();
@@ -699,7 +701,7 @@ fn a_wall_takes_light_from_the_floor() {
             }
             if count > 0.0 {
                 println!("{quality:?}: {worst} {}", sum / count);
-                assert!(worst < 0.12, "{quality:?}: off by {worst}");
+                assert!(worst < 0.1, "{quality:?}: off by {worst}");
                 assert!((sum / count).abs() < most, "{quality:?}: {}", sum / count);
             }
         }

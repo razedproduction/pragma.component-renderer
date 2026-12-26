@@ -101,7 +101,7 @@ float direction_noise(int2 pixel)
 
 float offset_noise(int2 pixel)
 {
-    return float((pixel.y - pixel.x) & 3) * 0.25;
+    return float(((pixel.y - pixel.x) & 3) + 1) * 0.25;
 }
 
 // The part of the slice up to a horizon at the angle `h`, with the normal at `n`.
@@ -116,9 +116,8 @@ float side_horizon(int2 pixel, float2 along, float3 position, float3 to_camera, 
     for (uint i = 0u; i < params.steps; ++i)
     {
         float part = (float(i) + noise) / float(params.steps);
-        // More of them near the point.
-        float2 offset = along * (part * part);
-        offset += normalize(along) * 1.0;
+        // More of them near the point, and none on it.
+        float2 offset = along * (part * sqrt(part)) + normalize(along);
         int2 at = pixel + int2(round(offset));
         float depth = depth_at(at);
         if (depth > 0.0 && all(at >= int2(0)) && all(at <= last_pixel()))

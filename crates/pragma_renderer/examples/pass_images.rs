@@ -1654,6 +1654,15 @@ fn surrounding_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>
         ("around_alpha", Image, None, None, false, true, none),
         ("around_ground", Sky, Some(sand), None, false, false, none),
         (
+            "around_shade",
+            Image,
+            Some(meadow),
+            None,
+            false,
+            false,
+            none,
+        ),
+        (
             "around_occluded",
             Image,
             Some(meadow),
@@ -1700,6 +1709,7 @@ fn surrounding_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>
             DebugView::MipLevel,
         ),
     ] {
+        let shade = occluded || name == "around_shade";
         out.quality = quality;
         out.occlusion = occluded.then(|| AmbientOcclusionSettings {
             radius: 1.0,
@@ -1724,11 +1734,15 @@ fn surrounding_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>
                 surroundings,
                 ..Environment::default()
             });
-            let _ = c.spawn_light(Light::Directional(DirectionalLight {
+            // In the shade there is nothing but the light from around.
+            let light = c.spawn_light(Light::Directional(DirectionalLight {
                 illuminance: if around == Image { 30_000.0 } else { 100_000.0 },
                 shadows: around != Nothing,
                 ..DirectionalLight::default()
             }));
+            if shade {
+                c.despawn_light(light);
+            }
             let exposure = if around == Image { 13.5 } else { 15.0 };
             let _ = c.spawn_camera(Camera {
                 debug_view,
@@ -2259,6 +2273,7 @@ fn run(options: &Options) -> Res<()> {
     sprite_scenes(&adapter, &pool, &mut out)?;
     alpha_scenes(&adapter, &pool, &mut out)?;
     shadow_scenes(&adapter, &pool, &mut out)?;
+    out.size = options.size;
     surrounding_scenes(&adapter, &pool, &mut out)?;
     if out.only.is_none() {
         probe(&adapter, &pool, &out)?;
