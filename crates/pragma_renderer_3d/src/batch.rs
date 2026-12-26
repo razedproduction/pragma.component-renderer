@@ -43,14 +43,21 @@ pub(crate) struct Batch {
     pub wire: Option<BindGroup>,
 }
 
+impl Key {
+    /// As [`Batch::casts`].
+    pub(crate) const fn casts(&self) -> Option<bool> {
+        match self.cut {
+            Cut::Blend { .. } => None,
+            _ if self.shadows.casts => Some(self.shadows.still),
+            _ => None,
+        }
+    }
+}
+
 impl Batch {
     /// Whether it is in shadow maps, and then whether it stays as it is.
     pub(crate) const fn casts(&self) -> Option<bool> {
-        match self.key.cut {
-            Cut::Blend { .. } => None,
-            _ if self.key.shadows.casts => Some(self.key.shadows.still),
-            _ => None,
-        }
+        self.key.casts()
     }
 
     pub(crate) const fn skinned(&self) -> bool {

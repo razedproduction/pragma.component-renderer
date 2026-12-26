@@ -15,7 +15,7 @@ import pragma.scene3d;
 // Lit where the reference is at least as near to the light as what is stored.
 [[vk::binding(7, 1)]] SamplerComparisonState shadow_sampler;
 
-// `ViewTable` in `shadows.rs` writes the tables: a head, four rows for each of four cascades, and ten for
+// `Shadows::write_table` writes the tables: a head, four rows for each of four cascades, and ten for
 // each lamp.
 static const uint LAMPS = 17u;
 static const uint LAMP_ROWS = 10u;
@@ -89,13 +89,17 @@ public float sun_shadow_at(float3 position, float3 normal, float3 to_sun, out ui
         float4 y = table_row(row + 1u);
         float2 at = float2(dot(x, p), dot(y, p));
         float edge = max(abs(at.x), abs(at.y));
-        if (edge < 1.0)
+        float4 z = table_row(row + 2u);
+        float depth = dot(z, p);
+        // What is behind the volume of the cascade is not in it, however near to its middle.
+        if (edge < 1.0 && depth > 0.0)
         {
             cascade = min(cascade, c);
-            float depth = dot(table_row(row + 2u), p);
             float part = tile_light(rect, float2(at.x, -at.y) * 0.5 + 0.5, depth, head.y);
+            // How far it is to the end, as a part of half the width of the cascade.
+            float rest = min(1.0 - edge, depth * sqrt(dot(x.xyz, x.xyz) / dot(z.xyz, z.xyz)));
             // The next cascade takes over in the last tenth, and nothing after the last one.
-            float share = left * saturate((1.0 - edge) * 10.0);
+            float share = left * saturate(rest * 10.0);
             light += part * share;
             left -= share;
             if (left <= 0.001)
@@ -136,7 +140,7 @@ public float lamp_shadow(uint number, float3 position, float3 normal, float3 to_
     float2 at = q.xy;
     if (place.w < 0.0)
     {
-        // As `FACES` in `shadows.rs`.
+        // As `face` in `shadow_fit.rs`.
         float3 a = abs(q);
         if (a.z >= a.x && a.z >= a.y)
         {
@@ -162,6 +166,11 @@ public float lamp_shadow(uint number, float3 position, float3 normal, float3 to_
         return 1.0;
     }
     at *= y.w / ahead;
+    // A spot light has no more than one tile, and no light beside it.
+    if (max(abs(at.x), abs(at.y)) > 1.0)
+    {
+        return 1.0;
+    }
     float light = tile_light(table_row(row + 4u + face), float2(at.x, -at.y) * 0.5 + 0.5, x.w / ahead,
         head.y);
     return lerp(1.0, light, abs(place.w));

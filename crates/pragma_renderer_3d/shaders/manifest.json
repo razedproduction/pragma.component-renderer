@@ -105,7 +105,7 @@
     {
       "name": "pragma::shadows",
       "path": "pragma/shadows.slang",
-      "sha256": "256c4de3027077bea369b8a8c4a6de9504b2faae5d8f48bd01f29ec76806423e"
+      "sha256": "d65f871619fdafb5e6f2f5d7d9490c831405ba769eaf670cfc96c0e8d47f83de"
     },
     {
       "name": "pragma::sky",
@@ -1082,7 +1082,7 @@
         "fragment shadow_light"
       ],
       "file": "compiled/pragma.lit-SHADOWS_1.spv",
-      "sha256": "a595f09bbc2335b0b0df6bbd706978421feaa1fd6447a4ceca1416c1f7c6f479"
+      "sha256": "6a1fb11513dda023d0bf724d075d8b6e6c885a15185ee2b7ab8d71e6607195fe"
     },
     {
       "root": "pragma::lit",
@@ -1114,7 +1114,7 @@
         "fragment shadow_light"
       ],
       "file": "compiled/pragma.lit-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "eb5c2cb7193241e6a69d298db96eed37c3c5658db097b2b2a25269480c8f5f87"
+      "sha256": "02226dcb90298e5a9f7fc10a3794e22892948665beb11d66cf35eb1cd67ceccf"
     },
     {
       "root": "pragma::lit",
@@ -1145,7 +1145,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-FADE_1-SHADOWS_1.spv",
-      "sha256": "2b12abd9019e9da065d398961a76b958c6a446ce770808de12b19f66ceaec93e"
+      "sha256": "afa080a5734d5c3cf8d8de8fe89d238d9cdc3daaad965ce099e1fc1f7ce739cf"
     },
     {
       "root": "pragma::lit",
@@ -1177,7 +1177,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-FADE_1-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "878ba48657ccb3e10e7e4ac8f6dc84171879720f62ab8ddb5f1f11c21594d200"
+      "sha256": "d079bf09076c389e75dfaa9bf400761ed17de1938d12f49f5a7ca8b3d8ee0ea3"
     },
     {
       "root": "pragma::lit",
@@ -1210,7 +1210,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit-ALPHA_1-SHADOWS_1.spv",
-      "sha256": "3ac21ca6c501387a9c8b03fae05aa3c641a686d570a9efe7e664e42fde1dbdd6"
+      "sha256": "c2bf3b2297c8da414386f83b8d240b3ace4be0ff8389638362c433f32fd6bd01"
     },
     {
       "root": "pragma::lit",
@@ -1244,7 +1244,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit-ALPHA_1-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "7e1d38a9f74c06bad064750bc8852871ae03d4c428c661e9ee4f38b1e731506c"
+      "sha256": "3b4464dd943ede13f6029b62502a87bf9461463526817a36e8a62b91369f1ff4"
     },
     {
       "root": "pragma::lit_maps",
@@ -1276,7 +1276,7 @@
         "fragment normals"
       ],
       "file": "compiled/pragma.lit_maps-SHADOWS_1.spv",
-      "sha256": "68dc5782ee2ba464506ffaf8612d2f3a8d1a82122185f1a2d5623d71404fa363"
+      "sha256": "e6b99ae8763d027237a2698007ba820bcd8d5e542b9a5d27cf55b82fd4b17f7f"
     },
     {
       "root": "pragma::lit_maps",
@@ -1309,7 +1309,7 @@
         "fragment normals"
       ],
       "file": "compiled/pragma.lit_maps-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "6e9b68bda7be002399a3e97087644947f68c8267f703bf4adc4927539211fef8"
+      "sha256": "b50f3d7fbc88438ea14e9ef617c19b4c3be9a4e21f895b1cbf1645d1e439905c"
     },
     {
       "root": "pragma::lit_maps",
@@ -1341,7 +1341,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1-SHADOWS_1.spv",
-      "sha256": "9a236c1844b832a875e7eaf8c27f8d5917b2a00f3bc010d7ea4aa83ccfeaf377"
+      "sha256": "a45a3fa4df501d3bf9fcf2e1b2b23d772baea3066d4b1190e0d1c3fb680b3c34"
     },
     {
       "root": "pragma::lit_maps",
@@ -1374,7 +1374,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "cf9462c25280b0e01a0ac22cd8966df1c59c0a5fdebeb1c7682fc83b55d3c749"
+      "sha256": "c3841a9de07cb3169aedd2bce782c946ff2b651db864f0a687fafa4269618d58"
     },
     {
       "root": "pragma::lit_maps",
@@ -1408,7 +1408,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit_maps-ALPHA_1-SHADOWS_1.spv",
-      "sha256": "1cdf485a8d5dfcc23bc0b3f7b7f54f5308ee92504c658c8d0db8e3e36429192b"
+      "sha256": "0ffb6ef9ff6564fe6c8704d356ae2dac033fd4b75cf877033231205b7a8cab6b"
     },
     {
       "root": "pragma::lit_maps",
@@ -1443,7 +1443,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit_maps-ALPHA_1-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "98da16371509be0d286995b0e37a63c6e0dd8b8afcf42ca1776d44b6e49d3595"
+      "sha256": "4682d9fe530dd1cf941814c6b0864de870cdcfdb742e27c9998ab15685e43bac"
     }
   ]
 }

@@ -561,7 +561,7 @@ impl Scene3d {
         };
         entry.posed = false;
         let instance = &entry.instance;
-        let (Some((_, batch)), Some(listed), Some(mesh)) = (
+        let (Some((key, batch)), Some(listed), Some(mesh)) = (
             entry.batch,
             entry.draw.listed(),
             cx.assets().mesh(instance.mesh),
@@ -592,7 +592,10 @@ impl Scene3d {
         if std::mem::replace(&mut entry.mesh, mesh.revision) != mesh.revision {
             visible.renew(listed.slot);
         }
-        if let Err(error) = visible.put(cx, id, listed.cell, &item) {
+        let put = visible.put(cx, id, listed.cell, &item);
+        let casts = key.casts();
+        visible.set_casts(listed.slot, casts.is_some());
+        if let Err(error) = put {
             entry.state = State::Refused;
             self.draws.refusal.get_or_insert(error);
             self.put_aside(cx, visible, id);

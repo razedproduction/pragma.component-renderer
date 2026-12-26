@@ -1,0 +1,991 @@
+//! Shadows (DECISIONS.md #170, #171): where a ray from the surface to the light says, for the sun and for
+//! lamps, near and far from the origin; the same with a cache as without; within their budget; and the
+//! same again after a lost device. On every GPU adapter there is; what needs no picture also on the null
+//! backend.
+// Test helpers outside `#[test]` functions may panic on a broken setup.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation
+)]
+
+#[path = "../../pragma_renderer_core/tests/support/gpu.rs"]
+mod gpu;
+
+use pragma_renderer::core::{
+    AlphaMode, FrameInput, FrameReport, LargeTransform, LinearRgba, MaterialDesc, MaterialId,
+    MeshData, MeshId, RenderFeature, RenderLayers, RenderSettings, RenderTarget, Renderer,
+    RendererDescriptor, SceneCommands, ShadowCounts, SpatialFrame, SurfaceDesc, SurfaceId,
+    Tonemapping, ViewIndex,
+};
+use pragma_renderer::d3::{
+    Background, Camera, DirectionalLight, Environment, Exposure, Light, LightId, MeshInstance,
+    MeshInstanceId, PointLight, Projection, Scene3d, Scene3dCommands, ShadowSettings, Sky,
+    SpotLight, VisibleObjects,
+};
+use pragma_renderer::pragma_math::{DQuat, DVec3, Quat, Vec3};
+use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+use pragma_renderer::pragma_rhi::{self as rhi, Adapter, Backend, Instance, InstanceDescriptor};
+
+const SIZE: u32 = 160;
+const FOV: f32 = 1.0;
+
+fn adapters() -> Vec<Adapter> {
+    let mut adapters = gpu::gpu_adapters();
+    adapters.extend(Instance::new(&InstanceDescriptor::null()).adapters());
+    adapters
+}
+
+/// Enough for everything in the first frame.
+fn at_once() -> ShadowSettings {
+    ShadowSettings {
+        max_views_per_frame: 1000,
+        sun_distance: 20.0,
+        ..ShadowSettings::default()
+    }
+}
+
+struct Stage {
+    renderer: Renderer,
+    surface: SurfaceId,
+    pool: ThreadPool,
+    input: FrameInput,
+    draws: bool,
+    cube: MeshId,
+    white: MaterialId,
+}
+
+impl Stage {
+    fn new(adapter: &Adapter, workers: usize, shadows: ShadowSettings) -> Self {
+        let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene3d::new())];
+        let desc = RendererDescriptor::default();
+        let mut renderer = Renderer::new(adapter, &desc, features).unwrap();
+        let surface = renderer
+            .add_offscreen_surface(&SurfaceDesc {
+                width: SIZE,
+                height: SIZE,
+                ..SurfaceDesc::default()
+            })
+            .unwrap();
+        let mut commands = renderer.commands();
+        let cube = commands.add_mesh(MeshData::cube(1.0).unwrap());
+        let white = commands.add_material(MaterialDesc {
+            roughness: 1.0,
+            ..MaterialDesc::default()
+        });
+        let dark = LinearRgba::BLACK;
+        commands.set_environment(Environment {
+            sky: Sky {
+                zenith: dark,
+                horizon: dark,
+                ground: dark,
+            },
+            fog: None,
+        });
+        renderer.apply(commands).unwrap();
+        let mut stage = Self {
+            renderer,
+            surface,
+            pool: ThreadPool::new(PoolConfig::default().with_workers(workers)).unwrap(),
+            input: FrameInput::fixed(0, 1.0 / 60.0),
+            draws: adapter.info().backend != Backend::Null,
+            cube,
+            white,
+        };
+        stage.set(shadows);
+        stage
+    }
+
+    fn set(&mut self, shadows: ShadowSettings) {
+        let mut settings = RenderSettings::default();
+        settings.set(shadows);
+        self.renderer.apply_settings(settings).unwrap();
+    }
+
+    fn apply<T>(&mut self, fill: impl FnOnce(&mut SceneCommands) -> T) -> T {
+        let mut commands = self.renderer.commands();
+        let out = fill(&mut commands);
+        self.renderer.apply(commands).unwrap();
+        out
+    }
+
+    fn frame(&mut self) -> FrameReport {
+        let report = self.renderer.render(&self.pool, &self.input).unwrap();
+        self.input = self.input.next(1.0 / 60.0);
+        assert!(report.quarantined.is_empty(), "{:?}", report.quarantined);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        report
+    }
+
+    fn counts(&mut self) -> ShadowCounts {
+        self.frame().counters.shadows
+    }
+
+    /// The light of the next frame; nothing where nothing is drawn.
+    fn image(&mut self) -> Vec<f32> {
+        self.renderer.capture(ViewIndex(0)).unwrap();
+        for _ in 0..8 {
+            let _ = self.frame();
+            if let Some(image) = self.renderer.poll_capture() {
+                let pixels = image.unwrap().pixels;
+                let green = |t: &[u8]| half([t[2], t[3]]);
+                return pixels.chunks(8).map(green).collect();
+            }
+        }
+        assert!(!self.draws, "no image");
+        Vec::new()
+    }
+
+    fn camera(&self, position: DVec3, rotation: Quat) -> Camera {
+        Camera {
+            position,
+            rotation,
+            projection: Projection::Perspective {
+                fov_y: FOV,
+                near: 0.1,
+            },
+            exposure: Exposure::Linear(1.0),
+            tonemapping: Tonemapping::None,
+            background: Background::Color(LinearRgba::BLACK),
+            ..Camera::new(RenderTarget::Surface(self.surface))
+        }
+    }
+
+    fn spawn(&mut self, of: &Block) -> MeshInstanceId {
+        let instance = self.instance(of);
+        self.apply(|c| c.spawn_mesh(instance))
+    }
+
+    fn instance(&self, of: &Block) -> MeshInstance {
+        MeshInstance::new(self.cube, self.white, of.transform())
+    }
+}
+
+fn half(bits: [u8; 2]) -> f32 {
+    let bits = u32::from(u16::from_le_bytes(bits));
+    let (exponent, mantissa) = (bits >> 10 & 31, bits & 1023);
+    assert!(exponent < 31 && bits >> 15 == 0, "not a finite light");
+    match exponent {
+        0 => mantissa as f32 / 1024.0 / 16384.0,
+        _ => (1.0 + mantissa as f32 / 1024.0) * 2f32.powi(exponent as i32 - 15),
+    }
+}
+
+/// A box in the world.
+#[derive(Clone, Copy)]
+struct Block {
+    centre: DVec3,
+    turn: Quat,
+    size: Vec3,
+}
+
+const fn block(centre: [f64; 3], size: [f32; 3]) -> Block {
+    Block {
+        centre: DVec3::from_array(centre),
+        turn: Quat::IDENTITY,
+        size: Vec3::from_array(size),
+    }
+}
+
+impl Block {
+    fn transform(&self) -> LargeTransform {
+        LargeTransform::new(self.centre, self.turn, self.size)
+    }
+
+    fn turned(self, angle: f32) -> Self {
+        let turn = Quat::from_rotation_y(angle) * Quat::from_rotation_x(angle * 0.7);
+        Self { turn, ..self }
+    }
+
+    fn moved(self, by: DVec3) -> Self {
+        let centre = self.centre + by;
+        Self { centre, ..self }
+    }
+
+    fn holds(&self, point: DVec3) -> bool {
+        let at = self.turn.as_dquat().conjugate() * (point - self.centre);
+        let half = self.size.as_dvec3() * 0.5;
+        at.x.abs() < half.x && at.y.abs() < half.y && at.z.abs() < half.z
+    }
+
+    /// Where a ray enters it, and the normal there.
+    fn hit(&self, from: DVec3, along: DVec3) -> Option<(f64, DVec3)> {
+        let back = self.turn.as_dquat().conjugate();
+        let (from, along) = (back * (from - self.centre), back * along);
+        let half = self.size.as_dvec3() * 0.5;
+        let (mut enter, mut leave, mut normal) = (0.0, f64::INFINITY, DVec3::ZERO);
+        for unit in [DVec3::X, DVec3::Y, DVec3::Z] {
+            let (p, d, h) = (from.dot(unit), along.dot(unit), half.dot(unit));
+            let (a, b) = ((-h - p) / d, (h - p) / d);
+            if a.min(b) > enter {
+                enter = a.min(b);
+                normal = unit * -d.signum();
+            }
+            leave = a.max(b).min(leave);
+        }
+        (enter > 0.0 && enter < leave).then(|| (enter, self.turn.as_dquat() * normal))
+    }
+}
+
+fn first(blocks: &[Block], from: DVec3, along: DVec3) -> Option<(f64, DVec3)> {
+    let hits = blocks.iter().filter_map(|block| block.hit(from, along));
+    hits.min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// A floor with things on and over it.
+fn yard() -> Vec<Block> {
+    vec![
+        block([0.0, -0.5, 0.0], [60.0, 1.0, 60.0]),
+        block([-1.6, 0.5, 0.0], [1.0, 1.0, 1.0]).turned(0.5),
+        block([1.4, 1.2, -1.0], [0.8, 0.8, 0.8]).turned(1.1),
+        block([0.2, 1.0, 1.4], [0.3, 2.0, 0.3]),
+        block([0.0, 2.2, -2.5], [3.0, 0.2, 0.6]),
+    ]
+}
+
+/// From where the light comes at a point, in the shadow maps of which this is a texel wide.
+enum Source {
+    Sun(DVec3),
+    Lamp(DVec3),
+}
+
+impl Source {
+    /// Whether it lights `point`.
+    fn lights(&self, blocks: &[Block], point: DVec3) -> bool {
+        let (towards, far) = match self {
+            Self::Sun(direction) => (-*direction, f64::INFINITY),
+            Self::Lamp(at) => (*at - point, 1.0),
+        };
+        // Nor is there light inside of things.
+        !blocks.iter().any(|block| block.holds(point))
+            && first(blocks, point, towards).is_none_or(|(at, _)| at > far)
+    }
+
+    fn spread(&self, point: DVec3) -> f64 {
+        match self {
+            Self::Sun(_) => 1.0,
+            Self::Lamp(at) => (*at - point).length(),
+        }
+    }
+
+    fn towards(&self, point: DVec3) -> DVec3 {
+        match self {
+            Self::Sun(direction) => -*direction,
+            Self::Lamp(at) => (*at - point).normalize_or(DVec3::Y),
+        }
+    }
+}
+
+/// Compares what is left of the light in a picture with rays, everywhere but near where a shadow ends;
+/// `texel` is what the filter reaches, for a lamp in 1 m. How many pixels were in the light and in the shadow.
+fn compare(
+    lit: &[f32],
+    shadowed: &[f32],
+    camera: &Camera,
+    blocks: &[Block],
+    source: &Source,
+    texel: f64,
+    what: &str,
+) -> [usize; 2] {
+    let mut seen = [0, 0];
+    let turn = camera.rotation.as_dquat();
+    let scale = f64::from((FOV * 0.5).tan());
+    // Not all of them: rays take long in a debug build.
+    for y in (0..SIZE).step_by(3) {
+        for x in (y % 2..SIZE).step_by(3) {
+            let at = |i: u32| (f64::from(i) + 0.5) / f64::from(SIZE) * 2.0 - 1.0;
+            let along = turn * DVec3::new(at(x) * scale, -at(y) * scale, -1.0);
+            let Some((t, normal)) = first(blocks, camera.position, along) else {
+                continue;
+            };
+            let point = camera.position + along * t + normal * 1.0e-4;
+            // Some texels of the map, the longer the flatter the light.
+            let slant = normal.dot(source.towards(point)).max(0.2);
+            let edge = 0.02 + texel / slant * source.spread(point);
+            let full = lit[(y * SIZE + x) as usize];
+            // Too flat, or too far for any light.
+            if normal.dot(source.towards(point)) < 0.2 || full < 1.0e-4 {
+                continue;
+            }
+            let side = if normal.y.abs() < 0.9 {
+                DVec3::Y
+            } else {
+                DVec3::X
+            };
+            let side = normal.cross(side).normalize_or(DVec3::Y);
+            let up = normal.cross(side);
+            let near = |a: f64, b: f64| source.lights(blocks, point + side * a + up * b);
+            let clear = near(0.0, 0.0);
+            // Also what is thinner than the filter.
+            let same = (0..48).all(|i| {
+                let angle = f64::from(i % 16) * std::f64::consts::FRAC_PI_8;
+                let reach = edge * f64::from(i / 16 + 1) / 3.0;
+                near(reach * angle.cos(), reach * angle.sin()) == clear
+            });
+            if !same {
+                continue;
+            }
+            let part = shadowed[(y * SIZE + x) as usize] / full;
+            let expected = if clear { 1.0 } else { 0.0 };
+            assert!(
+                (part - expected).abs() < 0.02,
+                "{what} at {x} {y}, {point:?} with {normal:?}: {part} of the light instead of {expected}"
+            );
+            seen[usize::from(!clear)] += 1;
+        }
+    }
+    seen
+}
+
+fn sun(direction: Vec3, shadows: bool) -> Light {
+    Light::Directional(DirectionalLight {
+        direction,
+        illuminance: 3.0,
+        shadows,
+        ..DirectionalLight::default()
+    })
+}
+
+fn bulb(position: DVec3) -> PointLight {
+    PointLight {
+        position,
+        lumens: 400.0,
+        range: 30.0,
+        shadows: Some(1.0),
+        ..PointLight::default()
+    }
+}
+
+fn beam(position: DVec3, to: DVec3, angle: f32) -> SpotLight {
+    SpotLight {
+        position,
+        direction: (to - position).as_vec3(),
+        lumens: 400.0,
+        range: 30.0,
+        inner_angle: angle,
+        outer_angle: angle,
+        shadows: Some(1.0),
+        ..SpotLight::default()
+    }
+}
+
+fn without(light: Light) -> Light {
+    match light {
+        Light::Directional(light) => Light::Directional(DirectionalLight {
+            shadows: false,
+            ..light
+        }),
+        Light::Point(light) => Light::Point(PointLight {
+            shadows: None,
+            ..light
+        }),
+        Light::Spot(light) => Light::Spot(SpotLight {
+            shadows: None,
+            ..light
+        }),
+        other => other,
+    }
+}
+
+fn looking(from: DVec3, to: DVec3) -> Quat {
+    Quat::look_to_rh((to - from).as_vec3(), Vec3::Y).conjugate()
+}
+
+/// Shadows lie where rays say, on every side of things and from every kind of light, also when the
+/// scene is far from the origin.
+#[test]
+fn shadows_are_where_no_light_arrives() {
+    let slanted = Vec3::new(-0.5, -1.0, -0.35).normalize_or(Vec3::NEG_Y);
+    let low = Vec3::new(0.9, -0.45, 0.3).normalize_or(Vec3::NEG_Y);
+    for adapter in adapters() {
+        for place in [DVec3::ZERO, DVec3::new(3.0e6, 40.0, -1.0e6)] {
+            let mut stage = Stage::new(&adapter, 2, at_once());
+            let blocks: Vec<Block> = yard().iter().map(|b| b.moved(place)).collect();
+            for block in &blocks {
+                let _ = stage.spawn(block);
+            }
+            let from = place + DVec3::new(2.5, 4.5, 6.0);
+            let from_behind = place + DVec3::new(-4.0, 3.0, -6.0);
+            let views = [from, from_behind].map(|from| (from, looking(from, place)));
+            let camera = stage.camera(views[0].0, views[0].1);
+            let camera_id = stage.apply(|c| c.spawn_camera(camera));
+            let lamp = place + DVec3::new(0.4, 3.5, 0.3);
+            // Between things, so that each of the six sides has some.
+            let among = place + DVec3::new(-0.1, 0.9, -0.6);
+            let cases = [
+                (sun(slanted, true), Source::Sun(slanted.as_dvec3()), 0.09),
+                (sun(low, true), Source::Sun(low.as_dvec3()), 0.09),
+                (sun(Vec3::NEG_Y, true), Source::Sun(DVec3::NEG_Y), 0.09),
+                (Light::Point(bulb(lamp)), Source::Lamp(lamp), 0.035),
+                (Light::Point(bulb(among)), Source::Lamp(among), 0.035),
+                (
+                    Light::Spot(beam(lamp, place, 0.8)),
+                    Source::Lamp(lamp),
+                    0.035,
+                ),
+                (
+                    Light::Spot(beam(lamp, place, 1.3)),
+                    Source::Lamp(lamp),
+                    0.035,
+                ),
+            ];
+            let light = stage.apply(|c| c.spawn_light(cases[0].0));
+            for (i, (of, source, texel)) in cases.iter().enumerate() {
+                for (position, rotation) in views {
+                    let camera = Camera {
+                        position,
+                        rotation,
+                        ..camera
+                    };
+                    stage.apply(|c| {
+                        c.update_camera(camera_id, camera);
+                        c.update_light(light, without(*of));
+                    });
+                    let lit = stage.image();
+                    stage.apply(|c| c.update_light(light, *of));
+                    let shadowed = stage.image();
+                    let counts = stage.counts();
+                    assert!(counts.views > 0 && counts.postponed == 0, "{counts:?}");
+                    if stage.draws {
+                        let seen = compare(
+                            &lit,
+                            &shadowed,
+                            &camera,
+                            &blocks,
+                            source,
+                            *texel,
+                            &format!("case {i}"),
+                        );
+                        assert!(seen[0] > 100 && seen[1] > 10, "case {i}: {seen:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A camera without a perspective has one cascade, with the same shadows.
+#[test]
+fn the_sun_in_a_flat_view() {
+    for adapter in adapters() {
+        let mut stage = Stage::new(&adapter, 1, at_once());
+        let _ = stage.spawn(&block([0.0, -0.5, 0.0], [40.0, 1.0, 40.0]));
+        let _ = stage.spawn(&block([0.0, 3.0, 0.0], [2.0, 0.1, 2.0]));
+        // 45 degrees: the shadow of what is 3 m up is 3 m beside it.
+        let light = sun(Vec3::new(1.0, -1.0, 0.0), true);
+        let _ = stage.apply(|c| c.spawn_light(light));
+        let camera = Camera {
+            projection: Projection::Orthographic {
+                height: 12.0,
+                near: 0.1,
+                far: 50.0,
+            },
+            ..stage.camera(
+                DVec3::new(0.0, 10.0, 0.0),
+                Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+            )
+        };
+        let _ = stage.apply(|c| c.spawn_camera(camera));
+        let image = stage.image();
+        assert_eq!(stage.counts().views, 1);
+        if stage.draws {
+            // In metres to the right of the middle.
+            let at = |x: f32| {
+                image[(SIZE / 2 * SIZE + ((x / 12.0 + 0.5) * SIZE as f32) as u32) as usize]
+            };
+            let open = at(-4.0);
+            assert!(open > 0.1);
+            for (x, part) in [(1.7, 1.0), (2.3, 0.0), (3.0, 0.0), (3.8, 0.0), (4.3, 1.0)] {
+                assert!((at(x) / open - part).abs() < 0.02, "{x}: {}", at(x) / open);
+            }
+        }
+    }
+}
+
+/// Things that say so cast none, or have none fall on them; and what lets light through casts none.
+#[test]
+fn who_casts_and_who_receives() {
+    for adapter in adapters() {
+        let mut stage = Stage::new(&adapter, 1, at_once());
+        let floor = block([0.0, -0.5, 0.0], [20.0, 1.0, 20.0]);
+        let lid = block([0.0, 1.0, 0.0], [2.0, 0.1, 2.0]);
+        let floor_id = stage.spawn(&floor);
+        let lid_id = stage.spawn(&lid);
+        let (floor, lid) = (stage.instance(&floor), stage.instance(&lid));
+        let _ = stage.apply(|c| c.spawn_light(sun(Vec3::new(1.0, -1.0, 0.0), true)));
+        // At the middle of the shadow, past the lid.
+        let from = DVec3::new(3.0, 2.0, 0.0);
+        let camera = stage.camera(from, looking(from, DVec3::X));
+        let camera_id = stage.apply(|c| c.spawn_camera(camera));
+        let glass = stage.apply(|c| {
+            c.add_material(MaterialDesc {
+                alpha: AlphaMode::Blend,
+                ..MaterialDesc::default()
+            })
+        });
+        let middle = (SIZE / 2 * SIZE + SIZE / 2) as usize;
+        let check = |stage: &mut Stage, floor, lid, dark: bool, casts: bool| {
+            stage.apply(|c| {
+                c.update_mesh(floor_id, floor);
+                c.update_mesh(lid_id, lid);
+            });
+            let image = stage.image();
+            let visible = stage.renderer.frame_data::<VisibleObjects>().unwrap();
+            assert_eq!(visible.casts(lid_id), casts);
+            if stage.draws {
+                assert_eq!(image[middle] < 0.01, dark, "{}", image[middle]);
+            }
+        };
+        check(&mut stage, floor, lid, true, true);
+        let no_cast = MeshInstance {
+            cast_shadows: false,
+            ..lid
+        };
+        check(&mut stage, floor, no_cast, false, false);
+        let no_receive = MeshInstance {
+            receive_shadows: false,
+            ..floor
+        };
+        check(&mut stage, no_receive, lid, false, true);
+        let clear = MeshInstance {
+            material: glass,
+            ..lid
+        };
+        check(&mut stage, floor, clear, false, false);
+        let other = MeshInstance {
+            layers: RenderLayers::layer(3),
+            ..lid
+        };
+        stage.apply(|c| {
+            let layers = RenderLayers::layer(0);
+            c.update_camera(camera_id, Camera { layers, ..camera });
+        });
+        check(&mut stage, floor, other, false, false);
+        let hidden = MeshInstance {
+            visible: false,
+            ..lid
+        };
+        check(&mut stage, floor, hidden, false, false);
+        check(&mut stage, floor, lid, true, true);
+    }
+}
+
+/// A scene with something that moves around among things that do not.
+struct Fair {
+    stage: Stage,
+    rider: MeshInstanceId,
+    lights: Vec<LightId>,
+}
+
+impl Fair {
+    fn new(adapter: &Adapter, workers: usize, settings: ShadowSettings, is_static: bool) -> Self {
+        let mut stage = Stage::new(adapter, workers, settings);
+        for block in yard() {
+            let instance = MeshInstance {
+                is_static,
+                ..stage.instance(&block)
+            };
+            let _ = stage.apply(|c| c.spawn_mesh(instance));
+        }
+        let rider = stage.spawn(&ride(0));
+        let from = DVec3::new(2.5, 4.5, 6.0);
+        let camera = stage.camera(from, looking(from, DVec3::ZERO));
+        let lights = stage.apply(|c| {
+            let _ = c.spawn_camera(camera);
+            vec![
+                c.spawn_light(sun(Vec3::new(-0.5, -1.0, -0.35), true)),
+                c.spawn_light(Light::Point(bulb(DVec3::new(0.4, 3.5, 0.3)))),
+                c.spawn_light(Light::Spot(beam(
+                    DVec3::new(-3.0, 4.0, 2.0),
+                    DVec3::ZERO,
+                    0.5,
+                ))),
+            ]
+        });
+        Self {
+            stage,
+            rider,
+            lights,
+        }
+    }
+
+    fn step(&mut self, t: u32) {
+        let rider = self.rider;
+        self.stage
+            .apply(|c| c.set_mesh_transform(rider, ride(t).transform()));
+    }
+}
+
+fn ride(t: u32) -> Block {
+    let angle = f64::from(t) * 0.35;
+    let at = [angle.cos() * 1.3, 1.6, angle.sin() * 1.3];
+    block(at, [0.4, 0.4, 0.4]).turned(angle as f32)
+}
+
+/// What does not move is drawn once and then taken from the cache; the pictures are the same.
+#[test]
+fn the_cache_of_what_does_not_move_changes_no_picture() {
+    for adapter in adapters() {
+        let mut plain = Fair::new(&adapter, 1, at_once(), false);
+        let mut cached = Fair::new(&adapter, 1, at_once(), true);
+        let mut from_cache = 0;
+        for t in 1..8 {
+            plain.step(t);
+            cached.step(t);
+            let (a, b) = (plain.stage.image(), cached.stage.image());
+            assert!(a == b, "step {t}");
+            plain.step(t + 100);
+            cached.step(t + 100);
+            let (a, b) = (plain.stage.counts(), cached.stage.counts());
+            assert_eq!((a.cached, a.cache_draws, a.drawn), (0, 0, b.drawn));
+            assert!(b.drawn > 0 && b.cached <= b.drawn);
+            if t > 2 {
+                assert!(b.instances < a.instances || a.drawn == 0, "{a:?} {b:?}");
+            }
+            from_cache += b.cached;
+        }
+        assert!(from_cache > 10, "{from_cache}");
+        // Nothing moves, nothing is drawn; the picture stays.
+        let still = cached.stage.image();
+        let counts = cached.stage.counts();
+        assert_eq!((counts.drawn, counts.draws, counts.postponed), (0, 0, 0));
+        assert!(counts.views > 3 && counts.lights == 2, "{counts:?}");
+        assert!(still == cached.stage.image());
+        // One of those that said they would not moves after all.
+        let moved = block([0.0, 1.0, 3.0], [0.5, 2.0, 0.5]);
+        for fair in [&mut plain, &mut cached] {
+            let instance = MeshInstance {
+                is_static: true,
+                ..fair.stage.instance(&moved)
+            };
+            let id = fair.stage.apply(|c| c.spawn_mesh(instance));
+            let _ = fair.stage.frame();
+            let there = moved.moved(DVec3::X).transform();
+            fair.stage.apply(|c| c.set_mesh_transform(id, there));
+        }
+        plain.step(20);
+        cached.step(20);
+        assert!(plain.stage.image() == cached.stage.image());
+    }
+}
+
+/// The same picture whatever the number of workers, in the same order of draws, and after a lost device.
+#[test]
+fn shadows_repeat() {
+    for adapter in adapters() {
+        let run = |workers: usize, lost: bool| {
+            let settings = ShadowSettings {
+                max_views_per_frame: 5,
+                sun_distance: 30.0,
+                ..ShadowSettings::default()
+            };
+            let mut fair = Fair::new(&adapter, workers, settings, true);
+            let mut hashes = Vec::new();
+            for t in 0..12 {
+                fair.step(t);
+                if lost && t == 6 {
+                    let stage = &mut fair.stage;
+                    stage.renderer.simulate_device_loss();
+                    let lost = stage.renderer.render(&stage.pool, &stage.input);
+                    assert!(lost.unwrap_err().is_device_lost());
+                    stage.renderer.recover(&adapter).unwrap();
+                }
+                hashes.push(fair.stage.frame().capture_hash);
+            }
+            for _ in 0..40 {
+                let _ = fair.stage.frame();
+            }
+            assert_eq!(fair.stage.counts().postponed, 0);
+            (hashes, fair.stage.image())
+        };
+        let first = run(1, false);
+        assert!(first == run(3, false));
+        assert!(first == run(4, false));
+        assert!(first.1 == run(2, true).1, "after a lost device");
+    }
+}
+
+/// A frame draws no more than it may, the rest follows, and nothing is drawn when all is done.
+#[test]
+fn a_frame_keeps_to_its_budget() {
+    for adapter in adapters() {
+        let settings = ShadowSettings {
+            max_views_per_frame: 6,
+            sun_distance: 30.0,
+            ..ShadowSettings::default()
+        };
+        let mut stage = Stage::new(&adapter, 1, settings);
+        for block in yard() {
+            let _ = stage.spawn(&block);
+        }
+        let from = DVec3::new(0.0, 6.0, 12.0);
+        let camera = stage.camera(from, looking(from, DVec3::ZERO));
+        // More than have a number.
+        let lights: Vec<LightId> = stage.apply(|c| {
+            let _ = c.spawn_camera(camera);
+            let _ = c.spawn_light(sun(Vec3::new(-0.5, -1.0, -0.35), true));
+            (0..80)
+                .map(|i| {
+                    let at = DVec3::new(f64::from(i % 10) - 4.5, 1.7, f64::from(i / 10) - 4.0);
+                    c.spawn_light(Light::Point(PointLight {
+                        range: 2.5,
+                        ..bulb(at)
+                    }))
+                })
+                .collect()
+        });
+        let mut frames = 0;
+        loop {
+            let counts = stage.counts();
+            assert!(counts.drawn <= 6, "{counts:?}");
+            assert!(counts.lights <= 64);
+            frames += 1;
+            assert!(frames < 300, "never done: {counts:?}");
+            if counts.drawn == 0 && counts.postponed == 0 {
+                // Those without a number.
+                assert_eq!((counts.lights, counts.starved), (64, 16), "{counts:?}");
+                break;
+            }
+        }
+        for _ in 0..30 {
+            let counts = stage.counts();
+            assert_eq!((counts.drawn, counts.lights), (0, 64), "{counts:?}");
+        }
+        // Those that go make room for those that wait.
+        stage.apply(|c| {
+            for light in &lights[..40] {
+                c.despawn_light(*light);
+            }
+        });
+        for _ in 0..100 {
+            let _ = stage.frame();
+        }
+        let counts = stage.counts();
+        assert_eq!((counts.lights, counts.starved, counts.drawn), (40, 0, 0));
+    }
+}
+
+/// Where the atlas has too little room the lights that matter get it, and their shadows come and go
+/// slowly.
+#[test]
+fn shadows_fade_when_lights_change_places() {
+    for adapter in adapters() {
+        // Room for one point light beside the smallest cascades.
+        let settings = ShadowSettings {
+            atlas_size: 1024,
+            cascades: 1,
+            cascade_size: 512,
+            lamp_size: 512,
+            fade: 0.5,
+            ..at_once()
+        };
+        let mut stage = Stage::new(&adapter, 1, settings);
+        let _ = stage.spawn(&block([0.0, -0.5, 0.0], [30.0, 1.0, 30.0]));
+        for x in [-3.0, 3.0] {
+            let _ = stage.spawn(&block([x, 1.0, 0.0], [1.0, 0.1, 1.0]));
+        }
+        let from = DVec3::new(0.0, 7.0, 7.0);
+        let camera = stage.camera(from, looking(from, DVec3::ZERO));
+        // 9 of them: 54 tiles, and the smallest cascade leaves room for 48.
+        let lamps: Vec<PointLight> = (0..9)
+            .map(|i| PointLight {
+                range: 8.0,
+                shadows: Some(if i == 0 { 1.0 } else { 2.0 }),
+                ..bulb(DVec3::new(f64::from(i) * 0.75 - 3.0, 2.0, 0.0))
+            })
+            .collect();
+        let lights: Vec<LightId> = stage.apply(|c| {
+            let _ = c.spawn_camera(camera);
+            let _ = c.spawn_light(sun(Vec3::NEG_Y, true));
+            lamps
+                .iter()
+                .map(|lamp| c.spawn_light(Light::Point(*lamp)))
+                .collect()
+        });
+        for _ in 0..60 {
+            let _ = stage.frame();
+        }
+        let counts = stage.counts();
+        assert_eq!((counts.lights, counts.starved), (8, 1), "{counts:?}");
+        let before = stage.image();
+        // The first one matters the most now, and the light is the same.
+        stage.apply(|c| {
+            let first = PointLight {
+                shadows: Some(50.0),
+                ..lamps[0]
+            };
+            c.update_light(lights[0], Light::Point(first));
+        });
+        let mut last = before.clone();
+        let mut largest = 0.0f32;
+        for _ in 0..90 {
+            let image = stage.image();
+            for (a, b) in image.iter().zip(&last) {
+                largest = largest.max((a - b).abs() / a.max(*b).max(0.05));
+            }
+            last = image;
+        }
+        let counts = stage.counts();
+        assert_eq!((counts.lights, counts.starved), (8, 1), "{counts:?}");
+        if stage.draws {
+            let whole = before
+                .iter()
+                .zip(&last)
+                .map(|(a, b)| (a - b).abs() / a.max(*b).max(0.05));
+            let whole = whole.fold(0.0, f32::max);
+            assert!(whole > 0.15, "nothing changed: {whole}");
+            assert!(largest < whole * 0.4, "a step of {largest} out of {whole}");
+        }
+    }
+}
+
+/// Lamps and casters in a frame that moves keep their shadows.
+#[test]
+fn shadows_in_a_moving_frame() {
+    for adapter in adapters() {
+        let mut images = Vec::new();
+        for pose in [
+            SpatialFrame::new(DVec3::ZERO, DQuat::IDENTITY),
+            SpatialFrame::new(DVec3::new(5.0e6, -300.0, 77.0), DQuat::from_rotation_y(1.0)),
+        ] {
+            let mut stage = Stage::new(&adapter, 1, at_once());
+            let from = DVec3::new(2.5, 4.5, 6.0);
+            let camera = stage.camera(from, looking(from, DVec3::ZERO));
+            let instances: Vec<_> = yard().iter().map(|b| stage.instance(b)).collect();
+            let ship = stage.apply(|c| {
+                let ship = c.add_spatial_frame(SpatialFrame::new(DVec3::X, DQuat::IDENTITY));
+                for instance in instances {
+                    let _ = c.spawn_mesh(MeshInstance {
+                        frame: Some(ship),
+                        ..instance
+                    });
+                }
+                let _ = c.spawn_camera(Camera {
+                    frame: Some(ship),
+                    ..camera
+                });
+                let _ = c.spawn_light(Light::Point(PointLight {
+                    frame: Some(ship),
+                    ..bulb(DVec3::new(0.4, 3.5, 0.3))
+                }));
+                ship
+            });
+            let _ = stage.frame();
+            stage.apply(|c| c.update_spatial_frame(ship, pose));
+            images.push(stage.image());
+        }
+        let apart = images[0].iter().zip(&images[1]);
+        let apart = apart
+            .filter(|(a, b)| (*a - *b).abs() > 0.02 * a.max(0.05))
+            .count();
+        // At the edges of shadows, where the texels lie as before but not to the last digit.
+        assert!(apart < 40, "{apart} pixels");
+    }
+}
+
+/// Whoever uses no shadows has none of it.
+#[test]
+fn nothing_without_a_light_that_wants_them() {
+    for adapter in adapters() {
+        let mut fair = Fair::new(&adapter, 1, at_once(), true);
+        let with = fair.stage.image();
+        let off = ShadowSettings {
+            enabled: false,
+            ..at_once()
+        };
+        fair.stage.set(off);
+        let lit = fair.stage.image();
+        assert_eq!(fair.stage.counts(), ShadowCounts::default());
+        fair.stage.set(at_once());
+        assert!(with == fair.stage.image());
+        let small = ShadowSettings {
+            atlas_size: 1024,
+            cascade_size: 256,
+            lamp_size: 256,
+            ..at_once()
+        };
+        fair.stage.set(small);
+        let _ = fair.stage.image();
+        assert!(fair.stage.counts().lights == 2);
+        for light in std::mem::take(&mut fair.lights) {
+            fair.stage.apply(|c| c.despawn_light(light));
+        }
+        let report = fair.stage.frame();
+        assert_eq!(report.counters.shadows, ShadowCounts::default());
+        if fair.stage.draws {
+            assert!(with != lit);
+        }
+    }
+}
+
+#[test]
+fn settings_that_make_no_sense_are_refused() {
+    let adapter = Instance::new(&InstanceDescriptor::null())
+        .adapters()
+        .remove(0);
+    let mut stage = Stage::new(&adapter, 1, at_once());
+    let good = ShadowSettings::default();
+    for bad in [
+        ShadowSettings {
+            atlas_size: 3000,
+            ..good
+        },
+        ShadowSettings {
+            atlas_size: 512,
+            ..good
+        },
+        ShadowSettings {
+            atlas_size: 16_384,
+            ..good
+        },
+        ShadowSettings {
+            max_views_per_frame: 0,
+            ..good
+        },
+        ShadowSettings {
+            cascades: 0,
+            ..good
+        },
+        ShadowSettings {
+            cascades: 5,
+            ..good
+        },
+        ShadowSettings {
+            cascade_size: 4096,
+            ..good
+        },
+        ShadowSettings {
+            lamp_size: 64,
+            ..good
+        },
+        ShadowSettings {
+            sun_distance: f32::NAN,
+            ..good
+        },
+        ShadowSettings {
+            caster_distance: -1.0,
+            ..good
+        },
+        ShadowSettings {
+            fade: f32::INFINITY,
+            ..good
+        },
+        ShadowSettings {
+            normal_bias: -0.1,
+            ..good
+        },
+        ShadowSettings {
+            light_bias: 17.0,
+            ..good
+        },
+    ] {
+        let mut settings = RenderSettings::default();
+        settings.set(bad);
+        assert!(stage.renderer.apply_settings(settings).is_err(), "{bad:?}");
+    }
+    let _ = stage.frame();
+}

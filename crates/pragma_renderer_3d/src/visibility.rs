@@ -506,6 +506,8 @@ pub(crate) struct CullSet {
     slots: Vec<Option<(MeshInstanceId, u32)>>,
     /// The revision that changed an object last, by its slot.
     changed: Vec<u64>,
+    /// Whether shadow maps draw an object of theirs, by its slot.
+    casters: Vec<bool>,
     /// Objects with levels of detail.
     leveled: usize,
     /// Groups that must be measured again.
@@ -569,6 +571,7 @@ impl CullSet {
         grow(&mut self.slots, id.raw().index() as usize, None)?;
         grow(&mut self.groups, group as usize, Group::EMPTY)?;
         grow(&mut self.changed, item.slot as usize, 0)?;
+        grow(&mut self.casters, item.slot as usize, false)?;
         self.revision = self.revision.wrapping_add(1);
         if let Some(changed) = self.changed.get_mut(item.slot as usize) {
             *changed = self.revision;
@@ -2002,6 +2005,13 @@ impl Shared {
         (written, self.set.revision)
     }
 
+    /// Whether shadow maps draw the object in `slot` where they see it.
+    pub(crate) fn set_casts(&mut self, slot: u32, casts: bool) {
+        if let Some(caster) = self.set.casters.get_mut(slot as usize) {
+            *caster = casts;
+        }
+    }
+
     /// The revision that changed the object in `slot` last.
     pub(crate) fn changed(&self, slot: u32) -> u64 {
         self.set.changed.get(slot as usize).copied().unwrap_or(0)
@@ -2059,12 +2069,18 @@ impl VisibleObjects {
     /// that is animated only while it is seen should move then too.
     #[must_use]
     pub fn casts(&self, instance: MeshInstanceId) -> bool {
-        self.place(instance).is_some_and(|place| {
-            let mut views = self.0.views.iter();
-            views.any(|view| {
-                view.asked && matches!(view.viewer, Viewer::Shadow(_)) && view.draws(place)
+        let set = &self.0.set;
+        let slot = set.slots.get(instance.raw().index() as usize).copied();
+        let caster = slot.flatten().is_some_and(|(id, slot)| {
+            id == instance && set.casters.get(slot as usize).is_some_and(|caster| *caster)
+        });
+        caster
+            && self.place(instance).is_some_and(|place| {
+                let mut views = self.0.views.iter();
+                views.any(|view| {
+                    view.asked && matches!(view.viewer, Viewer::Shadow(_)) && view.draws(place)
+                })
             })
-        })
     }
 
     /// The views of the cameras of the frame.
