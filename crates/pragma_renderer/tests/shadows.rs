@@ -137,6 +137,7 @@ impl Stage {
                 ground: dark,
             },
             fog: None,
+            ..Environment::default()
         });
         renderer.apply(commands).unwrap();
         let mut stage = Self {

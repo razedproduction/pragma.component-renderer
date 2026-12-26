@@ -268,7 +268,7 @@ impl ShadowBindings {
             compare: Some(CompareFunction::GreaterEqual),
             ..SamplerDescriptor::default()
         })?;
-        let mut bytes = [0u8; FLAGS_STRIDE as usize * 16];
+        let mut bytes = [0u8; FLAGS_STRIDE as usize * 32];
         for (flags, place) in (0u8..).zip(bytes.chunks_mut(FLAGS_STRIDE as usize)) {
             if let Some(first) = place.first_mut() {
                 *first = flags;
@@ -295,30 +295,112 @@ impl ShadowBindings {
         inputs: Option<&ViewInputs>,
         atlas: GraphTexture,
     ) -> GraphBindGroup {
+        let entries = self.entries(scene, inputs, GraphBinding::Texture(atlas), 0);
+        pass.bind_group(self.inputs.layout, &entries)
+    }
+
+    /// `flags` come on top of those for the inputs.
+    fn entries(
+        &self,
+        scene: Buffer,
+        inputs: Option<&ViewInputs>,
+        atlas: GraphBinding,
+        flags: u64,
+    ) -> [(u32, GraphBinding); COUNT + 5] {
+        let more = flags;
         let inputs = inputs.copied().unwrap_or(ViewInputs([None; COUNT]));
         let set = (0u32..).zip(inputs.0).filter(|(_, input)| input.is_some());
         let flags = set.fold(0u64, |all, (at, _)| all | 1u64.wrapping_shl(at));
         let flags = BufferBinding {
             buffer: self.flags,
-            offset: flags.saturating_mul(FLAGS_STRIDE),
+            offset: (flags | more).saturating_mul(FLAGS_STRIDE),
             size: NonZeroU64::new(FLAGS_SIZE),
         };
         let first = self.inputs.entries(scene, &inputs);
         let mut entries = [(0u32, GraphBinding::Sampler(self.compare)); COUNT + 5];
         let last = [
-            (ATLAS_BINDING, GraphBinding::Texture(atlas)),
+            (ATLAS_BINDING, atlas),
             (COMPARE_BINDING, GraphBinding::Sampler(self.compare)),
             (FLAGS_BINDING, GraphBinding::ExternalBuffer(flags)),
         ];
         for (entry, value) in entries.iter_mut().zip(first.into_iter().chain(last)) {
             *entry = value;
         }
-        pass.bind_group(self.inputs.layout, &entries)
+        entries
+    }
+}
+
+/// The bindings of [`SceneLayouts::scene_with_surroundings`](crate::SceneLayouts::scene_with_surroundings)
+/// after those for shadows.
+pub(crate) const LIGHT_BINDING: u32 = 9;
+pub(crate) const MAP_BINDING: u32 = 10;
+pub(crate) const TABLE_BINDING: u32 = 11;
+pub(crate) const MAP_SAMPLER_BINDING: u32 = 12;
+/// `SurroundingsLight` of `pragma::surroundings`.
+pub(crate) const LIGHT_SIZE: u64 = 160;
+/// `NO_SHADOWS` there.
+const NO_SHADOWS: u64 = 16;
+
+/// What group 1 has with the light of the surroundings, besides the inputs and the shadow atlas.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SurroundingsBindings {
+    pub shadows: ShadowBindings,
+    /// In place of the atlas, in views without shadows.
+    pub no_atlas: TextureView,
+    pub light: Buffer,
+    pub map: TextureView,
+    pub table: TextureView,
+    pub sampler: Sampler,
+}
+
+impl SurroundingsBindings {
+    /// Group 1 of a pass, for objects that shadows fall on and for those that take none; bind them with
+    /// the view's offset.
+    pub(crate) fn bind(
+        &self,
+        pass: &mut RasterPass<'_>,
+        scene: Buffer,
+        inputs: Option<&ViewInputs>,
+        atlas: Option<GraphTexture>,
+    ) -> [GraphBindGroup; 2] {
+        let texture = atlas.map_or(
+            GraphBinding::ExternalTexture(self.no_atlas),
+            GraphBinding::Texture,
+        );
+        let light = BufferBinding {
+            buffer: self.light,
+            offset: 0,
+            size: NonZeroU64::new(LIGHT_SIZE),
+        };
+        let last = [
+            (LIGHT_BINDING, GraphBinding::ExternalBuffer(light)),
+            (MAP_BINDING, GraphBinding::ExternalTexture(self.map)),
+            (TABLE_BINDING, GraphBinding::ExternalTexture(self.table)),
+            (MAP_SAMPLER_BINDING, GraphBinding::Sampler(self.sampler)),
+        ];
+        let mut group = |flags| {
+            let first = self.shadows.entries(scene, inputs, texture, flags);
+            let mut entries = [(0u32, texture); COUNT + 9];
+            for (entry, value) in entries.iter_mut().zip(first.into_iter().chain(last)) {
+                *entry = value;
+            }
+            pass.bind_group(self.shadows.inputs.layout, &entries)
+        };
+        let taking = group(0);
+        // Without shadows there is nothing to leave out.
+        [
+            taking,
+            if atlas.is_some() {
+                group(NO_SHADOWS)
+            } else {
+                taking
+            },
+        ]
     }
 }
 
 /// A texture of one texel.
-fn texel(device: &mut Device, rgba: [u8; 4]) -> Result<TextureView, RenderError> {
+pub(crate) fn texel(device: &mut Device, rgba: [u8; 4]) -> Result<TextureView, RenderError> {
     let size = Extent3d {
         width: 1,
         height: 1,

@@ -9,6 +9,7 @@ use crate::material_type::MaterialType;
 use crate::material_types::{MaterialTypes, TypeSource};
 use crate::pipelines::{LAYOUTS, Pipelines, VARIANTS, medium_variant};
 use crate::quality::{MODES, Mode};
+use crate::scene::DebugView;
 
 /// Where the light of a lit pipeline comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,10 +19,17 @@ pub(crate) enum Lighting {
     Inputs,
     /// With shadows, and with the lighting inputs if there are some.
     Shadows,
+    /// With the light of the surroundings, and what the one before has if it is there.
+    Surroundings,
 }
 
 impl Lighting {
-    const ALL: [Self; 3] = [Self::Plain, Self::Inputs, Self::Shadows];
+    const ALL: [Self; 4] = [Self::Plain, Self::Inputs, Self::Shadows, Self::Surroundings];
+
+    /// Those in one of two shaders that have the inputs in them.
+    const fn is_far(self) -> bool {
+        matches!(self, Self::Shadows | Self::Surroundings)
+    }
 }
 
 /// A way to draw an object besides those of [`TypePasses`](crate::pipelines::TypePasses).
@@ -36,29 +44,92 @@ pub(crate) enum Extra {
         fade: bool,
         ids: bool,
     },
+    /// An opaque one in the light of the surroundings.
+    Surrounded {
+        fade: bool,
+        ids: bool,
+    },
     Blended {
         shadows: bool,
         unlit: bool,
     },
+    BlendedSurrounded,
     BlendedIds,
     MaskedDepth,
+    /// The depth prepass with normals.
+    Normals {
+        cut: NormalsCut,
+    },
     /// [`DebugView::Shadows`](crate::DebugView::Shadows): only of the built-in material.
     ShadowLight,
+    /// What a material says, for the debug views: only of the built-in ones.
+    Value(MaterialValue),
+}
+
+/// Which pixels [`Extra::Normals`] leaves out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NormalsCut {
+    None,
+    Fade,
+    Mask,
+}
+
+/// What [`Extra::Value`] shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MaterialValue {
+    Albedo,
+    Roughness,
+    Metallic,
+    MipLevel,
+}
+
+impl MaterialValue {
+    const ALL: [Self; 4] = [
+        Self::Albedo,
+        Self::Roughness,
+        Self::Metallic,
+        Self::MipLevel,
+    ];
+
+    pub(crate) const fn of(view: DebugView) -> Option<Self> {
+        Some(match view {
+            DebugView::Albedo => Self::Albedo,
+            DebugView::Roughness => Self::Roughness,
+            DebugView::Metallic => Self::Metallic,
+            DebugView::MipLevel => Self::MipLevel,
+            _ => return None,
+        })
+    }
+
+    pub(crate) const fn entry(self) -> &'static str {
+        match self {
+            Self::Albedo => "view_albedo",
+            Self::Roughness => "view_roughness",
+            Self::Metallic => "view_metallic",
+            Self::MipLevel => "view_mip",
+        }
+    }
 }
 
 impl Extra {
-    pub(crate) const COUNT: usize = 17;
+    pub(crate) const COUNT: usize = 31;
 
     pub(crate) const fn at(self) -> usize {
         match self {
             Self::Masked { lighting, ids } => pair(lighting as usize, ids),
-            Self::Shadowed { fade, ids } => pair(3, false).saturating_add(pair(fade as usize, ids)),
-            Self::Blended { shadows, unlit } => {
-                pair(5, false).saturating_add(pair(shadows as usize, unlit))
+            Self::Shadowed { fade, ids } => pair(4, false).saturating_add(pair(fade as usize, ids)),
+            Self::Surrounded { fade, ids } => {
+                pair(6, false).saturating_add(pair(fade as usize, ids))
             }
-            Self::BlendedIds => 14,
-            Self::MaskedDepth => 15,
-            Self::ShadowLight => 16,
+            Self::Blended { shadows, unlit } => {
+                pair(8, false).saturating_add(pair(shadows as usize, unlit))
+            }
+            Self::BlendedSurrounded => 20,
+            Self::BlendedIds => 21,
+            Self::MaskedDepth => 22,
+            Self::Normals { cut } => 23usize.saturating_add(cut as usize),
+            Self::ShadowLight => 26,
+            Self::Value(value) => 27usize.saturating_add(value as usize),
         }
     }
 
@@ -69,25 +140,39 @@ impl Extra {
             .flat_map(|lighting| [false, true].map(|ids| Self::Masked { lighting, ids }));
         masked
             .chain(flags.map(|(fade, ids)| Self::Shadowed { fade, ids }))
+            .chain(flags.map(|(fade, ids)| Self::Surrounded { fade, ids }))
             .chain(flags.map(|(shadows, unlit)| Self::Blended { shadows, unlit }))
-            .chain([Self::BlendedIds, Self::MaskedDepth, Self::ShadowLight])
+            .chain([Self::BlendedSurrounded, Self::BlendedIds, Self::MaskedDepth])
+            .chain(
+                [NormalsCut::None, NormalsCut::Fade, NormalsCut::Mask]
+                    .map(|cut| Self::Normals { cut }),
+            )
+            .chain([Self::ShadowLight])
+            .chain(MaterialValue::ALL.map(Self::Value))
     }
 
     /// The place of the type's variant in [`VARIANTS`]; `None` for what the renderer's own depth shader
     /// draws.
     pub(crate) const fn variant(self, mode: Mode) -> Option<usize> {
         let medium = match self {
+            Self::Masked {
+                lighting: Lighting::Surroundings,
+                ..
+            }
+            | Self::BlendedSurrounded => 20,
+            Self::Surrounded { fade, .. } => 18usize.saturating_add(fade as usize),
             Self::Masked { lighting, .. } => 8usize.saturating_add(lighting as usize),
             Self::Shadowed { fade, .. } => 11usize.saturating_add(fade as usize),
             Self::Blended { shadows: true, .. } => 10,
             // The ids have no light, so there is no cheaper one.
             Self::Blended { .. } | Self::BlendedIds => 8,
             Self::ShadowLight => 11,
-            Self::MaskedDepth => return None,
+            Self::MaskedDepth | Self::Normals { .. } => return None,
+            Self::Value(_) => return Some(24),
         };
         let low = mode.is_low() && !matches!(self, Self::BlendedIds);
         Some(if low {
-            medium.saturating_add(5)
+            medium.saturating_add(if medium < 18 { 5 } else { 3 })
         } else {
             medium
         })
@@ -99,13 +184,33 @@ impl Extra {
             Self::Shadowed { .. } | Self::Blended { shadows: true, .. } | Self::ShadowLight => {
                 Lighting::Shadows
             }
+            Self::Surrounded { .. } | Self::BlendedSurrounded => Lighting::Surroundings,
             _ => Lighting::Plain,
         }
     }
 
     /// Whether the object is drawn as well without it, but with less light.
     const fn can_wait(self) -> bool {
-        matches!(self.lighting(), Lighting::Shadows)
+        self.lighting().is_far()
+    }
+
+    /// What is drawn in the place of one with the surroundings, where they are missing.
+    const fn without_surroundings(self) -> Option<Self> {
+        Some(match self {
+            Self::Masked {
+                lighting: Lighting::Surroundings,
+                ids,
+            } => Self::Masked {
+                lighting: Lighting::Shadows,
+                ids,
+            },
+            Self::Surrounded { fade, ids } => Self::Shadowed { fade, ids },
+            Self::BlendedSurrounded => Self::Blended {
+                shadows: true,
+                unlit: false,
+            },
+            _ => return None,
+        })
     }
 }
 
@@ -225,6 +330,8 @@ struct Known {
     /// What the views of this frame draw, and what they will when they get what they want.
     now: u32,
     soon: u32,
+    /// Of those with the surroundings, the ones that shadows fall on.
+    shadowed: u32,
     /// Which built-in materials stand in for the type: without maps, with.
     stand_ins: u8,
 }
@@ -285,6 +392,23 @@ impl Extras {
         Ok(())
     }
 
+    /// As [`need`](Self::need) for one with the surroundings that shadows fall on: a type that lacks it still
+    /// gets those.
+    pub(crate) fn need_surrounded(
+        &mut self,
+        look: (u32, bool),
+        of: ExtraOf,
+        shadowed: bool,
+        soon: bool,
+    ) -> Result<(), RenderError> {
+        self.need(look, of, soon)?;
+        let at = place(source(look.0, look.1), of.mode, layout_at(of.layout));
+        if shadowed && let Some(known) = self.known.get_mut(at) {
+            known.shadowed |= 1u32.wrapping_shl(of.extra.at() as u32);
+        }
+        Ok(())
+    }
+
     /// Finds or makes everything that was asked for since the last call. What the views draw now is
     /// compiled now; of what they wait for, one pipeline in a frame.
     pub(crate) fn settle(
@@ -319,10 +443,11 @@ impl Extras {
             let Some(known) = self.known.get_mut(at) else {
                 continue;
             };
-            let (now, soon) = (
+            let (mut now, mut soon) = (
                 std::mem::take(&mut known.now),
                 std::mem::take(&mut known.soon),
             );
+            let shadowed = std::mem::take(&mut known.shadowed);
             let of = match source {
                 BUILT_IN => TypeSource::Package(MaterialType::new(&crate::SHADERS, "pragma::lit")),
                 WITH_MAPS => TypeSource::Package(
@@ -339,7 +464,11 @@ impl Extras {
                 complete: !matches!(of, TypeSource::None),
                 ..Row::EMPTY
             };
-            for extra in Extra::all() {
+            // Those with the surroundings first: what lacks them needs others.
+            let far = |extra: &Extra| extra.without_surroundings().is_some();
+            let ordered = Extra::all().filter(far);
+            let ordered = ordered.chain(Extra::all().filter(|extra| !far(extra)));
+            for extra in ordered {
                 let bit = 1u32.wrapping_shl(extra.at() as u32);
                 if (now | soon) & bit == 0 {
                     continue;
@@ -393,6 +522,17 @@ impl Extras {
                         }
                     }
                 };
+                if found.is_none()
+                    && shadowed & bit != 0
+                    && let Some(instead) = extra.without_surroundings()
+                {
+                    let instead = 1u32.wrapping_shl(instead.at() as u32);
+                    if now & bit != 0 {
+                        now |= instead;
+                    } else if !matches!(known.slots.get(extra.at()), Some(Slot::Registered(..))) {
+                        soon |= instead;
+                    }
+                }
                 row.complete &= found.is_some() || extra.can_wait() || now & bit == 0;
                 if let Some(place) = row.pipelines.get_mut(extra.at()) {
                     *place = found;
@@ -475,12 +615,23 @@ mod tests {
                     continue;
                 };
                 let has = |name| VARIANTS[variant].iter().any(|(of, _)| *of == name);
-                let low = mode.is_low() && extra != Extra::BlendedIds;
+                let value = matches!(extra, Extra::Value(_));
+                let low = mode.is_low() && extra != Extra::BlendedIds && !value;
                 assert_eq!(has("TIER_LOW"), low, "{extra:?}");
-                assert_eq!(has("SHADOWS"), extra.lighting() == Lighting::Shadows);
+                assert_eq!(has("VIEWS"), value);
+                let surrounded = extra.lighting() == Lighting::Surroundings;
+                assert_eq!(has("SURROUNDINGS"), surrounded);
+                assert_eq!(has("SHADOWS"), extra.lighting().is_far());
+                let instead = extra.without_surroundings();
+                assert_eq!(instead.is_some(), surrounded);
+                assert!(instead.is_none_or(|of| of.lighting() == Lighting::Shadows));
                 assert_eq!(has("INPUTS"), extra.lighting() == Lighting::Inputs);
                 // The view of shadows finds the holes in the depth.
-                let solid = matches!(extra, Extra::Shadowed { .. } | Extra::ShadowLight);
+                let solid = matches!(
+                    extra,
+                    Extra::Shadowed { .. } | Extra::Surrounded { .. } | Extra::ShadowLight
+                );
+                let solid = solid || value;
                 assert_eq!(has("ALPHA"), !solid);
                 let medium = extra.variant(mode.medium()).unwrap();
                 assert_eq!(medium_variant(variant), medium);

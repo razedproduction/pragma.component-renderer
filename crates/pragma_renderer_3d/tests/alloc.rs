@@ -12,17 +12,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pragma_math::{DQuat, DVec3, Quat};
 use pragma_renderer_3d::{
-    Camera, DepthPrepass, DirectionalLight, Environment, Exposure, Fog, Light, LodSettings,
-    MeshInstance, MeshInstanceId, PbrTier, PhysicalCamera, PointLight, QualityMode, QualityStates,
-    Scene3d, Scene3dCommands, VisibleObjects,
+    AmbientOcclusion, AmbientOcclusionSettings, Camera, DepthPrepass, DirectionalLight,
+    Environment, Exposure, Fog, Light, LodSettings, MeshInstance, MeshInstanceId, PbrTier,
+    PhysicalCamera, PointLight, QualityMode, QualityStates, Scene3d, Scene3dCommands, Surroundings,
+    VisibleObjects,
 };
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer_core::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
 use pragma_renderer_core::{
-    AlphaMode, AntiAliasing, FrameInput, ImageData, ImageFormat, LargeTransform, MaterialDesc,
-    MeshData, MeshLod, ProfileSink, RenderResolution, RenderSettings, RenderTarget, Renderer,
-    RendererDescriptor, ResolutionScale, SpatialFrame, SurfaceDesc, Tonemapping,
+    AlphaMode, AntiAliasing, FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba,
+    MaterialDesc, MeshData, MeshLod, ProfileSink, RenderResolution, RenderSettings, RenderTarget,
+    Renderer, RendererDescriptor, ResolutionScale, SpatialFrame, SurfaceDesc, Tonemapping,
 };
 
 #[global_allocator]
@@ -64,6 +65,8 @@ impl ProfileSink for Own {
 /// `mapped`: every other object has a material with maps, of which one is replaced in every frame.
 /// `modes`: the views are drawn in the tier `Low` with four samples, at another scale in every frame.
 /// `shaded`: the sun and the first lights have shadows, and some objects have holes or let light through.
+/// `mapped` and `shaded`: and there is ambient occlusion, and light of the surroundings that is another one in
+/// every frame.
 #[allow(clippy::too_many_arguments)]
 fn allocations(
     objects: u32,
@@ -84,7 +87,7 @@ fn allocations(
     let mut renderer = Renderer::new(
         &adapter,
         &RendererDescriptor::default(),
-        vec![Box::new(scene)],
+        vec![Box::new(scene), Box::new(AmbientOcclusion::new())],
     )
     .unwrap();
     // A pass allocates a little, and few lights do not reach a view in every frame: the same passes
@@ -95,6 +98,10 @@ fn allocations(
         fade: 1.0,
         ..LodSettings::default()
     });
+    let around = mapped && shaded;
+    if around {
+        settings.set(AmbientOcclusionSettings::default());
+    }
     renderer.apply_settings(settings).unwrap();
     let surface = renderer
         .add_offscreen_surface(&SurfaceDesc {
@@ -200,10 +207,17 @@ fn allocations(
         }),
         ..Camera::new(RenderTarget::Surface(surface))
     };
-    commands.set_environment(Environment {
+    let environment = |t: u32| Environment {
         fog: busy.then(Fog::default),
+        ground: Some(LinearRgba::rgb(0.1, 0.01 * (t % 80) as f32, 0.1)),
+        surroundings: if around {
+            Surroundings::Sky
+        } else {
+            Surroundings::None
+        },
         ..Environment::default()
-    });
+    };
+    commands.set_environment(environment(0));
     let cameras = [0u8, 1].map(|i| commands.spawn_camera(camera(0, i)));
     renderer.apply(commands).unwrap();
     let pool = ThreadPool::new(
@@ -238,6 +252,9 @@ fn allocations(
         }
         let turn = DQuat::from_rotation_y(f64::from(t % 9) * 0.01);
         commands.update_spatial_frame(ship, SpatialFrame::new(DVec3::ZERO, turn));
+        if around {
+            commands.set_environment(environment(t));
+        }
         if mapped {
             commands.replace_texture(map, image((t % 200) as u8));
         }
@@ -338,4 +355,11 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
         // More tiles with something in them: the lists of commands of a frame double up to three times more.
         assert!(many <= few + 32 * 3, "{many} instead of {few}");
     }
+    // And surroundings that are made anew in every frame, on the thread of the frame.
+    let run = |objects, lights| {
+        least(|| allocations(objects, lights, 4, false, false, true, false, true))
+    };
+    let (few, many) = (run(600, 40), run(8_000, 400));
+    println!("surroundings: {few} allocations with 600 objects, {many} with 8,000");
+    assert!(many <= few + 32 * 3, "{many} instead of {few}");
 }

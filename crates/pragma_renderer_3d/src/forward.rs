@@ -16,15 +16,17 @@ use pragma_renderer_core::{
     AntiAliasing, BuildStage, ByteWriter, ColorLoad, Criticality, DepthLoad, DrawState,
     ExtractContext, GpuMesh, GraphBindGroup, GraphBinding, GraphTexture, IdTable, InitContext,
     LinearRgba, MaterialId, MeshId, ObjectId, PassContext, PrepareContext, RasterPass, RenderError,
-    RenderFeature, RenderGraphBuilder, RenderResolution, RenderSettings, RingUse, SceneColor,
-    SceneDepth, SceneObjectIds, ViewDesc, ViewIndex,
+    RenderFeature, RenderGraphBuilder, RenderResolution, RenderSettings, RingUse,
+    SCENE_NORMALS_FORMAT, SceneColor, SceneDepth, SceneNormals, SceneObjectIds, TextureDesc,
+    ViewDesc, ViewIndex,
 };
 
+use crate::ambient_occlusion::AmbientOcclusionSettings;
 use crate::batch::{Batch, BatchTable, Casting, Key};
 use crate::data::{SCENE_SIZE, SCENE_STRIDE, SceneData, SceneSlot, ViewDraws};
-use crate::extras::{Extra, ExtraOf, Extras, Lighting};
+use crate::extras::{Extra, ExtraOf, Extras, Lighting, MaterialValue, NormalsCut};
 use crate::geometry::{GeometryPassKind, Meshes, PassShape, draw_geometry};
-use crate::inputs::{InputBindings, ShadowAtlas, ShadowBindings, ViewInputs};
+use crate::inputs::{InputBindings, ShadowAtlas, ShadowBindings, SurroundingsBindings, ViewInputs};
 use crate::lights::{Clusters, LightSettings, Lights};
 use crate::lod::LodSettings;
 use crate::material::{Cut, MaterialLayouts, Materials, Shaded};
@@ -41,6 +43,7 @@ use crate::scene::{
     Fog, FogColor, LightId, MaterialTypeCommand, MeshInstance, MeshInstanceId,
 };
 use crate::shadows::{ShadowSettings, ShadowWork, Shadows, Views};
+use crate::surroundings::{SurroundingsMaps, SurroundingsSettings, ground_of};
 use crate::visibility::{CullSettings, Item, Query, Shared, VisibleObjects};
 
 /// Whether opaque objects draw their depth alone first, so that only what is seen is lit. A setting:
@@ -131,9 +134,15 @@ pub struct Scene3d {
     with_inputs: bool,
     inputs: Option<InputBindings>,
     shadows: Shadows,
+    surroundings: SurroundingsMaps,
+    /// This frame's, for the views.
+    surrounding: Option<SurroundingsBindings>,
     /// This frame's shadow passes, and what the views read them with.
     shadow_work: ShadowWork,
     receivers: Option<ShadowBindings>,
+    /// Somebody asked for normals in the last frame that was built, and there are pipelines for them now.
+    asked_normals: AtomicBool,
+    has_normals: bool,
     /// A view had inputs that this scene does not read.
     unread_inputs: AtomicBool,
     /// This frame's scene buffer, and those that were too small.
@@ -929,7 +938,10 @@ impl Scene3d {
                         out.sun = [turn.mul_vec3(towards), light];
                     }
                     out.up = turn.mul_vec3(Vec3::Y);
-                    out.sky = [rgb(sky.zenith), rgb(sky.ground)];
+                    out.sky = [
+                        rgb(sky.zenith),
+                        rgb(ground_of(&self.environment, sun.as_ref())),
+                    ];
                     self.lights.show(i, clusters.as_ref(), out);
                 });
             }
@@ -1004,18 +1016,70 @@ impl Scene3d {
         cx.table().put(states);
     }
 
+    /// Whether somebody wants the normals of the scene: who asked in the last frame, as features come after
+    /// this one, and the ambient occlusion of the settings.
+    fn wants_normals(&mut self, cx: &PrepareContext<'_>) -> bool {
+        std::mem::take(self.asked_normals.get_mut())
+            || AmbientOcclusionSettings::of(cx.settings()).is_on()
+    }
+
+    /// The light of the surroundings of this frame, and the image behind the views that show it.
+    fn find_surroundings(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pipelines: &Pipelines,
+        frame: &mut SceneData,
+    ) -> Result<(), RenderError> {
+        let _scope = cx.profile("surroundings");
+        let (sun, _) = self.lights.directional();
+        self.surrounding = self.surroundings.prepare(
+            cx,
+            &pipelines.scene,
+            &self.environment,
+            sun.as_ref(),
+            &mut frame.gathering,
+        )?;
+        frame.surroundings = self.surrounding;
+        if frame.gathering.behind.is_some() {
+            let mut shown = [[false; 2]; 2];
+            for entry in self.views.iter().filter(|entry| entry.sky) {
+                let view = cx.views().get(entry.index.0 as usize);
+                let ids = view.is_some_and(|view| cx.may_have_object_ids(view));
+                let row = if entry.drawn.samples() > 1 { 1 } else { 0 };
+                if let Some(shown) = shown
+                    .get_mut(row)
+                    .and_then(|row| row.get_mut(usize::from(ids)))
+                {
+                    *shown = true;
+                }
+            }
+            self.surroundings
+                .show(cx, pipelines.no_module(), shown, &mut frame.gathering)?;
+        }
+        Ok(())
+    }
+
     /// Says which pipelines for alpha the views draw with, and will.
     fn need_extras(
         &mut self,
         cx: &PrepareContext<'_>,
         frame: &SceneData,
     ) -> Result<(), RenderError> {
+        self.has_normals = self.wants_normals(cx);
+        let normals = self.has_normals;
+        let surrounded = frame.surroundings.is_some();
         if frame
             .batches
             .iter()
             .flatten()
             .all(|batch| batch.key.cut == Cut::None)
             && frame.views.iter().all(|view| !view.shadows)
+            && !surrounded
+            && !normals
+            && self
+                .views
+                .iter()
+                .all(|view| MaterialValue::of(view.mode).is_none())
         {
             return Ok(());
         }
@@ -1034,21 +1098,53 @@ impl Scene3d {
                     };
                     self.extras.need((0, false), of, false)?;
                 }
+                if let Some(value) = MaterialValue::of(entry.mode) {
+                    let of = ExtraOf {
+                        mode: Mode::DEFAULT,
+                        layout,
+                        extra: Extra::Value(value),
+                    };
+                    self.extras.need((0, look.1), of, false)?;
+                }
+                if normals && !matches!(draw.batch.key.cut, Cut::Blend { .. }) {
+                    let cut = match draw.batch.key.cut {
+                        Cut::Mask => NormalsCut::Mask,
+                        _ if draw.fading => NormalsCut::Fade,
+                        _ => NormalsCut::None,
+                    };
+                    let of = ExtraOf {
+                        mode: Mode::DEFAULT,
+                        layout,
+                        extra: Extra::Normals { cut },
+                    };
+                    self.extras.need(look, of, false)?;
+                }
+                let extras = &mut self.extras;
+                let receives = view.shadows && draw.batch.key.shadows.receives;
                 let mut need = |mode: Mode, extra: Extra, soon: bool| {
                     let of = ExtraOf {
                         mode,
                         layout,
                         extra,
                     };
-                    self.extras.need(look, of, soon)
+                    if extra.lighting() == Lighting::Surroundings {
+                        extras.need_surrounded(look, of, receives, soon)
+                    } else {
+                        extras.need(look, of, soon)
+                    }
                 };
                 let modes = [(entry.drawn, false), (entry.wanted, true)];
                 let modes = modes
                     .into_iter()
                     .filter(|(_, soon)| !soon || entry.wanted != entry.drawn);
-                let shadows = view.shadows && draw.batch.key.shadows.receives;
+                // What has the surroundings has the shadows in it.
+                let shadows = receives && !surrounded;
                 for (mode, soon) in modes {
                     match draw.batch.key.cut {
+                        Cut::None if surrounded => {
+                            let fade = draw.fading;
+                            need(mode, Extra::Surrounded { fade, ids }, soon)?;
+                        }
                         Cut::None if shadows => {
                             let fade = draw.fading;
                             need(mode, Extra::Shadowed { fade, ids }, soon)?;
@@ -1065,6 +1161,10 @@ impl Scene3d {
                             for lighting in lighting.into_iter().take(count) {
                                 need(mode, Extra::Masked { lighting, ids }, soon)?;
                             }
+                            if surrounded {
+                                let lighting = Lighting::Surroundings;
+                                need(mode, Extra::Masked { lighting, ids }, soon)?;
+                            }
                             if shadows {
                                 let lighting = Lighting::Shadows;
                                 need(mode, Extra::Masked { lighting, ids }, soon)?;
@@ -1077,6 +1177,9 @@ impl Scene3d {
                                 unlit,
                             };
                             need(mode, without, soon)?;
+                            if surrounded && !unlit {
+                                need(mode, Extra::BlendedSurrounded, soon)?;
+                            }
                             if shadows && !unlit {
                                 need(mode, Extra::Blended { shadows, unlit }, soon)?;
                             }
@@ -1351,6 +1454,7 @@ impl Scene3d {
                 .is_some_and(SceneLights::asked);
             self.lights.look(cx, &lighting, shown, seen)?;
         }
+        self.find_surroundings(cx, &pipelines, &mut frame)?;
         let blend = |batch: &Batch| matches!(batch.key.cut, Cut::Blend { .. });
         let any_blend = frame.batches.iter().flatten().any(blend);
         for (i, entry) in self.views.iter_mut().enumerate() {
@@ -1368,7 +1472,9 @@ impl Scene3d {
                 blended: (0, 0),
                 blended_list: 0,
                 shadows: entry.shadows != 0,
+                image: false,
             };
+            draws.image = entry.sky && frame.gathering.behind.is_some();
             if any_blend {
                 visible.sort_over(entry.state, |at| {
                     let batch = frame.batches.get(at as usize);
@@ -1711,6 +1817,8 @@ impl RenderFeature for Scene3d {
         self.modes.reset();
         self.extras.reset();
         self.shadows.reset();
+        self.surroundings.reset();
+        self.surrounding = None;
         self.receivers = None;
         self.shadow_work = ShadowWork::default();
         self.pipelines = Some(pipelines);
@@ -1727,6 +1835,8 @@ impl RenderFeature for Scene3d {
     fn validate_settings(&self, settings: &RenderSettings) -> Result<(), RenderError> {
         LightSettings::of(settings).validate()?;
         ShadowSettings::of(settings).validate()?;
+        SurroundingsSettings::of(settings).validate()?;
+        AmbientOcclusionSettings::of(settings).validate()?;
         if let Some(quality) = settings.get::<PbrSettings>() {
             quality.validate()?;
         }
@@ -1909,6 +2019,7 @@ impl RenderFeature for Scene3d {
     }
 
     fn build_frame(&self, graph: &mut RenderGraphBuilder) -> Result<(), RenderError> {
+        self.surroundings.build(graph);
         self.shadows.build(graph, &self.shadow_work);
         Ok(())
     }
@@ -1925,7 +2036,9 @@ impl RenderFeature for Scene3d {
         match stage {
             // With several samples that who asked gets a depth of its own, with one.
             BuildStage::Depth
-                if graph.asked::<SceneDepth>() && view.samples() == 1 || entry.prepass =>
+                if (graph.asked::<SceneDepth>() || graph.asked::<SceneNormals>())
+                    && view.samples() == 1
+                    || entry.prepass =>
             {
                 let single = |mode: Mode| {
                     if view.samples() == mode.samples() {
@@ -1938,7 +2051,11 @@ impl RenderFeature for Scene3d {
                     (single(entry.drawn), DEPTH_BIT),
                     (single(entry.wanted), DEPTH_BIT),
                 );
-                depth_prepass(graph, entry.index, view.samples())
+                let normals = view.samples() == 1 && graph.asked::<SceneNormals>();
+                if normals {
+                    self.asked_normals.store(true, Ordering::Relaxed);
+                }
+                depth_prepass(graph, entry.index, view, normals && self.has_normals)
             }
             BuildStage::Opaque => self.opaque(graph, entry, view),
             BuildStage::Transparent if entry.blends && debug_index(entry.mode).is_none() => {
@@ -1958,7 +2075,11 @@ impl RenderFeature for Scene3d {
         match entry.mode {
             DebugView::Shadows => self.show_shadows(graph, entry)?,
             DebugView::ShadowAtlas => self.shadows.show(graph)?,
-            _ => {}
+            mode => {
+                if let Some(value) = MaterialValue::of(mode) {
+                    show_values(graph, entry, value)?;
+                }
+            }
         }
         if entry.mode == DebugView::ObjectIds
             && let Some(pipelines) = self.pipelines
@@ -2003,14 +2124,20 @@ impl Scene3d {
             DepthLoad::Clear(0.0)
         };
         let inputs = ViewInputs::find(graph);
-        if inputs.is_some() && self.inputs.is_none() {
+        let surrounding = self.surrounding.zip(self.scene);
+        if inputs.is_some() && self.inputs.is_none() && surrounding.is_none() {
             self.unread_inputs.store(true, Ordering::Relaxed);
         }
         let wants_inputs = inputs.is_some() && self.inputs.is_some();
+        let all_inputs = inputs;
         // They come when their pipelines are there.
         let inputs = inputs.filter(|_| self.modes.has_inputs(entry.drawn));
         let atlas = graph.written_slot::<ShadowAtlas>();
         let mut pass = graph.raster_pass("opaque");
+        let surroundings = surrounding.map(|(bindings, scene)| {
+            let atlas = atlas.filter(|_| entry.shadows != 0);
+            bindings.bind(&mut pass, scene.buffer, all_inputs.as_ref(), atlas)
+        });
         let shadows = self.bind_shadows(&mut pass, entry, inputs.as_ref(), atlas);
         let inputs = match (inputs, self.inputs, self.scene) {
             (Some(inputs), Some(bindings), Some(scene)) => {
@@ -2034,6 +2161,8 @@ impl Scene3d {
                 object_ids: with_ids,
                 inputs,
                 shadows,
+                surroundings,
+                normals: false,
                 samples,
             };
             let mut state = draw_geometry::<Meshes>(scene, ctx, rp, view, shape)?;
@@ -2045,6 +2174,19 @@ impl Scene3d {
                         other.sky
                     });
                 let sky = if with_ids { with } else { without };
+                let row = if samples == 1 { 0 } else { 1 };
+                let image = scene.gathering.background.get(row);
+                let image = image.and_then(|row| *row.get(usize::from(with_ids))?);
+                let image = image.filter(|_| view.draws.image);
+                let image = image.zip(surroundings).zip(scene.gathering.behind);
+                if let Some(((pipeline, [group, _]), behind)) = image {
+                    state.pipeline(rp, pipeline);
+                    let group = ctx.bind_group(group)?;
+                    state.bind_group(rp, 1, group, &[view.draws.scene_offset]);
+                    state.bind_group(rp, 2, behind, &[]);
+                    rp.draw(0..3, 0..1);
+                    return Ok(());
+                }
                 state.pipeline(
                     rp,
                     sky.ok_or_else(RenderError::missing_frame_data::<SceneData>)?,
@@ -2129,7 +2271,8 @@ impl Scene3d {
         let draw_all = move |ctx: &PassContext<'_>,
                              rp: &mut RenderPass<'_>,
                              ids: bool,
-                             shadows: Option<GraphBindGroup>| {
+                             shadows: Option<GraphBindGroup>,
+                             surroundings: Option<[GraphBindGroup; 2]>| {
             let scene = ctx.data::<SceneData>()?;
             let view = scene.require(index)?;
             let mut state = DrawState::new(ctx);
@@ -2140,11 +2283,28 @@ impl Scene3d {
                 Some(shadows) => Some(ctx.bind_group(shadows)?),
                 None => None,
             };
+            let surrounded = match surroundings {
+                Some([taking, other]) => Some([ctx.bind_group(taking)?, ctx.bind_group(other)?]),
+                None => None,
+            };
             state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
             for draw in scene.blended(&view.draws) {
                 let Cut::Blend { unlit } = draw.batch.key.cut else {
                     continue;
                 };
+                if let Some([taking, other]) = surrounded.filter(|_| !unlit) {
+                    let extra = Extra::BlendedSurrounded;
+                    let own = scene.extras.own(draw.look(), mode, draw.layout(), extra);
+                    if let Some((pipeline, maps)) = own {
+                        let own = draw.batch.maps.filter(|_| maps);
+                        let takes = draw.batch.key.shadows.receives;
+                        state.pipeline(rp, pipeline);
+                        state.bind_group(rp, 1, if takes { taking } else { other }, &[offset]);
+                        state.bind_group(rp, 2, own.unwrap_or(draw.batch.group), &[]);
+                        draw.draw(rp, &mut state);
+                        continue;
+                    }
+                }
                 let receives = shadowed.filter(|_| draw.batch.key.shadows.receives && !unlit);
                 if let Some(shadowed) = receives {
                     let extra = Extra::Blended {
@@ -2186,15 +2346,19 @@ impl Scene3d {
         let atlas = graph.written_slot::<ShadowAtlas>();
         let mut pass = graph.raster_pass("transparent");
         let shadows = self.bind_shadows(&mut pass, entry, None, atlas);
+        let surroundings = self.surrounding.zip(self.scene).map(|(bindings, scene)| {
+            let atlas = atlas.filter(|_| entry.shadows != 0);
+            bindings.bind(&mut pass, scene.buffer, None, atlas)
+        });
         let color = pass.write_color(color, ColorLoad::Load);
         pass.read_depth(depth);
-        pass.record(move |ctx, rp| draw_all(ctx, rp, false, shadows));
+        pass.record(move |ctx, rp| draw_all(ctx, rp, false, shadows, surroundings));
         graph.set_slot::<SceneColor>(color);
         if let Ok(ids) = graph.slot::<SceneObjectIds>() {
             let mut pass = graph.raster_pass("transparent ids");
             let ids = pass.write_color(ids, ColorLoad::Load);
             pass.read_depth(depth);
-            pass.record(move |ctx, rp| draw_all(ctx, rp, true, None));
+            pass.record(move |ctx, rp| draw_all(ctx, rp, true, None, None));
             graph.set_slot::<SceneObjectIds>(ids);
         }
         Ok(())
@@ -2260,25 +2424,75 @@ fn debug_mesh(
     Ok(())
 }
 
+/// Draws the meshes again with a value of their material, where their depth is.
+fn show_values(
+    graph: &mut RenderGraphBuilder,
+    entry: &ViewEntry,
+    value: MaterialValue,
+) -> Result<(), RenderError> {
+    let index = entry.index;
+    let color = graph.slot::<SceneColor>()?;
+    let depth = graph.slot::<SceneDepth>()?;
+    let mut pass = graph.raster_pass("material view");
+    let color = pass.write_color(color, ColorLoad::Clear(LinearRgba::TRANSPARENT));
+    pass.read_depth(depth);
+    pass.record(move |ctx, rp| {
+        let scene = ctx.data::<SceneData>()?;
+        let view = scene.require(index)?;
+        let mut state = DrawState::new(ctx);
+        let (group, offset) = ctx.view_bind_group();
+        state.bind_group(rp, 0, group, &[offset]);
+        let (group, offset) = view.bind_group();
+        state.bind_group(rp, 1, group, &[offset]);
+        state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
+        for draw in scene.draws(&view.draws) {
+            let (layout, extra) = (draw.layout(), Extra::Value(value));
+            let look = (0, draw.look().1);
+            let own = scene.extras.own(look, Mode::DEFAULT, layout, extra);
+            if let Some((pipeline, maps)) = own {
+                let own = draw.batch.maps.filter(|_| maps);
+                state.pipeline(rp, pipeline);
+                state.bind_group(rp, 2, own.unwrap_or(draw.batch.group), &[]);
+                draw.draw(rp, &mut state);
+            }
+        }
+        Ok(())
+    });
+    graph.set_slot::<SceneColor>(color);
+    Ok(())
+}
+
 /// Draws the depth of what the opaque pass draws, from the same list and batches.
 ///
-/// What the picture needs before it is lit goes here later: normals for ambient occlusion (#40) and
-/// motion (#49) are color targets of this pass, with fragment entries that write them. Occlusion
+/// What the picture needs before it is lit is drawn here as well: the normals (#174) are a color target of
+/// this pass, and motion (#49) will be one, with fragment entries that write them. Occlusion
 /// culling on the GPU builds its pyramid from this depth, and draws what it then finds in a second
 /// pass of this kind.
 fn depth_prepass(
     graph: &mut RenderGraphBuilder,
     index: ViewIndex,
-    samples: u32,
+    view: &ViewDesc,
+    with_normals: bool,
 ) -> Result<(), RenderError> {
     let depth = graph.slot::<SceneDepth>()?;
+    let samples = view.samples();
+    let normals = with_normals.then(|| {
+        let (width, height) = view.extent();
+        let desc = TextureDesc::new(width, height, SCENE_NORMALS_FORMAT);
+        graph.create_texture("scene normals", desc)
+    });
     let mut pass = graph.raster_pass("depth prepass");
     let depth = pass.write_depth(depth, DepthLoad::Clear(0.0));
+    let normals = normals.map(|n| pass.write_color(n, ColorLoad::Clear(LinearRgba::TRANSPARENT)));
     pass.record(move |ctx, rp| {
         let scene = ctx.data::<SceneData>()?;
         let view = scene.require(index)?;
-        draw_geometry::<Meshes>(scene, ctx, rp, view, PassShape::depth(samples)).map(drop)
+        let shape = PassShape::depth(samples, with_normals);
+        draw_geometry::<Meshes>(scene, ctx, rp, view, shape).map(drop)
     });
+    if let Some(normals) = normals {
+        graph.set_slot::<SceneNormals>(normals);
+    }
     graph.set_slot::<SceneDepth>(depth);
     Ok(())
 }
@@ -2303,7 +2517,7 @@ fn write_scene(
         None => w.f32s(&[0.0; 7]),
     }
     w.u32(view.shadows);
-    for color in [sky.zenith, sky.horizon, sky.ground] {
+    for color in [sky.zenith, sky.horizon, ground_of(environment, light)] {
         w.f32s(&color.scaled(pre).to_array());
     }
     // The clear color has it already.
@@ -2374,7 +2588,10 @@ fn shader_structs_match_the_uploads() {
         grid: [9, 10, 11, 12],
         lists: [13, 14, 15, 16],
     };
-    let environment = Environment { sky, fog: None };
+    let environment = Environment {
+        sky,
+        ..Environment::default()
+    };
     let mut view = ViewEntry {
         index: ViewIndex(0),
         camera: pragma_renderer_core::IdSpace::new().reserve(),

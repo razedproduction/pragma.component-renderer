@@ -4,6 +4,7 @@ ShaderPackage::new(
         ("pragma::color", include_str!("pragma/color.slang")),
         ("pragma::fullscreen", include_str!("pragma/fullscreen.slang")),
         ("pragma::mips", include_str!("pragma/mips.slang")),
+        ("pragma::normals", include_str!("pragma/normals.slang")),
         ("pragma::output", include_str!("pragma/output.slang")),
         ("pragma::rescale", include_str!("pragma/rescale.slang")),
         ("pragma::resolve", include_str!("pragma/resolve.slang")),

@@ -1,5 +1,8 @@
 // The built-in material with maps (DECISIONS.md #116): `pragma::lit` is the one without.
 #define MATERIAL_MAPS 1
+#ifndef VIEWS
+#define VIEWS 0
+#endif
 import pragma.material;
 
 struct LitMaps : IMaterialShader
@@ -24,7 +27,13 @@ struct LitMaps : IMaterialShader
 #define MATERIAL_READS_PIXEL 0
 #include "pragma/material_entries.slang"
 
-#if !FADE && !INPUTS
+#if VIEWS
+
+#define VIEWED(i) \
+    mapped_point((i).object, (i).position, (i).normal, (i).frame, (i).uv, float2(0.0), 1.0)
+#include "pragma/material_views.slang"
+
+#elif !FADE && !INPUTS
 
 // `DebugView::Normals`, with the normal map.
 [shader("fragment")]

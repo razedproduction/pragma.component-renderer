@@ -15,7 +15,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | S8a | — | Shaders in Slang and SPIR-V, first stage of the native Vulkan provider | 🚧 (in review) |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 🚧 (R1) |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 🚧 (R2) |
-| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, FXAA, bloom | 🚧 (M5a) |
+| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, FXAA, bloom | 🚧 (M5b) |
 | M6 | 0.6.0 | Effects and occlusion: GPU particles, trails, decals, distortion, screen effects, GPU occlusion culling | 📋 |
 | M7 | 0.7.0 | `pragma_renderer_ecs`: the pragma_ecs bridge | 📋 |
 | M8 | 0.8.0 | Hardening: golden suite, fuzz, benches and gate, GPU timings, render bundles, semver | 📋 |
@@ -4056,13 +4056,157 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ### M5b — Light of the surroundings
 
-- [ ] Image-based lighting: prefiltered environment and irradiance on the GPU; split-sum IBL in
-      the `Medium` and `High` PBR tiers
-- [ ] Ambient light from harmonics and height-correlated visibility for `Medium`, from M3, in one step with environments from images (DECISIONS #19, #142)
-- [ ] Ground bounce: the lower half of the ambient light follows sun and sky times a color of the ground
-- [ ] SSAO (GTAO, half resolution) with normals from the depth prepass and their resolve, from M3 (DECISIONS #40, #142)
-- [ ] Occlusion of reflections, so that gaps do not shine with the sky; by bent normals if they are cheap
-- [ ] Debug views of albedo, roughness, metallic and mip level, from M3 (DECISIONS #36, #142)
+- [x] Image-based lighting: prefiltered environment and irradiance on the GPU; split-sum IBL in
+      the `Medium` PBR tier; `High` comes with M5e and builds on it (DECISIONS #172)
+- [x] Ambient light from harmonics and height-correlated visibility for `Medium`, from M3, in one step with environments from images (DECISIONS #19, #142)
+- [x] Ground bounce: the lower half of the ambient light follows sun and sky times a color of the ground
+- [x] SSAO (GTAO, half resolution) with normals from the depth prepass and their resolve, from M3 (DECISIONS #40, #142)
+- [x] Occlusion of reflections, so that gaps do not shine with the sky; by a formula, not by bent normals (DECISIONS #172)
+- [x] Debug views of albedo, roughness, metallic and mip level, from M3 (DECISIONS #36, #142)
+
+#### M5b implementation review — 2026-12-26
+
+**What was built.** Decisions #172 to #175. Reflections and diffuse light of the sky or of an image, made on the GPU when they change; a color of the ground that sends light up; ambient occlusion as a feature of its own, with
+normals from the prepass; four debug views. All of it is off until a program asks. The shaders without it are the same byte for byte as before.
+
+**Evidence.**
+- `tests/surroundings.rs`, with values worked out apart from the shaders: under an even light every material and roughness reflects what an integral over the highlight (GGX, height-correlated visibility) says; the harmonics of a made-up
+  image are the integral of its light around a normal; a turned image is a turned picture; the light of the ground is Lambert's law for sun and sky, with and without surroundings, in both tiers; a floor next to a wall gets the part of the light that
+  the angle to the wall leaves. Also: maps are made once and again only after a change, a failed frame or a lost device; without memory there is the light of the sky, a warning, and later the maps; so on devices with too few
+  bindings; every kind of material, with holes, transparent, and own types with and without the variant.
+- As before without the new features: 328 files of `pass_images`, with `picks.txt` and its like, are the same byte for byte as at `3a90812` on lavapipe. 13 new pictures: `around_*`, `ground` and `view_*`; the same with a depth prepass, without
+  one, and with the least limits that surroundings need. At 1920 by 1080 they were looked at one by one: metal mirrors sky and hills, undersides have the color of the ground, contact shadows are clean.
+- With surroundings made anew in every frame, ambient occlusion, 40 or 400 lights with shadows, maps, holes and glass a frame allocates as often for 8,000 objects as for 600.
+- `window` has steps with the sky and with the image around, with a lost device between them: all steps done, 5 devices lost. Synchronization validation says nothing about the window, the pictures and the new tests.
+- 555 tests passed, 0 failed, 7 ignored, and 28 of the samples. [CI](https://github.com/razedproduction/pragma.component-renderer/actions/runs/51995022155) on `a76b163`, all 13 jobs; after it only this text, the temporary trigger and one case of a test for allocations (one
+  number of workers instead of two) changed.
+
+
+**Times** on lavapipe with four cores at 1920 by 1080, medians in ms. A software renderer: they compare, they do not predict a GPU.
+
+With nothing new on, against `3a90812` in turns, two runs each:
+
+| Scene | `GPU passes` before | now | CPU `render()` before | now |
+|---|---|---|---|---|
+| `still` | 87.9, 87.3 | 90.8, 87.5 | 0.42, 0.37 | 0.39, 0.39 |
+| `world` | 63.3, 58.9 | 61.2, 60.3 | 0.82, 0.71 | 0.70, 0.69 |
+| `lamps` | 179.5, 183.9 | 193.4, 188.8 | 0.64, 0.63 | 0.61, 0.64 |
+| `lamps`, the new one first, four runs | 176.3, 184.4, 193.2, 188.9 | 166.6, 181.8, 183.4, 194.9 | | |
+| `statues` | 648.5, 594.9 | 630.8, 640.2 | 0.73, 0.67 | 0.69, 0.69 |
+| `relief` | 560.1, 579.8 | 565.0, 565.8 | 0.47, 0.48 | 0.50, 0.44 |
+
+`GPU passes` with it, one run each:
+
+| Scene | None | `--around sky` | `--around image` | image, `--tier low` | `--occlusion low` | `medium` | `high` | image and `medium` |
+|---|---|---|---|---|---|---|---|---|
+| `still` | 88 | 146 | 150 | 131 | 200 | 196 | 196 | 258 |
+| `lamps` | 189 | 239 | 236 | 191 | 329 | 337 | 366 | 362 |
+| `statues` | 635 | 770 | 823 | 635 | 909 | 884 | 957 | 1019 |
+| `relief` | 554 | | 692 | | | 796 | | 945 |
+
+- The three qualities of ambient occlusion are close to each other here: most of it is the prepass with normals, the blur, the way back to full resolution and the shader with lighting inputs, not the number of places.
+- `--tier low` is the whole cheaper light, not only the surroundings, so its column is no comparison with the first.
+- On the CPU the new features add up to 0.2 ms to `render()`.
+
+**Found on the way.**
+- The first reflections were blurred too much: a mip level of the source too high for each sample. The test against the integral found it.
+- A device with less than four uniform buffers for a shader lost all of its 3D scene and not only the surroundings. The pictures with minimum limits found it.
+- Ambient occlusion with evenly spaced steps missed what is near a corner. The steps are closer together near the pixel now.
+- The first view of the mip levels had hard edges between the colors, and lavapipe on Windows rounded the other way in two places. It blends them now, as the texture itself does.
+- Compute loops with constant numbers of samples were unrolled by lavapipe for minutes. The numbers are in the uniforms now.
+
+**Gaps.**
+- Ambient occlusion knows only what is on the screen: a thing in front takes some light from a thing far behind it at its edge, and what is outside the picture takes none. Near a wall it is up to 0.06 brighter than the integral with 8 places for a
+  pixel, 0.045 with 16 and 0.036 with 36; with many more it converges to it.
+- Glass does not read ambient occlusion, like all lighting inputs.
+- Reflections come from infinitely far away and go through walls: indoors, metal mirrors the sky until probes (M5e). Occlusion darkens it only near other things.
+- The light of the ground knows no shadows: under a large roof it is too bright.
+- An image is read as 65,504 nits at most for a texel, so the sun in it is too weak. The sun belongs into `DirectionalLight`.
+- Material types and scene geometry without the variant `SURROUNDINGS` have the light of the `Sky`. `samples/toon_material` has it; `samples/soft_materials` has not, on purpose.
+- The first frames with surroundings wait for their pipelines, as with shadows; until an image has arrived the scene has the light of the sky.
+- Everything is made anew in one frame. That is short for a change now and then; the sky of M5c, which changes all the time, needs it in parts.
+- `pragma_rhi`, nice to have and not worked around silently: `naga`, which checks the shaders, refuses to ask an array of textures for its size, so the size comes in a uniform; and compute pipelines have no place in the renderer's cache, so these are made
+  by the feature itself, and again after a hot reload.
+
+**Questions for the owner.** The conservative answer was taken for each.
+- Should `Medium` have `Surroundings::Sky` by default in 1.0? It is the better picture, metal above all, but another one and more work for each pixel. Proposal: decide with the presets of M5g.
+- Ambient occlusion is off by default. Proposal: on from the preset `Medium` on, after the times of the GTX 650.
+- Bent normals were left out: three channels more in two passes for a small difference at a radius of half a metre. Proposal: only for `High`, if someone misses them.
+- With a color of the ground the image keeps its own lower half as a picture, while light and reflections use the color. Proposal: leave it: in the background it is usually covered.
+
+#### M5b acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. The commands were not run on Windows. The base is the code of M5a.
+
+```powershell
+git fetch origin codex/renderer-m5a-shadows codex/renderer-m5b-surroundings
+$env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+$steps = [ordered]@{ base = "3a90812"; end = "origin/codex/renderer-m5b-surroundings" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\m5b\bin.$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\m5b\bin.$s
+}
+cargo build --release --locked --manifest-path examples/Cargo.toml
+```
+
+```powershell
+# 1. Pictures against M5a at 1920 by 1080: must say "0 differ" and 0 picks.
+#    The new pictures around*, ground* and view_{albedo,roughness,metallic,mips}* in target\m5b\end are to look at.
+foreach ($s in "base", "end") { & target\m5b\bin.$s\pass_images.exe --adapter any --size 1920x1080 --out target/m5b/$s | Out-Null }
+$root = (Resolve-Path target\m5b\base).Path; $other = (Resolve-Path target\m5b\end).Path
+$files = @(Get-ChildItem -File $root | Where-Object { $_.Extension -in ".rgba8", ".rgba16f" })
+$bad = @($files | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $_.FullName.Replace($root, $other)).Hash })
+"$($files.Count) pictures, $($bad.Count) differ"; $bad.Name
+foreach ($picks in "picks.txt", "sprite_picks.txt", "kind_picks.txt", "lit_picks.txt") {
+  $new = Get-Content target\m5b\end\$picks
+  "$picks that differ: $(@(Get-Content target\m5b\base\$picks | Where-Object { $_ -notin $new }).Count)"
+}
+```
+
+```powershell
+# 2. In turns with M5a, with nothing new on: equal within the spread.
+foreach ($run in 1, 2, 3) { foreach ($scene in "still", "world", "lamps", "statues", "relief", "parade", "sprites10k", "start") { foreach ($s in "base", "end") {
+  $out = & target\m5b\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene
+  $out | Select-String "CPU render", "GPU passes", "first picture" | ForEach-Object { "$s $run $scene $($_.Line)" } | Tee-Object -Append target\m5b\times.txt
+} } }
+```
+
+```powershell
+# 3. What it costs: each alone, both, both in the cheaper light, and with shadows as in a game.
+$with = [ordered]@{
+  none = @(); sky = "--around", "sky"; image = "--around", "image"
+  ao_low = "--occlusion", "low"; ao_medium = "--occlusion", "medium"; ao_high = "--occlusion", "high"
+  both = "--around", "image", "--occlusion", "medium"; both_low = "--around", "image", "--occlusion", "low", "--tier", "low"
+  all = "--around", "image", "--occlusion", "medium", "--shadows", "still"
+}
+foreach ($run in 1, 2, 3) { foreach ($scene in "still", "lamps", "statues", "relief", "parade") { foreach ($w in $with.Keys) {
+  $more = $with[$w]
+  $out = & target\m5b\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene $scene @more
+  $out | Select-String "CPU render", "GPU passes" | ForEach-Object { "$run $w $scene $($_.Line)" } | Tee-Object -Append target\m5b\around.txt
+} } }
+```
+
+```powershell
+# 4. The window without a hand: must say "all steps done, 5 device lost" and 0.
+examples\target\release\window.exe --frames 1000 --size 1920x1080; $LASTEXITCODE
+```
+
+```powershell
+# 5. With the Vulkan SDK's layer: each must end with "no message".
+python tools/validated.py -- examples\target\release\window.exe --frames 200
+foreach ($only in "around", "ground", "view_") { python tools/validated.py -- target\m5b\bin.end\pass_images.exe --adapter any --only $only --size 1920x1080 --out target/m5b/validated }
+$env:PRAGMA_RENDERER_GPU = "required"
+python tools/validated.py -- cargo test --release -p pragma_renderer --all-features --test surroundings -- --nocapture --test-threads 1
+```
+
+```powershell
+# 6. By hand, a minute: 5 for noon, E three times, H, then 4 and 1 with E, Q and M, L.
+#    To look for: metal that mirrors the right side, dark halos around the models, a pattern or a flicker in corners while the camera swings.
+examples\target\release\window.exe --size 1920x1080
+Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
 
 ### M5c — Sky and exposure
 

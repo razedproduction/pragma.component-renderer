@@ -1,7 +1,7 @@
 # The 3D path's shaders: every file with an entry point (tools/shaders.py).
 crates = ["pragma_renderer_core"]
 # The entry points that every material type includes.
-includes = ["pragma::material_entries"]
+includes = ["pragma::material_entries", "pragma::material_views"]
 
 # Objects between two levels of detail (DECISIONS.md #95).
 [[variant]]
@@ -152,3 +152,74 @@ defs = { ALPHA = true, SHADOWS = true }
 [[variant]]
 root = "pragma::lit_maps"
 defs = { ALPHA = true, SHADOWS = true, TIER_LOW = true }
+
+# With the light of the surroundings (DECISIONS.md #172): shadows and the lighting inputs are in it.
+[[variant]]
+root = "pragma::lit"
+defs = { SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { FADE = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { FADE = true, SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { ALPHA = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { ALPHA = true, SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { FADE = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { FADE = true, SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { ALPHA = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { ALPHA = true, SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }
+
+# The depth prepass with normals (DECISIONS.md #174).
+[[variant]]
+root = "pragma::depth"
+defs = { NORMALS = true }
+
+[[variant]]
+root = "pragma::depth"
+defs = { FADE = true, NORMALS = true }
+
+[[variant]]
+root = "pragma::depth"
+defs = { ALPHA = true, NORMALS = true }
+
+# The debug views of a material's values (DECISIONS.md #175).
+[[variant]]
+root = "pragma::lit"
+defs = { VIEWS = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { VIEWS = true }

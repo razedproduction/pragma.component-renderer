@@ -5,8 +5,8 @@ use crate::quality::PbrTier;
 use pragma_math::{Affine3, DAabb, DVec3, Mat4, Quat, Rect, Vec3, scalar};
 use pragma_renderer_core::{
     AntiAliasing, AssetError, GpuMesh, LargeTransform, LinearRgba, MaterialId, MeshData, MeshId,
-    RenderLayers, RenderResolution, RenderTarget, SceneCommands, SpatialFrameId, Tonemapping,
-    define_id,
+    RenderLayers, RenderResolution, RenderTarget, SceneCommands, SpatialFrameId, TextureId,
+    Tonemapping, define_id,
 };
 
 define_id!(
@@ -286,6 +286,17 @@ pub enum DebugView {
     /// The scene, and in the lower left corner the whole atlas of shadow maps: brighter is nearer to the
     /// light, blue is empty.
     ShadowAtlas,
+    /// The color of the material, with its texture and without any light. This and the next three show
+    /// material types with the values of their material, as the built-in one has them.
+    Albedo,
+    /// The roughness, from black for a mirror to white.
+    Roughness,
+    /// Black for what is no metal, white for metal.
+    Metallic,
+    /// The mip level of the color texture that fits each pixel, in the colors of
+    /// [`LodLevels`](Self::LodLevels), green for the finest: gray without mips. Red and beyond is a texture
+    /// that is much too large for its place.
+    MipLevel,
 }
 
 /// What a camera shows where nothing was drawn.
@@ -667,6 +678,80 @@ pub struct Environment {
     pub sky: Sky,
     /// The fog. None by default, and it costs nothing then.
     pub fog: Option<Fog>,
+    /// The color of the ground, for the light that it sends back (DECISIONS.md #173): what is below the
+    /// horizon is then as bright as the sun and the sky make it, in place of [`Sky::ground`], and follows
+    /// them. Linear, 0 to 1: a meadow has about `(0.1, 0.12, 0.05)`, dry sand `(0.45, 0.4, 0.3)`. None by
+    /// default.
+    pub ground: Option<LinearRgba>,
+    /// What surfaces mirror, and where the ambient light comes from. None by default.
+    pub surroundings: Surroundings,
+}
+
+/// What is around the scene, as light (DECISIONS.md #172): surfaces mirror it, by their roughness, and get
+/// their ambient light from it. Without it metal is dark.
+///
+/// It is made on the device when it changes, in one frame ([`SurroundingsSettings`]), and all cameras share
+/// it. In views with [`PbrTier::Low`](crate::PbrTier::Low) only its colors from above and below count.
+///
+/// [`SurroundingsSettings`]: crate::SurroundingsSettings
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub enum Surroundings {
+    /// The colors of [`Environment::sky`] straight up and down are the ambient light, and nothing is
+    /// mirrored.
+    #[default]
+    None,
+    /// The sky and the ground of the environment, with their gradient.
+    Sky,
+    /// An image of everything around. Cameras with [`Background::Sky`] show it in place of the sky. While it
+    /// loads, and if it failed, it is as with [`None`](Self::None).
+    Image(SurroundingsImage),
+}
+
+/// An image of everything around, as [`Surroundings::Image`].
+///
+/// ```
+/// use pragma_renderer_3d::{Environment, Scene3dCommands, Surroundings, SurroundingsImage};
+/// use pragma_renderer_core::{IdSpace, ImageData, ImageFormat, SceneCommands};
+///
+/// // Four by two texels, all white: use a real one.
+/// let one = 0x3c00u16.to_le_bytes();
+/// let image = ImageData::new(ImageFormat::Rgba16Float, 4, 2, one.repeat(32))?;
+/// let mut commands = SceneCommands::new(&IdSpace::new());
+/// let texture = commands.add_texture(image);
+/// commands.set_environment(Environment {
+///     surroundings: Surroundings::Image(SurroundingsImage {
+///         intensity: 4000.0,
+///         ..SurroundingsImage::new(texture)
+///     }),
+///     ..Environment::default()
+/// });
+/// # Ok::<(), pragma_renderer_core::RenderError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurroundingsImage {
+    /// The image, twice as wide as high: from left to right once around, from top to bottom from straight up
+    /// to straight down (equirectangular). Its middle is at -z, where a camera looks that is not turned.
+    /// Its values are linear light, [`ImageFormat::Rgba16Float`](pragma_renderer_core::ImageFormat::Rgba16Float)
+    /// for a wide range. Take the sun out of it, and add a
+    /// [`DirectionalLight`]: more than 65504 nits is cut off.
+    pub texture: TextureId,
+    /// How far it is turned around the y axis, in radians, counterclockwise from above.
+    pub rotation: f32,
+    /// What 1 in the image is in nits.
+    pub intensity: f32,
+}
+
+impl SurroundingsImage {
+    /// An image that is not turned and has nits in it.
+    #[must_use]
+    pub const fn new(texture: TextureId) -> Self {
+        Self {
+            texture,
+            rotation: 0.0,
+            intensity: 1.0,
+        }
+    }
 }
 
 /// A command of the 3D scene, recorded by [`Scene3dCommands`].

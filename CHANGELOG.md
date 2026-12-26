@@ -6,6 +6,16 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Light of the surroundings** (decision #172), so that metal mirrors what is around it. A program that sets none of this and the next two keeps its pictures and picks byte for byte and its GPU times.
+  - `Environment::surroundings`: `Surroundings::Sky`, or `Surroundings::Image` with a `SurroundingsImage`: an equirectangular texture, its turn and its brightness. The renderer makes reflections for each roughness and the diffuse light
+    on the GPU, only when something changed. The image is also the background where a camera shows the sky.
+  - `SurroundingsSettings`: on or off, the size of the reflections, and how many directions they are made of. `PbrTier::Low` takes only two colors from them.
+- **Light of the ground** (decision #173): `Environment::ground`, a color, lights what faces down as the sky and the sun light the ground.
+- **Ambient occlusion** (decision #174): the feature `d3::AmbientOcclusion`, for a scene made `with_lighting_inputs`, on with `AmbientOcclusionSettings`: quality, radius and power. It darkens ambient light and reflections where things are near each other.
+- `DebugView::{Albedo, Roughness, Metallic, MipLevel}` (decision #175).
+- `window` shows the surroundings with the key `E`; `frame_budget` measures with `--around none|sky|image` and `--occlusion off|low|medium|high`. [Numbers](docs/roadmap.md#m5b--light-of-the-surroundings).
+- For extensions: the slot `SceneNormals`, with `SCENE_NORMALS_FORMAT` and the shader module `pragma.normals`; `RenderGraphBuilder::remove_slot`; `SceneGeometry::{SURROUNDINGS, NORMALS}`, `GeometryPass::{surroundings, normals}`,
+  `SceneLayouts::scene_with_surroundings`; `MaterialVariant`s and the definition `SURROUNDINGS`. [How](docs/extensions.md#holes-transparency-shadows-and-surroundings-of-a-type).
 - **Shadows** of the sun, of point and of spot lights (decisions #170 and #171). A program in which no light asks for them keeps its pictures and picks byte for byte and its GPU times.
   - `DirectionalLight::shadows: bool`; `PointLight::shadows` and `SpotLight::shadows: Option<f32>`, how much it matters. `MeshInstance::{cast_shadows, receive_shadows}`, both on by default.
   - `ShadowSettings`: one atlas for all lights, up to four cascades for each camera, up to 64 lamps, and how many tiles are drawn in a frame. Only tiles in which something changed are drawn again.
@@ -17,7 +27,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   also in shadows and picks; glass is drawn after the opaque scene, sorted, in the same light. A program with opaque materials keeps its pictures byte for byte.
 - For extensions: `BuildStage::Transparent`; `RenderFeature::build_frame` with `PrepareContext::write_view` and `PassContext::view_bind_group_at` for passes that belong to no view;
   `PrepareContext::submitted_frames`; `SceneGeometry::SHADOWS`, `GeometryPass::shadows` and `SceneLayouts::scene_with_shadows`; `MaterialVariant::{Alpha, Shadows, …}` and the definitions `ALPHA` and
-  `SHADOWS`; in shaders `sun_light(surface, pixel)`, `lights_at(surface, pixel)`, `material_alpha`, `alpha_cutoff`. [How](docs/extensions.md#holes-transparency-and-shadows-of-a-type).
+  `SHADOWS`; in shaders `sun_light(surface, pixel)`, `lights_at(surface, pixel)`, `material_alpha`, `alpha_cutoff`. [How](docs/extensions.md#holes-transparency-shadows-and-surroundings-of-a-type).
   Shadows do not fall on types without the new variants.
 - **Sprites, 2D cameras, and 2D with 3D** (decisions #144 to #153): the feature `d2::Scene2d`. A program that does not list it keeps its pictures byte for byte.
   - `Scene2dCommands` on `SceneCommands`: `spawn_sprite`, `update_sprite`, `set_sprite_transform`, `despawn_sprite`; `draw_sprite` for one frame; `spawn_camera_2d` and its like; `set_layer`.
@@ -75,6 +85,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- **Breaking:** `Environment` has two fields more, `ground` and `surroundings` (decisions #172 and #173). Write `Environment { sky, fog, ..Environment::default() }`; the picture stays the same.
 - **Shadows and transparency, for those who do not use them yet.** To move:
   - New fields: `MaterialDesc::alpha`, `MeshInstance::{cast_shadows, receive_shadows, is_static}`, `DirectionalLight::shadows`, `PointLight::shadows`, `SpotLight::shadows`, `FrameCounters::shadows`.
     End literals with `..Default::default()`, or `..MeshInstance::new(…)`.

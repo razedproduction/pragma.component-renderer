@@ -72,6 +72,8 @@
 //!
 //! `--shadows none|all|still` gives shadows to no light (as without it), to the sun and all lamps, or to all of
 //! them where what does not move says so (`MeshInstance::is_static`).
+//! `--around none|sky|image` is what surfaces mirror and get their ambient light from; at night `image` is as `sky`.
+//! `--occlusion off|low|medium|high` takes ambient light from where things are near each other.
 //! `--no-lights` leaves the lamps at night dark: what the lights cost is the difference.
 //! `--tonemap reinhard|aces|agx` puts a tone curve on every view and `--fog` a fog with a visibility of
 //! 2 km into every scene; without them the views have neither.
@@ -112,6 +114,8 @@ mod relief;
 mod sprites;
 #[path = "support/surfaces.rs"]
 mod surfaces;
+#[path = "support/surround.rs"]
+mod surround;
 #[path = "support/worlds.rs"]
 mod worlds;
 
@@ -129,8 +133,9 @@ use pragma_renderer::core::{
     SceneCommands, SurfaceDesc, SurfaceId, Tonemapping,
 };
 use pragma_renderer::d3::{
-    Camera, DirectionalLight, Environment, Fog, Light, MeshInstance, MeshInstanceId, PbrSettings,
-    PbrTier, QualityMode, Scene3d, Scene3dCommands,
+    AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Camera, DirectionalLight,
+    Environment, Fog, Light, MeshInstance, MeshInstanceId, PbrSettings, PbrTier, QualityMode,
+    Scene3d, Scene3dCommands, Surroundings, SurroundingsImage,
 };
 use pragma_renderer::post::{Upscale, UpscaleSettings};
 use pragma_renderer::pragma_math::{DVec3, Quat, Rect, Vec2, Vec3};
@@ -156,6 +161,9 @@ struct Setup {
     lights: bool,
     /// Whether the lights have shadows, and whether things say that they stand still.
     shadows: (bool, bool),
+    /// What is around, and the texture of it, if it is an image.
+    around: Around,
+    occlusion: AmbientOcclusionQuality,
     /// Of the picture, in pixels.
     size: (u32, u32),
     /// Of every view.
@@ -175,16 +183,36 @@ struct Setup {
     executor: Executor,
 }
 
+/// Of `--around`.
+#[derive(Clone, Copy, PartialEq)]
+enum Around {
+    Nothing,
+    Sky,
+    Image,
+}
+
 impl Setup {
+    /// What is around without an image.
+    fn surroundings(&self) -> Surroundings {
+        match self.around {
+            Around::Nothing => Surroundings::None,
+            Around::Sky | Around::Image => Surroundings::Sky,
+        }
+    }
+
     fn start(&self, name: &'static str) -> Res<(Budget, Renderer)> {
         let mut settings = self.settings.settings();
         let mode = QualityMode::new(self.tier, self.samples);
         let native = self.resolution == RenderResolution::Native;
         let mut features: Vec<Box<dyn RenderFeature>> = Vec::new();
+        let mut scene = Scene3d::new();
+        if self.occlusion != AmbientOcclusionQuality::Off {
+            scene = scene.with_lighting_inputs();
+        }
         if mode == QualityMode::default() && native {
-            features.push(Box::new(Scene3d::new()));
+            features.push(Box::new(scene));
         } else {
-            features.push(Box::new(Scene3d::new().with_executor(&self.executor)));
+            features.push(Box::new(scene.with_executor(&self.executor)));
             if let Some(sharpness) = self.upscaler {
                 features.push(Box::new(Upscale::new()));
                 settings.set(UpscaleSettings { sharpness });
@@ -196,10 +224,25 @@ impl Setup {
             settings.set(self.samples);
             settings.set(self.resolution);
         }
+        if self.occlusion != AmbientOcclusionQuality::Off {
+            features.insert(1, Box::new(AmbientOcclusion::new()));
+            settings.set(AmbientOcclusionSettings {
+                quality: self.occlusion,
+                ..AmbientOcclusionSettings::default()
+            });
+        }
         let (mut budget, mut renderer) = Budget::start(name, &self.adapter, settings, features)?;
         budget.mode = mode;
         let mut commands = renderer.commands();
+        let surroundings = match self.around {
+            Around::Image => Surroundings::Image(SurroundingsImage {
+                intensity: 1000.0,
+                ..SurroundingsImage::new(commands.add_texture(surround::image()?))
+            }),
+            _ => self.surroundings(),
+        };
         commands.set_environment(Environment {
+            surroundings,
             fog: self.fog,
             ..Environment::default()
         });
@@ -557,6 +600,7 @@ fn run() -> Res<()> {
     let (mut workers, mut objects, mut out) = (4, None, None);
     let (mut size, mut lights) = ((1280, 720), true);
     let mut shadows = (false, false);
+    let (mut around, mut occlusion) = (Around::Nothing, AmbientOcclusionQuality::Off);
     let (mut tonemapping, mut fog) = (Tonemapping::None, None);
     let (mut maps, mut tangents) = (relief::Maps::All, false);
     let (mut tier, mut samples) = (PbrTier::Medium, AntiAliasing::Off);
@@ -578,6 +622,23 @@ fn run() -> Res<()> {
                     Some("all") => (true, false),
                     Some("still") => (true, true),
                     _ => return Err("--shadows needs none, all or still".into()),
+                }
+            }
+            "--around" => {
+                around = match args.next().as_deref() {
+                    Some("none") => Around::Nothing,
+                    Some("sky") => Around::Sky,
+                    Some("image") => Around::Image,
+                    _ => return Err("--around needs none, sky or image".into()),
+                }
+            }
+            "--occlusion" => {
+                occlusion = match args.next().as_deref() {
+                    Some("off") => AmbientOcclusionQuality::Off,
+                    Some("low") => AmbientOcclusionQuality::Low,
+                    Some("medium") => AmbientOcclusionQuality::Medium,
+                    Some("high") => AmbientOcclusionQuality::High,
+                    _ => return Err("--occlusion needs off, low, medium or high".into()),
                 }
             }
             "--tangents" => tangents = true,
@@ -659,6 +720,8 @@ fn run() -> Res<()> {
         out,
         lights,
         shadows,
+        around,
+        occlusion,
         size,
         tonemapping,
         fog,

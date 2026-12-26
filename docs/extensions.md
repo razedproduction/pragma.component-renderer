@@ -118,8 +118,9 @@ below 1 blends: a technique that knows only what is on the screen leaves the res
 the one before it, which `LightingInput::get` returns.
 
 **Where is the surface?** `pragma.screen` has `screen_position(pixel, depth)` and `screen_normal(depth, pixel, position)`. The
-normal is that of the flat surface through the neighbouring pixels; where a surface is one pixel wide it is the direction to the camera. Smooth normals of the meshes are not available yet; they
-will be a slot, `SceneNormals`, that is asked for as depth is (DECISIONS #40, #98).
+normal is that of the flat surface through the neighbouring pixels; where a surface is one pixel wide it is the direction to the camera. Smooth normals of the meshes are in the slot `SceneNormals`: `cx.ask_all::<SceneNormals>()` in `prepare` as for depth, `graph.written_slot::<SceneNormals>()` in
+`BuildStage::Lighting`, and in the shader `has_normal` and `decode_normal` of `pragma.normals`, which give the normal in the space of the view. They have no normal maps. The slot is empty in views that show scene geometry which writes no
+normals, and a texel may have none: take `screen_normal` there. `AmbientOcclusion` in `pragma_renderer_3d` is written with these means alone, to copy from (DECISIONS #174).
 
 **Data by place in the world**, such as probes, voxels or a distance field: bind it in your own pass, find the position of
 each pixel from depth, and gather it there. Positions in shaders are camera-relative, so subtract
@@ -176,6 +177,9 @@ Make the pipelines in `init` against the `SceneLayouts` it gets, for these passe
 | `Depth` | none | `Greater`, written |
 | `Color` | `SceneLayouts::color_targets(pass.object_ids())` | `GreaterEqual`, written |
 
+A depth pass has one color target more, `SCENE_NORMALS_FORMAT`, where `pass.normals()` says so. That is only so if you say `const NORMALS: bool = true`; else views that show something
+of yours have no `SceneNormals`, and who wants them takes them from depth.
+
 Return without drawing for a kind you do not know. Motion vectors will be another kind, and shadow maps may be one.
 
 Rules that make it work everywhere:
@@ -189,6 +193,7 @@ Rules that make it work everywhere:
   `const LIGHTING_INPUTS: bool = true`; without, your surface gets the built-in ambient light there.
 - For shadows on your surface compile it with `SHADOWS` too, make pipelines against `SceneLayouts::scene_with_shadows`, say `const SHADOWS: bool = true`, and use them
   where `pass.shadows()`. Your surface casts none yet.
+- For the light of `Environment::surroundings` the same with `SHADOWS` and `SURROUNDINGS`, `SceneLayouts::scene_with_surroundings`, `const SURROUNDINGS: bool = true` and `pass.surroundings()`. Without, it has the light of the `Sky` there.
 - Write `object_id(...)` into the second target when the pass has ids: that is all picks and outlines need.
 - Say in `is_empty` when a view shows nothing of yours. It then gets no passes; an empty pass costs time too.
 - Leave out what a view cannot see: `cx.sees(view, frame, &bounds)`.
@@ -262,7 +267,7 @@ commands.set_material_shading(material, Some(shading));
 
 Not possible yet: moving vertices.
 
-### Holes, transparency and shadows of a type
+### Holes, transparency, shadows and surroundings of a type
 
 `MaterialDesc::alpha` works for types too: the entries discard where a masked material has a hole, before `shade` is called, and put the
 alpha of a blended one behind the color that `shade` returns, which is without it. `p.material.base_color.a` has the alpha.
@@ -274,6 +279,7 @@ Each needs variants of the root:
 | `ALPHA = true, INPUTS = true` | the same in scenes with lighting inputs | the same |
 | `SHADOWS = true`, and with `FADE = true` | shadows on objects of the type, in views that have some | the type is drawn as ever, no shadow falls on it |
 | `ALPHA = true, SHADOWS = true` | both | no shadow falls on them |
+| `SHADOWS = true, SURROUNDINGS = true`, and with `FADE = true` or `ALPHA = true` | scenes with `Environment::surroundings` | the type has the light of the `Sky` there |
 
 `SHADOWS` has the lighting inputs in it, so there is no variant with both. For the sun and the lamps the shader has to say where the surface is:
 
@@ -281,6 +287,8 @@ Each needs variants of the root:
 LocalLight sun = sun_light(p.surface(), p.pixel);           // not sun_light(p.pixel)
 LocalLights lights = lights_at(p.surface(), p.pixel);       // not lights_at(p.position, p.pixel)
 ```
+
+`ambient_light(surface, pixel)` has the surroundings with `SURROUNDINGS`, and `far_light(surface, material, pixel, occlusion)` darkens what is mirrored by less than what is diffuse.
 
 `shade_surface` does it already. Without the surface the sun has no shadow, and those of lamps are less exact. Objects **cast** shadows whatever their type is, by their mesh and the alpha of
 their material. `samples/toon_material` has all variants.
@@ -359,7 +367,7 @@ commands.remove_material_type(flat);
   before the text of a node gets `node:12` back as the file, with the line in that node.
 - **SPIR-V and Slang text** need `.with_two_sides()` and `.with_maps()` on the program where the shader has them, as `MaterialType` does.
 - **SPIR-V from files:** store `SCENE_DATA_VERSION` next to it and give it to `from_spirv`, which refuses another one. `Plain` and `Fade` are
-  needed, `Inputs` and `FadeInputs` as well in a scene with lighting inputs; those with `Alpha` and `Shadows` [as above](#holes-transparency-and-shadows-of-a-type). The device validates the words, and what does not fit is an error; a shader
+  needed, `Inputs` and `FadeInputs` as well in a scene with lighting inputs; those with `Alpha` and `Shadows` [as above](#holes-transparency-shadows-and-surroundings-of-a-type). The device validates the words, and what does not fit is an error; a shader
   that is valid and wrong draws something wrong. SPIR-V of strangers cannot make the renderer panic, but a valid endless loop can still
   cost the device, as from any shader: remove the type before `Renderer::recover`.
 - **Only what is used is compiled:** the vertex layouts of the objects, the passes of the last 600 to 1200 frames, lamps when there are some. What is new
