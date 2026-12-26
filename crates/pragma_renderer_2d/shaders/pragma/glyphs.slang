@@ -116,7 +116,7 @@ float4 glyph(VertexOut i)
     }
     else
     {
-        float level = level_of(dx, dy, i.shared.w);
+        float level = settled_level_of(dx, dy, i.shared.w);
         t = image.SampleLevel(image_sampler, inside(i.texel, i.rect, level) * i.shared.xy, level);
     }
     if (atlas == ATLAS_COVERAGE)

@@ -89,7 +89,7 @@ float4 texel(VertexOut i)
         float2 texel = clamp(floor(within * size), 0.0, size - 1.0);
         return image.Load(int3(int2(from + texel), 0));
     }
-    float level = level_of(ddx(i.at) * size, ddy(i.at) * size, i.shared.w);
+    float level = settled_level_of(ddx(i.at) * size, ddy(i.at) * size, i.shared.w);
     float2 from_here = inside(from + within * size, float4(from, from + size), level);
     return image.SampleLevel(image_sampler, from_here * i.shared.xy, level);
 }

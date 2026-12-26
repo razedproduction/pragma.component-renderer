@@ -396,7 +396,8 @@ fn a_slice_is_like_its_parts() {
             (SliceFill::Repeat, SliceFill::Stretch),
             (SliceFill::Repeat, SliceFill::Repeat),
         ] {
-            for flip in [false, true] {
+            // Room for two repeats, and for one and a half, which are two that are narrower.
+            for (flip, room) in [(false, 2.0), (true, 2.0), (false, 1.5), (true, 1.5)] {
                 let borders = Borders {
                     left: 3,
                     top: 2,
@@ -404,7 +405,7 @@ fn a_slice_is_like_its_parts() {
                     bottom: 4,
                 };
                 // 2 pixels for a texel of the borders; the middle has 8 by 6 texels.
-                let size = Vec2::new(16.0 + 32.0, 12.0 + 24.0);
+                let size = Vec2::new(16.0 + 16.0 * room, 12.0 + 12.0 * room);
                 let picture = |parts: bool| {
                     let mut stage = Stage::flat(&adapter);
                     let camera = dark(stage.camera());
@@ -417,7 +418,7 @@ fn a_slice_is_like_its_parts() {
                             ..Sprite::new(Some(texture), size)
                         };
                         if parts {
-                            nine(c, sprite, borders, across, down);
+                            nine(c, sprite, borders, across, down, room);
                         } else {
                             let _ = c.spawn_sprite(NineSlice {
                                 sprite,
@@ -431,20 +432,26 @@ fn a_slice_is_like_its_parts() {
                     stage.picture()
                 };
                 if let (Some(seen), Some(right)) = (picture(false), picture(true)) {
-                    assert_eq!(differ(&seen, &right), 0, "{across:?} {down:?} {flip}");
+                    assert_eq!(
+                        differ(&seen, &right),
+                        0,
+                        "{across:?} {down:?} {flip} {room}"
+                    );
                 }
             }
         }
     }
 }
 
-/// The parts of a slice of 16 by 12 texels with 2 pixels for each: the middle twice as wide and high.
+/// The parts of a slice of 16 by 12 texels with 2 pixels for each: the middle `room` times as
+/// wide and high.
 fn nine(
     c: &mut SceneCommands,
     sprite: Sprite,
     borders: Borders,
     across: SliceFill,
     down: SliceFill,
+    room: f32,
 ) {
     // Texels, and the place in pixels from the upper left corner.
     let spans = |low: u16, high: u16, side: u16, fill: SliceFill| {
@@ -452,12 +459,13 @@ fn nine(
         let (a, m) = (f32::from(low) * 2.0, f32::from(middle) * 2.0);
         let mut spans = vec![(0, low, 0.0, a)];
         if fill == SliceFill::Repeat {
-            spans.push((low, middle, a, m));
-            spans.push((low, middle, a + m, m));
+            let half = m * room * 0.5;
+            spans.push((low, middle, a, half));
+            spans.push((low, middle, a + half, half));
         } else {
-            spans.push((low, middle, a, 2.0 * m));
+            spans.push((low, middle, a, room * m));
         }
-        spans.push((low + middle, high, a + 2.0 * m, f32::from(high) * 2.0));
+        spans.push((low + middle, high, a + room * m, f32::from(high) * 2.0));
         spans
     };
     for (x, width, left, w) in spans(borders.left, borders.right, 16, across) {
@@ -671,18 +679,23 @@ fn forms(dice: &mut Dice) -> Vec<ShapeForm> {
     forms
 }
 
-/// Every form covers of each pixel about what its geometry does, turned and scaled, and its border as
+/// Every form covers of each pixel about what its geometry does, turned, scaled and stretched, and its border as
 /// much of it as is that near to the edge.
 #[test]
 fn shapes_cover_what_they_should() {
     for adapter in adapters() {
         let mut dice = Dice(0xdead_beef);
-        for round in 0..4 {
+        for round in 0..6 {
             for form in forms(&mut dice) {
                 let border = if round % 2 == 0 { 0.0 } else { 1.0 };
                 let angle = dice.unit() * TAU;
                 // The same size in pixels from units 10 times as large.
                 let scale = if round > 1 { 0.1 } else { 1.0 };
+                let stretch = if round > 3 {
+                    Vec2::new(1.2, 0.3)
+                } else {
+                    Vec2::ONE
+                };
                 let mut stage = Stage::flat(&adapter);
                 let camera = dark(Camera2d {
                     size: CameraSize::PixelsPerUnit(1.0 / scale),
@@ -695,7 +708,7 @@ fn shapes_cover_what_they_should() {
                     color: LinearRgba::rgb(0.0, 1.0, 0.0),
                 });
                 shape.sprite.transform = SpriteTransform {
-                    scale: Vec2::splat(scale),
+                    scale: stretch * scale,
                     ..SpriteTransform::at(0.0, 0.0).with_rotation(angle)
                 };
                 stage.apply(|c| {
@@ -709,7 +722,7 @@ fn shapes_cover_what_they_should() {
                 let (sin, cos) = angle.sin_cos();
                 let (most, middle) = against(
                     &picture,
-                    |p| Vec2::new(p.x * cos + p.y * sin, p.y * cos - p.x * sin),
+                    |p| Vec2::new(p.x * cos + p.y * sin, p.y * cos - p.x * sin) / stretch,
                     |p| {
                         let all = within(form, p, 0.0);
                         let deep = all && (border == 0.0 || within(form, p, border));
@@ -719,7 +732,7 @@ fn shapes_cover_what_they_should() {
                 // A distance gives the coverage of a straight edge, not of a sharp corner.
                 assert!(
                     middle < 0.07 && most < 0.5,
-                    "{form:?} border {border} at {angle}: {most} {middle}"
+                    "{form:?} border {border} at {angle}, {stretch:?}: {most} {middle}"
                 );
             }
         }
@@ -785,13 +798,17 @@ fn coverage_is_like_sprites() {
     }
 }
 
-/// A square of 16 texels in a cell of 32, as distances of a range of 8.
-fn square_field() -> ImageData {
+/// A square of 16 texels in a cell of 32, as distances of a range of 8. The middle one of the three
+/// channels has them; the others are too far in and too far out.
+fn square_field(middle: usize) -> ImageData {
     image(32, 32, |x, y| {
         let near = |v: u32| 8.0 - (v as f32 + 0.5 - 16.0).abs();
         let distance = near(x).min(near(y));
-        let byte = ((0.5 + distance / 8.0).clamp(0.0, 1.0) * 255.0).round() as u8;
-        [byte, byte, byte, 255]
+        let byte = |off: f32| (0.5 + (distance + off) / 8.0).clamp(0.0, 1.0) * 255.0;
+        let mut texel = [0.0, 1.5, -1.5].map(|off| byte(off).round() as u8);
+        texel.rotate_right(middle);
+        let [r, g, b] = texel;
+        [r, g, b, 255]
     })
 }
 
@@ -817,7 +834,7 @@ fn distances_are_sharp() {
                     range: 8.0,
                     alpha: false,
                 };
-                let mut text = Text::new(c.add_texture(square_field()), atlas, [glyph]);
+                let mut text = Text::new(c.add_texture(square_field(i % 3)), atlas, [glyph]);
                 text.sprite.color = LinearRgba::WHITE;
                 text.glyphs = Arc::from([Glyph {
                     color: LinearRgba::rgb(1.0, 0.0, 0.0),
@@ -862,21 +879,21 @@ fn distances_are_sharp() {
                 range: 8.0,
                 alpha: false,
             };
-            let mut text = Text::new(c.add_texture(square_field()), atlas, [glyph]);
+            let mut text = Text::new(c.add_texture(square_field(1)), atlas, [glyph]);
             text.sprite.color = LinearRgba::rgb(1.0, 0.0, 0.0);
             text.sprite.object = 9;
             text.shadow = Some(TextShadow {
                 offset: Vec2::new(12.0, -12.0),
                 spread: 0.0,
                 softness: 0.0,
-                color: LinearRgba::new(1.0, 0.0, 0.0, 0.5),
+                color: LinearRgba::new(1.0, 0.0, 0.0, 0.8),
             });
             let _ = c.spawn_sprite(text);
         });
         stage.frame();
         if let Some(picture) = stage.picture() {
             near(picture.at(32, 32), [1.0, 0.0, 0.0]);
-            near(picture.at(48, 48), [0.5, 0.0, 0.0]);
+            near(picture.at(48, 48), [0.8, 0.0, 0.0]);
             near(picture.at(20, 48), [0.0; 3]);
             // A shadow is not the text.
             assert_eq!(stage.picks(&[(32, 32), (48, 48), (60, 4)]), [9, 0, 0]);
@@ -887,7 +904,7 @@ fn distances_are_sharp() {
 /// One of each kind around the middle of the view, 12 units wide.
 fn one_of_each(c: &mut SceneCommands) -> Vec<Drawable> {
     let plain = c.add_texture(image(8, 8, |_, _| [255; 4]));
-    let field = c.add_texture(square_field());
+    let field = c.add_texture(square_field(1));
     let tiles = Tiles::new(3, 3, vec![Tile::new(0); 9]).unwrap();
     let mut map = TileMap::new(plain, TileSet::new((8, 8), 1), tiles, Vec2::splat(4.0));
     map.sprite.pivot = Vec2::splat(0.5);
@@ -1151,7 +1168,7 @@ fn nonsense_is_left_out() {
         assert_eq!(stage.any_frame().warnings.len(), 2);
         // Nothing to see is no mistake.
         stage.apply(|c| {
-            let texture = c.add_texture(square_field());
+            let texture = c.add_texture(square_field(1));
             let _ = c.spawn_sprite(Text::new(texture, GlyphAtlas::Coverage, []));
             let _ = c.spawn_sprite(Shape::new(ShapeForm::Circle { radius: 0.0 }));
         });

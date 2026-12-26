@@ -105,7 +105,7 @@ float4 texel(VertexOut i)
         return image.Load(int3(int2(at), 0));
     }
     float2 step = float2(x.step, y.step);
-    float level = level_of(ddx(i.at) * step, ddy(i.at) * step, i.shared.w);
+    float level = settled_level_of(ddx(i.at) * step, ddy(i.at) * step, i.shared.w);
     return image.SampleLevel(image_sampler, inside(at, rect, level) * i.shared.xy, level);
 }
 

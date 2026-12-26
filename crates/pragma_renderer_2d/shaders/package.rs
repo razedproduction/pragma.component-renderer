@@ -16,8 +16,8 @@ ShaderPackage::new(
             &[],
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
-                ("pragma::flat", 0x2321_2ee5_d139_f17b),
-                ("pragma::glyphs", 0xa2f3_8926_ea3f_558f),
+                ("pragma::flat", 0x0f8c_ca87_0d0a_e292),
+                ("pragma::glyphs", 0x9c92_6f6a_713d_1d0d),
                 ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
             include_bytes!("compiled/pragma.glyphs.spv"),
@@ -36,7 +36,7 @@ ShaderPackage::new(
             &[],
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
-                ("pragma::flat", 0x2321_2ee5_d139_f17b),
+                ("pragma::flat", 0x0f8c_ca87_0d0a_e292),
                 ("pragma::shapes", 0xb548_a138_beca_86e9),
                 ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
@@ -47,8 +47,8 @@ ShaderPackage::new(
             &[],
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
-                ("pragma::flat", 0x2321_2ee5_d139_f17b),
-                ("pragma::slices", 0x5ebd_5f28_9f59_0b90),
+                ("pragma::flat", 0x0f8c_ca87_0d0a_e292),
+                ("pragma::slices", 0x1cca_6a23_c943_ef1a),
                 ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
             include_bytes!("compiled/pragma.slices.spv"),
@@ -58,7 +58,7 @@ ShaderPackage::new(
             &[],
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
-                ("pragma::flat", 0x2321_2ee5_d139_f17b),
+                ("pragma::flat", 0x0f8c_ca87_0d0a_e292),
                 ("pragma::sprite", 0x9275_409a_101a_545d),
                 ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
@@ -69,8 +69,8 @@ ShaderPackage::new(
             &[],
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
-                ("pragma::flat", 0x2321_2ee5_d139_f17b),
-                ("pragma::tiles", 0xc6ea_6493_f14a_1aa8),
+                ("pragma::flat", 0x0f8c_ca87_0d0a_e292),
+                ("pragma::tiles", 0x6e81_68c8_7f88_a3a2),
                 ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
             include_bytes!("compiled/pragma.tiles.spv"),

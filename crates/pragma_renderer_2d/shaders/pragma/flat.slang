@@ -174,6 +174,15 @@ public float level_of(float2 dx, float2 dy, float most)
     return clamp(0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-12)), 0.0, most);
 }
 
+/// The same, and a whole number where it is nearly one. Rounding would decide there how far `inside` keeps
+/// away from the edges, for each four pixels anew.
+public float settled_level_of(float2 dx, float2 dy, float most)
+{
+    float level = level_of(dx, dy, most);
+    float whole = round(level);
+    return abs(level - whole) < 1.0 / 128.0 ? whole : level;
+}
+
 /// A texel times the color, premultiplied, and its alpha.
 public float4 premultiplied(uint flags, float4 c, float4 t)
 {
