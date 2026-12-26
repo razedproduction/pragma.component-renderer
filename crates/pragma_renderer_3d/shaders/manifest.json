@@ -16,7 +16,7 @@
     {
       "name": "pragma::air",
       "path": "pragma/air.slang",
-      "sha256": "f3e5660e5dc71e92a78599e1231034cfdda15f0349df512df2095e94d0d9d40a"
+      "sha256": "7645e397fa438743a5c8ed318ad7471e5bdf54f71e122b14dff7b6bdb49e297f"
     },
     {
       "name": "pragma::ambient_occlusion",
@@ -244,7 +244,7 @@
         "compute mix_light"
       ],
       "file": "compiled/pragma.environment_maps.spv",
-      "sha256": "bd03ad930a70e9eb9e6da6dccf91246022a4d5a1524b9599d14625da73910ff4"
+      "sha256": "ef23ee4940707cf66232a3342878522e60bec9cd7716cd58717e0a62cf37bc2f"
     },
     {
       "root": "pragma::grid",
@@ -410,7 +410,7 @@
         "fragment fs_ids"
       ],
       "file": "compiled/pragma.sky_air.spv",
-      "sha256": "0f7b5d4b63c9b83a230c57fa5bd30a0af9c9c62254d2340d93772a52da50ec7b"
+      "sha256": "5629973792a2b8398701238eff95322d9f471be1117f909406f0724fe8f2dcd2"
     },
     {
       "root": "pragma::sky_image",
@@ -443,7 +443,7 @@
         "compute make_sky"
       ],
       "file": "compiled/pragma.sky_tables.spv",
-      "sha256": "ee413ed1040b38b3654ca7fcc7280d5f4b33116c84b58b32bf18f2669501c966"
+      "sha256": "3a8bb9b396b73850c35f2f8856281839d8c272fe55cacaf28f45a206b6835be0"
     },
     {
       "root": "pragma::wire",

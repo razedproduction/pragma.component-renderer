@@ -44,11 +44,24 @@ public float2 from_table(float2 texel, float2 size)
     return saturate(texel / (size - 1.0));
 }
 
+/// The angle over level ground of a direction with the cosine `up` to the zenith. The `acos` of drivers is off by
+/// more than a tenth of a pixel, each in its own way, and the sky changes its color within one at the horizon.
+public float elevation(float up)
+{
+    float y = min(abs(up), 1.0);
+    bool steep = y > 0.5;
+    float square = steep ? 0.5 - 0.5 * y : y * y;
+    float x = steep ? sqrt(square) : y;
+    float angle = x + x * square * (0.16666752 + square * (0.07495300 + square * (0.04547003 + square * (0.02418131 + square * 0.04216320))));
+    angle = steep ? 0.5 * PI - 2.0 * angle : angle;
+    return up < 0.0 ? -angle : angle;
+}
+
 /// Where the table of the sky has a normalized direction. Half of the sky is in it: the other is its mirror
 /// image across the sun. `horizon` is the angle from the zenith to the horizon, where the texels are densest.
 public float2 sky_place(float3 d, float3 to_sun, float horizon)
 {
-    float angle = acos(clamp(d.y, -1.0, 1.0));
+    float angle = 0.5 * PI - elevation(d.y);
     float down = angle < horizon ? 0.5 - 0.5 * sqrt(saturate(1.0 - angle / horizon))
         : 0.5 + 0.5 * sqrt(saturate((angle - horizon) / (PI - horizon)));
     float square = dot(d.xz, d.xz) * dot(to_sun.xz, to_sun.xz);
@@ -61,7 +74,7 @@ public float2 sky_direction(float2 at, float horizon)
 {
     float side = at.y < 0.5 ? 1.0 - 2.0 * at.y : 2.0 * at.y - 1.0;
     float angle = at.y < 0.5 ? horizon * (1.0 - side * side) : horizon + (PI - horizon) * side * side;
-    return float2(cos(angle), 1.0 - 2.0 * at.x * at.x);
+    return float2(sin(0.5 * PI - angle), 1.0 - 2.0 * at.x * at.x);
 }
 
 /// How far it is to the end of the air, from a height in a direction with the cosine `up`.

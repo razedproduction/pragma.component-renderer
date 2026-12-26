@@ -15,7 +15,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | S8a | — | Shaders in Slang and SPIR-V, first stage of the native Vulkan provider | 🚧 (in review) |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 🚧 (R1) |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 🚧 (R2) |
-| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, FXAA, bloom | 🚧 (M5b) |
+| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, FXAA, bloom | 🚧 (M5c) |
 | M6 | 0.6.0 | Effects and occlusion: GPU particles, trails, decals, distortion, screen effects, GPU occlusion culling | 📋 |
 | M7 | 0.7.0 | `pragma_renderer_ecs`: the pragma_ecs bridge | 📋 |
 | M8 | 0.8.0 | Hardening: golden suite, fuzz, benches and gate, GPU timings, render bundles, semver | 📋 |
@@ -4239,15 +4239,180 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ### M5c — Sky and exposure
 
-- [ ] Dynamic sky: LUT atmosphere, sun color from transmittance, environment (SH + IBL) rebuilt
-      from the sky, amortized over frames and blended (DECISIONS #23)
-- [ ] Aerial perspective from the sky's tables (DECISIONS #38)
-- [ ] Automatic exposure from a GPU histogram with eye adaptation (DECISIONS #22); units and
+- [x] Dynamic sky: LUT atmosphere, sun color from transmittance, environment (SH + IBL) rebuilt
+      from the sky, amortized over frames and blended (DECISIONS #23, #177, #179)
+- [x] Aerial perspective from the sky's atmosphere; by a formula, not by a volume of tables (DECISIONS #38, #178)
+- [x] Automatic exposure from a GPU histogram with eye adaptation (DECISIONS #22, #180); units and
       pre-exposure are built in M3e (#111, #112)
-- [ ] Automatic exposure in two layers: a fast one for short changes, held near a slow one; protection of
+- [x] Automatic exposure in two layers: a fast one for short changes, held near a slow one; protection of
       highlights; a restart after a cut; very bright emission held back at night
-- [ ] Local exposure, a setting: a coarse grid of luminance that follows edges
-- [ ] Bloom
+- [x] Local exposure, a setting: a coarse grid of luminance that follows edges (DECISIONS #181)
+- [x] Bloom (DECISIONS #182)
+
+#### M5c implementation review — 2026-12-26
+
+**What was built.** Decisions #176 to #182. First, reading the shadows of lamps was made cheaper, in three commits to measure one by one. Then the sky of an atmosphere, with the sun as it arrives, haze in the distance, and surroundings that follow a moving sun in
+parts; and `Develop`, a feature with automatic exposure, local exposure and bloom. All of the new is off until a program asks. Clouds, screen-space reflections and a depth pyramid are not begun.
+
+**The question of M5b, checked:** yes, until now a sun that moved with `Environment::ground` or `Surroundings::Sky` made all maps anew in every frame. Now such a frame has one short pass.
+
+**Evidence.**
+- `tests/atmosphere.rs`, with values worked out apart from the shaders: the light of the sun that arrives is that of a closed form within 0.3 % for air of one kind, and of a fine integral within 1 % for the Earth; a thin sky is the formula for light scattered
+  once within 4 %; the full sky of the Earth is, by day and in the evening, in two directions, between 0.91 and 1.01 of what light followed path by path (Monte Carlo) gives. Haze before a surface is an integral along the way. Tables are made only when something changed, after a
+  lost device too, and invalid numbers are a warning.
+- A sun that moves: one pass in each frame; when it stops, the maps are the same bytes as those made at once; the same with a frame that was dropped, a lost device, and 1 or 3 workers. The light is behind by 4.8 % at most and changes by 0.6 % at most
+  from one frame to the next.
+- `tests/develop.rs`: under an even light the exposure is that of the formula for a light meter; both layers follow their exponentials in time; range, cuts, highlights, nights and the middle of the picture count as documented; bloom keeps the sum of the light, and an even
+  picture as it is; local exposure moves places by the stops that it should; two runs give the same bytes; a view that wants none of it has no pass and the shader of before.
+- As before without the new features: of 354 files of `pass_images` 349 are the same byte for byte as at `eeb0a1c` on lavapipe, with all picks. The other five are `shadows_atlas`, `shadows_night`, `shadows_night_view` and `shadows_night_low` (two files): some 50 texels
+  differ by 0.0002 at most, since the packed tables of `35ebb10` round differently. 12 new pictures, `air_*` and `develop_*`, with the teapot and Suzanne; the same with and without a depth prepass and with the least limits. At 1920 by 1080 they were looked at one by one.
+- `pass_images --size` now holds for the alpha and shadow scenes of M5a too. The default is still 960 by 540, so no expected file changed for it.
+- A frame allocates as often for 8,000 objects as for 600, also while the sun moves; `Develop` has the lists of its passes and no more.
+- `window`: `E` has the sky of an atmosphere with a day of a minute, `B` the eye. All steps done, 6 devices lost, and synchronization validation says nothing.
+- 576 tests passed, 0 failed, 7 ignored, and 28 of the samples. CI_LINE
+
+**Times** on lavapipe with four cores, medians in ms. A software renderer: they compare, they do not predict a GPU.
+
+Shadows of lamps, `--shadows still`, 960 by 540, `GPU passes`:
+
+| Scene | `eeb0a1c` | `b611984`: lamps behind | `35ebb10`: three rows | `acd2dce`: uniform buffer |
+|---|---|---|---|---|
+| `lamps` | 132.7, 129.7 | 116.9 | 121.5 | 110.9 |
+| `relief` | 366.3 | 371.6 | 320.1 | 301.7 |
+
+With nothing new on, in turns with `eeb0a1c`, 1920 by 1080, two runs each:
+
+| Scene | `GPU passes` before | now | CPU `render()` before | now |
+|---|---|---|---|---|
+| `relief` | 432.8, 468.7 | 427.2, 448.6 | 0.38, 0.39 | 0.39, 0.39 |
+| `lamps` | 188.8, 162.6 | 163.6, 155.2 | 0.60, 0.52 | 0.54, 0.54 |
+| `relief`, `--around sky` | 646.0, 556.2 | 639.9, 583.6 | 0.40, 0.39 | 0.41, 0.41 |
+
+`--develop`, 1920 by 1080, two runs each, GPU and CPU:
+
+| Scene | none | `exposure` | `bloom` | `local` | all |
+|---|---|---|---|---|---|
+| `still`, GPU | 91.9, 92.7 | 108.0, 106.4 | 148.5, 115.3 | 109.7, 103.6 | 161.5, 139.7 |
+| `lamps`, GPU | 165.0, 168.4 | 187.0, 169.4 | 198.8, 185.3 | 175.1, 182.0 | 219.4, 241.8 |
+| `still`, CPU | 0.39, 0.40 | 0.53, 0.48 | 0.93, 0.72 | 0.48, 0.48 | 0.76, 0.75 |
+
+- `--air`, `relief`, one round without maps: GPU 343 standing still and 351 moving, with the sky around 435 and 447, against 421 for the sky of two colors around. These runs spread by a fifth, so they only say that air costs little here.
+- A sun that moves takes 0.2 ms of the CPU in each frame. It was 0.6 ms first; fewer steps give the same colors within 5 %.
+
+**Found on the way.**
+- Three tests of this repository know how many bytes a frame uploads. The scene uniform has 48 more.
+- A compute group ten wide broke the least limits; the pictures with minimum limits found it.
+- The brightest part of the histogram went from bin to bin, half a stop at a time, so exposure moved in steps. It is found within the bin now.
+- Shadow tables in a uniform buffer have to be made before the atlas: with little memory the atlas took the last of it, and the whole scene was lost.
+
+**Gaps.**
+- Whether the cheaper tables help the GTX 650 is for you to measure. The data of the lights themselves is still in a storage buffer; if the three commits help, that is the next candidate.
+- Light scattered more than once is one factor for each height, as in the paper: skies are up to a tenth too dark. Air between the camera and a surface takes the light at the camera, so a mountain in the sun seen from a valley at dusk has too dark air before it.
+- All views share the sky of the first active camera. The planet has no shadow in the air between the camera and what it sees.
+- Without `Surroundings::Sky` the ambient light is two colors fitted to the sky; at dusk they miss the bright side.
+- What is drawn after `Develop` is neither measured nor glows. The weights with which samples of an edge are resolved, and `Upscale`, take the middle of the range of an automatic exposure and not its value.
+- A recording that begins in the middle of a game begins its exposure anew, as after a cut. From then on it is the same in each replay.
+- With an exposure far from the middle of a wide range, dark places have fewer digits: at the ends, nine stops away, some banding may show in the deepest shadows.
+- 2D cameras cannot ask for it yet; `ViewDesc` can.
+- `pragma_rhi`, nice to have and not worked around silently: no `Rg16Float` for the meter and the light around, so they take twice the memory; and still no place for compute pipelines in the renderer's cache.
+
+**Questions for the owner.** The conservative answer was taken for each.
+- #22 wanted automatic exposure on by default. It is off: pictures of programs that say nothing would change, and it needs `Develop`. Proposal: on with the presets of M5g, for new projects of the engine.
+- Nights are shown up to 2 stops darker than a meter says. A matter of taste. Proposal: leave it, and look at a night in the first game.
+- Bloom at 5 % is subtle. Proposal: leave it; it is one number.
+- With an atmosphere the directional light is the sun above the air. A program that sets 100,000 lux gets some 85,000 with the sun high. Proposal: leave it, `Atmosphere::SUN` is beside it in the documentation.
+
+#### M5c acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. The commands were not run on Windows. The base is the code of M5b.
+
+```powershell
+git fetch origin codex/renderer-m5b-surroundings codex/renderer-m5c-sky
+$env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+$steps = [ordered]@{ base = "eeb0a1c"; behind = "b611984"; rows = "35ebb10"; uniform = "acd2dce"; end = "origin/codex/renderer-m5c-sky" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\m5c\bin.$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\m5c\bin.$s
+}
+cargo build --release --locked --manifest-path examples/Cargo.toml
+```
+
+```powershell
+# 1. Shadows of lamps, step by step. "none" must stay equal; "still" and "all" are the question.
+foreach ($run in 1, 2, 3) { foreach ($scene in "lamps", "statues", "court", "relief", "parade") { foreach ($shadows in "none", "all", "still") { foreach ($s in $steps.Keys) {
+  $out = & target\m5c\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene --shadows $shadows
+  $out | Select-String "CPU render", "GPU passes" | ForEach-Object { "$s $run $shadows $scene $($_.Line)" } | Tee-Object -Append target\m5c\shadows.txt
+} } } }
+foreach ($run in 1, 2, 3) { foreach ($s in $steps.Keys) {
+  $out = & target\m5c\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene relief --shadows still --tier low
+  $out | Select-String "GPU passes" | ForEach-Object { "$s $run low $($_.Line)" } | Tee-Object -Append target\m5c\shadows.txt
+} }
+```
+
+```powershell
+# 2. Pictures against M5b at 1920 by 1080. Only shadows_* may differ, in single texels; 0 picks.
+#    The scenes alpha* and shadows* follow --size only now, so they are compared at 960 by 540.
+#    The new pictures air_* and develop_* in target\m5c\end are to look at.
+foreach ($s in "base", "end") {
+  & target\m5c\bin.$s\pass_images.exe --adapter any --size 1920x1080 --out target/m5c/$s | Out-Null
+  & target\m5c\bin.$s\pass_images.exe --adapter any --out target/m5c/small_$s | Out-Null
+}
+foreach ($pair in @("base", "end"), @("small_base", "small_end")) {
+  $root = (Resolve-Path "target\m5c\$($pair[0])").Path; $other = (Resolve-Path "target\m5c\$($pair[1])").Path
+  $files = @(Get-ChildItem -File $root | Where-Object { $_.Extension -in ".rgba8", ".rgba16f" -and (Test-Path $_.FullName.Replace($root, $other)) })
+  $bad = @($files | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $_.FullName.Replace($root, $other)).Hash })
+  "$($pair[1]): $($files.Count) pictures, $($bad.Count) differ"; $bad.Name
+}
+foreach ($picks in "picks.txt", "sprite_picks.txt", "kind_picks.txt", "lit_picks.txt") {
+  $new = Get-Content target\m5c\end\$picks
+  "$picks that differ: $(@(Get-Content target\m5c\base\$picks | Where-Object { $_ -notin $new }).Count)"
+}
+```
+
+```powershell
+# 3. In turns with M5b, with nothing new on: equal within the spread.
+foreach ($run in 1, 2, 3) { foreach ($scene in "still", "world", "lamps", "statues", "relief", "parade", "sprites10k", "start") { foreach ($s in "base", "end") {
+  $out = & target\m5c\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene
+  $out | Select-String "CPU render", "GPU passes", "first picture" | ForEach-Object { "$s $run $scene $($_.Line)" } | Tee-Object -Append target\m5c\times.txt
+} } }
+```
+
+```powershell
+# 4. What it costs. The sun moves in relief only: look at p95 and p99 there too, no frame should stand out.
+$with = [ordered]@{
+  none = @(); exposure = "--develop", "exposure"; bloom = "--develop", "bloom"; local = "--develop", "local"; develop = "--develop", "exposure,bloom,local"
+  sky = "--around", "sky"; air = "--air", "still"; air_sky = "--air", "still", "--around", "sky"
+  moving = "--air", "moving"; moving_sky = "--air", "moving", "--around", "sky"
+  all = "--air", "moving", "--around", "sky", "--develop", "exposure,bloom,local", "--occlusion", "medium", "--shadows", "still"
+}
+foreach ($run in 1, 2, 3) { foreach ($scene in "still", "lamps", "relief") { foreach ($w in $with.Keys) {
+  $more = $with[$w]
+  $out = & target\m5c\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene $scene @more
+  $out | Select-String "CPU render", "GPU passes", "rror" | ForEach-Object { "$run $w $scene $($_.Line)" } | Tee-Object -Append target\m5c\sky.txt
+} } }
+```
+
+```powershell
+# 5. The window without a hand: must say "all steps done, 6 device lost" and 0.
+examples\target\release\window.exe --frames 1000 --size 1920x1080; $LASTEXITCODE
+```
+
+```powershell
+# 6. With the Vulkan SDK's layer: each must end with "no message".
+python tools/validated.py -- examples\target\release\window.exe --frames 200
+foreach ($only in "air_", "develop_", "shadows") { python tools/validated.py -- target\m5c\bin.end\pass_images.exe --adapter any --only $only --size 1920x1080 --out target/m5c/validated }
+$env:PRAGMA_RENDERER_GPU = "required"
+foreach ($test in "atmosphere", "develop", "surroundings") { python tools/validated.py -- cargo test --release -p pragma_renderer --all-features --test $test -- --nocapture --test-threads 1 }
+```
+
+```powershell
+# 7. By hand, two minutes: 5 for noon, E until the title says "sky of air", H, B, and one day of a minute. Then 4 with B, and 5 again: the exposure follows.
+#    To look for: steps in the light while the sun moves, a jump of the picture after a change of scene that takes more than two seconds, halos with B, flicker in bright dots.
+examples\target\release\window.exe --size 1920x1080
+Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
 
 ### M5d — Steady pictures
 

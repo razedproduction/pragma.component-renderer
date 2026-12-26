@@ -67,7 +67,7 @@ ShaderPackage::new(
             "pragma::environment_maps",
             &[],
             &[
-                ("pragma::air", 0x203a_19d3_8e5b_04fb),
+                ("pragma::air", 0xd6b3_5ba2_6960_1f53),
                 ("pragma::environment_maps", 0xdc7e_3b19_f438_ce3e),
             ],
             include_bytes!("compiled/pragma.environment_maps.spv"),
@@ -167,7 +167,7 @@ ShaderPackage::new(
             "pragma::sky_air",
             &[],
             &[
-                ("pragma::air", 0x203a_19d3_8e5b_04fb),
+                ("pragma::air", 0xd6b3_5ba2_6960_1f53),
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
                 ("pragma::scene3d", 0xb683_5cef_3ff5_868c),
                 ("pragma::sky_air", 0xc423_6741_c811_6cf1),
@@ -191,7 +191,7 @@ ShaderPackage::new(
             "pragma::sky_tables",
             &[],
             &[
-                ("pragma::air", 0x203a_19d3_8e5b_04fb),
+                ("pragma::air", 0xd6b3_5ba2_6960_1f53),
                 ("pragma::sky_tables", 0x422e_d479_e7b4_3b3c),
             ],
             include_bytes!("compiled/pragma.sky_tables.spv"),
