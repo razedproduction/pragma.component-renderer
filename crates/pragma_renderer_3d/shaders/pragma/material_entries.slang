@@ -12,6 +12,12 @@
 //
 // ALPHA, alone and with INPUTS, is for materials whose alpha cuts holes or lets light through (DECISIONS.md
 // #169): it has FADE in it. Without it such materials are drawn as built in.
+//
+// SHADOWS, alone, with FADE and with ALPHA, is for views with shadows (DECISIONS.md #170). It has the
+// lighting inputs in it, so there is none with INPUTS. Without it shadows do not fall on the type.
+#ifndef SHADOWS
+#define SHADOWS 0
+#endif
 #ifndef ALPHA
 #define ALPHA 0
 #endif

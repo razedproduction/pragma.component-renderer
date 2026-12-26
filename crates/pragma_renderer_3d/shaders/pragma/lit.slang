@@ -1,6 +1,12 @@
 // The built-in material, and the diagnostic views that share its vertex stage.
 #define MATERIAL_READS_PIXEL 0
 import pragma.material;
+#ifndef SHADOWS
+#define SHADOWS 0
+#endif
+#if SHADOWS
+import pragma.shadows;
+#endif
 
 struct Lit : IMaterialShader
 {
@@ -23,7 +29,7 @@ struct Lit : IMaterialShader
 #define MATERIAL Lit
 #include "pragma/material_entries.slang"
 
-#if FADE && !INPUTS && !ALPHA
+#if FADE && !INPUTS && !ALPHA && !SHADOWS
 
 // The level of detail in the colors of `DebugView::LodLevels`. For all objects, whether they fade or not.
 [shader("fragment")]
@@ -51,7 +57,39 @@ float4 lod_levels(float4 pixel : SV_Position, Varyings i) : SV_Target0
     return display_color(color * (0.7 + 0.3 * normalize(i.normal).y));
 }
 
-#elif !INPUTS && !ALPHA
+#elif SHADOWS && !ALPHA && !FADE
+
+// The cascade by its color and the light of the sun, or without one that of the lamps: for
+// `DebugView::Shadows`.
+[shader("fragment")]
+float4 shadow_light(float4 pixel : SV_Position, Varyings i) : SV_Target0
+{
+    float3 normal = normalize(i.normal);
+    float3 color = float3(0.5);
+    float light = 1.0;
+    if (has_sun() && has_shadows())
+    {
+        float3 to_sun = normalize(-scene.light_direction.xyz);
+        uint cascade;
+        light = sun_shadow_at(i.position, normal, to_sun, cascade) * saturate(dot(normal, to_sun) * 4.0);
+        color = cascade == 0u ? float3(0.9, 0.25, 0.2)
+            : cascade == 1u ? float3(0.3, 0.8, 0.25)
+            : cascade == 2u ? float3(0.25, 0.45, 0.95)
+            : cascade == 3u ? float3(0.9, 0.8, 0.2) : float3(0.5);
+    }
+    // What arrives of the lamps, 20 lux as half of the most.
+    LocalLights all = lights_at(lit_surface(i.position, normal, load_material(i.object, i.uv)), pixel.xy);
+    float lamps = 0.0;
+    for (uint n = 0u; n < all.count; ++n)
+    {
+        LocalLight lamp = local_light(all, n);
+        lamps += dot(lamp.illuminance, float3(1.0)) * saturate(dot(normal, lamp.direction));
+    }
+    float glow = lamps / (lamps + view.pre_exposure * 20.0);
+    return display_color(color * (0.12 + 0.6 * light) + float3(0.35, 0.3, 0.2) * glow);
+}
+
+#elif !INPUTS && !ALPHA && !SHADOWS
 
 // How many lights the pixel's cluster has: blue, green, red at 32, white when it is full.
 [shader("fragment")]

@@ -454,6 +454,7 @@ pub struct PrepareContext<'a> {
     pub(crate) shaders: &'a crate::ShaderLibrary,
     pub(crate) device: &'a mut Device,
     pub(crate) epoch: u64,
+    pub(crate) submitted: u64,
     pub(crate) frame: FrameInfo,
     pub(crate) settings: &'a crate::RenderSettings,
     pub(crate) input: &'a FrameInput,
@@ -700,6 +701,14 @@ impl PrepareContext<'_> {
     #[must_use]
     pub const fn device_epoch(&self) -> u64 {
         self.epoch
+    }
+
+    /// Counts the frames that went to the device. A frame that failed or was left out before is not among
+    /// them: the same number again says that nothing of what the passes of the last one should have
+    /// drawn into textures that stay is there.
+    #[must_use]
+    pub const fn submitted_frames(&self) -> u64 {
+        self.submitted
     }
 
     /// The device: persistent GPU data (feature-owned uniform buffers, bind groups).

@@ -504,6 +504,8 @@ pub(crate) struct CullSet {
     places: Vec<Option<Place>>,
     /// The slot of an instance, by the index of its id.
     slots: Vec<Option<(MeshInstanceId, u32)>>,
+    /// The revision that changed an object last, by its slot.
+    changed: Vec<u64>,
     /// Objects with levels of detail.
     leveled: usize,
     /// Groups that must be measured again.
@@ -566,7 +568,11 @@ impl CullSet {
         grow(&mut self.places, item.slot as usize, None)?;
         grow(&mut self.slots, id.raw().index() as usize, None)?;
         grow(&mut self.groups, group as usize, Group::EMPTY)?;
+        grow(&mut self.changed, item.slot as usize, 0)?;
         self.revision = self.revision.wrapping_add(1);
+        if let Some(changed) = self.changed.get_mut(item.slot as usize) {
+            *changed = self.revision;
+        }
         let old = self.place(item.slot);
         if let Some(place) = old
             && place.group == group
@@ -879,10 +885,22 @@ pub(crate) struct Run {
     pub count: u32,
 }
 
-/// The result of one camera, kept from frame to frame.
+/// Whose view it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Viewer {
+    Camera(CameraId),
+    /// A tile of a shadow map.
+    Shadow(u32),
+}
+
+/// The result of one view, kept from frame to frame.
 #[derive(Debug, Clone)]
 pub(crate) struct ViewState {
-    camera: CameraId,
+    viewer: Viewer,
+    /// Whether this frame wants to know.
+    asked: bool,
+    /// Counts the lists.
+    written: u64,
     /// The view of the last frame it had; `None` when it had none.
     index: Option<ViewIndex>,
     /// What to look for in this frame.
@@ -935,9 +953,16 @@ struct Over {
 }
 
 impl ViewState {
-    fn new(camera: CameraId) -> Self {
+    /// What its list is for.
+    pub(crate) fn desc(&self) -> Option<&ViewDesc> {
+        self.of.as_ref().map(|(query, ..)| &query.view)
+    }
+
+    fn new(viewer: Viewer) -> Self {
         Self {
-            camera,
+            viewer,
+            asked: false,
+            written: 0,
             index: None,
             query: None,
             error: None,
@@ -1516,6 +1541,7 @@ impl ViewState {
         clock: &Clock,
     ) -> Result<(), RenderError> {
         self.fading.clear();
+        self.written = self.written.wrapping_add(1);
         let bucket = |batch: u32| if LEVELED { lods.bucket(batch) } else { batch };
         let leveled = |tags: &Tags| if LEVELED { tags.leveled } else { 0 };
         let buckets = if LEVELED {
@@ -1853,14 +1879,16 @@ impl Shared {
     pub(crate) fn begin_views(&mut self) {
         self.set.measure();
         for view in &mut self.views {
-            view.away |= view.index.is_none();
+            view.away |= !view.asked;
+            view.asked = false;
             view.index = None;
             view.query = None;
         }
     }
 
     pub(crate) fn forget(&mut self, camera: CameraId) {
-        self.views.retain(|view| view.camera != camera);
+        self.views
+            .retain(|view| view.viewer != Viewer::Camera(camera));
     }
 
     /// The view that culls for everybody while `camera` is frozen.
@@ -1882,20 +1910,44 @@ impl Shared {
         index: ViewIndex,
         query: &Query,
     ) -> Result<usize, RenderError> {
-        let at = match self.views.iter().position(|view| view.camera == camera) {
+        let query = self.frozen.as_ref().map_or(*query, |(_, frozen)| *frozen);
+        self.ask_for(Viewer::Camera(camera), usize::MAX, Some(index), query)
+    }
+
+    /// Asks what the tile `number` of a shadow map sees, frozen or not. `hint` is where it was.
+    pub(crate) fn ask_shadow(
+        &mut self,
+        number: u32,
+        hint: usize,
+        query: Query,
+    ) -> Result<usize, RenderError> {
+        self.ask_for(Viewer::Shadow(number), hint, None, query)
+    }
+
+    fn ask_for(
+        &mut self,
+        viewer: Viewer,
+        hint: usize,
+        index: Option<ViewIndex>,
+        query: Query,
+    ) -> Result<usize, RenderError> {
+        let hinted = self.views.get(hint).filter(|view| view.viewer == viewer);
+        let found = hinted.map(|_| hint);
+        let search = || self.views.iter().position(|view| view.viewer == viewer);
+        let at = match found.or_else(search) {
             Some(at) => at,
             None => {
                 self.views
                     .try_reserve(1)
                     .map_err(|_| RenderError::out_of_memory(size_of::<ViewState>()))?;
-                self.views.push(ViewState::new(camera));
+                self.views.push(ViewState::new(viewer));
                 self.views.len().saturating_sub(1)
             }
         };
-        let query = self.frozen.as_ref().map_or(query, |(_, frozen)| frozen);
         if let Some(view) = self.views.get_mut(at) {
-            view.index = Some(index);
-            view.query = Some(*query);
+            view.asked = true;
+            view.index = index;
+            view.query = Some(query);
         }
         Ok(at)
     }
@@ -1944,6 +1996,17 @@ impl Shared {
         }
     }
 
+    /// What the list of the view at `at` depends on. The same value again: nothing in it has changed.
+    pub(crate) fn state_of(&self, at: usize) -> (u64, u64) {
+        let written = self.views.get(at).map_or(0, |view| view.written);
+        (written, self.set.revision)
+    }
+
+    /// The revision that changed the object in `slot` last.
+    pub(crate) fn changed(&self, slot: u32) -> u64 {
+        self.set.changed.get(slot as usize).copied().unwrap_or(0)
+    }
+
     pub(crate) fn view(&self, at: usize) -> Option<&ViewState> {
         self.views.get(at)
     }
@@ -1953,7 +2016,7 @@ impl Shared {
         self.set.place(slot).is_some_and(|place| {
             self.views
                 .iter()
-                .any(|view| view.index.is_some() && view.draws(place))
+                .any(|view| view.asked && view.draws(place))
         })
     }
 }
@@ -1992,13 +2055,29 @@ impl VisibleObjects {
             .is_some_and(|place| self.views().any(|view| view.state.draws(place)))
     }
 
-    /// The views of the frame.
+    /// Whether a shadow map of the frame has `instance`: its shadow may be seen while it is not. An actor
+    /// that is animated only while it is seen should move then too.
+    #[must_use]
+    pub fn casts(&self, instance: MeshInstanceId) -> bool {
+        self.place(instance).is_some_and(|place| {
+            let mut views = self.0.views.iter();
+            views.any(|view| {
+                view.asked && matches!(view.viewer, Viewer::Shadow(_)) && view.draws(place)
+            })
+        })
+    }
+
+    /// The views of the cameras of the frame.
     pub fn views(&self) -> impl Iterator<Item = VisibleInView<'_>> {
         self.0.views.iter().filter_map(|state| {
             Some(VisibleInView {
                 set: &self.0.set,
                 state,
                 index: state.index?,
+                camera: match state.viewer {
+                    Viewer::Camera(camera) => camera,
+                    Viewer::Shadow(_) => return None,
+                },
             })
         })
     }
@@ -2012,7 +2091,7 @@ impl VisibleObjects {
     /// The view of `camera`.
     #[must_use]
     pub fn camera(&self, camera: CameraId) -> Option<VisibleInView<'_>> {
-        self.views().find(|view| view.state.camera == camera)
+        self.views().find(|view| view.camera == camera)
     }
 
     /// Every mesh instance that a view might draw, whether one did or not, and what
@@ -2062,6 +2141,7 @@ pub struct VisibleInView<'a> {
     set: &'a CullSet,
     state: &'a ViewState,
     index: ViewIndex,
+    camera: CameraId,
 }
 
 impl<'a> VisibleInView<'a> {
@@ -2074,7 +2154,7 @@ impl<'a> VisibleInView<'a> {
     /// Its camera.
     #[must_use]
     pub const fn camera(&self) -> CameraId {
-        self.state.camera
+        self.camera
     }
 
     /// How the objects were sorted out.

@@ -42,10 +42,12 @@ pub(crate) enum Extra {
     },
     BlendedIds,
     MaskedDepth,
+    /// [`DebugView::Shadows`](crate::DebugView::Shadows): only of the built-in material.
+    ShadowLight,
 }
 
 impl Extra {
-    pub(crate) const COUNT: usize = 16;
+    pub(crate) const COUNT: usize = 17;
 
     pub(crate) const fn at(self) -> usize {
         match self {
@@ -54,6 +56,7 @@ impl Extra {
             Self::Blended { shadows, unlit } => 10 + ((shadows as usize) << 1 | unlit as usize),
             Self::BlendedIds => 14,
             Self::MaskedDepth => 15,
+            Self::ShadowLight => 16,
         }
     }
 
@@ -65,7 +68,7 @@ impl Extra {
         masked
             .chain(flags.map(|(fade, ids)| Self::Shadowed { fade, ids }))
             .chain(flags.map(|(shadows, unlit)| Self::Blended { shadows, unlit }))
-            .chain([Self::BlendedIds, Self::MaskedDepth])
+            .chain([Self::BlendedIds, Self::MaskedDepth, Self::ShadowLight])
     }
 
     /// The place of the type's variant in [`VARIANTS`]; `None` for what the renderer's own depth shader
@@ -77,6 +80,7 @@ impl Extra {
             Self::Blended { shadows: true, .. } => 10,
             // The ids have no light, so there is no cheaper one.
             Self::Blended { .. } | Self::BlendedIds => 8,
+            Self::ShadowLight => 11,
             Self::MaskedDepth => return None,
         };
         let low = mode.is_low() && !matches!(self, Self::BlendedIds);
@@ -86,7 +90,9 @@ impl Extra {
     pub(crate) const fn lighting(self) -> Lighting {
         match self {
             Self::Masked { lighting, .. } => lighting,
-            Self::Shadowed { .. } | Self::Blended { shadows: true, .. } => Lighting::Shadows,
+            Self::Shadowed { .. } | Self::Blended { shadows: true, .. } | Self::ShadowLight => {
+                Lighting::Shadows
+            }
             _ => Lighting::Plain,
         }
     }

@@ -1,0 +1,1844 @@
+//! Shadows (DECISIONS.md #170, #171): which lights have one, where it is in the atlas, and what of it is
+//! drawn again in a frame.
+
+use pragma_math::{DVec3, Vec3};
+use pragma_renderer_core::pragma_rhi::{
+    BindGroup, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
+    CompareFunction, Device, Extent3d, FragmentState, MultisampleState, PipelineLayout,
+    PipelineLayoutDescriptor, PrimitiveState, RenderPass, RenderPipeline, RenderPipelineDescriptor,
+    ShaderStages, Texture, TextureDescriptor, TextureSampleType, TextureUsages, TextureView,
+    TextureViewDescriptor, TextureViewDimension, VertexState,
+};
+use pragma_renderer_core::{
+    ByteWriter, ColorLoad, DepthLoad, DrawState, FrameVolume, GraphBinding, ImportedTexture,
+    OffscreenView, PassContext, PipelineKey, PrepareContext, RenderError, RenderGraphBuilder,
+    RenderLayers, RenderSettings, RingUse, SCENE_DEPTH_FORMAT, SceneColor, SpatialFrameId,
+    TextureDesc, ViewVolume,
+};
+
+use crate::batch::Batch;
+use crate::data::{SceneData, SceneLayouts};
+use crate::inputs::{ShadowAtlas, ShadowBindings};
+use crate::lights::{Lamp, Lights};
+use crate::lod::LodSettings;
+use crate::material::Cut;
+use crate::pipelines::{LAYOUTS, Pipelines, depth_state};
+use crate::scene::{CameraId, DirectionalLight, LightId};
+use crate::shadow_fit::{Fit, MIN_TILE, Place, Squares, sphere, splits};
+use crate::visibility::{Query, Run, Shared};
+
+/// The most point and spot lights with a shadow.
+const LAMPS: usize = 64;
+/// The most cascades of a camera.
+const CASCADES: usize = 4;
+/// The most tiles of a light.
+const TILES: usize = 6;
+/// The rows of a view's table before those of the lamps, and those of a lamp: `shadows.slang`.
+const HEAD_ROWS: usize = 1 + 4 * CASCADES;
+const LAMP_ROWS: usize = 10;
+/// A light that has a shadow keeps it until another one matters this many times as much.
+const KEEPS: f32 = 1.25;
+/// A tile gets another size when the one it should have is this many times as large, or as small after that
+/// of half the size.
+const RESIZE: f32 = 1.5;
+/// Objects smaller than this many texels cast no shadow.
+const MIN_TEXELS: f32 = 1.0;
+
+/// How shadows are drawn (DECISIONS.md #170, #171). Set it with
+/// [`Renderer::apply_settings`](pragma_renderer_core::Renderer::apply_settings). Which lights have
+/// shadows is said by themselves: [`DirectionalLight::shadows`](crate::DirectionalLight::shadows),
+/// [`PointLight::shadows`](crate::PointLight::shadows) and
+/// [`SpotLight::shadows`](crate::SpotLight::shadows). While none does, shadows cost nothing.
+///
+/// All shadow maps are tiles of one square texture, the atlas. A tile is drawn again only when something
+/// in it changed. When there are more lights than the atlas has places, those that matter the most
+/// get them; when more changed than may be drawn in a frame, the rest shows what it had and comes next.
+///
+/// ```
+/// use pragma_renderer_3d::ShadowSettings;
+/// use pragma_renderer_core::RenderSettings;
+///
+/// let mut settings = RenderSettings::default();
+/// // For weak hardware.
+/// settings.set(ShadowSettings {
+///     atlas_size: 2048,
+///     cascades: 2,
+///     sun_distance: 40.0,
+///     lamp_size: 512,
+///     max_views_per_frame: 6,
+///     ..ShadowSettings::default()
+/// });
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowSettings {
+    /// Off: nothing has a shadow, and the atlas is given back.
+    pub enabled: bool,
+    /// The width and height of the atlas, a power of two from 1024 to 8192. 4096 takes 64 MB, and the same
+    /// again once there are [static](crate::MeshInstance::is_static) casters next to others.
+    pub atlas_size: u32,
+    /// The most tiles that are drawn in a frame, at least 1. A light whose tiles alone are more is drawn
+    /// all the same.
+    pub max_views_per_frame: u32,
+    /// The cascades of a camera with a perspective, 1 to 4.
+    pub cascades: u32,
+    /// The width of a cascade in texels, a power of two from 128 to a half of the atlas.
+    pub cascade_size: u32,
+    /// How far from a camera the sun casts shadows, in metres. They fade out before.
+    pub sun_distance: f32,
+    /// How far in front of a cascade, towards the sun, something may be and still cast a shadow into it,
+    /// in metres.
+    pub caster_distance: f32,
+    /// The largest tile of a spot light, a power of two from 128 to a half of the atlas. A side of a point
+    /// light gets a half of it at the most.
+    pub lamp_size: u32,
+    /// How long a shadow takes to come or go when lights change their places, in seconds, 0 to 60.
+    pub fade: f32,
+    /// How far the place where a surface looks for its shadow is moved along its normal, in texels, 0 to
+    /// 16: the more, the less a surface shadows itself, and the thinner small shadows are.
+    pub normal_bias: f32,
+    /// The same towards the light.
+    pub light_bias: f32,
+}
+
+impl Default for ShadowSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            atlas_size: 4096,
+            max_views_per_frame: 16,
+            cascades: 4,
+            cascade_size: 1024,
+            sun_distance: 100.0,
+            caster_distance: 200.0,
+            lamp_size: 1024,
+            fade: 0.25,
+            normal_bias: 1.5,
+            light_bias: 0.5,
+        }
+    }
+}
+
+impl ShadowSettings {
+    pub(crate) fn of(settings: &RenderSettings) -> Self {
+        settings.get::<Self>().copied().unwrap_or_default()
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), RenderError> {
+        let power =
+            |size: u32, from: u32, to: u32| size.is_power_of_two() && (from..=to).contains(&size);
+        // A NaN is in no range.
+        let length = |of: f32| of > 0.0 && of.is_finite();
+        let half = self.atlas_size / 2;
+        let reason = if !power(self.atlas_size, 1024, 8192) {
+            "atlas_size is not a power of two from 1024 to 8192"
+        } else if self.max_views_per_frame == 0 {
+            "max_views_per_frame is 0"
+        } else if !(1..=CASCADES as u32).contains(&self.cascades) {
+            "cascades is not in 1 to 4"
+        } else if !power(self.cascade_size, MIN_TILE, half) {
+            "cascade_size is not a power of two from 128 to a half of the atlas"
+        } else if !power(self.lamp_size, MIN_TILE, half) {
+            "lamp_size is not a power of two from 128 to a half of the atlas"
+        } else if !length(self.sun_distance) {
+            "sun_distance is not finite and over 0"
+        } else if !(self.caster_distance >= 0.0 && self.caster_distance.is_finite()) {
+            "caster_distance is not finite and positive"
+        } else if !(0.0..=60.0).contains(&self.fade) {
+            "fade is not in 0 to 60 seconds"
+        } else if ![self.normal_bias, self.light_bias]
+            .iter()
+            .all(|bias| (0.0..=16.0).contains(bias))
+        {
+            "a bias is not in 0 to 16 texels"
+        } else {
+            return Ok(());
+        };
+        Err(RenderError::invalid("shadow settings", reason))
+    }
+}
+
+/// Whose shadow it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    Sun { camera: CameraId, cascade: usize },
+    Lamp(LightId),
+}
+
+/// What a tile shows, as numbers that are others when something else is in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Content {
+    still: u64,
+    moving: u64,
+    /// How many objects.
+    stills: u32,
+    movers: u32,
+}
+
+impl Content {
+    const fn is_empty(&self) -> bool {
+        self.stills == 0 && self.movers == 0
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Tile {
+    place: Option<Place>,
+    /// Where visibility has it.
+    view: usize,
+    /// What it should show, and what that was made of.
+    now: Content,
+    of: Option<Sources>,
+    /// What it shows, once it was drawn.
+    drawn: Content,
+    /// What the cache has for it.
+    cached: Option<u64>,
+}
+
+/// What a [`Content`] depends on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Sources {
+    list: (u64, u64),
+    poses: u64,
+    materials: u64,
+}
+
+/// The shadow of a lamp, or a cascade.
+#[derive(Debug, Clone, Copy)]
+struct Unit {
+    owner: Owner,
+    tiles: [Tile; TILES],
+    count: usize,
+    /// Of its places; 0 without.
+    size: u32,
+    /// Where it should look from in this frame, for the objects of these layers. `None`: nobody sees it.
+    wanted: Option<(Fit, RenderLayers)>,
+    /// Where it looked from when it was drawn.
+    drawn: Option<Fit>,
+    /// The size that it should have for what is seen of it, and with regard to the others.
+    ideal: u32,
+    target: u32,
+    /// What is farther away casts no shadow.
+    reach: f32,
+    /// The last frame drew it.
+    fresh: bool,
+    /// How much it matters.
+    score: f32,
+    /// Frames that it waited to be drawn.
+    waited: u32,
+    strength: f32,
+    /// Another one is to have its place.
+    leaves: bool,
+}
+
+impl Unit {
+    const fn new(owner: Owner, count: usize) -> Self {
+        const NEW: Tile = Tile {
+            place: None,
+            view: usize::MAX,
+            now: Content {
+                still: 0,
+                moving: 0,
+                stills: 0,
+                movers: 0,
+            },
+            of: None,
+            drawn: Content {
+                still: 0,
+                moving: 0,
+                stills: 0,
+                movers: 0,
+            },
+            cached: None,
+        };
+        Self {
+            owner,
+            tiles: [NEW; TILES],
+            count,
+            size: 0,
+            wanted: None,
+            drawn: None,
+            ideal: MIN_TILE,
+            target: MIN_TILE,
+            reach: f32::INFINITY,
+            fresh: false,
+            score: 0.0,
+            waited: 0,
+            strength: 1.0,
+            leaves: false,
+        }
+    }
+
+    fn tiles(&self) -> &[Tile] {
+        self.tiles.get(..self.count).unwrap_or_default()
+    }
+
+    fn tiles_mut(&mut self) -> &mut [Tile] {
+        self.tiles.get_mut(..self.count).unwrap_or_default()
+    }
+
+    /// The size that it can have now, if that is not the one it has.
+    fn resized(&self, squares: &Squares) -> Option<u32> {
+        if self.size == 0 || self.size > self.target {
+            return (self.size != 0).then_some(self.target);
+        }
+        let mut size = self.target;
+        while size > self.size {
+            if squares.room(size) as usize >= self.count {
+                return Some(size);
+            }
+            size /= 2;
+        }
+        None
+    }
+
+    /// What it shows is lost.
+    fn forget(&mut self) {
+        self.drawn = None;
+        for tile in self.tiles_mut() {
+            tile.cached = None;
+        }
+    }
+
+    /// Gives its places back. What was drawn there is lost.
+    fn free(&mut self, squares: &mut Squares) {
+        for tile in self.tiles_mut() {
+            if let Some(place) = tile.place.take() {
+                squares.give(place);
+            }
+        }
+        self.size = 0;
+        self.forget();
+    }
+}
+
+/// Which casters of a tile are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Casters {
+    All,
+    Still,
+    Moving,
+}
+
+/// A tile that is drawn in this frame.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TileDraw {
+    view: OffscreenView,
+    place: Place,
+    list: u32,
+    /// In [`ShadowDraws::runs`].
+    runs: (usize, usize),
+    casters: Casters,
+    /// Whether it begins with what the cache has, and not empty.
+    from_cache: bool,
+}
+
+/// What the passes of a frame draw into the shadow maps.
+#[derive(Debug, Default)]
+pub(crate) struct ShadowDraws {
+    /// Into the cache, and into the atlas.
+    cache: Vec<TileDraw>,
+    tiles: Vec<TileDraw>,
+    runs: Vec<Run>,
+    pipelines: Ready,
+}
+
+impl ShadowDraws {
+    pub(crate) fn clear(&mut self) {
+        self.cache.clear();
+        self.tiles.clear();
+        self.runs.clear();
+        self.pipelines = Ready::default();
+    }
+}
+
+/// Whether alpha counts, then the place in [`LAYOUTS`]; the other three after them.
+const PIPELINES: usize = 2 * LAYOUTS.len() + 3;
+const CLEAR: usize = PIPELINES - 3;
+const COPY: usize = PIPELINES - 2;
+const SHOW: usize = PIPELINES - 1;
+
+type Ready = [Option<RenderPipeline>; PIPELINES];
+
+fn pipeline_of(masked: bool, layout: (bool, bool)) -> usize {
+    let at = LAYOUTS.iter().position(|of| *of == layout).unwrap_or(0);
+    at.saturating_add(if masked { LAYOUTS.len() } else { 0 })
+}
+
+/// A texture of shadow maps.
+#[derive(Debug, Clone, Copy)]
+struct Map {
+    texture: Texture,
+    view: TextureView,
+    /// Nothing was ever drawn into it.
+    new: bool,
+}
+
+/// What stays on the device.
+#[derive(Debug, Clone, Copy)]
+struct OnDevice {
+    size: u32,
+    atlas: Map,
+    cache: Option<Map>,
+    receivers: ShadowBindings,
+    clear: PipelineLayout,
+    copy_group: BindGroupLayout,
+    copy: PipelineLayout,
+    show_group: BindGroupLayout,
+    show: PipelineLayout,
+}
+
+/// What [`Shadows::plan`] needs of the frame.
+pub(crate) struct Views<'a> {
+    pub views: &'a [(CameraId, Query)],
+    pub sun: Option<&'a DirectionalLight>,
+    pub lod: LodSettings,
+}
+
+/// What a camera sees, in the frame of the last lamp that was looked at.
+#[derive(Debug)]
+struct Seen {
+    volume: ViewVolume,
+    last: Option<(Option<SpatialFrameId>, Option<FrameVolume>)>,
+}
+
+/// A lamp that a view sees.
+#[derive(Debug, Clone, Copy)]
+struct Candidate {
+    lamp: Lamp,
+    score: f32,
+    ideal: f32,
+    fit: Fit,
+    tiles: usize,
+    layers: RenderLayers,
+}
+
+/// All shadows of the scene.
+#[derive(Debug, Default)]
+pub(crate) struct Shadows {
+    settings: ShadowSettings,
+    on_device: Option<OnDevice>,
+    /// The device had no room for an atlas of this size.
+    refused: Option<(u32, RenderError)>,
+    keys: [Option<PipelineKey>; PIPELINES],
+    /// What was replaced, until the graph forgets it.
+    old: Vec<(Texture, TextureView)>,
+    squares: Squares,
+    /// The lamps, each at its number, then the cascades of the cameras.
+    units: Vec<Option<Unit>>,
+    candidates: Vec<Candidate>,
+    /// The lamps that a view saw in the last frame without a shadow.
+    without: Vec<LightId>,
+    /// What is to be drawn, by how much it matters.
+    work: Vec<(f32, usize)>,
+    /// Whether this frame has shadows.
+    active: bool,
+    /// The lamps are at most this many times half as large as they may be, so that all have room.
+    halvings: u32,
+    /// What the last frame that drew something was to be: see `submitted_frames`.
+    pending: Option<(u64, ShadowWork)>,
+    volumes: Vec<Seen>,
+    rows: Vec<[f32; 4]>,
+}
+
+impl Shadows {
+    /// Forgets what a lost device had.
+    pub(crate) fn reset(&mut self) {
+        self.on_device = None;
+        self.refused = None;
+        self.keys = [None; PIPELINES];
+        self.old.clear();
+        self.pending = None;
+        self.active = false;
+        self.forget_tiles();
+    }
+
+    /// Whether what the last frame was to draw is there now.
+    fn check_last(&mut self, submitted: u64) {
+        let Some((before, work)) = self.pending.take() else {
+            return;
+        };
+        let lost = submitted == before;
+        if !lost && let Some(on_device) = &mut self.on_device {
+            on_device.atlas.new = false;
+            if let Some(cache) = on_device.cache.as_mut().filter(|_| work.cache) {
+                cache.new = false;
+            }
+        }
+        for unit in self.units.iter_mut().flatten() {
+            if std::mem::take(&mut unit.fresh) && lost {
+                unit.forget();
+            }
+        }
+    }
+
+    fn forget_tiles(&mut self) {
+        self.squares.reset(self.settings.atlas_size);
+        let mut nowhere = Squares::default();
+        for unit in self.units.iter_mut().flatten() {
+            unit.free(&mut nowhere);
+        }
+    }
+
+    pub(crate) fn receivers(&self) -> Option<ShadowBindings> {
+        self.on_device
+            .filter(|_| self.active)
+            .map(|on_device| on_device.receivers)
+    }
+
+    /// Decides which lights have shadows and where they look from, and asks what is in them.
+    pub(crate) fn plan(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        lights: &mut Lights,
+        layouts: &SceneLayouts,
+        visible: &mut Shared,
+        frame: &Views<'_>,
+    ) -> Result<(), RenderError> {
+        self.old
+            .retain(|(texture, view)| !destroyed(cx.device(), *texture, *view));
+        self.check_last(cx.submitted_frames());
+        let settings = ShadowSettings::of(cx.settings());
+        let layout = layouts.scene_with_shadows;
+        let before = std::mem::replace(&mut self.settings, settings);
+        let target = frame.views.first().map(|(_, query)| query.view.target());
+        let sun = frame.sun.filter(|sun| sun.shadows);
+        let any = sun.is_some() || lights.lamps().next().is_some();
+        self.active = false;
+        let (Some(layout), Some(target), true) = (layout, target, any && settings.enabled) else {
+            if any && layout.is_none() && settings.enabled {
+                let reason = "the device has too few bindings for a shader with them";
+                cx.skipped("shadow", 1, RenderError::invalid("shadows", reason));
+            }
+            if !settings.enabled || !any {
+                self.drop_all(cx, lights);
+            }
+            if !settings.enabled
+                && let Some(gone) = self.on_device.take()
+            {
+                self.give_back(&gone);
+            }
+            return Ok(());
+        };
+        if before.atlas_size != settings.atlas_size || self.on_device.is_none() {
+            if let Some(gone) = self.on_device.take() {
+                self.give_back(&gone);
+            }
+            self.forget_tiles();
+            if self
+                .refused
+                .as_ref()
+                .is_none_or(|(size, _)| *size != settings.atlas_size)
+            {
+                match OnDevice::new(cx.device(), settings.atlas_size, (layouts.view, layout)) {
+                    Ok(made) => {
+                        self.on_device = Some(made);
+                        self.refused = None;
+                    }
+                    Err(error) if error.is_device_lost() => return Err(error),
+                    Err(error) => self.refused = Some((settings.atlas_size, error)),
+                }
+            }
+        }
+        if let Some((_, error)) = &self.refused {
+            cx.skipped("shadow", 1, error.clone());
+            self.drop_all(cx, lights);
+            return Ok(());
+        }
+        self.active = true;
+        for unit in self.units.iter_mut().flatten() {
+            unit.wanted = None;
+        }
+        self.plan_sun(sun, frame)?;
+        self.plan_lamps(cx, lights, frame)?;
+        self.choose_sizes();
+        for (number, unit) in (0u32..).zip(&mut self.units) {
+            let Some(unit) = unit else { continue };
+            let Some((fit, layers)) = unit.wanted else {
+                continue;
+            };
+            let size = if unit.size == 0 {
+                unit.target
+            } else {
+                unit.size
+            };
+            let limit = unit.reach;
+            for (at, tile) in unit.tiles.iter_mut().enumerate().take(unit.count) {
+                let query = Query {
+                    view: fit.view(at, target, size),
+                    layers,
+                    limit,
+                    min_size: MIN_TEXELS,
+                    enabled: true,
+                    lod: LodSettings {
+                        fade: 0.0,
+                        ..frame.lod
+                    },
+                };
+                let number = number
+                    .saturating_mul(TILES as u32)
+                    .saturating_add(at as u32);
+                tile.view = visible.ask_shadow(number, tile.view, query)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// No light has a shadow any more.
+    fn drop_all(&mut self, cx: &mut PrepareContext<'_>, lights: &mut Lights) {
+        for unit in &mut self.units {
+            if let Some(mut unit) = unit.take() {
+                unit.free(&mut self.squares);
+                if let Owner::Lamp(id) = unit.owner {
+                    lights.set_shadow(cx, id, 0);
+                }
+            }
+        }
+        self.without.clear();
+    }
+
+    fn give_back(&mut self, gone: &OnDevice) {
+        let maps = [Some(gone.atlas), gone.cache];
+        let maps = maps.into_iter().flatten();
+        self.old.extend(maps.map(|map| (map.texture, map.view)));
+    }
+
+    /// The cascades of every camera.
+    fn plan_sun(
+        &mut self,
+        sun: Option<&DirectionalLight>,
+        frame: &Views<'_>,
+    ) -> Result<(), RenderError> {
+        let settings = self.settings;
+        let direction = sun.map(|sun| sun.direction.normalize_or(Vec3::NEG_Y));
+        for (camera, query) in frame.views {
+            let Some(direction) = direction else {
+                break;
+            };
+            let first = self.cascades_of(*camera)?;
+            let view = &query.view;
+            let projection = view.projection();
+            let perspective = projection.z_axis.w != 0.0;
+            // How far the corners of the picture are across.
+            let across = Vec3::new(1.0 / projection.x_axis.x, 1.0 / projection.y_axis.y, 0.0);
+            let across = across.length();
+            let (near, count) = if perspective {
+                (projection.w_axis.z, settings.cascades as usize)
+            } else {
+                // Depth 1 is there; the depths count from there on.
+                ((projection.w_axis.z - 1.0) / projection.z_axis.z, 1)
+            };
+            if !(across.is_finite() && near.is_finite()) {
+                continue;
+            }
+            let far = projection.w_axis.z / projection.z_axis.z;
+            let ends = if perspective {
+                splits(near, settings.sun_distance.max(near * 2.0), count)
+            } else {
+                [(near + settings.sun_distance).min(far); CASCADES]
+            };
+            let forward = view.rotation().mul_vec3(Vec3::NEG_Z).as_dvec3();
+            let mut from = near;
+            for (cascade, to) in ends.into_iter().enumerate().take(count) {
+                let (depth, radius) = sphere(from, to, across, perspective);
+                from = to;
+                let centre = view.origin() + forward * f64::from(depth);
+                let fit = Fit::sun(direction, centre, radius, settings.caster_distance);
+                let owner = Owner::Sun {
+                    camera: *camera,
+                    cascade,
+                };
+                let Some(unit) = self.units.get_mut(first.saturating_add(cascade)) else {
+                    continue;
+                };
+                let unit = unit.get_or_insert(Unit::new(owner, 1));
+                unit.wanted = Some((fit, query.layers));
+                unit.ideal = settings.cascade_size;
+                // What is near matters the most.
+                unit.score = 4.0 / (cascade as f32 + 1.0);
+            }
+        }
+        for unit in self.units.iter_mut().skip(LAMPS) {
+            if let Some(old) = unit
+                && old.wanted.is_none()
+            {
+                old.free(&mut self.squares);
+                *unit = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// Where the cascades of a camera are among the units.
+    fn cascades_of(&mut self, camera: CameraId) -> Result<usize, RenderError> {
+        let of = |unit: &Option<Unit>| match unit.as_ref()?.owner {
+            Owner::Sun { camera, .. } => Some(camera),
+            Owner::Lamp(_) => None,
+        };
+        let suns = self.units.get(LAMPS..).unwrap_or_default();
+        let suns = || suns.chunks(CASCADES).enumerate();
+        let own = suns().find(|(_, units)| units.iter().find_map(of) == Some(camera));
+        let free = || suns().find(|(_, units)| units.iter().all(|unit| of(unit).is_none()));
+        let at = own.or_else(free).map(|(at, _)| at);
+        if let Some(at) = at {
+            return Ok(at.saturating_mul(CASCADES).saturating_add(LAMPS));
+        }
+        let at = self.units.len().max(LAMPS);
+        let end = at.saturating_add(CASCADES);
+        self.units
+            .try_reserve(end.saturating_sub(self.units.len()))
+            .map_err(|_| RenderError::out_of_memory(end.saturating_mul(size_of::<Unit>())))?;
+        self.units.resize(end, None);
+        Ok(at)
+    }
+
+    /// Finds the lamps that matter the most.
+    fn plan_lamps(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        lights: &mut Lights,
+        frame: &Views<'_>,
+    ) -> Result<(), RenderError> {
+        self.volumes.clear();
+        self.volumes
+            .extend(frame.views.iter().map(|(_, query)| Seen {
+                volume: cx.view_volume(&query.view),
+                last: None,
+            }));
+        self.candidates.clear();
+        let mut alive = [false; LAMPS];
+        for lamp in lights.lamps() {
+            if let Some(alive) = at(lamp.number).and_then(|at| alive.get_mut(at)) {
+                *alive = true;
+            }
+            if let Some(candidate) = look(cx, &lamp, frame.views, &mut self.volumes) {
+                self.candidates
+                    .try_reserve(1)
+                    .map_err(|_| RenderError::out_of_memory(size_of::<Candidate>()))?;
+                self.candidates.push(candidate);
+            }
+        }
+        if self.units.len() < LAMPS {
+            self.units
+                .try_reserve(LAMPS)
+                .map_err(|_| RenderError::out_of_memory(size_of::<Unit>().saturating_mul(LAMPS)))?;
+            self.units.resize(LAMPS, None);
+        }
+        // Lights that are gone, or want no shadow any more.
+        for (unit, alive) in self.units.iter_mut().zip(alive) {
+            if let Some(old) = unit
+                && !alive
+            {
+                old.free(&mut self.squares);
+                if let Owner::Lamp(id) = old.owner {
+                    lights.set_shadow(cx, id, 0);
+                }
+                *unit = None;
+            }
+        }
+        for candidate in &mut self.candidates {
+            let unit = at(candidate.lamp.number).and_then(|at| self.units.get(at)?.as_ref());
+            if unit.is_some_and(|unit| unit.size != 0) {
+                candidate.score *= KEEPS;
+            }
+        }
+        self.candidates.sort_unstable_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.lamp.id.cmp(&b.lamp.id))
+        });
+        // Those that have one already.
+        for (rank, candidate) in self.candidates.iter().enumerate() {
+            let Some(Some(unit)) = at(candidate.lamp.number).and_then(|at| self.units.get_mut(at))
+            else {
+                continue;
+            };
+            unit.leaves = rank >= LAMPS;
+            // One that is wider or narrower now has other tiles.
+            if unit.count != candidate.tiles {
+                unit.free(&mut self.squares);
+                *unit = Unit {
+                    strength: unit.strength,
+                    ..Unit::new(unit.owner, candidate.tiles)
+                };
+            }
+            aim(unit, candidate, &self.settings);
+        }
+        let mut starved = 0u32;
+        for candidate in self.candidates.iter().take(LAMPS) {
+            if candidate.lamp.number != 0 {
+                continue;
+            }
+            let id = candidate.lamp.id;
+            // A free number, or that of a lamp that nobody sees; the least of them.
+            let lamps = || self.units.iter().take(LAMPS).enumerate();
+            let free = lamps().find(|(_, unit)| unit.is_none()).map(|(at, _)| at);
+            let idle = || {
+                lamps()
+                    .filter_map(|(at, unit)| Some((at, unit.as_ref()?)))
+                    .filter(|(_, unit)| unit.wanted.is_none())
+                    .min_by(|(_, a), (_, b)| a.score.total_cmp(&b.score))
+                    .map(|(at, _)| at)
+            };
+            let Some(at) = free.or_else(idle) else {
+                starved = starved.saturating_add(1);
+                continue;
+            };
+            let Some(place) = self.units.get_mut(at) else {
+                continue;
+            };
+            let mut unit = Unit::new(Owner::Lamp(id), candidate.tiles);
+            // What was seen without a shadow gets it slowly.
+            if self.without.contains(&id) {
+                unit.strength = 0.0;
+            }
+            aim(&mut unit, candidate, &self.settings);
+            if let Some(mut old) = place.replace(unit) {
+                old.free(&mut self.squares);
+                if let Owner::Lamp(old) = old.owner {
+                    lights.set_shadow(cx, old, 0);
+                }
+            }
+            lights.set_shadow(cx, id, number(at));
+        }
+        let beyond = self.candidates.len().saturating_sub(LAMPS);
+        let beyond = u32::try_from(beyond).unwrap_or(u32::MAX);
+        cx.counters().shadows.starved = starved.saturating_add(beyond);
+        Ok(())
+    }
+
+    /// Makes the lamps smaller while not all have room, and larger again when there is some to spare.
+    fn choose_sizes(&mut self) {
+        let settings = self.settings;
+        let most = |halvings: u32| {
+            let most = settings.lamp_size.checked_shr(halvings).unwrap_or(0);
+            most.max(MIN_TILE)
+        };
+        let target = |unit: &Unit, halvings: u32| match unit.owner {
+            Owner::Lamp(_) => unit.ideal.min(most(halvings)),
+            Owner::Sun { .. } => unit.ideal,
+        };
+        let area = u64::from(settings.atlas_size).saturating_mul(settings.atlas_size.into());
+        let used = |units: &[Option<Unit>], halvings: u32| {
+            let seen = units.iter().flatten().filter(|unit| unit.wanted.is_some());
+            seen.fold(0u64, |all, unit| {
+                let side = u64::from(target(unit, halvings));
+                all.saturating_add(side.saturating_mul(side).saturating_mul(unit.count as u64))
+            })
+        };
+        while most(self.halvings) > MIN_TILE && used(&self.units, self.halvings) > area {
+            self.halvings = self.halvings.saturating_add(1);
+        }
+        while let Some(fewer) = self.halvings.checked_sub(1)
+            && used(&self.units, fewer) <= area / 4 * 3
+        {
+            self.halvings = fewer;
+        }
+        for unit in self.units.iter_mut().flatten() {
+            unit.target = target(unit, self.halvings);
+        }
+    }
+
+    /// After the views are found: what each tile shows, and what of it is drawn in this frame. `show`: a
+    /// view shows the atlas.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        lights: &mut Lights,
+        pipelines: &Pipelines,
+        visible: &Shared,
+        batches: &[Option<Batch>],
+        show: bool,
+        out: &mut ShadowDraws,
+    ) -> Result<(), RenderError> {
+        out.clear();
+        if !self.active {
+            return Ok(());
+        }
+        let step = if self.settings.fade > 0.0 {
+            cx.input().delta().max(0.0) / self.settings.fade
+        } else {
+            1.0
+        };
+        self.work.clear();
+        let sources = Sources {
+            list: (0, 0),
+            poses: cx.poses_revision(),
+            materials: cx.assets().changes().materials,
+        };
+        for (at, unit) in self.units.iter_mut().enumerate() {
+            let Some(unit) = unit else { continue };
+            let Some((fit, _)) = unit.wanted else {
+                continue;
+            };
+            for tile in unit.tiles_mut() {
+                let sources = Sources {
+                    list: visible.state_of(tile.view),
+                    ..sources
+                };
+                if tile.of != Some(sources) {
+                    tile.now = content(cx, visible, batches, tile.view, &sources);
+                    tile.of = Some(sources);
+                }
+            }
+            let same = unit.drawn == Some(fit)
+                && unit.resized(&self.squares).is_none()
+                && unit.tiles().iter().all(|tile| tile.now == tile.drawn);
+            if same || unit.leaves {
+                continue;
+            }
+            self.work
+                .try_reserve(1)
+                .map_err(|_| RenderError::out_of_memory(1))?;
+            self.work.push((0.0, at));
+        }
+        // Lamps by their order: how bright they are is in no relation to a cascade.
+        for (matters, at) in &mut self.work {
+            let Some(Some(unit)) = self.units.get(*at) else {
+                continue;
+            };
+            let base = match unit.owner {
+                Owner::Sun { .. } => unit.score,
+                Owner::Lamp(id) => {
+                    let mut all = self.candidates.iter();
+                    let rank = all.position(|c| c.lamp.id == id).unwrap_or(LAMPS);
+                    2.0 / (rank as f32 + 1.0)
+                }
+            };
+            *matters = base * (unit.waited as f32 + 1.0);
+        }
+        self.work
+            .sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut budget = self.settings.max_views_per_frame;
+        let work = std::mem::take(&mut self.work);
+        for &(_, at) in &work {
+            self.draw_unit(cx, visible, batches, out, at, &mut budget)?;
+        }
+        self.work = work;
+        self.step_lamps(cx, lights, step);
+        self.need(cx, pipelines, batches, out)?;
+        if show {
+            let found = self.pipeline(cx, pipelines, SHOW)?;
+            if let Some(place) = out.pipelines.get_mut(SHOW) {
+                *place = found;
+            }
+        }
+        self.pending = Some((cx.submitted_frames(), ShadowWork::of(out)));
+        let counts = &mut cx.counters().shadows;
+        for unit in self.units.iter().flatten() {
+            if unit.wanted.is_some() && unit.drawn.is_some() {
+                counts.lights = counts
+                    .lights
+                    .saturating_add(matches!(unit.owner, Owner::Lamp(_)).into());
+                let used = unit.tiles().iter().filter(|tile| !tile.drawn.is_empty());
+                let used = u32::try_from(used.count()).unwrap_or(u32::MAX);
+                counts.views = counts.views.saturating_add(used);
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws the shadow at `at`, if there is room for it in the frame and in the atlas.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_unit(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        visible: &Shared,
+        batches: &[Option<Batch>],
+        out: &mut ShadowDraws,
+        at: usize,
+        budget: &mut u32,
+    ) -> Result<(), RenderError> {
+        let Some(Some(unit)) = self.units.get(at) else {
+            return Ok(());
+        };
+        let Some((fit, _)) = unit.wanted else {
+            return Ok(());
+        };
+        let resize = unit.resized(&self.squares).is_some();
+        let moved = unit.drawn != Some(fit);
+        let again =
+            |tile: &Tile, all: bool| !tile.now.is_empty() && (all || tile.now != tile.drawn);
+        let cost = |all: bool| {
+            let tiles = unit.tiles().iter().filter(|tile| again(tile, all));
+            u32::try_from(tiles.count()).unwrap_or(u32::MAX)
+        };
+        let all = moved || resize;
+        let whole = *budget == self.settings.max_views_per_frame;
+        if cost(all) > *budget && !whole {
+            let postponed = cost(all);
+            if let Some(Some(unit)) = self.units.get_mut(at) {
+                unit.waited = unit.waited.saturating_add(1);
+            }
+            let counts = &mut cx.counters().shadows;
+            counts.postponed = counts.postponed.saturating_add(postponed);
+            return Ok(());
+        }
+        let empty = unit.tiles().iter().all(|tile| tile.now.is_empty());
+        let mut all = all;
+        if !empty && (unit.size == 0 || resize) {
+            if self.find_place(at) {
+                all = true;
+            } else if self
+                .units
+                .get(at)
+                .is_some_and(|unit| unit.as_ref().is_none_or(|unit| unit.size == 0))
+            {
+                let counts = &mut cx.counters().shadows;
+                counts.starved = counts.starved.saturating_add(1);
+                return Ok(());
+            }
+        }
+        let Some(Some(unit)) = self.units.get_mut(at) else {
+            return Ok(());
+        };
+        for tile in unit.tiles.iter_mut().take(unit.count) {
+            let again = !tile.now.is_empty() && (all || tile.now != tile.drawn);
+            if all {
+                tile.cached = None;
+            }
+            if again && let Some(place) = tile.place {
+                let still = tile.now.still == tile.drawn.still;
+                // Only when the same things stand there for the second time is it worth it.
+                let from_cache = !all && still && tile.now.stills != 0;
+                let state = visible.view(tile.view);
+                let Some((state, view)) = state.and_then(|state| Some((state, state.desc()?)))
+                else {
+                    continue;
+                };
+                let written = cx
+                    .write_view(view, &state.cells)
+                    .and_then(|view| Ok((view, cx.ring().write_list(&state.list, 0)?)));
+                let (view, list) = match written {
+                    Ok(written) => written,
+                    Err(error @ RenderError::LimitExceeded { .. }) => {
+                        cx.skipped("shadow map", 1, error);
+                        // The next frame tries again.
+                        unit.forget();
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
+                let from = out.runs.len();
+                let casters = state
+                    .runs
+                    .iter()
+                    .filter(|run| casts(batches, run).is_some());
+                out.runs.extend(casters);
+                let draw = TileDraw {
+                    view,
+                    place,
+                    list: list.start,
+                    runs: (from, out.runs.len()),
+                    casters: Casters::All,
+                    from_cache,
+                };
+                if from_cache && tile.cached != Some(tile.now.still) {
+                    tile.cached = Some(tile.now.still);
+                    out.cache.push(TileDraw {
+                        casters: Casters::Still,
+                        from_cache: false,
+                        ..draw
+                    });
+                }
+                out.tiles.push(TileDraw {
+                    casters: if from_cache {
+                        Casters::Moving
+                    } else {
+                        Casters::All
+                    },
+                    ..draw
+                });
+                *budget = budget.saturating_sub(1);
+                let mut key = [0u8; 16];
+                let mut w = ByteWriter::new(&mut key);
+                for word in [place.x, place.y, place.size, u32::from(from_cache)] {
+                    w.u32(word);
+                }
+                cx.capture(&key);
+            }
+            tile.drawn = tile.now;
+        }
+        unit.drawn = Some(fit);
+        unit.fresh = true;
+        unit.waited = 0;
+        Ok(())
+    }
+
+    /// Finds places for the unit at `at`, of the size it should have or of a smaller one. For one without
+    /// any, lamps that nobody sees make room, and one that matters less begins to leave.
+    fn find_place(&mut self, at: usize) -> bool {
+        let Some(Some(unit)) = self.units.get_mut(at) else {
+            return false;
+        };
+        let (count, had, score) = (unit.count, unit.size, unit.score);
+        let sun = matches!(unit.owner, Owner::Sun { .. });
+        let size = if had != 0 {
+            unit.resized(&self.squares)
+        } else {
+            let target = unit.target;
+            loop {
+                let mut size = target;
+                while size > MIN_TILE && (self.squares.room(size) as usize) < count {
+                    size /= 2;
+                }
+                if self.squares.room(size) as usize >= count {
+                    break Some(size);
+                }
+                if !self.free_idle() {
+                    break None;
+                }
+            }
+        };
+        let Some(size) = size else {
+            if had == 0 {
+                self.make_leave(sun, score);
+            }
+            return false;
+        };
+        let Some(Some(unit)) = self.units.get_mut(at) else {
+            return false;
+        };
+        // A smaller one has room where it was.
+        unit.free(&mut self.squares);
+        for tile in unit.tiles.iter_mut().take(count) {
+            tile.place = self.squares.take(size);
+        }
+        unit.size = size;
+        true
+    }
+
+    /// Frees the place of the least of the lamps that nobody sees.
+    fn free_idle(&mut self) -> bool {
+        let lamps = self.units.iter_mut().take(LAMPS).flatten();
+        let least = lamps
+            .filter(|unit| unit.wanted.is_none() && unit.size != 0)
+            .min_by(|a, b| a.score.total_cmp(&b.score));
+        let Some(least) = least else {
+            return false;
+        };
+        least.free(&mut self.squares);
+        true
+    }
+
+    /// Lets the shadow of the least lamp fade, if it matters less than `score` or is for the `sun`. One at a
+    /// time, and none while others are about to become smaller.
+    fn make_leave(&mut self, sun: bool, score: f32) {
+        let mut units = self.units.iter().flatten();
+        if units.any(|unit| unit.size != 0 && (unit.leaves || unit.size > unit.target)) {
+            return;
+        }
+        let lamps = self.units.iter_mut().take(LAMPS).flatten();
+        let least = lamps
+            .filter(|unit| unit.size != 0 && (sun || unit.score < score))
+            .min_by(|a, b| a.score.total_cmp(&b.score));
+        if let Some(least) = least {
+            least.leaves = true;
+        }
+    }
+
+    /// Lets shadows come and go, and notes who has none.
+    fn step_lamps(&mut self, cx: &mut PrepareContext<'_>, lights: &mut Lights, step: f32) {
+        self.without.clear();
+        for unit in self.units.iter_mut().take(LAMPS) {
+            let Some(lamp) = unit else { continue };
+            let Owner::Lamp(id) = lamp.owner else {
+                continue;
+            };
+            if lamp.wanted.is_none() {
+                // Nobody sees how it comes back.
+                (lamp.leaves, lamp.strength) = (false, 1.0);
+            } else if lamp.leaves {
+                lamp.strength -= step;
+                if lamp.strength <= 0.0 || lamp.drawn.is_none() {
+                    lamp.free(&mut self.squares);
+                    lights.set_shadow(cx, id, 0);
+                    self.without.push(id);
+                    *unit = None;
+                }
+            } else if lamp.drawn.is_some() {
+                lamp.strength = (lamp.strength + step).min(1.0);
+            } else {
+                // Seen without: its shadow must not jump into the picture.
+                lamp.strength = 0.0;
+            }
+        }
+        // Those beyond the last number, and those that found none.
+        let units = &self.units;
+        let owns = |id: LightId| {
+            let mut lamps = units.iter().take(LAMPS).flatten();
+            lamps.any(|unit| unit.owner == Owner::Lamp(id))
+        };
+        let none = self.candidates.iter();
+        let none = none.filter(|candidate| candidate.lamp.number == 0);
+        self.without
+            .extend(none.map(|c| c.lamp.id).filter(|id| !owns(*id)));
+    }
+
+    /// Gets the pipelines for what is drawn, and the cache once something is to be in it.
+    fn need(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pipelines: &Pipelines,
+        batches: &[Option<Batch>],
+        out: &mut ShadowDraws,
+    ) -> Result<(), RenderError> {
+        let Some(on_device) = &mut self.on_device else {
+            return Ok(());
+        };
+        if !out.cache.is_empty() && on_device.cache.is_none() {
+            match make_map(cx.device(), on_device.size, "3d shadow cache") {
+                Ok(map) => on_device.cache = Some(map),
+                Err(error) if error.is_device_lost() => return Err(error),
+                Err(error) => {
+                    // Everything is drawn anew then.
+                    cx.skipped("shadow cache", 1, error);
+                    out.cache.clear();
+                    for tile in &mut out.tiles {
+                        tile.from_cache = false;
+                        tile.casters = Casters::All;
+                    }
+                }
+            }
+        }
+        let mut wanted = [false; PIPELINES];
+        let mut want = |at: usize| {
+            if let Some(wanted) = wanted.get_mut(at) {
+                *wanted = true;
+            }
+        };
+        if !out.tiles.is_empty() {
+            want(CLEAR);
+        }
+        if out.tiles.iter().any(|tile| tile.from_cache) {
+            want(COPY);
+        }
+        let (mut draws, mut instances) = (0u32, 0u32);
+        for tile in out.cache.iter().chain(&out.tiles) {
+            let runs = out.runs.get(tile.runs.0..tile.runs.1).unwrap_or_default();
+            for run in runs {
+                let batch = batches.get(run.batch as usize).and_then(Option::as_ref);
+                if let Some(batch) = batch.filter(|batch| tile.casters.has(batch)) {
+                    let masked = batch.key.cut == Cut::Mask;
+                    want(pipeline_of(masked, (batch.gpu.compact, batch.skinned())));
+                    draws = draws.saturating_add(1);
+                    instances = instances.saturating_add(run.count);
+                }
+            }
+        }
+        let count = |tiles: &[TileDraw]| u32::try_from(tiles.len()).unwrap_or(u32::MAX);
+        let counts = &mut cx.counters().shadows;
+        counts.drawn = count(&out.tiles);
+        counts.cache_draws = count(&out.cache);
+        let cached = out.tiles.iter().filter(|tile| tile.from_cache).count();
+        counts.cached = u32::try_from(cached).unwrap_or(u32::MAX);
+        (counts.draws, counts.instances) = (draws, instances);
+        for (at, wanted) in wanted.into_iter().enumerate() {
+            if wanted {
+                let found = self.pipeline(cx, pipelines, at)?;
+                if let Some(place) = out.pipelines.get_mut(at) {
+                    *place = found;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes a pipeline when it is needed for the first time, here and now.
+    fn pipeline(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pipelines: &Pipelines,
+        at: usize,
+    ) -> Result<Option<RenderPipeline>, RenderError> {
+        let (Some(on_device), Some(key)) = (&self.on_device, self.keys.get_mut(at)) else {
+            return Ok(None);
+        };
+        let key = match *key {
+            Some(key) => key,
+            None => {
+                let made = match at {
+                    CLEAR | COPY => {
+                        let module = pipelines.no_module();
+                        let depth = depth_state(true, CompareFunction::Always);
+                        cx.register_pipeline(
+                            "pragma::shadow_tile",
+                            &[],
+                            &RenderPipelineDescriptor {
+                                label: Some("3d shadow tile"),
+                                layout: if at == COPY {
+                                    on_device.copy
+                                } else {
+                                    on_device.clear
+                                },
+                                vertex: VertexState {
+                                    module,
+                                    entry_point: Some("vs"),
+                                    buffers: &[],
+                                },
+                                primitive: PrimitiveState::default(),
+                                depth_stencil: Some(depth),
+                                multisample: MultisampleState::default(),
+                                fragment: (at == COPY).then_some(FragmentState {
+                                    module,
+                                    entry_point: Some("fs_copy"),
+                                    targets: &[],
+                                }),
+                            },
+                        )
+                    }
+                    SHOW => {
+                        let module = pipelines.no_module();
+                        cx.register_pipeline(
+                            "pragma::shadow_view",
+                            &[],
+                            &RenderPipelineDescriptor {
+                                label: Some("3d shadow atlas view"),
+                                layout: on_device.show,
+                                vertex: VertexState {
+                                    module,
+                                    entry_point: Some("vs"),
+                                    buffers: &[],
+                                },
+                                primitive: PrimitiveState::default(),
+                                depth_stencil: None,
+                                multisample: MultisampleState::default(),
+                                fragment: Some(FragmentState {
+                                    module,
+                                    entry_point: Some("fs"),
+                                    targets: SceneLayouts::color_targets(false),
+                                }),
+                            },
+                        )
+                    }
+                    _ => {
+                        let masked = at >= LAYOUTS.len();
+                        let layout = LAYOUTS.get(at % LAYOUTS.len()).copied();
+                        let layout = layout.unwrap_or((true, false));
+                        pipelines.shadow_depth(masked, layout, &mut |root, defs, desc| {
+                            cx.register_pipeline(root, defs, desc)
+                        })
+                    }
+                };
+                *key.insert(made?)
+            }
+        };
+        cx.compile_now([key])?;
+        Ok(cx.pipeline(key, None))
+    }
+
+    /// Writes the table of a view, and returns where it is, plus one; 0 if nothing in it has a shadow.
+    pub(crate) fn write_table(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        camera: CameraId,
+        origin: DVec3,
+    ) -> Result<u32, RenderError> {
+        let Some(on_device) = self.on_device.filter(|_| self.active) else {
+            return Ok(0);
+        };
+        let across = 1.0 / on_device.size.max(1) as f32;
+        let rect = |tile: &Tile, last: f32| {
+            let place = tile.place.filter(|_| !tile.drawn.is_empty());
+            place.map_or([0.0, 0.0, 0.0, last], |place| {
+                let [x, y, size] = [place.x, place.y, place.size].map(|n| n as f32 * across);
+                [x, y, size, last]
+            })
+        };
+        self.rows.clear();
+        self.rows.push([0.0; 4]);
+        let mut cascades = 0usize;
+        let mut any = false;
+        let suns = self.units.iter().skip(LAMPS).flatten();
+        let own = suns.filter_map(|unit| match unit.owner {
+            Owner::Sun {
+                camera: of,
+                cascade,
+            } if of == camera => Some((cascade, unit)),
+            _ => None,
+        });
+        for (cascade, unit) in own {
+            cascades = cascades.max(cascade.saturating_add(1));
+            let Some(fit) = unit.drawn else {
+                // Nothing is in it: the next one has what is here.
+                self.rows
+                    .extend([[0.0, 0.0, 0.0, 2.0], [0.0; 4], [0.0; 4], [0.0; 4]]);
+                continue;
+            };
+            any = true;
+            self.rows.extend(fit.sun_rows(origin));
+            let texel = fit.texel(if unit.size == 0 {
+                unit.target
+            } else {
+                unit.size
+            });
+            let tile = unit.tiles().first().copied().unwrap_or_default();
+            self.rows.push(rect(&tile, texel));
+        }
+        self.rows.resize(HEAD_ROWS, [0.0; 4]);
+        let mut lamps = self.units.iter().take(LAMPS);
+        let used = |unit: &Unit| unit.drawn.is_some() && unit.strength > 0.0;
+        let last = lamps.rposition(|unit| unit.as_ref().is_some_and(used));
+        let count = last.map_or(0, |last| last.saturating_add(1));
+        for unit in self.units.iter().take(count) {
+            let from = self.rows.len();
+            if let Some((unit, fit)) = unit
+                .as_ref()
+                .filter(|unit| used(unit))
+                .and_then(|unit| Some((unit, unit.drawn?)))
+            {
+                any = true;
+                let strength = if unit.count == 1 {
+                    unit.strength
+                } else {
+                    -unit.strength
+                };
+                let size = unit.size.max(MIN_TILE);
+                self.rows.extend(fit.lamp_rows(origin, size, strength));
+                self.rows
+                    .extend(unit.tiles().iter().map(|tile| rect(tile, 0.0)));
+            }
+            self.rows.resize(from.saturating_add(LAMP_ROWS), [0.0; 4]);
+        }
+        if !any {
+            return Ok(0);
+        }
+        if let Some(head) = self.rows.first_mut() {
+            *head = [
+                cascades as f32,
+                across,
+                self.settings.normal_bias,
+                self.settings.light_bias,
+            ];
+        }
+        let size = u32::try_from(self.rows.len().saturating_mul(16)).unwrap_or(u32::MAX);
+        let (alloc, bytes) = cx.ring().alloc(size, RingUse::Table)?;
+        let mut w = ByteWriter::new(bytes);
+        for row in &self.rows {
+            w.f32s(row);
+        }
+        Ok((alloc.offset / 16).saturating_add(1))
+    }
+
+    /// The passes that draw the shadow maps, before all views.
+    pub(crate) fn build(&self, graph: &mut RenderGraphBuilder, scene: &ShadowWork) {
+        let Some(on_device) = self.on_device.filter(|_| self.active) else {
+            return;
+        };
+        let import = |graph: &mut RenderGraphBuilder, name, map: &Map| {
+            let desc = TextureDesc::new(on_device.size, on_device.size, SCENE_DEPTH_FORMAT);
+            graph.import_texture(
+                name,
+                ImportedTexture {
+                    view: map.view,
+                    desc,
+                    usage: MAP_USAGE,
+                },
+            )
+        };
+        let load = |map: &Map| {
+            if map.new {
+                DepthLoad::Clear(0.0)
+            } else {
+                DepthLoad::Load
+            }
+        };
+        let mut cache = None;
+        if let Some(map) = &on_device.cache {
+            let mut texture = import(graph, "3d shadow cache", map);
+            if scene.cache {
+                let mut pass = graph.raster_pass("3d shadow cache");
+                texture = pass.write_depth(texture, load(map));
+                pass.record(|cx, rp| {
+                    let scene = cx.data::<SceneData>()?;
+                    draw_tiles(cx, rp, scene, &scene.shadows.cache, None)
+                });
+            }
+            cache = Some(texture);
+        }
+        let mut atlas = import(graph, "3d shadow atlas", &on_device.atlas);
+        if scene.tiles || on_device.atlas.new {
+            let mut pass = graph.raster_pass("3d shadows");
+            let group = cache.filter(|_| scene.copies).map(|cache| {
+                pass.bind_group(on_device.copy_group, &[(0, GraphBinding::Texture(cache))])
+            });
+            atlas = pass.write_depth(atlas, load(&on_device.atlas));
+            pass.record(move |cx, rp| {
+                let scene = cx.data::<SceneData>()?;
+                let group = match group {
+                    Some(group) => Some(cx.bind_group(group)?),
+                    None => None,
+                };
+                draw_tiles(cx, rp, scene, &scene.shadows.tiles, group)
+            });
+        }
+        graph.set_slot::<ShadowAtlas>(atlas);
+    }
+
+    /// Shows the atlas in a corner of a view.
+    pub(crate) fn show(&self, graph: &mut RenderGraphBuilder) -> Result<(), RenderError> {
+        let (Some(on_device), Some(atlas)) = (
+            self.on_device.filter(|_| self.active),
+            graph.written_slot::<ShadowAtlas>(),
+        ) else {
+            return Ok(());
+        };
+        let color = graph.slot::<SceneColor>()?;
+        let mut pass = graph.raster_pass("3d shadow atlas view");
+        let group = pass.bind_group(on_device.show_group, &[(0, GraphBinding::Texture(atlas))]);
+        let color = pass.write_color(color, ColorLoad::Load);
+        pass.record(move |cx, rp| {
+            let scene = cx.data::<SceneData>()?;
+            let pipeline = scene.shadows.pipelines.get(SHOW).copied().flatten();
+            let (Some(pipeline), Some(view)) = (pipeline, cx.view()) else {
+                return Ok(());
+            };
+            let (width, height) = view.scene_size();
+            let side = (width.min(height) as f32 * 0.45).floor();
+            rp.set_viewport(8.0, height as f32 - side - 8.0, side, side, 0.0, 1.0);
+            rp.set_pipeline(pipeline);
+            let (group_0, offset) = cx.view_bind_group();
+            rp.set_bind_group(0, group_0, &[offset]);
+            rp.set_bind_group(1, cx.bind_group(group)?, &[]);
+            rp.draw(0..3, 0..1);
+            Ok(())
+        });
+        graph.set_slot::<SceneColor>(color);
+        Ok(())
+    }
+}
+
+/// What the passes of a frame have to do, for [`Shadows::build`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ShadowWork {
+    cache: bool,
+    tiles: bool,
+    copies: bool,
+}
+
+impl ShadowWork {
+    pub(crate) fn of(draws: &ShadowDraws) -> Self {
+        Self {
+            cache: !draws.cache.is_empty(),
+            tiles: !draws.tiles.is_empty(),
+            copies: draws.tiles.iter().any(|tile| tile.from_cache),
+        }
+    }
+}
+
+const fn number(at: usize) -> u32 {
+    (at as u32).saturating_add(1)
+}
+
+fn at(number: u32) -> Option<usize> {
+    number.checked_sub(1).map(|at| at as usize)
+}
+
+/// What the views see of a lamp, if they do.
+fn look(
+    cx: &PrepareContext<'_>,
+    lamp: &Lamp,
+    views: &[(CameraId, Query)],
+    volumes: &mut [Seen],
+) -> Option<Candidate> {
+    let mut found = None::<Candidate>;
+    let (offset, radius) = lamp.cone.map_or((Vec3::ZERO, lamp.reach), |cone| {
+        cone.sphere(Vec3::ZERO, lamp.reach)
+    });
+    for ((_, query), seen) in views.iter().zip(volumes) {
+        if !lamp.layers.intersects(query.layers) {
+            continue;
+        }
+        if seen.last.as_ref().is_none_or(|(of, _)| *of != lamp.frame) {
+            seen.last = Some((lamp.frame, cx.volume_in(&seen.volume, lamp.frame)));
+        }
+        let Some((_, Some(space))) = &seen.last else {
+            continue;
+        };
+        if !space.touches(lamp.position + offset.as_dvec3(), radius.into()) {
+            continue;
+        }
+        let away = space.relative(lamp.position).length();
+        let near = away.max(1.0);
+        let small = (lamp.reach / away.max(1.0e-3)).min(1.0);
+        let score = lamp.matters * lamp.brightness / (near * near) * small;
+        let local = space.at(lamp.position);
+        // The pixels of a metre, where the light comes the nearest to the camera but for its middle.
+        let pixels = if local.perspective() {
+            local.pixels() / (away - lamp.reach).max(lamp.reach * 0.5)
+        } else {
+            local.pixels()
+        };
+        if let Some(known) = &mut found {
+            known.score = known.score.max(score);
+            known.ideal = known.ideal.max(pixels);
+            known.layers = known.layers.with(query.layers);
+            continue;
+        }
+        let pose = cx.frame_pose(lamp.frame)?;
+        let origin = pose.transform_point3(lamp.position);
+        let cone = lamp.cone.map(|cone| (cone.direction, cone.cos, cone.sin));
+        let (fit, tiles) = Fit::lamp(origin, pose.rotation, cone, lamp.reach);
+        found = Some(Candidate {
+            lamp: *lamp,
+            score,
+            ideal: pixels,
+            fit,
+            tiles,
+            layers: query.layers,
+        });
+    }
+    // The width of a tile half way to where the light ends.
+    let mut found = found?;
+    found.ideal *= found.fit.texel(1) * lamp.reach * 0.5;
+    Some(found)
+}
+
+/// Says where the shadow of a lamp should look from and how large it should be.
+fn aim(unit: &mut Unit, candidate: &Candidate, settings: &ShadowSettings) {
+    unit.wanted = Some((candidate.fit, candidate.layers));
+    unit.score = candidate.score;
+    unit.reach = candidate.lamp.reach;
+    let most = if candidate.tiles == 1 {
+        settings.lamp_size
+    } else {
+        settings.lamp_size / 2
+    };
+    let most = most.max(MIN_TILE);
+    let ideal = candidate.ideal.clamp(MIN_TILE as f32, most as f32);
+    let now = unit.ideal as f32;
+    if unit.ideal > most || ideal > now * RESIZE || ideal * RESIZE * 2.0 < now {
+        // The nearest power of two.
+        let steps = pragma_math::scalar::log2(ideal / MIN_TILE as f32);
+        let steps = pragma_math::scalar::round(steps) as u32;
+        unit.ideal = MIN_TILE.checked_shl(steps).unwrap_or(most).min(most);
+    }
+}
+
+fn casts(batches: &[Option<Batch>], run: &Run) -> Option<bool> {
+    batches.get(run.batch as usize)?.as_ref()?.casts()
+}
+
+/// Mixes the bits of a number well: the end of SplitMix64.
+const fn mix(n: u64) -> u64 {
+    let n = (n ^ (n >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let n = (n ^ (n >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    n ^ (n >> 31)
+}
+
+/// What the view at `at` shows. The order of its list does not matter.
+fn content(
+    cx: &PrepareContext<'_>,
+    visible: &Shared,
+    batches: &[Option<Batch>],
+    at: usize,
+    sources: &Sources,
+) -> Content {
+    let mut content = Content::default();
+    let Some(state) = visible.view(at) else {
+        return content;
+    };
+    for run in &state.runs {
+        let batch = batches.get(run.batch as usize).and_then(Option::as_ref);
+        let Some((batch, still)) = batch.and_then(|batch| Some((batch, batch.casts()?))) else {
+            continue;
+        };
+        let entries = run.first as usize..run.first.saturating_add(run.count) as usize;
+        let mut sum = 0u64;
+        for [word, _] in state.list.get(entries).unwrap_or_default() {
+            let changed = visible.changed(crate::lod::slot_of(*word));
+            // The holes are in the material.
+            let holes = if batch.key.cut == Cut::Mask {
+                sources.materials.wrapping_add(1)
+            } else {
+                0
+            };
+            let own = mix(u64::from(*word).wrapping_add(0x9e37_79b9_7f4a_7c15));
+            sum = sum.wrapping_add(mix(own ^ mix(changed.wrapping_add(holes << 32))));
+        }
+        let (hash, count) = if still {
+            (&mut content.still, &mut content.stills)
+        } else {
+            (&mut content.moving, &mut content.movers)
+        };
+        *hash = hash.wrapping_add(sum);
+        *count = count.saturating_add(run.count);
+    }
+    // What stands still in a frame moves with it.
+    let mut last: Option<SpatialFrameId> = None;
+    for cell in &state.cells {
+        let Some((Some(frame), _)) = cx.cell_place(*cell) else {
+            continue;
+        };
+        if last.replace(frame) == Some(frame) {
+            continue;
+        }
+        if let Some(pose) = cx.frame_pose(Some(frame)) {
+            let place = pose.translation.to_array().into_iter();
+            let turn = pose.rotation.to_array();
+            let bits = place
+                .chain(turn)
+                .fold(0u64, |all, n| mix(all ^ n.to_bits()));
+            for (hash, count) in [
+                (&mut content.still, content.stills),
+                (&mut content.moving, content.movers),
+            ] {
+                if count != 0 {
+                    *hash = hash.wrapping_add(bits);
+                }
+            }
+        }
+    }
+    content
+}
+
+impl Casters {
+    fn has(self, batch: &Batch) -> bool {
+        match (self, batch.casts()) {
+            (_, None) => false,
+            (Self::All, _) => true,
+            (Self::Still, Some(still)) => still,
+            (Self::Moving, Some(still)) => !still,
+        }
+    }
+}
+
+fn draw_tiles(
+    cx: &PassContext<'_>,
+    rp: &mut RenderPass<'_>,
+    scene: &SceneData,
+    tiles: &[TileDraw],
+    cached: Option<BindGroup>,
+) -> Result<(), RenderError> {
+    let draws = &scene.shadows;
+    let ready = |at: usize| draws.pipelines.get(at).copied().flatten();
+    // Its layout has the scene, which nothing here reads.
+    let Some((group_1, offset_1)) = scene.views().next().map(|view| view.bind_group()) else {
+        return Ok(());
+    };
+    for tile in tiles {
+        let Place { x, y, size } = tile.place;
+        let side = size as f32;
+        rp.set_viewport(x as f32, y as f32, side, side, 0.0, 1.0);
+        rp.set_scissor_rect(x, y, size, size);
+        if let (true, Some(pipeline), Some(group)) = (tile.from_cache, ready(COPY), cached) {
+            rp.set_pipeline(pipeline);
+            rp.set_bind_group(0, group, &[]);
+            rp.draw(0..3, 0..1);
+        } else if let Some(pipeline) = ready(CLEAR) {
+            rp.set_pipeline(pipeline);
+            rp.draw(0..3, 0..1);
+        }
+        let mut state = DrawState::new(cx);
+        let (group, offset) = cx.view_bind_group_at(tile.view);
+        state.bind_group(rp, 0, group, &[offset]);
+        state.bind_group(rp, 1, group_1, &[offset_1]);
+        state.bind_group(rp, 3, cx.instance_bind_group(), &[0]);
+        let runs = draws.runs.get(tile.runs.0..tile.runs.1);
+        let mut bound = false;
+        for draw in scene.draws_of(runs.unwrap_or_default(), tile.list) {
+            if !tile.casters.has(draw.batch) {
+                continue;
+            }
+            let masked = draw.batch.key.cut == Cut::Mask;
+            let Some(pipeline) = ready(pipeline_of(masked, draw.layout())) else {
+                continue;
+            };
+            state.pipeline(rp, pipeline);
+            if masked || !bound {
+                bound = true;
+                state.bind_group(rp, 2, draw.batch.group, &[]);
+            }
+            draw.draw(rp, &mut state);
+        }
+    }
+    Ok(())
+}
+
+const MAP_USAGE: TextureUsages =
+    TextureUsages::RENDER_ATTACHMENT.union(TextureUsages::TEXTURE_BINDING);
+
+fn make_map(device: &mut Device, size: u32, label: &str) -> Result<Map, RenderError> {
+    let most = device.limits().max_texture_dimension_2d;
+    if size > most {
+        return Err(RenderError::limit_exceeded(
+            "atlas_size",
+            size.into(),
+            most.into(),
+        ));
+    }
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some(label),
+        size: Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        format: SCENE_DEPTH_FORMAT,
+        usage: MAP_USAGE,
+        ..TextureDescriptor::default()
+    })?;
+    match device.create_texture_view(texture, &TextureViewDescriptor::default()) {
+        Ok(view) => Ok(Map {
+            texture,
+            view,
+            new: true,
+        }),
+        Err(error) => {
+            let _ = device.destroy_texture(texture);
+            Err(error.into())
+        }
+    }
+}
+
+/// Whether nothing refers to them any more, so that they are gone now.
+fn destroyed(device: &mut Device, texture: Texture, view: TextureView) -> bool {
+    let _ = device.destroy_texture_view(view);
+    device.destroy_texture(texture).is_ok()
+}
+
+impl OnDevice {
+    fn new(
+        device: &mut Device,
+        size: u32,
+        (view, layout_with_shadows): (BindGroupLayout, BindGroupLayout),
+    ) -> Result<Self, RenderError> {
+        let mut group = |label| {
+            device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &[BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        // Read as it is, not compared.
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                }],
+            })
+        };
+        let copy_group = group("3d shadow tile")?;
+        let show_group = group("3d shadow atlas view (group 1)")?;
+        let mut layout = |label, groups: &[BindGroupLayout]| {
+            device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: groups,
+            })
+        };
+        let clear = layout("3d empty shadow tile", &[])?;
+        let copy = layout("3d shadow tile", &[copy_group])?;
+        let show = layout("3d shadow atlas view", &[view, show_group])?;
+        Ok(Self {
+            size,
+            atlas: make_map(device, size, "3d shadow atlas")?,
+            cache: None,
+            receivers: ShadowBindings::new(device, layout_with_shadows)?,
+            clear,
+            copy_group,
+            copy,
+            show_group,
+            show,
+        })
+    }
+}

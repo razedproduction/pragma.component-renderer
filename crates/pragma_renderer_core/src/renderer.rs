@@ -400,6 +400,8 @@ pub struct Renderer {
     settings: crate::RenderSettings,
     sink: Sink,
     history: Vec<([TextureView; 2], TextureView)>,
+    /// The frames that went to the device.
+    submitted: u64,
     scratch_graph: RenderGraphBuilder,
     acquired: Vec<(SurfaceId, TextureView)>,
     frame_targets: Vec<FrameTarget>,
@@ -815,6 +817,7 @@ impl Renderer {
             settings: Default::default(),
             sink: None,
             history: Vec::new(),
+            submitted: 0,
             scratch_graph: RenderGraphBuilder::new(),
             acquired: Vec::new(),
             frame_targets: Vec::new(),
@@ -2029,6 +2032,7 @@ impl Renderer {
                 None => return Err(error.into()),
             }
         }
+        self.submitted = self.submitted.wrapping_add(1);
         self.history.clear();
         self.history.extend(graph.builder.submitted_histories());
         if matches!(self.screenshot, Some(Screenshot::Queued(_))) {
@@ -2399,6 +2403,7 @@ impl Renderer {
                     settings: &self.settings,
                     device: &mut self.device,
                     epoch: self.epoch,
+                    submitted: self.submitted,
                     frame,
                     input,
                     assets: &self.assets,

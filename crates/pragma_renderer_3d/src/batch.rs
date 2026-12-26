@@ -19,6 +19,16 @@ pub(crate) struct Key {
     pub pipeline: (bool, bool),
     pub textures: TextureSet,
     pub mesh: MeshId,
+    /// Last: what is the same in all objects of most scenes.
+    pub shadows: Casting,
+}
+
+/// What an object has to do with shadows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Casting {
+    pub casts: bool,
+    pub receives: bool,
+    pub still: bool,
 }
 
 /// What a draw needs besides its instances.
@@ -34,6 +44,15 @@ pub(crate) struct Batch {
 }
 
 impl Batch {
+    /// Whether it is in shadow maps, and then whether it stays as it is.
+    pub(crate) const fn casts(&self) -> Option<bool> {
+        match self.key.cut {
+            Cut::Blend { .. } => None,
+            _ if self.key.shadows.casts => Some(self.key.shadows.still),
+            _ => None,
+        }
+    }
+
     pub(crate) const fn skinned(&self) -> bool {
         self.gpu.required_joints != 0
     }

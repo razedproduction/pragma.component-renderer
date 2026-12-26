@@ -272,6 +272,7 @@ impl Place {
                     direction: Vec3::new(-0.36, -0.8, -0.48),
                     color: LinearRgba::daylight(5_500.0),
                     illuminance: 100_000.0,
+                    ..DirectionalLight::default()
                 })],
                 sky: Sky {
                     zenith: LinearRgba::daylight(15_000.0).scaled(20_000.0 / PI),

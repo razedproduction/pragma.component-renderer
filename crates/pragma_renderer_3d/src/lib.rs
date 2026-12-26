@@ -86,6 +86,8 @@ mod outline;
 mod pipelines;
 mod quality;
 mod scene;
+mod shadow_fit;
+mod shadows;
 #[cfg(test)]
 #[path = "../../pragma_renderer_core/tests/support/spirv.rs"]
 #[allow(clippy::arithmetic_side_effects)]
@@ -113,6 +115,7 @@ pub use scene::{
     Fog, FogColor, Light, LightId, MaterialTypeCommand, MeshInstance, MeshInstanceId,
     PhysicalCamera, PointLight, Projection, Scene3dCommands, Sky, SpotLight,
 };
+pub use shadows::ShadowSettings;
 pub use visibility::{CullSettings, VisibleInView, VisibleObjects};
 
 /// The shader modules of the 3D path. `pragma::scene3d`, `pragma::draw3d` and `pragma::lights` are for other shaders

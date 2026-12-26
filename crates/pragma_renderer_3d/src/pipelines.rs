@@ -7,7 +7,7 @@ use pragma_renderer_core::pragma_rhi::pragma_core::tasks::Executor;
 use pragma_renderer_core::pragma_rhi::{
     BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlendComponent,
     BlendFactor, BlendOperation, BlendState, BufferBindingType, ColorTargetState, CompareFunction,
-    DepthStencilState, Face, FragmentState, MultisampleState, PipelineLayout,
+    DepthBiasState, DepthStencilState, Face, FragmentState, MultisampleState, PipelineLayout,
     PipelineLayoutDescriptor, PrimitiveState, RenderPipeline, RenderPipelineDescriptor,
     SamplerBindingType, ShaderModule, ShaderStages, TextureSampleType, TextureViewDimension,
     VertexAttribute, VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
@@ -48,6 +48,10 @@ const LOW_INPUTS: &Defs = &[ON_INPUTS, ON_LOW];
 const LOW_FADE_INPUTS: &Defs = &[ON_FADE, ON_INPUTS, ON_LOW];
 /// The variant for materials whose alpha counts (DECISIONS.md #169).
 const ALPHA: &Defs = &[ON_ALPHA];
+
+/// How much farther from the light a surface is in a shadow map, for each unit that its depth changes over a
+/// texel. The rest is up to [`ShadowSettings::normal_bias`](crate::ShadowSettings::normal_bias).
+const SHADOW_SLOPE: f32 = -1.0;
 
 /// The vertex layouts: whether compact, whether skinned.
 pub(crate) const LAYOUTS: [(bool, bool); 4] =
@@ -467,6 +471,9 @@ struct Layouts {
     inputs: PipelineLayout,
     maps: PipelineLayout,
     maps_inputs: PipelineLayout,
+    /// With shadows; on a device without room for them, the same as without.
+    shadows: PipelineLayout,
+    maps_shadows: PipelineLayout,
     wire: PipelineLayout,
 }
 
@@ -906,15 +913,24 @@ impl Pipelines {
                 )?,
                 None => lit,
             };
-            Ok((lit, inputs))
+            let shadows = match scene.scene_with_shadows {
+                Some(group) => layout(
+                    "3d lit with shadows",
+                    &[scene.view, group, material, scene.objects],
+                )?,
+                None => lit,
+            };
+            Ok((lit, inputs, shadows))
         };
-        let (plain, plain_inputs) = lit_layouts(materials.plain)?;
-        let (maps, maps_inputs) = lit_layouts(materials.maps)?;
+        let (plain, plain_inputs, plain_shadows) = lit_layouts(materials.plain)?;
+        let (maps, maps_inputs, maps_shadows) = lit_layouts(materials.maps)?;
         let layouts = Layouts {
             lit: plain,
             inputs: plain_inputs,
             maps,
             maps_inputs,
+            shadows: plain_shadows,
+            maps_shadows,
             wire: layout(
                 "wire",
                 &[scene.view, scene.scene, wire_layout, scene.objects],
@@ -1288,6 +1304,8 @@ impl Pipelines {
         let layout = match (maps, of.extra.lighting()) {
             (false, Lighting::Inputs) => self.layouts.inputs,
             (true, Lighting::Inputs) => self.layouts.maps_inputs,
+            (false, Lighting::Shadows) => self.layouts.shadows,
+            (true, Lighting::Shadows) => self.layouts.maps_shadows,
             (false, _) => self.layouts.lit,
             (true, _) => self.layouts.maps,
         };
@@ -1307,8 +1325,57 @@ impl Pipelines {
                 Surface::opaque(if ids { "fs_lights_ids" } else { "fs_lights" }, ids)
             }
             Extra::MaskedDepth => Surface::opaque("fs", false),
+            // What is there is what was seen: from whichever side.
+            Extra::ShadowLight => Surface {
+                entry: "shadow_light",
+                targets: SceneLayouts::color_targets(false),
+                depth: depth_state(false, CompareFunction::Equal),
+            },
         };
+        let two_sided = two_sided || of.extra == Extra::ShadowLight;
         lit(shader, layout, two_sided, place, surface, &mut make)
+    }
+
+    /// What recipes name as their module, which is that of their root.
+    pub(crate) const fn no_module(&self) -> ShaderModule {
+        self.no_module
+    }
+
+    /// Makes the pipeline that draws objects of a vertex layout into shadow maps, both of their sides.
+    pub(crate) fn shadow_depth<T>(
+        &self,
+        masked: bool,
+        (compact, skinned): (bool, bool),
+        make: &mut Make<'_, T>,
+    ) -> Result<T, RenderError> {
+        let mut make = |root: &str, defs: &Defs, desc: &RenderPipelineDescriptor<'_>| {
+            let mut depth = depth_state(true, CompareFunction::Greater);
+            // Away from the light: depth is reversed.
+            depth.bias = DepthBiasState {
+                slope_scale: SHADOW_SLOPE,
+                ..DepthBiasState::default()
+            };
+            let desc = RenderPipelineDescriptor {
+                label: Some("3d shadow"),
+                depth_stencil: Some(depth),
+                ..*desc
+            };
+            make(root, defs, &desc)
+        };
+        let cut = if masked {
+            DepthCut::Alpha
+        } else {
+            DepthCut::None
+        };
+        let place = (skinned, compact);
+        depth(
+            self.no_module,
+            cut,
+            self.layouts.lit,
+            true,
+            place,
+            &mut make,
+        )
     }
 
     /// Registers those of [`DebugView::Normals`] for materials with maps.

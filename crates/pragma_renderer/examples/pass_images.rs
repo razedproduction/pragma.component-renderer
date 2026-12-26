@@ -70,7 +70,8 @@ use pragma_renderer::d3::{
     Background, Camera, DebugCommands, DebugDraw, DebugLines, DebugShape, DebugView,
     DirectionalLight, Environment, Exposure, Fog, Grid, Light, LodSettings, MeshInstance,
     MeshInstanceId, Outline, OutlineCommands, PbrSettings, PbrTier, PhysicalCamera, PointLight,
-    QualityMode, QualityStates, Scene3d, Scene3dCommands, SelectionOutline, Sky, SpotLight,
+    QualityMode, QualityStates, Scene3d, Scene3dCommands, SelectionOutline, ShadowSettings, Sky,
+    SpotLight,
 };
 use pragma_renderer::post::Upscale;
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
@@ -380,6 +381,11 @@ fn famous(commands: &mut SceneCommands) -> Res<()> {
 
 /// Lamps in several colors with their bulbs among the [`famous`] models, and spot lights from above.
 fn famous_night(commands: &mut SceneCommands) -> Res<()> {
+    lit_night(commands, None)
+}
+
+/// As [`famous_night`], with shadows from every light but for the bulbs.
+fn lit_night(commands: &mut SceneCommands, shadows: Option<f32>) -> Res<()> {
     let bulb = commands.add_mesh(MeshData::sphere(0.06, 16, 12)?);
     for (at, [r, g, b], lumens) in [
         ([-1.7, 1.3, 2.4], [1.0, 0.6, 0.25], 1_500.0),
@@ -396,6 +402,7 @@ fn famous_night(commands: &mut SceneCommands) -> Res<()> {
             position,
             color,
             lumens,
+            shadows,
             ..PointLight::default()
         }));
         let glow = commands.add_material(MaterialDesc {
@@ -404,7 +411,10 @@ fn famous_night(commands: &mut SceneCommands) -> Res<()> {
             ..MaterialDesc::default()
         });
         let place = LargeTransform::new(position, Quat::IDENTITY, Vec3::ONE);
-        let _ = commands.spawn_mesh(MeshInstance::new(bulb, glow, place));
+        let _ = commands.spawn_mesh(MeshInstance {
+            cast_shadows: false,
+            ..MeshInstance::new(bulb, glow, place)
+        });
     }
     for (at, to) in [
         ([-6.0, 5.0, 3.5], [-3.6, 0.6, 0.6]),
@@ -416,12 +426,14 @@ fn famous_night(commands: &mut SceneCommands) -> Res<()> {
             lumens: 9_000.0,
             inner_angle: 0.25,
             outer_angle: 0.35,
+            shadows,
             ..SpotLight::default()
         }));
     }
     // The Moon and a dark sky.
     let _ = commands.spawn_light(Light::Directional(DirectionalLight {
         illuminance: 0.3,
+        shadows: shadows.is_some(),
         ..DirectionalLight::default()
     }));
     commands.set_environment(night_sky());
@@ -662,6 +674,8 @@ struct Output<'a> {
     fade: bool,
     /// What the scenes are drawn in, if not in the default mode.
     quality: Option<(PbrTier, AntiAliasing, RenderResolution)>,
+    /// If not the default ones.
+    shadows: Option<ShadowSettings>,
 }
 
 impl Output<'_> {
@@ -752,6 +766,9 @@ fn shown_scene(
         });
         settings.set(samples);
         settings.set(resolution);
+    }
+    if let Some(shadows) = out.shadows {
+        settings.set(shadows);
     }
     renderer.apply_settings(settings)?;
     let size = out.size;
@@ -1537,6 +1554,59 @@ fn alpha_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> R
     Ok(())
 }
 
+/// The [`famous`] models with shadows (DECISIONS.md #170), by day and by night, with materials with holes and
+/// transparent ones, and what the debug views show of them.
+fn shadow_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let (low, medium) = (PbrTier::Low, PbrTier::Medium);
+    let native = RenderResolution::Native;
+    let low = Some((low, AntiAliasing::Off, native));
+    let smooth = Some((medium, AntiAliasing::Msaa4, native));
+    let none = DebugView::None;
+    // Every light in the first frame.
+    out.shadows = Some(ShadowSettings {
+        max_views_per_frame: 64,
+        ..ShadowSettings::default()
+    });
+    for (name, night, alpha, quality, debug_view) in [
+        ("shadows", false, false, None, none),
+        ("shadows_low", false, false, low, none),
+        ("shadows_msaa4", false, false, smooth, none),
+        ("shadows_view", false, false, None, DebugView::Shadows),
+        ("shadows_night", true, false, None, none),
+        ("shadows_night_low", true, false, low, none),
+        ("shadows_night_view", true, false, None, DebugView::Shadows),
+        ("shadows_atlas", true, false, None, DebugView::ShadowAtlas),
+        ("shadows_holes", false, true, None, none),
+    ] {
+        out.quality = quality;
+        let setup = |c: &mut SceneCommands, target| {
+            if alpha {
+                alphas(c)?;
+            } else {
+                famous(c)?;
+            }
+            let mut camera = Camera {
+                debug_view,
+                ..famous_camera(target)
+            };
+            if night {
+                lit_night(c, Some(1.0))?;
+                camera.exposure = Exposure::Ev100(4.0);
+            } else {
+                let _ = c.spawn_light(Light::Directional(DirectionalLight {
+                    shadows: true,
+                    ..DirectionalLight::default()
+                }));
+            }
+            let _ = c.spawn_camera(camera);
+            Ok(())
+        };
+        scene(adapter, pool, out, name, false, setup, |_| {})?;
+    }
+    (out.quality, out.shadows) = (None, None);
+    Ok(())
+}
+
 /// The color chart with every tone curve, and the places of `docs/light-reference.md`.
 fn references(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
     for place in Place::ALL {
@@ -1698,6 +1768,7 @@ fn run(options: &Options) -> Res<()> {
         skip: options.skip.as_deref(),
         fade: false,
         quality: None,
+        shadows: None,
     };
     let nothing = |_: &mut SceneCommands| {};
 
@@ -2045,6 +2116,7 @@ fn run(options: &Options) -> Res<()> {
     references(&adapter, &pool, &mut out)?;
     sprite_scenes(&adapter, &pool, &mut out)?;
     alpha_scenes(&adapter, &pool, &mut out)?;
+    shadow_scenes(&adapter, &pool, &mut out)?;
     if out.only.is_none() {
         probe(&adapter, &pool, &out)?;
     }

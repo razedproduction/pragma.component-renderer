@@ -65,6 +65,14 @@ pub struct MeshInstance {
     /// Drawn however small it is on the screen: a light in the distance, a marker. See
     /// [`CullSettings::min_screen_size`](crate::CullSettings::min_screen_size).
     pub always_draw: bool,
+    /// Whether it casts shadows, where a light has some. Transparent materials never do.
+    pub cast_shadows: bool,
+    /// Whether shadows fall on it.
+    pub receive_shadows: bool,
+    /// A promise that it hardly ever changes, neither its place nor its mesh or material: shadow maps then
+    /// keep what it casts while other things move (DECISIONS.md #171). When it does change it is
+    /// still right, but costs more.
+    pub is_static: bool,
 }
 
 impl MeshInstance {
@@ -81,6 +89,9 @@ impl MeshInstance {
             layers: RenderLayers::ALL,
             draw_distance: None,
             always_draw: false,
+            cast_shadows: true,
+            receive_shadows: true,
+            is_static: false,
         }
     }
 
@@ -268,6 +279,13 @@ pub enum DebugView {
     /// The level of detail of each object in its color: green for the finest, then yellow, orange,
     /// red, magenta, violet, blue and cyan; gray for a mesh without levels.
     LodLevels,
+    /// The shadows (DECISIONS.md #170): each cascade of the sun in its color, red, green, blue and
+    /// yellow from near to far, dark where the sun does not reach; and in a warm tone the light that arrives
+    /// from point and spot lights. As usual in a view without shadows.
+    Shadows,
+    /// The scene, and in the lower left corner the whole atlas of shadow maps: brighter is nearer to the
+    /// light, blue is empty.
+    ShadowAtlas,
 }
 
 /// What a camera shows where nothing was drawn.
@@ -396,6 +414,9 @@ pub struct DirectionalLight {
     pub color: LinearRgba,
     /// Illuminance in lux (DECISIONS.md #22): about 100 000 for the sun at noon.
     pub illuminance: f32,
+    /// Whether things cast shadows in it, in cascades around each camera:
+    /// [`ShadowSettings`](crate::ShadowSettings). Off by default.
+    pub shadows: bool,
 }
 
 impl Default for DirectionalLight {
@@ -404,6 +425,7 @@ impl Default for DirectionalLight {
             direction: Vec3::new(-0.4, -1.0, -0.3),
             color: LinearRgba::WHITE,
             illuminance: 100_000.0,
+            shadows: false,
         }
     }
 }
@@ -443,6 +465,11 @@ pub struct PointLight {
     /// The render layers it is in: a camera that sees none of them is not lit by it. It does not
     /// matter in which layers the lit objects are. All by default.
     pub layers: RenderLayers,
+    /// Whether things cast shadows in its light, and how much it matters: `None`, the default, has none.
+    /// Where not all lights can have shadows, those with the most light at the camera get them, times this
+    /// number: 1 for most lights, more for one that must have it. See
+    /// [`ShadowSettings`](crate::ShadowSettings).
+    pub shadows: Option<f32>,
 }
 
 impl Default for PointLight {
@@ -454,6 +481,7 @@ impl Default for PointLight {
             lumens: 800.0,
             range: f32::INFINITY,
             layers: RenderLayers::ALL,
+            shadows: None,
         }
     }
 }
@@ -500,6 +528,9 @@ pub struct SpotLight {
     pub outer_angle: f32,
     /// As [`PointLight::layers`].
     pub layers: RenderLayers,
+    /// As [`PointLight::shadows`]. A narrow cone costs a sixth of a point light; one that is wider than
+    /// about 115 degrees across costs the same.
+    pub shadows: Option<f32>,
 }
 
 impl Default for SpotLight {
@@ -514,6 +545,7 @@ impl Default for SpotLight {
             inner_angle: 0.0,
             outer_angle: std::f32::consts::FRAC_PI_4,
             layers: RenderLayers::ALL,
+            shadows: None,
         }
     }
 }
