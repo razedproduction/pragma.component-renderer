@@ -18,8 +18,8 @@ mod stage;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use pragma_renderer::core::{
-    FrameReport, ImageData, ImageFormat, LinearRgba, RenderLayers, RenderSettings, RenderWarning,
-    SceneCommands, SpatialFrame, TextureId, Tonemapping,
+    FrameReport, ImageData, ImageFormat, LinearRgba, RenderLayers, RenderResolution,
+    RenderSettings, RenderWarning, SceneCommands, SpatialFrame, TextureId, Tonemapping,
 };
 use pragma_renderer::d2::{
     Borders, Camera2d, CameraSize, DirectionalLight2d, Drawable, GlobalLight2d, Glyph, GlyphAtlas,
@@ -904,6 +904,79 @@ fn world_sprites_take_the_light_of_the_scene() {
             };
             near(picture.at(32, 32), [right.x, right.y, right.z]);
         }
+    }
+}
+
+/// The clusters are those of the scene's own pixels: many lamps on a sprite look alike at full and half size.
+#[test]
+fn lamps_of_the_scene_are_found_at_any_scale() {
+    for adapter in adapters() {
+        let pictures = [1.0, 0.5].map(|scale| {
+            let mut stage = Stage::solid(&adapter);
+            let mut settings = RenderSettings::default();
+            settings.set(if scale < 1.0 {
+                RenderResolution::Scale(scale)
+            } else {
+                RenderResolution::Native
+            });
+            stage.renderer.apply_settings(settings).unwrap();
+            let camera = Camera {
+                position: DVec3::new(0.0, 0.0, 10.0),
+                exposure: Exposure::Linear(1.0),
+                background: Background::Color(LinearRgba::BLACK),
+                tonemapping: Tonemapping::None,
+                ..Camera::new(stage.target())
+            };
+            stage.apply(|c| {
+                let _ = c.spawn_camera(camera);
+                let desc = LayerDesc {
+                    scene_lights: true,
+                    ..LayerDesc::default()
+                };
+                c.set_layer(Layer(0), desc);
+                let dark = LinearRgba::BLACK;
+                c.set_environment(Environment {
+                    sky: Sky {
+                        zenith: dark,
+                        horizon: dark,
+                        ground: dark,
+                    },
+                    ..Environment::default()
+                });
+                for i in 0..36 {
+                    let color = [(1.0, 0.2, 0.2), (0.2, 1.0, 0.2), (0.2, 0.2, 1.0)][i % 3];
+                    let _ = c.spawn_light(Light::Point(PointLight {
+                        position: DVec3::new(
+                            (i % 6) as f64 * 2.0 - 5.0,
+                            (i / 6) as f64 * 2.0 - 5.0,
+                            1.0,
+                        ),
+                        color: LinearRgba::rgb(color.0, color.1, color.2),
+                        lumens: 24.0,
+                        range: 2.5,
+                        ..PointLight::default()
+                    }));
+                }
+                let _ = c.spawn_sprite(Sprite::new(None, Vec2::splat(40.0)));
+            });
+            let _ = stage.any_frame();
+            stage.frame();
+            stage.picture()
+        });
+        let [Some(full), Some(half)] = pictures else {
+            continue;
+        };
+        for y in 3..SIDE - 3 {
+            for x in 3..SIDE - 3 {
+                let (a, b) = (full.at(x, y), half.at(x, y));
+                let close = a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 14);
+                assert!(close, "{x}, {y}: {a:?} and {b:?}");
+            }
+        }
+        let bright = (0..SIDE)
+            .filter(|x| full.at(*x, 32).iter().any(|v| *v > 90))
+            .count();
+        assert!(bright > 40, "{bright} pixels are lit");
     }
 }
 

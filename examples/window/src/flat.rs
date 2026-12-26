@@ -5,14 +5,14 @@ use std::error::Error;
 
 use pragma_renderer::core::{LinearRgba, RenderTarget, SceneCommands, TextureId};
 use pragma_renderer::d2::{
-    Camera2d, Camera2dId, CameraSize, GlyphAtlas, Layer, LayerDesc, LayerSpace, LineCap, PixelFit,
-    PixelPerfect, Scene2dCommands, Shape, ShapeBorder, ShapeForm, SliceFill, Sprite, SpriteBlend,
-    SpriteFilter, SpriteId, SpriteOrder, SpriteTransform, Text, TextOutline, Tile, TileMap,
-    TileRegion,
+    Camera2d, Camera2dId, CameraSize, DirectionalLight2d, GlyphAtlas, Layer, LayerDesc, LayerSpace,
+    Light2d, Light2dId, LineCap, PixelFit, PixelPerfect, Scene2dCommands, Shape, ShapeBorder,
+    ShapeForm, SliceFill, SpotLight2d, Sprite, SpriteBlend, SpriteFilter, SpriteId, SpriteOrder,
+    SpriteTransform, Text, TextOutline, Tile, TileMap, TileRegion,
 };
-use pragma_renderer::pragma_math::{DVec2, Vec2};
+use pragma_renderer::pragma_math::{DVec2, Vec2, Vec3};
 
-use crate::{kinds, sprites};
+use crate::{kinds, lit, sprites};
 
 /// Textures made in code, for as long as the program runs.
 #[derive(Clone, Copy)]
@@ -22,6 +22,8 @@ pub struct Textures {
     tiles: TextureId,
     frame: TextureId,
     letters: TextureId,
+    /// Normal map of the sheet.
+    relief: TextureId,
 }
 
 impl Textures {
@@ -32,6 +34,7 @@ impl Textures {
             tiles: commands.add_texture(kinds::tiles()?),
             frame: commands.add_texture(kinds::frame()?),
             letters: commands.add_texture(kinds::letters(true)?),
+            relief: commands.add_texture(lit::sheet_relief()?),
         })
     }
 }
@@ -61,6 +64,9 @@ pub struct Flat {
     walkers: Vec<Walker>,
     /// A tile map that the camera moves over.
     map: Option<SpriteId>,
+    lights: Vec<Light2dId>,
+    /// A lamp that somebody carries.
+    torch: Option<(Light2dId, SpotLight2d)>,
 }
 
 impl Flat {
@@ -72,8 +78,30 @@ impl Flat {
         textures: Textures,
         fit: Option<PixelFit>,
     ) -> Result<Self, Box<dyn Error>> {
+        Self::world(c, target, textures, fit, false)
+    }
+
+    /// The same at night: a fire where there was a glow, the Moon, and somebody with a torch. The picture has
+    /// relief, and the bar over it no light.
+    pub fn night(
+        c: &mut SceneCommands,
+        target: RenderTarget,
+        textures: Textures,
+        fit: Option<PixelFit>,
+    ) -> Result<Self, Box<dyn Error>> {
+        Self::world(c, target, textures, fit, true)
+    }
+
+    fn world(
+        c: &mut SceneCommands,
+        target: RenderTarget,
+        textures: Textures,
+        fit: Option<PixelFit>,
+        night: bool,
+    ) -> Result<Self, Box<dyn Error>> {
         let sheet = sprites::atlas(textures.sheet);
-        layers(c, 1.0);
+        let normal_map = night.then_some(textures.relief);
+        layers(c, 1.0, false);
         let mut flat = Self::new(c, target, false);
         flat.fit(c, fit);
         for i in 0..40 * 24 {
@@ -82,6 +110,7 @@ impl Flat {
                 layer: GROUND,
                 filter: SpriteFilter::Nearest,
                 blend: SpriteBlend::Opaque,
+                normal_map,
                 transform: SpriteTransform::at(f64::from(x) + 0.5, f64::from(y) + 0.5),
                 ..sheet.sprite(3, 16.0).ok_or("no picture")?
             }));
@@ -100,6 +129,7 @@ impl Flat {
                 pivot: Vec2::new(0.5, 0.0),
                 filter: SpriteFilter::Nearest,
                 flip_x: i % 2 == 0,
+                normal_map,
                 object: u64::from(i) + 1,
                 transform: SpriteTransform {
                     position: place,
@@ -113,7 +143,16 @@ impl Flat {
             } else {
                 flat.still.push(id);
             }
-            if i % 24 == 0 {
+            if i % 24 == 0 && night {
+                let fire = lit::lamp(
+                    place.x,
+                    place.y + 0.5,
+                    LinearRgba::rgb(1.0, 0.55, 0.2),
+                    1.2,
+                    3.5,
+                );
+                flat.lights.push(c.spawn_light_2d(Light2d::Point(fire)));
+            } else if i % 24 == 0 {
                 flat.still.push(c.spawn_sprite(Sprite {
                     layer: LIGHT,
                     blend: SpriteBlend::Additive,
@@ -126,20 +165,41 @@ impl Flat {
                 }));
             }
         }
+        if night {
+            let dim = LinearRgba::rgb(0.05, 0.07, 0.14);
+            flat.lights.push(c.spawn_light_2d(lit::global(dim)));
+            let moon = DirectionalLight2d {
+                direction: Vec3::new(1.0, -0.6, -0.6),
+                color: LinearRgba::rgb(0.5, 0.65, 1.0),
+                intensity: 0.2,
+                ..DirectionalLight2d::default()
+            };
+            flat.lights
+                .push(c.spawn_light_2d(Light2d::Directional(moon)));
+            let torch = SpotLight2d {
+                lamp: lit::lamp(0.0, 0.0, LinearRgba::rgb(0.9, 1.0, 0.8), 4.0, 7.0),
+                direction: Vec2::X,
+                inner_angle: 0.25,
+                outer_angle: 0.45,
+            };
+            let id = c.spawn_light_2d(Light2d::Spot(torch));
+            flat.torch = Some((id, torch));
+        }
         flat.bar(c, 1.0);
         Ok(flat)
     }
 
-    /// Signs that stand among the models of a 3D scene, as bright as white paper in its light, and a bar
-    /// over the picture.
+    /// Signs that stand among the models of a 3D scene, as bright as white paper in its light or, with `lit`, in
+    /// that light with relief, and a bar over the picture.
     pub fn signs(
         c: &mut SceneCommands,
         target: RenderTarget,
         textures: Textures,
         white: f32,
+        lit: bool,
     ) -> Result<Self, Box<dyn Error>> {
         let sheet = sprites::atlas(textures.sheet);
-        layers(c, white);
+        layers(c, white, lit);
         let mut flat = Self::new(c, target, true);
         for (kind, x, y, z) in [
             (1, -5.5, 0.0, -2.0),
@@ -152,6 +212,7 @@ impl Flat {
                 pivot: Vec2::new(0.5, 0.0),
                 filter: SpriteFilter::Nearest,
                 transform: SpriteTransform::at(x, y).with_z(z),
+                normal_map: lit.then_some(textures.relief),
                 ..sheet
                     .sprite(kind, if kind == 1 { 5.0 } else { 10.0 })
                     .ok_or("no picture")?
@@ -169,7 +230,7 @@ impl Flat {
         textures: Textures,
         fit: Option<PixelFit>,
     ) -> Result<Self, Box<dyn Error>> {
-        layers(c, 1.0);
+        layers(c, 1.0, false);
         let mut flat = Self::new(c, target, false);
         flat.fit(c, fit);
         let ground = kinds::ground(SIDE as u32, SIDE as u32)?;
@@ -226,6 +287,8 @@ impl Flat {
             still: Vec::new(),
             walkers: Vec::new(),
             map: None,
+            lights: Vec::new(),
+            torch: None,
         }
     }
 
@@ -264,6 +327,12 @@ impl Flat {
             };
             c.set_sprite_transform(walker.id, at);
         }
+        if let Some((id, torch)) = &mut self.torch {
+            let (sin, cos) = (time * 0.4).sin_cos();
+            torch.lamp.position = DVec2::new(cos * 4.0, sin * 2.0);
+            torch.direction = DVec2::new(-sin, cos).as_vec2();
+            c.update_light_2d(*id, Light2d::Spot(*torch));
+        }
         if let Some(map) = self.map {
             // What lies over the picture is part of the same world, and moves along.
             let at = DVec2::new(
@@ -293,16 +362,21 @@ impl Flat {
         for id in self.still.into_iter().chain(walkers).chain(self.map) {
             c.despawn_sprite(id);
         }
+        let torch = self.torch.map(|(id, _)| id);
+        for id in self.lights.into_iter().chain(torch) {
+            c.despawn_light_2d(id);
+        }
         c.despawn_camera_2d(self.camera);
     }
 }
 
-fn layers(c: &mut SceneCommands, luminance: f32) {
+fn layers(c: &mut SceneCommands, luminance: f32, scene_lights: bool) {
     c.set_layer(
         WORLD,
         LayerDesc {
             order: SpriteOrder::Y,
             luminance,
+            scene_lights,
             ..LayerDesc::default()
         },
     );
