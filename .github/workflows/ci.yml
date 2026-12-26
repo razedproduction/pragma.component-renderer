@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # The second is there while M4a is made; its last commit takes it out.
+    branches: [main, codex/renderer-m4a-2d]
   pull_request:
 
 # A new push to a pull request ends the run of the one before. Runs of main always finish.
@@ -88,7 +89,7 @@ jobs:
           set -e
           cargo test --release --workspace --all-features --no-run
           python tools/validated.py --lavapipe --log target/validation/core.log -- cargo test --release -p pragma_renderer_core --all-features --lib --test shaders --test output -- --nocapture
-          python tools/validated.py --lavapipe --log target/validation/facade.log -- cargo test --release -p pragma_renderer --all-features --test shaders --test churn --test data_path --test ui_recovery --test visibility --test lights --test lod --test tone --test fog --test maps --test material_types --test quality -- --nocapture --test-threads 1
+          python tools/validated.py --lavapipe --log target/validation/facade.log -- cargo test --release -p pragma_renderer --all-features --test shaders --test churn --test data_path --test ui_recovery --test visibility --test lights --test lod --test tone --test fog --test maps --test material_types --test quality --test sprites -- --nocapture --test-threads 1
           cargo test --release -p pragma_renderer --all-features --test reference
       - name: ui_path
         run: python tools/validated.py --lavapipe --log target/validation/ui_path.log -- $BIN/ui_path --adapter lavapipe --out target/ui_path
@@ -299,12 +300,16 @@ jobs:
       # Everything that the keys do: resize, minimize, a lost device, each mode. Here the driver has no layer.
       - name: run on Windows
         if: runner.os == 'Windows'
-        run: target/release/window.exe --frames 120 --size 640x360
+        run: |
+          target/release/window.exe --frames 120 --size 640x360
+          # A time that a driver on the CPU cannot make: the dynamic scale has to go down and rest.
+          target/release/window.exe --frames 60 --size 640x360 --target-ms 3
       - name: run on a virtual display
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-validationlayers xvfb xauth libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0
           python3 ../tools/validated.py --lavapipe --log target/validation/window.log -- xvfb-run -a -s "-screen 0 1280x1024x24" target/release/window --frames 120 --size 640x360
+          python3 ../tools/validated.py --lavapipe --log target/validation/target.log -- xvfb-run -a -s "-screen 0 1280x1024x24" target/release/window --frames 60 --size 640x360 --target-ms 3
 
   shaders:
     name: Shaders (Slang to SPIR-V)
