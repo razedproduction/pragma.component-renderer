@@ -81,6 +81,8 @@ pub struct Look {
     pub samples: AntiAliasing,
     /// The resolution of the scene.
     pub resolution: RenderResolution,
+    /// Whether the lights of a 3D scene have shadows.
+    pub shadows: bool,
 }
 
 /// The scale follows the times of the frames.
@@ -160,6 +162,8 @@ pub struct View {
     look: Look,
     camera: CameraId,
     spawned: Option<Spawned>,
+    /// Whether its lights have shadows.
+    shadows: bool,
     textures: Textures,
     flat: Option<Flat>,
     /// Seconds in which things moved.
@@ -213,6 +217,7 @@ impl View {
             look,
             camera,
             spawned: None,
+            shadows: false,
             textures,
             flat: None,
             time: 0.0,
@@ -288,6 +293,12 @@ impl View {
     /// The dynamic scale of the next frame.
     pub fn scale(&self) -> f32 {
         self.dynamic.scale().get()
+    }
+
+    /// Whether the last frame had shadows, with every map of them drawn at some time.
+    pub fn has_shadows(&self) -> bool {
+        let shadows = self.report.counters.shadows;
+        shadows.views > 0 && shadows.starved == 0
     }
 
     /// Whether the last frame had the tier and samples that were asked for: their pipelines take a
@@ -393,8 +404,16 @@ impl View {
             self.renderer.apply(commands)?;
             return Ok(());
         };
-        if self.spawned.is_none() {
-            self.spawned = Some(scene.spawn(&mut commands)?);
+        let spawned = match &mut self.spawned {
+            Some(spawned) => spawned,
+            none => {
+                self.shadows = false;
+                none.insert(scene.spawn(&mut commands)?)
+            }
+        };
+        if self.shadows != self.look.shadows {
+            self.shadows = self.look.shadows;
+            spawned.shadows(&mut commands, &scene, self.shadows);
         }
         let turn = Quat::from_rotation_y(self.swing.sin() * 0.25);
         let camera = scene.camera(target);

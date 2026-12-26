@@ -423,6 +423,21 @@ impl Spawned {
         self.instances.push(instance);
     }
 
+    /// Gives shadows to the lights of `scene`, whose [`Scene::spawn`] this is, or takes them away.
+    #[allow(dead_code, reason = "not every example that has this file does")]
+    pub fn shadows(&self, c: &mut SceneCommands, scene: &Scene, on: bool) {
+        for (id, light) in self.lights.iter().zip(&scene.lights) {
+            let mut light = *light;
+            match &mut light {
+                Light::Directional(sun) => sun.shadows = on,
+                Light::Point(lamp) => lamp.shadows = on.then_some(1.0),
+                Light::Spot(lamp) => lamp.shadows = on.then_some(1.0),
+                _ => {}
+            }
+            c.update_light(*id, light);
+        }
+    }
+
     pub fn remove(self, c: &mut SceneCommands) {
         for instance in self.instances {
             c.despawn_mesh(instance);
