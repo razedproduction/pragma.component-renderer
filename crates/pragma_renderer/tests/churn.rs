@@ -171,6 +171,13 @@ impl World {
     }
 }
 
+/// The memory is that of the process, so one test at a time.
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Memory may grow by a tenth and 16 MiB between the two halves of a run: allocators keep some.
 fn assert_bounded(what: &str, middle: Option<u64>, end: Option<u64>) {
     if let (Some(middle), Some(end)) = (middle, end) {
@@ -181,6 +188,7 @@ fn assert_bounded(what: &str, middle: Option<u64>, end: Option<u64>) {
 
 #[test]
 fn replacing_the_content_in_every_frame_leaks_nothing() {
+    let _turn = alone();
     for adapter in adapters() {
         let mut world = World::new(&adapter);
         let (mut most, mut middle, mut device) = ([0; 10], None, None);
@@ -209,6 +217,7 @@ fn replacing_the_content_in_every_frame_leaks_nothing() {
 
 #[test]
 fn creating_and_dropping_renderers_leaks_nothing() {
+    let _turn = alone();
     for adapter in adapters() {
         let mut first = None;
         let mut middle = None;
@@ -231,6 +240,7 @@ fn creating_and_dropping_renderers_leaks_nothing() {
 /// ids of mesh instances that are still there.
 #[test]
 fn removed_lights_and_cameras_leave_the_objects_alone() {
+    let _turn = alone();
     let adapter = &Instance::new(&InstanceDescriptor::null()).adapters()[0];
     let mut world = World::new(adapter);
     let mut commands = world.renderer.commands();
@@ -271,6 +281,7 @@ fn removed_lights_and_cameras_leave_the_objects_alone() {
 
 #[test]
 fn a_lost_device_comes_back_with_the_same_picture() {
+    let _turn = alone();
     for adapter in adapters() {
         let mut world = World::new(&adapter);
         world.replace(1);
@@ -301,6 +312,7 @@ fn a_lost_device_comes_back_with_the_same_picture() {
 #[test]
 #[ignore = "needs the pinned slangc in PRAGMA_SLANGC"]
 fn slangc_reloading_the_lit_shader_many_times_leaks_nothing() {
+    let _turn = alone();
     use pragma_renderer::core::SlangCompiler;
     use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 
