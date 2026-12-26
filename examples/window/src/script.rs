@@ -169,11 +169,12 @@ impl Script {
                 // be the one that was asked for: the display may be too small.
                 let resized = !matches!(step, Some(Step::Resize(..))) || window != self.size;
                 let fits = resized && view.size() == window;
-                let rests = match aims {
-                    Some(target) => self.rests(target)?,
-                    None => true,
-                };
-                self.shown >= self.each && fits && recovered && view.settled() && rests
+                // The scale last: it says where it rests, once.
+                self.shown >= self.each
+                    && fits
+                    && recovered
+                    && view.settled()
+                    && aims.is_none_or(|target| self.rests(target))
             }
         };
         if !done {
@@ -210,9 +211,9 @@ impl Script {
 
     /// Whether the scale has found its place: it moves by no more than the one step up that it tries again
     /// and again, and frames are in time or the scale is the least. The limit of a step ends the wait.
-    fn rests(&self, target: Duration) -> Result<bool, Box<dyn Error>> {
+    fn rests(&self, target: Duration) -> bool {
         let Some(last) = self.scales.len().checked_sub(REST.max(FIRST)) else {
-            return Ok(false);
+            return false;
         };
         let median = |of: &[(f32, Times)]| {
             let mut times: Vec<_> = of.iter().map(|(_, times)| times.interval).collect();
@@ -229,7 +230,7 @@ impl Script {
         // One step of 32. In between, or on its way.
         let still = most - least < 0.04;
         if !still || (now > limit && least > 0.5) {
-            return Ok(false);
+            return false;
         }
         let first = median(self.scales.get(1..FIRST).unwrap_or_default());
         let ms = |time: Duration| time.as_secs_f64() * 1e3;
@@ -244,7 +245,7 @@ impl Script {
                 ", which this GPU keeps at full size"
             },
         );
-        Ok(true)
+        true
     }
 
     /// Whether all steps are done.
