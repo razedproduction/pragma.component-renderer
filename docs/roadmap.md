@@ -4122,6 +4122,7 @@ and costs a program that does not use it nothing.
 | Subject | Decided | Proposal |
 |---|---|---|
 | Water | in the base; Physis simulates, the renderer draws; Physis owns the buffers and the renderer reads them on the GPU without readback | crate `pragma_renderer_water`, height field in M6, particle surfaces later; works without Physis |
+| Caustics, imitated | under water, with the water crate (2026-12-26) | a pattern times the direct light of the sun below the surface: projected along its direction, weaker with depth, none in shadow. A moving texture on weak GPUs, above that from the waves themselves, so that a splash changes it. Light from glass, or from water onto walls, is a light pattern of a spot light, placed by hand |
 | Grass and vegetation | in the base | crate `pragma_renderer_vegetation`: trees in M5, grass in M6; bends in a wind input |
 | Terrain | in the base, two kinds to choose from: simple (height map) and SDF (caves, digging) | crate `pragma_renderer_terrain` in M5 after shadows; the SDF kind is a feature |
 | Shadows of terrain far away | mountains shade valleys beyond the cascades of the sun (2026-12-26) | with the terrain crate: a ray to the sun through the height map, kept in a small texture around the camera that is renewed in parts when sun or ground changed; a soft change from the cascades to it. Up close terrain casts and receives shadows in the cascades like everything else. The SDF kind uses a coarse height map there |
