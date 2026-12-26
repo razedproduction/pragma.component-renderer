@@ -410,5 +410,6 @@ The samples' tests are a list to copy: `samples/gallery/tests/extensions.rs`. An
 
 Vulkan guarantees 16 sampled images and 4 storage buffers for a shader stage, and 4 bound groups. The scene uses
 all four groups. In a lit fragment shader it takes 3 storage buffers in group 3 and one in group 2, and with lighting
-inputs 5 textures, or 11 with the maps of a material (7 without lighting inputs): a provider with a shader of its own has one storage buffer left for itself, in group 2. Do not rely on
+inputs 5 textures, or 11 with the maps of a material (7 without lighting inputs): a provider with a shader of its own has one storage buffer left for itself, in group 2. A shader without resident objects takes
+`BindLayouts::draw_data` and `PassContext::draw_data_bind_group` for group 3, and has two left (decision #156). Do not rely on
 descriptor indexing or multi-draw indirect.
