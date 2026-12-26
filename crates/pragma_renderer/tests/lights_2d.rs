@@ -31,7 +31,7 @@ use pragma_renderer::d3::{
     Background, Camera, DirectionalLight, Environment, Exposure, Light, PointLight, QualityStates,
     Scene3d, Scene3dCommands, Sky, SpotLight,
 };
-use pragma_renderer::pragma_math::{DQuat, DVec2, DVec3, Vec2, Vec3};
+use pragma_renderer::pragma_math::{DQuat, DVec2, DVec3, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{self as rhi};
@@ -128,14 +128,14 @@ fn some_light(dice: &mut Dice, i: u32, reach: f32) -> Light2d {
         height: 0.5 + dice.unit() * 3.0,
         color: dice.color(),
         intensity: 0.2 + dice.unit() * 0.6,
-        range: if i % 3 == 0 {
+        range: if i.is_multiple_of(3) {
             f32::INFINITY
         } else {
             2.0 + dice.unit() * 6.0
         },
         ..PointLight2d::default()
     };
-    if i % 2 == 0 {
+    if i.is_multiple_of(2) {
         return Light2d::Point(lamp);
     }
     let outer = 0.2 + dice.unit() * (PI - 0.3);
@@ -646,6 +646,58 @@ fn lights_follow_what_they_are_on() {
         // Twice is reported.
         stage.apply(|c| c.despawn_light_2d(light));
         assert!(!stage.any_frame().warnings.is_empty());
+    }
+}
+
+/// Each view has its own lights, in its own part of the target and of the plane.
+#[test]
+fn views_have_their_own_lights() {
+    for adapter in adapters() {
+        let mut stage = Stage::flat(&adapter);
+        let camera = dark(stage.camera());
+        let half = SIDE as f32 / 2.0;
+        let lamp = |x: f64, layers| PointLight2d {
+            position: DVec2::new(x, 3.0),
+            height: 6.0,
+            range: 20.0,
+            layers: RenderLayers(layers),
+            ..PointLight2d::default()
+        };
+        let lamps = [lamp(100.0, 1), lamp(-100.0, 2)];
+        stage.apply(|c| {
+            for (i, at) in [(0u8, 95.0), (1, -103.0)] {
+                let part =
+                    Rect::from_min_size(Vec2::new(f32::from(i) * 0.5, 0.25), Vec2::new(0.5, 0.5));
+                let _ = c.spawn_camera_2d(Camera2d {
+                    position: DVec2::new(at, 0.0),
+                    viewport: Some(part),
+                    order: i.into(),
+                    layers: RenderLayers(1 << i),
+                    ..camera
+                });
+            }
+            for lamp in lamps {
+                let _ = c.spawn_light_2d(Light2d::Point(lamp));
+            }
+            let _ = c.spawn_sprite(Sprite::new(None, Vec2::splat(400.0)));
+        });
+        let report = stage.frame();
+        assert_eq!(report.counters.lights.visible, 2);
+        let Some(picture) = stage.picture() else {
+            continue;
+        };
+        for y in 0..32u32 {
+            for x in 0..SIDE {
+                let (i, middle) = if x < 32 { (0, 95.0) } else { (1, -103.0) };
+                let at = Vec2::new(
+                    (x % 32) as f32 + 0.5 - half / 2.0,
+                    half / 2.0 - y as f32 - 0.5,
+                );
+                let place = DVec2::new(middle, 0.0) + at.as_dvec2();
+                let right = given(&Light2d::Point(lamps[i]), place, Vec3::Z);
+                near(picture.at(x, y + 16), [right.x, right.y, right.z]);
+            }
+        }
     }
 }
 

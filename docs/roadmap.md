@@ -3739,11 +3739,127 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ### M4c — Light in 2D
 
-- [ ] 2D lighting (DECISIONS #24): global, point, spot and directional lights; tiled light
-      assignment in compute; normal-mapped and emissive sprites; light layers and unlit sprites;
-      quantized lighting in pixel-perfect mode
-- [ ] World sprites in 3D views lit by the 3D clusters (DECISIONS #24)
-- [ ] Pictures: lit and normal-mapped sprites
+- [x] 2D lighting (DECISIONS #24, #162 to #165, #167): global, point, spot and directional lights; tiled light
+      assignment, on the CPU with the clusters of 3D instead of in compute; normal-mapped and emissive sprites; light layers and
+      unlit sprites; quantized lighting in pixel-perfect mode
+- [x] World sprites in 3D views lit by the 3D clusters (DECISIONS #24, #166), per pixel instead of per vertex
+- [x] Pictures: lit and normal-mapped sprites, tiles, panels, text and shapes; 2D alone, pixel-perfect, and in 3D with the
+      teapot and Suzanne by day and by night
+
+#### M4c implementation review — 2026-12-26
+
+**What was built.** Decisions #162 to #168. The clusters of lights moved from the 3D crate to the core; 2D uses them with one slice. The five shaders have two more variants each, for lights of 2D and for the light of a 3D
+scene. The SPIR-V without light is the same byte for byte as before.
+
+**Evidence.**
+- Every pixel of random scenes with all kinds of lights against the formulas of #163 written down once more in the test, at most 1 of 255 away: turned cameras, any zoom, 4e7 units from the origin, three grids, and pixel-perfect.
+  `tests/lights_2d.rs` also has: relief under flips, turns, negative scale and turned tiles; maps larger than the picture; each kind lit, shining, unlit, added, multiplied and translucent; which layers a light reaches; lights on moving
+  frames; two views; limits and nonsense; sprites in the light of a 3D scene from both sides, and at half its resolution; pipelines ahead of time.
+- As before without light: 291 files of `pass_images`, pictures and picks, are the same byte for byte as at `c76f010` on lavapipe. Five new pictures `lit_2d_*`; only these were added to the expected ones.
+- A frame allocates as often with 400 lamps, of which a third moves, as with 8.
+- Synchronization validation says nothing about the new tests and the whole run of `window`.
+
+**Times** on lavapipe with four cores at 1280 by 720, medians in ms. A 2D scene without lights is within the spread of `c76f010`, in turns: `sprites10k` 24.3 and 24.8 there, 25.4 and 24.5 here; `tilemap` 18.4 and 18.7, 18.4 and 18.1.
+
+| Scene | Lamps in a tile, at most | `GPU passes` | CPU `render()` | of it 2D |
+|---|---|---|---|---|
+| `sprites10k` | none | 24.5 | 0.19 | 0.02 |
+| `lamps4` | 4 | 48.0 | 0.24 | 0.04 |
+| `lamps400` | 12 | 68.6 | 0.45 | 0.24 |
+| `tilemap` | none | 18.1 | 0.17 | 0.02 |
+| `tilelamps4` | 4 | 41.2 | 0.25 | 0.05 |
+| `tilelamps400` | 12 | 63.7 | 0.46 | 0.24 |
+
+**Found on the way.**
+- *From M4b, and in `main`:* when the last tile map, 9-slice, text and shape was gone and the device was lost after that, the 2D feature bound a buffer of the old device and was shut off. The new step of `window` found it. Corrected, with a test that failed before.
+- The lamps of a 3D scene were first looked up with the size of the scene instead of the view, wrong with `RenderResolution` below 1. The first test for it said nothing, because it never left full size; the one that stands fails with the old code.
+
+**Gaps.**
+- Not run on a GPU: only lavapipe. How the loop over lamps does on Kepler is not known; it reads buffers and indexes no local array.
+- No shadows (#25, M5). A light has room for one.
+- World sprites in 3D light have no highlights, and do not read the lighting inputs of #98.
+- A lamp lights all sprites as if they lay in one plane, whatever their z.
+- Text and shapes have no relief. Emission does not light neighbours, and glows only once there is bloom.
+- Lights are gathered on one thread, up to 4,096 for a view. Many thousands that move would cost.
+- A full tile leaves lamps out, with a warning; at the border of such a tile an edge can be seen.
+- The first light of a program waits for its pipelines, unless `with_prewarmed_lights` was asked for.
+- `pragma_rhi`: nothing new was needed.
+
+**Questions for the owner.** The conservative answer was taken for each.
+- Lights are assigned on the CPU, not in compute as #24 says: 3D does it so (#87), and 400 lamps take about 0.2 ms. Proposal: leave it.
+- A layer is black where no light reaches, as soon as there is a light for it anywhere. Proposal: leave it; a global light makes it brighter.
+- `Additive` and `Multiply` are never lit: they are light and shade themselves. Proposal: leave it.
+- A light falls with the square of the distance from its height, faded at its range. Artists may want a curve of their own. Proposal: when somebody asks.
+- In pixel-perfect pictures light has whole pixels, but no steps of brightness. Proposal: leave it; steps could be an option later.
+- Should pipelines for light be made ahead without being asked? It doubles the work at the start of programs without light. Proposal: no.
+- `scene_lights` is off by default, so world sprites in 3D stay as bright as their layer says. Proposal: leave it.
+- Open from M4b: whole mip levels for plain sprites. Nothing was changed there. The maps for the light do take whole levels.
+
+#### M4c acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. The commands were not run on Windows. The base is the fixed head of M4b.
+
+```powershell
+git fetch origin main codex/renderer-m4c-2d-light
+$env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+$steps = [ordered]@{ base = "c76f010"; end = "origin/codex/renderer-m4c-2d-light" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\m4c\bin.$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\m4c\bin.$s
+}
+cargo build --release --locked --manifest-path examples/Cargo.toml
+```
+
+```powershell
+# 1. Pictures against M4b at 1920 by 1080: must say "0 differ" and 0 picks.
+#    The new pictures lit_2d_*.rgba8 in target\m4c\end are to look at.
+foreach ($s in "base", "end") { & target\m4c\bin.$s\pass_images.exe --adapter any --size 1920x1080 --out target/m4c/$s | Out-Null }
+$root = (Resolve-Path target\m4c\base).Path; $other = (Resolve-Path target\m4c\end).Path
+$files = @(Get-ChildItem -File $root | Where-Object { $_.Extension -in ".rgba8", ".rgba16f" })
+$bad = @($files | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $_.FullName.Replace($root, $other)).Hash })
+"$($files.Count) pictures, $($bad.Count) differ"; $bad.Name
+foreach ($picks in "picks.txt", "sprite_picks.txt", "kind_picks.txt") {
+  $new = Get-Content target\m4c\end\$picks
+  "$picks that differ: $(@(Get-Content target\m4c\base\$picks | Where-Object { $_ -notin $new }).Count)"
+}
+```
+
+```powershell
+# 2. In turns with M4b, without lights in 2D: equal within the spread.
+foreach ($run in 1, 2, 3) { foreach ($scene in "still", "lamps", "statues", "sprites10k", "sprites100k", "moving10k", "tilemap", "scrolling", "text8k", "shapes10k", "start") { foreach ($s in "base", "end") {
+  $out = & target\m4c\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene
+  $out | Select-String "CPU render", "of it sprites", "GPU passes", "first picture" | ForEach-Object { "$s $run $scene $($_.Line)" } | Tee-Object -Append target\m4c\times.txt
+} } }
+```
+
+```powershell
+# 3. With few and many lights. To compare: sprites10k and tilemap above.
+foreach ($run in 1, 2, 3) { foreach ($scene in "lamps4", "lamps400", "tilelamps4", "tilelamps400") {
+  $out = & target\m4c\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene $scene
+  $out | Select-String "in clusters", "CPU render", "of it sprites", "GPU passes" | ForEach-Object { "$run $($_.Line)" } | Tee-Object -Append target\m4c\lights.txt
+} }
+```
+
+```powershell
+# 4. The window without a hand: must say "all steps done, 3 device lost" and 0.
+examples\target\release\window.exe --frames 900 --size 1920x1080; $LASTEXITCODE
+```
+
+```powershell
+# 5. With the Vulkan SDK's layer: each must end with "no message".
+python tools/validated.py -- examples\target\release\window.exe --frames 200
+python tools/validated.py -- target\m4c\bin.end\pass_images.exe --adapter any --only lit_2d --size 1920x1080 --out target/m4c/validated
+$env:PRAGMA_RENDERER_GPU = "required"
+python tools/validated.py -- cargo test --release -p pragma_renderer --all-features --test sprites --test kinds --test lights_2d -- --nocapture --test-threads 1
+```
+
+```powershell
+# 6. By hand, a minute: 9 for the night, P twice, 0 for sprites in the street, L.
+examples\target\release\window.exe --size 1920x1080
+Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
 
 ## M5 — 3D completeness (0.5.0)
 

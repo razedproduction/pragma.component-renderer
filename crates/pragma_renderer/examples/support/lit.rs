@@ -196,7 +196,7 @@ fn things(c: &mut SceneCommands) -> Res<()> {
     panel.sprite.transform = SpriteTransform::at(1.4, 1.7);
     panel.sprite.normal_map = rim;
     panel.sprite.object = 831;
-    let mut below = panel.clone();
+    let mut below = panel;
     let _ = c.spawn_sprite(panel);
     below.sprite.transform = SpriteTransform::at(2.2, -2.2);
     below.sprite.layer = sprites::HUD;
