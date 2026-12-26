@@ -1566,6 +1566,7 @@ fn stages_run_one_after_the_other_and_know_what_is_asked_for() {
             Some(BuildStage::Depth),
             Some(BuildStage::Lighting),
             Some(BuildStage::Opaque),
+            Some(BuildStage::Transparent),
             None,
         ];
         let expected: Vec<_> = stages

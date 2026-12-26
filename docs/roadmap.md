@@ -3901,14 +3901,14 @@ places and crowds better. A later part may move something to the next one, but n
 
 ### M5a — Shadows and transparency
 
-- [ ] Transparent pass (sorted) and alpha-tested materials, also for custom types. Custom material types and two-sided
+- [x] Transparent pass (sorted) and alpha-tested materials, also for custom types. Custom material types and two-sided
       ones moved to M3d (DECISIONS #96, #100)
-- [ ] Shadows: directional cascades; spot and **point** lights in one atlas (cube faces as six
+- [x] Shadows: directional cascades; spot and **point** lights in one atlas (cube faces as six
       tiles, DECISIONS #20); PCF; caster culling per shadow view
-- [ ] Shadow budget: priorities with hysteresis, atlas allocation, fade instead of pop,
+- [x] Shadow budget: priorities with hysteresis, atlas allocation, fade instead of pop,
       caching of unchanged tiles, a per-frame update budget, report counters (DECISIONS #21)
-- [ ] Static shadow caches: static casters cached, moving casters drawn over them (DECISIONS #47)
-- [ ] Debug view of shadows, from M3 (DECISIONS #36, #142)
+- [x] Static shadow caches: static casters cached, moving casters drawn over them (DECISIONS #47)
+- [x] Debug view of shadows, from M3 (DECISIONS #36, #142)
 - [ ] World sprites in the light of the 3D scene (DECISIONS #166) receive its shadows, if that is cheap
 
 ### M5b — Light of the surroundings
@@ -3937,6 +3937,7 @@ places and crowds better. A later part may move something to the next one, but n
 
 - [ ] Motion vectors from the depth prepass (`SceneMotion`); TAA and TAAU with jitter, reactive
       mask and history reset; the anti-aliasing mode setting (DECISIONS #49)
+- [ ] Shadows of transparent surfaces by a pattern of points, a setting of a material (decided 2026-12-26, below)
 - [ ] FXAA
 - [ ] Screenshots of the finished picture, with UI, of windows too and without a stall, from M3 (DECISIONS #36, #143)
 
