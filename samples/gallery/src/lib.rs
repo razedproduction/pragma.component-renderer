@@ -167,7 +167,13 @@ pub struct Types {
 /// The features for `content`, in their order, and the types of materials.
 #[must_use]
 pub fn features(content: Content) -> (Vec<Box<dyn RenderFeature>>, Types) {
-    let mut scene = Scene3d::new();
+    features_of(Scene3d::new(), content)
+}
+
+/// The same with a scene that has an executor already: quality tiers, multisampling and other resolutions
+/// make their pipelines with it.
+#[must_use]
+pub fn features_of(mut scene: Scene3d, content: Content) -> (Vec<Box<dyn RenderFeature>>, Types) {
     let types = Types {
         toon: (content.toon || content.idle).then(|| ToonTypes::add_to(&mut scene)),
         soft: content.soft.then(|| SoftTypes::add_to(&mut scene)),

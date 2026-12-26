@@ -539,7 +539,7 @@ fn runs_are_the_same() {
         let _ = live.renderer.start_recording();
         let mut steps = 0u32;
         let last = QualityMode::new(LOW, FOUR);
-        while steps < 48 || live.drawn().mode != last || steps % 12 != 0 {
+        while steps < 48 || live.drawn().mode != last || !steps.is_multiple_of(12) {
             live.renderer.record_input(&steps.to_le_bytes()).unwrap();
             step(&mut live, steps);
             live.frame();

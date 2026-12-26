@@ -8,20 +8,21 @@
 )]
 
 use bounce_light::{BounceLight, MAX_PATCHES, Patch};
-use gallery::{Content, Gallery, differing, features, object, pool};
+use gallery::{Content, Gallery, differing, features, features_of, object, pool};
 use pragma_renderer::core::{
-    BindingBudget, BuildStage, ColorLoad, Criticality, DeviceRequirements, FrameRecorder,
-    FrameReport, InitContext, LinearRgba, PrepareContext, RenderError, RenderFeature,
-    RenderGraphBuilder, RenderSettings, RenderWarning, Renderer, RendererDescriptor, TextureDesc,
-    ViewDesc, ViewIndex,
+    AntiAliasing, BindingBudget, BuildStage, ColorLoad, Criticality, DeviceRequirements,
+    FrameRecorder, FrameReport, InitContext, LinearRgba, PrepareContext, RenderError,
+    RenderFeature, RenderGraphBuilder, RenderResolution, RenderSettings, RenderWarning, Renderer,
+    RendererDescriptor, TextureDesc, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d3::{
     Camera, DebugView, DepthPrepass, Environment, Exposure, Fog, FogColor, GeometryFeature,
-    GeometryPass, LightingInput, LodSettings, MaterialType, Projection, Scene3d, Scene3dCommands,
-    SceneGeometry, SceneLayouts,
+    GeometryPass, LightingInput, LodSettings, MaterialType, PbrTier, Projection, QualityMode,
+    QualityStates, Scene3d, Scene3dCommands, SceneGeometry, SceneLayouts,
 };
 use pragma_renderer::pragma_math::{DVec3, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi as rhi;
+use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{Adapter, Backend, Instance, InstanceDescriptor, RenderPass};
 
 #[path = "../../../crates/pragma_renderer_core/tests/support/gpu.rs"]
@@ -791,6 +792,86 @@ fn extensions_are_in_the_fog() {
                 differing(&picture, &picture[..4].repeat(picture.len() / 4)),
                 0
             );
+        }
+    }
+}
+
+/// Types with and without variants for `Low`, geometry that cannot draw into several samples, and lighting
+/// inputs, in every quality mode and at half the resolution: all is there and is picked, and the picture is
+/// like that of the default mode.
+#[test]
+fn extensions_work_in_every_quality_mode() {
+    for adapter in adapters() {
+        let (workers, size) = (pool(2).unwrap(), (240, 136));
+        let executor = Executor::new(&workers, AsyncConfig::default()).unwrap();
+        let content = Content { soft: true, ..ALL };
+        let (features, types) = features_of(Scene3d::new().with_executor(&executor), content);
+        let desc = RendererDescriptor::default();
+        let renderer = Renderer::new(&adapter, &desc, features).unwrap();
+        let mut gallery = Gallery::with(renderer, types, size, content).unwrap();
+        gallery.compile().unwrap();
+        gallery.view.object_ids = true;
+        let mut look = |tier, samples, resolution| {
+            let mut view = gallery.view;
+            view.tier = Some(tier);
+            view.anti_aliasing = Some(samples);
+            view.resolution = Some(resolution);
+            let mut commands = gallery.renderer.commands();
+            commands.update_camera(gallery.camera, view);
+            gallery.renderer.apply(commands).unwrap();
+            let wanted = QualityMode::new(tier, samples);
+            let full = resolution == RenderResolution::Native;
+            let start = std::time::Instant::now();
+            loop {
+                clean(&gallery.frame(&workers).unwrap());
+                let states = gallery.renderer.frame_data::<QualityStates>().unwrap();
+                let drawn = states.drawn(gallery.camera).unwrap();
+                // The variants with lighting inputs come a little later.
+                let settled = states.modes().iter().all(|state| state.waiting == 0);
+                if drawn.mode == wanted && settled && (drawn.scene_size == size) == full {
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 60, "{states:?}");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let picture = gallery.picture(&workers, 2).unwrap();
+            (picture, gallery.objects(&workers, size, 5).unwrap())
+        };
+        let (native, half) = (RenderResolution::Native, RenderResolution::Scale(0.5));
+        let (first, objects) = look(PbrTier::Medium, AntiAliasing::Off, native);
+        for resolution in [native, half] {
+            for tier in [PbrTier::Medium, PbrTier::Low] {
+                for samples in [AntiAliasing::Off, AntiAliasing::Msaa4] {
+                    let (picture, seen) = look(tier, samples, resolution);
+                    if !draws(&adapter) {
+                        continue;
+                    }
+                    let what = format!("{tier:?} {samples:?} {resolution:?}");
+                    let sum: u64 = picture
+                        .iter()
+                        .zip(&first)
+                        .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                        .sum();
+                    let mean = sum as f64 / first.len() as f64;
+                    // Half of so few pixels loses more than any mode does.
+                    let most = if resolution == native { 5.0 } else { 12.0 };
+                    assert!(mean < most, "{what}: {mean}");
+                    // Picks differ at edges only.
+                    let other = seen.iter().zip(&objects).filter(|(a, b)| a != b).count();
+                    assert!(
+                        other * 20 < objects.len(),
+                        "{what}: {other} of {}",
+                        objects.len()
+                    );
+                    for id in objects
+                        .iter()
+                        .filter(|id| objects.iter().filter(|o| o == id).count() > 8)
+                    {
+                        assert!(seen.contains(id), "{what}: {id}");
+                    }
+                    println!("{what}: mean {mean:.2}, {other} of {} picks", objects.len());
+                }
+            }
         }
     }
 }

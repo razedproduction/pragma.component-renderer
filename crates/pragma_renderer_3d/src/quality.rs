@@ -152,6 +152,11 @@ pub struct DrawnQuality {
 }
 
 impl QualityStates {
+    /// The cameras of the last frame that had views, and what those were drawn in.
+    pub fn cameras(&self) -> impl Iterator<Item = (CameraId, DrawnQuality)> + '_ {
+        self.cameras.iter().copied()
+    }
+
     /// The modes that a camera wants or that are to be [prepared](PbrSettings::prepare), without the
     /// default one, which is always ready.
     #[must_use]
