@@ -193,6 +193,8 @@ GPU.
 
 - [Architecture](docs/architecture.md)
 - [Writing an extension](docs/extensions.md), [Shaders](docs/shaders.md), [Scene data](docs/scene-data.md)
+- [Light reference](docs/light-reference.md): lux, lumens, nits and kelvins of real things, with sources
+- [Examples with a window](examples/README.md)
 - [Roadmap](docs/roadmap.md)
 - [Decision log](DECISIONS.md)
 - [Changelog](CHANGELOG.md)

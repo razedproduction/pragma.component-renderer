@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, codex/renderer-m3i-color-reference] # temporary
   pull_request:
 
 # A new push to a pull request ends the run of the one before. Runs of main always finish.
@@ -89,6 +89,7 @@ jobs:
           cargo test --release --workspace --all-features --no-run
           python tools/validated.py --lavapipe --log target/validation/core.log -- cargo test --release -p pragma_renderer_core --all-features --lib --test shaders --test output -- --nocapture
           python tools/validated.py --lavapipe --log target/validation/facade.log -- cargo test --release -p pragma_renderer --all-features --test shaders --test churn --test data_path --test ui_recovery --test visibility --test lights --test lod --test tone --test fog --test maps --test material_types --test quality -- --nocapture --test-threads 1
+          cargo test --release -p pragma_renderer --all-features --test reference
       - name: ui_path
         run: python tools/validated.py --lavapipe --log target/validation/ui_path.log -- $BIN/ui_path --adapter lavapipe --out target/ui_path
       - name: views_pick
@@ -97,20 +98,22 @@ jobs:
           python tools/validated.py --lavapipe --log target/validation/views_pick.log -- $BIN/views_pick --adapter lavapipe --lockstep --out target/views_pick
           python tools/validated.py --lavapipe --log target/validation/diagnostics.log -- $BIN/views_pick --adapter lavapipe --quick-diagnostics
       - name: pass_images
-        run: python tools/validated.py --lavapipe --log target/validation/pass_images.log -- $BIN/pass_images --adapter lavapipe --out target/passes/native
+        run: python tools/validated.py --lavapipe --log target/validation/pass_images.log -- $BIN/pass_images --adapter lavapipe --skip reference --out target/passes/native
       # With the least a device may offer the pictures are the same too. Side by side: one run leaves cores idle.
       - name: pass_images with a depth prepass in every view, in none, and with minimum limits
         run: |
           set -e
-          validated() { python tools/validated.py --lavapipe --log "target/validation/$1.log" -- $BIN/pass_images --adapter lavapipe "--${1/_/-}" --out "target/passes/$1"; }
+          validated() { python tools/validated.py --lavapipe --log "target/validation/$1.log" -- $BIN/pass_images --adapter lavapipe --skip reference "--${1/_/-}" --out "target/passes/$1"; }
           validated prepass & prepass=$!
           validated no_prepass & no_prepass=$!
-          $BIN/pass_images --adapter lavapipe --minimum-limits --workers 1 --out target/passes/minimum
+          $BIN/pass_images --adapter lavapipe --minimum-limits --workers 1 --skip reference --out target/passes/minimum
           wait $prepass
           wait $no_prepass
           for other in prepass no_prepass minimum; do
             python tools/compare_passes.py target/passes/native "target/passes/$other" --tolerance 0
           done
+      # The chart and the places with known light: the same passes as above, so without the layer.
+      - run: $BIN/pass_images --adapter lavapipe --only reference --out target/passes/native
       - name: custom_shader
         run: python tools/validated.py --lavapipe --log target/validation/custom_shader.log -- $BIN/custom_shader --adapter lavapipe
       - name: shared_device
@@ -286,6 +289,37 @@ jobs:
             samples/target/pictures
             samples/target/validation
 
+  window:
+    name: Window (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: examples
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: examples
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --release --all-targets -- -D warnings
+      - run: cargo build --locked --release
+      # Everything that the keys do, on a virtual display: resize, minimize, a lost device, each mode.
+      - name: run
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-validationlayers xvfb xauth libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0
+          python3 ../tools/validated.py --lavapipe --log target/validation/window.log -- xvfb-run -a -s "-screen 0 1280x1024x24" target/release/window --frames 120 --size 640x360
+
   shaders:
     name: Shaders (Slang to SPIR-V)
     runs-on: ubuntu-latest
@@ -351,6 +385,10 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: samples/Cargo.toml
+      # So do the examples with a window (#141).
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: examples/Cargo.toml
 
   audit:
     name: Purity, layers & unsafe budget
