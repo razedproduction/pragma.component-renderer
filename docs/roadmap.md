@@ -15,7 +15,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | S8a | — | Shaders in Slang and SPIR-V, first stage of the native Vulkan provider | 🚧 (in review) |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 🚧 (R1) |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 🚧 (R2) |
-| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, FXAA, bloom | 📋 |
+| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, FXAA, bloom | 🚧 (M5a) |
 | M6 | 0.6.0 | Effects and occlusion: GPU particles, trails, decals, distortion, screen effects, GPU occlusion culling | 📋 |
 | M7 | 0.7.0 | `pragma_renderer_ecs`: the pragma_ecs bridge | 📋 |
 | M8 | 0.8.0 | Hardening: golden suite, fuzz, benches and gate, GPU timings, render bundles, semver | 📋 |
@@ -3776,7 +3776,6 @@ scene. The SPIR-V without light is the same byte for byte as before.
 - The lamps of a 3D scene were first looked up with the size of the scene instead of the view, wrong with `RenderResolution` below 1. The first test for it said nothing, because it never left full size; the one that stands fails with the old code.
 
 **Gaps.**
-- Not run on a GPU: only lavapipe. How the loop over lamps does on Kepler is not known; it reads buffers and indexes no local array.
 - No shadows (#25, M5). A light has room for one.
 - World sprites in 3D light have no highlights, and do not read the lighting inputs of #98.
 - A lamp lights all sprites as if they lay in one plane, whatever their z.
@@ -3795,6 +3794,28 @@ scene. The SPIR-V without light is the same byte for byte as before.
 - Should pipelines for light be made ahead without being asked? It doubles the work at the start of programs without light. Proposal: no.
 - `scene_lights` is off by default, so world sprites in 3D stay as bright as their layer says. Proposal: leave it.
 - Open from M4b: whole mip levels for plain sprites. Nothing was changed there. The maps for the light do take whole levels.
+
+#### M4c acceptance on the GTX 650 — 2026-12-26
+
+Accepted at `e5c3a6f` on Windows with a GTX 650 at 1920 by 1080, against M4b at `d4159fc`. The numbers are those of
+[pull request 24](https://github.com/razedproduction/pragma.component-renderer/pull/24).
+
+- **As before without lights in 2D:** 572 files of `pass_images` are equal, and no pick is lost. The five new pictures were looked at and are right.
+- 508 tests and 24 of the samples passed, 0 failed, 7 ignored.
+- GPU times without 2D lights are equal within the spread: `still` 2.02 ms, `lamps` 4.95, `statues` 18.18, `sprites10k` 1.86, `tilemap` 3.62; the start too. 10,000 moving sprites
+  take 2.7 instead of 2.6 ms of CPU `render()`.
+- The window ran all its steps with `--frames 900`, twice, with three lost devices each, and ended with 0. Synchronization validation has no message for the window, the new pictures and
+  the tests of 2D.
+- **Not checked:** the window by hand.
+
+| Scene | Lamps in a tile, at most | `GPU passes`, ms | CPU `render()`, ms |
+|---|---|---|---|
+| `sprites10k` | none | 1.86 | 0.15 |
+| `lamps4` | 4 | 6.72 | 0.19 |
+| `lamps400` | 12 | 13.44 | 0.55 |
+| `tilemap` | none | 3.62 | 0.16 |
+| `tilelamps4` | 4 | 10.56 | 0.20 |
+| `tilelamps400` | 12 | 20.92 | 0.56 |
 
 #### M4c acceptance on the GTX 650: commands
 
@@ -3864,44 +3885,82 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ## M5 — 3D completeness (0.5.0)
 
+In seven parts (2026-12-26), each with something of use by itself. The order follows what needs what, and among equals what does most for a picture that is believed: first
+where light does **not** arrive (shadows, then the shade between things), then what the surroundings add, then the sky and the eye, then steady edges. What comes after that makes single materials,
+places and crowds better. A later part may move something to the next one, but nothing leaves the list.
+
+| Part | Essence | Needs |
+|---|---|---|
+| M5a | Shadows of all lights with a budget; cut-out and transparent materials | M3 |
+| M5b | Light of the surroundings: environments from images, ambient occlusion | the prepass with cut-outs (M5a) |
+| M5c | Sky, exposure by itself, bloom | the environment of M5b, fed from the sky |
+| M5d | Steady pictures: motion vectors, temporal anti-aliasing, screenshots | transparency (M5a) for the reactive mask, exposure (M5c) |
+| M5e | Finer materials and places: tier `High`, reflection probes, light patterns | prefiltering (M5b), the shadow projections (M5a) |
+| M5f | Many and moving things: instance groups, impostors, morph targets | shadow casters (M5a), motion vectors (M5d) |
+| M5g | 2D shadows, quality presets | all settings of M5a to M5f |
+
+### M5a — Shadows and transparency
+
 - [ ] Transparent pass (sorted) and alpha-tested materials, also for custom types. Custom material types and two-sided
       ones moved to M3d (DECISIONS #96, #100)
 - [ ] Shadows: directional cascades; spot and **point** lights in one atlas (cube faces as six
       tiles, DECISIONS #20); PCF; caster culling per shadow view
-- [ ] Shadow budget: priorities with hysteresis, quadtree atlas allocation, fade instead of pop,
+- [ ] Shadow budget: priorities with hysteresis, atlas allocation, fade instead of pop,
       caching of unchanged tiles, a per-frame update budget, report counters (DECISIONS #21)
 - [ ] Static shadow caches: static casters cached, moving casters drawn over them (DECISIONS #47)
-- [ ] Automatic exposure from a GPU histogram with eye adaptation (DECISIONS #22); units and
-      pre-exposure are built in M3e (#111, #112)
-- [ ] 2D shadows (DECISIONS #25): occluders from polygons or sprite alpha, a jump-flood distance
-      field rebuilt on change, soft shadows by ray marching, a budget of shadowed 2D lights
+- [ ] Debug view of shadows, from M3 (DECISIONS #36, #142)
+- [ ] World sprites in the light of the 3D scene (DECISIONS #166) receive its shadows, if that is cheap
+
+### M5b — Light of the surroundings
+
+- [ ] Image-based lighting: prefiltered environment and irradiance on the GPU; split-sum IBL in
+      the `Medium` and `High` PBR tiers
+- [ ] Ambient light from harmonics and height-correlated visibility for `Medium`, from M3, in one step with environments from images (DECISIONS #19, #142)
+- [ ] Ground bounce: the lower half of the ambient light follows sun and sky times a color of the ground
+- [ ] SSAO (GTAO, half resolution) with normals from the depth prepass and their resolve, from M3 (DECISIONS #40, #142)
+- [ ] Occlusion of reflections, so that gaps do not shine with the sky; by bent normals if they are cheap
+- [ ] Debug views of albedo, roughness, metallic and mip level, from M3 (DECISIONS #36, #142)
+
+### M5c — Sky and exposure
+
 - [ ] Dynamic sky: LUT atmosphere, sun color from transmittance, environment (SH + IBL) rebuilt
       from the sky, amortized over frames and blended (DECISIONS #23)
+- [ ] Aerial perspective from the sky's tables (DECISIONS #38)
+- [ ] Automatic exposure from a GPU histogram with eye adaptation (DECISIONS #22); units and
+      pre-exposure are built in M3e (#111, #112)
 - [ ] Automatic exposure in two layers: a fast one for short changes, held near a slow one; protection of
       highlights; a restart after a cut; very bright emission held back at night
 - [ ] Local exposure, a setting: a coarse grid of luminance that follows edges
-- [ ] Light patterns: a small texture projected along the cone of a spot light, later measured (IES) profiles
-- [ ] Ground bounce: the lower half of the ambient light follows sun and sky times a color of the ground
-- [ ] Image-based lighting: prefiltered environment and irradiance on the GPU; split-sum IBL in
-      the `Medium` and `High` PBR tiers
-- [ ] PBR tier `High`: multiple-scattering energy compensation, specular occlusion, clearcoat,
-      anisotropy and sheen extensions (DECISIONS #19)
-- [x] Current-pose GPU skinning with joint matrices from the engine (#58)
-- [ ] Morph targets in compute (DECISIONS #41)
-- [ ] Local reflection probes captured at run time, clustered, with local SH ambient (DECISIONS #39)
-- [ ] SSAO (GTAO, half resolution) with normals from the depth prepass and their resolve, from M3 (DECISIONS #40, #142)
-- [ ] Ambient light from harmonics and height-correlated visibility for `Medium`, from M3, in one step with environments from images (DECISIONS #19, #142)
-- [ ] Debug views of albedo, roughness, metallic, mip level and shadows, from M3 (DECISIONS #36, #142)
-- [ ] Screenshots of the finished picture, with UI, of windows too and without a stall, from M3 (DECISIONS #36, #143)
-- [ ] Occlusion of reflections, so that gaps do not shine with the sky; by bent normals if they are cheap
-- [ ] Aerial perspective from the sky's tables (DECISIONS #38)
-- [ ] Instance groups with cell culling (DECISIONS #33)
-- [ ] Impostors captured at run time as the last LOD, lit and shadow-casting (DECISIONS #48)
+- [ ] Bloom
+
+### M5d — Steady pictures
+
 - [ ] Motion vectors from the depth prepass (`SceneMotion`); TAA and TAAU with jitter, reactive
       mask and history reset; the anti-aliasing mode setting (DECISIONS #49)
+- [ ] FXAA
+- [ ] Screenshots of the finished picture, with UI, of windows too and without a stall, from M3 (DECISIONS #36, #143)
+
+### M5e — Finer materials and places
+
+- [ ] PBR tier `High`: multiple-scattering energy compensation, specular occlusion, clearcoat,
+      anisotropy and sheen extensions (DECISIONS #19)
+- [ ] Local reflection probes captured at run time, clustered, with local SH ambient (DECISIONS #39)
+- [ ] Light patterns: a small texture projected along the cone of a spot light, later measured (IES) profiles
+
+### M5f — Many and moving things
+
+- [x] Current-pose GPU skinning with joint matrices from the engine (#58)
+- [ ] Instance groups with cell culling (DECISIONS #33)
+- [ ] Impostors captured at run time as the last LOD, lit and shadow-casting (DECISIONS #48)
+- [ ] Morph targets in compute (DECISIONS #41)
+
+### M5g — Shadows in 2D and presets
+
+- [ ] 2D shadows (DECISIONS #25, room for them: #168): occluders from polygons or sprite alpha, a jump-flood distance
+      field rebuilt on change, soft shadows by ray marching, a budget of shadowed 2D lights
 - [ ] Quality presets `Low` … `Ultra` and `apply_settings` without a stall (DECISIONS #34)
-- [ ] FXAA, bloom
-- [ ] `pragma_rhi`: stencil reference and blend constant
+- [x] `pragma_rhi`: stencil reference and blend constant. Version 2.0.0 has both, in Null and native; the first
+      feature that uses them (outlines by stencil, M6) tests them here
 
 ### Current-pose skinning review (2026-12-18)
 
