@@ -2,6 +2,8 @@
 
 use std::num::NonZeroU64;
 use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
@@ -12,7 +14,7 @@ use pragma_renderer_core::{DrawState, InitContext, RenderError, ViewIndex};
 
 use crate::batch::Batch;
 use crate::inputs::{InputBindings, SAMPLER_BINDING};
-use crate::pipelines::{COLOR, COLOR_IDS, Family, Pipelines, TypePasses, TypePipelines};
+use crate::pipelines::{COLOR, COLOR_IDS, Family, Pipelines, ReadyPasses, TypePipelines};
 use crate::visibility::Run;
 
 /// The version of the layouts in `docs/scene-data.md`: of the scene uniform, the resident objects and
@@ -210,6 +212,9 @@ pub struct SceneData {
     pub(crate) runs: Vec<Run>,
     /// Whether the ring had room for the palettes.
     pub(crate) posed: bool,
+    /// The passes that were built for this frame: the bits of `TypePasses::ready`. The scene and its
+    /// frames share it.
+    pub(crate) passes: Arc<AtomicU8>,
 }
 
 /// The scene buffer of one frame slot: a uniform per view at dynamic offsets.
@@ -270,13 +275,15 @@ impl SceneData {
     }
 
     /// The pipelines of a type for a draw, and those with maps; `None` for a built-in material without
-    /// maps, and while the pipelines are not ready: it is then drawn as one.
-    pub(crate) fn passes(&self, draw: &Draw<'_>) -> Option<&TypePasses> {
+    /// maps, and while the pipelines are not ready for all passes of the frame: it is then drawn as one,
+    /// and in all passes alike.
+    pub(crate) fn passes(&self, draw: &Draw<'_>) -> Option<&ReadyPasses> {
         let layout = (draw.batch.gpu.compact, draw.batch.skinned());
         let own = (draw.batch.key.kind as usize)
             .checked_sub(1)
             .and_then(|at| self.types.get(at))
-            .and_then(|family| family.pick_ref(layout.0, layout.1).as_ref());
+            .and_then(|family| family.pick_ref(layout.0, layout.1).as_ref())
+            .filter(|own| self.passes.load(Ordering::Relaxed) & !own.ready == 0);
         let maps = || self.maps.pick_ref(layout.0, layout.1).as_ref();
         own.or_else(|| draw.batch.maps.and_then(|_| maps()))
     }

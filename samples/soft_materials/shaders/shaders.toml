@@ -1,0 +1,39 @@
+crates = ["pragma_renderer_core", "pragma_renderer_3d"]
+
+# What every material type needs: without definitions, for objects between two levels of detail, for views
+# with lighting inputs, and for both.
+[[variant]]
+root = "soft::solid"
+defs = { FADE = true }
+
+[[variant]]
+root = "soft::solid"
+defs = { INPUTS = true }
+
+[[variant]]
+root = "soft::solid"
+defs = { FADE = true, INPUTS = true }
+
+[[variant]]
+root = "soft::leaf"
+defs = { FADE = true }
+
+[[variant]]
+root = "soft::leaf"
+defs = { INPUTS = true }
+
+[[variant]]
+root = "soft::leaf"
+defs = { FADE = true, INPUTS = true }
+
+[[variant]]
+root = "soft::thickness"
+defs = { FADE = true }
+
+[[variant]]
+root = "soft::thickness"
+defs = { INPUTS = true }
+
+[[variant]]
+root = "soft::thickness"
+defs = { FADE = true, INPUTS = true }

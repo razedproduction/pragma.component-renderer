@@ -127,9 +127,85 @@ pub enum ShaderError {
     Compile {
         /// The module with the entry points.
         root: String,
-        /// `slangc`'s messages with file, line and column; `pragma/lit.slang` is `pragma::lit`.
+        /// `slangc`'s messages with file, line and column, as text; `pragma/lit.slang` is
+        /// `pragma::lit`.
         diagnostics: String,
+        /// The same one by one, for an editor. Empty if the compiler said something else.
+        messages: Vec<ShaderDiagnostic>,
     },
+}
+
+impl ShaderError {
+    /// [`Rejected`](Self::Rejected), for a feature that checks shaders of its own.
+    #[must_use]
+    pub fn rejected(root: &str, message: &str) -> Self {
+        Self::Rejected {
+            root: root.to_owned(),
+            message: message.to_owned(),
+        }
+    }
+
+    /// [`UnknownVariant`](Self::UnknownVariant), for a feature that keeps variants of its own.
+    #[must_use]
+    pub fn unknown_variant(root: &str, defs: &str) -> Self {
+        Self::UnknownVariant {
+            root: root.to_owned(),
+            defs: defs.to_owned(),
+        }
+    }
+}
+
+/// How bad a [`ShaderDiagnostic`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ShaderSeverity {
+    /// The shader does not compile.
+    Error,
+    /// Counts as an error too: the renderer compiles with `-warnings-as-errors all`.
+    Warning,
+    /// Belongs to the message before it.
+    Note,
+}
+
+/// A message of the Slang compiler, in [`ShaderError::Compile`].
+///
+/// Whoever generates Slang can give its parts names: after `#line 1 "node:12"` the next line is line 1
+/// of the file `node:12`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ShaderDiagnostic {
+    /// How bad it is.
+    pub severity: ShaderSeverity,
+    /// The compiler's code for the kind of message, such as `E30015`.
+    pub code: String,
+    /// What is wrong.
+    pub message: String,
+    /// What is wrong at this very place; often more precise, may be empty.
+    pub detail: String,
+    /// The file, relative to the modules, or the name that a `#line` gave it.
+    pub file: String,
+    /// The line, from 1; 0 if the message has no place.
+    pub line: u32,
+    /// The column, from 1; 0 if the message has no place.
+    pub column: u32,
+}
+
+impl fmt::Display for ShaderDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let severity = match self.severity {
+            ShaderSeverity::Error => "error",
+            ShaderSeverity::Warning => "warning",
+            ShaderSeverity::Note => "note",
+        };
+        if self.line != 0 {
+            write!(f, "{}:{}:{}: ", self.file, self.line, self.column)?;
+        }
+        write!(f, "{severity} {}: {}", self.code, self.message)?;
+        if !self.detail.is_empty() {
+            write!(f, ": {}", self.detail)?;
+        }
+        Ok(())
+    }
 }
 
 /// The module `a::b` is the file `a/b.slang`, imported as `a.b`.
@@ -318,27 +394,39 @@ impl Compiled {
     }
 
     pub(crate) fn create(&self, device: &mut Device) -> Result<ShaderModule, RenderError> {
-        device
-            .create_shader_module(&ShaderModuleDescriptor {
-                label: Some(&self.root),
-                source: ShaderSource::SpirV(&self.spirv),
-            })
-            .map_err(|err| match err {
-                RhiError::Shader { message, .. } => ShaderError::Rejected {
-                    root: self.root.clone(),
-                    message,
-                }
-                .into(),
-                other => other.into(),
-            })
+        create_module(device, &self.root, &self.spirv)
     }
 }
+
+/// The module `root` on the device, which validates it.
+pub(crate) fn create_module(
+    device: &mut Device,
+    root: &str,
+    spirv: &[u32],
+) -> Result<ShaderModule, RenderError> {
+    device
+        .create_shader_module(&ShaderModuleDescriptor {
+            label: Some(root),
+            source: ShaderSource::SpirV(spirv),
+        })
+        .map_err(|err| match err {
+            RhiError::Shader { message, .. } => ShaderError::Rejected {
+                root: root.to_owned(),
+                message,
+            }
+            .into(),
+            other => other.into(),
+        })
+}
+
+/// The first word of every SPIR-V module.
+pub(crate) const SPIRV_MAGIC: u32 = 0x0723_0203;
 
 /// SPIR-V words from the bytes of a file.
 pub(crate) fn words(bytes: &[u8]) -> Option<Arc<[u32]>> {
     let (words, rest) = bytes.as_chunks::<4>();
     let words: Arc<[u32]> = words.iter().map(|word| u32::from_le_bytes(*word)).collect();
-    (rest.is_empty() && words.first() == Some(&0x0723_0203)).then_some(words)
+    (rest.is_empty() && words.first() == Some(&SPIRV_MAGIC)).then_some(words)
 }
 
 /// Shader modules by name: the Slang sources, which module depends on which, and the SPIR-V
@@ -369,6 +457,8 @@ pub struct ShaderLibrary {
     /// Modules replaced by a reload: packages added again (a feature's retry, a new device) do
     /// not bring the old text and SPIR-V back.
     overrides: HashSet<String>,
+    /// Counts the hot reloads.
+    pub(crate) revision: u64,
 }
 
 impl Default for ShaderLibrary {
@@ -385,6 +475,7 @@ impl ShaderLibrary {
             modules: HashMap::new(),
             variants: Vec::new(),
             overrides: HashSet::new(),
+            revision: 0,
         };
         // The committed package is valid: `built_in_modules_are_complete` tests it. Were it not,
         // `create_module` would report the missing module.
@@ -525,6 +616,27 @@ impl ShaderLibrary {
     /// ```
     pub fn check_variant(&self, root: &str, defs: &[(&str, ShaderDef)]) -> Result<(), RenderError> {
         self.variant(root, &sorted_defs(defs)?).map(|_| ())
+    }
+
+    /// The SPIR-V of the variant of `root` with `defs`, for pipelines that are made while the program
+    /// runs ([`PrepareContext::request_pipeline`](crate::PrepareContext::request_pipeline)).
+    ///
+    /// # Errors
+    ///
+    /// As [`check_variant`](Self::check_variant), and [`ShaderError::Rejected`] if it is too long.
+    ///
+    /// ```
+    /// let library = pragma_renderer_core::ShaderLibrary::new();
+    /// assert_eq!(library.code("pragma::output", &[])?.name(), "pragma::output");
+    /// # Ok::<(), pragma_renderer_core::RenderError>(())
+    /// ```
+    pub fn code(
+        &self,
+        root: &str,
+        defs: &[(&str, ShaderDef)],
+    ) -> Result<crate::ShaderCode, RenderError> {
+        let variant = self.variant(root, &sorted_defs(defs)?)?;
+        Ok(crate::ShaderCode::compiled(variant)?)
     }
 
     /// The compiled variant of `root` with `defs`, if it matches the sources.

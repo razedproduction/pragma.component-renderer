@@ -937,6 +937,8 @@ pub struct MaterialDesc {
     /// tangents out from the texture coordinates.
     pub normal_texture: Option<TextureId>,
     /// Multiplies x and y of the normal map: 0 is flat, 1 as it is.
+    ///
+    /// It is stored in 16 bits, in steps of 1/4096. A scale beyond -8 or 7.9998 is drawn as that.
     pub normal_scale: f32,
     /// Roughness in the green channel and metallic in the blue one, as in glTF 2.0; multiplied with
     /// [`roughness`](Self::roughness) and [`metallic`](Self::metallic). The format must be linear.

@@ -5,11 +5,11 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::shader::{Compiled, Defs, SLANG_VERSION, source_hash, words};
-use crate::{ShaderDef, ShaderError, ShaderLibrary};
+use crate::{ShaderDef, ShaderDiagnostic, ShaderError, ShaderLibrary, ShaderSeverity};
 
 /// As `ARGUMENTS` in `tools/shaders.py`: a reload gives the SPIR-V that the tool would.
 const ARGUMENTS: [&str; 7] = [
@@ -21,6 +21,8 @@ const ARGUMENTS: [&str; 7] = [
     "-warnings-as-errors",
     "all",
 ];
+/// One message a line, with tabs between its parts. The SPIR-V is the same.
+const READABLE: &str = "-enable-machine-readable-diagnostics";
 const DIAGNOSTIC_BYTES: u64 = 64 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -58,7 +60,7 @@ impl SlangCompiler {
         let directory = TempDir::new()?;
         let log = directory.path.join("version");
         let mut child = spawn(&path, &["-v".to_owned()], &directory.path, &log)?;
-        wait(&mut child, Instant::now())?;
+        wait(&mut child, Instant::now(), &AtomicBool::new(false))?;
         let found = read_log(&log);
         let found = found.trim();
         if found == SLANG_VERSION {
@@ -77,11 +79,12 @@ impl SlangCompiler {
     }
 
     /// Compiles `variants` from the sources in `library`. Blocks: runs on an executor's
-    /// blocking thread.
+    /// blocking thread. Ends early when `stop` is set.
     pub(crate) fn compile(
         &self,
         library: &ShaderLibrary,
         variants: &[(String, Defs)],
+        stop: &AtomicBool,
     ) -> Result<Vec<Compiled>, ShaderError> {
         let directory = TempDir::new()?;
         for (name, source) in library.sources() {
@@ -100,6 +103,7 @@ impl SlangCompiler {
                 let mut arguments = vec![file_of(root), "-I".to_owned(), ".".to_owned()];
                 arguments.extend(defs.iter().map(|(name, value)| format!("-D{name}={value}")));
                 arguments.extend(ARGUMENTS.map(str::to_owned));
+                arguments.push(READABLE.to_owned());
                 arguments.extend([
                     "-o".to_owned(),
                     format!("{stem}.spv"),
@@ -113,12 +117,15 @@ impl SlangCompiler {
             }
             let start = Instant::now();
             for (index, ((root, defs), child)) in chunk.iter().zip(&mut children.0).enumerate() {
-                let status = wait(child, start)?;
+                let status = wait(child, start, stop)?;
                 let stem = directory.path.join(format!("out-{group}-{index}"));
                 if !status.success() {
+                    let log = directory.relative(&read_log(&stem.with_extension("log")));
+                    let (diagnostics, messages) = diagnostics(&log);
                     return Err(ShaderError::Compile {
                         root: root.clone(),
-                        diagnostics: directory.relative(&read_log(&stem.with_extension("log"))),
+                        diagnostics,
+                        messages,
                     });
                 }
                 compiled.push(output(library, root, defs, &stem)?);
@@ -126,6 +133,69 @@ impl SlangCompiler {
         }
         Ok(compiled)
     }
+}
+
+/// The compiler's log as text and message by message. Lines in another form are text only.
+fn diagnostics(log: &str) -> (String, Vec<ShaderDiagnostic>) {
+    /// A line of the text: of the compiler, or a message.
+    enum Line<'a> {
+        Raw(&'a str),
+        Message(usize),
+    }
+    let mut messages: Vec<ShaderDiagnostic> = Vec::new();
+    let mut lines = Vec::new();
+    for line in log.lines() {
+        // Code, severity, file, line and column of the start and of the end, text.
+        let parts: Vec<&str> = line.splitn(8, '\t').collect();
+        let &[code, kind, file, row, column, _, _, text] = parts.as_slice() else {
+            lines.push(Line::Raw(line));
+            continue;
+        };
+        let (row, column) = (row.parse().unwrap_or(0), column.parse().unwrap_or(0));
+        let severity = match kind {
+            "error" | "fatal error" | "fatal" | "internal error" => ShaderSeverity::Error,
+            "warning" => ShaderSeverity::Warning,
+            "span" => {
+                // The first one says more about the place of its message, the others name more places.
+                if let Some(last) = messages.last_mut()
+                    && last.code == code
+                    && last.detail.is_empty()
+                    && (last.file.as_str(), last.line, last.column) == (file, row, column)
+                {
+                    text.clone_into(&mut last.detail);
+                    continue;
+                }
+                ShaderSeverity::Note
+            }
+            _ => ShaderSeverity::Note,
+        };
+        lines.push(Line::Message(messages.len()));
+        messages.push(ShaderDiagnostic {
+            severity,
+            code: code.to_owned(),
+            message: text.to_owned(),
+            detail: String::new(),
+            file: file.replace('\\', "/"),
+            line: row,
+            column,
+        });
+    }
+    let text = lines.iter().fold(String::new(), |mut text, line| {
+        match line {
+            Line::Raw(line) => text.push_str(line),
+            Line::Message(at) => {
+                text.push_str(
+                    &messages
+                        .get(*at)
+                        .map(ToString::to_string)
+                        .unwrap_or_default(),
+                );
+            }
+        }
+        text.push('\n');
+        text
+    });
+    (text, messages)
 }
 
 /// `a::b` to `a/b.slang`; the library checked that names are identifiers.
@@ -223,7 +293,7 @@ fn spawn(
         .map_err(|e| spawn_error(path, &e))
 }
 
-fn wait(child: &mut Child, start: Instant) -> Result<ExitStatus, ShaderError> {
+fn wait(child: &mut Child, start: Instant, stop: &AtomicBool) -> Result<ExitStatus, ShaderError> {
     loop {
         if let Some(status) = child
             .try_wait()
@@ -231,11 +301,16 @@ fn wait(child: &mut Child, start: Instant) -> Result<ExitStatus, ShaderError> {
         {
             return Ok(status);
         }
-        if start.elapsed() > TIMEOUT {
+        let stopped = stop.load(Ordering::Relaxed);
+        if stopped || start.elapsed() > TIMEOUT {
             let _ = child.kill();
             let _ = child.wait();
             return Err(ShaderError::CompilerFailed {
-                reason: format!("no result after {} s", TIMEOUT.as_secs()),
+                reason: if stopped {
+                    "stopped".to_owned()
+                } else {
+                    format!("no result after {} s", TIMEOUT.as_secs())
+                },
             });
         }
         std::thread::sleep(Duration::from_millis(2));
@@ -336,6 +411,36 @@ mod tests {
     }
 
     #[test]
+    fn messages_are_read_one_by_one() {
+        let log = "E30015\terror\tnode:12\t2\t8\t2\t11\tundefined identifier\n\
+                   E30015\tspan\tnode:12\t2\t8\t2\t11\tundefined identifier 'foo'.\n\
+                   E1\terror\ta\\b.slang\t3\t1\t3\t1\twrong\n\
+                   E1\tspan\tc.slang\t9\t9\t9\t9\tdeclared here\n\
+                   something else\n";
+        let (text, messages) = diagnostics(log);
+        assert_eq!(
+            text,
+            "node:12:2:8: error E30015: undefined identifier: undefined identifier 'foo'.\n\
+             a/b.slang:3:1: error E1: wrong\n\
+             c.slang:9:9: note E1: declared here\n\
+             something else\n"
+        );
+        let places: Vec<_> = messages
+            .iter()
+            .map(|m| (&*m.file, m.line, m.severity))
+            .collect();
+        assert_eq!(
+            places,
+            [
+                ("node:12", 2, ShaderSeverity::Error),
+                ("a/b.slang", 3, ShaderSeverity::Error),
+                ("c.slang", 9, ShaderSeverity::Note),
+            ]
+        );
+        assert_eq!(messages[0].detail, "undefined identifier 'foo'.");
+    }
+
+    #[test]
     fn a_missing_compiler_is_reported() {
         assert_eq!(
             SlangCompiler::new("no/such/slangc").map(|c| c.path().to_owned()),
@@ -358,7 +463,9 @@ mod tests {
             .iter()
             .map(|c| (c.root.clone(), c.defs.clone()))
             .collect();
-        let compiled = compiler.compile(&library, &keys).unwrap();
+        let compiled = compiler
+            .compile(&library, &keys, &AtomicBool::new(false))
+            .unwrap();
         assert!(!compiled.is_empty());
         for (new, old) in compiled.iter().zip(&committed) {
             assert_eq!(new.spirv, old.spirv, "{}", new.root);

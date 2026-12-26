@@ -39,6 +39,10 @@ pub enum ReplayEvent {
     Prewarm(u32),
     /// Completed job in registration order.
     Pipeline(u32),
+    /// A run-time pipeline arrived, by its slot.
+    RuntimePipeline(u32),
+    /// The compiler finished with a run-time shader, by the number of the compilation.
+    ShaderCompiled(u32),
     /// First request for a cold variant this frame, including skips and fallbacks.
     Requested(u32),
     /// Recorded graph pass.
@@ -184,6 +188,14 @@ impl Writer {
                     self.add(&[7])?;
                     self.add(&k.to_le_bytes())?;
                 }
+                E::RuntimePipeline(k) => {
+                    self.add(&[12])?;
+                    self.add(&k.to_le_bytes())?;
+                }
+                E::ShaderCompiled(k) => {
+                    self.add(&[13])?;
+                    self.add(&k.to_le_bytes())?;
+                }
                 E::Requested(k) => {
                     self.add(&[11])?;
                     self.add(&k.to_le_bytes())?;
@@ -276,6 +288,8 @@ impl<'a> Reader<'a> {
                 7 => E::Pipeline(self.u32()?),
                 8 => E::Pass(self.string()?),
                 11 => E::Requested(self.u32()?),
+                12 => E::RuntimePipeline(self.u32()?),
+                13 => E::ShaderCompiled(self.u32()?),
                 9 => E::Quarantine(self.string()?),
                 10 => E::Outcome(SurfaceOutcome {
                     outcome: outcome(self.byte()?)?,

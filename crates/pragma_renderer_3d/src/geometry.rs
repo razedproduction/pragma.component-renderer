@@ -247,8 +247,8 @@ impl SceneGeometry for Meshes {
                         state.bind_group(rp, 2, draw.batch.group, &[]);
                     }
                     let own = scene.passes(&draw).and_then(|own| own.sided.as_ref());
-                    let pipeline = match own {
-                        Some(sided) => sided.depth.pick(draw.fading),
+                    let pipeline = match own.and_then(|sided| sided.depth.pick(draw.fading)) {
+                        Some(pipeline) => pipeline,
                         None => draw.pipeline(&pipelines.depth.pick(draw.fading)),
                     };
                     state.pipeline(rp, pipeline);
@@ -265,16 +265,23 @@ impl SceneGeometry for Meshes {
                 let fading = built_in.fading.pick(pass.object_ids, lights);
                 for draw in scene.draws(&view) {
                     let mut group = draw.batch.group;
-                    let pipeline = match scene.passes(&draw) {
-                        Some(own) => {
-                            if own.maps {
+                    let own = scene.passes(&draw).and_then(|own| {
+                        let passes = match &own.inputs {
+                            Some(inputs) if pass.inputs => inputs,
+                            _ => &own.lit,
+                        };
+                        let passes = passes.pick(draw.fading);
+                        // While those with lamps are not there yet, it is drawn without.
+                        let pipeline = passes.pick(pass.object_ids, lights);
+                        let pipeline = pipeline.or(passes.pick(pass.object_ids, false))?;
+                        Some((pipeline, own.maps))
+                    });
+                    let pipeline = match own {
+                        Some((pipeline, maps)) => {
+                            if maps {
                                 group = draw.batch.maps.unwrap_or(group);
                             }
-                            let own = match &own.inputs {
-                                Some(inputs) if pass.inputs => inputs,
-                                _ => &own.lit,
-                            };
-                            own.pick(draw.fading).pick(pass.object_ids, lights)
+                            pipeline
                         }
                         None => draw.pipeline(if draw.fading { &fading } else { &whole }),
                     };

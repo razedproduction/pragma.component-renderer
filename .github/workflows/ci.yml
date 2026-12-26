@@ -88,7 +88,7 @@ jobs:
           set -e
           cargo test --release --workspace --all-features --no-run
           python tools/validated.py --lavapipe --log target/validation/core.log -- cargo test --release -p pragma_renderer_core --all-features --lib --test shaders --test output -- --nocapture
-          python tools/validated.py --lavapipe --log target/validation/facade.log -- cargo test --release -p pragma_renderer --all-features --test shaders --test churn --test data_path --test ui_recovery --test visibility --test lights --test lod --test tone --test fog --test maps -- --nocapture --test-threads 1
+          python tools/validated.py --lavapipe --log target/validation/facade.log -- cargo test --release -p pragma_renderer --all-features --test shaders --test churn --test data_path --test ui_recovery --test visibility --test lights --test lod --test tone --test fog --test maps --test material_types -- --nocapture --test-threads 1
       - name: ui_path
         run: python tools/validated.py --lavapipe --log target/validation/ui_path.log -- $BIN/ui_path --adapter lavapipe --out target/ui_path
       - name: views_pick
@@ -252,8 +252,20 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
       - run: cargo fmt --all --check
-      - run: cargo clippy --locked --release --all-targets -- -D warnings
-      - run: cargo test --locked --release
+      - run: cargo clippy --locked --release --all-targets --all-features -- -D warnings
+      # A crash is in the driver or in `pragma_rhi`: the backtrace says where. One was seen (roadmap, M3g).
+      - run: |
+          sudo sysctl -q -w "kernel.core_pattern=$RUNNER_TEMP/core.%E"
+          ulimit -c unlimited
+          cargo test --locked --release
+      - name: backtrace of a crash
+        if: failure()
+        run: |
+          shopt -s nullglob
+          for core in "$RUNNER_TEMP"/core.*; do
+            command -v gdb > /dev/null || sudo apt-get install -y --no-install-recommends gdb
+            gdb "$(basename "$core" | sed 's/^core\.//' | tr '!' '/')" "$core" -batch -ex "bt 30" -ex "thread apply all bt 10"
+          done
       # Each extension on its own and all together, at 1920 by 1080.
       - run: cargo run --locked --release -p gallery -- --adapter lavapipe --out target/pictures
       # The layer takes long over the pipelines of each renderer: only the pictures that have everything.
@@ -261,6 +273,8 @@ jobs:
         shell: bash
         run: |
           validated() { python ../tools/validated.py --lavapipe --log "target/validation/$1.log" -- target/release/gallery --adapter lavapipe --only "$1"; }
+          # Types that come, change and go while it runs. `cargo test` has built the example.
+          python ../tools/validated.py --lavapipe --log target/validation/soft.log -- target/release/examples/soft --adapter lavapipe --out target/pictures
           validated all & first=$!
           validated all_night
           wait $first
@@ -291,8 +305,8 @@ jobs:
       - run: python tools/shaders.py fetch
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends spirv-tools libvulkan1 mesa-vulkan-drivers
       - run: python tools/shaders.py check --spirv-val
-      # Hot reload with the real compiler.
-      - run: cargo test -p pragma_renderer_core --all-features slangc_ -- --ignored
+      # Hot reload and material types from text with the real compiler.
+      - run: cargo test -p pragma_renderer_core -p pragma_renderer --all-features slangc_ -- --ignored
         env:
           PRAGMA_SLANGC: ${{ github.workspace }}/target/slang/bin/slangc
 

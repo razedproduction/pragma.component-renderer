@@ -78,6 +78,10 @@ mod pipeline;
 pub use pipeline::{PipelineCache, PipelineKey, PrewarmProgress};
 mod renderer;
 mod replay;
+mod runtime;
+#[cfg(feature = "hot-reload")]
+pub use runtime::ShaderJob;
+pub use runtime::{RuntimePipeline, ShaderCode};
 mod requirements;
 mod resident;
 pub use replay::{FrameRecorder, RecordedFrame, ReplayEvent};
@@ -129,7 +133,8 @@ pub use renderer::{
 pub use requirements::{DeviceRequirements, ReducedLimit};
 pub use resident::{ResidentBuffer, ResidentSync};
 pub use shader::{
-    SHADERS, SLANG_VERSION, ShaderDef, ShaderError, ShaderLibrary, ShaderPackage, ShaderVariant,
+    SHADERS, SLANG_VERSION, ShaderDef, ShaderDiagnostic, ShaderError, ShaderLibrary, ShaderPackage,
+    ShaderSeverity, ShaderVariant,
 };
 pub use spatial::{CELL_SIZE, Cell, Listed, MAX_FRAME_DEPTH, SpatialFrame, SpatialFrameId};
 pub use view::{RenderTarget, Tonemapping, VIEW_UNIFORM_SIZE, ViewDesc, ViewIndex};

@@ -375,10 +375,18 @@ them. A type `with_maps` gets the same and two textures of its own.
   neither sparkle nor become mirrors. That needs the third channel of a normal map; two channels are enough for the normal itself.
 - **What is missing** or has a format that a slot cannot use is neutral, with a warning in each frame.
 
-**Materials at run time** (planned, M3). A type will also be added, replaced and removed after the renderer is
-made, from Slang source with the `hot-reload` feature or from SPIR-V without it. A shipped game holds
-SPIR-V only. The last working version draws until a new one compiles. A graph of nodes in the
-editor generates Slang and uses this same interface; the renderer does not know graphs.
+**Materials at run time** (DECISIONS #122 to #125). A type is also added, replaced and removed after the renderer is
+made, by commands: from Slang source with the `hot-reload` feature or from SPIR-V without it. A shipped game holds
+SPIR-V only. A graph of nodes in the editor generates Slang and uses this same interface; the renderer does not know graphs.
+
+- **Two versions at most:** the one that draws, and the newest, which takes over as a whole when all its pipelines are there. If it
+  fails, the old one stays. A replacement drops what is on its way.
+- **Compiled is what is used:** the vertex layouts of the type's objects and the passes that views have had lately. What is missing is drawn as built in,
+  in the prepass and the color pass alike; only lamps are left out until their pipelines are there.
+- **Run-time pipelines** stand next to the registry in the core, with ids that go stale, shared by equal shader and recipe, and destroyed with their
+  last user once no frame on the GPU needs them. A frame validates at most one module and starts at most four pipelines; `slangc` and the driver
+  work on the executor.
+- **Which version draws** depends on when a compilation ends, so a recording has these moments and a replay waits for them.
 
 **Materials at run time** (planned, M3). A type will also be added, replaced and removed after the renderer is
 made, from Slang source with the `hot-reload` feature or from SPIR-V without it. A shipped game holds

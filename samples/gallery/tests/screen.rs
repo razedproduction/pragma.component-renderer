@@ -213,7 +213,13 @@ fn normals_from_depth_never_use_the_background() {
         let list: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene3d::new()), Box::new(probe)];
         let renderer = Renderer::new(&adapter, &RendererDescriptor::default(), list).unwrap();
         let size = (WIDTH as u32, HEIGHT as u32);
-        let mut gallery = Gallery::with(renderer, None, size, Content::default()).unwrap();
+        let mut gallery = Gallery::with(
+            renderer,
+            gallery::Types::default(),
+            size,
+            Content::default(),
+        )
+        .unwrap();
         gallery.picture(&pool(1).unwrap(), 2).unwrap();
         let found = found.lock().unwrap().unwrap();
         let bytes = gallery

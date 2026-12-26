@@ -5,7 +5,7 @@
 //! cargo run --release -p gallery -- --adapter any --measure
 //! ```
 //!
-//! Both take `--only NAME` for one scene (`plain`, `toon`, `cloth`, `sdf`, `bounce`, `all`, `all_night`; `idle` for
+//! Both take `--only NAME` for one scene (`plain`, `toon`, `cloth`, `soft`, `sdf`, `bounce`, `all`, `all_night`; `idle` for
 //! all extensions with nothing to do, only with `--measure`) and `--size WIDTHxHEIGHT`, which is 1920x1080.
 //! Pictures are written as PPM files. The program fails when a picture does not show its extensions, or when
 //! one and four workers do not draw the same.

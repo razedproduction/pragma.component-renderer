@@ -2660,6 +2660,179 @@ cargo run --release --manifest-path samples/Cargo.toml -p gallery -- --adapter a
 Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 ```
 
+### M3g — Materials at run time
+
+Seventh part of M3: material types are added, replaced and removed while the program runs, from Slang text or from SPIR-V. It is what a later editor of
+shaders with nodes builds on. The graph itself, watching files, alpha test, blending, PBR tiers and MSAA are not in it.
+
+- [x] The design with the rejected alternatives, committed before the code (DECISIONS #122 to #126)
+- [x] Add, replace and remove by commands, from Slang (`hot-reload`), SPIR-V and packages; broken SPIR-V and wrong interfaces are typed errors (#122)
+- [x] The version that works draws until the new one is ready, and stays if it fails; the newest replacement wins (#123)
+- [x] Compiling is off the frame's thread, except for the validation of a module, see the gaps (#124)
+- [x] Errors with the type, the file and the line, for an editor of nodes too (#125)
+- [x] Parameters and textures never compile anything; only the vertex layouts and passes in use are compiled; limits (#123)
+- [x] Stale ids; pipelines, modules and layouts are given back: 1,000 replacements in a test, 4,600 on lavapipe
+- [x] Lost devices, also while something compiles; replay; 1, 2 and 4 workers; least limits; validation on lavapipe
+- [x] A sample with a soft, tinted edge of the light and light through thin parts, and an example that changes it while it runs (#126)
+- [x] Scenes that use none of it: the pictures and picks of M3f, byte for byte, on lavapipe, in the same time
+- [x] Migration notes, guide for extensions, architecture; `normal_scale` says where its 16 bits end
+- [x] The CI workflow has run on this change
+- [ ] Acceptance on the GTX 650 under Windows: pictures, times, memory, validation
+
+#### M3g implementation review — 2026-12-25
+
+Range `f824c9d..` the commit with this record, on `codex/renderer-m3g-runtime-materials`. The review of the whole change was the author's own.
+
+| Step | Commit | Decision |
+|---|---|---|
+| Design | `908346b` | #122 to #126 |
+| Pipelines from shaders that come at run time, in the core | `5ad11d0` | #124, #125 |
+| Types that come, change and go | `f8d6d65`, `babd7c9` | #122, #123, #125 |
+| Tests | `ae918c7` | |
+| `soft_materials`, the example `soft`, `soft` in the gallery | `d2c066d`, `224693a` | #126 |
+| CI | `b97ba77` | |
+| Documents | `b84e2fa` | |
+
+**API impact.** `CHANGELOG.md` has the notes. In short: `Scene3dCommands` has three new methods, `MaterialTypeId` is an id that can be stale, `ReplayEvent` has two new values
+and `ShaderError::Compile` has `messages`. No shader and no layout of the scene data has changed, so `SCENE_DATA_VERSION` stays 2 and packages of extensions stay valid. The consumers were not built against this branch.
+
+**Against M3f**, lavapipe (LLVM 20.1.2): the 196 pictures of `pass_images` and its picks, the 189 files of `views_pick` and the 7 pictures of the gallery are equal byte for byte. A frame of the
+gallery allocates as often as before: 32 times.
+
+CPU `render()` on Null, in turns, 26 runs of each, medians in ms:
+
+| | M3f | M3g |
+|---|---:|---:|
+| `still` | 0.706 | 0.710 |
+| `batches` | 0.717 | 0.718 |
+| `materials` | 0.704 | 0.701 |
+| `textures` | 0.863 | 0.874 |
+| `statues` | 0.879 | 0.879 |
+| `maps` | 0.986 | 0.970 |
+| `lamps` | 0.865 | 0.863 |
+| `panels` | 0.826 | 0.825 |
+| `crowd`, 131 runs | 1.278 | 1.291 |
+
+All of it is far inside the spread of the runs (`still`: 0.67 to 0.89). `GPU passes` on lavapipe, in turns: `still` 30.2 and 29.4 ms, `lamps` 68.5 and 67.9 (8 runs, 1280 by 720), `panels` 60.6 and 59.7 (5 runs, 640 by 360),
+`statues` 224.1 and 221.1 (one quiet run). The machine was noisy: other runs were off by 13% in both directions. No shader has changed, so no difference is expected.
+
+**What a change takes.** The example `soft`, lavapipe on 4 cores, 1920 by 1080, three runs, a frame takes about 48 ms:
+
+| | Until it is drawn | Frames | Slowest `render()` |
+|---|---:|---:|---:|
+| Two types added | 381 to 590 ms | 7 to 11 | 59 to 63 ms |
+| Replaced, SPIR-V | 225 to 421 ms | 6 to 9 | 47 to 110 ms |
+| Slang text with a mistake, until the error is there | 440 to 492 ms | 10 to 11 | 57 to 62 ms |
+| Slang text | 789 to 806 ms | 14 to 15 | 84 to 94 ms |
+
+At 320 by 180 one replacement takes 23 ms. On Null, where nothing else is measured, the slowest `render()` with a change is 4 to 5.5 ms where it is 1.5 ms without: that is the validation of one module by `pragma_rhi`.
+The frame of a swap takes one GPU frame longer on lavapipe: a debugger shows the thread inside `vkDestroyPipeline` of that driver, waiting for a lock that its rasterizer holds, for a pipeline that the GPU has
+long finished. Drivers for real GPUs have no reason to do that, but it was not measured.
+
+**Memory.** 4,630 replacements on lavapipe, each another program: the process stays at 277 MB from the 800th to the last, and modules, pipelines, layouts and the entries of the RHI's pipeline cache are what they were.
+That cache keeps a copy of a destroyed pipeline until its module is destroyed; the renderer destroys the module as soon as nothing waits for it. **The driver's own `VkPipelineCache`** is never trimmed by the RHI. lavapipe puts next to nothing into it; what
+NVIDIA's driver keeps is not known, and the commands below measure it.
+
+**The sample.** With no soft edge and nothing thin it is the built-in material, within one step of 255. A soft edge adds no light and is tinted; light behind a thing comes through by `exp(-thickness / depth)`, checked against numbers. The scene
+of the gallery takes 40.7 to 42.4 ms with it and 36.8 to 38.9 ms as built in, `GPU passes` on lavapipe: about 10% more, where `toon` takes 38.8 to 40.6. To look at it: the example `soft` with `--out`.
+
+**Tests.** `material_types.rs`: add, replace, remove, stale ids, equal pictures with packaged types also in debug views and among lamps, damaged SPIR-V, other interfaces, other versions of the scene data, what is compiled, many replacements at once,
+memory, failed programs, limits, a lost device while something compiles, 1, 2 and 4 workers, least limits, replay, and with the real `slangc` text, its errors and a replay. `soft.rs` and `alloc.rs` in the samples: the light, and that a type that came
+later allocates no more than one that was there from the start.
+
+**Taken out, one at a time**, each made at least one test fail: materials of a removed type fall back; a version waits until it is ready; the old version, a failed version and the modules are given back; the limit of types; handles after a lost device; the
+replay's waiting; packaged pipelines are retired, and shared ones are not; stale ids; only what is used is compiled; the newest wins; outdated compilers are stopped; the version of the scene data; errors are kept; and in the sample the normalization, the tint, the
+thickness and the light from behind. One made none fail, because the slot checks the id as well: ids of removed types are taken out of the table.
+
+**Validation and checks.** Synchronization validation on lavapipe has no message for `material_types.rs`, the tests with `slangc` too, and none for the example `soft` with Slang text and 20 more programs; in CI for everything it runs. The workspace
+tests: 356 passed, 0 failed, 7 ignored, of which the ones for `slangc` ran in their own job. The samples' tests: 27 passed. Format, Clippy, documentation, each feature alone, Rust 1.88, Windows, the audit, `cargo deny`, SPIR-V compiled again to the same bytes and accepted by
+`spirv-val`, `render_sim`: all in CI, [run 51858083691](https://github.com/razedproduction/pragma.component-renderer/actions/runs/51858083691) on `513b082`; after it only this line and the trigger of the workflow changed.
+
+**Gaps.**
+- **One crash that is not explained.** In CI, `extensions.rs` of the samples once ended with a segmentation fault, 0.9 s after its start, on a commit that changed an example only. No crate here has unsafe code, so it is in Mesa 26.2.4, in the loader or in
+  `pragma_rhi`. It did not come again: 0 of 203 starts in CI and 0 of 419 here, and for M3f 0 of 202 and 0 of 28. That is too few to say that it was there before. These tests add no type at run time. The job now prints a backtrace if it happens again.
+- No real GPU in the container: how long NVIDIA's compiler takes for a pipeline, what its cache keeps, and what the sample costs on Kepler.
+- **The validation of a module runs in the frame:** 1.4 to 2.7 ms for the sample types, at most one module a frame. It cannot be moved from here. The smallest addition to `pragma_rhi`: `Device::compile_shader_module(desc, &Executor) -> PendingShaderModule` with a
+  `poll`, as pipelines have it.
+- When something is needed for the first time, as the first skinned object of a type, it is drawn as built in for some frames.
+- When object ids or lighting inputs are first switched on for a type with two sides in a view with a prepass, prepass and color pass may show different sides for one frame.
+- A program from Slang that had failed is not tried again when a module of the library is reloaded: send it again.
+- Replaying a recording with Slang types needs the same `slangc`; a recording holds no shaders.
+- The images of the example are checked against each other, not against stored ones.
+
+**Questions for the owner.** The conservative answer was taken for each.
+- While somebody drags without a pause, each replacement drops the one before, so the last finished version shows until the hand rests. Should versions on the way show? Proposal: keep it, and let the editor wait for a version before it sends the next; it sees
+  that in `MaterialTypeStates`.
+- Should `pragma_rhi` get the addition above? Proposal: yes, with its next version; 1.4 to 2.7 ms once for each change is fine for an editor until then.
+- Should materials of a removed type look wrong on purpose, as in magenta? Proposal: no, as built in and with a warning; the editor can mark them.
+- Is 256 types and 2,048 pipelines at run time the right limit? Proposal: yes; it is there against mistakes, and only a constant.
+
+#### M3g acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. Apart from the builds, about five minutes; that is an estimate. The commands were not run on Windows. Close other programs that draw.
+
+```powershell
+git fetch origin codex/renderer-m3f-material-maps codex/renderer-m3g-runtime-materials
+$env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+$steps = [ordered]@{ base = "f824c9d97b009ceaf2a91987a03284ee80d4e776"; end = "origin/codex/renderer-m3g-runtime-materials" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  cargo build --release --manifest-path samples/Cargo.toml -p gallery
+  New-Item -ItemType Directory -Force target\m3g\bin.$s | Out-Null
+  Copy-Item target\release\examples\*.exe, samples\target\release\gallery.exe target\m3g\bin.$s
+}
+cargo build --release --manifest-path samples/Cargo.toml -p gallery --features hot-reload --example soft
+Copy-Item samples\target\release\examples\soft.exe target\m3g\bin.end
+python tools/shaders.py fetch
+```
+
+```powershell
+# 1. Pictures against M3f at 1920 by 1080, teapots and Suzannes: must say "0 differ" and 0 picks.
+foreach ($s in "base", "end") { & target\m3g\bin.$s\pass_images.exe --adapter any --size 1920x1080 --out target/m3g/$s | Out-Null }
+$root = (Resolve-Path target\m3g\base).Path; $other = (Resolve-Path target\m3g\end).Path
+$files = @(Get-ChildItem -File $root | Where-Object { $_.Extension -in ".rgba8", ".rgba16f" })
+$bad = @($files | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $_.FullName.Replace($root, $other)).Hash })
+"$($files.Count) pictures, $($bad.Count) differ"; $bad.Name
+$new = Get-Content target\m3g\end\picks.txt
+"picks that differ: $(@(Get-Content target\m3g\base\picks.txt | Where-Object { $_ -notin $new }).Count)"
+```
+
+```powershell
+# 2. Types that change while the program runs, with their times. It must end without an error; look at target\m3g\soft.
+$slangc = (Get-ChildItem target\slang -Recurse -Filter slangc.exe | Select-Object -First 1).FullName
+foreach ($run in 1, 2, 3) { & target\m3g\bin.end\soft.exe --adapter any --slangc $slangc --out target/m3g/soft | Tee-Object -Append target\m3g\soft.txt }
+```
+
+```powershell
+# 3. Memory: 2,000 programs. After the first few hundred it should stop growing; if not, the driver's cache does it.
+$p = Start-Process target\m3g\bin.end\soft.exe "--adapter any --size 320x180 --rounds 2000" -PassThru -NoNewWindow
+while (-not $p.HasExited) { $p.Refresh(); "$(Get-Date -Format T) $([int]($p.PrivateMemorySize64 / 1MB)) MB" | Tee-Object -Append target\m3g\memory.txt; Start-Sleep 5 }
+```
+
+```powershell
+# 4. Times in turns: scenes that use none of it on both, then what the scattering costs against the built-in look.
+foreach ($run in 1, 2, 3) {
+  foreach ($scene in "still", "crowd", "lamps", "statues") { foreach ($s in "base", "end") {
+    $out = & target\m3g\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene
+    $out | Select-String "CPU render", "GPU passes" | ForEach-Object { "$s $run $($_.Line)" } | Tee-Object -Append target\m3g\times.txt
+  } }
+  foreach ($look in "plain", "toon", "soft") {
+    $out = & target\m3g\bin.end\gallery.exe --adapter any --size 1920x1080 --measure --only $look
+    $out | Select-String "GPU passes" | ForEach-Object { "$run $($_.Line)" } | Tee-Object -Append target\m3g\times.txt
+  }
+}
+```
+
+```powershell
+# 5. With the Vulkan SDK's layer: must end with "no message". Then the tests on the GPU.
+python tools/validated.py -- target\m3g\bin.end\soft.exe --adapter any --slangc $slangc
+$env:PRAGMA_RENDERER_GPU = "required"
+python tools/validated.py -- cargo test --release -p pragma_renderer --all-features --test material_types -- --nocapture --test-threads 1
+cargo test --release --manifest-path samples/Cargo.toml -p gallery --test soft
+Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
+
 ## M4 — 2D (0.4.0)
 
 - [ ] Sprites (persistent and immediate), atlases, blend modes

@@ -225,6 +225,13 @@ pub(crate) struct MaterialLayouts {
     pub maps: BindGroupLayout,
 }
 
+/// A shading with the number of its type.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Shaded {
+    pub order: u32,
+    pub shading: MaterialShading,
+}
+
 /// The materials that objects use.
 #[derive(Debug, Default)]
 pub(crate) struct Materials {
@@ -241,7 +248,7 @@ pub(crate) struct Materials {
     /// A set may need another bind group.
     pending: bool,
     /// The materials with a type of their own, whether an object uses them or not.
-    shadings: HashMap<MaterialId, MaterialShading>,
+    shadings: HashMap<MaterialId, Shaded>,
     /// Those whose shading is another one, or none, by the commands of this frame.
     reshaded: Vec<MaterialId>,
     /// Those that found no slot for their parameters, the first reason, and
@@ -262,9 +269,47 @@ impl Materials {
         self.refusal = None;
     }
 
-    /// Adds the next material type, which has maps or not.
-    pub(crate) fn add_kind(&mut self, maps: bool) {
-        self.kinds.push(maps);
+    /// Says whether the material type with the number `order` has maps, from this frame on.
+    pub(crate) fn set_kind(&mut self, order: u32, maps: bool) -> Result<(), RenderError> {
+        let oom = |_| RenderError::out_of_memory(1);
+        let Some(at) = (order as usize).checked_sub(1) else {
+            return Ok(());
+        };
+        if at >= self.kinds.len() {
+            let more = at.saturating_add(1).saturating_sub(self.kinds.len());
+            self.kinds.try_reserve(more).map_err(oom)?;
+            self.kinds.resize(at.saturating_add(1), maps);
+        }
+        let Some(kind) = self.kinds.get_mut(at) else {
+            return Ok(());
+        };
+        if std::mem::replace(kind, maps) != maps {
+            // Their sets of textures are other ones now.
+            self.reshaded
+                .try_reserve(self.shadings.len())
+                .map_err(oom)?;
+            let of = self.shadings.iter().filter(|(_, s)| s.order == order);
+            self.reshaded.extend(of.map(|(&id, _)| id));
+        }
+        Ok(())
+    }
+
+    /// Takes the type with the number `order` away from its materials; how many those were.
+    pub(crate) fn unshade(&mut self, order: u32) -> Result<u32, RenderError> {
+        self.reshaded
+            .try_reserve(self.shadings.len())
+            .map_err(|_| RenderError::out_of_memory(self.shadings.len()))?;
+        let mut count = 0u32;
+        let reshaded = &mut self.reshaded;
+        self.shadings.retain(|&id, shaded| {
+            let gone = shaded.order == order;
+            if gone {
+                reshaded.push(id);
+                count = count.saturating_add(1);
+            }
+            !gone
+        });
+        Ok(count)
     }
 
     /// Adds a user of `material`, which exists; its index for the shader.
@@ -290,9 +335,9 @@ impl Materials {
         let shading = self.shadings.get(&material);
         let set = TextureSet::of(&asset.desc, typed(&self.kinds, shading));
         let (kind, parameters) = match shading {
-            Some(shading) => {
+            Some(Shaded { order, shading }) => {
                 let slot = cx.objects().insert(&shading.bytes(), &limits)?;
-                (shading.kind.order(), Some(slot))
+                (*order, Some(slot))
             }
             None => (0, None),
         };
@@ -345,7 +390,7 @@ impl Materials {
     pub(crate) fn shade(
         &mut self,
         material: MaterialId,
-        shading: Option<MaterialShading>,
+        shading: Option<Shaded>,
     ) -> Result<(), RenderError> {
         let oom = |_| RenderError::out_of_memory(size_of::<MaterialShading>());
         self.reshaded.try_reserve(1).map_err(oom)?;
@@ -418,9 +463,11 @@ impl Materials {
                 let shading = shadings.get(material);
                 let had = entry.parameters;
                 match (shading, had) {
-                    (Some(shading), Some(slot)) => cx.objects().write(slot, 0, &shading.bytes()),
+                    (Some(Shaded { shading, .. }), Some(slot)) => {
+                        cx.objects().write(slot, 0, &shading.bytes())
+                    }
                     (Some(_), None) if !insert => return true,
-                    (Some(shading), None) => {
+                    (Some(Shaded { shading, .. }), None) => {
                         let limits = *cx.device().limits();
                         match cx.objects().insert(&shading.bytes(), &limits) {
                             Ok(slot) => entry.parameters = Some(slot),
@@ -446,7 +493,7 @@ impl Materials {
                         values.write(entry.slot, 0, &bytes);
                     }
                 }
-                let kind = shading.map_or(0, |shading| shading.kind.order());
+                let kind = shading.map_or(0, |shaded| shaded.order);
                 let old = std::mem::replace(&mut entry.set, set);
                 if old != set {
                     sets.push((old, set));
@@ -638,12 +685,9 @@ impl Materials {
 }
 
 /// The shading of a material with whether its type has maps.
-fn typed<'a>(
-    kinds: &[bool],
-    shading: Option<&'a MaterialShading>,
-) -> Option<(&'a MaterialShading, bool)> {
-    let shading = shading?;
-    let at = (shading.kind.order() as usize).checked_sub(1)?;
+fn typed<'a>(kinds: &[bool], shaded: Option<&'a Shaded>) -> Option<(&'a MaterialShading, bool)> {
+    let Shaded { order, shading } = shaded?;
+    let at = (*order as usize).checked_sub(1)?;
     Some((shading, kinds.get(at).copied().unwrap_or(false)))
 }
 

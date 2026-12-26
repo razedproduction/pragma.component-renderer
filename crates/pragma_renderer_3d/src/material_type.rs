@@ -2,10 +2,14 @@
 
 use pragma_renderer_core::pragma_rhi::RenderPipeline;
 use pragma_renderer_core::{
-    InitContext, PipelineKey, PrepareContext, RenderError, ShaderPackage, TextureId,
+    InitContext, PipelineKey, PrepareContext, RenderError, ShaderCode, ShaderDiagnostic,
+    ShaderError, ShaderLibrary, ShaderPackage, TextureId, define_id,
 };
+use std::sync::Arc;
 
-use crate::pipelines::{Family, LAYOUTS, Pipelines, TypeKeys, TypePipelines, resolve};
+use crate::pipelines::{
+    Family, LAYOUTS, Pipelines, TypeKeys, TypePipelines, resolve, variant_defs,
+};
 
 /// A material type: a shader of one's own for meshes, with parameters of its own. It works with
 /// everything meshes do: batches, lights in clusters, the depth prepass, fades between levels of
@@ -59,14 +63,333 @@ impl MaterialType {
     }
 }
 
-/// A [`MaterialType`] of one [`Scene3d`](crate::Scene3d).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct MaterialTypeId(u32);
+define_id!(
+    /// A material type of one [`Scene3d`](crate::Scene3d): a [`MaterialType`] from before the renderer, or
+    /// one that a command added. It stays the same when the type gets another program; after its removal
+    /// it is stale and never names a later type.
+    MaterialTypeId,
+    "material type"
+);
 
-impl MaterialTypeId {
-    /// For batches and draws: 0 is the built-in type.
-    pub(crate) const fn order(self) -> u32 {
-        self.0
+/// The variants of a type's shader: with `FADE`, with `INPUTS`.
+pub(crate) const VARIANTS: [(bool, bool); 4] =
+    [(false, false), (true, false), (false, true), (true, true)];
+
+/// A variant of the shader of a material type, by the definitions that it is compiled with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MaterialVariant {
+    /// None.
+    Plain,
+    /// `FADE=true`, for objects between two levels of detail.
+    Fade,
+    /// `INPUTS=true`, for scenes with lighting inputs.
+    Inputs,
+    /// Both.
+    FadeInputs,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum Source {
+    /// As [`VARIANTS`].
+    Spirv([Option<ShaderCode>; 4]),
+    #[cfg(feature = "hot-reload")]
+    Slang(Arc<str>),
+}
+
+/// What a material type is made of while the program runs, for
+/// [`Scene3dCommands::add_material_type`](crate::Scene3dCommands::add_material_type) and
+/// [`replace_material_type`](crate::Scene3dCommands::replace_material_type). Cheap to clone.
+///
+/// ```
+/// use pragma_renderer_3d::{MaterialProgram, MaterialVariant, SCENE_DATA_VERSION, Scene3dCommands};
+/// use pragma_renderer_core::{IdSpace, SceneCommands, ShaderError};
+///
+/// /// The words of two files that `slangc` made.
+/// fn load(commands: &mut SceneCommands, plain: &[u32], fade: &[u32]) -> Result<(), ShaderError> {
+///     let program = MaterialProgram::from_spirv(
+///         "game::wax",
+///         SCENE_DATA_VERSION,
+///         &[(MaterialVariant::Plain, plain), (MaterialVariant::Fade, fade)],
+///     )?;
+///     let wax = commands.add_material_type(program.with_maps());
+///     # let _ = wax;
+///     Ok(())
+/// }
+///
+/// let mut commands = SceneCommands::new(&IdSpace::new());
+/// assert!(matches!(load(&mut commands, &[1], &[2]), Err(ShaderError::Rejected { .. })));
+/// ```
+#[derive(Debug, Clone)]
+pub struct MaterialProgram {
+    name: Arc<str>,
+    pub(crate) source: Source,
+    pub(crate) two_sided: bool,
+    pub(crate) maps: bool,
+}
+
+impl MaterialProgram {
+    /// The most bytes of Slang text.
+    pub const MAX_SOURCE: usize = 256 * 1024;
+
+    /// A program from SPIR-V: no compiler is needed. `name`, identifiers with `::` between them, is what
+    /// errors call it. `Plain` and `Fade` are required, the others for a scene
+    /// [with lighting inputs](crate::Scene3d::with_lighting_inputs). `scene_data_version` is the
+    /// [`SCENE_DATA_VERSION`](crate::SCENE_DATA_VERSION) of the renderer whose modules they were compiled
+    /// with: store it next to the files.
+    ///
+    /// The words may come from anywhere. The device validates them before it uses them, and what does
+    /// not fit is an error of the type. How they read their parameters is not checked.
+    ///
+    /// # Errors
+    ///
+    /// [`ShaderError::InvalidName`]; [`ShaderError::Rejected`] for another version and for what is no
+    /// SPIR-V or longer than 512 KiB; [`ShaderError::UnknownVariant`] for a missing one.
+    pub fn from_spirv(
+        name: &str,
+        scene_data_version: u32,
+        variants: &[(MaterialVariant, &[u32])],
+    ) -> Result<Self, ShaderError> {
+        check_name(name)?;
+        if scene_data_version != crate::SCENE_DATA_VERSION {
+            return Err(ShaderError::rejected(
+                name,
+                "compiled for another version of the scene data: compile it again",
+            ));
+        }
+        let mut code: [Option<ShaderCode>; 4] = Default::default();
+        for (variant, words) in variants {
+            let at = match variant {
+                MaterialVariant::Plain => 0,
+                MaterialVariant::Fade => 1,
+                MaterialVariant::Inputs => 2,
+                MaterialVariant::FadeInputs => 3,
+            };
+            if let Some(code) = code.get_mut(at) {
+                *code = Some(ShaderCode::new(name, words)?);
+            }
+        }
+        for (code, defs) in code.iter().zip(["", "FADE=true"]) {
+            if code.is_none() {
+                return Err(ShaderError::unknown_variant(name, defs));
+            }
+        }
+        Ok(Self::new(name, Source::Spirv(code)))
+    }
+
+    /// The program of a type in a package, for instance to go back to it.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::Shader`]: the package lacks the root or a variant, or it was compiled with
+    /// other sources of the renderer.
+    pub fn from_package(kind: &MaterialType) -> Result<Self, RenderError> {
+        let mut library = ShaderLibrary::new();
+        library.add_package(&crate::SHADERS)?;
+        library.add_package(kind.package)?;
+        let mut code: [Option<ShaderCode>; 4] = Default::default();
+        for (code, (fade, inputs)) in code.iter_mut().zip(VARIANTS) {
+            *code = match library.code(kind.root, variant_defs(fade, inputs)) {
+                Ok(code) => Some(code),
+                // Only scenes with lighting inputs need them.
+                Err(RenderError::Shader(ShaderError::UnknownVariant { .. })) if inputs => None,
+                Err(error) => return Err(error),
+            };
+        }
+        let mut program = Self::new(kind.root, Source::Spirv(code));
+        (program.two_sided, program.maps) = (kind.two_sided, kind.maps);
+        Ok(program)
+    }
+
+    /// A program from Slang text, which the scene compiles with its
+    /// [compiler](crate::Scene3d::with_shader_compiler) (cargo feature `hot-reload`). The text is what the
+    /// root of a [`MaterialType`] is, and may import every module of the renderer and of the packages that
+    /// it knows. Errors call its file `material/name.slang`, unless a `#line` in it says otherwise.
+    ///
+    /// # Errors
+    ///
+    /// [`ShaderError::InvalidName`]; [`ShaderError::Rejected`] for more than
+    /// [`MAX_SOURCE`](Self::MAX_SOURCE) bytes.
+    ///
+    /// ```
+    /// use pragma_renderer_3d::MaterialProgram;
+    ///
+    /// let program = MaterialProgram::from_slang("flat", r#"
+    /// import pragma.material;
+    /// struct Flat : IMaterialShader
+    /// {
+    ///     static float3 shade<let LIGHTS : bool>(ShadingPoint p)
+    ///     {
+    ///         return p.material.base_color.rgb * ambient_radiance(p.normal(), p.pixel);
+    ///     }
+    /// };
+    /// #define MATERIAL Flat
+    /// #include "pragma/material_entries.slang"
+    /// "#)?;
+    /// assert_eq!(program.name(), "flat");
+    /// # Ok::<(), pragma_renderer_core::ShaderError>(())
+    /// ```
+    #[cfg(feature = "hot-reload")]
+    pub fn from_slang(name: &str, source: &str) -> Result<Self, ShaderError> {
+        check_name(name)?;
+        if source.len() > Self::MAX_SOURCE {
+            return Err(ShaderError::rejected(name, "more than 256 KiB of source"));
+        }
+        Ok(Self::new(name, Source::Slang(source.into())))
+    }
+
+    fn new(name: &str, source: Source) -> Self {
+        Self {
+            name: name.into(),
+            source,
+            two_sided: false,
+            maps: false,
+        }
+    }
+
+    /// As [`MaterialType::with_maps`]: the shader defines `MATERIAL_MAPS` as 1.
+    #[must_use]
+    pub const fn with_maps(mut self) -> Self {
+        self.maps = true;
+        self
+    }
+
+    /// As [`MaterialType::with_two_sides`]: the shader defines `MATERIAL_TWO_SIDED` as 1.
+    #[must_use]
+    pub const fn with_two_sides(mut self) -> Self {
+        self.two_sided = true;
+        self
+    }
+
+    /// Its name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The module that the compiler gets.
+    #[cfg(feature = "hot-reload")]
+    pub(crate) fn root(&self) -> String {
+        format!("material::{}", self.name)
+    }
+
+    /// Whether a change of the shader library concerns it.
+    pub(crate) const fn uses_library(&self) -> bool {
+        // The depth and debug passes of two-sided types have shaders from there.
+        match &self.source {
+            Source::Spirv(_) => self.two_sided,
+            #[cfg(feature = "hot-reload")]
+            Source::Slang(_) => true,
+        }
+    }
+}
+
+/// Why a program of a material type cannot be used.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct MaterialTypeError {
+    /// [`MaterialProgram::name`].
+    pub name: String,
+    /// The program: how many the type had before it.
+    pub revision: u32,
+    /// What is wrong. [`RenderError::Shader`] with [`ShaderError::Compile`] for errors in Slang text.
+    pub error: RenderError,
+}
+
+impl MaterialTypeError {
+    /// The compiler's messages with file, line and column; none for an error of another kind.
+    #[must_use]
+    pub fn messages(&self) -> &[ShaderDiagnostic] {
+        match &self.error {
+            RenderError::Shader(ShaderError::Compile { messages, .. }) => messages,
+            _ => &[],
+        }
+    }
+}
+
+impl std::fmt::Display for MaterialTypeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { name, revision, .. } = self;
+        write!(
+            f,
+            "material type `{name}`, program {revision}: {}",
+            self.error
+        )
+    }
+}
+
+impl std::error::Error for MaterialTypeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+/// What became of a material type. Programs are counted: the one that it was added with is 0, that of
+/// the first replacement 1.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct MaterialTypeState {
+    /// The newest program.
+    pub newest: u32,
+    /// The program that draws; `None` while the materials are drawn as built in. A type from before the
+    /// renderer counts as drawn before its pipelines are prewarmed.
+    pub drawn: Option<u32>,
+    /// Whether the newest program is on its way.
+    pub compiling: bool,
+    /// Whether the program that draws waits for pipelines: on a new device, and for a kind of mesh or a
+    /// pass that was not in use before. What needs them is drawn as built in until then.
+    pub waiting: bool,
+    /// The pipelines that the program that draws has or waits for; 0 for a type from before the renderer.
+    pub pipelines: usize,
+    /// The last error, until the next replacement.
+    pub error: Option<Arc<MaterialTypeError>>,
+}
+
+/// The material types of the scene as of the last frame:
+/// [`Renderer::frame_data`](pragma_renderer_core::Renderer::frame_data).
+///
+/// ```
+/// use pragma_renderer_3d::{MaterialTypeId, MaterialTypeStates};
+/// use pragma_renderer_core::Renderer;
+///
+/// /// What an editor shows at the lines of a shader.
+/// fn show(renderer: &Renderer, id: MaterialTypeId) {
+///     let states = renderer.frame_data::<MaterialTypeStates>();
+///     if let Some(error) = states.and_then(|s| s.get(id)).and_then(|s| s.error.as_ref()) {
+///         for message in error.messages() {
+///             println!("{} line {}: {}", message.file, message.line, message.message);
+///         }
+///     }
+/// }
+/// ```
+#[derive(Debug, Default)]
+pub struct MaterialTypeStates(pub(crate) Vec<(MaterialTypeId, MaterialTypeState)>);
+
+impl MaterialTypeStates {
+    /// The state of a type; `None` if the scene does not have it.
+    #[must_use]
+    pub fn get(&self, id: MaterialTypeId) -> Option<&MaterialTypeState> {
+        self.iter()
+            .find(|(of, _)| *of == id)
+            .map(|(_, state)| state)
+    }
+
+    /// All types.
+    pub fn iter(&self) -> impl Iterator<Item = (MaterialTypeId, &MaterialTypeState)> {
+        self.0.iter().map(|(id, state)| (*id, state))
+    }
+}
+
+/// Whether errors and files can have `name`.
+fn check_name(name: &str) -> Result<(), ShaderError> {
+    let identifier = |part: &str| {
+        part.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
+            && part.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+    };
+    if name.len() <= 64 && name.split("::").all(identifier) {
+        Ok(())
+    } else {
+        Err(ShaderError::InvalidName(name.to_owned()))
     }
 }
 
@@ -104,15 +427,6 @@ impl MaterialShading {
         }
         bytes
     }
-}
-
-#[derive(Debug)]
-struct Entry {
-    kind: MaterialType,
-    /// Why it cannot be used.
-    keys: Result<TypeKeys, RenderError>,
-    /// The vertex layouts that batches have.
-    used: Family<bool>,
 }
 
 /// The built-in pipelines for materials with maps (DECISIONS.md #116): made when they are needed.
@@ -169,74 +483,5 @@ impl MapPipelines {
         }
         *passes = resolve(keys, &self.used, cx, stand_in);
         Ok(())
-    }
-}
-
-/// The types of a scene.
-#[derive(Debug, Default)]
-pub(crate) struct MaterialTypes(Vec<Entry>);
-
-impl MaterialTypes {
-    pub(crate) fn add(&mut self, kind: MaterialType) -> MaterialTypeId {
-        self.0.push(Entry {
-            kind,
-            keys: Err(RenderError::invalid("material type", "not initialized")),
-            used: Family::default(),
-        });
-        MaterialTypeId(u32::try_from(self.0.len()).unwrap_or(u32::MAX))
-    }
-
-    pub(crate) const fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// Whether the scene has `id`.
-    pub(crate) fn contains(&self, id: MaterialTypeId) -> bool {
-        id.0 != 0 && (id.0 as usize) <= self.0.len()
-    }
-
-    /// Registers the pipelines. A type that has none is drawn as the built-in one, and the frames say
-    /// why: the scene goes on without it.
-    pub(crate) fn init(&mut self, cx: &mut InitContext<'_>, pipelines: &Pipelines) {
-        for entry in &mut self.0 {
-            let kind = entry.kind;
-            entry.keys = cx
-                .shaders()
-                .add_package(kind.package)
-                .map_err(RenderError::from)
-                .and_then(|()| pipelines.register(cx, &kind));
-        }
-    }
-
-    /// Takes over which vertex layouts are drawn with which type: the type's number, compact, skinned.
-    pub(crate) fn use_for(&mut self, batches: impl Iterator<Item = (u32, bool, bool)>) {
-        for entry in &mut self.0 {
-            entry.used = Family::default();
-        }
-        for (kind, compact, skinned) in batches {
-            let at = (kind as usize).checked_sub(1);
-            if let Some(entry) = at.and_then(|at| self.0.get_mut(at)) {
-                *entry.used.pick_mut(compact, skinned) = true;
-            }
-        }
-    }
-
-    /// The pipelines of this frame, by the type's number less one.
-    pub(crate) fn resolve(
-        &self,
-        cx: &mut PrepareContext<'_>,
-        stand_in: RenderPipeline,
-        out: &mut Vec<TypePipelines>,
-    ) {
-        out.clear();
-        for entry in &self.0 {
-            out.push(match &entry.keys {
-                Ok(keys) => resolve(keys, &entry.used, cx, stand_in),
-                Err(error) => {
-                    cx.skipped("material type", 1, error.clone());
-                    TypePipelines::default()
-                }
-            });
-        }
     }
 }

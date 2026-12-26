@@ -1,0 +1,440 @@
+{
+  "compiler": {
+    "name": "slangc",
+    "version": "2026.24.2"
+  },
+  "arguments": [
+    "-target",
+    "spirv",
+    "-profile",
+    "spirv_1_5",
+    "-fvk-use-entrypoint-name",
+    "-warnings-as-errors",
+    "all"
+  ],
+  "modules": [
+    {
+      "name": "pragma::draw3d",
+      "sha256": "148bd9c21d0442bfb1864f31f34a0a787a1e4d7631357dce306c1f8fd474b1d5"
+    },
+    {
+      "name": "pragma::lights",
+      "sha256": "f92c97bcf058e5e0a5a6c21790bd995304374bf4ab349648c014c08cb2e2dff1"
+    },
+    {
+      "name": "pragma::maps",
+      "sha256": "0fbf7f8e8f2c618e4cb1e7f0ace360d286473069e7a793f54ca0730f8d68c10f"
+    },
+    {
+      "name": "pragma::material",
+      "sha256": "073cb3a9900dc6c50c63b0ad5e7cfca596b6cc1f4becee530d117978480f58be"
+    },
+    {
+      "name": "pragma::material_entries",
+      "sha256": "bcd8093358b9d931e698be6cc4326e8acaca37d57a59835790c690ce1d87f774"
+    },
+    {
+      "name": "pragma::materials",
+      "sha256": "a94eae7cb734a4dfb24ab38d914e37af452ea824e4d9253dff1cd39b42e5aef8"
+    },
+    {
+      "name": "pragma::scene3d",
+      "sha256": "7917085bdd93aff79d93d395913cb8119642f82e791ee4a1ffe84dbb52b8cdcd"
+    },
+    {
+      "name": "pragma::shading",
+      "sha256": "1b0f067ad7e85b07b16b4485d58999edd9388b8ff5371e05901131cfc86ef696"
+    },
+    {
+      "name": "pragma::view",
+      "sha256": "eb9c9273a39be379b7d41f9e33530dba29ccf06e512b45cb678937d640796b3f"
+    },
+    {
+      "name": "soft::leaf",
+      "path": "soft/leaf.slang",
+      "sha256": "e2ec69d93abae6e4f8f52cbe284f2b4e266a935dad34f95de4b117f23c12edf4"
+    },
+    {
+      "name": "soft::scatter",
+      "path": "soft/scatter.slang",
+      "sha256": "c15136755c291d9a58555217310571330d5d623cd864e37c33ee3adf7e4dc6f4"
+    },
+    {
+      "name": "soft::solid",
+      "path": "soft/solid.slang",
+      "sha256": "21924db60e13a484a561a012f92fe9a1c5cdde35b31cc6b373a81db9cd7cdb95"
+    },
+    {
+      "name": "soft::thickness",
+      "path": "soft/thickness.slang",
+      "sha256": "632efcb272a303d185bfbadaff3f0da4fc3969e46f558a23be8dd8b39d9d3d3b"
+    }
+  ],
+  "variants": [
+    {
+      "root": "soft::leaf",
+      "defs": {},
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "soft::leaf",
+        "soft::scatter"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/soft.leaf.spv",
+      "sha256": "6dfd7aee561a07c3ff079103398fbdf1e3f1cf7ece8589dd94120c90ccf241c8"
+    },
+    {
+      "root": "soft::solid",
+      "defs": {},
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "soft::scatter",
+        "soft::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/soft.solid.spv",
+      "sha256": "56d630205d19ad9e52155e74b42fbb4dd05ab53dff5835e271623f23d9020053"
+    },
+    {
+      "root": "soft::thickness",
+      "defs": {},
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "soft::thickness"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/soft.thickness.spv",
+      "sha256": "d84682a55c04c34c6727701a37e5831ea42e517d29096aa8a02f8e0102b121f9"
+    },
+    {
+      "root": "soft::solid",
+      "defs": {
+        "FADE": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "soft::scatter",
+        "soft::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/soft.solid-FADE_1.spv",
+      "sha256": "df9c468886bac73dd5ae432763a2ffde376a248267598c51102774f972c64d75"
+    },
+    {
+      "root": "soft::solid",
+      "defs": {
+        "INPUTS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "soft::scatter",
+        "soft::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/soft.solid-INPUTS_1.spv",
+      "sha256": "dc320313475a5fca2f9c0491e74e0ffd1ee2ee923b6d2f39e8fc4aaae18d10bd"
+    },
+    {
+      "root": "soft::solid",
+      "defs": {
+        "FADE": true,
+        "INPUTS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "soft::scatter",
+        "soft::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/soft.solid-FADE_1-INPUTS_1.spv",
+      "sha256": "16d7c0dc6b522803474c1969bb8cc30b9bd01aa098e545b7043e2e81e30e4d81"
+    },
+    {
+      "root": "soft::leaf",
+      "defs": {
+        "FADE": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "soft::leaf",
+        "soft::scatter"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/soft.leaf-FADE_1.spv",
+      "sha256": "88cc241cb952e3deafcc8d31b2851e87e4b82833ddc240493e40c2d25d24c7e4"
+    },
+    {
+      "root": "soft::leaf",
+      "defs": {
+        "INPUTS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "soft::leaf",
+        "soft::scatter"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/soft.leaf-INPUTS_1.spv",
+      "sha256": "dc7bb5ff6608eeeeb960d3af211be97dabbb989b78f28b6ed380c1acd8a9c059"
+    },
+    {
+      "root": "soft::leaf",
+      "defs": {
+        "FADE": true,
+        "INPUTS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "soft::leaf",
+        "soft::scatter"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/soft.leaf-FADE_1-INPUTS_1.spv",
+      "sha256": "9a95ba41dbef492f50e20d679020e589d8d989b98e59658d1c731b1422ad11c3"
+    },
+    {
+      "root": "soft::thickness",
+      "defs": {
+        "FADE": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "soft::thickness"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/soft.thickness-FADE_1.spv",
+      "sha256": "e3a145adc91b3e72764063f502340d61e0c96d0931516257e11c0a3715f40b96"
+    },
+    {
+      "root": "soft::thickness",
+      "defs": {
+        "INPUTS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "soft::thickness"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/soft.thickness-INPUTS_1.spv",
+      "sha256": "d84682a55c04c34c6727701a37e5831ea42e517d29096aa8a02f8e0102b121f9"
+    },
+    {
+      "root": "soft::thickness",
+      "defs": {
+        "FADE": true,
+        "INPUTS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "soft::thickness"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/soft.thickness-FADE_1-INPUTS_1.spv",
+      "sha256": "e3a145adc91b3e72764063f502340d61e0c96d0931516257e11c0a3715f40b96"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 //! The 3D scene's objects and the commands that change them (DECISIONS.md #11, #29).
 
-use crate::material_type::MaterialShading;
+use crate::material_type::{MaterialProgram, MaterialShading, MaterialTypeId};
 use pragma_math::{Affine3, DAabb, DVec3, Mat4, Quat, Rect, Vec3, scalar};
 use pragma_renderer_core::{
     AssetError, GpuMesh, LargeTransform, LinearRgba, MaterialId, MeshData, MeshId, RenderLayers,
@@ -646,6 +646,19 @@ pub enum Command3d {
     MaterialShading(MaterialId, Option<MaterialShading>),
 }
 
+/// A change of the material types while the program runs (DECISIONS.md #122), before all of
+/// [`Command3d`] of the frame.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum MaterialTypeCommand {
+    /// Adds a type.
+    Add(MaterialTypeId, MaterialProgram),
+    /// Gives a type a new program.
+    Replace(MaterialTypeId, MaterialProgram),
+    /// Removes a type.
+    Remove(MaterialTypeId),
+}
+
 // Keep matrix data in a contiguous queue. Ordinary scene commands stay small.
 pub(crate) enum PaletteCommand {
     Begin(MeshInstanceId, usize),
@@ -727,6 +740,19 @@ pub trait Scene3dCommands {
     /// nothing, and the report has a [`StaleId`](pragma_renderer_core::RenderWarning::StaleId). New
     /// parameters of the same type cost no more than their upload.
     fn set_material_shading(&mut self, material: MaterialId, shading: Option<MaterialShading>);
+    /// Adds a material type while the program runs. The scene needs threads to compile on:
+    /// [`Scene3d::with_executor`](crate::Scene3d::with_executor). Materials may get it at once; until its
+    /// pipelines are there they are drawn as built in. What became of it is in
+    /// [`MaterialTypeStates`](crate::MaterialTypeStates). There is room for 256 types in all.
+    #[must_use = "the id is the only way to use, change or remove the type"]
+    fn add_material_type(&mut self, program: MaterialProgram) -> MaterialTypeId;
+    /// Gives a type a new program, also one that was there before the renderer. The old one draws until
+    /// every pipeline of the new one is ready, and stays if one fails. Of several replacements the last
+    /// one counts: those on their way are dropped. Materials keep their parameters and textures.
+    fn replace_material_type(&mut self, id: MaterialTypeId, program: MaterialProgram);
+    /// Removes a type, also one that was there before the renderer. Its materials are drawn as built in
+    /// from this frame on, with a warning, and forget its parameters. The id is stale afterwards.
+    fn remove_material_type(&mut self, id: MaterialTypeId);
 }
 
 impl Scene3dCommands for SceneCommands {
@@ -800,5 +826,19 @@ impl Scene3dCommands for SceneCommands {
 
     fn set_material_shading(&mut self, material: MaterialId, shading: Option<MaterialShading>) {
         self.push(Command3d::MaterialShading(material, shading));
+    }
+
+    fn add_material_type(&mut self, program: MaterialProgram) -> MaterialTypeId {
+        let id = self.reserve();
+        self.push(MaterialTypeCommand::Add(id, program));
+        id
+    }
+
+    fn replace_material_type(&mut self, id: MaterialTypeId, program: MaterialProgram) {
+        self.push(MaterialTypeCommand::Replace(id, program));
+    }
+
+    fn remove_material_type(&mut self, id: MaterialTypeId) {
+        self.push(MaterialTypeCommand::Remove(id));
     }
 }

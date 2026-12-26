@@ -21,6 +21,7 @@ use pragma_renderer::pragma_rhi::Adapter;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use sdf_geometry::{SdfGeometry, SdfKind, SdfShape};
+use soft_materials::{Soft, SoftTypes};
 use toon_material::{Toon, ToonTypes};
 
 /// Which GPU: `--adapter` and the settings, as in the renderer's examples.
@@ -47,6 +48,8 @@ pub struct Content {
     /// With `toon`: the banner is thin cloth with threads in its normal map, and patches of another
     /// thickness that let light through.
     pub cloth: bool,
+    /// The materials that are a cartoon with `toon` are wax and skin.
+    pub soft: bool,
     /// Two shapes from distance functions.
     pub sdf: bool,
     /// Light bounces off two colored walls. They stand there without it as well.
@@ -85,6 +88,10 @@ impl Content {
                 cloth: true,
                 ..plain
             },
+            "soft" => Self {
+                soft: true,
+                ..plain
+            },
             "sdf" => Self { sdf: true, ..plain },
             "bounce" => Self {
                 bounce: true,
@@ -104,10 +111,11 @@ impl Content {
 }
 
 /// The names of the pictures.
-pub const PICTURES: [&str; 7] = [
+pub const PICTURES: [&str; 8] = [
     "plain",
     "toon",
     "cloth",
+    "soft",
     "sdf",
     "bounce",
     "all",
@@ -147,11 +155,23 @@ pub struct Gallery {
     pub input: FrameInput,
 }
 
+/// The material types of the samples that a scene has.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Types {
+    /// Of `toon_material`.
+    pub toon: Option<ToonTypes>,
+    /// Of `soft_materials`.
+    pub soft: Option<SoftTypes>,
+}
+
 /// The features for `content`, in their order, and the types of materials.
 #[must_use]
-pub fn features(content: Content) -> (Vec<Box<dyn RenderFeature>>, Option<ToonTypes>) {
+pub fn features(content: Content) -> (Vec<Box<dyn RenderFeature>>, Types) {
     let mut scene = Scene3d::new();
-    let types = (content.toon || content.idle).then(|| ToonTypes::add_to(&mut scene));
+    let types = Types {
+        toon: (content.toon || content.idle).then(|| ToonTypes::add_to(&mut scene)),
+        soft: content.soft.then(|| SoftTypes::add_to(&mut scene)),
+    };
     if content.bounce || content.inputs {
         scene = scene.with_lighting_inputs();
     }
@@ -205,7 +225,7 @@ impl Gallery {
     /// Any of the renderer.
     pub fn with(
         mut renderer: Renderer,
-        types: Option<ToonTypes>,
+        mut types: Types,
         (width, height): (u32, u32),
         content: Content,
     ) -> Res<Self> {
@@ -215,7 +235,8 @@ impl Gallery {
             ..SurfaceDesc::default()
         })?;
         let mut commands = renderer.commands();
-        let front = scene(&mut commands, content, types.filter(|_| content.toon))?;
+        types.toon = types.toon.filter(|_| content.toon);
+        let front = scene(&mut commands, content, types)?;
         let view = Camera {
             position: DVec3::new(0.4, 3.4, 9.5),
             rotation: Quat::from_rotation_x(-0.2),
@@ -419,7 +440,7 @@ fn skinned(data: MeshData) -> Res<MeshData> {
 fn scene(
     commands: &mut SceneCommands,
     content: Content,
-    toon: Option<ToonTypes>,
+    Types { toon, soft }: Types,
 ) -> Res<[MeshInstanceId; 3]> {
     let skin = |mesh| {
         if content.skinned {
@@ -475,6 +496,11 @@ fn scene(
     let textured = material([1.0; 3], 0.0, 0.5, Some(squares));
     let banner = material([0.85, 0.75, 0.2], 0.0, 0.8, None);
     let walls = WALLS.map(|(_, rgb)| material(rgb, 0.0, 0.9, None));
+    if let Some(types) = soft {
+        for (material, look) in [(rough, Soft::SKIN), (textured, Soft::WAX)] {
+            commands.set_material_shading(material, Some(look.shading(types.solid)));
+        }
+    }
     if let Some(types) = toon {
         let look = Toon::default();
         for material in [rough, textured] {

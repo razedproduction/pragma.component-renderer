@@ -32,6 +32,7 @@ const SIZE: (u32, u32) = (480, 270);
 const PLAIN: Content = Content {
     toon: false,
     cloth: false,
+    soft: false,
     sdf: false,
     bounce: false,
     night: false,
@@ -592,7 +593,9 @@ fn a_failing_extension_is_left_out() {
                 toon: toon.is_some(),
                 ..PLAIN
             };
-            let mut broken = Gallery::with(renderer, toon, SIZE, content).unwrap();
+            let mut broken =
+                Gallery::with(renderer, gallery::Types { toon, soft: None }, SIZE, content)
+                    .unwrap();
             let (mut warnings, mut left_out) = (Vec::new(), false);
             for _ in 0..4 {
                 // The frame in which recording fails is lost.
@@ -679,7 +682,8 @@ fn each_lighting_input_does_what_it_says() {
             ];
             let renderer =
                 Renderer::new(adapter, &RendererDescriptor::default(), features).unwrap();
-            let mut gallery = Gallery::with(renderer, None, SIZE, PLAIN).unwrap();
+            let mut gallery =
+                Gallery::with(renderer, gallery::Types::default(), SIZE, PLAIN).unwrap();
             gallery.compile().unwrap();
             let picture = gallery.picture(&pool, 2).unwrap();
             clean(&gallery.frame(&pool).unwrap());
