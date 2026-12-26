@@ -3913,6 +3913,21 @@ places and crowds better. A later part may move something to the next one, but n
 
 #### M5a implementation review — 2026-12-26
 
+**Accepted** by the coordinator at `3a90812` on the GTX 650 under Windows, at 1920 by 1080, without a defect; [PR 29](https://github.com/razedproduction/pragma.component-renderer/pull/29) is open. 582 earlier files are equal to those of
+M4c (`e5c3a6f`), and no pick is lost. 540 tests and 24 of the samples passed, 0 failed, 7 ignored. Without shadows the times of GPU and CPU and the start are equal within the spread. The window: all steps with `--frames 900`, twice, four lost devices each.
+Synchronization validation is silent. What shadows cost there, medians of the whole frame:
+
+| Scene, lights with a shadow | GPU none, ms | GPU all, ms | GPU still, ms | CPU none / all, ms |
+|---|---|---|---|---|
+| `lamps`, 14 | 4.95 | 9.77 | 9.77 | 0.59 / 0.95 |
+| `parade`, the sun | 7.01 | 13.73 | 13.73 | 0.78 / 0.83 |
+| `statues`, 11 | 18.18 | 38.40 | 38.39 | 0.63 / 0.89 |
+| `court`, 11, things move | 18.18 | 50.37 | 41.16 | 0.69 / 2.58 |
+| `relief`, 8 | 20.49 | 55.00 | 55.00 | 0.33 / 0.47 |
+
+Nearly all of it is reading the maps, not drawing them: where nothing moves no tile is drawn. In `Low`, with one comparison instead of four, `relief` still goes from 18.9 to 49.5 ms, so the filter is not what costs. M5c looks at it first.
+Not checked: the window by hand. `pass_images` draws the new scenes at 960 by 540 whatever `--size` says.
+
 **What was built.** Decisions #169 to #171. `MaterialDesc::alpha` with holes and transparency for the built-in material, maps and all types; one atlas with the shadows of the sun, of spot and of point lights, a budget for it, and a
 cache of what stands still; two debug views. The shaders without them are the same byte for byte as before.
 
@@ -4065,6 +4080,20 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 - [x] Debug views of albedo, roughness, metallic and mip level, from M3 (DECISIONS #36, #142)
 
 #### M5b implementation review — 2026-12-26
+
+**Accepted** by the coordinator at `eeb0a1c` on the GTX 650 under Windows, at 1920 by 1080, without a defect; [PR 30](https://github.com/razedproduction/pragma.component-renderer/pull/30) is open. 608 earlier files are equal to those of
+M5a (`3a90812`), and no pick is lost. 553 tests and 24 of the samples passed, 0 failed, 7 ignored. With nothing new on, the times of GPU and CPU are equal within the spread, with and without shadows. The window: all steps with `--frames 1000`, twice,
+five lost devices each. Synchronization validation is silent. GPU for the whole frame, medians in ms:
+
+| Scene | none | image around | occlusion low / medium / high | both | both, tier `Low` | both and shadows |
+|---|---|---|---|---|---|---|
+| `still` | 2.02 | 3.64 | 5.30 / 5.30 / 5.30 | 6.57 | 6.23 | 8.29 |
+| `lamps` | 4.95 | 7.00 | 10.14 / 11.08 / 13.24 | 13.02 | 11.28 | 16.30 |
+| `parade` | 7.01 | 10.75 | 16.00 / 17.06 / 19.47 | 19.43 | 17.49 | 22.78 |
+| `statues` | 18.19 | 24.66 | 27.18 / 29.08 / 33.13 | 35.67 | 30.98 | 50.90 |
+| `relief` | 20.48 | 31.51 | 29.80 / 31.55 / 35.51 | 41.97 | 36.57 | 67.49 |
+
+Not checked: the window by hand.
 
 **What was built.** Decisions #172 to #175. Reflections and diffuse light of the sky or of an image, made on the GPU when they change; a color of the ground that sends light up; ambient occlusion as a feature of its own, with
 normals from the prepass; four debug views. All of it is off until a program asks. The shaders without it are the same byte for byte as before.
