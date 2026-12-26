@@ -3920,7 +3920,7 @@ cache of what stands still; two debug views. The shaders without them are the sa
 - `tests/shadows.rs`: for the sun, a spot, a wide spot and a point light, each also with the scene 3,000 km from the origin, the test follows a ray from every third pixel to the light, and the picture has light where the ray arrives and
   none where it does not, but for the texels along an edge. Also: a flat view; who casts and who receives; every kind of material, with holes, maps, two sides, types and levels of detail; the same picture with the cache and without
   it, while things move, stop, and break the promise not to; the same frames for one and three workers and after a lost device; a frame that failed is made up for; never more tiles than the budget, and none waits
-  forever; lights that change places fade; a moving spatial frame; nothing without a light that asks; settings that make no sense.
+  forever; without memory for the cache the same draws as without a cache; a skinned mesh whose pose alone changes, still or not; holes that change by values or by texture, and other materials that change without a tile drawn; lights that change places fade; a moving spatial frame; nothing without a light that asks; settings that make no sense.
 - `tests/alpha.rs`: glass that shines and glass that is lit, by the formula of blending; the order from both sides; holes in color, depth and object ids; a material whose mode changes; a type without the variant; workers and a lost device.
 - As before without the new features: 301 files of `pass_images`, and every line of `picks.txt`, which has new lines, are the same byte for byte as at `e5c3a6f` on lavapipe. 13 new pictures `alpha*` and `shadows*`; the same with a depth
   prepass, without one, and with the least limits that shadows need.
@@ -3957,6 +3957,8 @@ With `--shadows`: `all` draws whatever changed, `still` has the cache as well. T
 **Found on the way.**
 - What was behind the far end of a cascade but near its middle was in shadow. The rays found it: 25,000 wrong pixels in one picture.
 - After a lost device tiles get other places than before, because one that has a place keeps it. Pictures then differ in single pixels along edges, by up to 87 of 255. The test of the samples now starts all its runs from a lost device.
+- In the review by the coordinator: without memory for the cache, still things lost their shadow from the next frame on. Now the refusal is remembered. The test, on the null device with little memory, showed one more: a refusal while a replaced atlas still had its memory was for good.
+- A material with holes whose base texture was replaced, or came later, kept its old shadow until something else moved. And a change of any material drew all tiles with holes again; now only the tiles with that material.
 - The view of the atlas read exactly between two texels in one row, and lavapipe on Windows rounded the other way.
 
 **Gaps.**
@@ -3967,7 +3969,7 @@ With `--shadows`: `all` draws whatever changed, `still` has the cache as well. T
 - The first shadow, hole or glass of a program waits for its pipelines, as the first lamp of 2D does.
 - Things that ride on a moving spatial frame are drawn again in each frame, still or not, and so is a lamp on one.
 - Spot lights wider than 114 degrees across cost as much as point lights.
-- The cache doubles the memory of the atlas, 64 MB each at 4096. On a device without that room shadows are off, with a warning. Devices with less than 12 textures or 9 bindings for a shader have none either, like lighting inputs.
+- The cache doubles the memory of the atlas, 64 MB each at 4096. Without room for the cache all tiles are drawn whole; without room for the atlas shadows are off; both with a warning in each frame. A device that refuses is asked again after another atlas size, a lost device or turning shadows off, and once when a replaced atlas has given its memory back. Devices with less than 12 textures or 9 bindings for a shader have none either, like lighting inputs.
 - CI takes longer: `Native Vulkan (validated)` 16 min instead of 11. A part of it is the machine: `views_pick`, which did not change, took 43 s instead of 31. The rest is tests and the 13 new pictures, which are drawn four times. Proposal: leave out those by night in two of the four, if it is in the way.
 - Glass casts no shadow; the pattern of points is decided for M5d. Two-sided glass shows its back. It does not read the lighting inputs, which know one surface for each pixel. Alpha to coverage would smooth the edges of leaves with four samples.
 - `pragma_rhi`, nice to have and not worked around: depth clamp, so that casters far in front of a cascade cost no depth range; a copy of a part of a depth texture, for the cache; alpha to coverage; a depth attachment for reading alone.

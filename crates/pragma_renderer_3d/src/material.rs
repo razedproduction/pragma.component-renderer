@@ -267,6 +267,10 @@ pub(crate) struct Materials {
     kinds: Vec<bool>,
     /// The revisions of materials and textures that were taken over.
     seen: (u64, u64),
+    /// How often the holes of any material may have become others, and that count for each when its own did,
+    /// by its slot.
+    holes: u64,
+    holes_of: Vec<u64>,
     /// A set may need another bind group.
     pending: bool,
     /// The materials with a type of their own, whether an object uses them or not.
@@ -374,6 +378,7 @@ impl Materials {
             }
         };
         self.join(set);
+        self.renew_holes(slot)?;
         self.entries.insert(
             material,
             Entry {
@@ -387,6 +392,25 @@ impl Materials {
             },
         );
         Ok(slot)
+    }
+
+    fn renew_holes(&mut self, slot: u32) -> Result<(), RenderError> {
+        renew(&mut self.holes, &mut self.holes_of, slot)
+    }
+
+    /// The index of a held material for the shader.
+    pub(crate) fn slot(&self, material: MaterialId) -> Option<u32> {
+        self.entries.get(&material).map(|entry| entry.slot)
+    }
+
+    /// Changes when the holes of any material may be others.
+    pub(crate) const fn holes(&self) -> u64 {
+        self.holes
+    }
+
+    /// Changes when the holes of the material with this index may be others.
+    pub(crate) fn holes_of(&self, slot: u32) -> u64 {
+        self.holes_of.get(slot as usize).copied().unwrap_or(0)
     }
 
     /// Ends one [`hold`](Self::hold).
@@ -588,6 +612,7 @@ impl Materials {
         self.shadings
             .retain(|&id, _| cx.assets().material(id).is_some());
         let mut sets = Vec::new();
+        let (holes, holes_of) = (&mut self.holes, &mut self.holes_of);
         for (&id, entry) in &mut self.entries {
             // The slot of a removed one keeps its values until the last user is gone.
             let Some(asset) = cx.assets().material(id) else {
@@ -605,6 +630,9 @@ impl Materials {
             }
             let cut = Cut::of(&asset.desc);
             let other = std::mem::replace(&mut entry.cut, cut) != cut;
+            if cut == Cut::Mask {
+                renew(holes, holes_of, entry.slot)?;
+            }
             if set != entry.set {
                 sets.push((std::mem::replace(&mut entry.set, set), set));
                 moved.push(id);
@@ -647,6 +675,11 @@ impl Materials {
                 let group = group(cx.device(), layouts.plain, synced.buffer, sampler, &views)?;
                 if let Some((old, _)) = set.plain.replace((group, base.revision)) {
                     let _ = cx.device().destroy_bind_group(old);
+                }
+                // The holes are in this texture.
+                let holed = self.entries.values();
+                for entry in holed.filter(|entry| entry.cut == Cut::Mask && entry.set == *key) {
+                    renew(&mut self.holes, &mut self.holes_of, entry.slot)?;
                 }
                 regrouped = true;
             }
@@ -775,6 +808,22 @@ fn group(
         entries,
     };
     Ok(device.create_bind_group(layout, &desc)?)
+}
+
+/// Counts a change of the holes of the material in `slot`.
+fn renew(holes: &mut u64, of: &mut Vec<u64>, slot: u32) -> Result<(), RenderError> {
+    let at = slot as usize;
+    if of.len() <= at {
+        let missing = at.saturating_add(1).saturating_sub(of.len());
+        of.try_reserve(missing)
+            .map_err(|_| RenderError::out_of_memory(missing.saturating_mul(8)))?;
+        of.resize(at.saturating_add(1), 0);
+    }
+    *holes = holes.wrapping_add(1);
+    if let Some(of) = of.get_mut(at) {
+        *of = *holes;
+    }
+    Ok(())
 }
 
 /// The bytes of `MaterialData` in `pragma::materials`, with the slot of the parameters of a type, and

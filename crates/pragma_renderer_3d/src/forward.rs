@@ -593,8 +593,11 @@ impl Scene3d {
             visible.renew(listed.slot);
         }
         let put = visible.put(cx, id, listed.cell, &item);
-        let casts = key.casts();
-        visible.set_casts(listed.slot, casts.is_some());
+        let holed = (key.cut == Cut::Mask)
+            .then_some(entry.material)
+            .flatten()
+            .and_then(|material| self.materials.slot(material));
+        visible.set_casts(listed.slot, key.casts().is_some(), holed);
         if let Err(error) = put {
             entry.state = State::Refused;
             self.draws.refusal.get_or_insert(error);
@@ -1318,7 +1321,7 @@ impl Scene3d {
                 cx,
                 &mut self.lights,
                 &pipelines,
-                visible,
+                (visible, &self.materials),
                 &frame.batches,
                 show != 0,
                 &mut frame.shadows,

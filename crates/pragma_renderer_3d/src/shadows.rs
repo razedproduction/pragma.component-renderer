@@ -21,7 +21,7 @@ use crate::data::{SceneData, SceneLayouts};
 use crate::inputs::{ShadowAtlas, ShadowBindings};
 use crate::lights::{Lamp, Lights};
 use crate::lod::LodSettings;
-use crate::material::Cut;
+use crate::material::{Cut, Materials};
 use crate::pipelines::{LAYOUTS, Pipelines, depth_state};
 use crate::scene::{CameraId, DirectionalLight, LightId};
 use crate::shadow_fit::{Fit, MIN_TILE, Place, Squares, sphere, splits};
@@ -199,7 +199,8 @@ struct Tile {
 struct Sources {
     list: (u64, u64),
     poses: u64,
-    materials: u64,
+    /// Of all materials: which one it was is in the content.
+    holes: u64,
 }
 
 /// The shadow of a lamp, or a cascade.
@@ -419,7 +420,13 @@ pub(crate) struct Shadows {
     on_device: Option<OnDevice>,
     /// The device had no room for an atlas of this size.
     refused: Option<(u32, RenderError)>,
+    /// It had none for a cache beside this atlas. Everything is drawn anew then, until there is another
+    /// atlas.
+    no_cache: Option<RenderError>,
     keys: [Option<PipelineKey>; PIPELINES],
+    /// The device refused while it still had what was replaced: so many frames after that is gone it is asked
+    /// once more. 0: its answer stands.
+    crowded: u32,
     /// What was replaced, until the graph forgets it.
     old: Vec<(Texture, TextureView)>,
     squares: Squares,
@@ -445,6 +452,8 @@ impl Shadows {
     pub(crate) fn reset(&mut self) {
         self.on_device = None;
         self.refused = None;
+        self.no_cache = None;
+        self.crowded = 0;
         self.keys = [None; PIPELINES];
         self.old.clear();
         self.pending = None;
@@ -497,6 +506,12 @@ impl Shadows {
         self.old
             .retain(|(texture, view)| !destroyed(cx.device(), *texture, *view));
         self.check_last(cx.submitted_frames());
+        if self.crowded != 0 && self.old.is_empty() {
+            self.crowded = self.crowded.saturating_sub(1);
+            if self.crowded == 0 {
+                (self.refused, self.no_cache) = (None, None);
+            }
+        }
         let settings = ShadowSettings::of(cx.settings());
         let layout = layouts.scene_with_shadows;
         let before = std::mem::replace(&mut self.settings, settings);
@@ -516,6 +531,7 @@ impl Shadows {
                 && let Some(gone) = self.on_device.take()
             {
                 self.give_back(&gone);
+                self.no_cache = None;
             }
             return Ok(());
         };
@@ -524,6 +540,7 @@ impl Shadows {
                 self.give_back(&gone);
             }
             self.forget_tiles();
+            self.no_cache = None;
             if self
                 .refused
                 .as_ref()
@@ -535,7 +552,10 @@ impl Shadows {
                         self.refused = None;
                     }
                     Err(error) if error.is_device_lost() => return Err(error),
-                    Err(error) => self.refused = Some((settings.atlas_size, error)),
+                    Err(error) => {
+                        self.refused = Some((settings.atlas_size, error));
+                        self.crowded = if self.old.is_empty() { 0 } else { ASK_AGAIN };
+                    }
                 }
             }
         }
@@ -846,7 +866,7 @@ impl Shadows {
         cx: &mut PrepareContext<'_>,
         lights: &mut Lights,
         pipelines: &Pipelines,
-        visible: &Shared,
+        (visible, materials): (&Shared, &Materials),
         batches: &[Option<Batch>],
         show: bool,
         out: &mut ShadowDraws,
@@ -854,6 +874,9 @@ impl Shadows {
         out.clear();
         if !self.active {
             return Ok(());
+        }
+        if let Some(error) = &self.no_cache {
+            cx.skipped("shadow cache", 1, error.clone());
         }
         let step = if self.settings.fade > 0.0 {
             cx.input().delta().max(0.0) / self.settings.fade
@@ -864,7 +887,7 @@ impl Shadows {
         let sources = Sources {
             list: (0, 0),
             poses: cx.poses_revision(),
-            materials: cx.assets().changes().materials,
+            holes: materials.holes(),
         };
         for (at, unit) in self.units.iter_mut().enumerate() {
             let Some(unit) = unit else { continue };
@@ -877,7 +900,7 @@ impl Shadows {
                     ..sources
                 };
                 if tile.of != Some(sources) {
-                    tile.now = content(cx, visible, batches, tile.view, &sources);
+                    tile.now = content(cx, (visible, materials), batches, tile.view);
                     tile.of = Some(sources);
                 }
             }
@@ -989,6 +1012,7 @@ impl Shadows {
                 return Ok(());
             }
         }
+        let caches = self.no_cache.is_none();
         let Some(Some(unit)) = self.units.get_mut(at) else {
             return Ok(());
         };
@@ -1000,7 +1024,7 @@ impl Shadows {
             if again && let Some(place) = tile.place {
                 let still = tile.now.still == tile.drawn.still;
                 // Only when the same things stand there for the second time is it worth it.
-                let from_cache = !all && still && tile.now.stills != 0;
+                let from_cache = caches && !all && still && tile.now.stills != 0;
                 let state = visible.view(tile.view);
                 let Some((state, view)) = state.and_then(|state| Some((state, state.desc()?)))
                 else {
@@ -1191,8 +1215,13 @@ impl Shadows {
                 Ok(map) => on_device.cache = Some(map),
                 Err(error) if error.is_device_lost() => return Err(error),
                 Err(error) => {
-                    // Everything is drawn anew then.
-                    cx.skipped("shadow cache", 1, error);
+                    // Everything is drawn anew from now on.
+                    cx.skipped("shadow cache", 1, error.clone());
+                    self.no_cache = Some(error);
+                    for tile in self.units.iter_mut().flatten().flat_map(Unit::tiles_mut) {
+                        tile.cached = None;
+                    }
+                    self.crowded = if self.old.is_empty() { 0 } else { ASK_AGAIN };
                     out.cache.clear();
                     for tile in &mut out.tiles {
                         tile.from_cache = false;
@@ -1629,10 +1658,9 @@ const fn mix(n: u64) -> u64 {
 /// What the view at `at` shows. The order of its list does not matter.
 fn content(
     cx: &PrepareContext<'_>,
-    visible: &Shared,
+    (visible, materials): (&Shared, &Materials),
     batches: &[Option<Batch>],
     at: usize,
-    sources: &Sources,
 ) -> Content {
     let mut content = Content::default();
     let Some(state) = visible.view(at) else {
@@ -1646,15 +1674,15 @@ fn content(
         let entries = run.first as usize..run.first.saturating_add(run.count) as usize;
         let mut sum = 0u64;
         for [word, _] in state.list.get(entries).unwrap_or_default() {
-            let changed = visible.changed(crate::lod::slot_of(*word));
+            let slot = crate::lod::slot_of(*word);
+            let changed = visible.changed(slot);
             // The holes are in the material.
-            let holes = if batch.key.cut == Cut::Mask {
-                sources.materials.wrapping_add(1)
-            } else {
-                0
+            let holes = match visible.holed(slot) {
+                Some(material) if batch.key.cut == Cut::Mask => materials.holes_of(material),
+                _ => 0,
             };
             let own = mix(u64::from(*word).wrapping_add(0x9e37_79b9_7f4a_7c15));
-            sum = sum.wrapping_add(mix(own ^ mix(changed.wrapping_add(holes << 32))));
+            sum = sum.wrapping_add(mix(own ^ mix(changed ^ mix(holes))));
         }
         let (hash, count) = if still {
             (&mut content.still, &mut content.stills)
@@ -1754,6 +1782,9 @@ fn draw_tiles(
     }
     Ok(())
 }
+
+/// The frames until the device has the memory of a destroyed texture back: more than there are in flight.
+const ASK_AGAIN: u32 = 4;
 
 const MAP_USAGE: TextureUsages =
     TextureUsages::RENDER_ATTACHMENT.union(TextureUsages::TEXTURE_BINDING);

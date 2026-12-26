@@ -444,12 +444,12 @@ only for what is drawn, on the threads of `Scene3d::with_executor`; until they a
    another gives 1.25 times as much. Shadows come and go over `ShadowSettings::fade`; a lamp that comes into view has its own at once.
 2. **How large:** by the size of the light on the screen, in powers of two. When not all have room, the lamps, not the cascades, get at most a half, a quarter and so on; larger again when a
    quarter of the atlas would stay free. A tile that changes its size is drawn in its new place first.
-3. **When:** a tile is drawn when what it shows is another picture than the one that is there: another place of the light, another caster, a pose, a material. A list
+3. **When:** a tile is drawn when what it shows is another picture than the one that is there: another place of the light, another caster, a pose, other holes of its material. A list
    that is the same is not looked at again.
 4. **How many:** `max_views_per_frame`, 16 by default. The order is the weight of the light times the frames that it waits, so none waits forever. What waits shows what it had,
    together with the matrix that it was drawn with.
 5. **Still things** (`MeshInstance::is_static`): when a tile is drawn again and its still casters are the same as before, they go into a second texture, at the same place. From then on the tile begins as
-   a copy of it, and only what moves is drawn.
+   a copy of it, and only what moves is drawn. Without memory for that texture tiles are drawn whole.
 
 `FrameCounters::shadows` has lights, tiles, those drawn, postponed and begun from the cache, draws and instances. `DebugView::Shadows` shows the cascades in colors, `DebugView::ShadowAtlas` the atlas.
 

@@ -508,6 +508,8 @@ pub(crate) struct CullSet {
     changed: Vec<u64>,
     /// Whether shadow maps draw an object of theirs, by its slot.
     casters: Vec<bool>,
+    /// The slot of its material plus one, if that has holes; else 0. By its slot.
+    holed: Vec<u32>,
     /// Objects with levels of detail.
     leveled: usize,
     /// Groups that must be measured again.
@@ -572,6 +574,7 @@ impl CullSet {
         grow(&mut self.groups, group as usize, Group::EMPTY)?;
         grow(&mut self.changed, item.slot as usize, 0)?;
         grow(&mut self.casters, item.slot as usize, false)?;
+        grow(&mut self.holed, item.slot as usize, 0)?;
         self.revision = self.revision.wrapping_add(1);
         if let Some(changed) = self.changed.get_mut(item.slot as usize) {
             *changed = self.revision;
@@ -2005,11 +2008,20 @@ impl Shared {
         (written, self.set.revision)
     }
 
-    /// Whether shadow maps draw the object in `slot` where they see it.
-    pub(crate) fn set_casts(&mut self, slot: u32, casts: bool) {
+    /// Whether shadow maps draw the object in `slot` where they see it, and the slot of its material if
+    /// that has holes.
+    pub(crate) fn set_casts(&mut self, slot: u32, casts: bool, holed: Option<u32>) {
         if let Some(caster) = self.set.casters.get_mut(slot as usize) {
             *caster = casts;
         }
+        if let Some(material) = self.set.holed.get_mut(slot as usize) {
+            *material = holed.map_or(0, |slot| slot.saturating_add(1));
+        }
+    }
+
+    /// The slot of the material of the object in `slot`, if that has holes.
+    pub(crate) fn holed(&self, slot: u32) -> Option<u32> {
+        self.set.holed.get(slot as usize)?.checked_sub(1)
     }
 
     /// The revision that changed the object in `slot` last.

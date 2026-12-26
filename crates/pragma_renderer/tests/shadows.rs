@@ -23,17 +23,19 @@ use pragma_renderer::core::{
     AlphaMode, Criticality, FrameInput, FrameReport, ImageData, ImageFormat, InitContext,
     LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId, PrepareContext,
     RenderError, RenderFeature, RenderGraphBuilder, RenderLayers, RenderSettings, RenderTarget,
-    Renderer, RendererDescriptor, SceneCommands, ShaderPackage, ShadowCounts, SpatialFrame,
-    SurfaceDesc, SurfaceId, Tonemapping, ViewDesc, ViewIndex,
+    RenderWarning, Renderer, RendererDescriptor, SceneCommands, ShaderPackage, ShadowCounts,
+    SpatialFrame, SurfaceDesc, SurfaceId, Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d3::{
     Background, Camera, DirectionalLight, Environment, Exposure, Light, LightId, MaterialShading,
     MaterialType, MeshInstance, MeshInstanceId, PointLight, Projection, Scene3d, Scene3dCommands,
     ShadowSettings, Sky, SpotLight, VisibleObjects,
 };
-use pragma_renderer::pragma_math::{DQuat, DVec3, Quat, Vec3};
+use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
-use pragma_renderer::pragma_rhi::{self as rhi, Adapter, Backend, Instance, InstanceDescriptor};
+use pragma_renderer::pragma_rhi::{
+    self as rhi, Adapter, Backend, Instance, InstanceDescriptor, NullConfig,
+};
 
 static TOON: ShaderPackage = include!("../../../samples/toon_material/shaders/package.rs");
 /// It has no variant with `SHADOWS`.
@@ -808,6 +810,276 @@ fn the_cache_of_what_does_not_move_changes_no_picture() {
         plain.step(20);
         cached.step(20);
         assert!(plain.stage.image() == cached.stage.image());
+    }
+}
+
+/// Without memory for the cache everything is drawn anew, in every frame and not only in the first: what
+/// stands still keeps its shadow. A smaller atlas, for which there is room, has a cache again.
+#[test]
+fn no_room_for_the_cache_takes_no_shadow_away() {
+    let adapter = |memory_budget| {
+        let null = NullConfig {
+            memory_budget,
+            ..NullConfig::default()
+        };
+        let desc = InstanceDescriptor {
+            null,
+            ..InstanceDescriptor::null()
+        };
+        Instance::new(&desc).adapters().remove(0)
+    };
+    let sized = |atlas_size| ShadowSettings {
+        atlas_size,
+        cascade_size: 512,
+        lamp_size: 512,
+        ..at_once()
+    };
+    let render = |fair: &mut Fair| {
+        let stage = &mut fair.stage;
+        let report = stage.renderer.render(&stage.pool, &stage.input).unwrap();
+        stage.input = stage.input.next(1.0 / 60.0);
+        assert!(report.quarantined.is_empty(), "{:?}", report.quarantined);
+        (report.counters.shadows, report.warnings.len())
+    };
+    // An atlas of 4096 has 64 MiB.
+    let mut plain = Fair::new(&adapter(1 << 30), 1, sized(4096), false);
+    let mut poor = Fair::new(&adapter(110 << 20), 1, sized(4096), true);
+    let mut refused = 0;
+    for t in 0..8 {
+        plain.step(t);
+        poor.step(t);
+        let ((a, _), (b, warnings)) = (render(&mut plain), render(&mut poor));
+        assert!(a.drawn > 0 && b.lights == 2, "step {t}: {b:?}");
+        assert_eq!((b.cached, b.cache_draws), (0, 0), "step {t}");
+        assert_eq!((a.drawn, a.instances), (b.drawn, b.instances), "step {t}");
+        refused += usize::from(warnings != 0);
+    }
+    assert!(refused > 4, "warned in {refused} frames");
+    poor.stage.set(sized(1024));
+    let mut from_cache = 0;
+    for t in 8..14 {
+        poor.step(t);
+        let (counts, warnings) = render(&mut poor);
+        assert_eq!(warnings, 0, "step {t}");
+        from_cache += counts.cached;
+    }
+    assert!(from_cache > 0);
+    // Turned off and on again it is tried once more, and refused once more.
+    poor.stage.set(ShadowSettings {
+        enabled: false,
+        ..sized(4096)
+    });
+    assert_eq!(render(&mut poor).1, 0);
+    poor.stage.set(sized(4096));
+    // What was replaced has its memory for some more frames, so that not even the atlas has room. That is
+    // no answer for good.
+    let back = (0..400).find(|_| render(&mut poor).0.lights == 2);
+    assert!(back.is_some());
+    let _ = render(&mut plain);
+    for t in 14..20 {
+        plain.step(t);
+        poor.step(t);
+        let ((a, _), (b, warnings)) = (render(&mut plain), render(&mut poor));
+        assert_eq!((b.cached, b.cache_draws), (0, 0));
+        assert!(t == 14 || a.instances == b.instances, "{a:?} {b:?}");
+        assert!(t < 17 || warnings != 0);
+    }
+}
+
+/// The memory of a replaced atlas is there again after some frames. A cache that was refused until then comes
+/// after all, and begins empty.
+#[test]
+fn a_cache_refused_beside_an_old_atlas_comes_later() {
+    let mut later = 0;
+    for megabytes in (84..=120).step_by(4) {
+        let desc = InstanceDescriptor {
+            null: NullConfig {
+                memory_budget: megabytes << 20,
+                ..NullConfig::default()
+            },
+            ..InstanceDescriptor::null()
+        };
+        let adapter = Instance::new(&desc).adapters().remove(0);
+        let sized = |atlas_size| ShadowSettings {
+            atlas_size,
+            cascade_size: 512,
+            lamp_size: 512,
+            ..at_once()
+        };
+        let mut fair = Fair::new(&adapter, 1, sized(4096), true);
+        fair.step(0);
+        let render = |fair: &mut Fair| {
+            let stage = &mut fair.stage;
+            let report = stage.renderer.render(&stage.pool, &stage.input).unwrap();
+            stage.input = stage.input.next(1.0 / 60.0);
+            let refused = report.warnings.iter().any(|warning| {
+                matches!(warning, RenderWarning::ContentSkipped { kind, .. } if *kind == "shadow cache")
+            });
+            (report.counters.shadows, refused)
+        };
+        let _ = render(&mut fair);
+        fair.stage.set(sized(2048));
+        let (mut refused, mut filled) = (false, false);
+        for t in 1..40 {
+            fair.step(t);
+            let (counts, no_cache) = render(&mut fair);
+            refused |= no_cache;
+            if counts.cached != 0 && !filled {
+                filled = true;
+                assert_eq!(
+                    counts.cached, counts.cache_draws,
+                    "{megabytes} MiB, step {t}"
+                );
+                later += usize::from(refused);
+            }
+        }
+        assert!(filled, "{megabytes} MiB");
+    }
+    assert!(later > 0, "the cache was never refused at first");
+}
+
+/// The shadow of a skinned mesh follows its pose, though nothing else of it changes, also if it was said
+/// not to move.
+#[test]
+fn the_shadow_of_a_skinned_mesh_follows_its_pose() {
+    for adapter in adapters() {
+        for is_static in [false, true] {
+            let mut stage = Stage::new(&adapter, 1, at_once());
+            let _ = stage.spawn(&block([0.0, -0.5, 0.0], [20.0, 1.0, 20.0]));
+            // Something that stands still beside it, for the cache.
+            let post = MeshInstance {
+                is_static: true,
+                ..stage.instance(&block([-4.0, 1.0, 0.0], [0.3, 2.0, 0.3]))
+            };
+            let from = DVec3::new(0.0, 7.0, 7.0);
+            let camera = stage.camera(from, looking(from, DVec3::ZERO));
+            let white = stage.white;
+            let id = stage.apply(|c| {
+                let cube = MeshData::cube(1.0).unwrap();
+                let points = cube.positions().len();
+                let skinned = cube
+                    .with_skin(
+                        vec![[1, 0, 0, 0]; points],
+                        vec![[1.0, 0.0, 0.0, 0.0]; points],
+                    )
+                    .unwrap();
+                let mesh = c.add_mesh(skinned);
+                let _ = c.spawn_mesh(post);
+                let _ = c.spawn_light(sun(Vec3::NEG_Y, true));
+                let _ = c.spawn_camera(camera);
+                let place = LargeTransform::from_translation(DVec3::new(0.0, 2.0, 0.0));
+                c.spawn_mesh(MeshInstance {
+                    is_static,
+                    ..MeshInstance::new(mesh, white, place)
+                })
+            });
+            // The floor under the cube, in the light and in its shadow. The cube hides none of the two.
+            let pixel = |x: f64| {
+                let to = camera.rotation.as_dquat().conjugate() * (DVec3::X * x - from);
+                let scale = f64::from((FOV * 0.5).tan()) * -to.z;
+                let at = |n: f64| ((n / scale + 1.0) * 0.5 * f64::from(SIZE)) as usize;
+                at(-to.y) * SIZE as usize + at(to.x)
+            };
+            for x in [0.0f32, 2.0, 2.0, -2.0, 0.0] {
+                let pose = [
+                    Affine3::IDENTITY,
+                    Affine3::from_translation(Vec3::new(x, 0.0, 0.0)),
+                ];
+                stage.apply(|c| c.set_joint_palette(id, &pose).unwrap());
+                let counts = stage.counts();
+                let image = stage.image();
+                assert!(counts.views > 0);
+                if stage.draws {
+                    for place in [-2.0, 0.0, 2.0] {
+                        let light = image[pixel(place)];
+                        let dark = f64::from(x) == place;
+                        assert_eq!(light < 0.01, dark, "{is_static} {x} at {place}: {light}");
+                    }
+                }
+            }
+            // A pose alone draws the tiles again, and without a new one nothing does.
+            assert_eq!(stage.counts().drawn, 0);
+            let up = Affine3::from_translation(Vec3::Y * 0.5);
+            stage.apply(|c| {
+                c.set_joint_palette(id, &[Affine3::IDENTITY, up]).unwrap();
+            });
+            assert!(stage.counts().drawn > 0);
+        }
+    }
+}
+
+/// A material with holes draws the tiles again in which it is, when its holes may be others: its values, or
+/// its texture. Other materials do not.
+#[test]
+fn holes_that_change_change_the_shadow() {
+    let image = |alpha| ImageData::new(ImageFormat::Rgba8Unorm, 1, 1, vec![255, 255, 255, alpha]);
+    let holed = |alpha| MaterialDesc {
+        base_color: LinearRgba::new(1.0, 1.0, 1.0, alpha),
+        alpha: AlphaMode::Mask { cutoff: 0.5 },
+        ..MaterialDesc::default()
+    };
+    for adapter in adapters() {
+        let mut stage = Stage::new(&adapter, 1, at_once());
+        let _ = stage.spawn(&block([0.0, -0.5, 0.0], [20.0, 1.0, 20.0]));
+        let lid = stage.instance(&block([0.0, 1.0, 0.0], [2.0, 0.1, 2.0]));
+        let far = stage.instance(&block([0.0, -40.0, 0.0], [1.0, 1.0, 1.0]));
+        let from = DVec3::new(3.0, 2.0, 0.0);
+        let camera = stage.camera(from, looking(from, DVec3::X));
+        let (texture, leaf, other, plain) = stage.apply(|c| {
+            let texture = c.add_texture(image(255).unwrap());
+            let leaf = c.add_material(MaterialDesc {
+                base_color_texture: Some(texture),
+                ..holed(1.0)
+            });
+            let other = c.add_material(holed(1.0));
+            let plain = c.add_material(MaterialDesc::default());
+            for (material, at) in [(leaf, lid), (other, far), (plain, far)] {
+                let _ = c.spawn_mesh(MeshInstance { material, ..at });
+            }
+            let _ = c.spawn_light(sun(Vec3::new(1.0, -1.0, 0.0), true));
+            let _ = c.spawn_camera(camera);
+            (texture, leaf, other, plain)
+        });
+        let middle = (SIZE / 2 * SIZE + SIZE / 2) as usize;
+        let dark = |stage: &mut Stage, expected: bool, what: &str| {
+            let image = stage.image();
+            if stage.draws {
+                let light = image[middle];
+                assert_eq!(light < 0.01, expected, "{what}: {light}");
+            }
+        };
+        dark(&mut stage, true, "full");
+        assert_eq!(stage.counts().drawn, 0);
+        for step in 1..4u8 {
+            stage.apply(|c| {
+                let tint = f32::from(step) * 0.2;
+                c.replace_material(other, holed(1.0 - tint * 0.1));
+                c.replace_material(
+                    plain,
+                    MaterialDesc {
+                        roughness: tint,
+                        ..MaterialDesc::default()
+                    },
+                );
+            });
+            assert_eq!(stage.counts().drawn, 0, "another material");
+        }
+        stage.apply(|c| c.replace_texture(texture, image(0).unwrap()));
+        assert!(stage.counts().drawn > 0, "another texture");
+        dark(&mut stage, false, "an empty texture");
+        stage.apply(|c| c.replace_texture(texture, image(255).unwrap()));
+        dark(&mut stage, true, "a full texture");
+        stage.apply(|c| {
+            c.replace_material(
+                leaf,
+                MaterialDesc {
+                    base_color_texture: Some(texture),
+                    ..holed(0.4)
+                },
+            );
+        });
+        assert!(stage.counts().drawn > 0, "other values");
+        dark(&mut stage, false, "faint");
     }
 }
 
