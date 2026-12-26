@@ -1002,7 +1002,7 @@ not a change of the base:
 | Fully GPU-driven culling (frustum, LOD and batching on the GPU, one draw per pipeline) | instance index lists, resident object buffers, mesh pool, GPU occlusion culling (§6.11) | multi-draw-indirect (count) |
 | Visibility buffer / deferred | blackboard slots, versioned graph, material table | indirect draws; texture binding arrays (bindless) |
 | Motion blur, temporal reuse in other features (SSAO, SSR) | `SceneMotion`, history resources, TAA (§8) | — |
-| SSR, contact shadows (SSAO is in the base, §6.10) | depth prepass, `SceneNormals` slot | — |
+| SSR (planned for M6, see the roadmap), contact shadows (SSAO is in the base, §6.10) | depth prepass, `SceneNormals` slot | — |
 | Bindless materials | material table in storage buffers | texture binding arrays (device feature) |
 | 2D GI (radiance cascades) | the 2D occluder distance field (§7.2), emission of sprites, compute passes | — |
 | GI (probes, DDGI), volumetric fog | compute passes, history resources, cluster grid, the sky's environment (§6.7), reflection probes (§6.9) | — (ray queries later) |

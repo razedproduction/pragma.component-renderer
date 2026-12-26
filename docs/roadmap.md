@@ -3933,6 +3933,15 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ## M6 — Effects (0.6.0)
 
+Done in four parts (proposal of 2026-12-26; the owner asked to give the optional subjects a milestone):
+
+| Part | What | Needs |
+|---|---|---|
+| M6a | Particles, decals, distortion, outlines, effect materials | transparency (M5a), indirect draws |
+| M6b | What is hidden and what mirrors: occlusion culling, screen-space reflections, one depth pyramid for both | motion vectors (M5d), probes (M5e) |
+| M6c | Light through glass, mirrors: patterns made by themselves, colored shadows, planar reflections, baked probes | shadows (M5a), light patterns and probes (M5e) |
+| M6d | Color and camera: grading, white balance, depth of field, photo mode, HDR displays | exposure (M5c) |
+
 - [ ] `pragma_rhi`: `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect`
       (DECISIONS #28), before this milestone
 - [ ] `pragma_renderer_vfx` (layer 1, facade feature `vfx`): effect assets as data (emitters and
@@ -3954,8 +3963,32 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 - [ ] Depth of field, and large pictures drawn in tiles, for a photo mode; here or as an extension
 - [ ] Two-phase GPU occlusion culling: indirect opaque batches, HiZ, per-instance visibility
       history, an occlusion debug view (DECISIONS #50)
+- [ ] Screen-space reflections by tier, on the depth pyramid of the occlusion culling (M6b)
+- [ ] Light patterns made by themselves from glass, by normals and normal maps, once and on a change; the part of
+      water comes with its module (M6c)
+- [ ] Colored shadows of glass for the sun and chosen lamps: a color beside the depth in the shadow atlas, off by
+      default, no texture for it without a light that asks (M6c)
+- [ ] Planar reflections for one or two mirrors in view (M6c)
+- [ ] Baked light probes: a grid of spherical harmonics from a tool, with the harmonics of the probes of M5e; no direct
+      light of lamps that also shine at run time (M6c)
+- [ ] HDR displays: a wide output format, a tone curve for the range of the display, a paper white for the UI. The
+      range is a setting until `pragma_platform` can tell it. Needs surface formats in `pragma_rhi` first; checked by
+      numbers until there is such a display (M6d)
 - [ ] Golden scenes: particles in 3D and 2D, decals, distortion, an occluded interior; a capture
       hash of the simulation on 1 and N workers
+
+## Content modules, between M6 and M7
+
+One crate each, compiled only where it is used. The order is the one approved for the components on 2026-12-25; this
+table replaces the milestones that the notes under "Decided, not yet broken down" name for them.
+
+| Stage | Module | With it |
+|---|---|---|
+| C1 | Terrain from a height map | shadows of terrain far away |
+| C2 | Distance fields and SDF terrain | fields of meshes, the clipmap around the camera, **shadows of distant objects from it, if they beat the shadow map in milliseconds for the same picture** |
+| C3 | Trees and grass | wind |
+| C4 | Water | caustics, patterns from its waves on walls and ceilings, planar reflection of calm water |
+| C5 | Clouds | their shadows on the ground |
 
 ## M7 — ECS bridge (0.7.0)
 
@@ -4123,21 +4156,23 @@ and costs a program that does not use it nothing.
 |---|---|---|
 | Water | in the base; Physis simulates, the renderer draws; Physis owns the buffers and the renderer reads them on the GPU without readback | crate `pragma_renderer_water`, height field in M6, particle surfaces later; works without Physis |
 | Caustics, imitated | under water, with the water crate (2026-12-26) | a pattern times the direct light of the sun below the surface: projected along its direction, weaker with depth, none in shadow. A moving texture on weak GPUs, above that from the waves themselves, so that a splash changes it. Light from glass, or from water onto walls, is a light pattern of a spot light, painted or made by itself (next row) |
-| Light patterns made by themselves | what glass and water do to the light of a lamp, instead of only textures by hand (2026-12-26) | after the light patterns of M5: from the lamp a grid of rays is bent by the normals of the surface, those of its normal map too, and gathered where it lands, with the color of the glass; a cheaper kind takes the brightness straight from how the normal map curves; the result is the pattern of that lamp. Made anew only when lamp, glass or what lies behind changed, under a budget. A setting of a lamp, off by default; a texture by hand stays possible, and the editor can save a made one for weak GPUs. Exact for one or two layers of glass, approximate beyond |
+| Light patterns made by themselves | what glass and water do to the light of a lamp, instead of only textures by hand (2026-12-26) | in M6c, after the light patterns of M5: from the lamp a grid of rays is bent by the normals of the surface, those of its normal map too, and gathered where it lands, with the color of the glass; a cheaper kind takes the brightness straight from how the normal map curves; the result is the pattern of that lamp. Made anew only when lamp, glass or what lies behind changed, under a budget. A setting of a lamp, off by default; a texture by hand stays possible, and the editor can save a made one for weak GPUs. Exact for one or two layers of glass, approximate beyond |
+| Planar reflections | exact mirrors and calm water, optional (2026-12-26) | after the probes of M5: the scene drawn once more from behind the mirror into a texture, at a chosen resolution and rate, with its own culling and draw distance. For one or two mirrors in view; a budget says when one is left out |
+| Screen-space reflections | in M6 instead of after 1.0, a setting (2026-12-26) | wet streets and polished floors show signs and lamps: a ray through the depth buffer, given to the materials through the input `Reflections` (DECISIONS #98); where it finds nothing the probe, then the sky, fades in. Four steps in compute, so that the source of a ray can change: which pixels need one (matt ones take the probe at once), the search, the fallback, the resolve by roughness. `Low`: none. `Medium`: one mirror ray at half resolution through a depth pyramid of the nearest depths, built in one pass with that of occlusion culling, which holds the farthest. `High`: stochastic rays by roughness, gathered from neighbours and earlier frames. After 1.0 ray queries can continue the rays that left the screen. Needs normals and motion vectors of M5 |
 | Grass and vegetation | in the base | crate `pragma_renderer_vegetation`: trees in M5, grass in M6; bends in a wind input |
 | Terrain | in the base, two kinds to choose from: simple (height map) and SDF (caves, digging) | crate `pragma_renderer_terrain` in M5 after shadows; the SDF kind is a feature |
 | Shadows of terrain far away | mountains shade valleys beyond the cascades of the sun (2026-12-26) | with the terrain crate: a ray to the sun through the height map, kept in a small texture around the camera that is renewed in parts when sun or ground changed; a soft change from the cascades to it. Up close terrain casts and receives shadows in the cascades like everything else. The SDF kind uses a coarse height map there |
-| Shadows of transparent surfaces | a pattern of points in the shadow map, as dense as the surface is opaque; colored shadows later (2026-12-26) | the pattern in M5 together with temporal anti-aliasing, which hides it: a setting of a material, off by default, without a new texture. Colored shadows for the sun and chosen lamps are optional and have no date. Smoke comes with M6, clouds with their crate |
+| Shadows of transparent surfaces | a pattern of points in the shadow map, as dense as the surface is opaque; colored shadows later (2026-12-26) | the pattern in M5 together with temporal anti-aliasing, which hides it: a setting of a material, off by default, without a new texture. Colored shadows for the sun and chosen lamps are optional, in M6c. Smoke comes with M6, clouds with their crate |
 | SDF | supported by the renderer in general | one brick format shared with Physis; fields of meshes and simple shapes; 2D shapes. The field around the camera is a clipmap (2026-12-26): nested cubes, each coarser than the one inside, renewed at the edges as the camera moves and where something changed, so its memory does not grow with the world. For shadows of distant buildings and rocks only if it beats the shadow map in milliseconds; mountains use the height map |
 | Clouds, driven by weather | in the base | crate `pragma_renderer_clouds` in M6: a flat layer for weak GPUs, volumetric above |
-| Baked light probes | optional, after M5 | a grid of spherical harmonics baked by a tool; the one exception to "no offline baking" (DECISIONS #39) |
-| HDR displays | together with the tone curve of Gran Turismo 7, not before M5 | needs surface formats in `pragma_rhi`, the range of the display from `pragma_platform`, a paper white for the UI; source and licence of the curve are checked first |
+| Baked light probes | optional, in M6c | a grid of spherical harmonics baked by a tool; the one exception to "no offline baking" (DECISIONS #39) |
+| HDR displays | together with the tone curve of Gran Turismo 7, in M6d | needs surface formats in `pragma_rhi`, the range of the display from `pragma_platform`, a paper white for the UI; source and licence of the curve are checked first |
 | Weak GPUs | a GTX 650 has to run stably; a strict 60 fps there is not a goal, and no technique is dropped for it alone | every technique of M5 and later can be turned off or down |
 
 ## After 1.0
 
 The growth paths of `docs/architecture.md` §13: fully GPU-driven culling with
-multi-draw-indirect, visibility buffer / deferred, SSR and contact shadows, motion blur, bindless
+multi-draw-indirect, visibility buffer / deferred, contact shadows, motion blur, bindless
 materials, GI and volumetrics, 2D GI, ray tracing, texture streaming; variable-rate shading and
 mesh shaders — each a feature, with the `pragma_rhi` additions it needs.
 
