@@ -3939,7 +3939,7 @@ Done in four parts (proposal of 2026-12-26; the owner asked to give the optional
 |---|---|---|
 | M6a | Particles, decals, distortion, outlines, effect materials | transparency (M5a), indirect draws |
 | M6b | What is hidden and what mirrors: occlusion culling, screen-space reflections, one depth pyramid for both | motion vectors (M5d), probes (M5e) |
-| M6c | Light through glass, mirrors: patterns made by themselves, colored shadows, planar reflections, baked probes | shadows (M5a), light patterns and probes (M5e) |
+| M6c | Light through glass, mirrors, lamps with a size: area lights, patterns made by themselves, colored shadows, planar reflections, baked probes | shadows (M5a), light patterns and probes (M5e) |
 | M6d | Color and camera: grading, white balance, depth of field, photo mode, HDR displays | exposure (M5c) |
 
 - [ ] `pragma_rhi`: `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect`
@@ -3968,6 +3968,10 @@ Done in four parts (proposal of 2026-12-26; the owner asked to give the optional
       water comes with its module (M6c)
 - [ ] Colored shadows of glass for the sun and chosen lamps: a color beside the depth in the shadow atlas, off by
       default, no texture for it without a light that asks (M6c)
+- [ ] Area lights (owner, 2026-12-26), a setting: rectangle and tube, for windows, signs and fluorescent lamps, with
+      highlights of their shape. In the clusters like other lamps, in physical units; proposed by linearly transformed
+      cosines, whose tables are computed here or taken only after a check of their licence. A program without one pays
+      nothing. Shadows are approximate: those of a spot or point light at the same place (M6c)
 - [ ] Planar reflections for one or two mirrors in view (M6c)
 - [ ] Baked light probes: a grid of spherical harmonics from a tool, with the harmonics of the probes of M5e; no direct
       light of lamps that also shine at run time (M6c)
