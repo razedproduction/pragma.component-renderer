@@ -3758,6 +3758,7 @@ scene. The SPIR-V without light is the same byte for byte as before.
 - As before without light: 291 files of `pass_images`, pictures and picks, are the same byte for byte as at `c76f010` on lavapipe. Five new pictures `lit_2d_*`; only these were added to the expected ones.
 - A frame allocates as often with 400 lamps, of which a third moves, as with 8.
 - Synchronization validation says nothing about the new tests and the whole run of `window`.
+- 510 tests passed, 0 failed, 7 ignored. [CI](https://github.com/razedproduction/pragma.component-renderer/actions/runs/51947350573) on `e5c3a6f`, all 13 jobs, the longest 10 min 40 s; after it only this line and the temporary trigger changed.
 
 **Times** on lavapipe with four cores at 1280 by 720, medians in ms. A 2D scene without lights is within the spread of `c76f010`, in turns: `sprites10k` 24.3 and 24.8 there, 25.4 and 24.5 here; `tilemap` 18.4 and 18.7, 18.4 and 18.1.
 
