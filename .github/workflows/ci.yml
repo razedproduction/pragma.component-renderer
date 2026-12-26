@@ -2,8 +2,7 @@ name: CI
 
 on:
   push:
-    # Once for the correction after the acceptance of M4b. Out again in the next commit.
-    branches: [main, codex/renderer-m4b-2d-content]
+    branches: [main]
   pull_request:
 
 # A new push to a pull request ends the run of the one before. Runs of main always finish.
