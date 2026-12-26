@@ -66,6 +66,7 @@ impl Script {
             resolution: RenderResolution::Native,
             shadows: false,
             around: Around::Nothing,
+            eye: false,
         };
         let shaded = Look {
             shadows: true,
@@ -171,6 +172,19 @@ impl Script {
                 around: Around::Image,
                 samples: AntiAliasing::Msaa4,
                 ..shaded
+            }),
+            // The sky of air with a sun that moves, and an exposure that follows it, also on another device.
+            Step::Look(Look {
+                kind: Kind::Place(Place::Noon),
+                around: Around::Air,
+                eye: true,
+                ..shaded
+            }),
+            Step::LoseDevice,
+            Step::Look(Look {
+                kind: Kind::Lit,
+                eye: true,
+                ..plain
             }),
             Step::Look(Look {
                 kind: Kind::Both,

@@ -438,6 +438,26 @@ impl Spawned {
         }
     }
 
+    /// The sun of the scene, if it has one, as it is above the air and so high, in radians.
+    #[allow(dead_code)] // For the window.
+    pub fn sun(&self, c: &mut SceneCommands, scene: &Scene, height: f32, shadows: bool) {
+        for (id, light) in self.lights.iter().zip(&scene.lights) {
+            if let Light::Directional(sun) = light {
+                let flat = Vec3::new(sun.direction.x, 0.0, sun.direction.z).normalize_or(Vec3::Z);
+                let up = Vec3::Y * f32::sin(height);
+                c.update_light(
+                    *id,
+                    Light::Directional(DirectionalLight {
+                        direction: flat * f32::sin(FRAC_PI_2 - height) - up,
+                        color: LinearRgba::WHITE,
+                        illuminance: pragma_renderer::d3::Atmosphere::SUN,
+                        shadows,
+                    }),
+                );
+            }
+        }
+    }
+
     pub fn remove(self, c: &mut SceneCommands) {
         for instance in self.instances {
             c.despawn_mesh(instance);

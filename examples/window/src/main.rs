@@ -173,6 +173,7 @@ impl App {
             resolution: RenderResolution::Native,
             shadows: false,
             around: Around::Nothing,
+            eye: false,
         };
         let target = self.options.target;
         let target = target.unwrap_or(Duration::from_secs_f64(1.0 / hertz));
@@ -305,6 +306,7 @@ impl App {
             }
             KeyCode::KeyH => look.shadows = !look.shadows,
             KeyCode::KeyE => look.around = look.around.next(),
+            KeyCode::KeyB => look.eye = !look.eye,
             KeyCode::Space => view.moving = !view.moving,
             KeyCode::KeyN => self.step(Step::Minimize)?,
             KeyCode::KeyL => self.step(Step::LoseDevice)?,
@@ -342,7 +344,7 @@ fn title(view: &View, rate: f64, cpu: Duration) -> String {
     };
     let (width, height) = view.scene_size();
     format!(
-        "{} | {:?} {:+.1} | {:?}{}{}{} | samples {samples} | scale {scale} ({width}x{height}) | {rate:.0} fps, CPU at most {:.2} ms",
+        "{} | {:?} {:+.1} | {:?}{}{}{}{} | samples {samples} | scale {scale} ({width}x{height}) | {rate:.0} fps, CPU at most {:.2} ms",
         look.kind.name(),
         look.curve,
         look.brighter,
@@ -350,6 +352,7 @@ fn title(view: &View, rate: f64, cpu: Duration) -> String {
         if view.settled() { "" } else { " (on its way)" },
         if look.shadows { ", shadows" } else { "" },
         look.around.name(),
+        if look.eye { ", eye" } else { "" },
         cpu.as_secs_f64() * 1e3,
     )
 }

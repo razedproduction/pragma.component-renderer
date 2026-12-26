@@ -6,16 +6,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{
-    AntiAliasing, DynamicResolution, DynamicResolutionSettings, FrameInput, FrameOutcome,
-    FrameReport, ProfileSink, RenderError, RenderResolution, RenderSettings, RenderTarget,
-    Renderer, RendererDescriptor, SkipReason, SurfaceDesc, SurfaceId, TextureId, Tonemapping,
+    AntiAliasing, AutoExposure, DynamicResolution, DynamicResolutionSettings, FrameInput,
+    FrameOutcome, FrameReport, ProfileSink, RenderError, RenderResolution, RenderSettings,
+    RenderTarget, Renderer, RendererDescriptor, SkipReason, SurfaceDesc, SurfaceId, TextureId,
+    Tonemapping,
 };
 use pragma_renderer::d2::{PixelFit, Scene2d};
 use pragma_renderer::d3::{
-    AmbientOcclusion, AmbientOcclusionSettings, Camera, CameraId, Environment, Exposure, PbrTier,
-    QualityMode, QualityStates, Scene3d, Scene3dCommands, Surroundings, SurroundingsImage,
+    AmbientOcclusion, AmbientOcclusionSettings, Atmosphere, Camera, CameraId, Environment,
+    Exposure, PbrTier, QualityMode, QualityStates, Scene3d, Scene3dCommands, Surroundings,
+    SurroundingsImage,
 };
-use pragma_renderer::post::Upscale;
+use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Upscale};
 use pragma_renderer::pragma_math::Quat;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
@@ -87,6 +89,8 @@ pub struct Look {
     pub shadows: bool,
     /// What its surfaces mirror.
     pub around: Around,
+    /// Whether the exposure follows the light, dark places are brought nearer to bright ones, and there is bloom.
+    pub eye: bool,
 }
 
 /// Where the ambient light of a 3D scene comes from.
@@ -98,6 +102,8 @@ pub enum Around {
     Sky,
     /// From an image, with ambient occlusion.
     Image,
+    /// From the sky that air makes of the light of the sun, which goes up and down by day.
+    Air,
 }
 
 impl Around {
@@ -106,7 +112,8 @@ impl Around {
         match self {
             Self::Nothing => Self::Sky,
             Self::Sky => Self::Image,
-            Self::Image => Self::Nothing,
+            Self::Image => Self::Air,
+            Self::Air => Self::Nothing,
         }
     }
 
@@ -116,6 +123,7 @@ impl Around {
             Self::Nothing => "",
             Self::Sky => ", sky around",
             Self::Image => ", image around",
+            Self::Air => ", sky of air",
         }
     }
 }
@@ -201,6 +209,8 @@ pub struct View {
     shadows: bool,
     /// What is around it.
     around: Around,
+    /// Whether [`Look::eye`] is in the settings.
+    eye: bool,
     /// For [`Around::Image`], from its first time on.
     image: Option<TextureId>,
     textures: Textures,
@@ -241,6 +251,8 @@ impl View {
                 Box::new(AmbientOcclusion::new()),
                 Box::new(Scene2d::new()?),
                 Box::new(Upscale::new()),
+                // The same.
+                Box::new(Develop::new()),
             ],
         )?;
         let waits = Arc::new(Waits::default());
@@ -265,6 +277,7 @@ impl View {
             spawned: None,
             shadows: false,
             around: Around::Nothing,
+            eye: false,
             image: None,
             textures,
             flat: None,
@@ -464,11 +477,12 @@ impl View {
             self.shadows = self.look.shadows;
             spawned.shadows(&mut commands, &scene, self.shadows);
         }
-        if self.around != self.look.around {
+        let changed = self.around != self.look.around;
+        if changed {
             self.around = self.look.around;
             let surroundings = match self.around {
                 Around::Nothing => Surroundings::None,
-                Around::Sky => Surroundings::Sky,
+                Around::Sky | Around::Air => Surroundings::Sky,
                 Around::Image => {
                     let image = match self.image {
                         Some(image) => image,
@@ -484,9 +498,28 @@ impl View {
             };
             commands.set_environment(Environment {
                 surroundings,
+                atmosphere: (self.around == Around::Air).then(Atmosphere::default),
                 ..scene.environment()
             });
+            // The sun of the scene again.
+            spawned.shadows(&mut commands, &scene, self.shadows);
+        }
+        if self.around == Around::Air {
+            // A day of a minute.
+            let height = 0.5 + 0.55 * (self.time as f32 * 0.1).cos();
+            spawned.sun(&mut commands, &scene, height, self.shadows);
+        }
+        if changed || self.eye != self.look.eye {
+            self.eye = self.look.eye;
             let mut settings = RenderSettings::default();
+            settings.set(BloomSettings {
+                enabled: self.eye,
+                ..BloomSettings::default()
+            });
+            settings.set(LocalExposureSettings {
+                enabled: self.eye,
+                ..LocalExposureSettings::default()
+            });
             if self.around != Around::Nothing {
                 settings.set(AmbientOcclusionSettings::default());
             }
@@ -507,7 +540,12 @@ impl View {
             Camera {
                 position: turn.as_dquat() * camera.position,
                 rotation: turn * camera.rotation,
-                exposure: Exposure::Ev100(camera.exposure.ev100() - self.look.brighter),
+                exposure: if self.look.eye {
+                    Exposure::Auto(AutoExposure::default())
+                } else {
+                    Exposure::Ev100(camera.exposure.ev100())
+                },
+                exposure_compensation: self.look.brighter,
                 tonemapping: self.look.curve,
                 tier: Some(self.look.tier),
                 anti_aliasing: Some(self.look.samples),

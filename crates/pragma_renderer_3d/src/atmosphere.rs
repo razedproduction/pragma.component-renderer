@@ -13,9 +13,11 @@ use crate::scene::{DirectionalLight, Environment, Surroundings};
 use crate::surroundings::{ground_light, mean_of_sky};
 
 const PI: f32 = std::f32::consts::PI;
-/// The steps along a way to the sun, and along one of the camera.
+/// The steps along a way to the sun for the light that arrives, for that which is scattered on, and along a way
+/// of the camera. All of it is done in every frame in which the sun moves.
 const LIGHT_STEPS: usize = 24;
-const VIEW_STEPS: usize = 24;
+const FEW_STEPS: usize = 8;
+const VIEW_STEPS: usize = 12;
 
 /// The air around a planet, for [`Environment::atmosphere`]: the sky, the color of the sun and the haze
 /// between the camera and what is far away, all from what the air is made of. The default is that of the
@@ -188,7 +190,7 @@ impl Atmosphere {
     pub fn sunlight(&self, sun: &DirectionalLight, height: f32) -> LinearRgba {
         let up = -sun.direction.normalize_or(Vec3::NEG_Y).y;
         let all = vec(sun.color.scaled(sun.illuminance));
-        rgb(all * self.arrives(self.radius(height), up))
+        rgb(all * self.arrives(self.radius(height), up, LIGHT_STEPS))
     }
 
     /// How far a height is from the middle of the planet.
@@ -237,12 +239,12 @@ impl Atmosphere {
     }
 
     /// What is left of light from above the air, by the middle rule with steps that grow.
-    fn through(&self, radius: f32, up: f32) -> Vec3 {
+    fn through(&self, radius: f32, up: f32, steps: usize) -> Vec3 {
         let (way, _) = self.way(radius, up);
         let mut depth = Vec3::ZERO;
         let mut from = 0.0f32;
-        for step in 1..=LIGHT_STEPS {
-            let part = step as f32 / LIGHT_STEPS as f32;
+        for step in 1..=steps {
+            let part = step as f32 / steps as f32;
             let to = way * part * part;
             let (height, _) = self.along(radius, up, (from + to) * 0.5, up, 1.0);
             depth += self.air(height).lost * (to - from);
@@ -252,7 +254,7 @@ impl Atmosphere {
     }
 
     /// The same, with the part of the sun that is over the horizon.
-    fn arrives(&self, radius: f32, up: f32) -> Vec3 {
+    fn arrives(&self, radius: f32, up: f32, steps: usize) -> Vec3 {
         let ratio = self.planet_radius / radius;
         let horizon = -scalar::sqrt((1.0 - ratio * ratio).max(0.0));
         let half = (self.sun_size * 0.5).max(0.001);
@@ -260,7 +262,7 @@ impl Atmosphere {
         if part <= 0.0 {
             return Vec3::ZERO;
         }
-        self.through(radius, up.max(horizon + 1.0e-4)) * (part * part * (3.0 - 2.0 * part))
+        self.through(radius, up.max(horizon + 1.0e-4), steps) * (part * part * (3.0 - 2.0 * part))
     }
 
     /// What a point gets of light that was scattered more than once, from all sides, as a part of what the
@@ -285,13 +287,13 @@ impl Atmosphere {
                 let part =
                     (Vec3::ONE - loss) / air.lost.max(Vec3::splat(1.0e-12)) * scatters * left;
                 again += part;
-                second += part * self.arrives(self.radius(height), cosine) / (4.0 * PI);
+                second += part * self.arrives(self.radius(height), cosine, FEW_STEPS) / (4.0 * PI);
                 left *= loss;
                 from = to;
             }
             if hits {
                 let (_, cosine) = self.along(radius, up, way, sun, up * sun);
-                let light = self.arrives(self.planet_radius + 1.0, cosine);
+                let light = self.arrives(self.planet_radius + 1.0, cosine, FEW_STEPS);
                 second += left * ground * light * (cosine.max(0.0) / PI);
             }
         }
@@ -311,7 +313,7 @@ impl Atmosphere {
             let (height, cosine) = self.along(radius, up, (from + to) * 0.5, sun, between);
             let air = self.air(height);
             let loss = exp(-air.lost * (to - from));
-            let once = self.arrives(self.radius(height), cosine)
+            let once = self.arrives(self.radius(height), cosine, FEW_STEPS)
                 * (air.rayleigh * molecules + Vec3::splat(air.mie * dust));
             let source = once + around * (air.rayleigh + Vec3::splat(air.mie));
             light += left * source * (Vec3::ONE - loss) / air.lost.max(Vec3::splat(1.0e-12));
@@ -369,7 +371,8 @@ impl Atmosphere {
             horizon += (low * 1.632 - high * 0.632).max(Vec3::ZERO);
             out.around += around * all;
             if let Some(out) = &mut out.sun {
-                (out.color, out.illuminance) = split(self.arrives(radius, to_sun.y) * all);
+                (out.color, out.illuminance) =
+                    split(self.arrives(radius, to_sun.y, LIGHT_STEPS) * all);
             }
         }
         out.environment.sky.zenith = rgb(zenith);
@@ -431,4 +434,39 @@ fn split(light: Vec3) -> (LinearRgba, f32) {
     } else {
         (LinearRgba::WHITE, 0.0)
     }
+}
+
+/// The few steps, as the sun moves in every frame, find what many find.
+#[test]
+fn few_steps_are_enough() {
+    let air = Atmosphere::default();
+    let radius = air.radius(100.0);
+    let mut worst = 0.0f32;
+    for sun in [0.95f32, 0.6, 0.2, 0.05, -0.02] {
+        let around = air.around(radius, sun, Vec3::splat(0.1));
+        for (up, turn) in [(0.8f32, 0.92f32), (0.8, -0.38), (0.12, 0.38), (0.12, -0.92)] {
+            let between =
+                up * sun + scalar::sqrt(1.0 - up * up) * scalar::sqrt(1.0 - sun * sun) * turn;
+            let [molecules, dust] = phases(between, air.mie_anisotropy);
+            let (mut light, mut left) = (Vec3::ZERO, Vec3::ONE);
+            let (way, _) = air.way(radius, up);
+            let each = way / 1000.0;
+            for step in 0..1000 {
+                let at = (step as f32 + 0.5) * each;
+                let (height, cosine) = air.along(radius, up, at, sun, between);
+                let here = air.air(height);
+                let once = here.rayleigh * molecules + Vec3::splat(here.mie * dust);
+                let more = around * (here.rayleigh + Vec3::splat(here.mie));
+                let half = exp(-here.lost * each * 0.5);
+                light += left
+                    * half
+                    * (once * air.arrives(air.radius(height), cosine, 200) + more)
+                    * each;
+                left *= half * half;
+            }
+            let found = air.radiance(radius, up, sun, between, around);
+            worst = worst.max(((found - light) / light).abs().max_element());
+        }
+    }
+    assert!(worst < 0.06, "{worst}");
 }
