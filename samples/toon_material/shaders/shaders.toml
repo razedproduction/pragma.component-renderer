@@ -135,3 +135,76 @@ defs = { ALPHA = true, TIER_LOW = true }
 [[variant]]
 root = "toon::cloth"
 defs = { ALPHA = true, INPUTS = true, TIER_LOW = true }
+
+# Views with shadows (DECISIONS.md #170): without these none fall on it.
+[[variant]]
+root = "toon::solid"
+defs = { SHADOWS = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { SHADOWS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { FADE = true, SHADOWS = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { FADE = true, SHADOWS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { ALPHA = true, SHADOWS = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { ALPHA = true, SHADOWS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { SHADOWS = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { SHADOWS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { FADE = true, SHADOWS = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { FADE = true, SHADOWS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { ALPHA = true, SHADOWS = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { ALPHA = true, SHADOWS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { SHADOWS = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { SHADOWS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { FADE = true, SHADOWS = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { FADE = true, SHADOWS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { ALPHA = true, SHADOWS = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { ALPHA = true, SHADOWS = true, TIER_LOW = true }

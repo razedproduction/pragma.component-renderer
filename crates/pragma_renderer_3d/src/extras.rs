@@ -51,9 +51,11 @@ impl Extra {
 
     pub(crate) const fn at(self) -> usize {
         match self {
-            Self::Masked { lighting, ids } => (lighting as usize) << 1 | ids as usize,
-            Self::Shadowed { fade, ids } => 6 + ((fade as usize) << 1 | ids as usize),
-            Self::Blended { shadows, unlit } => 10 + ((shadows as usize) << 1 | unlit as usize),
+            Self::Masked { lighting, ids } => pair(lighting as usize, ids),
+            Self::Shadowed { fade, ids } => pair(3, false).saturating_add(pair(fade as usize, ids)),
+            Self::Blended { shadows, unlit } => {
+                pair(5, false).saturating_add(pair(shadows as usize, unlit))
+            }
             Self::BlendedIds => 14,
             Self::MaskedDepth => 15,
             Self::ShadowLight => 16,
@@ -75,8 +77,8 @@ impl Extra {
     /// draws.
     pub(crate) const fn variant(self, mode: Mode) -> Option<usize> {
         let medium = match self {
-            Self::Masked { lighting, .. } => 8 + lighting as usize,
-            Self::Shadowed { fade, .. } => 11 + fade as usize,
+            Self::Masked { lighting, .. } => 8usize.saturating_add(lighting as usize),
+            Self::Shadowed { fade, .. } => 11usize.saturating_add(fade as usize),
             Self::Blended { shadows: true, .. } => 10,
             // The ids have no light, so there is no cheaper one.
             Self::Blended { .. } | Self::BlendedIds => 8,
@@ -84,7 +86,11 @@ impl Extra {
             Self::MaskedDepth => return None,
         };
         let low = mode.is_low() && !matches!(self, Self::BlendedIds);
-        Some(if low { medium + 5 } else { medium })
+        Some(if low {
+            medium.saturating_add(5)
+        } else {
+            medium
+        })
     }
 
     pub(crate) const fn lighting(self) -> Lighting {
@@ -125,14 +131,21 @@ pub(crate) const fn source(kind: u32, maps: bool) -> Source {
     }
 }
 
+/// Places for each source.
+const PLACES: usize = MODES.saturating_mul(LAYOUTS.len());
+
+const fn pair(first: usize, second: bool) -> usize {
+    first.saturating_mul(2).saturating_add(second as usize)
+}
+
 fn layout_at(layout: (bool, bool)) -> usize {
     LAYOUTS.iter().position(|of| *of == layout).unwrap_or(0)
 }
 
 const fn place(source: Source, mode: Mode, layout: usize) -> usize {
     source
-        .saturating_mul(MODES * LAYOUTS.len())
-        .saturating_add(mode.index() * LAYOUTS.len())
+        .saturating_mul(PLACES)
+        .saturating_add(mode.index().saturating_mul(LAYOUTS.len()))
         .saturating_add(layout)
 }
 
@@ -247,7 +260,7 @@ impl Extras {
     ) -> Result<(), RenderError> {
         let at = place(source(kind, maps), of.mode, layout_at(of.layout));
         if self.known.len() <= at {
-            let end = at.saturating_add(1).next_multiple_of(MODES * LAYOUTS.len());
+            let end = at.saturating_add(1).next_multiple_of(PLACES);
             self.known
                 .try_reserve(end.saturating_sub(self.known.len()))
                 .map_err(|_| RenderError::out_of_memory(end))?;
@@ -294,13 +307,13 @@ impl Extras {
         self.asked.sort_unstable();
         let mut budget = 1u32;
         while let Some(at) = self.asked.pop() {
-            let source = at / (MODES * LAYOUTS.len());
+            let source = at.div_euclid(PLACES);
             let mode = Mode::ALL
-                .get(at / LAYOUTS.len() % MODES)
+                .get(at.div_euclid(LAYOUTS.len()).rem_euclid(MODES))
                 .copied()
                 .unwrap_or_default();
             let layout = LAYOUTS
-                .get(at % LAYOUTS.len())
+                .get(at.rem_euclid(LAYOUTS.len()))
                 .copied()
                 .unwrap_or((true, false));
             let Some(known) = self.known.get_mut(at) else {

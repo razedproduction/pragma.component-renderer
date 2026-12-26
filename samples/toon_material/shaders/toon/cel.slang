@@ -27,16 +27,18 @@ public struct Cel : IMaterialShader
             return display_referred(color);
         }
         float3 n = p.normal();
+        // With it the lights know what shadow falls on them.
+        Surface s = p.surface();
         // In scene units of a white surface: the ambient light with its lighting inputs, tinted.
         float3 light = ambient_radiance(n, p.pixel) * q.rows[1].rgb * p.occlusion;
         if (has_sun())
         {
-            LocalLight sun = sun_light(p.pixel);
+            LocalLight sun = sun_light(s, p.pixel);
             light += sun.illuminance / PI * bands(dot(n, sun.direction), count, softness);
         }
         if (LIGHTS)
         {
-            LocalLights lights = lights_at(p.position, p.pixel);
+            LocalLights lights = lights_at(s, p.pixel);
             for (uint i = 0u; i < lights.count; ++i)
             {
                 LocalLight lamp = local_light(lights, i);

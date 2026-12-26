@@ -349,7 +349,7 @@ pub(crate) const VARIANTS: [&Defs; 18] = [
 pub(crate) const fn medium_variant(at: usize) -> usize {
     match at {
         0..8 => at & 3,
-        13.. => at - 5,
+        13.. => at.saturating_sub(5),
         _ => at,
     }
 }

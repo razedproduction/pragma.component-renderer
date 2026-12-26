@@ -17,19 +17,23 @@
 mod gpu;
 
 use pragma_renderer::core::{
-    AlphaMode, FrameInput, FrameReport, LargeTransform, LinearRgba, MaterialDesc, MaterialId,
-    MeshData, MeshId, RenderFeature, RenderLayers, RenderSettings, RenderTarget, Renderer,
-    RendererDescriptor, SceneCommands, ShadowCounts, SpatialFrame, SurfaceDesc, SurfaceId,
-    Tonemapping, ViewIndex,
+    AlphaMode, FrameInput, FrameReport, ImageData, ImageFormat, LargeTransform, LinearRgba,
+    MaterialDesc, MaterialId, MeshData, MeshId, RenderFeature, RenderLayers, RenderSettings,
+    RenderTarget, Renderer, RendererDescriptor, SceneCommands, ShaderPackage, ShadowCounts,
+    SpatialFrame, SurfaceDesc, SurfaceId, Tonemapping, ViewIndex,
 };
 use pragma_renderer::d3::{
-    Background, Camera, DirectionalLight, Environment, Exposure, Light, LightId, MeshInstance,
-    MeshInstanceId, PointLight, Projection, Scene3d, Scene3dCommands, ShadowSettings, Sky,
-    SpotLight, VisibleObjects,
+    Background, Camera, DirectionalLight, Environment, Exposure, Light, LightId, MaterialShading,
+    MaterialType, MeshInstance, MeshInstanceId, PointLight, Projection, Scene3d, Scene3dCommands,
+    ShadowSettings, Sky, SpotLight, VisibleObjects,
 };
 use pragma_renderer::pragma_math::{DQuat, DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::{self as rhi, Adapter, Backend, Instance, InstanceDescriptor};
+
+static TOON: ShaderPackage = include!("../../../samples/toon_material/shaders/package.rs");
+/// It has no variant with `SHADOWS`.
+static SOFT: ShaderPackage = include!("../../../samples/soft_materials/shaders/package.rs");
 
 const SIZE: u32 = 160;
 const FOV: f32 = 1.0;
@@ -61,7 +65,18 @@ struct Stage {
 
 impl Stage {
     fn new(adapter: &Adapter, workers: usize, shadows: ShadowSettings) -> Self {
-        let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene3d::new())];
+        Self::with(adapter, workers, shadows, |_| {})
+    }
+
+    fn with(
+        adapter: &Adapter,
+        workers: usize,
+        shadows: ShadowSettings,
+        change: impl FnOnce(&mut Scene3d),
+    ) -> Self {
+        let mut scene = Scene3d::new();
+        change(&mut scene);
+        let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(scene)];
         let desc = RendererDescriptor::default();
         let mut renderer = Renderer::new(adapter, &desc, features).unwrap();
         let surface = renderer
@@ -571,6 +586,93 @@ fn who_casts_and_who_receives() {
         };
         check(&mut stage, floor, hidden, false, false);
         check(&mut stage, floor, lid, true, true);
+    }
+}
+
+/// Shadows fall on every kind of material, also on types of one's own that have a shader for it, and what
+/// is cut out casts none.
+#[test]
+fn every_material_has_shadows() {
+    let solid = MaterialType::new(&TOON, "toon::solid");
+    let cloth = MaterialType::new(&TOON, "toon::cloth")
+        .with_two_sides()
+        .with_maps();
+    let soft = MaterialType::new(&SOFT, SOFT.variants().next().unwrap().0);
+    let plain = MaterialDesc {
+        roughness: 1.0,
+        ..MaterialDesc::default()
+    };
+    let cut = |alpha: f32| MaterialDesc {
+        base_color: LinearRgba::new(1.0, 1.0, 1.0, alpha),
+        alpha: AlphaMode::Mask { cutoff: 0.5 },
+        ..plain
+    };
+    let clear = MaterialDesc {
+        alpha: AlphaMode::Blend,
+        ..plain
+    };
+    for adapter in adapters() {
+        for (name, kind, floor, maps, lid, dark) in [
+            ("maps", None, plain, true, plain, true),
+            ("cut floor", None, cut(0.9), false, plain, true),
+            ("cut maps", None, cut(0.9), true, plain, true),
+            ("clear floor", None, clear, false, plain, true),
+            ("solid", Some(solid), plain, false, plain, true),
+            ("cut solid", Some(solid), cut(0.9), false, plain, true),
+            ("clear solid", Some(solid), clear, false, plain, true),
+            ("cloth", Some(cloth), plain, true, plain, true),
+            ("soft", Some(soft), plain, false, plain, false),
+            ("under a hole", None, plain, false, cut(0.4), false),
+            ("under the rest", None, plain, false, cut(0.6), true),
+        ] {
+            let mut of = None;
+            let mut stage = Stage::with(&adapter, 1, at_once(), |scene| {
+                of = kind.map(|kind| scene.add_material_type(kind));
+            });
+            let at = [
+                block([0.0, -0.5, 0.0], [20.0, 1.0, 20.0]),
+                block([0.0, 1.0, 0.0], [2.0, 0.1, 2.0]),
+            ];
+            let [floor_at, lid_at] = at.map(|block| stage.instance(&block));
+            let from = DVec3::new(3.0, 2.0, 0.0);
+            let camera = stage.camera(from, looking(from, DVec3::X));
+            let lid_id = stage.apply(|c| {
+                let white = ImageData::new(ImageFormat::Rgba8Unorm, 1, 1, vec![255; 4]).unwrap();
+                let white = c.add_texture(white);
+                let floor = c.add_material(MaterialDesc {
+                    occlusion_texture: maps.then_some(white),
+                    ..floor
+                });
+                if let Some(of) = of {
+                    let mut shading = MaterialShading::new(of);
+                    shading.parameters[0] = [3.0, 0.06, 0.0, 0.0];
+                    shading.parameters[1] = [1.0; 4];
+                    shading.parameters[2] = [1.0, 1.0, 1.0, 2.0];
+                    c.set_material_shading(floor, Some(shading));
+                }
+                let lid = c.add_material(lid);
+                let _ = c.spawn_mesh(MeshInstance {
+                    material: floor,
+                    ..floor_at
+                });
+                let _ = c.spawn_light(sun(Vec3::new(1.0, -1.0, 0.0), true));
+                let _ = c.spawn_camera(camera);
+                c.spawn_mesh(MeshInstance {
+                    material: lid,
+                    ..lid_at
+                })
+            });
+            let with = stage.image();
+            stage.apply(|c| c.despawn_mesh(lid_id));
+            let without = stage.image();
+            if stage.draws {
+                let middle = (SIZE / 2 * SIZE + SIZE / 2) as usize;
+                assert!(without[middle] > 0.05, "{name}: {}", without[middle]);
+                let part = with[middle] / without[middle];
+                let expected = if dark { 0.0 } else { 1.0 };
+                assert!((part - expected).abs() < 0.02, "{name}: {part}");
+            }
+        }
     }
 }
 

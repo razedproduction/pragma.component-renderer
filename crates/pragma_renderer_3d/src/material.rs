@@ -792,8 +792,8 @@ pub(crate) fn material_bytes(
     w.u32(if maps { map_bits(desc) } else { a.to_bits() });
     // A quarter of it, in what is left of the word (`alpha_cutoff` in `materials.slang`).
     let cutoff = match desc.alpha {
-        // The smallest for a NaN.
-        AlphaMode::Mask { cutoff } => cutoff.max(0.0).min(1.0) * 0.25,
+        // Nothing for a NaN.
+        AlphaMode::Mask { cutoff } if cutoff > 0.0 => cutoff.min(1.0) * 0.25,
         _ => 0.0,
     };
     w.f32s(&[

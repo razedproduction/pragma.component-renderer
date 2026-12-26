@@ -17,8 +17,8 @@ mod gpu;
 use pragma_renderer::core::{
     AlphaMode, AntiAliasing, FrameInput, FrameReport, ImageData, ImageFormat, LargeTransform,
     LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId, RenderFeature, RenderSettings,
-    RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands, ShaderPackage,
-    SurfaceDesc, SurfaceId, Tonemapping, ViewIndex,
+    RenderTarget, Renderer, RendererDescriptor, SceneCommands, ShaderPackage, SurfaceDesc,
+    SurfaceId, Tonemapping, ViewIndex,
 };
 use pragma_renderer::d3::{
     Background, Camera, DepthPrepass, DirectionalLight, Environment, Exposure, Light,

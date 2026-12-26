@@ -829,7 +829,7 @@ impl Shadows {
             self.halvings = self.halvings.saturating_add(1);
         }
         while let Some(fewer) = self.halvings.checked_sub(1)
-            && used(&self.units, fewer) <= area / 4 * 3
+            && used(&self.units, fewer) <= area.div_euclid(4).saturating_mul(3)
         {
             self.halvings = fewer;
         }
@@ -1313,7 +1313,7 @@ impl Shadows {
                     }
                     _ => {
                         let masked = at >= LAYOUTS.len();
-                        let layout = LAYOUTS.get(at % LAYOUTS.len()).copied();
+                        let layout = LAYOUTS.get(at.rem_euclid(LAYOUTS.len())).copied();
                         let layout = layout.unwrap_or((true, false));
                         pipelines.shadow_depth(masked, layout, &mut |root, defs, desc| {
                             cx.register_pipeline(root, defs, desc)

@@ -37,6 +37,7 @@ const PLAIN: Content = Content {
     sdf: false,
     bounce: false,
     night: false,
+    shadows: false,
     levels: false,
     skinned: false,
     inputs: false,
