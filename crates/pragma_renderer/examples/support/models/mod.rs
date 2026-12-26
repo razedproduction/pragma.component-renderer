@@ -1,7 +1,7 @@
 //! Well-known models for pictures: the Utah teapot from its Bezier patches, and Suzanne.
 //! `models/README.md` tells where the data is from and its licences.
-// Fixed tables and small grids.
-#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+// Fixed tables and small grids. Not everyone who includes this uses all of it.
+#![allow(dead_code, clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 use std::error::Error;
 
