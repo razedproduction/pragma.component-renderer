@@ -28,6 +28,9 @@ mod script;
 #[path = "../../../crates/pragma_renderer/examples/support/sprites.rs"]
 #[allow(missing_docs)]
 mod sprites;
+#[path = "../../../crates/pragma_renderer/examples/support/surround.rs"]
+#[allow(missing_docs)]
+mod surround;
 mod view;
 
 use std::error::Error;
@@ -41,7 +44,7 @@ use pragma_renderer::d3::PbrTier;
 use pragma_renderer::pragma_rhi::{Backends, Instance, InstanceDescriptor, PresentMode};
 use reference::Place;
 use script::{Script, Step};
-use view::{DYNAMIC, Kind, Look, Shown, View};
+use view::{Around, DYNAMIC, Kind, Look, Shown, View};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
@@ -65,6 +68,7 @@ Q       tier: Medium, Low
 M       samples: 1, 4
 S       scale: 1, 0.75, 0.5, dynamic
 H       shadows: none, of every light in 3D
+E       what surfaces mirror in 3D: nothing, the sky, an image, both with ambient occlusion
 Space   camera stops or moves
 N       minimize
 L       lose the device
@@ -168,6 +172,7 @@ impl App {
             samples: AntiAliasing::Off,
             resolution: RenderResolution::Native,
             shadows: false,
+            around: Around::Nothing,
         };
         let target = self.options.target;
         let target = target.unwrap_or(Duration::from_secs_f64(1.0 / hertz));
@@ -299,6 +304,7 @@ impl App {
                 }
             }
             KeyCode::KeyH => look.shadows = !look.shadows,
+            KeyCode::KeyE => look.around = look.around.next(),
             KeyCode::Space => view.moving = !view.moving,
             KeyCode::KeyN => self.step(Step::Minimize)?,
             KeyCode::KeyL => self.step(Step::LoseDevice)?,
@@ -336,13 +342,14 @@ fn title(view: &View, rate: f64, cpu: Duration) -> String {
     };
     let (width, height) = view.scene_size();
     format!(
-        "{} | {:?} {:+.1} | {:?}{}{} | samples {samples} | scale {scale} ({width}x{height}) | {rate:.0} fps, CPU at most {:.2} ms",
+        "{} | {:?} {:+.1} | {:?}{}{}{} | samples {samples} | scale {scale} ({width}x{height}) | {rate:.0} fps, CPU at most {:.2} ms",
         look.kind.name(),
         look.curve,
         look.brighter,
         look.tier,
         if view.settled() { "" } else { " (on its way)" },
         if look.shadows { ", shadows" } else { "" },
+        look.around.name(),
         cpu.as_secs_f64() * 1e3,
     )
 }

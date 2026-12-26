@@ -25,6 +25,7 @@ cargo run --release
 | `M` | samples: 1, 4 |
 | `S` | scale: 1, 0.75, 0.5, dynamic |
 | `H` | shadows of every light in the 3D scenes: none, on |
+| `E` | what surfaces mirror in the 3D scenes: nothing, the sky, an image; the last two with ambient occlusion |
 | `Space` | the camera stops or moves |
 | `N` | minimize |
 | `L` | lose the device, as after a driver update; the program makes a new one |

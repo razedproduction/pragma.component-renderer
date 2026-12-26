@@ -38,6 +38,8 @@ const TABLE: u32 = 64;
 const LIGHT_BYTES: u64 = 176;
 const PARAMS_BYTES: u64 = 96;
 const PARAMS_STRIDE: u64 = 256;
+/// One for the steps without a level, and ten levels of 512 texels.
+const PARAMS_BLOCKS: usize = 11;
 /// Frames between two attempts to make what the device refused.
 const ASK_AGAIN: u32 = 30;
 
@@ -574,14 +576,16 @@ impl SurroundingsMaps {
             .saturating_sub(1);
         // One for the steps without a level, one for each level of what is around.
         let blocks = maps.shrink.len().saturating_add(2);
-        let mut bytes = vec![0u8; blocks.saturating_mul(PARAMS_STRIDE as usize)];
+        let mut all = [0u8; PARAMS_BLOCKS * PARAMS_STRIDE as usize];
+        let size_of = blocks.saturating_mul(PARAMS_STRIDE as usize);
+        let bytes = all.get_mut(..size_of).unwrap_or_default();
         for (at, block) in (0u32..).zip(bytes.chunks_mut(PARAMS_STRIDE as usize)) {
             let level = at.saturating_sub(1);
             source
                 .params
                 .write(block, [level, last, size, source.samples]);
         }
-        cx.device().write_buffer(maps.params, 0, &bytes)?;
+        cx.device().write_buffer(maps.params, 0, bytes)?;
         cx.capture(bytes.get(..PARAMS_BYTES as usize).unwrap_or_default());
         let of = kit.pipelines;
         let groups = |edge: u32| edge.div_ceil(8);

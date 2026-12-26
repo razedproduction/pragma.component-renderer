@@ -367,6 +367,7 @@ impl Night {
                 ground: gray(0.05),
             },
             fog: setup.fog,
+            surroundings: setup.surroundings(),
             ..Environment::default()
         });
         let cameras: Vec<_> = (0..self.views)

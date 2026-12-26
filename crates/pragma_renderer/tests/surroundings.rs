@@ -32,7 +32,9 @@ use pragma_renderer::d3::{
 };
 use pragma_renderer::pragma_math::{DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
-use pragma_renderer::pragma_rhi::{self as rhi, Adapter, Backend, Instance, InstanceDescriptor};
+use pragma_renderer::pragma_rhi::{
+    self as rhi, Adapter, Backend, Instance, InstanceDescriptor, NullConfig,
+};
 
 const SIZE: u32 = 200;
 const FOV: f32 = 1.0;
@@ -767,5 +769,61 @@ fn made_when_needed() {
             assert!(off == stage.image());
         }
         assert!(pictures.windows(2).all(|pair| pair[0] == pair[1]));
+    }
+}
+
+/// Without memory for them there is the light of the sky and a warning, and they come when there is room.
+#[test]
+fn without_memory() {
+    let null = NullConfig {
+        // Too little for two maps of 512 texels, which have 16 MiB each.
+        memory_budget: 28 << 20,
+        ..NullConfig::default()
+    };
+    let desc = InstanceDescriptor {
+        null,
+        ..InstanceDescriptor::null()
+    };
+    let adapter = Instance::new(&desc).adapters().remove(0);
+    let mut stage = Stage::new(&adapter, 1);
+    let _ = stage.ball(MaterialDesc::default(), FROM);
+    let plain = stage.frame().counters.passes;
+    let sized = |size| {
+        move |settings: &mut RenderSettings| {
+            settings.set(SurroundingsSettings {
+                size,
+                ..SurroundingsSettings::default()
+            });
+        }
+    };
+    stage.set(sized(512));
+    stage.environment(even(100.0));
+    let mut warned = 0;
+    for _ in 0..40 {
+        let report = stage.renderer.render(&stage.pool, &stage.input).unwrap();
+        stage.input = stage.input.next(1.0 / 60.0);
+        assert!(report.quarantined.is_empty(), "{:?}", report.quarantined);
+        assert_eq!(report.counters.passes, plain);
+        warned += usize::from(!report.warnings.is_empty());
+    }
+    assert_eq!(warned, 40);
+    stage.set(sized(32));
+    let mut made = 0;
+    for _ in 0..40 {
+        let report = stage.renderer.render(&stage.pool, &stage.input).unwrap();
+        stage.input = stage.input.next(1.0 / 60.0);
+        made += report.counters.passes - plain;
+    }
+    assert_eq!(made, 1);
+    assert_eq!(stage.frame().counters.passes, plain);
+    // Settings that make no sense are not taken.
+    for (size, samples) in [(16, 64), (100, 64), (1024, 64), (128, 4), (128, 1000)] {
+        let mut settings = RenderSettings::default();
+        settings.set(SurroundingsSettings {
+            size,
+            samples,
+            ..SurroundingsSettings::default()
+        });
+        assert!(stage.renderer.apply_settings(settings).is_err());
     }
 }
