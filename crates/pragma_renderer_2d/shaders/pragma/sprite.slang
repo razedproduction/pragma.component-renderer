@@ -69,7 +69,8 @@ struct VertexOut
 };
 
 /// Two half floats. By hand: the screening of `pragma_rhi` lets neither `UnpackHalf2x16` nor 16-bit
-/// integers through. Below 2^-14 they are 0.
+/// integers through. Below 2^-14 they are 0, and
+/// what was too large for one is 65536, not infinite.
 float2 halves(uint packed)
 {
     uint2 bits = uint2(packed & 0xFFFFu, packed >> 16u);
@@ -198,7 +199,9 @@ float4 blended(VertexOut i, float4 color, float luminance)
     {
         return float4(color.rgb + (1.0 - color.a), 1.0);
     }
-    return float4(color.rgb * luminance, (flags & FLAG_ADDITIVE) != 0u ? 0.0 : color.a);
+    // As much as scene color holds: more would be infinite there.
+    float3 light = clamp(color.rgb * luminance, -65504.0, 65504.0);
+    return float4(light, (flags & FLAG_ADDITIVE) != 0u ? 0.0 : color.a);
 }
 
 [shader("fragment")]

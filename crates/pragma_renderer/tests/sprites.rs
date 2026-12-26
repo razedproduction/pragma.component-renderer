@@ -17,7 +17,7 @@ use pragma_renderer::core::{
     FrameInput, FrameReport, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
     MeshData, RenderFeature, RenderLayers, RenderTarget, RenderTextureDesc, RenderWarning,
     Renderer, RendererDescriptor, SceneCommands, SpatialFrame, SurfaceDesc, SurfaceId, Tonemapping,
-    ViewIndex,
+    ViewDesc, ViewIndex,
 };
 use pragma_renderer::d2::{
     Camera2d, CameraSize, Layer, LayerDesc, LayerSpace, PixelFit, PixelPerfect, Scene2d,
@@ -28,7 +28,7 @@ use pragma_renderer::d3::{
     Background, Camera, DebugCommands, DebugLines, Exposure, MeshInstance, Outline,
     OutlineCommands, Scene3d, Scene3dCommands, SelectionOutline,
 };
-use pragma_renderer::pragma_math::{DQuat, DVec2, DVec3, Rect, Vec2};
+use pragma_renderer::pragma_math::{DQuat, DVec2, DVec3, Mat4, Quat, Rect, Vec2};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::{self as rhi, Adapter, Backend, Instance, InstanceDescriptor};
 
@@ -842,6 +842,50 @@ fn nonsense_is_left_out_with_a_warning() {
                 order: 1,
                 ..camera
             });
+            // Larger than any texture, and a background that is no color.
+            for (pixel_perfect, background) in [
+                (Some(PixelPerfect::new(100_000, 100_000)), camera.background),
+                (Some(PixelPerfect::new(1, u32::MAX)), camera.background),
+                (None, Some(LinearRgba::rgb(f32::NAN, 0.0, 0.0))),
+            ] {
+                let _ = c.spawn_camera_2d(Camera2d {
+                    pixel_perfect,
+                    background,
+                    order: 1,
+                    ..camera
+                });
+            }
+            // One more that is right, with a layer of its own beside those with a wrong light.
+            let _ = c.spawn_camera_2d(Camera2d {
+                viewport: Some(Rect::from_min_max(Vec2::ZERO, Vec2::splat(0.25))),
+                pixel_perfect: Some(PixelPerfect::new(8, 8)),
+                background: Some(LinearRgba::rgb(0.0, 0.0, 1.0)),
+                layers: RenderLayers(2),
+                order: 2,
+                ..camera
+            });
+            for (layer, luminance) in [(5, f32::NAN), (6, f32::INFINITY), (7, -1.0)] {
+                let layer = Layer(layer);
+                c.set_layer(
+                    layer,
+                    LayerDesc {
+                        luminance,
+                        layers: RenderLayers(1),
+                        ..LayerDesc::default()
+                    },
+                );
+                let _ = c.spawn_sprite(Sprite {
+                    layer,
+                    ..block(8.0, 0.0, 0.0, RED)
+                });
+            }
+            c.set_layer(
+                Layer(0),
+                LayerDesc {
+                    layers: RenderLayers(1),
+                    ..LayerDesc::default()
+                },
+            );
             let _ = c.spawn_sprite(block(8.0, 0.0, 0.0, GREEN));
             let _ = c.spawn_sprite(block(8.0, f64::NAN, 0.0, RED));
             let _ = c.spawn_sprite(block(f32::INFINITY, 0.0, 0.0, RED));
@@ -856,13 +900,24 @@ fn nonsense_is_left_out_with_a_warning() {
             .iter()
             .filter(|w| !matches!(w, RenderWarning::StaleId { .. }))
             .count();
-        assert_eq!(skipped, 2, "{:?}", report.warnings);
+        // The sprites, the layers, the cameras that see nothing and those that are too large.
+        assert_eq!(skipped, 4, "{:?}", report.warnings);
+        let counts = |kind: &str| -> u32 {
+            let of = |w: &RenderWarning| match w {
+                RenderWarning::ContentSkipped { kind: k, count, .. } if *k == kind => *count,
+                _ => 0,
+            };
+            report.warnings.iter().map(of).sum()
+        };
+        assert_eq!((counts("2D cameras"), counts("2D layers")), (4, 3));
         stage.apply(|c| c.set_sprite_transform(gone, SpriteTransform::at(1.0, 1.0)));
         let report = stage.any_frame();
         let stale = |w: &RenderWarning| matches!(w, RenderWarning::StaleId { count: 1, .. });
         assert!(report.warnings.iter().any(stale), "{:?}", report.warnings);
         if let Some(picture) = stage.picture() {
             near(picture.at(32, 32), [0.0, 1.0, 0.0]);
+            near(picture.at(4, 4), [0.0, 0.0, 1.0]);
+            near(picture.at(60, 60), [0.0; 3]);
         }
     }
 }
@@ -902,6 +957,76 @@ fn a_capture_has_the_world_sprites() {
         }
         if let Some(picture) = stage.picture() {
             near(picture.at(32, 32), [0.0, 1.0, 0.0]);
+        }
+    }
+}
+
+/// However bright a color, a layer or a background is, the scene stays finite: 17 sprites of half a black
+/// make 0.5 of the most that it holds, and would leave what is infinite as it is.
+#[test]
+fn no_light_is_infinite() {
+    for adapter in adapters() {
+        for (luminance, exposure) in [(1.0, 1.0), (f32::MAX, 1.0), (f32::MAX, 1.5e6)] {
+            let mut stage = Stage::flat(&adapter);
+            let camera = stage.camera();
+            // The power of two in the exposure is in the scene, the rest comes after it.
+            let view = ViewDesc::new(stage.target(), DVec3::ZERO, Quat::IDENTITY, Mat4::IDENTITY);
+            let exposed = exposure / view.with_exposure(exposure).pre_exposure();
+            let above = |sprite: Sprite| Sprite {
+                transform: sprite.transform.with_z(1.0),
+                ..sprite
+            };
+            stage.apply(|c| {
+                c.set_layer(
+                    Layer(0),
+                    LayerDesc {
+                        luminance,
+                        ..LayerDesc::default()
+                    },
+                );
+                let black = ImageData::new(ImageFormat::Rgba8Unorm, 1, 1, vec![0, 0, 0, 255]);
+                let black = c.add_texture(black.unwrap());
+                let _ = c.spawn_camera_2d(Camera2d {
+                    background: Some(LinearRgba::rgb(f32::MAX, 0.0, 0.0)),
+                    exposure,
+                    ..camera
+                });
+                let bright = LinearRgba::rgb(1.0e9, 0.0, -1.0e9);
+                let _ = c.spawn_sprite(block(16.0, -16.0, 0.0, bright));
+                let _ = c.spawn_sprite(Sprite {
+                    texture: Some(black),
+                    ..block(16.0, 16.0, 0.0, bright)
+                });
+                for _ in 0..17 {
+                    let dark = LinearRgba::new(0.0, 0.0, 0.0, 0.5);
+                    let _ = c.spawn_sprite(above(block(64.0, 0.0, 0.0, dark)));
+                }
+                c.set_layer(
+                    Layer(1),
+                    LayerDesc {
+                        luminance: 1.0 / exposure,
+                        ..LayerDesc::default()
+                    },
+                );
+                // What is no number is shown as black, and stays that with light added.
+                let _ = c.spawn_sprite(Sprite {
+                    layer: Layer(1),
+                    blend: SpriteBlend::Additive,
+                    ..block(64.0, 0.0, 0.0, LinearRgba::rgb(0.0, 0.25, 1.0))
+                });
+                let _ = c.spawn_sprite(Sprite {
+                    layer: Layer(1),
+                    blend: SpriteBlend::Additive,
+                    ..block(16.0, 16.0, 0.0, LinearRgba::rgb(0.25, 0.0, 0.0))
+                });
+            });
+            stage.frame();
+            if let Some(picture) = stage.picture() {
+                let half = 0.499_76 * exposed;
+                near(picture.at(16, 32), [half, 0.25, 1.0 - half]);
+                near(picture.at(48, 32), [0.25, 0.25, 1.0]);
+                near(picture.at(2, 2), [half, 0.25, 1.0]);
+            }
         }
     }
 }

@@ -387,12 +387,13 @@ impl ViewList {
 /// What the sprites of a layer have in common in a view; `None` when it does not draw the layer.
 fn common(desc: &LayerDesc, seen: &Seen) -> Option<Common> {
     let view = &seen.view;
-    if desc.layers.0 & view.layers().0 == 0 {
+    if desc.layers.0 & view.layers().0 == 0 || !desc.has_light() {
         return None;
     }
     match desc.space {
         LayerSpace::World { depth_test } if !view.is_overlay() => Some(Common {
-            luminance: desc.luminance * view.pre_exposure(),
+            // Finite: 0 times infinity is no number.
+            luminance: (desc.luminance * view.pre_exposure()).min(f32::MAX),
             // There is no depth in the scene of a 2D camera.
             depth_test: depth_test && !seen.eye.flat,
         }),

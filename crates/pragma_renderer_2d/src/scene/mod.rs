@@ -290,6 +290,8 @@ impl Scene2d {
     fn add_views(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         self.flats.clear();
         let (mut lost, mut blind) = (0u32, 0u32);
+        let (mut large, mut largest) = (0u32, 0u32);
+        let most = cx.device().limits().max_texture_dimension_2d;
         for (_, camera) in self.cameras.iter().filter(|(_, camera)| camera.active) {
             let Some(size) = cx.target_size(camera.target) else {
                 continue;
@@ -312,7 +314,15 @@ impl Scene2d {
             if width == 0 || height == 0 {
                 continue;
             }
-            let valid = camera.exposure >= 0.0 && camera.exposure < f32::INFINITY;
+            let side = camera.pixel_perfect.map_or(0, |p| p.width.max(p.height));
+            if side > most {
+                large = large.saturating_add(1);
+                largest = largest.max(side);
+                continue;
+            }
+            let valid = camera.exposure >= 0.0
+                && camera.exposure < f32::INFINITY
+                && camera.background.is_none_or(|color| color.is_finite());
             let Some(shot) = camera.shot((width, height)).filter(|_| valid) else {
                 blind = blind.saturating_add(1);
                 continue;
@@ -356,7 +366,9 @@ impl Scene2d {
                 let color = background
                     .scaled(1.0 / camera.exposure.max(f32::MIN_POSITIVE))
                     .scaled(view.pre_exposure());
-                let clear = LinearRgba { a: 0.0, ..color };
+                // As much as scene color holds.
+                let [r, g, b, _] = color.to_array().map(|v| v.clamp(-65504.0, 65504.0));
+                let clear = LinearRgba::new(r, g, b, 0.0);
                 add(cx, view.with_clear(clear))?;
             }
             let over = self.store.spans.iter().any(|span| {
@@ -371,7 +383,16 @@ impl Scene2d {
         cx.skipped(
             "2D cameras",
             blind,
-            invalid("it sees nothing: a size, zoom or exposure"),
+            invalid("it sees nothing: a size, zoom, exposure or background"),
+        );
+        cx.skipped(
+            "2D cameras",
+            large,
+            RenderError::limit_exceeded(
+                "max_texture_dimension_2d for a pixel-perfect picture",
+                u64::from(largest),
+                u64::from(most),
+            ),
         );
         let reason =
             RenderError::invalid("spatial frame", "removed, in a circle or nested too deep");
@@ -533,6 +554,11 @@ impl Scene2d {
         frame: &mut SpriteFrame,
     ) -> Result<(), RenderError> {
         self.store.update(cx)?;
+        let spans = self.store.spans.iter();
+        let dark = spans.filter(|span| !self.store.layer(span.layer).has_light());
+        let dark = u32::try_from(dark.count()).unwrap_or(u32::MAX);
+        let error = RenderError::invalid("layer", "its luminance is negative or not finite");
+        cx.skipped("2D layers", dark, error);
         self.add_views(cx)?;
         self.plans.clear();
         let views = cx.views().len();

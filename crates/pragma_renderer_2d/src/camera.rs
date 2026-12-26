@@ -72,6 +72,10 @@ pub enum PixelFit {
 /// assert_eq!(camera.pixel_scale((1920, 1080)), 6);
 /// assert_eq!(camera.pixel_scale((1366, 768)), 4);
 /// ```
+///
+/// The picture is a texture: a side longer than the device's `max_texture_dimension_2d` (8192 at least)
+/// is refused, and the camera is left out with a warning. One that is larger than its view is drawn all the
+/// same, at a scale of 1, and only its middle is seen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PixelPerfect {
     /// The width of the picture in its own pixels, at least 1.

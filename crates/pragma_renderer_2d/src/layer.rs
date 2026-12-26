@@ -89,8 +89,16 @@ pub struct LayerDesc {
     /// Only cameras that see one of these render layers draw it. All by default.
     pub layers: RenderLayers,
     /// What a color of 1 is in the scene, in nits, for a world layer: 1 by default, right for 2D
-    /// cameras. A 3D scene with an exposure for daylight needs thousands.
+    /// cameras. A 3D scene with an exposure for daylight needs thousands. A layer whose value is negative or
+    /// not finite is left out with a warning.
     pub luminance: f32,
+}
+
+impl LayerDesc {
+    /// Whether its luminance is one.
+    pub(crate) fn has_light(&self) -> bool {
+        self.luminance >= 0.0 && self.luminance < f32::INFINITY
+    }
 }
 
 impl Default for LayerDesc {

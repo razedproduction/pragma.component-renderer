@@ -451,6 +451,51 @@ fn everything_seen_is_drawn_in_its_order() {
     }
 }
 
+/// So many new sprites at once that they are sorted in parts on the pool, twice: the order is that of
+/// a plain sort, for any number of workers.
+#[test]
+fn many_new_sprites_are_sorted_alike_by_any_number_of_workers() {
+    let mut hashes = Vec::new();
+    for workers in [1, 2, 4] {
+        let mut stage = Stage::new(workers);
+        let target = stage.target;
+        let mut dice = Dice(7);
+        let mut right: Vec<(i16, i64, usize)> = Vec::new();
+        // 45,000 are six parts, which is no power of two; then as many again between those.
+        for count in [45_000, 20_001] {
+            let report = stage.frame(|c| {
+                if right.is_empty() {
+                    let _ = c.spawn_camera_2d(Camera2d::new(target));
+                }
+                for _ in 0..count {
+                    // Many are equal, and have to stay in the order of spawning.
+                    let (layer, z) = (dice.below(3) as i16, dice.below(5000) as i64);
+                    right.push((layer, z, right.len()));
+                    let _ = c.spawn_sprite(Sprite {
+                        layer: Layer(layer),
+                        transform: SpriteTransform::at(0.0, 0.0).with_z(z as f64),
+                        ..Sprite::default()
+                    });
+                }
+            });
+            let mut sorted = right.clone();
+            sorted.sort();
+            let scene = stage.scene.lock().unwrap();
+            // Slots are given in the order of spawning.
+            let slots: Vec<_> = scene
+                .store
+                .order
+                .iter()
+                .map(|item| item.slot as usize)
+                .collect();
+            assert!(slots.into_iter().eq(sorted.iter().map(|&(.., at)| at)));
+            hashes.push(report.capture_hash);
+        }
+    }
+    assert_eq!(hashes[..2], hashes[2..4]);
+    assert_eq!(hashes[..2], hashes[4..]);
+}
+
 #[test]
 fn still_sprites_cost_nothing() {
     let mut stage = Stage::new(2);

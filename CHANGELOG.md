@@ -11,6 +11,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   - `SpriteAtlas`: numbered and named rectangles that never bleed. Rectangles on multiples of 8 or 16, or padding with repeated borders, give more mip levels. `premultiply` for textures with alpha.
   - `SpriteBlend::{Alpha, Additive, Multiply, Opaque}`; order by `Layer`, then z or y, then spawning, the same in all views.
   - `Camera2d`: size in units or pixels for each unit, zoom, rotation, viewport, several for each target; `PixelPerfect` with bars or cut.
+    One that sees nothing, or whose picture is larger than a texture may be, is left out with a warning, as is a layer whose luminance is negative or not finite.
   - World layers, in nits before the tone curve, in 2D and in 3D views, with or without a depth test; overlay layers over the finished picture; the UI on top. Picks and outlines work for sprites.
   - Still sprites cost nothing on the CPU: 5 microseconds for the feature with 1,000 or 100,000 of them. [Numbers](docs/roadmap.md#m4a--sprites-2d-cameras-and-composition).
 - For extensions: `ViewDesc::{with_overlay, is_overlay, with_layers, layers, pixels_on}`, `PrepareContext::may_have_object_ids`, `Assets::missing_texture`, `ResidentBuffer::with_usage`, the counters `sprites` and
