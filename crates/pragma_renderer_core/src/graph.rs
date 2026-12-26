@@ -932,7 +932,10 @@ impl RenderGraphBuilder {
         }
         for (i, pass) in self.passes.iter().enumerate() {
             let duplicate = self.passes.iter().take(i).any(|other| {
-                other.name == pass.name && other.view == pass.view && other.surface == pass.surface
+                other.name == pass.name
+                    && other.view == pass.view
+                    && other.surface == pass.surface
+                    && other.part.uniform == pass.part.uniform
             });
             if duplicate {
                 return Err((
@@ -1057,6 +1060,10 @@ impl RenderGraphBuilder {
 
 pub(crate) fn pass_label(pass: &PassDecl) -> String {
     match (pass.view, pass.surface) {
+        // The same feature may draw the same with one sample as well (DECISIONS.md #133).
+        (Some(ViewIndex(view)), _) if pass.part.uniform == Uniform::Samples => {
+            format!("view{view}/{} (samples)", pass.name)
+        }
         (Some(ViewIndex(view)), _) => format!("view{view}/{}", pass.name),
         (None, Some(surface)) => format!("surface{surface}/{}", pass.name),
         (None, None) => pass.name.to_owned(),
@@ -1869,6 +1876,7 @@ impl RenderGraph {
                     && a.view == b.view
                     && a.surface == b.surface
                     && a.kind == b.kind
+                    && a.part.uniform == b.part.uniform
                     && a.side_effects == b.side_effects
                     && a.reads == b.reads
                     && a.writes == b.writes

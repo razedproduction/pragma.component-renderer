@@ -1,0 +1,48 @@
+{
+  "compiler": {
+    "name": "slangc",
+    "version": "2026.24.2"
+  },
+  "arguments": [
+    "-target",
+    "spirv",
+    "-profile",
+    "spirv_1_5",
+    "-fvk-use-entrypoint-name",
+    "-warnings-as-errors",
+    "all"
+  ],
+  "modules": [
+    {
+      "name": "pragma::fullscreen",
+      "sha256": "eb43dc966ad6960202a221f1d9ed65f08d278b73e14216ae313824d5e0c5aeb9"
+    },
+    {
+      "name": "pragma::upscale",
+      "path": "pragma/upscale.slang",
+      "sha256": "cf27b600de22d48fdbf50a283971d9f03605d6c44bebdb54f9f1c0e13198a72a"
+    },
+    {
+      "name": "pragma::view",
+      "sha256": "2c527481200aef24b9b2f33de1b64754d0769c9e4eeb8c1151c16e2f25431195"
+    }
+  ],
+  "variants": [
+    {
+      "root": "pragma::upscale",
+      "defs": {},
+      "modules": [
+        "pragma::fullscreen",
+        "pragma::upscale",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_sharpen"
+      ],
+      "file": "compiled/pragma.upscale.spv",
+      "sha256": "dd5bf4387b12e2f8b849019c55fcbbb608c8d58d7d591a52723cd1a552464828"
+    }
+  ]
+}

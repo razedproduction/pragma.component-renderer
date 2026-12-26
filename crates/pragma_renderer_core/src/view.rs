@@ -313,7 +313,8 @@ impl ViewDesc {
         let [r, g, b, a] = color.to_array();
         let brightness = (r.max(0.0) * 0.25 + g.max(0.0) * 0.5 + b.max(0.0) * 0.25) * k;
         let weight = 1.0 / (1.0 + brightness);
-        LinearRgba::new(r * weight, g * weight, b * weight, a * weight)
+        let a = a.clamp(0.0, 1.0);
+        LinearRgba::new(r * weight, g * weight, b * weight, a * weight - (1.0 - a))
     }
 
     /// Whether the scene has another size than the view.

@@ -445,11 +445,17 @@ impl Passes<3> {
     }
 }
 
-/// Whether slot `SceneColor` has the size of the view: a feature brought it there.
-pub(crate) fn is_upscaled(graph: &RenderGraphBuilder, view: &ViewDesc) -> bool {
+/// Whether a feature put another texture than that of `scene`, with the size of the view, into slot
+/// `SceneColor`. The size alone says nothing: the scene may use a part of targets that large.
+pub(crate) fn is_upscaled(
+    graph: &RenderGraphBuilder,
+    view: &ViewDesc,
+    scene: Option<GraphTexture>,
+) -> bool {
     let (width, height) = view.extent();
     graph
         .written_slot::<SceneColor>()
+        .filter(|color| scene.is_none_or(|scene| color.index != scene.index))
         .and_then(|color| graph.texture_desc(color))
         .is_some_and(|desc| (desc.width, desc.height, desc.samples) == (width, height, 1))
 }

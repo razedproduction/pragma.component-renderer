@@ -63,7 +63,8 @@ public float4 sample_color(float4 color)
         return color;
     }
     float weight = 1.0 / (1.0 + sample_brightness(color.rgb));
-    return color * weight;
+    // The weight for light of the scene, -1 for what is shown as given (DECISIONS.md #134).
+    return float4(color.rgb * weight, lerp(-1.0, weight, saturate(color.a)));
 }
 
 /// The normalized direction from the camera through a point in normalized device coordinates.

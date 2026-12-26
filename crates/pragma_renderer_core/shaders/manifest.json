@@ -41,7 +41,7 @@
     {
       "name": "pragma::resolve",
       "path": "pragma/resolve.slang",
-      "sha256": "041b69cc5b338389e0b45c8409732c1815a376514f792b8bfce20ab82c04b3aa"
+      "sha256": "0cf0d398a70f93e667e454a463364fd0b31b7a3f2d262c57d094c2418e454956"
     },
     {
       "name": "pragma::screen",
@@ -51,7 +51,7 @@
     {
       "name": "pragma::view",
       "path": "pragma/view.slang",
-      "sha256": "d7e4647935c9390454d5720ad13a602d9b56ddb4577b0d5797eafb7038be5dbe"
+      "sha256": "2c527481200aef24b9b2f33de1b64754d0769c9e4eeb8c1151c16e2f25431195"
     }
   ],
   "variants": [
@@ -125,7 +125,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.resolve.spv",
-      "sha256": "d15e74da7865e358d7f64b9da2eb9891fbd86761cbe6f4a0b9db492fe0c64113"
+      "sha256": "2885004d2190d064deeae71be9c4124e498f28bf759c97fa38122a29235ee6d3"
     }
   ]
 }

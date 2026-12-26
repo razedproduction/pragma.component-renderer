@@ -15,7 +15,7 @@ ShaderPackage::new(
                 ("pragma::scene3d", 0x7e32_8bc4_d7b1_ffdb),
                 ("pragma::screen", 0xf5b3_8f63_221c_aea6),
                 ("pragma::shading", 0xade4_cc67_8ada_6f2d),
-                ("pragma::view", 0x76d7_ea2f_3516_ce60),
+                ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
             include_bytes!("compiled/bounce.gather.spv"),
         ),

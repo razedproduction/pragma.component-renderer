@@ -15,10 +15,13 @@ float4 vs(uint vertex : SV_VulkanVertexID) : SV_Position
 float4 fs(float4 position : SV_Position) : SV_Target0
 {
     float4 mean = weighed.Load(int3(int2(position.xy), 0));
-    // Light of the scene has its weight as alpha, to the last bit. Where some of the pixel is shown as
-    // given, alpha is less; the mean of the weights then comes from the brightness.
-    float whole = 1.0 - sample_brightness(mean.rgb);
-    float weight = whole - mean.a > 1.0 / 256.0 ? whole : mean.a;
-    weight = weight > 0.0 ? weight : 1.0 / 256.0;
-    return float4(min(mean.rgb / weight, 65504.0), saturate(mean.a / weight));
+    float weight = max(1.0 - sample_brightness(mean.rgb), 1.0 / 1024.0);
+    // Nothing for light of the scene, whose alpha is its weight, to the last bit. A sample that is shown as
+    // given adds 1 and its weight, which is 0.5 to 1 for all that a display can show.
+    float given = weight - mean.a;
+    if (given < 1.0 / 256.0 && mean.a > 0.0)
+    {
+        return float4(min(mean.rgb / mean.a, 65504.0), 1.0);
+    }
+    return float4(min(mean.rgb / weight, 65504.0), 1.0 - saturate(given / 1.5));
 }

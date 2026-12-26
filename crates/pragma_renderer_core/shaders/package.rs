@@ -27,7 +27,7 @@ ShaderPackage::new(
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
                 ("pragma::output", 0xdba3_fb7e_2766_b02f),
-                ("pragma::view", 0x76d7_ea2f_3516_ce60),
+                ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
             include_bytes!("compiled/pragma.output.spv"),
         ),
@@ -37,7 +37,7 @@ ShaderPackage::new(
             &[
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
                 ("pragma::rescale", 0x4de1_2d81_e176_d686),
-                ("pragma::view", 0x76d7_ea2f_3516_ce60),
+                ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
             include_bytes!("compiled/pragma.rescale.spv"),
         ),
@@ -46,8 +46,8 @@ ShaderPackage::new(
             &[],
             &[
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
-                ("pragma::resolve", 0x12eb_0c77_bd7c_79ba),
-                ("pragma::view", 0x76d7_ea2f_3516_ce60),
+                ("pragma::resolve", 0xee14_51fd_47e6_44c7),
+                ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
             include_bytes!("compiled/pragma.resolve.spv"),
         ),

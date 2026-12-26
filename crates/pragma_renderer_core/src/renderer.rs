@@ -3526,9 +3526,10 @@ impl ViewBuilder<'_> {
                 uniform: Uniform::Scene,
                 ..Part::VIEW
             });
+            let scene = Targets::of(graph).color;
             self.call(graph, Some(BuildStage::Upscale), view, None)?;
             let from = Targets::of(graph);
-            let ready = is_upscaled(graph, view);
+            let ready = is_upscaled(graph, view, scene);
             create_targets(
                 graph,
                 ["view color", "view depth", "view object ids"],
