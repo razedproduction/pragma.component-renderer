@@ -355,15 +355,11 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
         // More tiles with something in them: the lists of commands of a frame double up to three times more.
         assert!(many <= few + 32 * 3, "{many} instead of {few}");
     }
-    // And surroundings that are made anew in every frame.
-    for workers in [1, 4] {
-        let run = |objects, lights| {
-            least(|| allocations(objects, lights, workers, false, false, true, false, true))
-        };
-        let (few, many) = (run(600, 40), run(8_000, 400));
-        println!(
-            "{workers} workers, surroundings: {few} allocations with 600 objects, {many} with 8,000"
-        );
-        assert!(many <= few + 32 * 3, "{many} instead of {few}");
-    }
+    // And surroundings that are made anew in every frame, on the thread of the frame.
+    let run = |objects, lights| {
+        least(|| allocations(objects, lights, 4, false, false, true, false, true))
+    };
+    let (few, many) = (run(600, 40), run(8_000, 400));
+    println!("surroundings: {few} allocations with 600 objects, {many} with 8,000");
+    assert!(many <= few + 32 * 3, "{many} instead of {few}");
 }
