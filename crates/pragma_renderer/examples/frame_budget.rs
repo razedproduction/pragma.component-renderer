@@ -54,6 +54,14 @@
 //! - `parade`: 6,000 Utah teapots and Suzannes with their levels from 3 m to 700 m in front of the
 //!   camera, which walks towards them. `--no-lod` keeps the finest level, for comparison.
 //!
+//! Sprites, in a program without the 3D features; `--scene flats` measures all of them:
+//!
+//! - `sprites1k`, `sprites10k`, `sprites100k`: as many sprites that stay, all in view.
+//! - `moving1k`, `moving10k`, `moving100k`: the same, all of them move in every frame.
+//! - `instant10k`: 10,000 sprites that the program gives anew in every frame, unchanged.
+//! - `start`: from an adapter to the first picture, in time and memory, with sprites and UI alone and with
+//!   everything.
+//!
 //! `--no-lights` leaves the lamps at night dark: what the lights cost is the difference.
 //! `--tonemap reinhard|aces|agx` puts a tone curve on every view and `--fog` a fog with a visibility of
 //! 2 km into every scene; without them the views have neither.
@@ -74,6 +82,8 @@
 mod adapter;
 #[path = "support/budget.rs"]
 mod budget;
+#[path = "support/flats.rs"]
+mod flats;
 #[path = "support/lamps.rs"]
 mod lamps;
 #[path = "support/models/mod.rs"]
@@ -84,6 +94,8 @@ mod parade;
 mod pipelines;
 #[path = "support/relief.rs"]
 mod relief;
+#[path = "support/sprites.rs"]
+mod sprites;
 #[path = "support/surfaces.rs"]
 mod surfaces;
 #[path = "support/worlds.rs"]
@@ -95,6 +107,7 @@ use std::process::ExitCode;
 
 use adapter::Choice;
 use budget::Budget;
+use flats::FLATS;
 use lamps::NIGHTS;
 use pragma_renderer::core::{
     AntiAliasing, FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
@@ -581,10 +594,11 @@ fn run() -> Res<()> {
     }
     let wanted = |name: &str| scene.as_deref().is_none_or(|scene| scene == name);
     if let Some(name) = &scene
-        && !["pipelines", "batches", "parade", "relief"].contains(&name.as_str())
+        && !["pipelines", "batches", "parade", "relief", "start", "flats"].contains(&name.as_str())
         && CROWDS.iter().all(|crowd| crowd.name != name)
         && WORLDS.iter().all(|world| world.name != name)
         && NIGHTS.iter().all(|night| night.name != name)
+        && FLATS.iter().all(|flat| flat.name != name)
     {
         return Err(format!("unknown scene `{name}`").into());
     }
@@ -629,6 +643,13 @@ fn run() -> Res<()> {
     }
     if wanted("relief") {
         relief::measure(&setup)?;
+    }
+    if wanted("start") {
+        flats::start(&setup)?;
+    }
+    let all = scene.as_deref() == Some("flats");
+    for flat in FLATS.iter().filter(|flat| all || wanted(flat.name)) {
+        flat.measure(&setup)?;
     }
     Ok(())
 }

@@ -2,7 +2,7 @@
 
 use half::f16;
 use pragma_math::{DVec3, Vec3, scalar};
-use pragma_renderer_core::{ByteWriter, LocalVolume, RenderError};
+use pragma_renderer_core::{LocalVolume, RenderError};
 
 use crate::{Sprite, SpriteBlend, SpriteFilter, TextureAlpha};
 
@@ -103,20 +103,35 @@ impl Shape {
     }
 
     pub(super) fn record(&self, sprite: &Sprite, object: u32) -> [u8; RECORD as usize] {
-        let mut bytes = [0u8; RECORD as usize];
-        let mut w = ByteWriter::new(&mut bytes);
-        w.f32s(&self.pivot.to_array());
-        w.u32(object);
-        w.f32s(&[self.right.0, self.right.1, self.up.0, self.up.1]);
         let rect = sprite.rect.unwrap_or(crate::TexelRect::new(0, 0, 0, 0));
-        for value in [rect.x, rect.y, rect.width, rect.height] {
-            w.put(&value.to_le_bytes());
+        let pair = |low: u16, high: u16| u32::from(low) | (u32::from(high) << 16);
+        let [r, g, b, a] = sprite
+            .color
+            .to_array()
+            .map(|v| f16::from_f32_const(v).to_bits());
+        // Whole words: field by field into bytes takes longer than all the rest of a moving sprite.
+        let words: [u32; RECORD as usize / 4] = [
+            self.pivot.x.to_bits(),
+            self.pivot.y.to_bits(),
+            self.pivot.z.to_bits(),
+            object,
+            self.right.0.to_bits(),
+            self.right.1.to_bits(),
+            self.up.0.to_bits(),
+            self.up.1.to_bits(),
+            pair(rect.x, rect.y),
+            pair(rect.width, rect.height),
+            pair(r, g),
+            pair(b, a),
+            sprite.pivot.x.to_bits(),
+            sprite.pivot.y.to_bits(),
+            flags(sprite),
+            0,
+        ];
+        let mut bytes = [0u8; RECORD as usize];
+        for (to, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            *to = word.to_le_bytes();
         }
-        for value in sprite.color.to_array() {
-            w.put(&f16::from_f32(value).to_le_bytes());
-        }
-        w.f32s(&[sprite.pivot.x, sprite.pivot.y]);
-        w.u32(flags(sprite));
         bytes
     }
 }

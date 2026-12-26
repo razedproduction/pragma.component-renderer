@@ -707,12 +707,12 @@ pub fn composition(c: &mut SceneCommands, target: RenderTarget, luminance: f32) 
 }
 
 /// A world of `count` sprites from one sheet, about as dense everywhere, and a camera that sees all of
-/// it, for measurements; returns the sprites with their places.
+/// it, for measurements: the sprites with their places.
 pub fn crowd(
     c: &mut SceneCommands,
     target: RenderTarget,
     count: u32,
-) -> Res<Vec<(SpriteId, SpriteTransform)>> {
+) -> Res<Vec<(Sprite, SpriteTransform)>> {
     let sheet = atlas(c.add_texture(sheet()?));
     let columns = (f64::from(count) * 16.0 / 9.0).sqrt().ceil();
     let height = columns * 9.0 / 16.0;
@@ -729,9 +729,21 @@ pub fn crowd(
             transform,
             ..sheet.sprite(i % 8, 16.0).ok_or("no picture")?
         };
-        sprites.push((c.spawn_sprite(sprite), transform));
+        sprites.push((sprite, transform));
     }
     Ok(sprites)
+}
+
+/// For programs that do not use the commands themselves.
+pub fn spawn(c: &mut SceneCommands, sprite: Sprite) -> SpriteId {
+    c.spawn_sprite(sprite)
+}
+
+/// Sprites for one frame.
+pub fn draw(c: &mut SceneCommands, sprites: &[Sprite]) {
+    for sprite in sprites {
+        c.draw_sprite(*sprite);
+    }
 }
 
 /// Moves every sprite of a [`crowd`] a little, around its place.

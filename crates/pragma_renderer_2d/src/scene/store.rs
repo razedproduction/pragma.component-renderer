@@ -516,9 +516,11 @@ impl Store {
             self.take_out(slot);
             return Ok(());
         };
-        let limits = *cx.device().limits();
-        while self.records.len() <= slot as usize {
-            self.records.insert(&[], &limits)?;
+        if self.records.len() <= slot as usize {
+            let limits = *cx.device().limits();
+            while self.records.len() <= slot as usize {
+                self.records.insert(&[], &limits)?;
+            }
         }
         self.records.write(slot, 0, &shape.record(&sprite, object));
 

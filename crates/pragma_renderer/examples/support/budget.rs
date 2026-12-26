@@ -57,7 +57,7 @@ impl Scope {
     }
 }
 
-struct Scopes([Scope; 2]);
+struct Scopes([Scope; 3]);
 
 impl ProfileSink for Scopes {
     fn begin(&self, name: &'static str) {
@@ -119,7 +119,7 @@ pub struct Budget {
     /// Frames in each half.
     half: u64,
     cpu: Series,
-    scopes: [Series; 2],
+    scopes: [Series; 3],
     sink: Arc<Scopes>,
     submit: Series,
     record: Series,
@@ -146,7 +146,7 @@ impl Budget {
         let device = needs.request(adapter, &desc)?;
         let mut renderer = Renderer::from_device(device, &desc, features, budget)?;
         renderer.apply_settings(settings)?;
-        let sink = Arc::new(Scopes(["culling", "lights"].map(Scope::new)));
+        let sink = Arc::new(Scopes(["culling", "lights", "sprites"].map(Scope::new)));
         renderer.set_profile_sink(Some(sink.clone()));
         let support = renderer
             .device_mut()
@@ -305,9 +305,12 @@ impl Budget {
             );
         }
         self.cpu.line(name, "CPU render()");
-        let [culling, lights] = &mut self.scopes;
+        let [culling, lights, sprites] = &mut self.scopes;
         culling.line(name, "  of it culling");
         lights.line(name, "  of it lights");
+        if self.counters.is_some_and(|c| c.sprites > 0) {
+            sprites.line(name, "  of it sprites");
+        }
         self.submit.line(name, "  of it submit");
         self.record.line(name, "    of it record");
         self.queue.line(name, "    of it queue");
