@@ -20,7 +20,7 @@ ShaderPackage::new(
             &[],
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
-                ("pragma::sprite", 0x3566_01b7_489c_9e31),
+                ("pragma::sprite", 0x18b0_2bc5_6e4b_2fd4),
                 ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
             include_bytes!("compiled/pragma.sprite.spv"),

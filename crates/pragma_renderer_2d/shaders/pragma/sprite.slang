@@ -162,7 +162,9 @@ float4 texel(VertexOut i)
 {
     if ((i.flags_object.x & FLAG_NEAREST) != 0u)
     {
-        float2 at = clamp(floor(i.texel), i.rect.xy, i.rect.zw - 1.0);
+        // Texels of 7.5 pixels have a border in the middle of every other pixel, where rounding would
+        // decide, on every driver in its own way. By this much such pixels all go to the next texel.
+        float2 at = clamp(floor(i.texel + 1.0 / 256.0), i.rect.xy, i.rect.zw - 1.0);
         return image.Load(int3(int2(at), 0));
     }
     float2 dx = ddx(i.texel);

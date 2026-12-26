@@ -29,7 +29,7 @@
     {
       "name": "pragma::sprite",
       "path": "pragma/sprite.slang",
-      "sha256": "cebb2fcdecd5f6ff0a656cb527fb304e69a1d5ed5c2ae96285b724b1d5328fb3"
+      "sha256": "33570a5afb67cc9cda103fbe49f5b4ff2ce838b40603fc4be87293898c5a3e7f"
     },
     {
       "name": "pragma::ui",
@@ -72,7 +72,7 @@
         "fragment fs_id"
       ],
       "file": "compiled/pragma.sprite.spv",
-      "sha256": "19e9be1c8cde8412652370dbfc5e879a2f4c8be4a11be9ab86586fae3eeac4a0"
+      "sha256": "13eb2a11161640a0b8110e4e7221d34393d098a0d7e1beb066db607dd9ae37a7"
     },
     {
       "root": "pragma::ui",

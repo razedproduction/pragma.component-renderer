@@ -21,7 +21,8 @@ use pragma_renderer::core::{
 };
 use pragma_renderer::d2::{
     Camera2d, CameraSize, Layer, LayerDesc, LayerSpace, PixelFit, PixelPerfect, Scene2d,
-    Scene2dCommands, Sprite, SpriteBlend, SpriteFilter, SpriteTransform, TexelRect, UiRenderer,
+    Scene2dCommands, Sprite, SpriteBlend, SpriteFilter, SpriteTransform, TexelRect, TextureAlpha,
+    UiRenderer,
 };
 use pragma_renderer::d3::{
     Background, Camera, DebugCommands, DebugLines, Exposure, MeshInstance, Outline,
@@ -239,6 +240,65 @@ fn blend_modes_are_what_they_say() {
     }
 }
 
+/// Straight and premultiplied textures with the same content give the same, for each filter, and a pick
+/// hits only what is at least half there.
+#[test]
+fn textures_come_straight_or_premultiplied() {
+    for adapter in adapters() {
+        let mut stage = Stage::flat(&adapter);
+        let camera = stage.camera();
+        // 0.2 and 0.6 of what is there, as linear texels.
+        let texel = |alpha: u8, straight: bool| {
+            let part = if straight { 255 } else { u32::from(alpha) };
+            [51, 102, 204].map(|c: u32| ((c * part + 127) / 255) as u8)
+        };
+        stage.apply(|c| {
+            let _ = c.spawn_camera_2d(Camera2d {
+                object_ids: true,
+                ..camera
+            });
+            for (i, alpha) in [51u8, 153].into_iter().enumerate() {
+                for (j, kind) in [TextureAlpha::Straight, TextureAlpha::Premultiplied]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let [r, g, b] = texel(alpha, kind == TextureAlpha::Straight);
+                    let texels = [r, g, b, alpha].repeat(16);
+                    let image = ImageData::new(ImageFormat::Rgba8Unorm, 4, 4, texels).unwrap();
+                    let texture = c.add_texture(image);
+                    for (k, filter) in [SpriteFilter::Linear, SpriteFilter::Nearest]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let at = SpriteTransform::at(
+                            i as f64 * 32.0 + k as f64 * 16.0 - 24.0,
+                            j as f64 * 32.0 - 16.0,
+                        );
+                        let _ = c.spawn_sprite(Sprite {
+                            alpha: kind,
+                            filter,
+                            object: 1 + i as u64,
+                            transform: at,
+                            ..Sprite::new(Some(texture), Vec2::splat(12.0))
+                        });
+                    }
+                }
+            }
+        });
+        stage.frame();
+        let picks = stage.picks(&[(8, 16), (24, 48), (40, 16), (56, 48)]);
+        let Some(picture) = stage.picture() else {
+            continue;
+        };
+        assert_eq!(picks, [0, 0, 2, 2]);
+        for (x, alpha) in [(8, 0.2), (24, 0.2), (40, 0.6), (56, 0.6)] {
+            for y in [16, 48] {
+                near(picture.at(x, y), [0.2 * alpha, 0.4 * alpha, 0.8 * alpha]);
+            }
+        }
+    }
+}
+
 /// The same picture at the origin and 10¹² units away from it, in a frame as far away as that again.
 #[test]
 fn far_away_is_like_near() {
@@ -303,8 +363,6 @@ fn pixel_perfect_pictures_have_whole_pixels() {
             // 64 / 20 = 3 fits, 64 / 12 = 6 fills.
             let scale = if fit == PixelFit::Cut { 6 } else { 3 };
             assert_eq!(camera.pixel_scale((SIDE, SIDE)), scale);
-            let texels = (0..64u32).flat_map(|i| [(i * 4) as u8, 255 - (i * 3) as u8, 90, 255]);
-            let image = ImageData::new(ImageFormat::Rgba8UnormSrgb, 8, 8, texels.collect());
             let id = stage.apply(|c| {
                 if over {
                     c.set_layer(
@@ -315,7 +373,7 @@ fn pixel_perfect_pictures_have_whole_pixels() {
                         },
                     );
                 }
-                let texture = c.add_texture(image.unwrap());
+                let texture = c.add_texture(colorful());
                 for (x, turn) in [(-1.37, 0.0), (1.21, 0.7)] {
                     let _ = c.spawn_sprite(Sprite {
                         transform: SpriteTransform::at(x, 0.13).with_rotation(turn),
@@ -351,6 +409,96 @@ fn pixel_perfect_pictures_have_whole_pixels() {
                     }
                 }
                 assert!(colors.len() > 30, "{}", colors.len());
+            }
+        }
+    }
+}
+
+/// An image of 8 by 8 texels, each with a color of its own.
+fn colorful() -> ImageData {
+    let texels = (0..64u32).flat_map(|i| [(i * 4) as u8, 255 - (i * 3) as u8, 90, 255]);
+    ImageData::new(ImageFormat::Rgba8UnormSrgb, 8, 8, texels.collect()).unwrap()
+}
+
+/// In a pixel-perfect picture a turned sprite that moves by less than a pixel stays where it is or goes
+/// on by a whole one, and never changes its shape.
+#[test]
+fn a_turned_sprite_keeps_its_pixels_while_it_moves() {
+    for adapter in adapters() {
+        let mut stage = Stage::flat(&adapter);
+        let camera = Camera2d {
+            pixel_perfect: Some(PixelPerfect::new(SIDE, SIDE)),
+            ..stage.camera()
+        };
+        let at = |step: u32| {
+            let step = f64::from(step);
+            SpriteTransform::at(step * 0.13 - 0.7, step * -0.21).with_rotation(0.7)
+        };
+        let id = stage.apply(|c| {
+            let texture = c.add_texture(colorful());
+            let _ = c.spawn_camera_2d(camera);
+            c.spawn_sprite(Sprite {
+                transform: at(0),
+                ..Sprite::new(Some(texture), Vec2::splat(12.0))
+            })
+        });
+        let (mut shape, mut places) = (None, std::collections::HashSet::new());
+        for step in 0..16 {
+            stage.apply(|c| c.set_sprite_transform(id, at(step)));
+            stage.frame();
+            let Some(picture) = stage.picture() else {
+                continue;
+            };
+            let all = (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y)));
+            let lit: Vec<_> = all
+                .map(|(x, y)| (x, y, picture.at(x, y)))
+                .filter(|(.., color)| *color != [0; 3])
+                .collect();
+            let left = lit.iter().map(|(x, ..)| *x).min().unwrap();
+            let top = lit.iter().map(|(_, y, _)| *y).min().unwrap();
+            places.insert((left, top));
+            let moved: Vec<_> = lit
+                .into_iter()
+                .map(|(x, y, color)| (x - left, y - top, color))
+                .collect();
+            assert_eq!(*shape.get_or_insert_with(|| moved.clone()), moved);
+        }
+        assert!(shape.is_none() || places.len() > 3, "{places:?}");
+    }
+}
+
+/// Where the border of two texels goes through the middle of a pixel, the next one is shown, the same
+/// on every driver.
+#[test]
+fn a_pixel_between_two_texels_has_the_next_one() {
+    for adapter in adapters() {
+        let mut stage = Stage::flat(&adapter);
+        let camera = stage.camera();
+        stage.apply(|c| {
+            let texture = c.add_texture(colorful());
+            let _ = c.spawn_camera_2d(camera);
+            // 7.5 pixels for a texel, from the upper left corner on.
+            let _ = c.spawn_sprite(Sprite {
+                filter: SpriteFilter::Nearest,
+                transform: SpriteTransform::at(-2.0, 2.0),
+                ..Sprite::new(Some(texture), Vec2::splat(60.0))
+            });
+        });
+        stage.frame();
+        let Some(picture) = stage.picture() else {
+            continue;
+        };
+        for y in 0..60 {
+            for x in 0..60 {
+                // Middles are at (2n + 1) / 2, and a texel is 15 / 2.
+                let texel = (2 * y + 1) / 15 * 8 + (2 * x + 1) / 15;
+                let right = [texel * 4, 255 - texel * 3, 90];
+                let seen = picture.at(x, y);
+                let close = seen
+                    .iter()
+                    .zip(right)
+                    .all(|(a, b)| u32::from(*a).abs_diff(b) <= 1);
+                assert!(close, "{seen:?} instead of {right:?} at {x}, {y}");
             }
         }
     }

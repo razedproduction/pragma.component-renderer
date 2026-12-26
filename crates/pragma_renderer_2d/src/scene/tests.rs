@@ -382,7 +382,13 @@ fn everything_seen_is_drawn_in_its_order() {
                         }
                     }
                 }
-                for _ in 0..[0, 2, 5][dice.below(3) as usize] {
+                // They make every list anew: some worlds have none, so that lists have to last.
+                let once = if seed > 3 {
+                    0
+                } else {
+                    [0, 2, 5][dice.below(3) as usize]
+                };
+                for _ in 0..once {
                     let sprite = world.sprite(&mut dice);
                     c.draw_sprite(sprite);
                     now.push(sprite);
