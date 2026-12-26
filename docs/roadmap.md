@@ -3536,7 +3536,7 @@ Range `1ddc311..` the commit with this record, on `codex/renderer-m4b-2d-content
 
 **API impact.** New: `Drawable`, `TileMap` and what belongs to it, `NineSlice`, `Text`, `Shape`, `Scene2dCommands::set_tiles`, `UiTexture::AssetCoverage`; the changelog has the list. `spawn_sprite`, `update_sprite` and
 `draw_sprite` take `impl Into<Drawable>` in place of `Sprite`: calls with a sprite compile as they are, implementations of the trait and calls that leave the type to be inferred (`..Default::default()` alone) do not.
-For extensions: `ResidentBuffer::parts`, `PrepareContext::places`, `BindLayouts::draw_data`, `PassContext::draw_data_bind_group`. No shader of the 3D scene changed.
+For extensions: `ResidentBuffer::parts`, `PrepareContext::places`, `PrepareContext::register_pipeline`, `BindLayouts::draw_data`, `PassContext::draw_data_bind_group`. No shader of the 3D scene changed.
 
 **Checks**, on lavapipe (LLVM 20.1.2) if nothing else is said:
 
@@ -3572,6 +3572,7 @@ Those with a star went unnoticed at first; the tests have fractional repeats, ch
 - A 9-slice at a mip level of exactly 1 read its edges in two ways, for each four pixels anew: rounding decided. Lavapipe on Windows and on Linux disagreed, and CI saw it. Levels that are nearly whole are whole now
   in the new kinds. Sprites have the same line and keep it, as their pictures were to stay; see the questions.
 - Tiles in a texture were slow to change (#157). A shadow from three channels had specks (#159).
+- All shaders of 2D were loaded at the start, 12 ms more for a program with sprites alone. They come with their first pipeline now (#161).
 - The script of `window` waited for one lost device only.
 
 **Speed.** Four cores without a GPU, 1 worker on Null. "All" is `render()`; on Null about 0.5 ms of it is the copy of the picture. GPU time is that of a software driver at 640 by 360, and says nothing about a card.
@@ -3596,9 +3597,12 @@ The two maps are 32 instances. A map of that size takes 32 MB on the device, and
 | `moving1k`, sprites alone, 1 and 4 workers | 0.126 and 0.099; 0.114 and 0.096 |
 | `moving100k`, the same | 11.6 and 7.6; 12.1 and 6.0 |
 | `sprites10k`, lavapipe, GPU, two runs | 11.3, 13.5 and 11.6, 12.2 |
+| Start of 2D alone, lavapipe, renderer made and first picture, medians of three runs | 27.1 and 60.4; 26.1 and 61.7 |
+| Start with 3D, the same | 283.8 and 316.6; 302.1 and 337.5 |
 | `statues`, lavapipe, GPU, medians of four runs | 185.9 and 188.5 |
 
-The last line is 1.4% more; the runs of the two overlap (183.5 to 189.3 and 187.6 to 189.7), and neither shaders nor passes of that scene changed. Whether it is more than chance the card has to say.
+The last line is 1.4% more; the runs of the two overlap (183.5 to 189.3 and 187.6 to 189.7), and neither shaders nor passes of that scene changed. The start with 3D is 6% more in these runs (278 to 286 and 288 to 304), while on Null it is
+shorter (8.1 and 6.9 ms); two runs before gave 270 and 307 against 289 and 298. Whether either is more than chance the card has to say: both are among the commands.
 
 **Gaps.**
 - No real GPU saw any of this. Two things are open for the GTX 650: a tile is read from a storage buffer for every pixel, and shapes have a branch for each form.
@@ -3657,6 +3661,13 @@ foreach ($run in 1, 2, 3) { foreach ($scene in "still", "lamps", "statues", "spr
   $out = & target\m4b\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene
   $out | Select-String "CPU render", "of it sprites", "GPU passes" | ForEach-Object { "$s $run $scene $($_.Line)" } | Tee-Object -Append target\m4b\times.txt
 } } }
+```
+
+```powershell
+# 2b. Start of 2D alone and with 3D, in turns: equal within the spread.
+foreach ($run in 1, 2, 3) { foreach ($s in "base", "end") {
+  & target\m4b\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene start | ForEach-Object { "$s $run $_" } | Tee-Object -Append target\m4b\start.txt
+} }
 ```
 
 ```powershell

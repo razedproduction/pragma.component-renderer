@@ -47,31 +47,19 @@ pub(super) enum Depth {
 /// What brings a picture to a format, over what is there or in place of it; without one, its ids.
 type PixelsKey = (Option<TextureFormat>, bool);
 
-/// A pipeline that was registered, or made here for a format that is not in [`FORMATS`].
-#[derive(Debug, Clone, Copy)]
-enum Made {
-    Registered(PipelineKey),
-    Own(RenderPipeline),
-}
-
-impl Made {
-    /// `None` when it could not be made.
-    fn get(self, cx: &mut PrepareContext<'_>) -> Result<Option<RenderPipeline>, RenderError> {
-        match self {
-            Self::Own(pipeline) => Ok(Some(pipeline)),
-            Self::Registered(key) => {
-                cx.compile_now([key])?;
-                Ok(cx.pipeline(key, None))
-            }
-        }
-    }
+/// `None` when it could not be made.
+fn made(
+    cx: &mut PrepareContext<'_>,
+    key: PipelineKey,
+) -> Result<Option<RenderPipeline>, RenderError> {
+    cx.compile_now([key])?;
+    Ok(cx.pipeline(key, None))
 }
 
 /// The shader and the layout of a family.
 #[derive(Debug, Clone, Copy)]
 struct Shader {
     root: &'static str,
-    module: ShaderModule,
     layout: PipelineLayout,
 }
 
@@ -79,12 +67,14 @@ struct Shader {
 pub(super) struct Pipelines {
     /// By [`Family`].
     shaders: [Shader; 5],
-    made: Vec<(Key, Made)>,
+    made: Vec<(Key, PipelineKey)>,
+    /// Also for descriptors of the others: their shaders are made when a pipeline needs them, so what a
+    /// program does not draw costs it nothing at the start.
     pixels: ShaderModule,
     pixels_layout: PipelineLayout,
     /// Of the picture, and of its ids: group 1.
     pub(super) picture_layouts: [BindGroupLayout; 2],
-    pixels_made: Vec<(PixelsKey, Made)>,
+    pixels_made: Vec<(PixelsKey, PipelineKey)>,
     ids_layout: PipelineLayout,
     /// For unused groups.
     pub(super) empty: BindGroup,
@@ -130,7 +120,6 @@ const fn texture_entry(binding: u32, sample_type: TextureSampleType) -> BindGrou
 impl Pipelines {
     pub(super) fn new(cx: &mut InitContext<'_>) -> Result<Self, RenderError> {
         cx.shaders().add_package(&crate::SHADERS)?;
-        // Kept: a target of another format needs more pipelines.
         let roots = Family::ALL.map(|family| match family {
             Family::Sprite => "pragma::sprite",
             Family::Slices => "pragma::slices",
@@ -232,21 +221,14 @@ impl Pipelines {
             ..SamplerDescriptor::default()
         })?;
         let [sprites, slices, glyphs, shapes, tiles] = roots;
-        let mut shader = |root, layout| {
-            let module = cx.shader_module(root)?;
-            Ok::<_, RenderError>(Shader {
-                root,
-                module,
-                layout,
-            })
-        };
         let shaders = [
-            shader(sprites, sprites_layout)?,
-            shader(slices, kinds_layout)?,
-            shader(glyphs, kinds_layout)?,
-            shader(shapes, kinds_layout)?,
-            shader(tiles, maps_layout)?,
-        ];
+            (sprites, sprites_layout),
+            (slices, kinds_layout),
+            (glyphs, kinds_layout),
+            (shapes, kinds_layout),
+            (tiles, maps_layout),
+        ]
+        .map(|(root, layout)| Shader { root, layout });
         let mut new = Self {
             shaders,
             made: Vec::new(),
@@ -295,7 +277,7 @@ impl Pipelines {
                         };
                         let root = self.shader(family).root;
                         let made = self.describe(key, |desc| cache.register(root, &[], desc))?;
-                        self.made.push((key, Made::Registered(made)));
+                        self.made.push((key, made));
                     }
                 }
             }
@@ -304,7 +286,7 @@ impl Pipelines {
         for key in keys.into_iter().chain([(None, false)]) {
             let made =
                 self.describe_pixels(key, |desc| cache.register("pragma::pixels", &[], desc))?;
-            self.pixels_made.push((key, Made::Registered(made)));
+            self.pixels_made.push((key, made));
         }
         Ok(())
     }
@@ -339,14 +321,14 @@ impl Pipelines {
             },
             depth,
         };
-        if let Some((_, made)) = self.made.iter().find(|(other, _)| *other == key) {
-            return made.get(cx);
+        if let Some((_, known)) = self.made.iter().find(|(other, _)| *other == key) {
+            return made(cx, *known);
         }
         self.made.try_reserve(1).map_err(oom)?;
-        let pipeline =
-            self.describe(key, |desc| Ok(cx.device().create_render_pipeline(desc)?))?;
-        self.made.push((key, Made::Own(pipeline)));
-        Ok(Some(pipeline))
+        let root = self.shader(look.family).root;
+        let new = self.describe(key, |desc| cx.register_pipeline(root, &[], desc))?;
+        self.made.push((key, new));
+        made(cx, new)
     }
 
     fn describe<T>(
@@ -359,7 +341,8 @@ impl Pipelines {
         }: Key,
         make: impl FnOnce(&RenderPipelineDescriptor<'_>) -> Result<T, RenderError>,
     ) -> Result<T, RenderError> {
-        let Shader { module, layout, .. } = *self.shader(family);
+        let layout = self.shader(family).layout;
+        let module = self.pixels;
         let keep = BlendComponent {
             src_factor: BlendFactor::Zero,
             dst_factor: BlendFactor::One,
@@ -433,14 +416,15 @@ impl Pipelines {
         cx: &mut PrepareContext<'_>,
         key: PixelsKey,
     ) -> Result<Option<RenderPipeline>, RenderError> {
-        if let Some((_, made)) = self.pixels_made.iter().find(|(other, _)| *other == key) {
-            return made.get(cx);
+        if let Some((_, known)) = self.pixels_made.iter().find(|(other, _)| *other == key) {
+            return made(cx, *known);
         }
         self.pixels_made.try_reserve(1).map_err(oom)?;
-        let pipeline =
-            self.describe_pixels(key, |desc| Ok(cx.device().create_render_pipeline(desc)?))?;
-        self.pixels_made.push((key, Made::Own(pipeline)));
-        Ok(Some(pipeline))
+        let new = self.describe_pixels(key, |desc| {
+            cx.register_pipeline("pragma::pixels", &[], desc)
+        })?;
+        self.pixels_made.push((key, new));
+        made(cx, new)
     }
 
     fn describe_pixels<T>(

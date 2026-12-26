@@ -23,7 +23,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   - `Shape`: circle, ring, rounded rectangle, line, arc, pie and triangle, with border and soft edge, smooth at every scale.
   - `Renderer::prewarm` makes the pipelines of sprites and all of these ahead of time.
   - [Numbers](docs/roadmap.md#m4b--tile-maps-text-and-shapes). `window` shows them with the key `8`.
-- For extensions: `BindLayouts::draw_data` and `PassContext::draw_data_bind_group`, a group 3 without the resident objects, for shaders that need the storage buffers themselves.
+- For extensions: `BindLayouts::draw_data` and `PassContext::draw_data_bind_group`, a group 3 without the resident objects, for shaders that need the storage buffers themselves; `PrepareContext::register_pipeline`, for a format that is known only in a frame.
 - Many moving sprites take less time (decision #155): 15 % less for 1,000, 30 % for 10,000, 40 to 57 % for 100,000. For extensions: `ResidentBuffer::parts` and `PrepareContext::places`, to work on resident data from many tasks.
 - `window`: a world of sprites and a composition by key, and `--target-ms` for the dynamic scale (decision #154).
 - **Color from kelvins** (decision #138): `LinearRgba::black_body` for lamps and candles, `LinearRgba::daylight` for the Sun and the sky, and `LinearRgba::luminance`. Both

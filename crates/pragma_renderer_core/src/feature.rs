@@ -525,6 +525,22 @@ impl PrepareContext<'_> {
         fallback.map(|p| self.current_pipeline(p))
     }
 
+    /// Registers a pipeline as [`PipelineCache::register`](crate::PipelineCache::register) does in `init`,
+    /// for what is known only now, such as the format of a target. `desc` gives both stages the same module,
+    /// any that lives: the one of `root` is taken when it compiles.
+    ///
+    /// # Errors
+    ///
+    /// As there.
+    pub fn register_pipeline(
+        &mut self,
+        root: &str,
+        defs: &[(&str, crate::ShaderDef)],
+        desc: &pragma_rhi::RenderPipelineDescriptor<'_>,
+    ) -> Result<crate::PipelineKey, RenderError> {
+        self.pipelines.register(root, defs, desc)
+    }
+
     /// Compiles those of `keys` that nobody prewarmed, here and now: the frame waits for it. For what
     /// must be right in the first frame that shows it; [`Renderer::prewarm`](crate::Renderer::prewarm)
     /// avoids the wait. Afterwards [`pipeline`](Self::pipeline) finds them, except those that failed,
