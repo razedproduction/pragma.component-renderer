@@ -163,26 +163,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # As the job `lavapipe` of pragma.component-rhi at 99f00d2 (its DECISIONS.md #86). Both archives are
-      # pinned and checked. The jobs of a hosted runner are elevated, and the Vulkan loader then
-      # ignores VK_DRIVER_FILES, so the driver is registered as an installer would do it.
-      - name: Driver and Vulkan loader
-        run: |
-          set -euo pipefail
-          mkdir -p target/driver && cd target/driver
-          curl -fsSL --retry 5 --retry-all-errors -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/25.2.8/mesa3d-25.2.8-release-msvc.7z
-          curl -fsSL --retry 5 --retry-all-errors -o loader.zip https://sdk.lunarg.com/sdk/download/1.4.328.1/windows/VulkanRT-X64-1.4.328.1-Components.zip
-          sha256sum -c <<'EOF'
-          e47cfe0be35f0c40c3d488c0e965d10656154ed55cfdfe4f4d79d4395672dc02 *mesa.7z
-          293efbb2c11e60429df7770f40e3c5c811a7fa42af81de0cc41e8718ddb2b373 *loader.zip
-          EOF
-          7z e -y mesa.7z x64/vulkan_lvp.dll x64/lvp_icd.x86_64.json > /dev/null
-          7z e -y loader.zip VulkanRT-X64-1.4.328.1-Components/x64/vulkan-1.dll > /dev/null
-          ls -l
-          cygpath -w "$PWD" >> "$GITHUB_PATH"
-          MSYS_NO_PATHCONV=1 reg add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v "$(cygpath -w "$PWD/lvp_icd.x86_64.json")" /t REG_DWORD /d 0 /f
-          # On Windows this driver aligns memory to 16 bytes, but its AVX code needs 32 and crashes.
-          echo "GALLIUM_OVERRIDE_CPU_CAPS=sse4.1" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/windows-lavapipe
       - run: cargo build --release -p pragma_renderer --example pass_images --example ui_path
       # Without the validation layer, as in the RHI: the job `native` has it.
       - name: pass_images and ui_path
@@ -313,8 +294,13 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --release --all-targets -- -D warnings
       - run: cargo build --locked --release
-      # Everything that the keys do, on a virtual display: resize, minimize, a lost device, each mode.
-      - name: run
+      - if: runner.os == 'Windows'
+        uses: ./.github/actions/windows-lavapipe
+      # Everything that the keys do: resize, minimize, a lost device, each mode. Here the driver has no layer.
+      - name: run on Windows
+        if: runner.os == 'Windows'
+        run: target/release/window.exe --frames 120 --size 640x360
+      - name: run on a virtual display
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-validationlayers xvfb xauth libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0
