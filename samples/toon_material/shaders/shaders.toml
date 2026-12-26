@@ -86,3 +86,52 @@ defs = { INPUTS = true, TIER_LOW = true }
 [[variant]]
 root = "toon::cloth"
 defs = { FADE = true, INPUTS = true, TIER_LOW = true }
+
+# Materials with holes and transparent ones (DECISIONS.md #169): without these they are drawn as built in.
+[[variant]]
+root = "toon::solid"
+defs = { ALPHA = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { ALPHA = true, INPUTS = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { ALPHA = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { ALPHA = true, INPUTS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { ALPHA = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { ALPHA = true, INPUTS = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { ALPHA = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { ALPHA = true, INPUTS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { ALPHA = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { ALPHA = true, INPUTS = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { ALPHA = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { ALPHA = true, INPUTS = true, TIER_LOW = true }

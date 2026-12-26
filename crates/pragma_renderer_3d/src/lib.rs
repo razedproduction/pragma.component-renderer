@@ -72,6 +72,7 @@ use pragma_renderer_core::ShaderPackage;
 mod batch;
 mod data;
 mod debug;
+mod extras;
 mod forward;
 mod geometry;
 mod inputs;

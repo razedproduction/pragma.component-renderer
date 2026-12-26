@@ -2652,6 +2652,23 @@ impl Renderer {
                 },
             });
         }
+        graph.begin_view(None);
+        for (index, slot) in self.features.iter().enumerate() {
+            if slot.quarantine.is_some() {
+                continue;
+            }
+            graph.set_feature(Some(index));
+            let _feature = Scope::new(&self.sink, slot.name);
+            if let Err(error) = guarded(|| slot.feature.build_frame(&mut graph)) {
+                return Ok(Err(FeatureFailure {
+                    feature: index,
+                    pass: None,
+                    error,
+                }));
+            }
+        }
+        graph.set_feature(None);
+        graph.end_frame_passes();
         let mut screenshot = None;
         let mut picked_views: Vec<PickedView> = Vec::new();
         for (ordinal, frame_target) in (0u32..).zip(targets.iter()) {
@@ -3624,7 +3641,11 @@ impl ViewBuilder<'_> {
         graph.set_part(part);
         graph.set_slot::<Output>(output);
         match self.finish.resolve_passes().filter(|_| view.samples() > 1) {
-            Some(resolve) => self.multisampled(graph, &scene, &resolve, NAMES, part)?,
+            Some(resolve) => {
+                self.multisampled(graph, &scene, &resolve, NAMES, part)?;
+                let single = scene.with_samples(1);
+                self.call(graph, Some(BuildStage::Transparent), &single, None)?;
+            }
             None => {
                 create_targets(graph, NAMES, scene.extent(), 1, self.ids);
                 for stage in BuildStage::SCENE {

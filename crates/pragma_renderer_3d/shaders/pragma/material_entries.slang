@@ -9,6 +9,15 @@
 // not pay for them (DECISIONS.md #95). INPUTS is for views with lighting inputs (DECISIONS.md #98). For the
 // quality tier `Low` compile all of them once more with TIER_LOW (DECISIONS.md #128); without those a type is
 // drawn with the others there.
+//
+// ALPHA, alone and with INPUTS, is for materials whose alpha cuts holes or lets light through (DECISIONS.md
+// #169): it has FADE in it. Without it such materials are drawn as built in.
+#ifndef ALPHA
+#define ALPHA 0
+#endif
+#if ALPHA
+#define FADE 1
+#endif
 #ifndef FADE
 #define FADE 0
 #endif
@@ -188,6 +197,13 @@ float4 material_color<let LIGHTS : bool>(Varyings i, float3 facing, float2 pixel
 {
     ShadingPoint p = shading_point(i.object, i.position, facing, i.uv, pixel);
 #endif
+#if ALPHA
+    // Everything of the material is sampled by now: `discard` ends the derivatives.
+    if (p.material.base_color.a < alpha_cutoff(i.object))
+    {
+        discard;
+    }
+#endif
     float3 color = MATERIAL::shade<LIGHTS>(p);
     // The largest number of the target: next to a lamp there is more light.
     color = LIGHTS ? min(color, 65504.0) : color;
@@ -237,3 +253,30 @@ IdsOut fs_lights_ids(float4 pixel : SV_Position, Varyings i MATERIAL_FACE)
     o.object = object_id(i.object);
     return o;
 }
+
+#if ALPHA
+
+// Over what is there, for a target that takes `One` of this and `OneMinusSrcAlpha` of what it has.
+[shader("fragment")]
+float4 fs_blend(float4 pixel : SV_Position, Varyings i MATERIAL_FACE) : SV_Target0
+{
+    MATERIAL_FADE(i, pixel)
+    float4 color = material_color<true>(i, MATERIAL_SEEN(i), pixel.xy);
+    float opacity = material_alpha(i.object, i.uv);
+    return float4(color.rgb * opacity, opacity);
+}
+
+// Whether it is picked: where it is rather there than not, as with sprites.
+[shader("fragment")]
+uint fs_blend_ids(float4 pixel : SV_Position, Varyings i) : SV_Target0
+{
+    float opacity = material_alpha(i.object, i.uv);
+    MATERIAL_FADE(i, pixel)
+    if (opacity < 0.5)
+    {
+        discard;
+    }
+    return object_id(i.object);
+}
+
+#endif

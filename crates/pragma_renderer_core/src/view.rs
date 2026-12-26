@@ -218,6 +218,17 @@ impl ViewDesc {
         self
     }
 
+    /// The view with a size in pixels, for one that is not added to the frame but drawn by passes of its
+    /// own ([`PrepareContext::write_view`](crate::PrepareContext::write_view)): a tile of a shadow map.
+    /// One that is added gets the size of its target instead.
+    #[must_use]
+    pub const fn with_pixels(mut self, width: u32, height: u32) -> Self {
+        self.viewport_px = [0, 0, width, height];
+        self.targets = (width, height);
+        self.used = (width, height);
+        self
+    }
+
     /// The pixels `[x, y, width, height]` that the view gets on a target of `size` pixels: what
     /// [`viewport_px`](Self::viewport_px) says once the view is added.
     ///

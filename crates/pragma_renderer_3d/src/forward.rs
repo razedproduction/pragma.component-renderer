@@ -10,22 +10,24 @@ use pragma_renderer_core::clusters::SceneLights;
 use pragma_renderer_core::pragma_rhi::pragma_core::tasks::Executor;
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
-    BufferBinding, BufferDescriptor, BufferUsages, Device,
+    BufferBinding, BufferDescriptor, BufferUsages, Device, RenderPass,
 };
 use pragma_renderer_core::{
     AntiAliasing, BuildStage, ByteWriter, ColorLoad, Criticality, DepthLoad, DrawState,
     ExtractContext, GpuMesh, GraphBinding, IdTable, InitContext, LinearRgba, MaterialId, MeshId,
-    ObjectId, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderResolution,
-    RenderSettings, RingUse, SceneColor, SceneDepth, SceneObjectIds, ViewDesc, ViewIndex,
+    ObjectId, PassContext, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder,
+    RenderResolution, RenderSettings, RingUse, SceneColor, SceneDepth, SceneObjectIds, ViewDesc,
+    ViewIndex,
 };
 
 use crate::batch::{Batch, BatchTable, Key};
 use crate::data::{SCENE_SIZE, SCENE_STRIDE, SceneData, SceneSlot, ViewDraws};
+use crate::extras::{Extra, ExtraOf, Extras, Lighting};
 use crate::geometry::{GeometryPassKind, Meshes, PassShape, draw_geometry};
 use crate::inputs::{InputBindings, ViewInputs};
 use crate::lights::{Clusters, LightSettings, Lights};
 use crate::lod::LodSettings;
-use crate::material::{MaterialLayouts, Materials, Shaded};
+use crate::material::{Cut, MaterialLayouts, Materials, Shaded};
 use crate::material_type::{MapPipelines, MaterialType, MaterialTypeId, MaterialTypeStates};
 use crate::material_types::{MaterialTypes, Passes};
 use crate::object::{DrawObject, frame_box, posed_bounds, sphere};
@@ -123,6 +125,7 @@ pub struct Scene3d {
     passes: Arc<BuiltPasses>,
     window: PassWindow,
     modes: Modes,
+    extras: Extras,
     maps: MapPipelines,
     with_inputs: bool,
     inputs: Option<InputBindings>,
@@ -244,6 +247,8 @@ struct ViewEntry {
     /// The display clear color.
     clear: LinearRgba,
     mode: DebugView,
+    /// It shows something transparent.
+    blends: bool,
     /// Whether its depth is drawn first.
     prepass: bool,
     fog: Option<ViewFog>,
@@ -497,7 +502,7 @@ impl Scene3d {
                 entry.draw.write(cx, &entry.instance, &mesh, slot)
             })
         };
-        let (kind, textures) = match written.map(|_| self.materials.set(material)) {
+        let (kind, textures, cut) = match written.map(|_| self.materials.set(material)) {
             Ok(Some(of)) => of,
             Ok(None) => return,
             Err(error) => {
@@ -508,6 +513,7 @@ impl Scene3d {
             }
         };
         let key = Key {
+            cut,
             kind,
             pipeline: (mesh.required_joints != 0, !mesh.compact),
             textures,
@@ -948,7 +954,13 @@ impl Scene3d {
             let desc = cx.views().get(view.index.0 as usize);
             let (samples, scene_size) =
                 desc.map_or((1, (0, 0)), |desc| (desc.samples(), desc.scene_size()));
-            view.drawn = self.modes.drawn(view.wanted, samples);
+            // What is drawn with alpha in the mode may have to be compiled still.
+            let wanted = if self.extras.waits_for(view.wanted) {
+                Mode::DEFAULT
+            } else {
+                view.wanted
+            };
+            view.drawn = self.modes.drawn(wanted, samples);
             if view.drawn.samples() != samples {
                 cx.use_one_sample(view.index);
             }
@@ -972,6 +984,69 @@ impl Scene3d {
         }
         self.modes.report(passes, &mut states);
         cx.table().put(states);
+    }
+
+    /// Says which pipelines for alpha the views draw with, and will.
+    fn need_extras(
+        &mut self,
+        cx: &PrepareContext<'_>,
+        frame: &SceneData,
+    ) -> Result<(), RenderError> {
+        if frame
+            .batches
+            .iter()
+            .flatten()
+            .all(|batch| batch.key.cut == Cut::None)
+        {
+            return Ok(());
+        }
+        for (view, entry) in frame.views.iter().zip(&self.views) {
+            let ids = cx
+                .views()
+                .get(view.view.0 as usize)
+                .is_some_and(|view| cx.may_have_object_ids(view));
+            for draw in frame.draws(view).chain(frame.blended(view)) {
+                let (look, layout) = (draw.look(), draw.layout());
+                let mut need = |mode: Mode, extra: Extra, soon: bool| {
+                    let of = ExtraOf {
+                        mode,
+                        layout,
+                        extra,
+                    };
+                    self.extras.need(look, of, soon)
+                };
+                let modes = [(entry.drawn, false), (entry.wanted, true)];
+                let modes = modes
+                    .into_iter()
+                    .filter(|(_, soon)| !soon || entry.wanted != entry.drawn);
+                for (mode, soon) in modes {
+                    match draw.batch.key.cut {
+                        Cut::None => {}
+                        Cut::Mask => {
+                            need(mode, Extra::MaskedDepth, soon)?;
+                            // The depth with one sample that lighting inputs read.
+                            if self.inputs.is_some() && mode.samples() > 1 {
+                                need(Mode::DEFAULT, Extra::MaskedDepth, soon)?;
+                            }
+                            let lighting = [Lighting::Plain, Lighting::Inputs];
+                            let count = if self.inputs.is_some() { 2 } else { 1 };
+                            for lighting in lighting.into_iter().take(count) {
+                                need(mode, Extra::Masked { lighting, ids }, soon)?;
+                            }
+                        }
+                        Cut::Blend { unlit } => {
+                            let mode = mode.single();
+                            let shadows = false;
+                            need(mode, Extra::Blended { shadows, unlit }, soon)?;
+                            if ids {
+                                need(mode, Extra::BlendedIds, soon)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn prepare_views(
@@ -999,6 +1074,7 @@ impl Scene3d {
         let mut frame = cx.table().take::<SceneData>();
         frame.views.clear();
         frame.runs.clear();
+        frame.blended.clear();
         let settings = cx
             .settings()
             .get::<CullSettings>()
@@ -1125,6 +1201,7 @@ impl Scene3d {
                     sky,
                     clear,
                     mode: camera.debug_view,
+                    blends: false,
                     prepass: false,
                     fog,
                     pre_exposure: desc.pre_exposure(),
@@ -1190,7 +1267,9 @@ impl Scene3d {
                 .is_some_and(SceneLights::asked);
             self.lights.look(cx, &lighting, shown, seen)?;
         }
-        for (i, entry) in self.views.iter().enumerate() {
+        let blend = |batch: &Batch| matches!(batch.key.cut, Cut::Blend { .. });
+        let any_blend = frame.batches.iter().flatten().any(blend);
+        for (i, entry) in self.views.iter_mut().enumerate() {
             let mut draws = ViewDraws {
                 view: entry.index,
                 mode: entry.drawn,
@@ -1202,7 +1281,15 @@ impl Scene3d {
                 list: 0,
                 listed: 0,
                 runs: (0, 0),
+                blended: (0, 0),
+                blended_list: 0,
             };
+            if any_blend {
+                visible.sort_over(entry.state, |at| {
+                    let batch = frame.batches.get(at as usize);
+                    batch.and_then(Option::as_ref).is_some_and(blend)
+                })?;
+            }
             if let Some(state) = visible.view(entry.state) {
                 cx.counters().culling.add(state.counts());
                 cx.counters().lods.add(state.lods());
@@ -1223,9 +1310,29 @@ impl Scene3d {
                     }
                     Err(error) => return Err(error),
                 }
+                if any_blend && !state.over_list.is_empty() && draws.runs.0 != draws.runs.1 {
+                    match cx.ring().write_list(&state.over_list, first_row) {
+                        Ok(list) => {
+                            entry.blends = true;
+                            draws.blended_list = list.start;
+                            draws.blended.0 = frame.blended.len();
+                            frame.blended.extend_from_slice(&state.over_runs);
+                            draws.blended.1 = frame.blended.len();
+                            for [word, _] in &state.over_list {
+                                cx.capture(&word.to_le_bytes());
+                            }
+                        }
+                        Err(error @ RenderError::LimitExceeded { .. }) => {
+                            let lost = u32::try_from(state.over_list.len()).unwrap_or(u32::MAX);
+                            cx.skipped("transparent mesh instance", lost, error);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
             }
             frame.views.push(draws);
         }
+        self.need_extras(cx, &frame)?;
         let scene = self.write_scenes(cx, pipelines.scene.scene, &mut frame.views)?;
         frame.posed = match self.write_palettes(cx, visible) {
             Ok(()) => true,
@@ -1239,7 +1346,7 @@ impl Scene3d {
         self.sync_wires(cx, pipelines.wire_layout, &mut frame.batches)?;
         let (mut draws, mut drawn, mut triangles, mut halves) = (0u32, 0u32, 0u64, 0u64);
         for view in &frame.views {
-            for draw in frame.draws(view) {
+            for draw in frame.draws(view).chain(frame.blended(view)) {
                 let (batch, instances) = (draw.batch, draw.instances.clone());
                 let count = instances.end.saturating_sub(instances.start);
                 draws = draws.saturating_add(1);
@@ -1267,6 +1374,11 @@ impl Scene3d {
                 if !batch.gpu.lods().is_empty() {
                     cx.capture(&[draw.level, u8::from(draw.fading)]);
                 }
+                match batch.key.cut {
+                    Cut::None => {}
+                    Cut::Mask => cx.capture(&[1]),
+                    Cut::Blend { unlit } => cx.capture(&[2, u8::from(unlit)]),
+                }
                 if batch.key.kind != 0 {
                     cx.capture(&batch.key.kind.to_le_bytes());
                     if let Some((id, revision)) = self.types.drawn_version(batch.key.kind) {
@@ -1283,6 +1395,8 @@ impl Scene3d {
         counters.lod_triangles_saved = counters
             .lod_triangles_saved
             .saturating_add((halves / 2).saturating_sub(triangles));
+        self.extras
+            .settle(cx, &pipelines, &mut self.types, &mut frame.extras)?;
         let stand_in = pipelines.sky;
         if !self.types.is_empty() {
             self.types
@@ -1510,6 +1624,7 @@ impl RenderFeature for Scene3d {
         self.types.init(cx, &pipelines);
         self.maps.init(cx, &pipelines)?;
         self.modes.reset();
+        self.extras.reset();
         self.pipelines = Some(pipelines);
         self.scene = None;
         self.old_scenes.clear();
@@ -1732,6 +1847,9 @@ impl RenderFeature for Scene3d {
                 depth_prepass(graph, entry.index, view.samples())
             }
             BuildStage::Opaque => self.opaque(graph, entry, view),
+            BuildStage::Transparent if entry.blends && debug_index(entry.mode).is_none() => {
+                transparent(graph, entry)
+            }
             _ => Ok(()),
         }
     }
@@ -1843,6 +1961,60 @@ impl Scene3d {
         }
         Ok(())
     }
+}
+
+/// Draws what lets light through over everything else, the farthest first, and then the ids of what is
+/// rather there than not: only the color is blended, and devices need not have different blending for
+/// two targets.
+fn transparent(graph: &mut RenderGraphBuilder, entry: &ViewEntry) -> Result<(), RenderError> {
+    let (index, mode) = (entry.index, entry.drawn.single());
+    let draw_all = move |ctx: &PassContext<'_>, rp: &mut RenderPass<'_>, ids: bool| {
+        let scene = ctx.data::<SceneData>()?;
+        let view = scene.require(index)?;
+        let mut state = DrawState::new(ctx);
+        let (group, offset) = ctx.view_bind_group();
+        state.bind_group(rp, 0, group, &[offset]);
+        let (group, offset) = view.bind_group();
+        state.bind_group(rp, 1, group, &[offset]);
+        state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
+        for draw in scene.blended(&view.draws) {
+            let Cut::Blend { unlit } = draw.batch.key.cut else {
+                continue;
+            };
+            let extra = if ids {
+                Extra::BlendedIds
+            } else {
+                Extra::Blended {
+                    shadows: false,
+                    unlit,
+                }
+            };
+            let found = scene.extras.pick(draw.look(), mode, draw.layout(), extra);
+            let Some((pipeline, maps)) = found else {
+                continue;
+            };
+            let own = draw.batch.maps.filter(|_| maps);
+            state.pipeline(rp, pipeline);
+            state.bind_group(rp, 2, own.unwrap_or(draw.batch.group), &[]);
+            draw.draw(rp, &mut state);
+        }
+        Ok(())
+    };
+    let depth = graph.slot::<SceneDepth>()?;
+    let color = graph.slot::<SceneColor>()?;
+    let mut pass = graph.raster_pass("transparent");
+    let color = pass.write_color(color, ColorLoad::Load);
+    pass.read_depth(depth);
+    pass.record(move |ctx, rp| draw_all(ctx, rp, false));
+    graph.set_slot::<SceneColor>(color);
+    if let Ok(ids) = graph.slot::<SceneObjectIds>() {
+        let mut pass = graph.raster_pass("transparent ids");
+        let ids = pass.write_color(ids, ColorLoad::Load);
+        pass.read_depth(depth);
+        pass.record(move |ctx, rp| draw_all(ctx, rp, true));
+        graph.set_slot::<SceneObjectIds>(ids);
+    }
+    Ok(())
 }
 
 /// Draws the meshes again with a diagnostic color, where their depth is.
@@ -2024,6 +2196,7 @@ fn shader_structs_match_the_uploads() {
         sky: false,
         clear: LinearRgba::new(17.0, 18.0, 19.0, 0.0),
         mode: DebugView::None,
+        blends: false,
         prepass: false,
         fog: Some(ViewFog {
             axis: Vec3::new(20.0, 21.0, 22.0),

@@ -197,6 +197,16 @@ impl Mode {
         if self.0 & 2 != 0 { 4 } else { 1 }
     }
 
+    /// The same with the tier `Medium`.
+    pub(crate) const fn medium(self) -> Self {
+        Self(self.0 & 2)
+    }
+
+    /// The same with one sample.
+    pub(crate) const fn single(self) -> Self {
+        Self(self.0 & 1)
+    }
+
     pub(crate) const fn index(self) -> usize {
         (self.0 & 3) as usize
     }

@@ -23,7 +23,7 @@ struct Lit : IMaterialShader
 #define MATERIAL Lit
 #include "pragma/material_entries.slang"
 
-#if FADE && !INPUTS
+#if FADE && !INPUTS && !ALPHA
 
 // The level of detail in the colors of `DebugView::LodLevels`. For all objects, whether they fade or not.
 [shader("fragment")]
@@ -51,7 +51,7 @@ float4 lod_levels(float4 pixel : SV_Position, Varyings i) : SV_Target0
     return display_color(color * (0.7 + 0.3 * normalize(i.normal).y));
 }
 
-#elif !INPUTS
+#elif !INPUTS && !ALPHA
 
 // How many lights the pixel's cluster has: blue, green, red at 32, white when it is full.
 [shader("fragment")]

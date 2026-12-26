@@ -33,6 +33,9 @@ const RETURN: f32 = 1.25;
 /// Rounding, when a group answers for its objects.
 const ROUND: f32 = 1.0e-4;
 const NOWHERE: u32 = u32::MAX;
+/// The plane of depth 0 among those of a volume: with reversed depth the far one, whose inside is towards
+/// the camera.
+const FAR: usize = 4;
 
 /// How [`Scene3d`](crate::Scene3d) decides what a view draws. Set it with
 /// [`Renderer::apply_settings`](pragma_renderer_core::Renderer::apply_settings).
@@ -915,6 +918,20 @@ pub(crate) struct ViewState {
     pub runs: Vec<Run>,
     /// By batch: how many objects, then where the next one goes.
     places: Vec<u32>,
+    /// The transparent objects, the farthest first, and as the ring and the draws want them.
+    over: Vec<Over>,
+    pub over_list: Vec<[u32; 2]>,
+    pub over_runs: Vec<Run>,
+}
+
+/// An object that lets light through, in the order of its draws.
+#[derive(Debug, Clone, Copy)]
+struct Over {
+    depth: f32,
+    words: [u32; 2],
+    batch: u32,
+    level: u8,
+    fading: bool,
 }
 
 impl ViewState {
@@ -945,6 +962,81 @@ impl ViewState {
             cells: Vec::new(),
             runs: Vec::new(),
             places: Vec::new(),
+            over: Vec::new(),
+            over_list: Vec::new(),
+            over_runs: Vec::new(),
+        }
+    }
+
+    /// Puts what `blends` says of the batches into an order for blending: by the distance of the middle
+    /// of the boxes, or without a perspective by their depth. In one place, by the slot.
+    fn sort_over(
+        &mut self,
+        set: &CullSet,
+        blends: impl Fn(u32) -> bool,
+    ) -> Result<(), RenderError> {
+        self.over.clear();
+        self.over_list.clear();
+        self.over_runs.clear();
+        for run in self.runs.iter().filter(|run| blends(run.batch)) {
+            let entries = run.first as usize..run.first.saturating_add(run.count) as usize;
+            let entries = self.list.get(entries).unwrap_or_default();
+            self.over
+                .try_reserve(entries.len())
+                .map_err(|_| RenderError::out_of_memory(size_of_val(entries)))?;
+            for &words in entries {
+                self.over.push(Over {
+                    depth: self.depth_of(set, slot_of(words[0])).unwrap_or(0.0),
+                    words,
+                    batch: run.batch,
+                    level: run.level,
+                    fading: run.fading,
+                });
+            }
+        }
+        // Nothing is equal in all of them, so the order is always the same.
+        self.over.sort_unstable_by(|a, b| {
+            b.depth
+                .total_cmp(&a.depth)
+                .then_with(|| slot_of(a.words[0]).cmp(&slot_of(b.words[0])))
+                .then_with(|| a.level.cmp(&b.level))
+        });
+        let len = self.over.len();
+        let full = |_| RenderError::out_of_memory(len.saturating_mul(size_of::<Run>()));
+        self.over_list.try_reserve(len).map_err(full)?;
+        self.over_runs.try_reserve(len).map_err(full)?;
+        for (first, over) in (0u32..).zip(&self.over) {
+            self.over_list.push(over.words);
+            match self.over_runs.last_mut() {
+                Some(run)
+                    if (run.batch, run.level, run.fading)
+                        == (over.batch, over.level, over.fading) =>
+                {
+                    run.count = run.count.saturating_add(1);
+                }
+                _ => self.over_runs.push(Run {
+                    batch: over.batch,
+                    level: over.level,
+                    fading: over.fading,
+                    first,
+                    count: 1,
+                }),
+            }
+        }
+        Ok(())
+    }
+
+    /// How far the middle of an object of the last result is from the camera.
+    fn depth_of(&self, set: &CullSet, slot: u32) -> Option<f32> {
+        let place = set.place(slot)?;
+        let centre = set.group(place.group)?.get(place.at as usize)?.centre;
+        let rank = *self.rank_of.get(place.group as usize)?;
+        let volume = &self.survivors.get(rank as usize)?.volume;
+        match volume.planes().get(FAR) {
+            Some(&[x, y, z, d]) if !volume.perspective() => {
+                Some(-(centre.dot(Vec3::new(x, y, z)) + d))
+            }
+            _ => Some(centre.distance(volume.camera())),
         }
     }
 
@@ -1838,6 +1930,18 @@ impl Shared {
         }
         let error = self.views.iter_mut().find_map(|view| view.error.take());
         error.map_or(Ok(()), Err)
+    }
+
+    /// Finds the order of the transparent objects in the view at `at`: `over_list` and `over_runs`.
+    pub(crate) fn sort_over(
+        &mut self,
+        at: usize,
+        blends: impl Fn(u32) -> bool,
+    ) -> Result<(), RenderError> {
+        match self.views.get_mut(at) {
+            Some(view) => view.sort_over(&self.set, blends),
+            None => Ok(()),
+        }
     }
 
     pub(crate) fn view(&self, at: usize) -> Option<&ViewState> {

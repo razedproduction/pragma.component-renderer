@@ -12,7 +12,9 @@ use pragma_renderer_core::pragma_rhi::{
 use pragma_renderer_core::{DrawState, InitContext, RenderError, ViewIndex};
 
 use crate::batch::Batch;
+use crate::extras::ExtraPipelines;
 use crate::inputs::{InputBindings, SAMPLER_BINDING};
+use crate::material::Cut;
 use crate::pipelines::{COLOR, COLOR_IDS, Family, Pipelines, ReadyPasses, TypePipelines};
 use crate::quality::{BuiltPasses, MODES, Mode, ModePipelines};
 use crate::visibility::Run;
@@ -143,6 +145,9 @@ pub(crate) struct ViewDraws {
     pub listed: u32,
     /// Its runs in [`SceneData::runs`].
     pub runs: (usize, usize),
+    /// Those of its transparent objects in [`SceneData::blended`], and the first instance of their list.
+    pub blended: (usize, usize),
+    pub blended_list: u32,
 }
 
 /// What is drawn at once.
@@ -154,6 +159,15 @@ pub(crate) struct Draw<'a> {
 }
 
 impl Draw<'_> {
+    /// Whether compact, whether skinned.
+    pub(crate) const fn layout(&self) -> (bool, bool) {
+        (self.batch.gpu.compact, self.batch.skinned())
+    }
+
+    pub(crate) const fn look(&self) -> (u32, bool) {
+        (self.batch.key.kind, self.batch.maps.is_some())
+    }
+
     pub(crate) const fn pipeline(&self, family: &Family) -> RenderPipeline {
         family.pick(self.batch.gpu.compact, self.batch.skinned())
     }
@@ -221,6 +235,10 @@ pub struct SceneData {
     /// For the modes of this frame's views, by the number of the mode. The first is empty: it has the
     /// pipelines above.
     pub(crate) modes: [ModePipelines; MODES],
+    /// Those for alpha and shadows.
+    pub(crate) extras: ExtraPipelines,
+    /// The transparent objects of all views, the farthest first.
+    pub(crate) blended: Vec<Run>,
 }
 
 /// The scene buffer of one frame slot: a uniform per view at dynamic offsets.
@@ -249,23 +267,34 @@ impl SceneData {
         })
     }
 
-    /// The batches of a view and the instances of each.
+    /// The batches of a view that hide what is behind them, and the instances of each.
     pub(crate) fn draws(&self, view: &ViewDraws) -> impl Iterator<Item = Draw<'_>> + use<'_> {
-        let list = view.list;
-        self.runs
-            .get(view.runs.0..view.runs.1)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(move |run| {
-                let batch = self.batches.get(run.batch as usize)?.as_ref()?;
-                let first = list.saturating_add(run.first);
-                (self.posed || !batch.skinned()).then(|| Draw {
-                    batch,
-                    level: run.level,
-                    fading: run.fading,
-                    instances: first..first.saturating_add(run.count),
-                })
+        let runs = self.runs.get(view.runs.0..view.runs.1);
+        self.draws_of(runs.unwrap_or_default(), view.list)
+            .filter(|draw| !matches!(draw.batch.key.cut, Cut::Blend { .. }))
+    }
+
+    /// The transparent objects of a view, in the order in which they are drawn.
+    pub(crate) fn blended(&self, view: &ViewDraws) -> impl Iterator<Item = Draw<'_>> + use<'_> {
+        let runs = self.blended.get(view.blended.0..view.blended.1);
+        self.draws_of(runs.unwrap_or_default(), view.blended_list)
+    }
+
+    fn draws_of<'a>(
+        &'a self,
+        runs: &'a [Run],
+        list: u32,
+    ) -> impl Iterator<Item = Draw<'a>> + use<'a> {
+        runs.iter().filter_map(move |run| {
+            let batch = self.batches.get(run.batch as usize)?.as_ref()?;
+            let first = list.saturating_add(run.first);
+            (self.posed || !batch.skinned()).then(|| Draw {
+                batch,
+                level: run.level,
+                fading: run.fading,
+                instances: first..first.saturating_add(run.count),
             })
+        })
     }
 
     /// The view that a pass of the scene was built for.

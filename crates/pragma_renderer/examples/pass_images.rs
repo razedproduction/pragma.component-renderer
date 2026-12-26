@@ -57,7 +57,7 @@ use std::sync::{Arc, Mutex};
 use adapter::Choice;
 use pragma_renderer::core::FrameInput;
 use pragma_renderer::core::{
-    AntiAliasing, Criticality, DeviceRequirements, ImageData, ImageFormat, InitContext,
+    AlphaMode, AntiAliasing, Criticality, DeviceRequirements, ImageData, ImageFormat, InitContext,
     LargeTransform, LinearRgba, MaterialDesc, MeshData, MeshLod, PrepareContext, RenderError,
     RenderFeature, RenderGraphBuilder, RenderResolution, RenderTarget, RenderWarning, Renderer,
     RendererDescriptor, SceneCommands, SpatialFrame, SurfaceDesc, Tonemapping, ViewDesc, ViewIndex,
@@ -1461,6 +1461,82 @@ fn qualities(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<
     Ok(())
 }
 
+/// Panes, a glass monkey and a teapot with holes among the [`famous`] models (DECISIONS.md #169).
+fn alphas(commands: &mut SceneCommands) -> Res<()> {
+    famous(commands)?;
+    let teapot = commands.add_mesh(models::teapot(12)?);
+    let suzanne = commands.add_mesh(models::suzanne()?);
+    let pane = commands.add_mesh(MeshData::cuboid(Vec3::new(1.6, 2.4, 0.04))?);
+    // Round holes, with the alpha rising over some texels at the edge.
+    let texels = (0..128 * 128).flat_map(|i: usize| {
+        let at = |i: usize| (i % 32) as f32 - 15.5;
+        let (x, y) = (at(i % 128), at(i / 128));
+        let alpha = (((x * x + y * y).sqrt() - 7.0) * 64.0).clamp(0.0, 255.0);
+        [235, 225, 200, alpha as u8]
+    });
+    let image = ImageData::new(ImageFormat::Rgba8UnormSrgb, 128, 128, texels.collect())?;
+    let holes = commands.add_texture(image);
+    let mut material = |rgb: [f32; 3], a, roughness, texture, alpha| {
+        commands.add_material(MaterialDesc {
+            base_color: LinearRgba::new(rgb[0], rgb[1], rgb[2], a),
+            roughness,
+            base_color_texture: texture,
+            alpha,
+            ..MaterialDesc::default()
+        })
+    };
+    let lattice = AlphaMode::Mask { cutoff: 0.5 };
+    let lattice = material([0.9, 0.5, 0.3], 1.0, 0.6, Some(holes), lattice);
+    let blend = AlphaMode::Blend;
+    let glass = material([0.5, 0.8, 0.9], 0.35, 0.05, None, blend);
+    let red = material([0.9, 0.1, 0.1], 0.5, 0.3, None, blend);
+    let green = material([0.1, 0.8, 0.2], 0.5, 0.3, None, blend);
+    let dots = material([0.9, 0.9, 0.3], 0.8, 0.5, Some(holes), blend);
+    let mut spawn = |mesh, material, at: [f64; 3], turn: f32, scale: f32, object| {
+        let place = LargeTransform::new(
+            DVec3::from_array(at),
+            Quat::from_rotation_y(turn),
+            Vec3::splat(scale),
+        );
+        let _ = commands.spawn_mesh(MeshInstance::new(mesh, material, place).with_object(object));
+    };
+    spawn(teapot, lattice, [-1.9, 0.0, 3.6], 0.4, 0.8, 31);
+    spawn(suzanne, glass, [2.0, 0.9, 3.4], -0.3, 0.9, 32);
+    spawn(pane, red, [4.4, 1.2, 2.2], 0.5, 1.0, 33);
+    spawn(pane, green, [5.0, 1.2, 1.4], 0.2, 1.0, 34);
+    spawn(pane, dots, [-4.6, 1.2, 2.6], 0.3, 1.0, 35);
+    Ok(())
+}
+
+fn alpha_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let (low, medium) = (PbrTier::Low, PbrTier::Medium);
+    let native = RenderResolution::Native;
+    for (name, quality, object_ids) in [
+        ("alpha", None, false),
+        ("alpha_ids", None, true),
+        ("alpha_low", Some((low, AntiAliasing::Off, native)), false),
+        (
+            "alpha_msaa4",
+            Some((medium, AntiAliasing::Msaa4, native)),
+            true,
+        ),
+    ] {
+        out.quality = quality;
+        let setup = |c: &mut SceneCommands, target| {
+            alphas(c)?;
+            let _ = c.spawn_light(Light::Directional(DirectionalLight::default()));
+            let _ = c.spawn_camera(Camera {
+                object_ids,
+                ..famous_camera(target)
+            });
+            Ok(())
+        };
+        scene(adapter, pool, out, name, object_ids, setup, |_| {})?;
+    }
+    out.quality = None;
+    Ok(())
+}
+
 /// The color chart with every tone curve, and the places of `docs/light-reference.md`.
 fn references(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
     for place in Place::ALL {
@@ -1968,6 +2044,7 @@ fn run(options: &Options) -> Res<()> {
     qualities(&adapter, &pool, &mut out)?;
     references(&adapter, &pool, &mut out)?;
     sprite_scenes(&adapter, &pool, &mut out)?;
+    alpha_scenes(&adapter, &pool, &mut out)?;
     if out.only.is_none() {
         probe(&adapter, &pool, &out)?;
     }

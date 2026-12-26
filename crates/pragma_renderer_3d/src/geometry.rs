@@ -9,7 +9,9 @@ use pragma_renderer_core::{
 };
 
 use crate::data::{Draw, SceneData, SceneLayouts, SceneSlot, SceneView};
+use crate::extras::{Extra, Lighting};
 use crate::inputs::{InputBindings, ViewInputs};
+use crate::material::Cut;
 use crate::pipelines::ReadyPasses;
 use crate::quality::Mode;
 
@@ -270,8 +272,20 @@ impl SceneGeometry for Meshes {
         };
         match pass.kind {
             GeometryPassKind::Depth => {
-                for (i, draw) in scene.draws(&view).enumerate() {
-                    if i == 0 {
+                let mut bound = false;
+                for draw in scene.draws(&view) {
+                    if draw.batch.key.cut == Cut::Mask {
+                        let (look, layout) = (draw.look(), draw.layout());
+                        let own = scene.extras.pick(look, of, layout, Extra::MaskedDepth);
+                        if let Some((pipeline, _)) = own {
+                            state.pipeline(rp, pipeline);
+                            state.bind_group(rp, 2, draw.batch.group, &[]);
+                            draw.draw(rp, state);
+                        }
+                        continue;
+                    }
+                    if !bound {
+                        bound = true;
                         // The layout has materials, which nothing here reads: any will do.
                         state.bind_group(rp, 2, draw.batch.group, &[]);
                     }
@@ -295,6 +309,24 @@ impl SceneGeometry for Meshes {
                 let fading = built_in.fading.pick(pass.object_ids, lights);
                 for draw in scene.draws(&view) {
                     let mut group = draw.batch.group;
+                    if draw.batch.key.cut == Cut::Mask {
+                        let extra = Extra::Masked {
+                            lighting: if pass.inputs {
+                                Lighting::Inputs
+                            } else {
+                                Lighting::Plain
+                            },
+                            ids: pass.object_ids,
+                        };
+                        let own = scene.extras.pick(draw.look(), of, draw.layout(), extra);
+                        if let Some((pipeline, maps)) = own {
+                            let own = draw.batch.maps.filter(|_| maps);
+                            state.pipeline(rp, pipeline);
+                            state.bind_group(rp, 2, own.unwrap_or(group), &[]);
+                            draw.draw(rp, state);
+                        }
+                        continue;
+                    }
                     let find = |own: &ReadyPasses| {
                         let passes = match &own.inputs {
                             Some(inputs) if pass.inputs => inputs,

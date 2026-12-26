@@ -6,11 +6,13 @@ use std::collections::HashMap;
 use pragma_renderer_core::pragma_rhi::{BindGroup, RenderPass};
 use pragma_renderer_core::{DrawState, GpuMesh, MeshId, PrepareContext, RenderError};
 
-use crate::material::{Materials, TextureSet};
+use crate::material::{Cut, Materials, TextureSet};
 
 /// The order of the draws: what costs the most to change comes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Key {
+    /// Opaque ones come first: they hide the most.
+    pub cut: Cut,
     /// The number of the material type, 0 for the built-in one.
     pub kind: u32,
     /// Which pipeline of a family: skinned, and not compact.

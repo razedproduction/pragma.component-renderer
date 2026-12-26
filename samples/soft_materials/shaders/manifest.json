@@ -31,11 +31,11 @@
     },
     {
       "name": "pragma::material_entries",
-      "sha256": "cf559e4535fb40f5978a0d7f2c8f33250326a6eddb5619bb1d8cb534906a6382"
+      "sha256": "8d5f1de9ea4a2f9db7a02e9aa150b58cff5ea6ae1b0083ddd19ebd7176a13ceb"
     },
     {
       "name": "pragma::materials",
-      "sha256": "a94eae7cb734a4dfb24ab38d914e37af452ea824e4d9253dff1cd39b42e5aef8"
+      "sha256": "9403ddc823756c9df32e55bdf3be34c5559a6698ecedc5555090968ff1e28c68"
     },
     {
       "name": "pragma::scene3d",

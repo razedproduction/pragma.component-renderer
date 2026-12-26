@@ -1,0 +1,472 @@
+//! Pipelines that most scenes never need (DECISIONS.md #169, #170): for materials whose alpha counts, for
+//! transparent ones, and for shadows. They are made when something is drawn with them, so that a program
+//! without does not wait for them at the start.
+
+use pragma_renderer_core::pragma_rhi::RenderPipeline;
+use pragma_renderer_core::{PipelineKey, PrepareContext, RenderError};
+
+use crate::material_type::MaterialType;
+use crate::material_types::{MaterialTypes, TypeSource};
+use crate::pipelines::{LAYOUTS, Pipelines, VARIANTS, medium_variant};
+use crate::quality::{MODES, Mode};
+
+/// Where the light of a lit pipeline comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lighting {
+    Plain,
+    /// With the lighting inputs of the view.
+    Inputs,
+    /// With shadows, and with the lighting inputs if there are some.
+    Shadows,
+}
+
+impl Lighting {
+    const ALL: [Self; 3] = [Self::Plain, Self::Inputs, Self::Shadows];
+}
+
+/// A way to draw an object besides those of [`TypePasses`](crate::pipelines::TypePasses).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Extra {
+    Masked {
+        lighting: Lighting,
+        ids: bool,
+    },
+    /// An opaque one that shadows fall on.
+    Shadowed {
+        fade: bool,
+        ids: bool,
+    },
+    Blended {
+        shadows: bool,
+        unlit: bool,
+    },
+    BlendedIds,
+    MaskedDepth,
+}
+
+impl Extra {
+    pub(crate) const COUNT: usize = 16;
+
+    pub(crate) const fn at(self) -> usize {
+        match self {
+            Self::Masked { lighting, ids } => (lighting as usize) << 1 | ids as usize,
+            Self::Shadowed { fade, ids } => 6 + ((fade as usize) << 1 | ids as usize),
+            Self::Blended { shadows, unlit } => 10 + ((shadows as usize) << 1 | unlit as usize),
+            Self::BlendedIds => 14,
+            Self::MaskedDepth => 15,
+        }
+    }
+
+    pub(crate) fn all() -> impl Iterator<Item = Self> {
+        let flags = [(false, false), (false, true), (true, false), (true, true)];
+        let masked = Lighting::ALL
+            .into_iter()
+            .flat_map(|lighting| [false, true].map(|ids| Self::Masked { lighting, ids }));
+        masked
+            .chain(flags.map(|(fade, ids)| Self::Shadowed { fade, ids }))
+            .chain(flags.map(|(shadows, unlit)| Self::Blended { shadows, unlit }))
+            .chain([Self::BlendedIds, Self::MaskedDepth])
+    }
+
+    /// The place of the type's variant in [`VARIANTS`]; `None` for what the renderer's own depth shader
+    /// draws.
+    pub(crate) const fn variant(self, mode: Mode) -> Option<usize> {
+        let medium = match self {
+            Self::Masked { lighting, .. } => 8 + lighting as usize,
+            Self::Shadowed { fade, .. } => 11 + fade as usize,
+            Self::Blended { shadows: true, .. } => 10,
+            // The ids have no light, so there is no cheaper one.
+            Self::Blended { .. } | Self::BlendedIds => 8,
+            Self::MaskedDepth => return None,
+        };
+        let low = mode.is_low() && !matches!(self, Self::BlendedIds);
+        Some(if low { medium + 5 } else { medium })
+    }
+
+    pub(crate) const fn lighting(self) -> Lighting {
+        match self {
+            Self::Masked { lighting, .. } => lighting,
+            Self::Shadowed { .. } | Self::Blended { shadows: true, .. } => Lighting::Shadows,
+            _ => Lighting::Plain,
+        }
+    }
+
+    /// Whether the object is drawn as well without it, but with less light.
+    const fn can_wait(self) -> bool {
+        matches!(self.lighting(), Lighting::Shadows)
+    }
+}
+
+/// An [`Extra`] for one vertex layout: whether compact, whether skinned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ExtraOf {
+    pub mode: Mode,
+    pub layout: (bool, bool),
+    pub extra: Extra,
+}
+
+/// Whose shader it is: 0 is the built-in material, 1 the one with maps, then the types.
+pub(crate) type Source = usize;
+const BUILT_IN: Source = 0;
+const WITH_MAPS: Source = 1;
+
+/// The source of a batch, by the number of its material type and whether it has maps.
+pub(crate) const fn source(kind: u32, maps: bool) -> Source {
+    if kind == 0 {
+        maps as usize
+    } else {
+        (kind as usize).saturating_add(1)
+    }
+}
+
+fn layout_at(layout: (bool, bool)) -> usize {
+    LAYOUTS.iter().position(|of| *of == layout).unwrap_or(0)
+}
+
+const fn place(source: Source, mode: Mode, layout: usize) -> usize {
+    source
+        .saturating_mul(MODES * LAYOUTS.len())
+        .saturating_add(mode.index() * LAYOUTS.len())
+        .saturating_add(layout)
+}
+
+/// What a frame draws with.
+#[derive(Debug, Clone, Copy)]
+struct Row {
+    pipelines: [Option<RenderPipeline>; Extra::COUNT],
+    maps: bool,
+    /// All that it needs is there: but for shadows, which may be missing.
+    complete: bool,
+}
+
+impl Row {
+    const EMPTY: Self = Self {
+        pipelines: [None; Extra::COUNT],
+        maps: false,
+        complete: false,
+    };
+}
+
+/// The pipelines of a frame, by [`place`].
+#[derive(Debug, Default)]
+pub(crate) struct ExtraPipelines {
+    rows: Vec<Option<Row>>,
+}
+
+impl ExtraPipelines {
+    fn row(&self, source: Source, mode: Mode, layout: (bool, bool)) -> Option<&Row> {
+        self.rows
+            .get(place(source, mode, layout_at(layout)))?
+            .as_ref()
+    }
+
+    /// The pipeline of `extra` for a batch, and whether it takes the group with maps. A type that lacks
+    /// something is drawn as built in, in all passes alike.
+    pub(crate) fn pick(
+        &self,
+        (kind, maps): (u32, bool),
+        mode: Mode,
+        layout: (bool, bool),
+        extra: Extra,
+    ) -> Option<(RenderPipeline, bool)> {
+        let own = self.row(source(kind, maps), mode, layout);
+        let row = match own.filter(|row| kind == 0 || row.complete) {
+            Some(row) => row,
+            None => self.row(maps as usize, mode, layout)?,
+        };
+        Some((row.pipelines.get(extra.at()).copied().flatten()?, row.maps))
+    }
+
+    /// As [`pick`](Self::pick), of the shader of the batch alone.
+    pub(crate) fn own(
+        &self,
+        (kind, maps): (u32, bool),
+        mode: Mode,
+        layout: (bool, bool),
+        extra: Extra,
+    ) -> Option<(RenderPipeline, bool)> {
+        let row = self.row(source(kind, maps), mode, layout)?;
+        Some((row.pipelines.get(extra.at()).copied().flatten()?, row.maps))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+enum Slot {
+    #[default]
+    Unknown,
+    /// And whether it was asked for.
+    Registered(PipelineKey, bool),
+    /// The shader has no such variant, or a pipeline cannot be registered.
+    Missing,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Known {
+    slots: [Slot; Extra::COUNT],
+    /// What the views of this frame draw, and what they will when they get what they want.
+    now: u32,
+    soon: u32,
+    /// Which built-in materials stand in for the type: without maps, with.
+    stand_ins: u8,
+}
+
+/// The extra pipelines of a scene, from their first use on.
+#[derive(Debug, Default)]
+pub(crate) struct Extras {
+    /// By [`place`].
+    known: Vec<Known>,
+    /// The places with something to do in this frame.
+    asked: Vec<usize>,
+    /// The modes that a view waits for in vain without what is still missing.
+    waiting: [bool; MODES],
+}
+
+impl Extras {
+    /// Forgets a lost device.
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether a view that wants `mode` should stay as it is for now.
+    pub(crate) fn waits_for(&self, mode: Mode) -> bool {
+        self.waiting.get(mode.index()).copied().unwrap_or(false)
+    }
+
+    /// Notes that a view draws something with `of`, or will.
+    pub(crate) fn need(
+        &mut self,
+        (kind, maps): (u32, bool),
+        of: ExtraOf,
+        soon: bool,
+    ) -> Result<(), RenderError> {
+        let at = place(source(kind, maps), of.mode, layout_at(of.layout));
+        if self.known.len() <= at {
+            let end = at.saturating_add(1).next_multiple_of(MODES * LAYOUTS.len());
+            self.known
+                .try_reserve(end.saturating_sub(self.known.len()))
+                .map_err(|_| RenderError::out_of_memory(end))?;
+            self.known.resize(end, Known::default());
+        }
+        self.asked
+            .try_reserve(1)
+            .map_err(|_| RenderError::out_of_memory(1))?;
+        let Some(known) = self.known.get_mut(at) else {
+            return Ok(());
+        };
+        if known.now | known.soon == 0 {
+            self.asked.push(at);
+        }
+        let bit = 1u32.wrapping_shl(of.extra.at() as u32);
+        known.stand_ins |= if maps { 2 } else { 1 };
+        if soon {
+            known.soon |= bit;
+        } else {
+            known.now |= bit;
+        }
+        Ok(())
+    }
+
+    /// Finds or makes everything that was asked for since the last call. What the views draw now is
+    /// compiled now; of what they wait for, one pipeline in a frame.
+    pub(crate) fn settle(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pipelines: &Pipelines,
+        types: &mut MaterialTypes,
+        out: &mut ExtraPipelines,
+    ) -> Result<(), RenderError> {
+        out.rows.clear();
+        self.waiting = [false; MODES];
+        if self.asked.is_empty() {
+            return Ok(());
+        }
+        out.rows
+            .try_reserve(self.known.len())
+            .map_err(|_| RenderError::out_of_memory(self.known.len()))?;
+        out.rows.resize(self.known.len(), None);
+        // The types first: what they lack is drawn as built in.
+        self.asked.sort_unstable();
+        let mut budget = 1u32;
+        while let Some(at) = self.asked.pop() {
+            let source = at / (MODES * LAYOUTS.len());
+            let mode = Mode::ALL
+                .get(at / LAYOUTS.len() % MODES)
+                .copied()
+                .unwrap_or_default();
+            let layout = LAYOUTS
+                .get(at % LAYOUTS.len())
+                .copied()
+                .unwrap_or((true, false));
+            let Some(known) = self.known.get_mut(at) else {
+                continue;
+            };
+            let (now, soon) = (
+                std::mem::take(&mut known.now),
+                std::mem::take(&mut known.soon),
+            );
+            let of = match source {
+                BUILT_IN => TypeSource::Package(MaterialType::new(&crate::SHADERS, "pragma::lit")),
+                WITH_MAPS => TypeSource::Package(
+                    MaterialType::new(&crate::SHADERS, "pragma::lit_maps").with_maps(),
+                ),
+                _ => types.source(source),
+            };
+            let mut row = Row {
+                maps: match &of {
+                    TypeSource::Package(kind) => kind.maps,
+                    TypeSource::Program { maps, .. } => *maps,
+                    TypeSource::None => false,
+                },
+                complete: !matches!(of, TypeSource::None),
+                ..Row::EMPTY
+            };
+            for extra in Extra::all() {
+                let bit = 1u32.wrapping_shl(extra.at() as u32);
+                if (now | soon) & bit == 0 {
+                    continue;
+                }
+                let of_extra = ExtraOf {
+                    mode,
+                    layout,
+                    extra,
+                };
+                let found = match &of {
+                    TypeSource::None => None,
+                    TypeSource::Program { .. } => types.extra(cx, pipelines, source, of_extra)?,
+                    TypeSource::Package(kind) => {
+                        let slots = &mut known.slots;
+                        let Some(slot) = slots.get_mut(extra.at()) else {
+                            continue;
+                        };
+                        if matches!(slot, Slot::Unknown) {
+                            *slot = register(cx, pipelines, kind, of_extra)?;
+                        }
+                        match slot {
+                            Slot::Registered(key, compiled) => {
+                                let key = *key;
+                                if !*compiled && now & bit == 0 && budget > 0 {
+                                    budget = 0;
+                                    *compiled = true;
+                                }
+                                *compiled |= now & bit != 0;
+                                if *compiled {
+                                    // Nothing for one that was: but while shaders are loaded again.
+                                    cx.compile_now([key])?;
+                                    cx.pipeline(key, None)
+                                } else {
+                                    if let Some(waiting) = self.waiting.get_mut(mode.index()) {
+                                        *waiting = true;
+                                    }
+                                    None
+                                }
+                            }
+                            _ => {
+                                if source > WITH_MAPS && now & bit != 0 && !extra.can_wait() {
+                                    let what = "no variant with ALPHA: drawn as built in";
+                                    cx.skipped(
+                                        "material type",
+                                        1,
+                                        RenderError::invalid(kind.root, what),
+                                    );
+                                }
+                                None
+                            }
+                        }
+                    }
+                };
+                row.complete &= found.is_some() || extra.can_wait() || now & bit == 0;
+                if let Some(place) = row.pipelines.get_mut(extra.at()) {
+                    *place = found;
+                }
+            }
+            let stand_ins = std::mem::take(&mut known.stand_ins);
+            if let Some(place) = out.rows.get_mut(at) {
+                *place = Some(row);
+            }
+            if row.complete || source <= WITH_MAPS {
+                continue;
+            }
+            for extra in Extra::all() {
+                if now & 1u32.wrapping_shl(extra.at() as u32) == 0 {
+                    continue;
+                }
+                let of = ExtraOf {
+                    mode,
+                    layout,
+                    extra,
+                };
+                for maps in [false, true] {
+                    if stand_ins & (if maps { 2 } else { 1 }) != 0 {
+                        self.need((0, maps), of, false)?;
+                    }
+                }
+            }
+            self.asked.sort_unstable();
+        }
+        Ok(())
+    }
+}
+
+/// Registers the pipeline of a type from a package. Without a variant for the tier `Low` that for `Medium`.
+fn register(
+    cx: &mut PrepareContext<'_>,
+    pipelines: &Pipelines,
+    kind: &MaterialType,
+    of: ExtraOf,
+) -> Result<Slot, RenderError> {
+    let mut of = of;
+    if let Some(at) = of.extra.variant(of.mode) {
+        let has = |cx: &PrepareContext<'_>, at: usize| {
+            let defs = VARIANTS.get(at).copied().unwrap_or_default();
+            cx.shader_code(kind.root, defs).is_ok()
+        };
+        if !has(cx, at) {
+            if medium_variant(at) == at || !has(cx, medium_variant(at)) {
+                return Ok(Slot::Missing);
+            }
+            of.mode = of.mode.medium();
+        }
+    }
+    let sides = (kind.two_sided, kind.maps);
+    let made = pipelines.extra(of, kind.root, sides, &mut |root, defs, desc| {
+        cx.register_pipeline(root, defs, desc)
+    });
+    match made {
+        Ok(key) => Ok(Slot::Registered(key, false)),
+        Err(error) if error.is_device_lost() => Err(error),
+        Err(error) => {
+            cx.skipped("pipeline", 1, error);
+            Ok(Slot::Missing)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_extra_has_its_own_place_and_its_variant_says_what_it_is() {
+        let all: Vec<_> = Extra::all().collect();
+        assert_eq!(all.len(), Extra::COUNT);
+        for (at, extra) in all.into_iter().enumerate() {
+            assert_eq!(extra.at(), at, "{extra:?}");
+            for mode in Mode::ALL {
+                let Some(variant) = extra.variant(mode) else {
+                    continue;
+                };
+                let has = |name| VARIANTS[variant].iter().any(|(of, _)| *of == name);
+                let low = mode.is_low() && extra != Extra::BlendedIds;
+                assert_eq!(has("TIER_LOW"), low, "{extra:?}");
+                assert_eq!(has("SHADOWS"), extra.lighting() == Lighting::Shadows);
+                assert_eq!(has("INPUTS"), extra.lighting() == Lighting::Inputs);
+                assert_eq!(has("ALPHA"), !matches!(extra, Extra::Shadowed { .. }));
+                let medium = extra.variant(mode.medium()).unwrap();
+                assert_eq!(medium_variant(variant), medium);
+            }
+        }
+        for at in 0..8 {
+            assert_eq!(medium_variant(at), at & 3);
+        }
+    }
+}
