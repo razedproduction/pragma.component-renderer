@@ -8,8 +8,8 @@ use pragma_renderer_core::pragma_rhi::{
     BufferBinding, Device, Sampler, TextureFormat, TextureView,
 };
 use pragma_renderer_core::{
-    AssetState, Assets, ByteWriter, GpuTexture, MaterialDesc, MaterialId, ObjectId, PrepareContext,
-    RenderError, ResidentBuffer, TextureId, TextureSampler,
+    AlphaMode, AssetState, Assets, ByteWriter, GpuTexture, MaterialDesc, MaterialId, ObjectId,
+    PrepareContext, RenderError, ResidentBuffer, TextureId, TextureSampler,
 };
 
 use crate::material_type::MaterialShading;
@@ -185,6 +185,27 @@ fn texture(assets: &Assets, at: usize, id: Option<TextureId>) -> (&GpuTexture, O
     }
 }
 
+/// What the alpha of a material does to the way it is drawn. The order is that of the draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub(crate) enum Cut {
+    #[default]
+    None,
+    Mask,
+    Blend {
+        unlit: bool,
+    },
+}
+
+impl Cut {
+    pub(crate) const fn of(desc: &MaterialDesc) -> Self {
+        match desc.alpha {
+            AlphaMode::Mask { .. } => Self::Mask,
+            AlphaMode::Blend => Self::Blend { unlit: desc.unlit },
+            _ => Self::None,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Entry {
     users: u32,
@@ -196,6 +217,7 @@ struct Entry {
     parameters: Option<u32>,
     revision: u64,
     set: TextureSet,
+    cut: Cut,
 }
 
 #[derive(Debug, Default)]
@@ -245,6 +267,10 @@ pub(crate) struct Materials {
     kinds: Vec<bool>,
     /// The revisions of materials and textures that were taken over.
     seen: (u64, u64),
+    /// How often the holes of any material may have become others, and that count for each when its own did,
+    /// by its slot.
+    holes: u64,
+    holes_of: Vec<u64>,
     /// A set may need another bind group.
     pending: bool,
     /// The materials with a type of their own, whether an object uses them or not.
@@ -352,6 +378,7 @@ impl Materials {
             }
         };
         self.join(set);
+        self.renew_holes(slot)?;
         self.entries.insert(
             material,
             Entry {
@@ -361,9 +388,29 @@ impl Materials {
                 parameters,
                 revision: asset.revision,
                 set,
+                cut: Cut::of(&asset.desc),
             },
         );
         Ok(slot)
+    }
+
+    fn renew_holes(&mut self, slot: u32) -> Result<(), RenderError> {
+        renew(&mut self.holes, &mut self.holes_of, slot)
+    }
+
+    /// The index of a held material for the shader.
+    pub(crate) fn slot(&self, material: MaterialId) -> Option<u32> {
+        self.entries.get(&material).map(|entry| entry.slot)
+    }
+
+    /// Changes when the holes of any material may be others.
+    pub(crate) const fn holes(&self) -> u64 {
+        self.holes
+    }
+
+    /// Changes when the holes of the material with this index may be others.
+    pub(crate) fn holes_of(&self, slot: u32) -> u64 {
+        self.holes_of.get(slot as usize).copied().unwrap_or(0)
     }
 
     /// Ends one [`hold`](Self::hold).
@@ -565,6 +612,7 @@ impl Materials {
         self.shadings
             .retain(|&id, _| cx.assets().material(id).is_some());
         let mut sets = Vec::new();
+        let (holes, holes_of) = (&mut self.holes, &mut self.holes_of);
         for (&id, entry) in &mut self.entries {
             // The slot of a removed one keeps its values until the last user is gone.
             let Some(asset) = cx.assets().material(id) else {
@@ -580,8 +628,15 @@ impl Materials {
                 let bytes = material_bytes(&asset.desc, entry.parameters, set.maps);
                 values.write(entry.slot, 0, &bytes);
             }
+            let cut = Cut::of(&asset.desc);
+            let other = std::mem::replace(&mut entry.cut, cut) != cut;
+            if cut == Cut::Mask {
+                renew(holes, holes_of, entry.slot)?;
+            }
             if set != entry.set {
                 sets.push((std::mem::replace(&mut entry.set, set), set));
+                moved.push(id);
+            } else if other {
                 moved.push(id);
             }
         }
@@ -620,6 +675,11 @@ impl Materials {
                 let group = group(cx.device(), layouts.plain, synced.buffer, sampler, &views)?;
                 if let Some((old, _)) = set.plain.replace((group, base.revision)) {
                     let _ = cx.device().destroy_bind_group(old);
+                }
+                // The holes are in this texture.
+                let holed = self.entries.values();
+                for entry in holed.filter(|entry| entry.cut == Cut::Mask && entry.set == *key) {
+                    renew(&mut self.holes, &mut self.holes_of, entry.slot)?;
                 }
                 regrouped = true;
             }
@@ -670,10 +730,10 @@ impl Materials {
         self.values.as_ref().map_or(0, ResidentBuffer::removals)
     }
 
-    /// The type and the textures of a material that is held.
-    pub(crate) fn set(&self, material: MaterialId) -> Option<(u32, TextureSet)> {
+    /// The type, the textures and the alpha of a material that is held.
+    pub(crate) fn set(&self, material: MaterialId) -> Option<(u32, TextureSet, Cut)> {
         let entry = self.entries.get(&material)?;
-        Some((entry.kind, entry.set))
+        Some((entry.kind, entry.set, entry.cut))
     }
 
     /// The bind groups of a set: without maps, and with them if it has any.
@@ -750,6 +810,22 @@ fn group(
     Ok(device.create_bind_group(layout, &desc)?)
 }
 
+/// Counts a change of the holes of the material in `slot`.
+fn renew(holes: &mut u64, of: &mut Vec<u64>, slot: u32) -> Result<(), RenderError> {
+    let at = slot as usize;
+    if of.len() <= at {
+        let missing = at.saturating_add(1).saturating_sub(of.len());
+        of.try_reserve(missing)
+            .map_err(|_| RenderError::out_of_memory(missing.saturating_mul(8)))?;
+        of.resize(at.saturating_add(1), 0);
+    }
+    *holes = holes.wrapping_add(1);
+    if let Some(of) = of.get_mut(at) {
+        *of = *holes;
+    }
+    Ok(())
+}
+
 /// The bytes of `MaterialData` in `pragma::materials`, with the slot of the parameters of a type, and
 /// with the bits of the maps where the shader reads them.
 pub(crate) fn material_bytes(
@@ -763,10 +839,16 @@ pub(crate) fn material_bytes(
     let [r, g, b, a] = desc.emissive.to_array();
     w.f32s(&[r, g, b]);
     w.u32(if maps { map_bits(desc) } else { a.to_bits() });
+    // A quarter of it, in what is left of the word (`alpha_cutoff` in `materials.slang`).
+    let cutoff = match desc.alpha {
+        // Nothing for a NaN.
+        AlphaMode::Mask { cutoff } if cutoff > 0.0 => cutoff.min(1.0) * 0.25,
+        _ => 0.0,
+    };
     w.f32s(&[
         desc.metallic,
         desc.roughness,
-        if desc.unlit { 1.0 } else { 0.0 },
+        if desc.unlit { 1.0 } else { 0.0 } + cutoff,
     ]);
     w.u32(parameters.unwrap_or(0));
     bytes

@@ -86,6 +86,7 @@ The second half of a slot; the first half is free.
 | 80 | Its color times its intensity in candela, without the pre-exposure |
 | 96 | Against the direction of a spot light, scaled; `w`: the summand. (0, 0, 0, 1) for a point light |
 | 112 | 1 for a spot light, 0 for a point light |
+| 116 | The number of its shadow, from 1; 0 without one. The renderer's own: it changes when lights change places |
 
 ## The scene uniform
 
@@ -94,7 +95,7 @@ The second half of a slot; the first half is free.
 | Offset | Member | Content |
 |---|---|---|
 | 0 | `light_direction` | Where the Sun's light goes; `w`: 1 if there is one |
-| 16 | `light_illuminance` | Color times lux, in scene units |
+| 16 | `light_illuminance` | Color times lux, in scene units; `w`: the bits of the place of the shadows of the view, plus 1, or 0. The renderer's own |
 | 32 | `sky_zenith` | In nits, in scene units |
 | 48 | `sky_horizon` | |
 | 64 | `sky_ground` | |

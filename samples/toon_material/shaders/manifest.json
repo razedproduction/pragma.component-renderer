@@ -15,11 +15,11 @@
   "modules": [
     {
       "name": "pragma::draw3d",
-      "sha256": "148bd9c21d0442bfb1864f31f34a0a787a1e4d7631357dce306c1f8fd474b1d5"
+      "sha256": "0762a48daa47301b6c1c1ca8bb2c0f3bbf8789a045de95cf125360df52b0f217"
     },
     {
       "name": "pragma::lights",
-      "sha256": "2e7ff8fc91b19fb8b53a0b34613f6a69f1495b81b8067555aba86f5fb4db0f59"
+      "sha256": "09c3dea412020c3f2bf95d94a1bc87b1768b744e3215c03b21a4d161344d116c"
     },
     {
       "name": "pragma::maps",
@@ -27,15 +27,15 @@
     },
     {
       "name": "pragma::material",
-      "sha256": "073cb3a9900dc6c50c63b0ad5e7cfca596b6cc1f4becee530d117978480f58be"
+      "sha256": "8efde2528d790b19df2cfb04dd4fc125f8d3defe4b442f307f5eaf3312a09126"
     },
     {
       "name": "pragma::material_entries",
-      "sha256": "cf559e4535fb40f5978a0d7f2c8f33250326a6eddb5619bb1d8cb534906a6382"
+      "sha256": "4514ceb767f25d23417b0eed03087a337d16a36b8ac7e8df40dbd1e2e020c4bf"
     },
     {
       "name": "pragma::materials",
-      "sha256": "a94eae7cb734a4dfb24ab38d914e37af452ea824e4d9253dff1cd39b42e5aef8"
+      "sha256": "9403ddc823756c9df32e55bdf3be34c5559a6698ecedc5555090968ff1e28c68"
     },
     {
       "name": "pragma::scene3d",
@@ -43,7 +43,11 @@
     },
     {
       "name": "pragma::shading",
-      "sha256": "7ba1b0e0eb17b549f1db2d73462c24f576b57eb2051e90c5740b7ab6fa7c7490"
+      "sha256": "93f11fc5d7645616c7296e4a5a9ccd5934d8233c5037bb8a537824b32467ace0"
+    },
+    {
+      "name": "pragma::shadows",
+      "sha256": "d65f871619fdafb5e6f2f5d7d9490c831405ba769eaf670cfc96c0e8d47f83de"
     },
     {
       "name": "pragma::view",
@@ -52,12 +56,12 @@
     {
       "name": "toon::cel",
       "path": "toon/cel.slang",
-      "sha256": "5cd87a0feb489544457fa5147de8b1f5d8367a8190f37b41891a384d19495bfa"
+      "sha256": "781017624b5b8e57edd07ae59c7aa58fccbf3adbc8bbc90e2f612581bed3fd70"
     },
     {
       "name": "toon::cloth",
       "path": "toon/cloth.slang",
-      "sha256": "cc75795ed7f4a56695b6c4cfffc39041ded7a435a15f346105d78c492844d572"
+      "sha256": "ea9b02b18c1defe588cdbd9855e92e2f1ef360be8d70e6438ff78549da21340c"
     },
     {
       "name": "toon::sheet",
@@ -98,7 +102,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.cloth.spv",
-      "sha256": "898d8acc7d547de134fa468aafe013baa0545457f5cbba6b69d2ebbaab192757"
+      "sha256": "3b9a84be4f093a5e07c919b89b58c6d9e724b2c4b833e57c522336ad5177f6e7"
     },
     {
       "root": "toon::sheet",
@@ -126,7 +130,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet.spv",
-      "sha256": "6deef30dec7c380dc8ba74d27365fd125d046410bdc4c6bd28731e99b1c1b241"
+      "sha256": "2726e5a7949368b20d532a2f5326a01ddd880d1368594e960c05ba5d911deb4b"
     },
     {
       "root": "toon::solid",
@@ -154,7 +158,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid.spv",
-      "sha256": "97c07ccea9bb7760fb96129adf013fcf659ca2a9a2ae93684667ffd4219c0a4b"
+      "sha256": "51e256db79626369d6b06ff31001ea24a430e69a5208191c2b0b0b975fc1021a"
     },
     {
       "root": "toon::solid",
@@ -184,7 +188,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-FADE_1.spv",
-      "sha256": "25ee8ad7882457aba2193d4b304616bf5b3dfc4f84d90a3df9755e720083ac61"
+      "sha256": "8f8f600c16949aa72715364dec0b9f00f25096e6dda29c49ebd2b8fcf506e9aa"
     },
     {
       "root": "toon::solid",
@@ -214,7 +218,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-INPUTS_1.spv",
-      "sha256": "65eb848ff7d12bed8c31f0e071265fa3b1e0a708b75037419344387d82e2f249"
+      "sha256": "21823f5e9a36c5ca2753c01e810c13522758bd9c48559362e519f31f1c5b2167"
     },
     {
       "root": "toon::solid",
@@ -245,7 +249,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-FADE_1-INPUTS_1.spv",
-      "sha256": "080d93d27a099c41f18bf45c6ad7a9bf8a1d3bec48a838643194029367e3c8c7"
+      "sha256": "321cdeea4c950aaf9ee4a6657a03a105ae1f4e12f35d702bca8543c3baf429e1"
     },
     {
       "root": "toon::sheet",
@@ -275,7 +279,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-FADE_1.spv",
-      "sha256": "8a275895ba88c2026ceaff4ff64aaff0515c9658e3a7edd2dd486f825c14c736"
+      "sha256": "fec3dca391a570f8e392211ff63bdcd5901c2b31e395e82bd16e4662c5528a38"
     },
     {
       "root": "toon::sheet",
@@ -305,7 +309,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-INPUTS_1.spv",
-      "sha256": "541e0cf5b4e9f2b2487846c8e9c010472806af9e9310fb2f3e2f92b35eb82cb2"
+      "sha256": "959ee375d958452e190ba3903693634f7d139e3f90b1e2441a102ec5667762eb"
     },
     {
       "root": "toon::sheet",
@@ -336,7 +340,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-FADE_1-INPUTS_1.spv",
-      "sha256": "68e8b0576bb77574fa7de22cc6710e5ec829cb9f4fde95230ef09d89dc5c87ea"
+      "sha256": "a0da6b10c705a24418c4d36b3ebe82c0ed21eb0a4ea06aec9cb52d420241314f"
     },
     {
       "root": "toon::cloth",
@@ -367,7 +371,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.cloth-FADE_1.spv",
-      "sha256": "5d203243de62b0494b349c279a9b61c6dcc02158db4f8df1447af2387649778d"
+      "sha256": "ce799aba87d5526d87bbcacfa81c1c3fc1524d6c26897d580c3f79bed8006577"
     },
     {
       "root": "toon::cloth",
@@ -398,7 +402,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.cloth-INPUTS_1.spv",
-      "sha256": "91ae651e197e556e1da925752eae7a1bd0401855828a98489ae4f95a362f28fd"
+      "sha256": "44d6b2cfbb4b34ced8ff7ac5dd8f127b46afb3d91e338fb086984c8afba2516e"
     },
     {
       "root": "toon::cloth",
@@ -430,7 +434,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.cloth-FADE_1-INPUTS_1.spv",
-      "sha256": "6bb4cfb2ff4149ef0fae0a50f7625299a428ce4a9d42dce29f1aff62bdc1e21c"
+      "sha256": "d6b367fb45a9b779fadf25ec872a9e66905328da21ea77679603381979af9bdb"
     },
     {
       "root": "toon::solid",
@@ -460,7 +464,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-TIER_LOW_1.spv",
-      "sha256": "97c07ccea9bb7760fb96129adf013fcf659ca2a9a2ae93684667ffd4219c0a4b"
+      "sha256": "51e256db79626369d6b06ff31001ea24a430e69a5208191c2b0b0b975fc1021a"
     },
     {
       "root": "toon::solid",
@@ -491,7 +495,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-FADE_1-TIER_LOW_1.spv",
-      "sha256": "25ee8ad7882457aba2193d4b304616bf5b3dfc4f84d90a3df9755e720083ac61"
+      "sha256": "8f8f600c16949aa72715364dec0b9f00f25096e6dda29c49ebd2b8fcf506e9aa"
     },
     {
       "root": "toon::solid",
@@ -522,7 +526,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-INPUTS_1-TIER_LOW_1.spv",
-      "sha256": "65eb848ff7d12bed8c31f0e071265fa3b1e0a708b75037419344387d82e2f249"
+      "sha256": "21823f5e9a36c5ca2753c01e810c13522758bd9c48559362e519f31f1c5b2167"
     },
     {
       "root": "toon::solid",
@@ -554,7 +558,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-FADE_1-INPUTS_1-TIER_LOW_1.spv",
-      "sha256": "080d93d27a099c41f18bf45c6ad7a9bf8a1d3bec48a838643194029367e3c8c7"
+      "sha256": "321cdeea4c950aaf9ee4a6657a03a105ae1f4e12f35d702bca8543c3baf429e1"
     },
     {
       "root": "toon::sheet",
@@ -584,7 +588,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-TIER_LOW_1.spv",
-      "sha256": "6deef30dec7c380dc8ba74d27365fd125d046410bdc4c6bd28731e99b1c1b241"
+      "sha256": "2726e5a7949368b20d532a2f5326a01ddd880d1368594e960c05ba5d911deb4b"
     },
     {
       "root": "toon::sheet",
@@ -615,7 +619,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-FADE_1-TIER_LOW_1.spv",
-      "sha256": "8a275895ba88c2026ceaff4ff64aaff0515c9658e3a7edd2dd486f825c14c736"
+      "sha256": "fec3dca391a570f8e392211ff63bdcd5901c2b31e395e82bd16e4662c5528a38"
     },
     {
       "root": "toon::sheet",
@@ -646,7 +650,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-INPUTS_1-TIER_LOW_1.spv",
-      "sha256": "541e0cf5b4e9f2b2487846c8e9c010472806af9e9310fb2f3e2f92b35eb82cb2"
+      "sha256": "959ee375d958452e190ba3903693634f7d139e3f90b1e2441a102ec5667762eb"
     },
     {
       "root": "toon::sheet",
@@ -678,7 +682,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-FADE_1-INPUTS_1-TIER_LOW_1.spv",
-      "sha256": "68e8b0576bb77574fa7de22cc6710e5ec829cb9f4fde95230ef09d89dc5c87ea"
+      "sha256": "a0da6b10c705a24418c4d36b3ebe82c0ed21eb0a4ea06aec9cb52d420241314f"
     },
     {
       "root": "toon::cloth",
@@ -709,7 +713,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.cloth-TIER_LOW_1.spv",
-      "sha256": "898d8acc7d547de134fa468aafe013baa0545457f5cbba6b69d2ebbaab192757"
+      "sha256": "3b9a84be4f093a5e07c919b89b58c6d9e724b2c4b833e57c522336ad5177f6e7"
     },
     {
       "root": "toon::cloth",
@@ -741,7 +745,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.cloth-FADE_1-TIER_LOW_1.spv",
-      "sha256": "5d203243de62b0494b349c279a9b61c6dcc02158db4f8df1447af2387649778d"
+      "sha256": "ce799aba87d5526d87bbcacfa81c1c3fc1524d6c26897d580c3f79bed8006577"
     },
     {
       "root": "toon::cloth",
@@ -773,7 +777,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.cloth-INPUTS_1-TIER_LOW_1.spv",
-      "sha256": "91ae651e197e556e1da925752eae7a1bd0401855828a98489ae4f95a362f28fd"
+      "sha256": "44d6b2cfbb4b34ced8ff7ac5dd8f127b46afb3d91e338fb086984c8afba2516e"
     },
     {
       "root": "toon::cloth",
@@ -806,7 +810,1004 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.cloth-FADE_1-INPUTS_1-TIER_LOW_1.spv",
-      "sha256": "6bb4cfb2ff4149ef0fae0a50f7625299a428ce4a9d42dce29f1aff62bdc1e21c"
+      "sha256": "d6b367fb45a9b779fadf25ec872a9e66905328da21ea77679603381979af9bdb"
+    },
+    {
+      "root": "toon::solid",
+      "defs": {
+        "ALPHA": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.solid-ALPHA_1.spv",
+      "sha256": "2c80cc3b8c8d5b4df4df1fe955dfb879281cd24841a34ece6e0a2cf37e322ae3"
+    },
+    {
+      "root": "toon::solid",
+      "defs": {
+        "ALPHA": true,
+        "INPUTS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.solid-ALPHA_1-INPUTS_1.spv",
+      "sha256": "5dee539596d470bdac1e2485ccf7b2d1582ea915074ec64e333e0128bf832977"
+    },
+    {
+      "root": "toon::solid",
+      "defs": {
+        "ALPHA": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.solid-ALPHA_1-TIER_LOW_1.spv",
+      "sha256": "2c80cc3b8c8d5b4df4df1fe955dfb879281cd24841a34ece6e0a2cf37e322ae3"
+    },
+    {
+      "root": "toon::solid",
+      "defs": {
+        "ALPHA": true,
+        "INPUTS": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.solid-ALPHA_1-INPUTS_1-TIER_LOW_1.spv",
+      "sha256": "5dee539596d470bdac1e2485ccf7b2d1582ea915074ec64e333e0128bf832977"
+    },
+    {
+      "root": "toon::sheet",
+      "defs": {
+        "ALPHA": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::sheet"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.sheet-ALPHA_1.spv",
+      "sha256": "481c9cf1ae2b5ff800e0efbf6cb0e61637dda17b51f2597e3fa28657357b3379"
+    },
+    {
+      "root": "toon::sheet",
+      "defs": {
+        "ALPHA": true,
+        "INPUTS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::sheet"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.sheet-ALPHA_1-INPUTS_1.spv",
+      "sha256": "89d4298b36b235b8638651cb6bba94fe30cc64ce163d6762ce41135f41f320f6"
+    },
+    {
+      "root": "toon::sheet",
+      "defs": {
+        "ALPHA": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::sheet"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.sheet-ALPHA_1-TIER_LOW_1.spv",
+      "sha256": "481c9cf1ae2b5ff800e0efbf6cb0e61637dda17b51f2597e3fa28657357b3379"
+    },
+    {
+      "root": "toon::sheet",
+      "defs": {
+        "ALPHA": true,
+        "INPUTS": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::sheet"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.sheet-ALPHA_1-INPUTS_1-TIER_LOW_1.spv",
+      "sha256": "89d4298b36b235b8638651cb6bba94fe30cc64ce163d6762ce41135f41f320f6"
+    },
+    {
+      "root": "toon::cloth",
+      "defs": {
+        "ALPHA": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::cloth"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.cloth-ALPHA_1.spv",
+      "sha256": "87eb6cf52d38c646c52a5bff90815c3f5f30033e1c488cfe13747049a3ccc111"
+    },
+    {
+      "root": "toon::cloth",
+      "defs": {
+        "ALPHA": true,
+        "INPUTS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::cloth"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.cloth-ALPHA_1-INPUTS_1.spv",
+      "sha256": "0c9fa284a5eaa0900e9a856f2326bfcb6039320574d577e5c08a9f3a180b39ac"
+    },
+    {
+      "root": "toon::cloth",
+      "defs": {
+        "ALPHA": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::cloth"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.cloth-ALPHA_1-TIER_LOW_1.spv",
+      "sha256": "87eb6cf52d38c646c52a5bff90815c3f5f30033e1c488cfe13747049a3ccc111"
+    },
+    {
+      "root": "toon::cloth",
+      "defs": {
+        "ALPHA": true,
+        "INPUTS": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view",
+        "toon::cel",
+        "toon::cloth"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.cloth-ALPHA_1-INPUTS_1-TIER_LOW_1.spv",
+      "sha256": "0c9fa284a5eaa0900e9a856f2326bfcb6039320574d577e5c08a9f3a180b39ac"
+    },
+    {
+      "root": "toon::solid",
+      "defs": {
+        "SHADOWS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.solid-SHADOWS_1.spv",
+      "sha256": "8ab3004f8fb098b1cadb1226fc129966325ab371d10649394470b4174993c025"
+    },
+    {
+      "root": "toon::solid",
+      "defs": {
+        "SHADOWS": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.solid-SHADOWS_1-TIER_LOW_1.spv",
+      "sha256": "dc4130f95b2afa072a5cdd44d9a3fedb47013e45974b2e5b1dabbb1e3934250b"
+    },
+    {
+      "root": "toon::solid",
+      "defs": {
+        "FADE": true,
+        "SHADOWS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.solid-FADE_1-SHADOWS_1.spv",
+      "sha256": "28eb0e14e000cfc3fd90e0fdced7d4ad84c16c8e7f28a5d68d7eb410eab2d714"
+    },
+    {
+      "root": "toon::solid",
+      "defs": {
+        "FADE": true,
+        "SHADOWS": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.solid-FADE_1-SHADOWS_1-TIER_LOW_1.spv",
+      "sha256": "73907196bba5f245fbb9c8dbd0c0455d93c899814501858bfdec5206c6a39434"
+    },
+    {
+      "root": "toon::solid",
+      "defs": {
+        "ALPHA": true,
+        "SHADOWS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.solid-ALPHA_1-SHADOWS_1.spv",
+      "sha256": "6eed40d31eff05b89ef89b8296717a9ed6b746db7166c7f98eae139afb81e2de"
+    },
+    {
+      "root": "toon::solid",
+      "defs": {
+        "ALPHA": true,
+        "SHADOWS": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::solid"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.solid-ALPHA_1-SHADOWS_1-TIER_LOW_1.spv",
+      "sha256": "9c81ffa7ab876f6686bdf1ea41db7b9f0f0c02b275444473b28eb60382bbd838"
+    },
+    {
+      "root": "toon::sheet",
+      "defs": {
+        "SHADOWS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::sheet"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.sheet-SHADOWS_1.spv",
+      "sha256": "0dab6db7195fd8f0137f880bb701db121bc9d711078b6384322dd985097367b4"
+    },
+    {
+      "root": "toon::sheet",
+      "defs": {
+        "SHADOWS": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::sheet"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.sheet-SHADOWS_1-TIER_LOW_1.spv",
+      "sha256": "77d6f0927de3dbade2b065f911be810293627287f1f98c9d3c35c3568c64a933"
+    },
+    {
+      "root": "toon::sheet",
+      "defs": {
+        "FADE": true,
+        "SHADOWS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::sheet"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.sheet-FADE_1-SHADOWS_1.spv",
+      "sha256": "f916bfb48f974d0bf7ebf401d12216a8444a8ec27e970ef2056b079c10ddd98e"
+    },
+    {
+      "root": "toon::sheet",
+      "defs": {
+        "FADE": true,
+        "SHADOWS": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::sheet"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.sheet-FADE_1-SHADOWS_1-TIER_LOW_1.spv",
+      "sha256": "32667377bf66cf51a232060440b71eb5d59179db95d4cab61ce29266e10da04e"
+    },
+    {
+      "root": "toon::sheet",
+      "defs": {
+        "ALPHA": true,
+        "SHADOWS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::sheet"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.sheet-ALPHA_1-SHADOWS_1.spv",
+      "sha256": "bfa6cd4f43ce9b39873d00dd6d649d47edb12df3dac1321e607fa3e9f930c385"
+    },
+    {
+      "root": "toon::sheet",
+      "defs": {
+        "ALPHA": true,
+        "SHADOWS": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::sheet"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.sheet-ALPHA_1-SHADOWS_1-TIER_LOW_1.spv",
+      "sha256": "f48d132bec434849c4145ffb2c0d85f5d8550757f0942089bef679036f5198d9"
+    },
+    {
+      "root": "toon::cloth",
+      "defs": {
+        "SHADOWS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::cloth"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.cloth-SHADOWS_1.spv",
+      "sha256": "09b6a5b4371b1a5e224b841a359b9198e6c3e68d15897d1aa2a658dce80c7540"
+    },
+    {
+      "root": "toon::cloth",
+      "defs": {
+        "SHADOWS": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::cloth"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.cloth-SHADOWS_1-TIER_LOW_1.spv",
+      "sha256": "97cf0853cb8e58154090b54cc08b40d0d24cd57160b2cf01a36d4175c15696cf"
+    },
+    {
+      "root": "toon::cloth",
+      "defs": {
+        "FADE": true,
+        "SHADOWS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::cloth"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.cloth-FADE_1-SHADOWS_1.spv",
+      "sha256": "5dc8273443d87a53ccaba1f1686b8fc3c95b410562a7bb050e800c7e56eaeceb"
+    },
+    {
+      "root": "toon::cloth",
+      "defs": {
+        "FADE": true,
+        "SHADOWS": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::cloth"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/toon.cloth-FADE_1-SHADOWS_1-TIER_LOW_1.spv",
+      "sha256": "a325c0735f5bd4d995c97e9ae13901d3ee8945875f09a34b7e0d9e6aa6464bd5"
+    },
+    {
+      "root": "toon::cloth",
+      "defs": {
+        "ALPHA": true,
+        "SHADOWS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::cloth"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.cloth-ALPHA_1-SHADOWS_1.spv",
+      "sha256": "5ba37d07ec7a8a4989e955c0f137f259b1f73677ed208b2124ee183f07a1bae8"
+    },
+    {
+      "root": "toon::cloth",
+      "defs": {
+        "ALPHA": true,
+        "SHADOWS": true,
+        "TIER_LOW": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "toon::cel",
+        "toon::cloth"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/toon.cloth-ALPHA_1-SHADOWS_1-TIER_LOW_1.spv",
+      "sha256": "9bf508e6f6377ac160793540141144df31720b46742aaa65a6168bc836128fce"
     }
   ]
 }

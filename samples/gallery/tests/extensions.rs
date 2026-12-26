@@ -37,6 +37,7 @@ const PLAIN: Content = Content {
     sdf: false,
     bounce: false,
     night: false,
+    shadows: false,
     levels: false,
     skinned: false,
     inputs: false,
@@ -198,6 +199,13 @@ fn the_prepass_changes_nothing() {
                 night: true,
                 ..ALL
             },
+            Content {
+                levels: true,
+                skinned: true,
+                night: true,
+                shadows: true,
+                ..ALL
+            },
         ] {
             let mut two = [DepthPrepass::Off, DepthPrepass::On].map(|on| {
                 let mut settings = prepass(on);
@@ -239,46 +247,57 @@ fn the_prepass_changes_nothing() {
 #[test]
 fn frames_with_extensions_repeat() {
     for adapter in adapters() {
-        let content = Content {
-            night: true,
-            levels: true,
-            skinned: true,
-            ..ALL
-        };
-        let run = |workers, wait: bool, lose: bool| {
-            let pool = pool(workers).unwrap();
-            let mut gallery = gallery(&adapter, content);
-            more_views(&mut gallery);
-            let mut frames = Vec::new();
-            // The frames until everything is compiled are not the same number each time.
-            gallery.picture(&pool, 4).unwrap();
-            for t in 0..5 {
-                if lose && t % 3 == 1 {
+        for shadows in [false, true] {
+            let content = Content {
+                night: true,
+                levels: true,
+                skinned: true,
+                shadows,
+                ..ALL
+            };
+            let run = |workers, wait: bool, lose: bool| {
+                let pool = pool(workers).unwrap();
+                let mut gallery = gallery(&adapter, content);
+                more_views(&mut gallery);
+                if shadows {
+                    // Shadow maps get their places by what matters, but those that have one keep it. On
+                    // another device all of them are given out again: here from the start, for all runs.
                     gallery.lose_device(&adapter, &pool).unwrap();
                 }
-                let report = gallery.frame(&pool).unwrap();
-                clean(&report);
-                let c = report.counters;
-                assert_eq!(c.views, 3);
-                if wait {
-                    gallery.renderer.wait_idle().unwrap();
+                let mut frames = Vec::new();
+                // The frames until everything is compiled are not the same number each time.
+                gallery.picture(&pool, 4).unwrap();
+                for t in 0..5 {
+                    if lose && t % 3 == 1 {
+                        gallery.lose_device(&adapter, &pool).unwrap();
+                    }
+                    let report = gallery.frame(&pool).unwrap();
+                    clean(&report);
+                    let c = report.counters;
+                    assert_eq!(c.views, 3);
+                    if wait {
+                        gallery.renderer.wait_idle().unwrap();
+                    }
+                    let picture =
+                        (wait || t == 4).then(|| gallery.renderer.read_surface(gallery.surface));
+                    frames.push(((c.draws, c.lods, c.lights), picture.map(Result::unwrap)));
                 }
-                let picture =
-                    (wait || t == 4).then(|| gallery.renderer.read_surface(gallery.surface));
-                frames.push(((c.draws, c.lods, c.lights), picture.map(Result::unwrap)));
-            }
-            frames
-        };
-        let expected = run(1, true, false);
-        for (workers, wait, lose) in [
-            (2, true, false),
-            (4, true, false),
-            (4, false, false),
-            (2, true, true),
-        ] {
-            for (t, (a, b)) in expected.iter().zip(run(workers, wait, lose)).enumerate() {
-                assert_eq!(a.0, b.0, "{workers} {wait} {lose} {t}");
-                assert!(b.1.is_none() || a.1 == b.1, "{workers} {wait} {lose} {t}");
+                frames
+            };
+            let expected = run(1, true, false);
+            let runs = [
+                (2, true, true),
+                (4, false, false),
+                (2, true, false),
+                (4, true, false),
+            ];
+            // Most of the time goes into pipelines, which each run compiles again.
+            let runs = runs.into_iter().take(if shadows { 2 } else { 4 });
+            for (workers, wait, lose) in runs {
+                for (t, (a, b)) in expected.iter().zip(run(workers, wait, lose)).enumerate() {
+                    assert_eq!(a.0, b.0, "{workers} {wait} {lose} {t}");
+                    assert!(b.1.is_none() || a.1 == b.1, "{workers} {wait} {lose} {t}");
+                }
             }
         }
     }

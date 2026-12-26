@@ -1,7 +1,7 @@
 //! Geometry from outside (DECISIONS.md #99): what draws into the passes of the scene, and the meshes of
 //! `Scene3d`, which are drawn the same way.
 
-use pragma_renderer_core::pragma_rhi::RenderPass;
+use pragma_renderer_core::pragma_rhi::{BindGroup, RenderPass};
 use pragma_renderer_core::{
     BuildStage, ColorLoad, Criticality, DepthLoad, DrawState, ExtractContext, GraphBindGroup,
     InitContext, PassContext, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder,
@@ -9,7 +9,9 @@ use pragma_renderer_core::{
 };
 
 use crate::data::{Draw, SceneData, SceneLayouts, SceneSlot, SceneView};
-use crate::inputs::{InputBindings, ViewInputs};
+use crate::extras::{Extra, Lighting};
+use crate::inputs::{InputBindings, ShadowAtlas, ShadowBindings, ViewInputs};
+use crate::material::Cut;
 use crate::pipelines::ReadyPasses;
 use crate::quality::Mode;
 
@@ -44,6 +46,9 @@ pub struct GeometryPass<'a> {
     view: SceneView,
     object_ids: bool,
     inputs: bool,
+    /// Group 1 without shadows, and with them.
+    lit: BindGroup,
+    shadowed: Option<BindGroup>,
     samples: u32,
 }
 
@@ -72,6 +77,14 @@ impl<'a> GeometryPass<'a> {
     #[must_use]
     pub const fn lighting_inputs(&self) -> bool {
         self.inputs
+    }
+
+    /// Whether group 1 is that of [`SceneLayouts::scene_with_shadows`]: draw with the shader that was
+    /// compiled with `SHADOWS`, which has the lighting inputs in it. Only for a provider that says so in
+    /// [`SceneGeometry::SHADOWS`], in views where something has a shadow.
+    #[must_use]
+    pub const fn shadows(&self) -> bool {
+        self.shadowed.is_some()
     }
 
     /// The samples of the targets, for the pipeline: 1, or 4 for a provider that says
@@ -169,6 +182,10 @@ pub trait SceneGeometry: Send + 'static {
     /// Whether [`draw`](Self::draw) has pipelines for [`SceneLayouts::scene_with_inputs`]. Without,
     /// its surfaces get the built-in ambient light also where a view has lighting inputs.
     const LIGHTING_INPUTS: bool = false;
+
+    /// Whether [`draw`](Self::draw) has pipelines for [`SceneLayouts::scene_with_shadows`]
+    /// ([`GeometryPass::shadows`]). Without, no shadow falls on its surfaces. It casts none either way.
+    const SHADOWS: bool = false;
 
     /// Whether [`draw`](Self::draw) has pipelines for targets with four samples as well
     /// ([`GeometryPass::samples`]): its edges are then smooth in views with multisampling. Without, it
@@ -270,8 +287,20 @@ impl SceneGeometry for Meshes {
         };
         match pass.kind {
             GeometryPassKind::Depth => {
-                for (i, draw) in scene.draws(&view).enumerate() {
-                    if i == 0 {
+                let mut bound = false;
+                for draw in scene.draws(&view) {
+                    if draw.batch.key.cut == Cut::Mask {
+                        let (look, layout) = (draw.look(), draw.layout());
+                        let own = scene.extras.pick(look, of, layout, Extra::MaskedDepth);
+                        if let Some((pipeline, _)) = own {
+                            state.pipeline(rp, pipeline);
+                            state.bind_group(rp, 2, draw.batch.group, &[]);
+                            draw.draw(rp, state);
+                        }
+                        continue;
+                    }
+                    if !bound {
+                        bound = true;
                         // The layout has materials, which nothing here reads: any will do.
                         state.bind_group(rp, 2, draw.batch.group, &[]);
                     }
@@ -286,6 +315,8 @@ impl SceneGeometry for Meshes {
                 }
             }
             GeometryPassKind::Color => {
+                let (lit, shadowed) = (pass.lit, pass.shadowed);
+                let offset = [view.scene_offset];
                 let lights = view.lights != 0;
                 let built_in = match pipelines.inputs {
                     Some(inputs) if pass.inputs => inputs,
@@ -295,6 +326,46 @@ impl SceneGeometry for Meshes {
                 let fading = built_in.fading.pick(pass.object_ids, lights);
                 for draw in scene.draws(&view) {
                     let mut group = draw.batch.group;
+                    // The shader that knows shadows, where some may fall on it and it is there.
+                    let receives = shadowed.filter(|_| draw.batch.key.shadows.receives);
+                    if let Some(shadowed) = receives {
+                        let ids = pass.object_ids;
+                        let extra = if draw.batch.key.cut == Cut::Mask {
+                            let lighting = Lighting::Shadows;
+                            Extra::Masked { lighting, ids }
+                        } else {
+                            let fade = draw.fading;
+                            Extra::Shadowed { fade, ids }
+                        };
+                        let own = scene.extras.own(draw.look(), of, draw.layout(), extra);
+                        if let Some((pipeline, maps)) = own {
+                            let own = draw.batch.maps.filter(|_| maps);
+                            state.pipeline(rp, pipeline);
+                            state.bind_group(rp, 1, shadowed, &offset);
+                            state.bind_group(rp, 2, own.unwrap_or(group), &[]);
+                            draw.draw(rp, state);
+                            continue;
+                        }
+                    }
+                    state.bind_group(rp, 1, lit, &offset);
+                    if draw.batch.key.cut == Cut::Mask {
+                        let extra = Extra::Masked {
+                            lighting: if pass.inputs {
+                                Lighting::Inputs
+                            } else {
+                                Lighting::Plain
+                            },
+                            ids: pass.object_ids,
+                        };
+                        let own = scene.extras.pick(draw.look(), of, draw.layout(), extra);
+                        if let Some((pipeline, maps)) = own {
+                            let own = draw.batch.maps.filter(|_| maps);
+                            state.pipeline(rp, pipeline);
+                            state.bind_group(rp, 2, own.unwrap_or(group), &[]);
+                            draw.draw(rp, state);
+                        }
+                        continue;
+                    }
                     let find = |own: &ReadyPasses| {
                         let passes = match &own.inputs {
                             Some(inputs) if pass.inputs => inputs,
@@ -333,6 +404,7 @@ pub(crate) struct PassShape {
     pub kind: GeometryPassKind,
     pub object_ids: bool,
     pub inputs: Option<GraphBindGroup>,
+    pub shadows: Option<GraphBindGroup>,
     pub samples: u32,
 }
 
@@ -342,6 +414,7 @@ impl PassShape {
             kind: GeometryPassKind::Depth,
             object_ids: false,
             inputs: None,
+            shadows: None,
             samples,
         }
     }
@@ -359,17 +432,22 @@ pub(crate) fn draw_geometry<'a, G: SceneGeometry>(
         kind,
         object_ids,
         inputs,
+        shadows,
         samples,
     } = shape;
     let mut state = DrawState::new(context);
     let (group, offset) = context.view_bind_group();
     state.bind_group(rp, 0, group, &[offset]);
     let (group, offset) = view.bind_group();
-    let group = match inputs {
+    let lit = match inputs {
         Some(inputs) => context.bind_group(inputs)?,
         None => group,
     };
-    state.bind_group(rp, 1, group, &[offset]);
+    let shadowed = match shadows {
+        Some(shadows) => Some(context.bind_group(shadows)?),
+        None => None,
+    };
+    state.bind_group(rp, 1, shadowed.unwrap_or(lit), &[offset]);
     state.bind_group(rp, 3, context.instance_bind_group(), &[0]);
     let mut pass = GeometryPass {
         context,
@@ -378,6 +456,8 @@ pub(crate) fn draw_geometry<'a, G: SceneGeometry>(
         view,
         object_ids,
         inputs: inputs.is_some(),
+        lit,
+        shadowed,
         samples,
     };
     G::draw(draws, &mut pass, rp)?;
@@ -389,10 +469,10 @@ pub(crate) fn draw_geometry<'a, G: SceneGeometry>(
 #[derive(Debug)]
 pub struct GeometryFeature<G> {
     geometry: G,
-    /// Of this frame, for the lighting inputs.
-    scene: Option<(SceneSlot, Option<InputBindings>)>,
-    /// The views that show it.
-    views: Vec<ViewIndex>,
+    /// Of this frame, for the lighting inputs and the shadows.
+    scene: Option<(SceneSlot, Option<InputBindings>, Option<ShadowBindings>)>,
+    /// The views that show it, and whether they have shadows.
+    views: Vec<(ViewIndex, bool)>,
 }
 
 /// The draws of `G` in the frame table: a type of its own for each provider.
@@ -459,11 +539,14 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
                 "its feature must come after `Scene3d`",
             ));
         };
-        self.scene = scene.scene.map(|slot| (slot, scene.inputs));
-        self.views.extend(scene.views().map(|view| view.index()));
+        self.scene = scene
+            .scene
+            .map(|slot| (slot, scene.inputs, scene.receivers));
+        self.views
+            .extend(scene.views().map(|view| (view.index(), view.shadows())));
         let mut draws = cx.table().take::<Kept<G>>();
         let prepared = self.geometry.prepare(cx, &mut draws.0);
-        self.views.retain(|view| !G::is_empty(&draws.0, *view));
+        self.views.retain(|(view, _)| !G::is_empty(&draws.0, *view));
         cx.table().put(draws);
         prepared
     }
@@ -475,9 +558,9 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
         view: &ViewDesc,
     ) -> Result<(), RenderError> {
         let (index, samples) = (view.index(), view.samples());
-        if !self.views.contains(&index) {
+        let Some((_, shadows)) = self.views.iter().find(|(view, _)| *view == index).copied() else {
             return Ok(());
-        }
+        };
         match stage {
             BuildStage::Depth => {
                 let Some(depth) = graph.written_slot::<SceneDepth>() else {
@@ -501,13 +584,20 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
                 } else {
                     None
                 };
+                let atlas = graph
+                    .written_slot::<ShadowAtlas>()
+                    .filter(|_| shadows && G::SHADOWS);
                 let mut pass = graph.raster_pass(G::NAME);
-                let group = match (inputs, self.scene) {
-                    (Some(inputs), Some((scene, Some(bindings)))) => {
-                        Some(bindings.bind(&mut pass, scene.buffer, &inputs))
+                let mut group = None;
+                let mut shadowed = None;
+                if let Some((scene, bindings, receivers)) = self.scene {
+                    if let (Some(atlas), Some(receivers)) = (atlas, receivers) {
+                        let bound = receivers.bind(&mut pass, scene.buffer, inputs.as_ref(), atlas);
+                        shadowed = Some(bound);
+                    } else if let (Some(inputs), Some(bindings)) = (inputs, bindings) {
+                        group = Some(bindings.bind(&mut pass, scene.buffer, &inputs));
                     }
-                    _ => None,
-                };
+                }
                 let color = pass.write_color(color, ColorLoad::Load);
                 let ids = ids.map(|ids| pass.write_color(ids, ColorLoad::Load));
                 let depth = pass.write_depth(depth, DepthLoad::Load);
@@ -521,6 +611,7 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
                             kind: GeometryPassKind::Color,
                             object_ids: with_ids,
                             inputs: group,
+                            shadows: shadowed,
                             samples,
                         },
                     )

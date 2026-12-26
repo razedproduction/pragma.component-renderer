@@ -4,3 +4,8 @@ crates = ["pragma_renderer_core", "pragma_renderer_3d"]
 [[variant]]
 root = "sdf::shape"
 defs = { INPUTS = true }
+
+# For views with shadows; it has the lighting inputs in it.
+[[variant]]
+root = "sdf::shape"
+defs = { SHADOWS = true }

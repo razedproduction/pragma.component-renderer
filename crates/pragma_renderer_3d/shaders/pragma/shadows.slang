@@ -1,0 +1,177 @@
+/// The shadows of a view (DECISIONS.md #170): how much of the light of the sun and of the lamps gets to a
+/// point, by the tiles of the shadow atlas. For `pragma.shading` and `pragma.lights`, which do all of it.
+///
+/// All shadow maps have reversed depth: 0 is nothing, and what is nearer to the light is larger.
+module pragma_shadows;
+
+import pragma.draw3d;
+import pragma.scene3d;
+
+#ifndef TIER_LOW
+#define TIER_LOW 0
+#endif
+
+[[vk::binding(6, 1)]] Texture2D<float> shadow_atlas;
+// Lit where the reference is at least as near to the light as what is stored.
+[[vk::binding(7, 1)]] SamplerComparisonState shadow_sampler;
+
+// `Shadows::write_table` writes the tables: a head, four rows for each of four cascades, and ten for
+// each lamp.
+static const uint LAMPS = 17u;
+static const uint LAMP_ROWS = 10u;
+
+// Where the view's table starts, plus one; 0 without shadows.
+uint shadow_table()
+{
+    return asuint(scene.light_illuminance.w);
+}
+
+/// Whether anything in the view may be in shadow.
+public bool has_shadows()
+{
+    return shadow_table() != 0u;
+}
+
+// The part of the light at a place of a tile, 0 to 1 in x and y. `rect` has the tile's corner and size in
+// the atlas, `texel` is the size of a texel there.
+float tile_light(float4 rect, float2 at, float depth, float texel)
+{
+    // A tile that is empty has no place.
+    if (rect.z <= 0.0)
+    {
+        return 1.0;
+    }
+    float2 uv = rect.xy + at * rect.z;
+    // Never a texel of another tile.
+#if TIER_LOW
+    float2 inside = float2(0.5 * texel);
+    uv = clamp(uv, rect.xy + inside, rect.xy + rect.z - inside);
+    return shadow_atlas.SampleCmpLevelZero(shadow_sampler, uv, depth);
+#else
+    // Four bilinear comparisons, half a texel out each: the tent over 3 by 3 texels.
+    float2 inside = float2(texel);
+    uv = clamp(uv, rect.xy + inside, rect.xy + rect.z - inside);
+    float h = 0.5 * texel;
+    float sum = shadow_atlas.SampleCmpLevelZero(shadow_sampler, uv + float2(-h, -h), depth);
+    sum += shadow_atlas.SampleCmpLevelZero(shadow_sampler, uv + float2(h, -h), depth);
+    sum += shadow_atlas.SampleCmpLevelZero(shadow_sampler, uv + float2(-h, h), depth);
+    sum += shadow_atlas.SampleCmpLevelZero(shadow_sampler, uv + float2(h, h), depth);
+    return sum * 0.25;
+#endif
+}
+
+// How far a point is moved for each world unit of a texel: along the normal the more the flatter the light
+// comes in, and a little towards the light.
+float3 shadow_offset(float4 head, float3 normal, float3 to_light)
+{
+    float cosine = saturate(dot(normal, to_light));
+    return normal * (head.z * sqrt(1.0 - cosine * cosine)) + to_light * head.w;
+}
+
+/// The part of the sun's light that arrives at a camera-relative point with a normalized normal, or with
+/// none of (0, 0, 0). Only where `has_shadows`. `cascade` is the number of the nearest cascade that has it,
+/// or 4.
+public float sun_shadow_at(float3 position, float3 normal, float3 to_sun, out uint cascade)
+{
+    uint table = shadow_table() - 1u;
+    float4 head = table_row(table);
+    uint count = uint(head.x);
+    float3 offset = shadow_offset(head, normal, to_sun);
+    float light = 0.0;
+    float left = 1.0;
+    cascade = 4u;
+    for (uint c = 0u; c < count; ++c)
+    {
+        uint row = table + 1u + 4u * c;
+        float4 rect = table_row(row + 3u);
+        float4 p = float4(position + offset * rect.w, 1.0);
+        float4 x = table_row(row);
+        float4 y = table_row(row + 1u);
+        float2 at = float2(dot(x, p), dot(y, p));
+        float edge = max(abs(at.x), abs(at.y));
+        float4 z = table_row(row + 2u);
+        float depth = dot(z, p);
+        // What is behind the volume of the cascade is not in it, however near to its middle.
+        if (edge < 1.0 && depth > 0.0)
+        {
+            cascade = min(cascade, c);
+            float part = tile_light(rect, float2(at.x, -at.y) * 0.5 + 0.5, depth, head.y);
+            // How far it is to the end, as a part of half the width of the cascade.
+            float rest = min(1.0 - edge, depth * sqrt(dot(x.xyz, x.xyz) / dot(z.xyz, z.xyz)));
+            // The next cascade takes over in the last tenth, and nothing after the last one.
+            float share = left * saturate(rest * 10.0);
+            light += part * share;
+            left -= share;
+            if (left <= 0.001)
+            {
+                break;
+            }
+        }
+    }
+    return light + left;
+}
+
+/// The part of the light of a lamp that arrives at a camera-relative point; `number` is that of
+/// `LightData`.
+public float lamp_shadow(uint number, float3 position, float3 normal, float3 to_light)
+{
+    uint table = shadow_table();
+    if (table == 0u || number == 0u)
+    {
+        return 1.0;
+    }
+    float4 head = table_row(table - 1u);
+    uint row = table - 1u + LAMPS + LAMP_ROWS * (number - 1u);
+    // Where the lamp is, and how strong its shadow is: less than 0 for a point light.
+    float4 place = table_row(row);
+    if (place.w == 0.0)
+    {
+        return 1.0;
+    }
+    // The axes of the lamp; the near plane, the scale of the projection, the size of a texel in 1 m.
+    float4 x = table_row(row + 1u);
+    float4 y = table_row(row + 2u);
+    float4 z = table_row(row + 3u);
+    float3 v = position - place.xyz;
+    v += shadow_offset(head, normal, to_light) * (z.w * length(v));
+    float3 q = float3(dot(x.xyz, v), dot(y.xyz, v), dot(z.xyz, v));
+    uint face = 0u;
+    float ahead = -q.z;
+    float2 at = q.xy;
+    if (place.w < 0.0)
+    {
+        // As `face` in `shadow_fit.rs`.
+        float3 a = abs(q);
+        if (a.z >= a.x && a.z >= a.y)
+        {
+            face = q.z < 0.0 ? 0u : 1u;
+            ahead = a.z;
+            at = float2(q.z < 0.0 ? q.x : -q.x, q.y);
+        }
+        else if (a.x >= a.y)
+        {
+            face = q.x > 0.0 ? 2u : 3u;
+            ahead = a.x;
+            at = float2(q.x > 0.0 ? q.z : -q.z, q.y);
+        }
+        else
+        {
+            face = q.y > 0.0 ? 4u : 5u;
+            ahead = a.y;
+            at = float2(q.x, q.y > 0.0 ? q.z : -q.z);
+        }
+    }
+    if (ahead <= x.w)
+    {
+        return 1.0;
+    }
+    at *= y.w / ahead;
+    // A spot light has no more than one tile, and no light beside it.
+    if (max(abs(at.x), abs(at.y)) > 1.0)
+    {
+        return 1.0;
+    }
+    float light = tile_light(table_row(row + 4u + face), float2(at.x, -at.y) * 0.5 + 0.5, x.w / ahead,
+        head.y);
+    return lerp(1.0, light, abs(place.w));
+}

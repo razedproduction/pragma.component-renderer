@@ -487,6 +487,8 @@ pub struct RenderGraphBuilder {
     part: Part,
     needed: Option<TypeId>,
     slots: Vec<(TypeId, &'static str, GraphTexture)>,
+    /// Those that every view and surface starts with.
+    frame_slots: Vec<(TypeId, &'static str, GraphTexture)>,
     /// What features asked for in this frame.
     asks: Vec<crate::feature::Ask>,
     error: Option<(RenderGraphError, Option<usize>)>,
@@ -530,6 +532,7 @@ impl RenderGraphBuilder {
             part: Part::VIEW,
             needed: None,
             slots: Vec::new(),
+            frame_slots: Vec::new(),
             asks: Vec::new(),
             error: None,
         }
@@ -548,6 +551,7 @@ impl RenderGraphBuilder {
         self.previous.clear();
         self.histories.clear();
         self.slots.clear();
+        self.frame_slots.clear();
         self.asks.clear();
         self.view = None;
         self.surface = None;
@@ -564,10 +568,16 @@ impl RenderGraphBuilder {
         slots
     }
 
+    /// The slots from here on are there for every view and surface.
+    pub(crate) fn end_frame_passes(&mut self) {
+        std::mem::swap(&mut self.slots, &mut self.frame_slots);
+        self.slots.clear();
+    }
+
     pub(crate) fn begin_view(&mut self, view: Option<ViewIndex>) {
         self.view = view;
         self.surface = None;
-        self.slots.clear();
+        self.slots.clone_from(&self.frame_slots);
     }
 
     pub(crate) fn set_asks(&mut self, asks: &[crate::feature::Ask]) {
@@ -585,7 +595,7 @@ impl RenderGraphBuilder {
     pub(crate) fn begin_surface(&mut self, surface: u32) {
         self.view = None;
         self.surface = Some(surface);
-        self.slots.clear();
+        self.slots.clone_from(&self.frame_slots);
     }
 
     pub(crate) const fn set_feature(&mut self, feature: Option<usize>) {
@@ -1795,6 +1805,13 @@ impl PassContext<'_> {
     #[must_use]
     pub const fn view_bind_group(&self) -> (BindGroup, u32) {
         (self.ring.view_group, self.view_offset)
+    }
+
+    /// As [`view_bind_group`](Self::view_bind_group) for a view that is not one of the frame's:
+    /// [`PrepareContext::write_view`](crate::PrepareContext::write_view).
+    #[must_use]
+    pub const fn view_bind_group_at(&self, view: crate::OffscreenView) -> (BindGroup, u32) {
+        (self.ring.view_group, view.0)
     }
 
     /// Group 3 of the convention: read-only storage over the per-frame ring, bound with the

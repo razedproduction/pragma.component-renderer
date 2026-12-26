@@ -3,9 +3,10 @@
 use std::num::NonZeroU64;
 
 use pragma_renderer_core::pragma_rhi::{
-    AddressMode, BindGroupLayout, Buffer, BufferBinding, Device, Extent3d, FilterMode, Sampler,
-    SamplerDescriptor, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor,
-    TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
+    AddressMode, BindGroupLayout, Buffer, BufferBinding, BufferDescriptor, BufferUsages,
+    CompareFunction, Device, Extent3d, FilterMode, Sampler, SamplerDescriptor,
+    TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor, TextureFormat, TextureUsages,
+    TextureView, TextureViewDescriptor,
 };
 use pragma_renderer_core::{
     GraphBindGroup, GraphBinding, GraphTexture, RasterPass, RenderError, RenderGraphBuilder, Slot,
@@ -199,6 +200,10 @@ impl InputBindings {
         scene: Buffer,
         inputs: &ViewInputs,
     ) -> GraphBindGroup {
+        pass.bind_group(self.layout, &self.entries(scene, inputs))
+    }
+
+    fn entries(&self, scene: Buffer, inputs: &ViewInputs) -> [(u32, GraphBinding); COUNT + 2] {
         let scene = GraphBinding::ExternalBuffer(BufferBinding {
             buffer: scene,
             offset: 0,
@@ -222,7 +227,93 @@ impl InputBindings {
         for (entry, value) in entries.iter_mut().skip(1).zip(textures.chain([sampler])) {
             *entry = value;
         }
-        pass.bind_group(self.layout, &entries)
+        entries
+    }
+}
+
+/// The bindings of [`SceneLayouts::scene_with_shadows`](crate::SceneLayouts::scene_with_shadows) after
+/// those of the inputs.
+pub(crate) const ATLAS_BINDING: u32 = 6;
+pub(crate) const COMPARE_BINDING: u32 = 7;
+pub(crate) const FLAGS_BINDING: u32 = 8;
+/// Which inputs a view has: four words.
+pub(crate) const FLAGS_SIZE: u64 = 16;
+/// Each combination of inputs has its place in the buffer, so that nothing is written in a frame.
+const FLAGS_STRIDE: u64 = 256;
+
+/// The shadow atlas as the views see it.
+pub(crate) struct ShadowAtlas;
+impl Slot for ShadowAtlas {
+    const NAME: &'static str = "ShadowAtlas";
+}
+
+/// What group 1 has with shadows, besides the inputs and the atlas.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ShadowBindings {
+    inputs: InputBindings,
+    compare: Sampler,
+    flags: Buffer,
+}
+
+impl ShadowBindings {
+    pub(crate) fn new(device: &mut Device, layout: BindGroupLayout) -> Result<Self, RenderError> {
+        let compare = device.create_sampler(&SamplerDescriptor {
+            label: Some("3d shadows"),
+            address_mode_u: AddressMode::ClampToEdge,
+            address_mode_v: AddressMode::ClampToEdge,
+            address_mode_w: AddressMode::ClampToEdge,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            // Lit where it is as near to the light as what is stored: depth is reversed.
+            compare: Some(CompareFunction::GreaterEqual),
+            ..SamplerDescriptor::default()
+        })?;
+        let mut bytes = [0u8; FLAGS_STRIDE as usize * 16];
+        for (flags, place) in (0u8..).zip(bytes.chunks_mut(FLAGS_STRIDE as usize)) {
+            if let Some(first) = place.first_mut() {
+                *first = flags;
+            }
+        }
+        let flags = device.create_buffer(&BufferDescriptor {
+            label: Some("3d input flags"),
+            size: bytes.len() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        })?;
+        device.write_buffer(flags, 0, &bytes)?;
+        Ok(Self {
+            inputs: InputBindings::new(device, layout)?,
+            compare,
+            flags,
+        })
+    }
+
+    /// Group 1 of a pass whose surfaces are in shadow by `atlas`; bind it with the view's offset.
+    pub(crate) fn bind(
+        &self,
+        pass: &mut RasterPass<'_>,
+        scene: Buffer,
+        inputs: Option<&ViewInputs>,
+        atlas: GraphTexture,
+    ) -> GraphBindGroup {
+        let inputs = inputs.copied().unwrap_or(ViewInputs([None; COUNT]));
+        let set = (0u32..).zip(inputs.0).filter(|(_, input)| input.is_some());
+        let flags = set.fold(0u64, |all, (at, _)| all | 1u64.wrapping_shl(at));
+        let flags = BufferBinding {
+            buffer: self.flags,
+            offset: flags.saturating_mul(FLAGS_STRIDE),
+            size: NonZeroU64::new(FLAGS_SIZE),
+        };
+        let first = self.inputs.entries(scene, &inputs);
+        let mut entries = [(0u32, GraphBinding::Sampler(self.compare)); COUNT + 5];
+        let last = [
+            (ATLAS_BINDING, GraphBinding::Texture(atlas)),
+            (COMPARE_BINDING, GraphBinding::Sampler(self.compare)),
+            (FLAGS_BINDING, GraphBinding::ExternalBuffer(flags)),
+        ];
+        for (entry, value) in entries.iter_mut().zip(first.into_iter().chain(last)) {
+            *entry = value;
+        }
+        pass.bind_group(self.inputs.layout, &entries)
     }
 }
 

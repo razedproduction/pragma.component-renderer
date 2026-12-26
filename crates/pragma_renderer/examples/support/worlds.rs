@@ -11,7 +11,7 @@ use pragma_renderer::core::{
     RenderTarget, SceneCommands, SpatialFrame, SpatialFrameId,
 };
 use pragma_renderer::d3::{
-    Camera, DirectionalLight, Light, MeshInstance, MeshInstanceId, Projection, Scene3dCommands,
+    Camera, Light, MeshInstance, MeshInstanceId, Projection, Scene3dCommands,
 };
 use pragma_renderer::pragma_math::{DQuat, DVec3, Quat, Rect, Vec2, Vec3};
 
@@ -229,7 +229,7 @@ impl World {
         for i in 0..self.frames {
             fleets.push(self.fleet(&mut commands, &content, i, 0)?);
         }
-        let _ = commands.spawn_light(Light::Directional(DirectionalLight::default()));
+        let _ = commands.spawn_light(Light::Directional(setup.sun()));
         let views = if self.look == Look::Around { 4 } else { 1 };
         let cameras: Vec<_> = (0..views)
             .map(|view| commands.spawn_camera(self.camera(setup, target, view, 0)))

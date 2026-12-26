@@ -14,7 +14,7 @@ use pragma_renderer::core::{
 use pragma_renderer::d3::{
     Background, Camera, CameraId, DirectionalLight, Environment, Exposure, GeometryFeature, Light,
     MaterialShading, MeshInstance, MeshInstanceId, PointLight, Scene3d, Scene3dCommands,
-    SelectionOutline, Sky,
+    SelectionOutline, ShadowSettings, Sky,
 };
 use pragma_renderer::pragma_math::{Affine3, DVec3, Quat, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::Adapter;
@@ -56,6 +56,8 @@ pub struct Content {
     pub bounce: bool,
     /// Lamps instead of the Sun.
     pub night: bool,
+    /// Every light has shadows.
+    pub shadows: bool,
     /// The meshes have levels of detail.
     pub levels: bool,
     /// The teapots are skinned.
@@ -99,6 +101,15 @@ impl Content {
             },
             "all" => all,
             "all_night" => Self { night: true, ..all },
+            "shadows" => Self {
+                shadows: true,
+                ..all
+            },
+            "shadows_night" => Self {
+                night: true,
+                shadows: true,
+                ..all
+            },
             // Not pictures of their own: they show the cost of extensions that do nothing.
             "idle" => Self {
                 inputs: true,
@@ -111,7 +122,7 @@ impl Content {
 }
 
 /// The names of the pictures.
-pub const PICTURES: [&str; 8] = [
+pub const PICTURES: [&str; 10] = [
     "plain",
     "toon",
     "cloth",
@@ -120,6 +131,8 @@ pub const PICTURES: [&str; 8] = [
     "bounce",
     "all",
     "all_night",
+    "shadows",
+    "shadows_night",
 ];
 
 /// The object ids of the scene.
@@ -218,6 +231,14 @@ impl Gallery {
         let (features, types) = features(content);
         let desc = RendererDescriptor::default();
         let mut renderer = Renderer::new(adapter, &desc, features)?;
+        let mut settings = settings;
+        if settings.get::<ShadowSettings>().is_none() {
+            // Every shadow in the first frame, also after a lost device.
+            settings.set(ShadowSettings {
+                max_views_per_frame: 1000,
+                ..ShadowSettings::default()
+            });
+        }
         renderer.apply_settings(settings)?;
         let mut gallery = Self::with(renderer, types, size, content)?;
         gallery.compile()?;
@@ -635,9 +656,12 @@ fn scene(
         }
     }
     if content.night {
-        night(commands);
+        night(commands, content.shadows);
     } else {
-        let _ = commands.spawn_light(Light::Directional(DirectionalLight::default()));
+        let _ = commands.spawn_light(Light::Directional(DirectionalLight {
+            shadows: content.shadows,
+            ..DirectionalLight::default()
+        }));
     }
     Ok(front)
 }
@@ -649,7 +673,7 @@ const WALLS: [(DVec3, [f32; 3]); 2] = [
 ];
 
 /// Lamps, and a sky with little light.
-fn night(commands: &mut SceneCommands) {
+fn night(commands: &mut SceneCommands, shadows: bool) {
     for (at, [r, g, b], lumens) in [
         ([-1.7, 1.3, 2.9], [1.0, 0.6, 0.25], 1_500.0),
         ([2.4, 0.7, 2.9], [0.3, 0.55, 1.0], 1_200.0),
@@ -661,11 +685,13 @@ fn night(commands: &mut SceneCommands) {
             position: DVec3::from_array(at),
             color: LinearRgba::rgb(r, g, b),
             lumens,
+            shadows: shadows.then_some(1.0),
             ..PointLight::default()
         }));
     }
     let _ = commands.spawn_light(Light::Directional(DirectionalLight {
         illuminance: 0.3,
+        shadows,
         ..DirectionalLight::default()
     }));
     let gray = |nits| LinearRgba::rgb(nits, nits, nits * 1.5);

@@ -102,7 +102,7 @@ pub fn measure(setup: &Setup) -> Res<()> {
     ];
     for (turn, at) in turns {
         let place = LargeTransform::new(at, turn, Vec3::ONE);
-        let _ = commands.spawn_mesh(MeshInstance::new(wall, bricks, place));
+        let _ = commands.spawn_mesh(setup.still(MeshInstance::new(wall, bricks, place)));
     }
     for i in 0..15u8 {
         let (row, column) = (f64::from(i / 5), f64::from(i % 5) - 2.0);
@@ -122,11 +122,11 @@ pub fn measure(setup: &Setup) -> Res<()> {
             1 => cloth,
             _ => bricks,
         };
-        let _ = commands.spawn_mesh(MeshInstance::new(mesh, material, place));
+        let _ = commands.spawn_mesh(setup.still(MeshInstance::new(mesh, material, place)));
     }
     let _ = commands.spawn_light(Light::Directional(DirectionalLight {
         illuminance: 800.0,
-        ..DirectionalLight::default()
+        ..setup.sun()
     }));
     for i in 0..if setup.lights { 8u8 } else { 0 } {
         let (row, column) = (f64::from(i / 4), f64::from(i % 4) - 1.5);
@@ -134,6 +134,7 @@ pub fn measure(setup: &Setup) -> Res<()> {
             position: DVec3::new(column * 3.4, 1.0 + row * 3.0, 0.6),
             color: LinearRgba::rgb(1.0, 0.8 - f32::from(i) * 0.05, 0.6),
             lumens: 4_000.0,
+            shadows: setup.lamp_shadows(),
             ..PointLight::default()
         }));
     }

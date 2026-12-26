@@ -7,7 +7,7 @@ use pragma_renderer_core::pragma_rhi::pragma_core::tasks::Executor;
 use pragma_renderer_core::pragma_rhi::{
     BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlendComponent,
     BlendFactor, BlendOperation, BlendState, BufferBindingType, ColorTargetState, CompareFunction,
-    DepthStencilState, Face, FragmentState, MultisampleState, PipelineLayout,
+    DepthBiasState, DepthStencilState, Face, FragmentState, MultisampleState, PipelineLayout,
     PipelineLayoutDescriptor, PrimitiveState, RenderPipeline, RenderPipelineDescriptor,
     SamplerBindingType, ShaderModule, ShaderStages, TextureSampleType, TextureViewDimension,
     VertexAttribute, VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
@@ -18,6 +18,7 @@ use pragma_renderer_core::{
 };
 
 use crate::data::SceneLayouts;
+use crate::extras::{Extra, ExtraOf, Lighting};
 use crate::material::{MATERIAL_SIZE, MaterialLayouts, TEXTURE_BINDINGS};
 use crate::material_type::MaterialType;
 use crate::scene::DebugView;
@@ -28,31 +29,29 @@ pub(crate) const WIRE_BINDING: u32 = 3;
 pub(crate) const WIRE_PLACE: u32 = 4;
 
 type Defs = [(&'static str, ShaderDef)];
+type Def = (&'static str, ShaderDef);
+const ON_FADE: Def = ("FADE", ShaderDef::Bool(true));
+const ON_INPUTS: Def = ("INPUTS", ShaderDef::Bool(true));
+const ON_LOW: Def = ("TIER_LOW", ShaderDef::Bool(true));
+const ON_ALPHA: Def = ("ALPHA", ShaderDef::Bool(true));
+const ON_SHADOWS: Def = ("SHADOWS", ShaderDef::Bool(true));
 const NONE: &Defs = &[];
 /// The variant of a shader for objects between two levels of detail (DECISIONS.md #95).
-const FADE: &Defs = &[("FADE", ShaderDef::Bool(true))];
+const FADE: &Defs = &[ON_FADE];
 /// The variant for views with lighting inputs (DECISIONS.md #98).
-const INPUTS: &Defs = &[("INPUTS", ShaderDef::Bool(true))];
-const FADE_INPUTS: &Defs = &[
-    ("FADE", ShaderDef::Bool(true)),
-    ("INPUTS", ShaderDef::Bool(true)),
-];
-
+const INPUTS: &Defs = &[ON_INPUTS];
+const FADE_INPUTS: &Defs = &[ON_FADE, ON_INPUTS];
 /// The same for the quality tier `Low` (DECISIONS.md #128).
-const LOW: &Defs = &[("TIER_LOW", ShaderDef::Bool(true))];
-const LOW_FADE: &Defs = &[
-    ("FADE", ShaderDef::Bool(true)),
-    ("TIER_LOW", ShaderDef::Bool(true)),
-];
-const LOW_INPUTS: &Defs = &[
-    ("INPUTS", ShaderDef::Bool(true)),
-    ("TIER_LOW", ShaderDef::Bool(true)),
-];
-const LOW_FADE_INPUTS: &Defs = &[
-    ("FADE", ShaderDef::Bool(true)),
-    ("INPUTS", ShaderDef::Bool(true)),
-    ("TIER_LOW", ShaderDef::Bool(true)),
-];
+const LOW: &Defs = &[ON_LOW];
+const LOW_FADE: &Defs = &[ON_FADE, ON_LOW];
+const LOW_INPUTS: &Defs = &[ON_INPUTS, ON_LOW];
+const LOW_FADE_INPUTS: &Defs = &[ON_FADE, ON_INPUTS, ON_LOW];
+/// The variant for materials whose alpha counts (DECISIONS.md #169).
+const ALPHA: &Defs = &[ON_ALPHA];
+
+/// How much farther from the light a surface is in a shadow map, for each unit that its depth changes over a
+/// texel. The rest is up to [`ShadowSettings::normal_bias`](crate::ShadowSettings::normal_bias).
+const SHADOW_SLOPE: f32 = -1.0;
 
 /// The vertex layouts: whether compact, whether skinned.
 pub(crate) const LAYOUTS: [(bool, bool); 4] =
@@ -323,17 +322,35 @@ pub(crate) fn resolve(
     all
 }
 
-/// The definitions of a variant of a type.
-pub(crate) const fn variant_defs((fade, inputs, low): (bool, bool, bool)) -> &'static Defs {
-    match (fade, inputs, low) {
-        (false, false, false) => NONE,
-        (true, false, false) => FADE,
-        (false, true, false) => INPUTS,
-        (true, true, false) => FADE_INPUTS,
-        (false, false, true) => LOW,
-        (true, false, true) => LOW_FADE,
-        (false, true, true) => LOW_INPUTS,
-        (true, true, true) => LOW_FADE_INPUTS,
+/// The variants of a type's shader, by their definitions. The first eight are the ways that opaque objects
+/// are drawn, with `FADE`, `INPUTS` and `TIER_LOW` as the bits of the place; then those of [`Extra`].
+pub(crate) const VARIANTS: [&Defs; 18] = [
+    NONE,
+    FADE,
+    INPUTS,
+    FADE_INPUTS,
+    LOW,
+    LOW_FADE,
+    LOW_INPUTS,
+    LOW_FADE_INPUTS,
+    ALPHA,
+    &[ON_ALPHA, ON_INPUTS],
+    &[ON_ALPHA, ON_SHADOWS],
+    &[ON_SHADOWS],
+    &[ON_FADE, ON_SHADOWS],
+    &[ON_ALPHA, ON_LOW],
+    &[ON_ALPHA, ON_INPUTS, ON_LOW],
+    &[ON_ALPHA, ON_SHADOWS, ON_LOW],
+    &[ON_SHADOWS, ON_LOW],
+    &[ON_FADE, ON_SHADOWS, ON_LOW],
+];
+
+/// The place of the same variant without `TIER_LOW`.
+pub(crate) const fn medium_variant(at: usize) -> usize {
+    match at {
+        0..8 => at & 3,
+        13.. => at.saturating_sub(5),
+        _ => at,
     }
 }
 
@@ -454,6 +471,9 @@ struct Layouts {
     inputs: PipelineLayout,
     maps: PipelineLayout,
     maps_inputs: PipelineLayout,
+    /// With shadows; on a device without room for them, the same as without.
+    shadows: PipelineLayout,
+    maps_shadows: PipelineLayout,
     wire: PipelineLayout,
 }
 
@@ -488,16 +508,40 @@ pub(crate) fn depth_state(write: bool, compare: CompareFunction) -> DepthStencil
     }
 }
 
+/// What a color pass does with a surface.
+#[derive(Clone, Copy)]
+struct Surface<'a> {
+    entry: &'a str,
+    targets: &'a [Option<ColorTargetState>],
+    depth: DepthStencilState,
+}
+
+impl<'a> Surface<'a> {
+    /// It hides what is behind it.
+    fn opaque(entry: &'a str, ids: bool) -> Self {
+        Self {
+            entry,
+            targets: SceneLayouts::color_targets(ids),
+            // After a prepass the nearest surface finds its own depth. Without one, the last of
+            // several surfaces in one place stays: the same one.
+            depth: depth_state(true, CompareFunction::GreaterEqual),
+        }
+    }
+}
+
 /// The color pass with objects that are drawn by the entry `entry` of a material type.
 fn lit<T>(
     shader: Shader<'_>,
     layout: PipelineLayout,
     two_sided: bool,
     (skinned, compact): (bool, bool),
-    (entry, ids): (&str, bool),
+    Surface {
+        entry,
+        targets,
+        depth,
+    }: Surface<'_>,
     make: &mut Make<'_, T>,
 ) -> Result<T, RenderError> {
-    let targets = SceneLayouts::color_targets(ids);
     with_vertices(skinned, compact, |name, buffers| {
         let mut attributes = attributes_of(buffers);
         if shader.tangents {
@@ -516,9 +560,7 @@ fn lit<T>(
                     buffers,
                 },
                 primitive: cull(two_sided),
-                // After a prepass the nearest surface finds its own depth. Without one, the last of
-                // several surfaces in one place stays: the same one.
-                depth_stencil: Some(depth_state(true, CompareFunction::GreaterEqual)),
+                depth_stencil: Some(depth),
                 multisample: MultisampleState::default(),
                 fragment: Some(FragmentState {
                     module: shader.module,
@@ -584,10 +626,26 @@ fn sky<T>(
     )
 }
 
+/// Which pixels a depth pass leaves out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DepthCut {
+    None,
+    /// Those of the other level of detail.
+    Fade,
+    /// And the holes.
+    Alpha,
+}
+
+impl DepthCut {
+    const fn fades(fades: bool) -> Self {
+        if fades { Self::Fade } else { Self::None }
+    }
+}
+
 /// The depth prepass: only what the place of a vertex needs, of the same buffers.
 fn depth<T>(
     module: ShaderModule,
-    fades: bool,
+    cut: DepthCut,
     layout: PipelineLayout,
     two_sided: bool,
     (skinned, compact): (bool, bool),
@@ -595,11 +653,19 @@ fn depth<T>(
 ) -> Result<T, RenderError> {
     with_vertices(skinned, compact, |name, buffers| {
         let mut attributes = attributes_of(buffers);
-        attributes.retain(|a| !matches!(a.shader_location, 1 | 2));
+        attributes.retain(|a| match a.shader_location {
+            1 => false,
+            2 => cut == DepthCut::Alpha,
+            _ => true,
+        });
         let buffers = with_attributes(buffers, &attributes);
         make(
             "pragma::depth",
-            if fades { FADE } else { NONE },
+            match cut {
+                DepthCut::None => NONE,
+                DepthCut::Fade => FADE,
+                DepthCut::Alpha => ALPHA,
+            },
             &RenderPipelineDescriptor {
                 label: Some("3d depth"),
                 layout,
@@ -611,7 +677,7 @@ fn depth<T>(
                 primitive: cull(two_sided),
                 depth_stencil: Some(depth_state(true, CompareFunction::Greater)),
                 multisample: MultisampleState::default(),
-                fragment: fades.then_some(FragmentState {
+                fragment: (cut != DepthCut::None).then_some(FragmentState {
                     module,
                     entry_point: Some("fs"),
                     targets: &[],
@@ -847,15 +913,24 @@ impl Pipelines {
                 )?,
                 None => lit,
             };
-            Ok((lit, inputs))
+            let shadows = match scene.scene_with_shadows {
+                Some(group) => layout(
+                    "3d lit with shadows",
+                    &[scene.view, group, material, scene.objects],
+                )?,
+                None => lit,
+            };
+            Ok((lit, inputs, shadows))
         };
-        let (plain, plain_inputs) = lit_layouts(materials.plain)?;
-        let (maps, maps_inputs) = lit_layouts(materials.maps)?;
+        let (plain, plain_inputs, plain_shadows) = lit_layouts(materials.plain)?;
+        let (maps, maps_inputs, maps_shadows) = lit_layouts(materials.maps)?;
         let layouts = Layouts {
             lit: plain,
             inputs: plain_inputs,
             maps,
             maps_inputs,
+            shadows: plain_shadows,
+            maps_shadows,
             wire: layout(
                 "wire",
                 &[scene.view, scene.scene, wire_layout, scene.objects],
@@ -900,7 +975,14 @@ impl Pipelines {
             Lit::new(|entry, ids| {
                 Family::new(|skinned, compact| {
                     let of = (skinned, compact);
-                    lit(shader, layout, false, of, (entry, ids), &mut make)
+                    lit(
+                        shader,
+                        layout,
+                        false,
+                        of,
+                        Surface::opaque(entry, ids),
+                        &mut make,
+                    )
                 })
             })
         };
@@ -920,7 +1002,14 @@ impl Pipelines {
         let mut depth_family = |module, fades| {
             Family::new(|skinned, compact| {
                 let of = (skinned, compact);
-                depth(module, fades, layouts.lit, false, of, &mut make)
+                depth(
+                    module,
+                    DepthCut::fades(fades),
+                    layouts.lit,
+                    false,
+                    of,
+                    &mut make,
+                )
             })
         };
         let depth = Fading {
@@ -1023,7 +1112,16 @@ impl Pipelines {
                     module,
                     tangents: maps,
                 };
-                Lit::new(|entry, ids| lit(shader, layout, two_sided, of, (entry, ids), &mut make))
+                Lit::new(|entry, ids| {
+                    lit(
+                        shader,
+                        layout,
+                        two_sided,
+                        of,
+                        Surface::opaque(entry, ids),
+                        &mut make,
+                    )
+                })
             };
             Ok(TypePasses {
                 lit: Fading {
@@ -1039,8 +1137,16 @@ impl Pipelines {
                     None
                 },
                 sided: if two_sided {
-                    let mut place =
-                        |fades| depth(module, fades, self.layouts.lit, true, of, &mut make);
+                    let mut place = |fades| {
+                        depth(
+                            module,
+                            DepthCut::fades(fades),
+                            self.layouts.lit,
+                            true,
+                            of,
+                            &mut make,
+                        )
+                    };
                     let depth = Fading {
                         whole: place(false)?,
                         fading: place(true)?,
@@ -1128,14 +1234,28 @@ impl Pipelines {
                     (true, true) => "fs_lights_ids",
                 };
                 let place = (skinned, compact);
-                lit(shader, layout, two_sided, place, (entry, ids), &mut make)
+                lit(
+                    shader,
+                    layout,
+                    two_sided,
+                    place,
+                    Surface::opaque(entry, ids),
+                    &mut make,
+                )
             }
             Combo::Depth {
                 layout: (compact, skinned),
                 fade,
             } => {
                 let place = (skinned, compact);
-                depth(module, fade, self.layouts.lit, two_sided, place, &mut make)
+                depth(
+                    module,
+                    DepthCut::fades(fade),
+                    self.layouts.lit,
+                    two_sided,
+                    place,
+                    &mut make,
+                )
             }
             Combo::Debug {
                 layout: (compact, skinned),
@@ -1153,6 +1273,109 @@ impl Pipelines {
                 debug(view, modules, &self.layouts, two_sided, place, &mut make)
             }
         }
+    }
+
+    /// Makes the pipeline `of` for targets with the samples of its mode. `root` is that of the type's own
+    /// shader.
+    pub(crate) fn extra<T>(
+        &self,
+        of: ExtraOf,
+        root: &str,
+        (two_sided, maps): (bool, bool),
+        make: &mut Make<'_, T>,
+    ) -> Result<T, RenderError> {
+        let (compact, skinned) = of.layout;
+        let place = (skinned, compact);
+        let samples = of.mode.samples();
+        let mut make = |root: &str, defs: &Defs, desc: &RenderPipelineDescriptor<'_>| {
+            make(root, defs, &with_samples(desc, samples))
+        };
+        let module = self.no_module;
+        let Some(variant) = of.extra.variant(of.mode) else {
+            let layout = self.layouts.lit;
+            return depth(module, DepthCut::Alpha, layout, two_sided, place, &mut make);
+        };
+        let shader = Shader {
+            root,
+            defs: VARIANTS.get(variant).copied().unwrap_or_default(),
+            module,
+            tangents: maps,
+        };
+        let layout = match (maps, of.extra.lighting()) {
+            (false, Lighting::Inputs) => self.layouts.inputs,
+            (true, Lighting::Inputs) => self.layouts.maps_inputs,
+            (false, Lighting::Shadows) => self.layouts.shadows,
+            (true, Lighting::Shadows) => self.layouts.maps_shadows,
+            (false, _) => self.layouts.lit,
+            (true, _) => self.layouts.maps,
+        };
+        let over = depth_state(false, CompareFunction::GreaterEqual);
+        let surface = match of.extra {
+            Extra::Blended { unlit, .. } => Surface {
+                entry: "fs_blend",
+                targets: if unlit { &BLEND_UNLIT } else { &BLEND },
+                depth: over,
+            },
+            Extra::BlendedIds => Surface {
+                entry: "fs_blend_ids",
+                targets: &IDS,
+                depth: over,
+            },
+            Extra::Masked { ids, .. } | Extra::Shadowed { ids, .. } => {
+                Surface::opaque(if ids { "fs_lights_ids" } else { "fs_lights" }, ids)
+            }
+            Extra::MaskedDepth => Surface::opaque("fs", false),
+            // What is there is what was seen: from whichever side.
+            Extra::ShadowLight => Surface {
+                entry: "shadow_light",
+                targets: SceneLayouts::color_targets(false),
+                depth: depth_state(false, CompareFunction::Equal),
+            },
+        };
+        let two_sided = two_sided || of.extra == Extra::ShadowLight;
+        lit(shader, layout, two_sided, place, surface, &mut make)
+    }
+
+    /// What recipes name as their module, which is that of their root.
+    pub(crate) const fn no_module(&self) -> ShaderModule {
+        self.no_module
+    }
+
+    /// Makes the pipeline that draws objects of a vertex layout into shadow maps, both of their sides.
+    pub(crate) fn shadow_depth<T>(
+        &self,
+        masked: bool,
+        (compact, skinned): (bool, bool),
+        make: &mut Make<'_, T>,
+    ) -> Result<T, RenderError> {
+        let mut make = |root: &str, defs: &Defs, desc: &RenderPipelineDescriptor<'_>| {
+            let mut depth = depth_state(true, CompareFunction::Greater);
+            // Away from the light: depth is reversed.
+            depth.bias = DepthBiasState {
+                slope_scale: SHADOW_SLOPE,
+                ..DepthBiasState::default()
+            };
+            let desc = RenderPipelineDescriptor {
+                label: Some("3d shadow"),
+                depth_stencil: Some(depth),
+                ..*desc
+            };
+            make(root, defs, &desc)
+        };
+        let cut = if masked {
+            DepthCut::Alpha
+        } else {
+            DepthCut::None
+        };
+        let place = (skinned, compact);
+        depth(
+            self.no_module,
+            cut,
+            self.layouts.lit,
+            true,
+            place,
+            &mut make,
+        )
     }
 
     /// Registers those of [`DebugView::Normals`] for materials with maps.
@@ -1219,6 +1442,32 @@ pub(crate) static COLOR_IDS: [Option<ColorTargetState>; 2] = [
     Some(target(SCENE_COLOR_FORMAT)),
     Some(target(OBJECT_ID_FORMAT)),
 ];
+
+/// Over the scene, with colors that are multiplied by their opacity already. The alpha of the target is
+/// how much of it is light of the scene (DECISIONS.md #113): what is unlit adds none.
+static BLEND: [Option<ColorTargetState>; 1] = [Some(over(BlendFactor::One))];
+static BLEND_UNLIT: [Option<ColorTargetState>; 1] = [Some(over(BlendFactor::Zero))];
+/// The object ids alone.
+static IDS: [Option<ColorTargetState>; 1] = [Some(target(OBJECT_ID_FORMAT))];
+
+const fn over(alpha: BlendFactor) -> ColorTargetState {
+    ColorTargetState {
+        format: SCENE_COLOR_FORMAT,
+        blend: Some(BlendState {
+            color: over_part(BlendFactor::One),
+            alpha: over_part(alpha),
+        }),
+        write_mask: pragma_renderer_core::pragma_rhi::ColorWrites::ALL,
+    }
+}
+
+const fn over_part(src_factor: BlendFactor) -> BlendComponent {
+    BlendComponent {
+        src_factor,
+        dst_factor: BlendFactor::OneMinusSrcAlpha,
+        operation: BlendOperation::Add,
+    }
+}
 
 const fn target(format: pragma_renderer_core::pragma_rhi::TextureFormat) -> ColorTargetState {
     ColorTargetState {

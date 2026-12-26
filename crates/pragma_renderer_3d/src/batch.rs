@@ -6,17 +6,29 @@ use std::collections::HashMap;
 use pragma_renderer_core::pragma_rhi::{BindGroup, RenderPass};
 use pragma_renderer_core::{DrawState, GpuMesh, MeshId, PrepareContext, RenderError};
 
-use crate::material::{Materials, TextureSet};
+use crate::material::{Cut, Materials, TextureSet};
 
 /// The order of the draws: what costs the most to change comes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Key {
+    /// Opaque ones come first: they hide the most.
+    pub cut: Cut,
     /// The number of the material type, 0 for the built-in one.
     pub kind: u32,
     /// Which pipeline of a family: skinned, and not compact.
     pub pipeline: (bool, bool),
     pub textures: TextureSet,
     pub mesh: MeshId,
+    /// Last: what is the same in all objects of most scenes.
+    pub shadows: Casting,
+}
+
+/// What an object has to do with shadows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Casting {
+    pub casts: bool,
+    pub receives: bool,
+    pub still: bool,
 }
 
 /// What a draw needs besides its instances.
@@ -31,7 +43,23 @@ pub(crate) struct Batch {
     pub wire: Option<BindGroup>,
 }
 
+impl Key {
+    /// As [`Batch::casts`].
+    pub(crate) const fn casts(&self) -> Option<bool> {
+        match self.cut {
+            Cut::Blend { .. } => None,
+            _ if self.shadows.casts => Some(self.shadows.still),
+            _ => None,
+        }
+    }
+}
+
 impl Batch {
+    /// Whether it is in shadow maps, and then whether it stays as it is.
+    pub(crate) const fn casts(&self) -> Option<bool> {
+        self.key.casts()
+    }
+
     pub(crate) const fn skinned(&self) -> bool {
         self.gpu.required_joints != 0
     }

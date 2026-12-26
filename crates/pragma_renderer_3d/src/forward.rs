@@ -10,22 +10,24 @@ use pragma_renderer_core::clusters::SceneLights;
 use pragma_renderer_core::pragma_rhi::pragma_core::tasks::Executor;
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
-    BufferBinding, BufferDescriptor, BufferUsages, Device,
+    BufferBinding, BufferDescriptor, BufferUsages, Device, RenderPass,
 };
 use pragma_renderer_core::{
     AntiAliasing, BuildStage, ByteWriter, ColorLoad, Criticality, DepthLoad, DrawState,
-    ExtractContext, GpuMesh, GraphBinding, IdTable, InitContext, LinearRgba, MaterialId, MeshId,
-    ObjectId, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderResolution,
-    RenderSettings, RingUse, SceneColor, SceneDepth, SceneObjectIds, ViewDesc, ViewIndex,
+    ExtractContext, GpuMesh, GraphBindGroup, GraphBinding, GraphTexture, IdTable, InitContext,
+    LinearRgba, MaterialId, MeshId, ObjectId, PassContext, PrepareContext, RasterPass, RenderError,
+    RenderFeature, RenderGraphBuilder, RenderResolution, RenderSettings, RingUse, SceneColor,
+    SceneDepth, SceneObjectIds, ViewDesc, ViewIndex,
 };
 
-use crate::batch::{Batch, BatchTable, Key};
+use crate::batch::{Batch, BatchTable, Casting, Key};
 use crate::data::{SCENE_SIZE, SCENE_STRIDE, SceneData, SceneSlot, ViewDraws};
+use crate::extras::{Extra, ExtraOf, Extras, Lighting};
 use crate::geometry::{GeometryPassKind, Meshes, PassShape, draw_geometry};
-use crate::inputs::{InputBindings, ViewInputs};
+use crate::inputs::{InputBindings, ShadowAtlas, ShadowBindings, ViewInputs};
 use crate::lights::{Clusters, LightSettings, Lights};
 use crate::lod::LodSettings;
-use crate::material::{MaterialLayouts, Materials, Shaded};
+use crate::material::{Cut, MaterialLayouts, Materials, Shaded};
 use crate::material_type::{MapPipelines, MaterialType, MaterialTypeId, MaterialTypeStates};
 use crate::material_types::{MaterialTypes, Passes};
 use crate::object::{DrawObject, frame_box, posed_bounds, sphere};
@@ -38,6 +40,7 @@ use crate::scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
     Fog, FogColor, LightId, MaterialTypeCommand, MeshInstance, MeshInstanceId,
 };
+use crate::shadows::{ShadowSettings, ShadowWork, Shadows, Views};
 use crate::visibility::{CullSettings, Item, Query, Shared, VisibleObjects};
 
 /// Whether opaque objects draw their depth alone first, so that only what is seen is lit. A setting:
@@ -123,9 +126,14 @@ pub struct Scene3d {
     passes: Arc<BuiltPasses>,
     window: PassWindow,
     modes: Modes,
+    extras: Extras,
     maps: MapPipelines,
     with_inputs: bool,
     inputs: Option<InputBindings>,
+    shadows: Shadows,
+    /// This frame's shadow passes, and what the views read them with.
+    shadow_work: ShadowWork,
+    receivers: Option<ShadowBindings>,
     /// A view had inputs that this scene does not read.
     unread_inputs: AtomicBool,
     /// This frame's scene buffer, and those that were too small.
@@ -244,6 +252,8 @@ struct ViewEntry {
     /// The display clear color.
     clear: LinearRgba,
     mode: DebugView,
+    /// It shows something transparent.
+    blends: bool,
     /// Whether its depth is drawn first.
     prepass: bool,
     fog: Option<ViewFog>,
@@ -254,6 +264,8 @@ struct ViewEntry {
     drawn: Mode,
     /// The most lights in a cluster of it.
     lights: u32,
+    /// Where its table of shadows is, plus one; 0 without.
+    shadows: u32,
 }
 
 /// The [`Fog`] of a view.
@@ -497,7 +509,7 @@ impl Scene3d {
                 entry.draw.write(cx, &entry.instance, &mesh, slot)
             })
         };
-        let (kind, textures) = match written.map(|_| self.materials.set(material)) {
+        let (kind, textures, cut) = match written.map(|_| self.materials.set(material)) {
             Ok(Some(of)) => of,
             Ok(None) => return,
             Err(error) => {
@@ -508,10 +520,16 @@ impl Scene3d {
             }
         };
         let key = Key {
+            cut,
             kind,
             pipeline: (mesh.required_joints != 0, !mesh.compact),
             textures,
             mesh: entry.instance.mesh,
+            shadows: Casting {
+                casts: entry.instance.cast_shadows,
+                receives: entry.instance.receive_shadows,
+                still: entry.instance.is_static,
+            },
         };
         self.draws.skins_changed |=
             (joints, mesh.required_joints) != (self.draws.joints, entry.joints);
@@ -543,7 +561,7 @@ impl Scene3d {
         };
         entry.posed = false;
         let instance = &entry.instance;
-        let (Some((_, batch)), Some(listed), Some(mesh)) = (
+        let (Some((key, batch)), Some(listed), Some(mesh)) = (
             entry.batch,
             entry.draw.listed(),
             cx.assets().mesh(instance.mesh),
@@ -574,7 +592,13 @@ impl Scene3d {
         if std::mem::replace(&mut entry.mesh, mesh.revision) != mesh.revision {
             visible.renew(listed.slot);
         }
-        if let Err(error) = visible.put(cx, id, listed.cell, &item) {
+        let put = visible.put(cx, id, listed.cell, &item);
+        let holed = (key.cut == Cut::Mask)
+            .then_some(entry.material)
+            .flatten()
+            .and_then(|material| self.materials.slot(material));
+        visible.set_casts(listed.slot, key.casts().is_some(), holed);
+        if let Err(error) = put {
             entry.state = State::Refused;
             self.draws.refusal.get_or_insert(error);
             self.put_aside(cx, visible, id);
@@ -948,7 +972,13 @@ impl Scene3d {
             let desc = cx.views().get(view.index.0 as usize);
             let (samples, scene_size) =
                 desc.map_or((1, (0, 0)), |desc| (desc.samples(), desc.scene_size()));
-            view.drawn = self.modes.drawn(view.wanted, samples);
+            // What is drawn with alpha in the mode may have to be compiled still.
+            let wanted = if self.extras.waits_for(view.wanted) {
+                Mode::DEFAULT
+            } else {
+                view.wanted
+            };
+            view.drawn = self.modes.drawn(wanted, samples);
             if view.drawn.samples() != samples {
                 cx.use_one_sample(view.index);
             }
@@ -972,6 +1002,93 @@ impl Scene3d {
         }
         self.modes.report(passes, &mut states);
         cx.table().put(states);
+    }
+
+    /// Says which pipelines for alpha the views draw with, and will.
+    fn need_extras(
+        &mut self,
+        cx: &PrepareContext<'_>,
+        frame: &SceneData,
+    ) -> Result<(), RenderError> {
+        if frame
+            .batches
+            .iter()
+            .flatten()
+            .all(|batch| batch.key.cut == Cut::None)
+            && frame.views.iter().all(|view| !view.shadows)
+        {
+            return Ok(());
+        }
+        for (view, entry) in frame.views.iter().zip(&self.views) {
+            let ids = cx
+                .views()
+                .get(view.view.0 as usize)
+                .is_some_and(|view| cx.may_have_object_ids(view));
+            for draw in frame.draws(view).chain(frame.blended(view)) {
+                let (look, layout) = (draw.look(), draw.layout());
+                if view.shadows && entry.mode == DebugView::Shadows {
+                    let of = ExtraOf {
+                        mode: Mode::DEFAULT,
+                        layout,
+                        extra: Extra::ShadowLight,
+                    };
+                    self.extras.need((0, false), of, false)?;
+                }
+                let mut need = |mode: Mode, extra: Extra, soon: bool| {
+                    let of = ExtraOf {
+                        mode,
+                        layout,
+                        extra,
+                    };
+                    self.extras.need(look, of, soon)
+                };
+                let modes = [(entry.drawn, false), (entry.wanted, true)];
+                let modes = modes
+                    .into_iter()
+                    .filter(|(_, soon)| !soon || entry.wanted != entry.drawn);
+                let shadows = view.shadows && draw.batch.key.shadows.receives;
+                for (mode, soon) in modes {
+                    match draw.batch.key.cut {
+                        Cut::None if shadows => {
+                            let fade = draw.fading;
+                            need(mode, Extra::Shadowed { fade, ids }, soon)?;
+                        }
+                        Cut::None => {}
+                        Cut::Mask => {
+                            need(mode, Extra::MaskedDepth, soon)?;
+                            // The depth with one sample that lighting inputs read.
+                            if self.inputs.is_some() && mode.samples() > 1 {
+                                need(Mode::DEFAULT, Extra::MaskedDepth, soon)?;
+                            }
+                            let lighting = [Lighting::Plain, Lighting::Inputs];
+                            let count = if self.inputs.is_some() { 2 } else { 1 };
+                            for lighting in lighting.into_iter().take(count) {
+                                need(mode, Extra::Masked { lighting, ids }, soon)?;
+                            }
+                            if shadows {
+                                let lighting = Lighting::Shadows;
+                                need(mode, Extra::Masked { lighting, ids }, soon)?;
+                            }
+                        }
+                        Cut::Blend { unlit } => {
+                            let mode = mode.single();
+                            let without = Extra::Blended {
+                                shadows: false,
+                                unlit,
+                            };
+                            need(mode, without, soon)?;
+                            if shadows && !unlit {
+                                need(mode, Extra::Blended { shadows, unlit }, soon)?;
+                            }
+                            if ids {
+                                need(mode, Extra::BlendedIds, soon)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn prepare_views(
@@ -999,6 +1116,7 @@ impl Scene3d {
         let mut frame = cx.table().take::<SceneData>();
         frame.views.clear();
         frame.runs.clear();
+        frame.blended.clear();
         let settings = cx
             .settings()
             .get::<CullSettings>()
@@ -1125,12 +1243,14 @@ impl Scene3d {
                     sky,
                     clear,
                     mode: camera.debug_view,
+                    blends: false,
                     prepass: false,
                     fog,
                     pre_exposure: desc.pre_exposure(),
                     wanted,
                     drawn: Mode::DEFAULT,
                     lights: if low { quality.low_lights } else { u32::MAX },
+                    shadows: 0,
                 });
             }
         }
@@ -1169,6 +1289,11 @@ impl Scene3d {
         self.modes
             .advance(cx, &pipelines, &self.types, &passes, quality.prepared)?;
         self.choose_modes(cx, &passes, with_inputs, &mut frame);
+        let lighting = LightSettings::of(cx.settings());
+        {
+            let _scope = cx.profile("lights");
+            self.lights.sync(cx, &lighting);
+        }
         {
             let _scope = cx.profile("culling");
             visible.begin_views();
@@ -1176,12 +1301,48 @@ impl Scene3d {
             for (view, (_, query)) in self.views.iter_mut().zip(&self.queries) {
                 view.state = visible.ask(view.camera, view.index, query)?;
             }
+            let (sun, _) = self.lights.directional();
+            let views = Views {
+                views: &self.queries,
+                sun: sun.as_ref(),
+                lod,
+            };
+            self.shadows
+                .plan(cx, &mut self.lights, &pipelines.scene, visible, &views)?;
             visible.update(cx, self.batches.order())?;
         }
-        let lighting = LightSettings::of(cx.settings());
+        {
+            let _scope = cx.profile("shadows");
+            let show = self.views.iter();
+            let show = show
+                .filter(|view| view.mode == DebugView::ShadowAtlas)
+                .count();
+            self.shadows.draw(
+                cx,
+                &mut self.lights,
+                &pipelines,
+                (visible, &self.materials),
+                &frame.batches,
+                show != 0,
+                &mut frame.shadows,
+            )?;
+            for (view, (_, query)) in self.views.iter_mut().zip(&self.queries) {
+                let origin = query.view.origin();
+                view.shadows = match self.shadows.write_table(cx, view.camera, origin) {
+                    Ok(table) => table,
+                    Err(error @ RenderError::LimitExceeded { .. }) => {
+                        cx.skipped("shadows of a view", 1, error);
+                        0
+                    }
+                    Err(error) => return Err(error),
+                };
+            }
+            self.shadow_work = ShadowWork::of(&frame.shadows);
+            self.receivers = self.shadows.receivers();
+            frame.receivers = self.receivers;
+        }
         {
             let _scope = cx.profile("lights");
-            self.lights.sync(cx, &lighting);
             let seen = self.queries.iter().zip(&self.views);
             let seen = seen.map(|((_, q), view)| (q.view, q.layers, view.lights));
             let shown = cx
@@ -1190,7 +1351,9 @@ impl Scene3d {
                 .is_some_and(SceneLights::asked);
             self.lights.look(cx, &lighting, shown, seen)?;
         }
-        for (i, entry) in self.views.iter().enumerate() {
+        let blend = |batch: &Batch| matches!(batch.key.cut, Cut::Blend { .. });
+        let any_blend = frame.batches.iter().flatten().any(blend);
+        for (i, entry) in self.views.iter_mut().enumerate() {
             let mut draws = ViewDraws {
                 view: entry.index,
                 mode: entry.drawn,
@@ -1202,7 +1365,16 @@ impl Scene3d {
                 list: 0,
                 listed: 0,
                 runs: (0, 0),
+                blended: (0, 0),
+                blended_list: 0,
+                shadows: entry.shadows != 0,
             };
+            if any_blend {
+                visible.sort_over(entry.state, |at| {
+                    let batch = frame.batches.get(at as usize);
+                    batch.and_then(Option::as_ref).is_some_and(blend)
+                })?;
+            }
             if let Some(state) = visible.view(entry.state) {
                 cx.counters().culling.add(state.counts());
                 cx.counters().lods.add(state.lods());
@@ -1223,9 +1395,29 @@ impl Scene3d {
                     }
                     Err(error) => return Err(error),
                 }
+                if any_blend && !state.over_list.is_empty() && draws.runs.0 != draws.runs.1 {
+                    match cx.ring().write_list(&state.over_list, first_row) {
+                        Ok(list) => {
+                            entry.blends = true;
+                            draws.blended_list = list.start;
+                            draws.blended.0 = frame.blended.len();
+                            frame.blended.extend_from_slice(&state.over_runs);
+                            draws.blended.1 = frame.blended.len();
+                            for [word, _] in &state.over_list {
+                                cx.capture(&word.to_le_bytes());
+                            }
+                        }
+                        Err(error @ RenderError::LimitExceeded { .. }) => {
+                            let lost = u32::try_from(state.over_list.len()).unwrap_or(u32::MAX);
+                            cx.skipped("transparent mesh instance", lost, error);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
             }
             frame.views.push(draws);
         }
+        self.need_extras(cx, &frame)?;
         let scene = self.write_scenes(cx, pipelines.scene.scene, &mut frame.views)?;
         frame.posed = match self.write_palettes(cx, visible) {
             Ok(()) => true,
@@ -1239,7 +1431,7 @@ impl Scene3d {
         self.sync_wires(cx, pipelines.wire_layout, &mut frame.batches)?;
         let (mut draws, mut drawn, mut triangles, mut halves) = (0u32, 0u32, 0u64, 0u64);
         for view in &frame.views {
-            for draw in frame.draws(view) {
+            for draw in frame.draws(view).chain(frame.blended(view)) {
                 let (batch, instances) = (draw.batch, draw.instances.clone());
                 let count = instances.end.saturating_sub(instances.start);
                 draws = draws.saturating_add(1);
@@ -1267,6 +1459,11 @@ impl Scene3d {
                 if !batch.gpu.lods().is_empty() {
                     cx.capture(&[draw.level, u8::from(draw.fading)]);
                 }
+                match batch.key.cut {
+                    Cut::None => {}
+                    Cut::Mask => cx.capture(&[1]),
+                    Cut::Blend { unlit } => cx.capture(&[2, u8::from(unlit)]),
+                }
                 if batch.key.kind != 0 {
                     cx.capture(&batch.key.kind.to_le_bytes());
                     if let Some((id, revision)) = self.types.drawn_version(batch.key.kind) {
@@ -1283,6 +1480,8 @@ impl Scene3d {
         counters.lod_triangles_saved = counters
             .lod_triangles_saved
             .saturating_add((halves / 2).saturating_sub(triangles));
+        self.extras
+            .settle(cx, &pipelines, &mut self.types, &mut frame.extras)?;
         let stand_in = pipelines.sky;
         if !self.types.is_empty() {
             self.types
@@ -1510,6 +1709,10 @@ impl RenderFeature for Scene3d {
         self.types.init(cx, &pipelines);
         self.maps.init(cx, &pipelines)?;
         self.modes.reset();
+        self.extras.reset();
+        self.shadows.reset();
+        self.receivers = None;
+        self.shadow_work = ShadowWork::default();
         self.pipelines = Some(pipelines);
         self.scene = None;
         self.old_scenes.clear();
@@ -1523,6 +1726,7 @@ impl RenderFeature for Scene3d {
 
     fn validate_settings(&self, settings: &RenderSettings) -> Result<(), RenderError> {
         LightSettings::of(settings).validate()?;
+        ShadowSettings::of(settings).validate()?;
         if let Some(quality) = settings.get::<PbrSettings>() {
             quality.validate()?;
         }
@@ -1704,6 +1908,11 @@ impl RenderFeature for Scene3d {
         result
     }
 
+    fn build_frame(&self, graph: &mut RenderGraphBuilder) -> Result<(), RenderError> {
+        self.shadows.build(graph, &self.shadow_work);
+        Ok(())
+    }
+
     fn build_stage(
         &self,
         stage: BuildStage,
@@ -1732,6 +1941,9 @@ impl RenderFeature for Scene3d {
                 depth_prepass(graph, entry.index, view.samples())
             }
             BuildStage::Opaque => self.opaque(graph, entry, view),
+            BuildStage::Transparent if entry.blends && debug_index(entry.mode).is_none() => {
+                self.transparent(graph, entry)
+            }
             _ => Ok(()),
         }
     }
@@ -1742,6 +1954,11 @@ impl RenderFeature for Scene3d {
         };
         if let Some(at) = debug_index(entry.mode) {
             debug_mesh(graph, entry, at)?;
+        }
+        match entry.mode {
+            DebugView::Shadows => self.show_shadows(graph, entry)?,
+            DebugView::ShadowAtlas => self.shadows.show(graph)?,
+            _ => {}
         }
         if entry.mode == DebugView::ObjectIds
             && let Some(pipelines) = self.pipelines
@@ -1792,7 +2009,9 @@ impl Scene3d {
         let wants_inputs = inputs.is_some() && self.inputs.is_some();
         // They come when their pipelines are there.
         let inputs = inputs.filter(|_| self.modes.has_inputs(entry.drawn));
+        let atlas = graph.written_slot::<ShadowAtlas>();
         let mut pass = graph.raster_pass("opaque");
+        let shadows = self.bind_shadows(&mut pass, entry, inputs.as_ref(), atlas);
         let inputs = match (inputs, self.inputs, self.scene) {
             (Some(inputs), Some(bindings), Some(scene)) => {
                 Some(bindings.bind(&mut pass, scene.buffer, &inputs))
@@ -1814,6 +2033,7 @@ impl Scene3d {
                 kind: GeometryPassKind::Color,
                 object_ids: with_ids,
                 inputs,
+                shadows,
                 samples,
             };
             let mut state = draw_geometry::<Meshes>(scene, ctx, rp, view, shape)?;
@@ -1839,6 +2059,142 @@ impl Scene3d {
         graph.set_slot::<SceneColor>(color);
         graph.set_slot::<SceneDepth>(depth);
         if let Some(ids) = ids {
+            graph.set_slot::<SceneObjectIds>(ids);
+        }
+        Ok(())
+    }
+
+    /// Group 1 with the shadows of a view, if it has some.
+    fn bind_shadows(
+        &self,
+        pass: &mut RasterPass<'_>,
+        entry: &ViewEntry,
+        inputs: Option<&ViewInputs>,
+        atlas: Option<GraphTexture>,
+    ) -> Option<GraphBindGroup> {
+        let atlas = atlas.filter(|_| entry.shadows != 0)?;
+        let (receivers, scene) = (self.receivers?, self.scene?);
+        Some(receivers.bind(pass, scene.buffer, inputs, atlas))
+    }
+
+    /// Draws the meshes again with the shadows that fall on them.
+    fn show_shadows(
+        &self,
+        graph: &mut RenderGraphBuilder,
+        entry: &ViewEntry,
+    ) -> Result<(), RenderError> {
+        let index = entry.index;
+        let color = graph.slot::<SceneColor>()?;
+        let depth = graph.slot::<SceneDepth>()?;
+        let atlas = graph.written_slot::<ShadowAtlas>();
+        let mut pass = graph.raster_pass("shadow view");
+        let Some(shadows) = self.bind_shadows(&mut pass, entry, None, atlas) else {
+            return Ok(());
+        };
+        let color = pass.write_color(color, ColorLoad::Clear(LinearRgba::TRANSPARENT));
+        pass.read_depth(depth);
+        pass.record(move |ctx, rp| {
+            let scene = ctx.data::<SceneData>()?;
+            let view = scene.require(index)?;
+            let mut state = DrawState::new(ctx);
+            let (group, offset) = ctx.view_bind_group();
+            state.bind_group(rp, 0, group, &[offset]);
+            let group = ctx.bind_group(shadows)?;
+            state.bind_group(rp, 1, group, &[view.draws.scene_offset]);
+            state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
+            for draw in scene.draws(&view.draws) {
+                let (layout, extra) = (draw.layout(), Extra::ShadowLight);
+                let own = scene.extras.own((0, false), Mode::DEFAULT, layout, extra);
+                if let Some((pipeline, _)) = own {
+                    state.pipeline(rp, pipeline);
+                    state.bind_group(rp, 2, draw.batch.group, &[]);
+                    draw.draw(rp, &mut state);
+                }
+            }
+            Ok(())
+        });
+        graph.set_slot::<SceneColor>(color);
+        Ok(())
+    }
+
+    /// Draws what lets light through over everything else, the farthest first, and then the ids of what is
+    /// rather there than not: only the color is blended, and devices need not have different blending for
+    /// two targets.
+    fn transparent(
+        &self,
+        graph: &mut RenderGraphBuilder,
+        entry: &ViewEntry,
+    ) -> Result<(), RenderError> {
+        let (index, mode) = (entry.index, entry.drawn.single());
+        let draw_all = move |ctx: &PassContext<'_>,
+                             rp: &mut RenderPass<'_>,
+                             ids: bool,
+                             shadows: Option<GraphBindGroup>| {
+            let scene = ctx.data::<SceneData>()?;
+            let view = scene.require(index)?;
+            let mut state = DrawState::new(ctx);
+            let (group, offset) = ctx.view_bind_group();
+            state.bind_group(rp, 0, group, &[offset]);
+            let (lit, offset) = view.bind_group();
+            let shadowed = match shadows {
+                Some(shadows) => Some(ctx.bind_group(shadows)?),
+                None => None,
+            };
+            state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
+            for draw in scene.blended(&view.draws) {
+                let Cut::Blend { unlit } = draw.batch.key.cut else {
+                    continue;
+                };
+                let receives = shadowed.filter(|_| draw.batch.key.shadows.receives && !unlit);
+                if let Some(shadowed) = receives {
+                    let extra = Extra::Blended {
+                        shadows: true,
+                        unlit,
+                    };
+                    let own = scene.extras.own(draw.look(), mode, draw.layout(), extra);
+                    if let Some((pipeline, maps)) = own {
+                        let own = draw.batch.maps.filter(|_| maps);
+                        state.pipeline(rp, pipeline);
+                        state.bind_group(rp, 1, shadowed, &[offset]);
+                        state.bind_group(rp, 2, own.unwrap_or(draw.batch.group), &[]);
+                        draw.draw(rp, &mut state);
+                        continue;
+                    }
+                }
+                state.bind_group(rp, 1, lit, &[offset]);
+                let extra = if ids {
+                    Extra::BlendedIds
+                } else {
+                    Extra::Blended {
+                        shadows: false,
+                        unlit,
+                    }
+                };
+                let found = scene.extras.pick(draw.look(), mode, draw.layout(), extra);
+                let Some((pipeline, maps)) = found else {
+                    continue;
+                };
+                let own = draw.batch.maps.filter(|_| maps);
+                state.pipeline(rp, pipeline);
+                state.bind_group(rp, 2, own.unwrap_or(draw.batch.group), &[]);
+                draw.draw(rp, &mut state);
+            }
+            Ok(())
+        };
+        let depth = graph.slot::<SceneDepth>()?;
+        let color = graph.slot::<SceneColor>()?;
+        let atlas = graph.written_slot::<ShadowAtlas>();
+        let mut pass = graph.raster_pass("transparent");
+        let shadows = self.bind_shadows(&mut pass, entry, None, atlas);
+        let color = pass.write_color(color, ColorLoad::Load);
+        pass.read_depth(depth);
+        pass.record(move |ctx, rp| draw_all(ctx, rp, false, shadows));
+        graph.set_slot::<SceneColor>(color);
+        if let Ok(ids) = graph.slot::<SceneObjectIds>() {
+            let mut pass = graph.raster_pass("transparent ids");
+            let ids = pass.write_color(ids, ColorLoad::Load);
+            pass.read_depth(depth);
+            pass.record(move |ctx, rp| draw_all(ctx, rp, true, None));
             graph.set_slot::<SceneObjectIds>(ids);
         }
         Ok(())
@@ -1942,10 +2298,11 @@ fn write_scene(
             let d = light.direction.normalize_or(Vec3::NEG_Y);
             w.f32s(&[d.x, d.y, d.z, 1.0]);
             let c = light.color.scaled(light.illuminance).scaled(pre);
-            w.f32s(&[c.r, c.g, c.b, 0.0]);
+            w.f32s(&[c.r, c.g, c.b]);
         }
-        None => w.f32s(&[0.0; 8]),
+        None => w.f32s(&[0.0; 7]),
     }
+    w.u32(view.shadows);
     for color in [sky.zenith, sky.horizon, sky.ground] {
         w.f32s(&color.scaled(pre).to_array());
     }
@@ -2003,6 +2360,7 @@ fn shader_structs_match_the_uploads() {
         direction: Vec3::X,
         color: LinearRgba::rgb(1.0, 2.0, 3.0),
         illuminance: 2.0,
+        shadows: true,
     };
     let sky = crate::Sky {
         zenith: LinearRgba::rgb(1.0, 2.0, 3.0),
@@ -2024,6 +2382,7 @@ fn shader_structs_match_the_uploads() {
         sky: false,
         clear: LinearRgba::new(17.0, 18.0, 19.0, 0.0),
         mode: DebugView::None,
+        blends: false,
         prepass: false,
         fog: Some(ViewFog {
             axis: Vec3::new(20.0, 21.0, 22.0),
@@ -2035,6 +2394,7 @@ fn shader_structs_match_the_uploads() {
         wanted: Mode::DEFAULT,
         drawn: Mode::DEFAULT,
         lights: u32::MAX,
+        shadows: 28,
     };
     write_scene(&mut bytes, Some(&light), &environment, &view, &clusters);
     let sky_spirv = crate::SHADERS
@@ -2053,6 +2413,7 @@ fn shader_structs_match_the_uploads() {
             [0, 1, 2].map(|i| scene("light_illuminance", i)),
             [1.0, 2.0, 3.0]
         );
+        assert_eq!(scene("light_illuminance", 3).to_bits(), 28);
         assert_eq!([0, 1, 2].map(|i| scene("sky_zenith", i)), [0.5, 1.0, 1.5]);
         assert_eq!([0, 1, 2].map(|i| scene("sky_horizon", i)), [2.0, 2.5, 3.0]);
         assert_eq!([0, 1, 2].map(|i| scene("sky_ground", i)), [3.5, 4.0, 4.5]);

@@ -33,6 +33,9 @@ const RETURN: f32 = 1.25;
 /// Rounding, when a group answers for its objects.
 const ROUND: f32 = 1.0e-4;
 const NOWHERE: u32 = u32::MAX;
+/// The plane of depth 0 among those of a volume: with reversed depth the far one, whose inside is towards
+/// the camera.
+const FAR: usize = 4;
 
 /// How [`Scene3d`](crate::Scene3d) decides what a view draws. Set it with
 /// [`Renderer::apply_settings`](pragma_renderer_core::Renderer::apply_settings).
@@ -501,6 +504,12 @@ pub(crate) struct CullSet {
     places: Vec<Option<Place>>,
     /// The slot of an instance, by the index of its id.
     slots: Vec<Option<(MeshInstanceId, u32)>>,
+    /// The revision that changed an object last, by its slot.
+    changed: Vec<u64>,
+    /// Whether shadow maps draw an object of theirs, by its slot.
+    casters: Vec<bool>,
+    /// The slot of its material plus one, if that has holes; else 0. By its slot.
+    holed: Vec<u32>,
     /// Objects with levels of detail.
     leveled: usize,
     /// Groups that must be measured again.
@@ -563,7 +572,13 @@ impl CullSet {
         grow(&mut self.places, item.slot as usize, None)?;
         grow(&mut self.slots, id.raw().index() as usize, None)?;
         grow(&mut self.groups, group as usize, Group::EMPTY)?;
+        grow(&mut self.changed, item.slot as usize, 0)?;
+        grow(&mut self.casters, item.slot as usize, false)?;
+        grow(&mut self.holed, item.slot as usize, 0)?;
         self.revision = self.revision.wrapping_add(1);
+        if let Some(changed) = self.changed.get_mut(item.slot as usize) {
+            *changed = self.revision;
+        }
         let old = self.place(item.slot);
         if let Some(place) = old
             && place.group == group
@@ -876,10 +891,22 @@ pub(crate) struct Run {
     pub count: u32,
 }
 
-/// The result of one camera, kept from frame to frame.
+/// Whose view it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Viewer {
+    Camera(CameraId),
+    /// A tile of a shadow map.
+    Shadow(u32),
+}
+
+/// The result of one view, kept from frame to frame.
 #[derive(Debug, Clone)]
 pub(crate) struct ViewState {
-    camera: CameraId,
+    viewer: Viewer,
+    /// Whether this frame wants to know.
+    asked: bool,
+    /// Counts the lists.
+    written: u64,
     /// The view of the last frame it had; `None` when it had none.
     index: Option<ViewIndex>,
     /// What to look for in this frame.
@@ -915,12 +942,33 @@ pub(crate) struct ViewState {
     pub runs: Vec<Run>,
     /// By batch: how many objects, then where the next one goes.
     places: Vec<u32>,
+    /// The transparent objects, the farthest first, and as the ring and the draws want them.
+    over: Vec<Over>,
+    pub over_list: Vec<[u32; 2]>,
+    pub over_runs: Vec<Run>,
+}
+
+/// An object that lets light through, in the order of its draws.
+#[derive(Debug, Clone, Copy)]
+struct Over {
+    depth: f32,
+    words: [u32; 2],
+    batch: u32,
+    level: u8,
+    fading: bool,
 }
 
 impl ViewState {
-    fn new(camera: CameraId) -> Self {
+    /// What its list is for.
+    pub(crate) fn desc(&self) -> Option<&ViewDesc> {
+        self.of.as_ref().map(|(query, ..)| &query.view)
+    }
+
+    fn new(viewer: Viewer) -> Self {
         Self {
-            camera,
+            viewer,
+            asked: false,
+            written: 0,
             index: None,
             query: None,
             error: None,
@@ -945,6 +993,81 @@ impl ViewState {
             cells: Vec::new(),
             runs: Vec::new(),
             places: Vec::new(),
+            over: Vec::new(),
+            over_list: Vec::new(),
+            over_runs: Vec::new(),
+        }
+    }
+
+    /// Puts what `blends` says of the batches into an order for blending: by the distance of the middle
+    /// of the boxes, or without a perspective by their depth. In one place, by the slot.
+    fn sort_over(
+        &mut self,
+        set: &CullSet,
+        blends: impl Fn(u32) -> bool,
+    ) -> Result<(), RenderError> {
+        self.over.clear();
+        self.over_list.clear();
+        self.over_runs.clear();
+        for run in self.runs.iter().filter(|run| blends(run.batch)) {
+            let entries = run.first as usize..run.first.saturating_add(run.count) as usize;
+            let entries = self.list.get(entries).unwrap_or_default();
+            self.over
+                .try_reserve(entries.len())
+                .map_err(|_| RenderError::out_of_memory(size_of_val(entries)))?;
+            for &words in entries {
+                self.over.push(Over {
+                    depth: self.depth_of(set, slot_of(words[0])).unwrap_or(0.0),
+                    words,
+                    batch: run.batch,
+                    level: run.level,
+                    fading: run.fading,
+                });
+            }
+        }
+        // Nothing is equal in all of them, so the order is always the same.
+        self.over.sort_unstable_by(|a, b| {
+            b.depth
+                .total_cmp(&a.depth)
+                .then_with(|| slot_of(a.words[0]).cmp(&slot_of(b.words[0])))
+                .then_with(|| a.level.cmp(&b.level))
+        });
+        let len = self.over.len();
+        let full = |_| RenderError::out_of_memory(len.saturating_mul(size_of::<Run>()));
+        self.over_list.try_reserve(len).map_err(full)?;
+        self.over_runs.try_reserve(len).map_err(full)?;
+        for (first, over) in (0u32..).zip(&self.over) {
+            self.over_list.push(over.words);
+            match self.over_runs.last_mut() {
+                Some(run)
+                    if (run.batch, run.level, run.fading)
+                        == (over.batch, over.level, over.fading) =>
+                {
+                    run.count = run.count.saturating_add(1);
+                }
+                _ => self.over_runs.push(Run {
+                    batch: over.batch,
+                    level: over.level,
+                    fading: over.fading,
+                    first,
+                    count: 1,
+                }),
+            }
+        }
+        Ok(())
+    }
+
+    /// How far the middle of an object of the last result is from the camera.
+    fn depth_of(&self, set: &CullSet, slot: u32) -> Option<f32> {
+        let place = set.place(slot)?;
+        let centre = set.group(place.group)?.get(place.at as usize)?.centre;
+        let rank = *self.rank_of.get(place.group as usize)?;
+        let volume = &self.survivors.get(rank as usize)?.volume;
+        match volume.planes().get(FAR) {
+            Some(&[x, y, z, d]) if !volume.perspective() => {
+                Some(-(centre.dot(Vec3::new(x, y, z)) + d))
+            }
+            _ => Some(centre.distance(volume.camera())),
         }
     }
 
@@ -1424,6 +1547,7 @@ impl ViewState {
         clock: &Clock,
     ) -> Result<(), RenderError> {
         self.fading.clear();
+        self.written = self.written.wrapping_add(1);
         let bucket = |batch: u32| if LEVELED { lods.bucket(batch) } else { batch };
         let leveled = |tags: &Tags| if LEVELED { tags.leveled } else { 0 };
         let buckets = if LEVELED {
@@ -1761,14 +1885,16 @@ impl Shared {
     pub(crate) fn begin_views(&mut self) {
         self.set.measure();
         for view in &mut self.views {
-            view.away |= view.index.is_none();
+            view.away |= !view.asked;
+            view.asked = false;
             view.index = None;
             view.query = None;
         }
     }
 
     pub(crate) fn forget(&mut self, camera: CameraId) {
-        self.views.retain(|view| view.camera != camera);
+        self.views
+            .retain(|view| view.viewer != Viewer::Camera(camera));
     }
 
     /// The view that culls for everybody while `camera` is frozen.
@@ -1790,20 +1916,44 @@ impl Shared {
         index: ViewIndex,
         query: &Query,
     ) -> Result<usize, RenderError> {
-        let at = match self.views.iter().position(|view| view.camera == camera) {
+        let query = self.frozen.as_ref().map_or(*query, |(_, frozen)| *frozen);
+        self.ask_for(Viewer::Camera(camera), usize::MAX, Some(index), query)
+    }
+
+    /// Asks what the tile `number` of a shadow map sees, frozen or not. `hint` is where it was.
+    pub(crate) fn ask_shadow(
+        &mut self,
+        number: u32,
+        hint: usize,
+        query: Query,
+    ) -> Result<usize, RenderError> {
+        self.ask_for(Viewer::Shadow(number), hint, None, query)
+    }
+
+    fn ask_for(
+        &mut self,
+        viewer: Viewer,
+        hint: usize,
+        index: Option<ViewIndex>,
+        query: Query,
+    ) -> Result<usize, RenderError> {
+        let hinted = self.views.get(hint).filter(|view| view.viewer == viewer);
+        let found = hinted.map(|_| hint);
+        let search = || self.views.iter().position(|view| view.viewer == viewer);
+        let at = match found.or_else(search) {
             Some(at) => at,
             None => {
                 self.views
                     .try_reserve(1)
                     .map_err(|_| RenderError::out_of_memory(size_of::<ViewState>()))?;
-                self.views.push(ViewState::new(camera));
+                self.views.push(ViewState::new(viewer));
                 self.views.len().saturating_sub(1)
             }
         };
-        let query = self.frozen.as_ref().map_or(query, |(_, frozen)| frozen);
         if let Some(view) = self.views.get_mut(at) {
-            view.index = Some(index);
-            view.query = Some(*query);
+            view.asked = true;
+            view.index = index;
+            view.query = Some(query);
         }
         Ok(at)
     }
@@ -1840,6 +1990,45 @@ impl Shared {
         error.map_or(Ok(()), Err)
     }
 
+    /// Finds the order of the transparent objects in the view at `at`: `over_list` and `over_runs`.
+    pub(crate) fn sort_over(
+        &mut self,
+        at: usize,
+        blends: impl Fn(u32) -> bool,
+    ) -> Result<(), RenderError> {
+        match self.views.get_mut(at) {
+            Some(view) => view.sort_over(&self.set, blends),
+            None => Ok(()),
+        }
+    }
+
+    /// What the list of the view at `at` depends on. The same value again: nothing in it has changed.
+    pub(crate) fn state_of(&self, at: usize) -> (u64, u64) {
+        let written = self.views.get(at).map_or(0, |view| view.written);
+        (written, self.set.revision)
+    }
+
+    /// Whether shadow maps draw the object in `slot` where they see it, and the slot of its material if
+    /// that has holes.
+    pub(crate) fn set_casts(&mut self, slot: u32, casts: bool, holed: Option<u32>) {
+        if let Some(caster) = self.set.casters.get_mut(slot as usize) {
+            *caster = casts;
+        }
+        if let Some(material) = self.set.holed.get_mut(slot as usize) {
+            *material = holed.map_or(0, |slot| slot.saturating_add(1));
+        }
+    }
+
+    /// The slot of the material of the object in `slot`, if that has holes.
+    pub(crate) fn holed(&self, slot: u32) -> Option<u32> {
+        self.set.holed.get(slot as usize)?.checked_sub(1)
+    }
+
+    /// The revision that changed the object in `slot` last.
+    pub(crate) fn changed(&self, slot: u32) -> u64 {
+        self.set.changed.get(slot as usize).copied().unwrap_or(0)
+    }
+
     pub(crate) fn view(&self, at: usize) -> Option<&ViewState> {
         self.views.get(at)
     }
@@ -1849,7 +2038,7 @@ impl Shared {
         self.set.place(slot).is_some_and(|place| {
             self.views
                 .iter()
-                .any(|view| view.index.is_some() && view.draws(place))
+                .any(|view| view.asked && view.draws(place))
         })
     }
 }
@@ -1888,13 +2077,35 @@ impl VisibleObjects {
             .is_some_and(|place| self.views().any(|view| view.state.draws(place)))
     }
 
-    /// The views of the frame.
+    /// Whether a shadow map of the frame has `instance`: its shadow may be seen while it is not. An actor
+    /// that is animated only while it is seen should move then too.
+    #[must_use]
+    pub fn casts(&self, instance: MeshInstanceId) -> bool {
+        let set = &self.0.set;
+        let slot = set.slots.get(instance.raw().index() as usize).copied();
+        let caster = slot.flatten().is_some_and(|(id, slot)| {
+            id == instance && set.casters.get(slot as usize).is_some_and(|caster| *caster)
+        });
+        caster
+            && self.place(instance).is_some_and(|place| {
+                let mut views = self.0.views.iter();
+                views.any(|view| {
+                    view.asked && matches!(view.viewer, Viewer::Shadow(_)) && view.draws(place)
+                })
+            })
+    }
+
+    /// The views of the cameras of the frame.
     pub fn views(&self) -> impl Iterator<Item = VisibleInView<'_>> {
         self.0.views.iter().filter_map(|state| {
             Some(VisibleInView {
                 set: &self.0.set,
                 state,
                 index: state.index?,
+                camera: match state.viewer {
+                    Viewer::Camera(camera) => camera,
+                    Viewer::Shadow(_) => return None,
+                },
             })
         })
     }
@@ -1908,7 +2119,7 @@ impl VisibleObjects {
     /// The view of `camera`.
     #[must_use]
     pub fn camera(&self, camera: CameraId) -> Option<VisibleInView<'_>> {
-        self.views().find(|view| view.state.camera == camera)
+        self.views().find(|view| view.camera == camera)
     }
 
     /// Every mesh instance that a view might draw, whether one did or not, and what
@@ -1958,6 +2169,7 @@ pub struct VisibleInView<'a> {
     set: &'a CullSet,
     state: &'a ViewState,
     index: ViewIndex,
+    camera: CameraId,
 }
 
 impl<'a> VisibleInView<'a> {
@@ -1970,7 +2182,7 @@ impl<'a> VisibleInView<'a> {
     /// Its camera.
     #[must_use]
     pub const fn camera(&self) -> CameraId {
-        self.state.camera
+        self.camera
     }
 
     /// How the objects were sorted out.

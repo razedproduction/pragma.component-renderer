@@ -18,8 +18,15 @@ import pragma.view;
 #ifndef INPUTS
 #define INPUTS 0
 #endif
+// SHADOWS has the lighting inputs as well, and says at run time which are there (DECISIONS.md #170).
+#ifndef SHADOWS
+#define SHADOWS 0
+#endif
+#if SHADOWS
+import pragma.shadows;
+#endif
 
-#if INPUTS
+#if INPUTS || SHADOWS
 // `LightingInput` in `inputs.rs` is the Rust side. What nobody set is one texel that changes nothing.
 [[vk::binding(1, 1)]] Texture2D<float4> indirect_diffuse;
 [[vk::binding(2, 1)]] Texture2D<float4> reflections;
@@ -27,6 +34,11 @@ import pragma.view;
 [[vk::binding(4, 1)]] Texture2D<float4> sun_shadow;
 // Nearest, clamped: a texture of any size answers for any pixel.
 [[vk::binding(5, 1)]] SamplerState input_sampler;
+
+#if SHADOWS
+// A bit for each input, in the order of the bindings.
+[[vk::binding(8, 1)]] ConstantBuffer<uint4> input_flags;
+#endif
 
 float4 input_at(Texture2D<float4> input, float2 pixel)
 {
@@ -49,6 +61,26 @@ public LocalLight sun_light(float2 pixel)
     o.illuminance = scene.light_illuminance.rgb;
 #if INPUTS
     o.illuminance *= input_at(sun_shadow, pixel).r;
+#elif SHADOWS
+    if ((input_flags.x & 8u) != 0u)
+    {
+        o.illuminance *= input_at(sun_shadow, pixel).r;
+    }
+#endif
+    return o;
+}
+
+/// The directional light as a surface at `pixel` gets it: also with the shadows of the scene, which the
+/// function without a surface does not know.
+public LocalLight sun_light(Surface s, float2 pixel)
+{
+    LocalLight o = sun_light(pixel);
+#if SHADOWS
+    if (has_shadows() && dot(s.normal, o.direction) > 0.0)
+    {
+        uint cascade;
+        o.illuminance *= sun_shadow_at(s.position, s.shadow_normal, o.direction, cascade);
+    }
 #endif
     return o;
 }
@@ -66,6 +98,18 @@ public float3 ambient_radiance(float3 normal, float2 pixel)
 #if INPUTS
     float4 indirect = input_at(indirect_diffuse, pixel);
     return lerp(hemisphere(normal), indirect.rgb, indirect.a) * input_at(ambient_occlusion, pixel).r;
+#elif SHADOWS
+    float3 radiance = hemisphere(normal);
+    if ((input_flags.x & 1u) != 0u)
+    {
+        float4 indirect = input_at(indirect_diffuse, pixel);
+        radiance = lerp(radiance, indirect.rgb, indirect.a);
+    }
+    if ((input_flags.x & 4u) != 0u)
+    {
+        radiance *= input_at(ambient_occlusion, pixel).r;
+    }
+    return radiance;
 #else
     return hemisphere(normal);
 #endif
@@ -74,7 +118,14 @@ public float3 ambient_radiance(float3 normal, float2 pixel)
 /// What the surface sends to the camera of ambient light, in scene units.
 public float3 ambient_light(Surface s, float2 pixel)
 {
-#if INPUTS
+#if SHADOWS && !INPUTS
+    if (input_flags.x == 0u)
+    {
+        return hemisphere(s.normal) * (s.diffuse + s.f0 * (1.0 - s.roughness) * 0.5);
+    }
+#endif
+#if INPUTS || SHADOWS
+    // With shadows, what nobody set is a texel that changes nothing.
     float3 around = hemisphere(s.normal);
     float4 indirect = input_at(indirect_diffuse, pixel);
     float4 mirrored = input_at(reflections, pixel);
@@ -97,7 +148,7 @@ public float3 far_light(Surface s, Material m, float2 pixel)
     float3 color = float3(0.0);
     if (has_sun())
     {
-        LocalLight sun = sun_light(pixel);
+        LocalLight sun = sun_light(s, pixel);
         color = direct_light(s, sun.direction, sun.illuminance);
     }
     return color + (ambient_light(s, pixel) + m.emissive);
@@ -109,7 +160,7 @@ public float3 far_light(Surface s, Material m, float2 pixel, float occlusion)
     float3 color = float3(0.0);
     if (has_sun())
     {
-        LocalLight sun = sun_light(pixel);
+        LocalLight sun = sun_light(s, pixel);
         color = direct_light(s, sun.direction, sun.illuminance);
     }
     return color + (ambient_light(s, pixel) * occlusion + m.emissive);

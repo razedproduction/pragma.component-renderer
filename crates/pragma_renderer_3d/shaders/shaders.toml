@@ -66,3 +66,89 @@ defs = { INPUTS = true, TIER_LOW = true }
 [[variant]]
 root = "pragma::lit_maps"
 defs = { FADE = true, INPUTS = true, TIER_LOW = true }
+
+# Materials with holes and transparent ones (DECISIONS.md #169).
+[[variant]]
+root = "pragma::depth"
+defs = { ALPHA = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { ALPHA = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { ALPHA = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { ALPHA = true, INPUTS = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { ALPHA = true, INPUTS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { ALPHA = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { ALPHA = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { ALPHA = true, INPUTS = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { ALPHA = true, INPUTS = true, TIER_LOW = true }
+
+# With shadows (DECISIONS.md #170): the lighting inputs are in it.
+[[variant]]
+root = "pragma::lit"
+defs = { SHADOWS = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { SHADOWS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { FADE = true, SHADOWS = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { FADE = true, SHADOWS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { ALPHA = true, SHADOWS = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { ALPHA = true, SHADOWS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { SHADOWS = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { SHADOWS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { FADE = true, SHADOWS = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { FADE = true, SHADOWS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { ALPHA = true, SHADOWS = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { ALPHA = true, SHADOWS = true, TIER_LOW = true }

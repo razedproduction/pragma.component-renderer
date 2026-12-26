@@ -57,7 +57,7 @@ use std::sync::{Arc, Mutex};
 use adapter::Choice;
 use pragma_renderer::core::FrameInput;
 use pragma_renderer::core::{
-    AntiAliasing, Criticality, DeviceRequirements, ImageData, ImageFormat, InitContext,
+    AlphaMode, AntiAliasing, Criticality, DeviceRequirements, ImageData, ImageFormat, InitContext,
     LargeTransform, LinearRgba, MaterialDesc, MeshData, MeshLod, PrepareContext, RenderError,
     RenderFeature, RenderGraphBuilder, RenderResolution, RenderTarget, RenderWarning, Renderer,
     RendererDescriptor, SceneCommands, SpatialFrame, SurfaceDesc, Tonemapping, ViewDesc, ViewIndex,
@@ -70,7 +70,8 @@ use pragma_renderer::d3::{
     Background, Camera, DebugCommands, DebugDraw, DebugLines, DebugShape, DebugView,
     DirectionalLight, Environment, Exposure, Fog, Grid, Light, LodSettings, MeshInstance,
     MeshInstanceId, Outline, OutlineCommands, PbrSettings, PbrTier, PhysicalCamera, PointLight,
-    QualityMode, QualityStates, Scene3d, Scene3dCommands, SelectionOutline, Sky, SpotLight,
+    QualityMode, QualityStates, Scene3d, Scene3dCommands, SelectionOutline, ShadowSettings, Sky,
+    SpotLight,
 };
 use pragma_renderer::post::Upscale;
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
@@ -380,6 +381,11 @@ fn famous(commands: &mut SceneCommands) -> Res<()> {
 
 /// Lamps in several colors with their bulbs among the [`famous`] models, and spot lights from above.
 fn famous_night(commands: &mut SceneCommands) -> Res<()> {
+    lit_night(commands, None)
+}
+
+/// As [`famous_night`], with shadows from every light but for the bulbs.
+fn lit_night(commands: &mut SceneCommands, shadows: Option<f32>) -> Res<()> {
     let bulb = commands.add_mesh(MeshData::sphere(0.06, 16, 12)?);
     for (at, [r, g, b], lumens) in [
         ([-1.7, 1.3, 2.4], [1.0, 0.6, 0.25], 1_500.0),
@@ -396,6 +402,7 @@ fn famous_night(commands: &mut SceneCommands) -> Res<()> {
             position,
             color,
             lumens,
+            shadows,
             ..PointLight::default()
         }));
         let glow = commands.add_material(MaterialDesc {
@@ -404,7 +411,10 @@ fn famous_night(commands: &mut SceneCommands) -> Res<()> {
             ..MaterialDesc::default()
         });
         let place = LargeTransform::new(position, Quat::IDENTITY, Vec3::ONE);
-        let _ = commands.spawn_mesh(MeshInstance::new(bulb, glow, place));
+        let _ = commands.spawn_mesh(MeshInstance {
+            cast_shadows: false,
+            ..MeshInstance::new(bulb, glow, place)
+        });
     }
     for (at, to) in [
         ([-6.0, 5.0, 3.5], [-3.6, 0.6, 0.6]),
@@ -416,12 +426,14 @@ fn famous_night(commands: &mut SceneCommands) -> Res<()> {
             lumens: 9_000.0,
             inner_angle: 0.25,
             outer_angle: 0.35,
+            shadows,
             ..SpotLight::default()
         }));
     }
     // The Moon and a dark sky.
     let _ = commands.spawn_light(Light::Directional(DirectionalLight {
         illuminance: 0.3,
+        shadows: shadows.is_some(),
         ..DirectionalLight::default()
     }));
     commands.set_environment(night_sky());
@@ -662,6 +674,8 @@ struct Output<'a> {
     fade: bool,
     /// What the scenes are drawn in, if not in the default mode.
     quality: Option<(PbrTier, AntiAliasing, RenderResolution)>,
+    /// If not the default ones.
+    shadows: Option<ShadowSettings>,
 }
 
 impl Output<'_> {
@@ -752,6 +766,9 @@ fn shown_scene(
         });
         settings.set(samples);
         settings.set(resolution);
+    }
+    if let Some(shadows) = out.shadows {
+        settings.set(shadows);
     }
     renderer.apply_settings(settings)?;
     let size = out.size;
@@ -1461,6 +1478,142 @@ fn qualities(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<
     Ok(())
 }
 
+/// Panes, a glass monkey and a teapot with holes among the [`famous`] models (DECISIONS.md #169).
+fn alphas(commands: &mut SceneCommands) -> Res<()> {
+    famous(commands)?;
+    let teapot = commands.add_mesh(models::teapot(12)?);
+    let suzanne = commands.add_mesh(models::suzanne()?);
+    let pane = commands.add_mesh(MeshData::cuboid(Vec3::new(1.6, 2.4, 0.04))?);
+    // Round holes, with the alpha rising over some texels at the edge.
+    let texels = (0..128 * 128).flat_map(|i: usize| {
+        let at = |i: usize| (i % 32) as f32 - 15.5;
+        let (x, y) = (at(i % 128), at(i / 128));
+        let alpha = (((x * x + y * y).sqrt() - 7.0) * 64.0).clamp(0.0, 255.0);
+        [235, 225, 200, alpha as u8]
+    });
+    let image = ImageData::new(ImageFormat::Rgba8UnormSrgb, 128, 128, texels.collect())?;
+    let holes = commands.add_texture(image);
+    let mut material = |rgb: [f32; 3], a, roughness, texture, alpha| {
+        commands.add_material(MaterialDesc {
+            base_color: LinearRgba::new(rgb[0], rgb[1], rgb[2], a),
+            roughness,
+            base_color_texture: texture,
+            alpha,
+            ..MaterialDesc::default()
+        })
+    };
+    let lattice = AlphaMode::Mask { cutoff: 0.5 };
+    let lattice = material([0.9, 0.5, 0.3], 1.0, 0.6, Some(holes), lattice);
+    let blend = AlphaMode::Blend;
+    let glass = material([0.5, 0.8, 0.9], 0.35, 0.05, None, blend);
+    let red = material([0.9, 0.1, 0.1], 0.5, 0.3, None, blend);
+    let green = material([0.1, 0.8, 0.2], 0.5, 0.3, None, blend);
+    let dots = material([0.9, 0.9, 0.3], 0.8, 0.5, Some(holes), blend);
+    let mut spawn = |mesh, material, at: [f64; 3], turn: f32, scale: f32, object| {
+        let place = LargeTransform::new(
+            DVec3::from_array(at),
+            Quat::from_rotation_y(turn),
+            Vec3::splat(scale),
+        );
+        let _ = commands.spawn_mesh(MeshInstance::new(mesh, material, place).with_object(object));
+    };
+    spawn(teapot, lattice, [-1.9, 0.0, 3.6], 0.4, 0.8, 31);
+    spawn(suzanne, glass, [2.0, 0.9, 3.4], -0.3, 0.9, 32);
+    spawn(pane, red, [4.4, 1.2, 2.2], 0.5, 1.0, 33);
+    spawn(pane, green, [5.0, 1.2, 1.4], 0.2, 1.0, 34);
+    spawn(pane, dots, [-4.6, 1.2, 2.6], 0.3, 1.0, 35);
+    Ok(())
+}
+
+fn alpha_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let (low, medium) = (PbrTier::Low, PbrTier::Medium);
+    let native = RenderResolution::Native;
+    for (name, quality, object_ids) in [
+        ("alpha", None, false),
+        ("alpha_ids", None, true),
+        ("alpha_low", Some((low, AntiAliasing::Off, native)), false),
+        (
+            "alpha_msaa4",
+            Some((medium, AntiAliasing::Msaa4, native)),
+            true,
+        ),
+    ] {
+        out.quality = quality;
+        let setup = |c: &mut SceneCommands, target| {
+            alphas(c)?;
+            let _ = c.spawn_light(Light::Directional(DirectionalLight::default()));
+            let _ = c.spawn_camera(Camera {
+                object_ids,
+                ..famous_camera(target)
+            });
+            Ok(())
+        };
+        scene(adapter, pool, out, name, object_ids, setup, |_| {})?;
+    }
+    out.quality = None;
+    Ok(())
+}
+
+/// The [`famous`] models with shadows (DECISIONS.md #170), by day and by night, with materials with holes and
+/// transparent ones, and what the debug views show of them.
+fn shadow_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let (low, medium) = (PbrTier::Low, PbrTier::Medium);
+    let native = RenderResolution::Native;
+    let low = Some((low, AntiAliasing::Off, native));
+    let smooth = Some((medium, AntiAliasing::Msaa4, native));
+    let none = DebugView::None;
+    // The least with which there are shadows: more than the base needs.
+    if let Some(limits) = &mut out.limits {
+        limits.max_sampled_textures_per_shader_stage = 12;
+        limits.max_samplers_per_shader_stage = 3;
+        limits.max_bindings_per_bind_group = limits.max_bindings_per_bind_group.max(9);
+        limits.max_texture_dimension_2d = 4096;
+    }
+    // Every light in the first frame.
+    out.shadows = Some(ShadowSettings {
+        max_views_per_frame: 64,
+        ..ShadowSettings::default()
+    });
+    for (name, night, alpha, quality, debug_view) in [
+        ("shadows", false, false, None, none),
+        ("shadows_low", false, false, low, none),
+        ("shadows_msaa4", false, false, smooth, none),
+        ("shadows_view", false, false, None, DebugView::Shadows),
+        ("shadows_night", true, false, None, none),
+        ("shadows_night_low", true, false, low, none),
+        ("shadows_night_view", true, false, None, DebugView::Shadows),
+        ("shadows_atlas", true, false, None, DebugView::ShadowAtlas),
+        ("shadows_holes", false, true, None, none),
+    ] {
+        out.quality = quality;
+        let setup = |c: &mut SceneCommands, target| {
+            if alpha {
+                alphas(c)?;
+            } else {
+                famous(c)?;
+            }
+            let mut camera = Camera {
+                debug_view,
+                ..famous_camera(target)
+            };
+            if night {
+                lit_night(c, Some(1.0))?;
+                camera.exposure = Exposure::Ev100(4.0);
+            } else {
+                let _ = c.spawn_light(Light::Directional(DirectionalLight {
+                    shadows: true,
+                    ..DirectionalLight::default()
+                }));
+            }
+            let _ = c.spawn_camera(camera);
+            Ok(())
+        };
+        scene(adapter, pool, out, name, false, setup, |_| {})?;
+    }
+    (out.quality, out.shadows) = (None, None);
+    Ok(())
+}
+
 /// The color chart with every tone curve, and the places of `docs/light-reference.md`.
 fn references(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
     for place in Place::ALL {
@@ -1622,6 +1775,7 @@ fn run(options: &Options) -> Res<()> {
         skip: options.skip.as_deref(),
         fade: false,
         quality: None,
+        shadows: None,
     };
     let nothing = |_: &mut SceneCommands| {};
 
@@ -1968,6 +2122,8 @@ fn run(options: &Options) -> Res<()> {
     qualities(&adapter, &pool, &mut out)?;
     references(&adapter, &pool, &mut out)?;
     sprite_scenes(&adapter, &pool, &mut out)?;
+    alpha_scenes(&adapter, &pool, &mut out)?;
+    shadow_scenes(&adapter, &pool, &mut out)?;
     if out.only.is_none() {
         probe(&adapter, &pool, &out)?;
     }
