@@ -7,23 +7,55 @@
     clippy::indexing_slicing
 )]
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use pragma_math::{DQuat, DVec3, Quat};
 use pragma_renderer_3d::{
-    Camera, DepthPrepass, Environment, Exposure, Fog, Light, LodSettings, MeshInstance,
-    MeshInstanceId, PbrTier, PhysicalCamera, PointLight, QualityMode, QualityStates, Scene3d,
-    Scene3dCommands, VisibleObjects,
+    Camera, DepthPrepass, DirectionalLight, Environment, Exposure, Fog, Light, LodSettings,
+    MeshInstance, MeshInstanceId, PbrTier, PhysicalCamera, PointLight, QualityMode, QualityStates,
+    Scene3d, Scene3dCommands, VisibleObjects,
 };
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer_core::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
 use pragma_renderer_core::{
-    AntiAliasing, FrameInput, ImageData, ImageFormat, LargeTransform, MaterialDesc, MeshData,
-    MeshLod, RenderResolution, RenderSettings, RenderTarget, Renderer, RendererDescriptor,
-    ResolutionScale, SpatialFrame, SurfaceDesc, Tonemapping,
+    AlphaMode, AntiAliasing, FrameInput, ImageData, ImageFormat, LargeTransform, MaterialDesc,
+    MeshData, MeshLod, ProfileSink, RenderResolution, RenderSettings, RenderTarget, Renderer,
+    RendererDescriptor, ResolutionScale, SpatialFrame, SurfaceDesc, Tonemapping,
 };
 
 #[global_allocator]
 static ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::INSTRUMENTED_SYSTEM;
+
+/// Counts what the scopes of the scene allocate by themselves.
+#[derive(Debug, Default)]
+struct Own {
+    start: AtomicUsize,
+    sum: AtomicUsize,
+}
+
+const SCOPES: [&str; 3] = ["culling", "lights", "shadows"];
+
+fn so_far() -> usize {
+    let stats = ALLOCATOR.stats();
+    stats.allocations + stats.reallocations
+}
+
+impl ProfileSink for Own {
+    fn begin(&self, name: &'static str) {
+        if SCOPES.contains(&name) {
+            self.start.store(so_far(), Ordering::Relaxed);
+        }
+    }
+
+    fn end(&self, name: &'static str) {
+        if SCOPES.contains(&name) {
+            let start = self.start.load(Ordering::Relaxed);
+            self.sum.fetch_add(so_far() - start, Ordering::Relaxed);
+        }
+    }
+}
 
 /// Allocations inside 32 frames of `render`, with cameras, a spatial frame, eight objects and eight
 /// lights that move.
@@ -31,6 +63,8 @@ static ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::I
 /// `busy`: every camera has another exposure and tone curve in every frame, and there is fog.
 /// `mapped`: every other object has a material with maps, of which one is replaced in every frame.
 /// `modes`: the views are drawn in the tier `Low` with four samples, at another scale in every frame.
+/// `shaded`: the sun and the first lights have shadows, and some objects have holes or let light through.
+#[allow(clippy::too_many_arguments)]
 fn allocations(
     objects: u32,
     lights: u32,
@@ -39,6 +73,7 @@ fn allocations(
     busy: bool,
     mapped: bool,
     modes: bool,
+    shaded: bool,
 ) -> usize {
     let background = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
     let executor = Executor::new(&background, AsyncConfig::default()).unwrap();
@@ -88,6 +123,15 @@ fn allocations(
     let other = commands.add_material(MaterialDesc {
         normal_texture: mapped.then_some(map),
         occlusion_texture: mapped.then_some(map),
+        alpha: if shaded {
+            AlphaMode::Blend
+        } else {
+            AlphaMode::Opaque
+        },
+        ..MaterialDesc::default()
+    });
+    let cut = commands.add_material(MaterialDesc {
+        alpha: AlphaMode::Mask { cutoff: 0.5 },
         ..MaterialDesc::default()
     });
     let ship = commands.add_spatial_frame(SpatialFrame::new(DVec3::ZERO, DQuat::IDENTITY));
@@ -100,7 +144,11 @@ fn allocations(
     };
     let ids: Vec<MeshInstanceId> = (0..objects)
         .map(|i| {
-            let material = if i % 2 == 0 { material } else { other };
+            let material = match i % 4 {
+                0 if shaded => cut,
+                0 | 2 => material,
+                _ => other,
+            };
             let mut instance = MeshInstance::new(mesh, material, place(i, 0));
             instance.always_draw = true;
             instance.frame = (i % 3 == 0).then_some(ship);
@@ -113,12 +161,19 @@ fn allocations(
             frame: i.is_multiple_of(3).then_some(ship),
             range: 300.0,
             lumens: 1.0e7,
+            shadows: (shaded && i < 40).then_some(1.0),
             ..PointLight::default()
         })
     };
     let lamps: Vec<_> = (0..lights)
         .map(|i| commands.spawn_light(lamp(i, 0)))
         .collect();
+    if shaded {
+        let _ = commands.spawn_light(Light::Directional(DirectionalLight {
+            shadows: true,
+            ..DirectionalLight::default()
+        }));
+    }
     let camera = |t: u32, i: u8| Camera {
         position: DVec3::new(f64::from(t % 9) * 11.0, 5.0, 0.0),
         rotation: Quat::from_rotation_y((t % 9) as f32 * 0.7 + f32::from(i)),
@@ -157,6 +212,8 @@ fn allocations(
             .with_watchdog(None),
     )
     .unwrap();
+    let own = Arc::new(Own::default());
+    renderer.set_profile_sink(Some(own.clone()));
     let mut input = FrameInput::fixed(0, 1.0 / 60.0);
     let mut report = renderer.render(&pool, &input).unwrap();
     let wanted = QualityMode::new(PbrTier::Low, AntiAliasing::Msaa4);
@@ -169,7 +226,7 @@ fn allocations(
         renderer.render_into(&pool, &input, &mut report).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    let (mut count, mut lit, mut faded) = (0, 0, 0);
+    let (mut count, mut lit, mut faded, mut shadows) = (0, 0, 0, 0);
     for t in 0..80 {
         let mut commands = renderer.commands();
         for (i, id) in (0u8..).zip(cameras) {
@@ -190,6 +247,9 @@ fn allocations(
             let scale = 0.5 + (t % 11) as f32 * 0.05;
             input = input.with_resolution_scale(ResolutionScale::nearest(scale));
         }
+        if t == 48 {
+            own.sum.store(0, Ordering::Relaxed);
+        }
         let region = stats_alloc::Region::new(ALLOCATOR);
         renderer.render_into(&pool, &input, &mut report).unwrap();
         let seen = renderer.frame_data::<VisibleObjects>().unwrap();
@@ -197,6 +257,7 @@ fn allocations(
         let change = region.change();
         assert!(visible > 0 && visible < ids.len(), "{visible} in frame {t}");
         lit += u32::from(report.counters.lights.visible > 0);
+        shadows += report.counters.shadows.drawn;
         faded += u32::from(report.counters.lods.fading > 0);
         if t >= 48 {
             count += change.allocations + change.reallocations;
@@ -204,6 +265,10 @@ fn allocations(
     }
     assert!(!modes || mode(&renderer) == wanted);
     assert!(lit > 20, "{lit}");
+    let own = own.sum.load(Ordering::Relaxed);
+    // A list that still grows once; everything else is of the passes of the graph.
+    assert!(own <= 2, "{own} of {count}");
+    assert_eq!(shadows > 400, shaded, "{shadows}");
     assert_eq!(faded > 10, leveled, "{faded}");
     count
 }
@@ -214,7 +279,11 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
         // Now and then another thread of the process allocates once meanwhile: the smaller of two.
         let [few, many] = [(600, 40), (40_000, 2_000)].map(|(objects, lights)| {
             [0; 2]
-                .map(|_| allocations(objects, lights, workers, leveled, false, false, false))
+                .map(|_| {
+                    allocations(
+                        objects, lights, workers, leveled, false, false, false, false,
+                    )
+                })
                 .into_iter()
                 .min()
                 .unwrap()
@@ -231,7 +300,7 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
     for workers in [1, 4] {
         let [neutral, busy] = [false, true].map(|busy| {
             [0; 2]
-                .map(|_| allocations(600, 40, workers, false, busy, false, false))
+                .map(|_| allocations(600, 40, workers, false, busy, false, false, false))
                 .into_iter()
                 .min()
                 .unwrap()
@@ -242,7 +311,7 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
     for workers in [1, 4] {
         let [few, many] = [(600, 40), (40_000, 2_000)].map(|(objects, lights)| {
             [0; 2]
-                .map(|_| allocations(objects, lights, workers, false, false, true, false))
+                .map(|_| allocations(objects, lights, workers, false, false, true, false, false))
                 .into_iter()
                 .min()
                 .unwrap()
@@ -256,7 +325,7 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
     for workers in [1, 4] {
         let run = |objects, lights, modes| {
             [0; 2]
-                .map(|_| allocations(objects, lights, workers, false, false, false, modes))
+                .map(|_| allocations(objects, lights, workers, false, false, false, modes, false))
                 .into_iter()
                 .min()
                 .unwrap()
@@ -267,5 +336,21 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
             "{workers} workers, modes: {few} allocations with 600 objects ({plain} without), {many} with 8,000"
         );
         assert!(many <= few + 32, "{many} instead of {few}");
+    }
+    // Shadows of many lights, holes and transparent objects, which are sorted.
+    for workers in [1, 4] {
+        let run = |objects, lights| {
+            [0; 2]
+                .map(|_| allocations(objects, lights, workers, false, false, false, false, true))
+                .into_iter()
+                .min()
+                .unwrap()
+        };
+        let (few, many) = (run(600, 40), run(20_000, 1_000));
+        println!(
+            "{workers} workers, shadows: {few} allocations with 600 objects, {many} with 20,000"
+        );
+        // More tiles with something in them: the lists of commands of a frame double up to three times more.
+        assert!(many <= few + 32 * 3, "{many} instead of {few}");
     }
 }

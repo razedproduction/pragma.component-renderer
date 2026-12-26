@@ -32,5 +32,20 @@ ShaderPackage::new(
             ],
             include_bytes!("compiled/sdf.shape-INPUTS_1.spv"),
         ),
+        ShaderPackage::variant(
+            "sdf::shape",
+            &[("SHADOWS", ShaderPackage::flag(true))],
+            &[
+                ("pragma::draw3d", 0xbe02_a517_c0b9_380b),
+                ("pragma::lights", 0x3071_082f_6eb8_7cca),
+                ("pragma::scene3d", 0x7e32_8bc4_d7b1_ffdb),
+                ("pragma::screen", 0xf5b3_8f63_221c_aea6),
+                ("pragma::shading", 0xee18_64fe_2691_6005),
+                ("pragma::shadows", 0xf0d8_566b_7d28_ec6d),
+                ("pragma::view", 0xd0ac_3414_30ba_2847),
+                ("sdf::shape", 0xb7bf_de6e_3a55_5480),
+            ],
+            include_bytes!("compiled/sdf.shape-SHADOWS_1.spv"),
+        ),
     ],
 )

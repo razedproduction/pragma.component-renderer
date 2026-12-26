@@ -123,6 +123,8 @@ struct Pipelines {
     color: [RenderPipeline; 4],
     /// For views with lighting inputs.
     inputs: Option<[RenderPipeline; 4]>,
+    /// For views with shadows.
+    shadows: Option<[RenderPipeline; 4]>,
 }
 
 impl Pipelines {
@@ -133,6 +135,7 @@ impl Pipelines {
             depth: current(self.depth),
             color: self.color.map(current),
             inputs: self.inputs.map(|inputs| inputs.map(current)),
+            shadows: self.shadows.map(|shadows| shadows.map(current)),
         }
     }
 }
@@ -237,6 +240,7 @@ impl SceneGeometry for SdfGeometry {
     const NAME: &'static str = "sdf";
     const DEPTH_NAME: &'static str = "sdf depth";
     const LIGHTING_INPUTS: bool = true;
+    const SHADOWS: bool = true;
 
     fn init(
         &mut self,
@@ -267,6 +271,7 @@ impl SceneGeometry for SdfGeometry {
             depth: pipeline(cx, &groups, &[], plain, "fs_depth")?,
             color: colors(cx, &groups, &[], plain)?,
             inputs: None,
+            shadows: None,
         };
         cx.release_shader_module(plain)?;
         // A device with few textures for a shader has no such layout.
@@ -275,6 +280,13 @@ impl SceneGeometry for SdfGeometry {
             let module = cx.shader_module_with("sdf::shape", &defs)?;
             let groups = [layouts.view, scene, own, layouts.objects];
             pipelines.inputs = Some(colors(cx, &groups, &defs, module)?);
+            cx.release_shader_module(module)?;
+        }
+        if let Some(scene) = layouts.scene_with_shadows {
+            let defs = [("SHADOWS", ShaderDef::Bool(true))];
+            let module = cx.shader_module_with("sdf::shape", &defs)?;
+            let groups = [layouts.view, scene, own, layouts.objects];
+            pipelines.shadows = Some(colors(cx, &groups, &defs, module)?);
             cx.release_shader_module(module)?;
         }
         self.pipelines = Some(pipelines);
@@ -403,8 +415,9 @@ impl SceneGeometry for SdfGeometry {
         let pipeline = match pass.kind() {
             GeometryPassKind::Depth => pipelines.depth,
             GeometryPassKind::Color => {
-                let [plain, ids, lights, lights_ids] = match pipelines.inputs {
-                    Some(inputs) if pass.lighting_inputs() => inputs,
+                let [plain, ids, lights, lights_ids] = match (pipelines.shadows, pipelines.inputs) {
+                    (Some(shadows), _) if pass.shadows() => shadows,
+                    (_, Some(inputs)) if pass.lighting_inputs() => inputs,
                     _ => pipelines.color,
                 };
                 match (pass.object_ids(), pass.view().lights() != 0) {

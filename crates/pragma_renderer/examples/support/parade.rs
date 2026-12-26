@@ -9,9 +9,7 @@ use crate::{Setup, models};
 use pragma_renderer::core::{
     FrameInput, LargeTransform, LinearRgba, MaterialDesc, MeshData, RenderTarget,
 };
-use pragma_renderer::d3::{
-    Background, Camera, DirectionalLight, Light, MeshInstance, Scene3dCommands,
-};
+use pragma_renderer::d3::{Background, Camera, Light, MeshInstance, Scene3dCommands};
 use pragma_renderer::pragma_math::{DVec3, Quat, Vec2, Vec3};
 
 type Res<T> = Result<T, Box<dyn Error>>;
@@ -46,7 +44,11 @@ pub fn measure(setup: &Setup) -> Res<()> {
         .collect();
     let ground = commands.add_mesh(MeshData::plane(Vec2::splat(2_000.0))?);
     let earth = commands.add_material(MaterialDesc::lit(LinearRgba::rgb(0.3, 0.28, 0.22)));
-    let _ = commands.spawn_mesh(MeshInstance::new(ground, earth, LargeTransform::IDENTITY));
+    let _ = commands.spawn_mesh(setup.still(MeshInstance::new(
+        ground,
+        earth,
+        LargeTransform::IDENTITY,
+    )));
     for i in 0..setup.objects.unwrap_or(6_000) {
         let (row, column) = (i / COLUMNS, i % COLUMNS);
         // A row is as wide as the view there, so that most of them are in it.
@@ -61,9 +63,9 @@ pub fn measure(setup: &Setup) -> Res<()> {
         );
         let material = materials.get(i as usize / 3 % 6).ok_or("no material")?;
         let object = MeshInstance::new(model.0, *material, place).with_object(u64::from(i) + 1);
-        let _ = commands.spawn_mesh(object);
+        let _ = commands.spawn_mesh(setup.still(object));
     }
-    let _ = commands.spawn_light(Light::Directional(DirectionalLight::default()));
+    let _ = commands.spawn_light(Light::Directional(setup.sun()));
     let camera = |frame: u64| Camera {
         position: DVec3::new(0.0, 6.0, 8.0 - frame as f64 * 0.1),
         rotation: Quat::from_rotation_x(-0.12),
