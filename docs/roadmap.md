@@ -2874,7 +2874,7 @@ transparent and alpha-tested materials, color temperature, the color chart and t
 - [x] With default settings the pictures and picks of M3g, byte for byte, on lavapipe, in the same time
 - [x] Migration notes, guide for extensions, architecture
 - [x] The CI workflow has run on this change
-- [ ] Acceptance on the GTX 650 under Windows: pictures, times, how the modes look, validation. Done but for `Low` and the upscaler, which changed after it and are to be measured again
+- [x] Acceptance on the GTX 650 under Windows: pictures, times, how the modes look, validation. The second run has `Low` and the upscaler as they are now
 
 #### M3h implementation review — 2026-12-26
 
@@ -2977,7 +2977,7 @@ record and the trigger changed. The pictures and picks of the default settings, 
 and the one for arrays with the old upscaler, the old debug view and the old example.
 
 **Gaps.**
-- No real GPU in the container. What `Low` and the upscaler cost on the GTX 650 as they are now is not known: the numbers below are from versions that are close to them. The early way out of the upscaler (#137) was never measured on a GPU.
+- No real GPU in the container. The second run on the GTX 650 (below) measured `Low` and the upscaler as they are now.
 - `Low` and `Medium` look different among lamps where surfaces are seen flat (above).
 - `samples/toon_material` calls nothing that is cheaper in `Low`: its variants for that tier show how it is done and save nothing.
 - A scale only pays where the scene's pixels cost more than the upscaler: in `lamps` on the GTX 650 half the resolution with edges took 6.02 ms, against 4.95 at full size; with the filter 3.55.
@@ -3032,7 +3032,28 @@ Modes, `GPU passes`, ms. The rows in italics are experiments of the coordinator 
 | *Scale 0.5, edges, loops unrolled* | 10.76 | 6.02 | |
 | *Scale 0.5, edges and sharpening, loops unrolled* | 11.86 | 7.11 | |
 
-- [ ] Second run: `Low` and the upscaler as they are after #136 and #137. `Low` must be faster than the default in all three scenes, and `0.5 edges` faster than the default in `relief`.
+- [x] Second run: `Low` and the upscaler as they are after #136 and #137. `Low` must be faster than the default in all three scenes, and `0.5 edges` faster than the default in `relief`.
+
+Second run, on `0bc03dc`, the same machine, 2026-12-26, done by the coordinator. **Accepted.**
+
+- Pictures against M3g: 480 files, 0 differ, 0 picks lost.
+- Synchronization validation: no message. Tests: 392 passed, 0 failed, 7 ignored; samples 24 passed.
+- `still` with default settings: 2.02 ms, against 2.00 in M3g.
+
+`GPU passes`, medians in ms, the same in two runs:
+
+| | `relief` | `lamps` | `statues` |
+|---|---:|---:|---:|
+| Default | 20.5 | 4.94 | 18.2 |
+| `Low` | 18.9 | 4.57 | 16.8 |
+| `Low`, 4 samples | 23.2 | 6.22 | 19.0 |
+| Scale 0.75, edges and sharpening | 18.3 | 6.51 | 15.5 |
+| Scale 0.5, edges and sharpening | 12.4 | 5.32 | 11.2 |
+| Scale 0.5, edges | 11.3 | 4.22 | 10.1 |
+| Scale 0.5, filter | 8.3 | 3.55 | 9.6 |
+| `Low`, scale 0.5, edges and sharpening | 11.9 | 5.16 | 10.9 |
+
+The early way out of the upscaler (#137) helps `lamps`, 4.22 ms against 6.02 with unrolled loops alone, and costs `relief` a little, 11.3 against 10.8. The question about the presets of #34 went to the owner; they are built in M5.
 
 For the second run the first block, with `end` alone if `base` is still there, the third and the fifth are enough; the second is to be sure that default settings did not change.
 
