@@ -35,8 +35,16 @@ pub struct Stage {
 
 impl Stage {
     pub fn with(adapter: &Adapter, workers: usize, features: Vec<Box<dyn RenderFeature>>) -> Self {
-        let mut renderer =
-            Renderer::new(adapter, &RendererDescriptor::default(), features).unwrap();
+        Self::described(adapter, &RendererDescriptor::default(), workers, features)
+    }
+
+    pub fn described(
+        adapter: &Adapter,
+        desc: &RendererDescriptor<'_>,
+        workers: usize,
+        features: Vec<Box<dyn RenderFeature>>,
+    ) -> Self {
+        let mut renderer = Renderer::new(adapter, desc, features).unwrap();
         let surface = renderer
             .add_offscreen_surface(&SurfaceDesc {
                 width: SIDE,

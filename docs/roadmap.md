@@ -3544,7 +3544,7 @@ For extensions: `ResidentBuffer::parts`, `PrepareContext::places`, `PrepareConte
 |---|---|
 | `pass_images` against `1ddc311` at 960 by 540, picks included | 278 files, 0 differ |
 | Expected pictures | 6 more, 152 in all; the 146 of before unchanged |
-| Tests, release, all features, GPU required | 488 passed, 0 failed, 7 ignored |
+| Tests, release, all features, GPU required | 489 passed, 0 failed, 7 ignored |
 | All pictures under synchronization validation; the test `kinds`; `window --frames 120` with two lost devices | no message |
 | The new scenes with the least limits a device may have, on 1 worker | the same pictures |
 | Allocations of a frame with a map, texts and shapes that change, and 500 or 40,000 moving sprites | 928 each, on 1 and on 4 workers |

@@ -19,7 +19,8 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
 use pragma_renderer::core::{
-    FrameReport, ImageData, ImageFormat, LinearRgba, RenderFeature, SceneCommands,
+    DeviceRequirements, FrameReport, ImageData, ImageFormat, LinearRgba, RenderFeature,
+    RenderWarning, RendererDescriptor, SceneCommands,
 };
 use pragma_renderer::d2::{
     Borders, Camera2d, CameraSize, Drawable, Glyph, GlyphAtlas, Layer, LayerDesc, LayerSpace,
@@ -898,6 +899,52 @@ fn distances_are_sharp() {
             // A shadow is not the text.
             assert_eq!(stage.picks(&[(32, 32), (48, 48), (60, 4)]), [9, 0, 0]);
         }
+    }
+}
+
+/// A map that no buffer of the device can hold is left out, and everything else is drawn.
+#[test]
+fn a_map_that_is_too_large_is_left_out() {
+    for adapter in adapters() {
+        let mut limits = DeviceRequirements::minimum().limits;
+        limits.max_buffer_size = 16 << 20;
+        limits.max_storage_buffer_binding_size = 1 << 20;
+        let desc = RendererDescriptor {
+            required_limits: Some(limits),
+            ..RendererDescriptor::default()
+        };
+        let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene2d::new().unwrap())];
+        let mut stage = Stage::described(&adapter, &desc, 1, features);
+        let camera = dark(stage.camera());
+        let map = |side: u32, texture| {
+            let tiles = Tiles::new(side, side, vec![Tile::new(0); (side * side) as usize]).unwrap();
+            TileMap::new(texture, TileSet::new((8, 8), 1), tiles, Vec2::ONE)
+        };
+        let id = stage.apply(|c| {
+            let _ = c.spawn_camera_2d(camera);
+            for one in one_of_each(c) {
+                let _ = c.spawn_sprite(one);
+            }
+            let texture = c.add_texture(image(8, 8, |_, _| [255; 4]));
+            c.spawn_sprite(map(1024, texture))
+        });
+        let report = stage.any_frame();
+        assert_eq!(report.counters.sprites, 5);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| matches!(w, RenderWarning::ContentSkipped { count: 1, .. })),
+            "{:?}",
+            report.warnings
+        );
+        // It is not in the way of the frames after that, nor of one that fits in its place.
+        assert_eq!(stage.any_frame().counters.sprites, 5);
+        stage.apply(|c| {
+            let texture = c.add_texture(image(8, 8, |_, _| [255; 4]));
+            c.update_sprite(id, map(64, texture));
+        });
+        assert_eq!(stage.any_frame().counters.sprites, 6);
     }
 }
 
