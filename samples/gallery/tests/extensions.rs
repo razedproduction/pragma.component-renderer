@@ -291,7 +291,14 @@ fn frames_with_extensions_repeat() {
             for (workers, wait, lose) in runs {
                 for (t, (a, b)) in expected.iter().zip(run(workers, wait, lose)).enumerate() {
                     assert_eq!(a.0, b.0, "{workers} {wait} {lose} {t}");
-                    assert!(b.1.is_none() || a.1 == b.1, "{workers} {wait} {lose} {t}");
+                    let (Some(a), Some(b)) = (&a.1, &b.1) else {
+                        continue;
+                    };
+                    // On another device shadow maps have other places in the atlas, and texture
+                    // coordinates are rounded differently there.
+                    let most = u8::from(shadows && lose);
+                    let same = a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= most);
+                    assert!(same, "{workers} {wait} {lose} {t}");
                 }
             }
         }
