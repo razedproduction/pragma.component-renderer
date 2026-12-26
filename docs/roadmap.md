@@ -2862,8 +2862,8 @@ GTX 650, Windows, 1920 by 1080; run and reported by the coordinator. **Pictures*
 Eighth part of M3: tiers of the shading, several samples for each pixel, and a scene with fewer pixels than the picture. All of it is off by default. TAA, TSR, FXAA, shadows,
 transparent and alpha-tested materials, color temperature, the color chart and the light reference are not in it.
 
-- [x] The design with the rejected alternatives, committed before the code (DECISIONS #128 to #132; #133 to #135 for what building it showed)
-- [x] `PbrTier::Low` beside `Medium`, for each view with a renderer default, with harmonics of the sky as ambient light; `Medium` is the picture of before (#128, #135)
+- [x] The design with the rejected alternatives, committed before the code (DECISIONS #128 to #132; #133 to #137 for what building and measuring it showed)
+- [x] `PbrTier::Low` beside `Medium`, for each view with a renderer default; `Medium` is the picture of before (#128). The harmonics of the sky as ambient light were built, measured and taken out again: they made `Low` slower than `Medium` (#136)
 - [x] A switch stops no frame and leaves nothing out; pipelines only for what is drawn; `prepare` for loading screens (#129)
 - [x] Multisampling 4x for the 3D passes; edges against lamps are smooth after the tone curve; depth, ids, lighting inputs, fog and HDR stay right (#130, #133, #134)
 - [ ] 2x: `pragma_rhi` has no two samples. `Msaa2` becomes off and says so
@@ -2874,7 +2874,7 @@ transparent and alpha-tested materials, color temperature, the color chart and t
 - [x] With default settings the pictures and picks of M3g, byte for byte, on lavapipe, in the same time
 - [x] Migration notes, guide for extensions, architecture
 - [x] The CI workflow has run on this change
-- [ ] Acceptance on the GTX 650 under Windows: pictures, times, how the modes look, validation
+- [ ] Acceptance on the GTX 650 under Windows: pictures, times, how the modes look, validation. Done but for `Low` and the upscaler, which changed after it and are to be measured again
 
 #### M3h implementation review — 2026-12-26
 
@@ -2887,6 +2887,7 @@ Range `e0b8dcf..` the commit with this record, on `codex/renderer-m3h-quality-ti
 | Tiers, samples, internal resolution | `3d5f6ae` | #128 to #133 |
 | Upscaler, tests | `46e00aa` | #131, #134 |
 | Pictures, extensions, measuring, two errors | `aa32940`, `2009396`, `0443322`, `83295b9` | #135 |
+| `Low` and the upscaler after the first run on the GTX 650 | the commits after `7516d9d` | #136, #137 |
 
 **API impact.** `CHANGELOG.md` has the notes. In short: `Camera` has `tier`, `anti_aliasing` and `resolution`, `TextureDesc` has `samples`; shader packages of extensions are built again; `SCENE_DATA_VERSION` is 3, so stored SPIR-V of material types is
 compiled again; recordings have version 2 and those of version 1 can be read. The consumers were not built against this branch.
@@ -2910,7 +2911,7 @@ CPU `render()` on Null, in turns, 69 runs of each, medians in ms:
 `GPU passes` on lavapipe, in turns, 1280 by 720, medians in ms: `still` 27.4 and 27.7 (17 runs), then 29.1 and 27.9 (6 runs); `panels` 87.6 and 87.3 (6); `lamps` 65.2 and 64.8 (4); `relief` 124.4 and 123.4 (4). The first 4 runs of `still` gave 28.5 and 31.8; the longer
 series did not confirm that. The runs differ by up to 20%, so a cost below a few percent cannot be excluded: each pixel has one more condition on a uniform.
 
-**What the modes cost.** `GPU passes` on lavapipe, 1920 by 1080, medians of 3 runs, ms:
+**What the modes cost** before #136 and #137. `GPU passes` on lavapipe, 1920 by 1080, medians of 3 runs, ms:
 
 | | `lamps` | `relief` |
 |---|---:|---:|
@@ -2924,7 +2925,17 @@ series did not confirm that. The runs differ by up to 20%, so a cost below a few
 | 4 samples, scale 0.5 | 162.6 | 213.0 |
 
 **These say little about a GPU.** lavapipe pays for a full-screen pass over half floats like for a simple lit surface: of the 114 ms of `lamps` at half the resolution the upscaler takes about 20 more than the plain filter (94 against 73 ms), and the sharpening 20 more again. So a smaller scene only wins here
-where pixels are expensive, and `Low` wins 2 to 6%. A GPU has units for the samples, and rates of its own for all of it: the commands below measure that, and only then can presets be chosen.
+where pixels are expensive, and `Low` wins 2 to 6%. A GPU has units for the samples, and rates of its own for all of it. The GTX 650 showed how little: there this `Low` was slower than `Medium`, and the upscaler took 31 ms (below).
+
+**After #136 and #137**, the same, in turns:
+
+| | `lamps` | `relief` | `statues` |
+|---|---:|---:|---:|
+| `Medium` | 87.4 | 219.2 | 275.7 |
+| `Low` | 82.7 | 195.5 | 254.7 |
+| Scale 0.5, filter | 75.5 | 104.6 | |
+| Scale 0.5, edges | 79.6 | 126.0 | |
+| Scale 0.5, edges and sharpening | 99.9 | 146.5 | |
 
 CPU: with a picture of 32 by 18 pixels a mode adds about 0.02 ms to `render()`. At 1280 by 720 Null takes 1.2 ms more with four samples, because it copies the texels of a resolve on the CPU; no real device does.
 
@@ -2932,10 +2943,24 @@ CPU: with a picture of 32 by 18 pixels a mode adds about 0.02 ms to `render()`. 
 does not `prepare` makes only those of the meshes that it shows. A material type has up to 8 shader variants instead of 4, and only if it brings those for `Low`.
 
 **How it looks.** `pass_images --only quality` draws the teapots and Suzannes in 7 modes by day with outlines and picks, among lamps, and with maps: 21 scenes. Looked at in 1920 by 1080: with four samples the lamp and the highlights in front of dark metal have smooth edges, without a white rim; at half
-the resolution there are no rings, and thin bright lines break into steps. **`Low` is no exact copy of `Medium`: rough metal by day is visibly brighter**, because `Low` mirrors the horizon and `Medium` has no light from there. By night they look alike. The upscaler is nearer to the native picture than the filter:
+the resolution there are no rings, and thin bright lines break into steps. The upscaler is nearer to the native picture than the filter:
 the mean difference at half the resolution is 0.24 instead of 0.35 steps of 255 in the test's scene.
 
-**Tests.** `quality.rs` in the facade: 18 on lavapipe and on Null, 20 s. In the samples: all extensions in every mode and at half the resolution, and allocations with a run-time type in another mode. In the 3D crate: allocations of the modes with a new scale in every frame do not depend on the size of the scene (262 a frame, for its passes).
+**`Low` against `Medium`** after #136, 1920 by 1080, both with four samples, differences in steps of 255:
+
+| | Mean | Largest | Pixels that differ by more than 8 | Mean before |
+|---|---:|---:|---:|---:|
+| By day | 0.70 | 42 | 0.8% | 6.20 |
+| With maps | 0.79 | 52 | 1.3% | 6.42 |
+| Among lamps | 1.56 | 196 | 5.6% | 0.97 |
+
+By day and with maps they look alike; metal is no longer brighter. **Among lamps the difference is seen**: where light and eye are both flat on a surface, `Low` loses most of its glow. The lid of the dark metal teapot under a lamp is black instead of brown, the reflections along its rim are gone or weak,
+and its sides fall off to black sooner. Nearly all differences there are darker. Highlights that are seen from the front keep their place and size and are a little brighter, by 1.2 to 1.9 times before the tone curve, more on rough surfaces. By the formulas, with the light mirrored to the eye at 60 and 75 degrees from the normal and a roughness of 0.5, metal
+mirrors 47 and 18% of what it does in `Medium`, other surfaces 27 and 3%. Without lights both tiers are equal byte for byte.
+
+**The upscaler** against that of before: at most 7 steps, 0.004 to 0.015 on average, and as near to the native pictures as it was (2.806 instead of 2.805 by day at 0.5).
+
+**Tests.** `quality.rs` in the facade: 19 on lavapipe and on Null, 20 s. In the samples: all extensions in every mode and at half the resolution, and allocations with a run-time type in another mode. In the 3D crate: allocations of the modes with a new scale in every frame do not depend on the size of the scene (262 a frame, for its passes).
 The 21 scenes are equal byte for byte with a depth prepass, without one, and with the least limits on one worker.
 
 **Errors that these found, all in this part:** a view with a prepass, four samples and maps failed the frame (found by `frame_budget`; `a_depth_prepass_changes_no_mode` holds it); a type that came at run time had its program copied in every frame, two allocations (found by the samples' test); a lamp against a background
@@ -2948,7 +2973,11 @@ that is shown as given had white edges (#134); two passes with one name in views
 [run 51874604100](https://github.com/razedproduction/pragma.component-renderer/actions/runs/51874604100) on `cc2d5a1`; after it only this record and the trigger of the workflow changed. Its longest job takes 9:39 minutes instead of 7:53, for the new scenes under validation.
 
 **Gaps.**
-- No real GPU in the container: what each mode costs, and whether NVIDIA's compiler holds up a frame, is not known.
+- No real GPU in the container. What `Low` and the upscaler cost on the GTX 650 as they are now is not known: the numbers below are from versions that are close to them. The early way out of the upscaler (#137) was never measured on a GPU.
+- `Low` and `Medium` look different among lamps where surfaces are seen flat (above).
+- `samples/toon_material` calls nothing that is cheaper in `Low`: its variants for that tier show how it is done and save nothing.
+- A scale only pays where the scene's pixels cost more than the upscaler: in `lamps` on the GTX 650 half the resolution with edges took 6.02 ms, against 4.95 at full size; with the filter 3.55.
+- `render()` takes 0.02 to 0.03 ms more on the GTX 650 with default settings, for which no cause was found. For the same frames of `still` on Null the renderer runs as many instructions as in M3g (135.9 million without the submission, against 136.1; 0.03% more with it), and on lavapipe `render()` takes the same time (medians of 5 runs: `still` 0.117 against 0.123 ms, `crowd` 0.682 against 0.690).
 - `pragma_rhi` 2.0.0 does not let a shader read samples on a device (#133), so depth has a pass of its own over the geometry when lines, outlines or lighting inputs read it, and an id at an edge is that of one sample that Vulkan does not name. **Smallest additions:** `multisampled: true` for sampled 2D textures in the native backend and its shader check;
   `sample_count: 2`; a query for the sample counts of a format.
 - Scene geometry that does not say `MULTISAMPLED` has no smooth edges; `samples/sdf_geometry` is one.
@@ -2960,12 +2989,50 @@ that is shown as given had white edges (#134); two passes with one name in views
 
 **Questions for the owner.** The conservative answer was taken for each.
 - #19 wants height-correlated visibility and the roadmap harmonics for `Medium`, but default pictures had to stay as they are. Should `Medium` get both? Proposal: yes, in one step together with environments from images (M5), when its pictures change anyway.
-- Should `Medium` know the color of the horizon now? It would bring `Low` and `Medium` closer together, and metal by day would look less black. Proposal: yes, as a small change of its own with new pictures.
+- Should `Medium` know the color of the horizon now? Metal by day would look less black. It is no longer a difference between the tiers, and it costs: harmonics were a part of what made `Low` slow on the GTX 650. Proposal: together with the question before, in M5.
 - Should `Msaa2` stay in the enum though it is off today? Proposal: yes, saved settings then need no change once the RHI has it.
 - Should the three additions to `pragma_rhi` be made? Proposal: yes; the first is worth the most.
-- Which modes should `Low` to `Ultra` of #34 stand for? Proposal: decide after the times of the GTX 650. If the upscaler costs too much there, `UpscaleSettings::sharpness` 0 leaves out a pass, and without the feature the filter does it.
+- Which modes should `Low` to `Ultra` of #34 stand for? Proposal, from the times below: `Low` is `PbrTier::Low` without multisampling and with a dynamic resolution of 0.5 to 1, so that only a scene that is late is scaled, and upscaling with sharpness 0, which saves 1.1 ms. `Medium` is the default of today. `High` adds four samples, for 1.7 to 4.6 ms on the GTX 650.
+  `Ultra` is the same until M5 has more to give. A fixed scale is in none of them. To be confirmed by the second run.
 
-#### M3h acceptance on the GTX 650: commands
+#### M3h acceptance on the GTX 650
+
+First run, on `7516d9d`, Windows, 1920 by 1080, 2026-12-26, done by the coordinator. **Correct everywhere; two modes were slower than what they replace.**
+
+- Pictures against M3g: 480 files, 0 differ, 0 picks lost.
+- Synchronization validation: no message, for `pass_images --only quality` and `quality.rs`. Tests: 391 passed, 0 failed, 7 ignored; samples 24 passed.
+- Three more modes, 112 pipelines: ready after 87 to 90 ms, longest frame 11.8 ms. The renderer is created in 193 to 195 ms.
+
+Default settings, 3 runs, medians in ms, M3g and M3h:
+
+| | `GPU passes` | | CPU `render()` | |
+|---|---:|---:|---:|---:|
+| `still` | 2.00 | 2.02 | 0.233 | 0.253 |
+| `crowd` | 1.98 | 2.00 | 1.667 | 1.673 |
+| `lamps` | 4.89 | 4.95 | 0.565 | 0.585 |
+| `statues` | 18.04 | 18.18 | 0.589 | 0.620 |
+
+Modes, `GPU passes`, ms. The rows in italics are experiments of the coordinator between the two versions:
+
+| | `relief` | `lamps` | `statues` |
+|---|---:|---:|---:|
+| Default | 20.5 | 4.95 | 18.2 |
+| 4 samples | 25.1 | 6.64 | 20.4 |
+| `Low` of #128 | 20.91 | 5.12 | 18.76 |
+| *`Low` with the ambient light of `Medium` and the light of #128* | 20.49 | 4.89 | 17.96 |
+| *`Low` with the ambient light of `Medium` and the highlight of #136* | 18.92 | 4.58 | 16.83 |
+| *`Low` with the ambient light of `Medium` and no highlight* | 16.99 | 4.22 | 15.15 |
+| Scale 0.5, filter | 8.33 | 3.55 | 9.64 |
+| Scale 0.5, edges | 39.8 | | |
+| Scale 0.5, edges and sharpening | 41.9 | | |
+| *Scale 0.5, edges, loops unrolled* | 10.76 | 6.02 | |
+| *Scale 0.5, edges and sharpening, loops unrolled* | 11.86 | 7.11 | |
+
+- [ ] Second run: `Low` and the upscaler as they are after #136 and #137. `Low` must be faster than the default in all three scenes, and `0.5 edges` faster than the default in `relief`.
+
+For the second run the first block, with `end` alone if `base` is still there, the third and the fifth are enough; the second is to be sure that default settings did not change.
+
+##### Commands
 
 PowerShell, from the root of a clean clone. Apart from the builds, about five to eight minutes; that is an estimate. The commands were not run on Windows. Close other programs that draw.
 
