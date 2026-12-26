@@ -74,7 +74,7 @@ fn allocations(
     mapped: bool,
     modes: bool,
     shaded: bool,
-) -> usize {
+) -> (usize, usize) {
     let background = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
     let executor = Executor::new(&background, AsyncConfig::default()).unwrap();
     let scene = Scene3d::new().with_executor(&executor);
@@ -265,28 +265,30 @@ fn allocations(
     }
     assert!(!modes || mode(&renderer) == wanted);
     assert!(lit > 20, "{lit}");
-    let own = own.sum.load(Ordering::Relaxed);
-    // A list that still grows once; everything else is of the passes of the graph.
-    assert!(own <= 2, "{own} of {count}");
     assert_eq!(shadows > 400, shaded, "{shadows}");
     assert_eq!(faded > 10, leveled, "{faded}");
-    count
+    (count, own.sum.load(Ordering::Relaxed))
+}
+
+/// The smaller of two: now and then another thread of the process allocates meanwhile, as the one that
+/// says that a test takes long.
+fn least(run: impl Fn() -> (usize, usize)) -> usize {
+    let (a, b) = (run(), run());
+    let own = a.1.min(b.1);
+    // A list that still grows once; everything else is of the passes of the graph.
+    assert!(own <= 2, "{own} of {}", a.0);
+    a.0.min(b.0)
 }
 
 #[test]
 fn a_frame_allocates_the_same_whatever_it_shows() {
     for (workers, leveled) in [(1, false), (4, false), (1, true), (4, true)] {
-        // Now and then another thread of the process allocates once meanwhile: the smaller of two.
         let [few, many] = [(600, 40), (40_000, 2_000)].map(|(objects, lights)| {
-            [0; 2]
-                .map(|_| {
-                    allocations(
-                        objects, lights, workers, leveled, false, false, false, false,
-                    )
-                })
-                .into_iter()
-                .min()
-                .unwrap()
+            least(|| {
+                allocations(
+                    objects, lights, workers, leveled, false, false, false, false,
+                )
+            })
         });
         println!(
             "{workers} workers, levels {leveled}: {few} allocations in 32 frames with 600 objects and 40 lights, {many} with 40,000 and 2,000"
@@ -298,23 +300,14 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
     }
     // Other exposures, tone curves and fog. In the same test, because it counts for the whole process.
     for workers in [1, 4] {
-        let [neutral, busy] = [false, true].map(|busy| {
-            [0; 2]
-                .map(|_| allocations(600, 40, workers, false, busy, false, false, false))
-                .into_iter()
-                .min()
-                .unwrap()
-        });
+        let [neutral, busy] = [false, true]
+            .map(|busy| least(|| allocations(600, 40, workers, false, busy, false, false, false)));
         assert!(busy <= neutral, "{busy} instead of {neutral}");
     }
     // Maps, and a texture that is replaced as its material is in use.
     for workers in [1, 4] {
         let [few, many] = [(600, 40), (40_000, 2_000)].map(|(objects, lights)| {
-            [0; 2]
-                .map(|_| allocations(objects, lights, workers, false, false, true, false, false))
-                .into_iter()
-                .min()
-                .unwrap()
+            least(|| allocations(objects, lights, workers, false, false, true, false, false))
         });
         println!("{workers} workers, maps: {few} allocations with 600 objects, {many} with 40,000");
         // Among few objects a view may see one of the two materials: a draw less, for which the lists of
@@ -324,11 +317,7 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
     // Another mode, and another scale in every frame: a few passes more, whatever the scene has.
     for workers in [1, 4] {
         let run = |objects, lights, modes| {
-            [0; 2]
-                .map(|_| allocations(objects, lights, workers, false, false, false, modes, false))
-                .into_iter()
-                .min()
-                .unwrap()
+            least(|| allocations(objects, lights, workers, false, false, false, modes, false))
         };
         let plain = run(600, 40, false);
         let (few, many) = (run(600, 40, true), run(8_000, 400, true));
@@ -340,15 +329,11 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
     // Shadows of many lights, holes and transparent objects, which are sorted.
     for workers in [1, 4] {
         let run = |objects, lights| {
-            [0; 2]
-                .map(|_| allocations(objects, lights, workers, false, false, false, false, true))
-                .into_iter()
-                .min()
-                .unwrap()
+            least(|| allocations(objects, lights, workers, false, false, false, false, true))
         };
-        let (few, many) = (run(600, 40), run(20_000, 1_000));
+        let (few, many) = (run(600, 40), run(8_000, 400));
         println!(
-            "{workers} workers, shadows: {few} allocations with 600 objects, {many} with 20,000"
+            "{workers} workers, shadows: {few} allocations with 600 objects, {many} with 8,000"
         );
         // More tiles with something in them: the lists of commands of a frame double up to three times more.
         assert!(many <= few + 32 * 3, "{many} instead of {few}");

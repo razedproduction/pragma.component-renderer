@@ -259,6 +259,11 @@ fn frames_with_extensions_repeat() {
                 let pool = pool(workers).unwrap();
                 let mut gallery = gallery(&adapter, content);
                 more_views(&mut gallery);
+                if shadows {
+                    // Shadow maps get their places by what matters, but those that have one keep it. On
+                    // another device all of them are given out again: here from the start, for all runs.
+                    gallery.lose_device(&adapter, &pool).unwrap();
+                }
                 let mut frames = Vec::new();
                 // The frames until everything is compiled are not the same number each time.
                 gallery.picture(&pool, 4).unwrap();
@@ -291,14 +296,7 @@ fn frames_with_extensions_repeat() {
             for (workers, wait, lose) in runs {
                 for (t, (a, b)) in expected.iter().zip(run(workers, wait, lose)).enumerate() {
                     assert_eq!(a.0, b.0, "{workers} {wait} {lose} {t}");
-                    let (Some(a), Some(b)) = (&a.1, &b.1) else {
-                        continue;
-                    };
-                    // On another device shadow maps have other places in the atlas, and texture
-                    // coordinates are rounded differently there.
-                    let most = u8::from(shadows && lose);
-                    let same = a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= most);
-                    assert!(same, "{workers} {wait} {lose} {t}");
+                    assert!(b.1.is_none() || a.1 == b.1, "{workers} {wait} {lose} {t}");
                 }
             }
         }
