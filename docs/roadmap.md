@@ -4115,7 +4115,7 @@ earlier; the milestone stays open until its remaining items land.
 
 ## Decided, not yet broken down
 
-Decisions of the owner from 2026-12-23 to 2026-12-25. *What* is decided; the notes on *how* and *when* are
+Decisions of the owner from 2026-12-23 to 2026-12-26. *What* is decided; the notes on *how* and *when* are
 proposals, and each gets its own design and DECISIONS entry when its work starts. All of it is optional
 and costs a program that does not use it nothing.
 
@@ -4124,6 +4124,7 @@ and costs a program that does not use it nothing.
 | Water | in the base; Physis simulates, the renderer draws; Physis owns the buffers and the renderer reads them on the GPU without readback | crate `pragma_renderer_water`, height field in M6, particle surfaces later; works without Physis |
 | Grass and vegetation | in the base | crate `pragma_renderer_vegetation`: trees in M5, grass in M6; bends in a wind input |
 | Terrain | in the base, two kinds to choose from: simple (height map) and SDF (caves, digging) | crate `pragma_renderer_terrain` in M5 after shadows; the SDF kind is a feature |
+| Shadows of terrain far away | mountains shade valleys beyond the cascades of the sun (2026-12-26) | with the terrain crate: a ray to the sun through the height map, kept in a small texture around the camera that is renewed in parts when sun or ground changed; a soft change from the cascades to it. Up close terrain casts and receives shadows in the cascades like everything else. The SDF kind uses a coarse height map there |
 | SDF | supported by the renderer in general | one brick format shared with Physis; fields of meshes and simple shapes; 2D shapes |
 | Clouds, driven by weather | in the base | crate `pragma_renderer_clouds` in M6: a flat layer for weak GPUs, volumetric above |
 | Baked light probes | optional, after M5 | a grid of spherical harmonics baked by a tool; the one exception to "no offline baking" (DECISIONS #39) |
