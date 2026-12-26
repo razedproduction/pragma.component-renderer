@@ -2,8 +2,7 @@ name: CI
 
 on:
   push:
-    # The second is there while M4a is made; its last commit takes it out.
-    branches: [main, codex/renderer-m4a-2d]
+    branches: [main]
   pull_request:
 
 # A new push to a pull request ends the run of the one before. Runs of main always finish.
@@ -300,10 +299,11 @@ jobs:
       # Everything that the keys do: resize, minimize, a lost device, each mode. Here the driver has no layer.
       - name: run on Windows
         if: runner.os == 'Windows'
-        run: |
-          target/release/window.exe --frames 120 --size 640x360
-          # A time that a driver on the CPU cannot make: the dynamic scale has to go down and rest.
-          target/release/window.exe --frames 60 --size 640x360 --target-ms 3
+        run: target/release/window.exe --frames 120 --size 640x360
+      # A time that a driver on the CPU cannot make: the dynamic scale has to go down and rest.
+      - name: run on Windows with a target time
+        if: runner.os == 'Windows'
+        run: target/release/window.exe --frames 60 --size 640x360 --target-ms 3
       - name: run on a virtual display
         if: runner.os == 'Linux'
         run: |
