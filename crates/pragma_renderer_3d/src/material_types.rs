@@ -473,14 +473,15 @@ impl Version {
         self.resolve_with(used, with_inputs, mode, self.program.two_sided)
     }
 
-    /// The same for a version of the built-in shading, which has the prepass with several samples.
+    /// The same for a version of the built-in shading, with a prepass of its own or without.
     pub(crate) fn resolve_built_in(
         &self,
         used: &Used,
         with_inputs: bool,
         mode: Mode,
+        own_depth: bool,
     ) -> TypePipelines {
-        self.resolve_with(used, with_inputs, mode, mode.samples() != 1)
+        self.resolve_with(used, with_inputs, mode, own_depth)
     }
 
     fn resolve_with(

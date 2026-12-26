@@ -6,12 +6,14 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{
-    Criticality, FrameInput, GpuMesh, InitContext, OBJECT_ID_FORMAT, PipelineKey, PrepareContext,
-    RenderError, RenderFeature, RenderGraphBuilder, Renderer, RendererDescriptor,
-    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, ViewDesc,
+    AntiAliasing, Criticality, FrameInput, GpuMesh, InitContext, OBJECT_ID_FORMAT, PipelineKey,
+    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, Renderer,
+    RendererDescriptor, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, ViewDesc,
 };
 use pragma_renderer::d2::UiRenderer;
-use pragma_renderer::d3::{DebugLines, Scene3d, SelectionOutline};
+use pragma_renderer::d3::{
+    DebugLines, PbrSettings, PbrTier, QualityMode, QualityStates, Scene3d, SelectionOutline,
+};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{
@@ -148,6 +150,7 @@ pub fn measure(adapter: &Adapter) -> Result<(), Box<dyn Error>> {
     let pool = ThreadPool::new(PoolConfig::default().with_workers(2))?;
     let executor = Executor::new(&pool, AsyncConfig::default())?;
     let (mut first, mut created, mut started, mut ready) = (None, vec![], vec![], vec![]);
+    let (mut modes, mut longest, mut made) = (vec![], vec![], 0);
     for _ in 0..REPEAT {
         let start = Instant::now();
         let renderer = Renderer::new(
@@ -179,6 +182,41 @@ pub fn measure(adapter: &Adapter) -> Result<(), Box<dyn Error>> {
             input = input.next(1.0 / 60.0);
         }
         ready.push(start.elapsed());
+        drop(renderer);
+
+        // Every quality mode for every kind of mesh, as on a loading screen.
+        let scene = Scene3d::new().with_executor(&executor);
+        let mut renderer = Renderer::new(adapter, &desc, vec![Box::new(scene)])?;
+        let mut settings = RenderSettings::default();
+        settings.set(PbrSettings {
+            prepare: vec![
+                QualityMode::new(PbrTier::Low, AntiAliasing::Off),
+                QualityMode::new(PbrTier::Medium, AntiAliasing::Msaa4),
+                QualityMode::new(PbrTier::Low, AntiAliasing::Msaa4),
+            ],
+            ..PbrSettings::default()
+        });
+        renderer.apply_settings(settings)?;
+        let (start, mut most) = (Instant::now(), Duration::ZERO);
+        loop {
+            let frame = Instant::now();
+            renderer.render(&pool, &input)?;
+            most = most.max(frame.elapsed());
+            input = input.next(1.0 / 60.0);
+            let states = renderer
+                .frame_data::<QualityStates>()
+                .map_or(&[][..], QualityStates::modes);
+            if states.len() == 3 && states.iter().all(|state| state.ready && state.waiting == 0) {
+                made = states.iter().map(|state| state.pipelines).sum();
+                break;
+            }
+            if start.elapsed().as_secs() > 60 {
+                return Err(format!("the quality modes are not ready: {states:?}").into());
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        modes.push(start.elapsed());
+        longest.push(most);
     }
     println!(
         "create renderer: {:.2} ms, the first {:.2} ms",
@@ -189,6 +227,11 @@ pub fn measure(adapter: &Adapter) -> Result<(), Box<dyn Error>> {
         "prewarm {PIPELINES} pipelines of one shader: {:.2} ms on the calling thread, ready after {:.2} ms",
         median(started),
         median(ready)
+    );
+    println!(
+        "three more quality modes, {made} pipelines: ready after {:.2} ms, the longest frame meanwhile {:.2} ms",
+        median(modes),
+        median(longest)
     );
     Ok(())
 }

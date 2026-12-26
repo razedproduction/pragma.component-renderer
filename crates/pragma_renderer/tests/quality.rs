@@ -16,16 +16,17 @@ use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{
-    AntiAliasing, DeviceRequirements, FrameInput, FrameRecorder, FrameReport, LargeTransform,
-    LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId, RenderFeature, RenderResolution,
-    RenderSettings, RenderTarget, RenderWarning, Renderer, RendererDescriptor, ReplayEvent,
-    ResolutionScale, SceneCommands, ShaderPackage, SurfaceDesc, SurfaceId, Tonemapping,
+    AntiAliasing, DeviceRequirements, FrameInput, FrameRecorder, FrameReport, ImageData,
+    ImageFormat, LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId,
+    RenderFeature, RenderResolution, RenderSettings, RenderTarget, RenderWarning, Renderer,
+    RendererDescriptor, ReplayEvent, ResolutionScale, SceneCommands, ShaderPackage, SurfaceDesc,
+    SurfaceId, Tonemapping,
 };
 use pragma_renderer::d3::{
-    Background, Camera, CameraId, DebugCommands, DebugLines, DebugView, DirectionalLight,
-    DrawnQuality, Environment, Exposure, Light, MaterialProgram, MaterialShading, MaterialType,
-    MaterialTypeId, MaterialTypeStates, MeshInstance, MeshInstanceId, PbrSettings, PbrTier,
-    PointLight, QualityMode, QualityStates, Scene3d, Scene3dCommands,
+    Background, Camera, CameraId, DebugCommands, DebugLines, DebugView, DepthPrepass,
+    DirectionalLight, DrawnQuality, Environment, Exposure, Light, MaterialProgram, MaterialShading,
+    MaterialType, MaterialTypeId, MaterialTypeStates, MeshInstance, MeshInstanceId, PbrSettings,
+    PbrTier, PointLight, QualityMode, QualityStates, Scene3d, Scene3dCommands,
 };
 use pragma_renderer::post::{Upscale, UpscaleSettings};
 use pragma_renderer::pragma_math::{DVec3, Quat, Vec3};
@@ -962,5 +963,58 @@ fn lines_are_hidden_by_the_scene() {
                 );
             }
         }
+    }
+}
+
+/// The depth of everything, with and without maps and with two sides, before its color: no other picture
+/// in any mode.
+#[test]
+fn a_depth_prepass_changes_no_mode() {
+    for adapter in adapters() {
+        let mut id = None;
+        let add = |mut scene: Scene3d| {
+            id = Some(scene.add_material_type(SHEET));
+            scene
+        };
+        let mut stage = Stage::with(&adapter, 2, None, add, Vec::new());
+        let cube = stage.cube;
+        stage.apply(|c| {
+            let texels = [[90u8, 128, 230, 255], [128, 170, 220, 255]]
+                .concat()
+                .repeat(8);
+            let map = ImageData::new(ImageFormat::Rgba8Unorm, 4, 4, texels).unwrap();
+            let map = c.add_texture(map);
+            let mapped = c.add_material(MaterialDesc {
+                normal_texture: Some(map),
+                ..MaterialDesc::default()
+            });
+            let mut shading = MaterialShading::new(id.unwrap());
+            shading.parameters[0] = [3.0, 0.06, 0.0, 0.0];
+            shading.parameters[1] = [0.9, 0.3, 0.2, 1.0];
+            let sheet = c.add_material(MaterialDesc::default());
+            c.set_material_shading(sheet, Some(shading));
+            for (material, x) in [(mapped, -0.7), (sheet, 0.7)] {
+                let mut place = turned(0.4);
+                place.translation = DVec3::new(x, 0.2, -3.2);
+                let _ = c.spawn_mesh(MeshInstance::new(cube, material, place));
+            }
+        });
+        let mut pictures = Vec::new();
+        for prepass in [DepthPrepass::Off, DepthPrepass::On] {
+            let mut settings = RenderSettings::default();
+            settings.set(prepass);
+            stage.renderer.apply_settings(settings).unwrap();
+            for (tier, samples) in MODES {
+                stage.set(tier, samples, NATIVE);
+                stage.settled();
+                stage.until("complete", |s| {
+                    let states = s.renderer.frame_data::<QualityStates>().unwrap();
+                    states.modes().iter().all(|state| state.waiting == 0)
+                });
+                pictures.push(stage.picture());
+            }
+        }
+        let (without, with) = pictures.split_at(MODES.len());
+        assert_eq!(without, with);
     }
 }

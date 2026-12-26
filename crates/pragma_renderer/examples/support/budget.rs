@@ -12,6 +12,7 @@ use pragma_renderer::core::{
     BindingBudget, DeviceRequirements, FrameInput, FrameReport, ProfileSink, RenderFeature,
     RenderSettings, Renderer, RendererDescriptor,
 };
+use pragma_renderer::d3::{QualityMode, QualityStates};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::ThreadPool;
 use pragma_renderer::pragma_rhi::{
     Adapter, DeviceFeatures, DeviceType, PassTime, PassTimes, PassTimingDescriptor,
@@ -127,6 +128,8 @@ pub struct Budget {
     interval: Series,
     last: Option<Instant>,
     counters: Option<pragma_renderer::core::FrameCounters>,
+    /// What the views are to be drawn in.
+    pub mode: QualityMode,
 }
 
 impl Budget {
@@ -164,6 +167,7 @@ impl Budget {
             interval: Series::default(),
             last: None,
             counters: None,
+            mode: QualityMode::default(),
         };
         Ok((budget, renderer))
     }
@@ -188,6 +192,10 @@ impl Budget {
         let start = Instant::now();
         let report = renderer.render(pool, input)?;
         let end = Instant::now();
+        // The first frames say what the mode has to have; then they wait for it.
+        if self.frames + 8 == WARMUP && self.mode != QualityMode::default() {
+            self.settle(renderer, pool, input)?;
+        }
         let scopes = self
             .sink
             .0
@@ -207,6 +215,30 @@ impl Budget {
         self.frames += 1;
         self.counters = Some(report.counters);
         Ok(report)
+    }
+
+    /// Draws the same frame until every view has its mode with all pipelines.
+    fn settle(
+        &self,
+        renderer: &mut Renderer,
+        pool: &ThreadPool,
+        input: &FrameInput,
+    ) -> Result<(), Box<dyn Error>> {
+        let start = Instant::now();
+        loop {
+            let states = renderer.frame_data::<QualityStates>();
+            if states.is_some_and(|states| {
+                states.modes().iter().all(|state| state.waiting == 0)
+                    && states.cameras().all(|(_, drawn)| drawn.mode == self.mode)
+            }) {
+                return Ok(());
+            }
+            if start.elapsed().as_secs() > 60 {
+                return Err(format!("the mode is not ready: {states:?}").into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            renderer.render(pool, input)?;
+        }
     }
 
     /// Takes the reports of finished submissions. Those outside of frames are uploads.

@@ -508,15 +508,17 @@ impl Modes {
         out: &mut ModePipelines,
     ) {
         let [all, mapped] = &self.used;
-        let of = |version: &Option<Version>, used| {
+        // As `advance` asks for them: one prepass with several samples for what has maps and what has none.
+        let own_depth = mode.samples() != 1;
+        let of = |version: &Option<Version>, used, own_depth| {
             version
                 .as_ref()
                 .map_or_else(TypePipelines::default, |version| {
-                    version.resolve_built_in(used, with_inputs, mode)
+                    version.resolve_built_in(used, with_inputs, mode, own_depth)
                 })
         };
-        out.lit = of(&self.lit, all);
-        out.maps = of(&self.maps, mapped);
+        out.lit = of(&self.lit, all, own_depth);
+        out.maps = of(&self.maps, mapped, false);
         types.resolve_mode(mode, with_inputs, &mut out.types);
         out.sky = self.sky.ready;
     }
