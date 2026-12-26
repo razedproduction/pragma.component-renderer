@@ -15,10 +15,10 @@ import pragma.scene3d;
 // Lit where the reference is at least as near to the light as what is stored.
 [[vk::binding(7, 1)]] SamplerComparisonState shadow_sampler;
 
-// `Shadows::write_table` writes the tables: a head, four rows for each of four cascades, and ten for
-// each lamp.
+// `Shadows::write_table` writes the tables: a head, four rows for each of four cascades, and eight for
+// each lamp: where it is, how it is turned, and its tiles.
 static const uint LAMPS = 17u;
-static const uint LAMP_ROWS = 10u;
+static const uint LAMP_ROWS = 8u;
 
 // Where the view's table starts, plus one; 0 without shadows.
 uint shadow_table()
@@ -134,13 +134,12 @@ public float lamp_shadow(float4 head, uint number, float3 position, float3 norma
     {
         return 1.0;
     }
-    // The axes of the lamp; the near plane, the scale of the projection, the size of a texel in 1 m.
-    float4 x = table_row(row + 1u);
-    float4 y = table_row(row + 2u);
-    float4 z = table_row(row + 3u);
+    // The turn into the axes of the lamp, a quaternion whose w is not negative; the size of a texel in 1 m.
+    float4 turn = table_row(row + 1u);
     float3 v = position - place.xyz;
-    v += shadow_offset(head, normal, to_light) * (z.w * length(v));
-    float3 q = float3(dot(x.xyz, v), dot(y.xyz, v), dot(z.xyz, v));
+    v += shadow_offset(head, normal, to_light) * (turn.w * length(v));
+    float3 t = 2.0 * cross(turn.xyz, v);
+    float3 q = v + sqrt(saturate(1.0 - dot(turn.xyz, turn.xyz))) * t + cross(turn.xyz, t);
     uint face = 0u;
     float ahead = -q.z;
     float2 at = q.xy;
@@ -167,17 +166,20 @@ public float lamp_shadow(float4 head, uint number, float3 position, float3 norma
             at = float2(q.x, q.y > 0.0 ? q.z : -q.z);
         }
     }
-    if (ahead <= x.w)
+    // The last number is the near plane.
+    float4 rect = table_row(row + 2u + face);
+    if (ahead <= rect.w || rect.z <= 0.0)
     {
         return 1.0;
     }
-    at *= y.w / ahead;
+    // The scale of the projection, from the size of a texel and how many there are.
+    at *= 2.0 * head.y / (turn.w * rect.z * ahead);
     // A spot light has no more than one tile, and no light beside it.
     if (max(abs(at.x), abs(at.y)) > 1.0)
     {
         return 1.0;
     }
-    float light = tile_light(table_row(row + 4u + face), float2(at.x, -at.y) * 0.5 + 0.5, x.w / ahead,
+    float light = tile_light(rect, float2(at.x, -at.y) * 0.5 + 0.5, rect.w / ahead,
         head.y);
     return lerp(1.0, light, abs(place.w));
 }

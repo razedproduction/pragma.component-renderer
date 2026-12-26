@@ -47,7 +47,7 @@
     },
     {
       "name": "pragma::shadows",
-      "sha256": "a60f79a2ea0525e33990b7da93bd76c6cf176634dc696c75d242773246f0f5c7"
+      "sha256": "1465f51ad32ff8d2c0e75285dcadcced6c0598998e1d95e66a71bda8ed586336"
     },
     {
       "name": "pragma::surroundings",
@@ -1245,7 +1245,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-SHADOWS_1.spv",
-      "sha256": "353d7d723cfc98156bdd7134cb05e055a30f899b87cf581502742e0dc2fb143a"
+      "sha256": "dee0549be3362e1fa3d8cf99fd7dd52db5c5d1b1bc8d02b414146224d19a1c63"
     },
     {
       "root": "toon::solid",
@@ -1277,7 +1277,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "4f54b03863ae74911325716ef9ca6d311ed105db610f712ab0c5daaf9e3beab4"
+      "sha256": "dcd754c9df02045cc3bf9ad03d6555612ebb3940317d6098e86deb9165ab503d"
     },
     {
       "root": "toon::solid",
@@ -1309,7 +1309,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-FADE_1-SHADOWS_1.spv",
-      "sha256": "bb998b7e6bf764745657618f85779721065e0577c21238f6046b59a100741f1e"
+      "sha256": "c81ce32616006bf6495737f9b3845676c0b22c1bc5d033573676dc2ecca6ac1e"
     },
     {
       "root": "toon::solid",
@@ -1342,7 +1342,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-FADE_1-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "cc0ece9151c9ef2b95942aa050ec32b9595fdf7a3aa526d26f80b5520e66f6df"
+      "sha256": "a19fdb00625ba6c7c34a69ffff7d4a4d5d690e9bedacb1ea07cd01059781bb12"
     },
     {
       "root": "toon::solid",
@@ -1376,7 +1376,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/toon.solid-ALPHA_1-SHADOWS_1.spv",
-      "sha256": "3de4715660b83ff1102acbd5de01ee5fed624a5f508e656243f7abb11215d51f"
+      "sha256": "937e315e2462d5e7fb858d7e06895debc8831631835eef6f3a5c568d058e5e96"
     },
     {
       "root": "toon::solid",
@@ -1411,7 +1411,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/toon.solid-ALPHA_1-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "57a9294b2fd586bbecea418a1af95263c1fd182ffecda9280aa3a8d94a5d17c3"
+      "sha256": "c4af843aa9dca964b37662084a0f6eeb6b1d7237beade4ad5471e89d20301b60"
     },
     {
       "root": "toon::sheet",
@@ -1442,7 +1442,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-SHADOWS_1.spv",
-      "sha256": "cf957c13c90f4cf7d143826aed4d92ec3d0888ccc308741fbf0a76512fa899e7"
+      "sha256": "e3dd29518d13f2ed1ce29fc79e2363cf21b78305a9ef09ccb5e706621ce23200"
     },
     {
       "root": "toon::sheet",
@@ -1474,7 +1474,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "c480216392b65171ff6e7c21b3c425de768c4654e895f75ae5412743815d362a"
+      "sha256": "c81de64980efcbc02fa7d297defb3e6eb5ca665ff1fe90f08e3d4b513b498027"
     },
     {
       "root": "toon::sheet",
@@ -1506,7 +1506,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-FADE_1-SHADOWS_1.spv",
-      "sha256": "3303a1aecec16d9dade86f690735de773df2879411367058f057dda05fb74224"
+      "sha256": "7fd8acf310a7b7ad6ccfc3222332651dac15d5aaf6ae900aa293802cea4489f8"
     },
     {
       "root": "toon::sheet",
@@ -1539,7 +1539,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-FADE_1-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "03ae5673a60840d1838f74250891ca5df8caec778dc3d7a8a37a126c463528c4"
+      "sha256": "a51adbe5c0fdfea14f81e65d2b591e0c753a0959e248a7d845eac275884fe6f6"
     },
     {
       "root": "toon::sheet",
@@ -1573,7 +1573,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/toon.sheet-ALPHA_1-SHADOWS_1.spv",
-      "sha256": "1e2a8ff7fda5b49ccf0da0f22edcbb2cce9e62eed18420f8f89d5382d542e4da"
+      "sha256": "94785b5657efc95e4a616a0da9fe5294a7944fd9876dc2a74865d7b9c6f955b1"
     },
     {
       "root": "toon::sheet",
@@ -1608,7 +1608,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/toon.sheet-ALPHA_1-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "6854403f5d640dcc9fe6c1852f7c36d592fbca0d7a2427782c49bf087a54a003"
+      "sha256": "07632e8cd6ffa9994e2e4cf9cfface2b7d48bdcd0563dbf3576767216525beb2"
     },
     {
       "root": "toon::cloth",
@@ -1640,7 +1640,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.cloth-SHADOWS_1.spv",
-      "sha256": "8381454effbff1d4df0cc15959b6996348fdb46cd26095af05bdb57f03493791"
+      "sha256": "904a83308991c253d07b5c276cd876c6cbe43b8ddf92b8b39ba7e302afc61b7d"
     },
     {
       "root": "toon::cloth",
@@ -1673,7 +1673,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.cloth-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "be68c9abc369882663bce278462b6ba3d3de44681b15713d6135ab1acf00e770"
+      "sha256": "eb7175dc6e4d98b46244d1012a6dfd0cad2da04e00d2a552074b301e240a49e6"
     },
     {
       "root": "toon::cloth",
@@ -1706,7 +1706,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.cloth-FADE_1-SHADOWS_1.spv",
-      "sha256": "40fff01c798491c5f9109ba7271a26466f485d6da84c52c0e697ac4c58c57a87"
+      "sha256": "f47524202e12046bffef954e1fac51bee384dae8ce704a2bea016f1b2e4feadb"
     },
     {
       "root": "toon::cloth",
@@ -1740,7 +1740,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.cloth-FADE_1-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "4f411294449eccf0c8e79a21d66933b582b3522969a4eefd4fbebf0922296b41"
+      "sha256": "771e3a420e62cc64bfb4aab11e706b5793852cf03e10d696c2c449f84cacaba1"
     },
     {
       "root": "toon::cloth",
@@ -1775,7 +1775,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/toon.cloth-ALPHA_1-SHADOWS_1.spv",
-      "sha256": "905793427a928ef46b10f707560c360f4aa5b6734572be591aa266fbfb6b6c23"
+      "sha256": "3d075118e195a791252e159d744a01083d251babd8e9b405c8836737928f8244"
     },
     {
       "root": "toon::cloth",
@@ -1811,7 +1811,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/toon.cloth-ALPHA_1-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "5aa997510d563a130f00c66ab8e602988816bdc6c35f151a83c029cfdb78dcb0"
+      "sha256": "23d36bf8df6fa99d7823270ff8fc5cf1f1bdcd024cf3aa311408611912e7693b"
     },
     {
       "root": "toon::solid",
@@ -1844,7 +1844,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "988fc5f95b0a8f899c5769d5587179dbac0188dfe1b8accc0a52f5f480e0cd71"
+      "sha256": "011f01195ab85b06a7a6a41513ef1e148e6cfaa38c9e097b88c348f427775f24"
     },
     {
       "root": "toon::solid",
@@ -1878,7 +1878,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "de2d611d9ab6278bf7ff4f2b175551a559c9fc40e4420a1321a35be9cda100c7"
+      "sha256": "12293495b8ba6432945e16d1ac13abc8e39521ec3fe635a64dc99cbff1d793bd"
     },
     {
       "root": "toon::solid",
@@ -1912,7 +1912,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-FADE_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "78e8416a1d6f8a40499329bf519adb265bf8527e64534ac494eba92c5f5bb71c"
+      "sha256": "4c6dee0abdbe3c605d5d7df9180876a296a25fae18e69f662aa625d1a9b827ad"
     },
     {
       "root": "toon::solid",
@@ -1947,7 +1947,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.solid-FADE_1-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "4d0d2a27cffc29c66b0f20288f9b1f85988694147323e590342e3cf545470784"
+      "sha256": "79079303461b9e12fe50bb92ee802fbba7ccfa6e94c196f76362e639822f5e69"
     },
     {
       "root": "toon::solid",
@@ -1983,7 +1983,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/toon.solid-ALPHA_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "3960e27e8c3a9093ae2680933444fa38e9e14eab8dff2b131ac2f82db04707b9"
+      "sha256": "0042e5b70eaa11eb8f8b2ef38e3f15c4b6409f7724bf7632c643efe953b46f19"
     },
     {
       "root": "toon::solid",
@@ -2020,7 +2020,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/toon.solid-ALPHA_1-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "78e88b2f8ff1651c9e1d441b36f674ec224b09a78cf0c2f391266ef63ea0e966"
+      "sha256": "ad70c55adcc87f69e208f2484897d30f87b0bc31cd06cb7ff63fa5e360f9cd2b"
     },
     {
       "root": "toon::sheet",
@@ -2053,7 +2053,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "bdc65e78adedc1fd6a5cdaed6f564756655ff6fe78487ce4f958a7e521ca0a88"
+      "sha256": "cabc6b2e80e51148d67e8ac128114d4d1a2e84e63ed2a5daee90ef3e31f16de0"
     },
     {
       "root": "toon::sheet",
@@ -2087,7 +2087,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "724239748220f2c1a5deb1337f97c6e1459937da5d5bbb94e72d8e2608567193"
+      "sha256": "1a31538ff7ab3c2de5116c40b5a0db8030df6b00aaa4b2dc42478c863fc977ff"
     },
     {
       "root": "toon::sheet",
@@ -2121,7 +2121,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-FADE_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "28b12ff70f76143577a4539898bb841bc7aac33a4be1dcab7fb3423a2b2d7ae2"
+      "sha256": "b0c74dc8c5bb3f0bc834d6f7bb45868baa4a3b70aa44d3ac638b12a1b1748597"
     },
     {
       "root": "toon::sheet",
@@ -2156,7 +2156,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.sheet-FADE_1-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "eac391326ecfa599664d71b7ae0eea47bd6d13de05cb835454e8e09f7dcfadaf"
+      "sha256": "f94a1951a0ccd4c71a800dc8c324a6685a5ed3a95747826c8297320719f6bf84"
     },
     {
       "root": "toon::sheet",
@@ -2192,7 +2192,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/toon.sheet-ALPHA_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "9c17a85aaa2fb49f7c2705c78b75f4716d98b252f42e674399941c2ca7ab41a0"
+      "sha256": "5706bdf29a01ec2550180122bce1e9913d7d95b7940938dc10e211f28cacf299"
     },
     {
       "root": "toon::sheet",
@@ -2229,7 +2229,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/toon.sheet-ALPHA_1-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "95a788d2ccd2c7d9dbc3a20925e754eff6fda30eac0476f8170d7e1bf1ef9328"
+      "sha256": "77b6eae26b29ca99e55aba2c3d36e31387eee76597a75d03fdd35133563787c3"
     },
     {
       "root": "toon::cloth",
@@ -2263,7 +2263,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.cloth-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "92ae5378868d966b002f8470e6d688d410897f3989459433f550d95e1abdadfd"
+      "sha256": "b6b7fbc4d798d27df824be4a28b6aad8b9aea15a38047993de2d53aae5d26ada"
     },
     {
       "root": "toon::cloth",
@@ -2298,7 +2298,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.cloth-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "3b2a779f68ef3381fcc297522727f4ccdf9db5b0a81c90f662b77e677c40b552"
+      "sha256": "7da5d4294caec5a0f3f6f1ee9ecd5c45efe8567d9c30954c62c4990237cdb2b9"
     },
     {
       "root": "toon::cloth",
@@ -2333,7 +2333,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.cloth-FADE_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "7bb7f424c2b30b36425817cfc11ec3cb5d56ab7c41b31b0d4cf60dd0bb04f439"
+      "sha256": "1360b174e8d4879c5bf34f6dd40c17ddd2bb8b7e97abf8c9e93bb5975d35fb26"
     },
     {
       "root": "toon::cloth",
@@ -2369,7 +2369,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/toon.cloth-FADE_1-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "e63ab188b0d74934d1f74371779232e92ec76b459134c48110570a2a52283574"
+      "sha256": "cc311d2d332373e8a5d60c1595d93afff96d357680c67af9fc222c1b52619aea"
     },
     {
       "root": "toon::cloth",
@@ -2406,7 +2406,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/toon.cloth-ALPHA_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "b012cdb46b17fbb2aa45377c04f080c1e282f4e68e220a5bee50d4d5df8f3c01"
+      "sha256": "7c9a9e049cf5b60499fdc81ee1b5c1003e50dce3d6b63f083869ed5d209b2552"
     },
     {
       "root": "toon::cloth",
@@ -2444,7 +2444,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/toon.cloth-ALPHA_1-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "c52084531fef36fa805d85c30504650aa0c865e45deeab3c8cad178df43f5f22"
+      "sha256": "e1e2ef47e3da35bb60c7e55dcae28c497fce21ded69f5232bd4c0f9ce9a3f40c"
     }
   ]
 }

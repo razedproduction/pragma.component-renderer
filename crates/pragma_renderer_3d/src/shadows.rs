@@ -35,7 +35,7 @@ const CASCADES: usize = 4;
 const TILES: usize = 6;
 /// The rows of a view's table before those of the lamps, and those of a lamp: `shadows.slang`.
 const HEAD_ROWS: usize = 1 + 4 * CASCADES;
-const LAMP_ROWS: usize = 10;
+const LAMP_ROWS: usize = 2 + TILES;
 /// A light that has a shadow keeps it until another one matters this many times as much.
 const KEEPS: f32 = 1.25;
 /// A tile gets another size when the one it should have is this many times as large, or as small after that
@@ -1425,7 +1425,7 @@ impl Shadows {
                 let size = unit.size.max(MIN_TILE);
                 self.rows.extend(fit.lamp_rows(origin, size, strength));
                 self.rows
-                    .extend(unit.tiles().iter().map(|tile| rect(tile, 0.0)));
+                    .extend(unit.tiles().iter().map(|tile| rect(tile, fit.near())));
             }
             self.rows.resize(from.saturating_add(LAMP_ROWS), [0.0; 4]);
         }

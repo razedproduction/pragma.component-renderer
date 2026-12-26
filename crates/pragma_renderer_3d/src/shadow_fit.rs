@@ -168,22 +168,22 @@ impl Fit {
         ]
     }
 
-    /// The first four rows of a lamp for `lamp_shadow`, for tiles with `size` texels a side.
-    pub(crate) fn lamp_rows(&self, camera: DVec3, size: u32, strength: f32) -> [[f32; 4]; 4] {
-        let Shape::Lamp { near, tangent } = self.shape else {
-            return [[0.0; 4]; 4];
-        };
+    /// Where the map of a lamp begins, in metres before it.
+    pub(crate) const fn near(&self) -> f32 {
+        match self.shape {
+            Shape::Lamp { near, .. } => near,
+            Shape::Sun { .. } => 0.0,
+        }
+    }
+
+    /// The first two rows of a lamp for `lamp_shadow`, for tiles with `size` texels a side.
+    pub(crate) fn lamp_rows(&self, camera: DVec3, size: u32, strength: f32) -> [[f32; 4]; 2] {
         let at = (self.origin - camera).as_vec3();
-        let row = |axis: Vec3, w: f32| {
-            let axis = self.rotation.mul_vec3(axis);
-            [axis.x, axis.y, axis.z, w]
-        };
-        [
-            [at.x, at.y, at.z, strength],
-            row(Vec3::X, near),
-            row(Vec3::Y, 1.0 / tangent),
-            row(Vec3::Z, self.texel(size)),
-        ]
+        // From the world into its axes. Both signs are the same turn: the one whose w is not negative.
+        let turn = self.rotation.conjugate();
+        let sign = if turn.w < 0.0 { -1.0 } else { 1.0 };
+        let [x, y, z] = [turn.x, turn.y, turn.z].map(|n| n * sign);
+        [[at.x, at.y, at.z, strength], [x, y, z, self.texel(size)]]
     }
 }
 
@@ -365,9 +365,11 @@ mod tests {
 
     /// `lamp_shadow` in `shadows.slang`, but for the filter: the face, the place in it and the depth.
     fn found(fit: &Fit, camera: DVec3, point: DVec3, tiles: usize) -> (usize, Vec3) {
-        let [place, x, y, z] = fit.lamp_rows(camera, 256, 1.0);
+        let [place, [x, y, z, texel]] = fit.lamp_rows(camera, 256, 1.0);
         let v = (point - camera).as_vec3() - Vec3::new(place[0], place[1], place[2]);
-        let q = [x, y, z].map(|r| v.dot(Vec3::new(r[0], r[1], r[2])));
+        let w = pragma_math::scalar::sqrt((1.0 - (x * x + y * y + z * z)).max(0.0));
+        let q = Quat::from_xyzw(x, y, z, w).mul_vec3(v).to_array();
+        let scale = 2.0 / (texel * 256.0);
         let a = q.map(f32::abs);
         let (face, ahead, at) = if tiles == 1 {
             (0, -q[2], (q[0], q[1]))
@@ -395,7 +397,11 @@ mod tests {
         };
         (
             face,
-            Vec3::new(at.0 * y[3] / ahead, at.1 * y[3] / ahead, x[3] / ahead),
+            Vec3::new(
+                at.0 * scale / ahead,
+                at.1 * scale / ahead,
+                fit.near() / ahead,
+            ),
         )
     }
 

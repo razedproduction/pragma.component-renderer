@@ -41,7 +41,7 @@ ShaderPackage::new(
                 ("pragma::scene3d", 0x0e9f_5f1a_d0b5_45b1),
                 ("pragma::screen", 0xf5b3_8f63_221c_aea6),
                 ("pragma::shading", 0xe2e9_1033_9aab_b17d),
-                ("pragma::shadows", 0x2cb7_525d_c3ee_ee5b),
+                ("pragma::shadows", 0x8599_ccd1_6877_0db0),
                 ("pragma::view", 0xd0ac_3414_30ba_2847),
                 ("sdf::shape", 0xb7bf_de6e_3a55_5480),
             ],
