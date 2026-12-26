@@ -388,11 +388,6 @@ SPIR-V only. A graph of nodes in the editor generates Slang and uses this same i
   work on the executor.
 - **Which version draws** depends on when a compilation ends, so a recording has these moments and a replay waits for them.
 
-**Materials at run time** (planned, M3). A type will also be added, replaced and removed after the renderer is
-made, from Slang source with the `hot-reload` feature or from SPIR-V without it. A shipped game holds
-SPIR-V only. The last working version draws until a new one compiles. A graph of nodes in the
-editor generates Slang and uses this same interface; the renderer does not know graphs.
-
 ### 6.4a PBR quality tiers (DECISIONS #19)
 
 One shading model (metallic-roughness, energy-consistent) at three levels of approximation,
