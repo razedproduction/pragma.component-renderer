@@ -3573,6 +3573,7 @@ Those with a star went unnoticed at first; the tests have fractional repeats, ch
   in the new kinds. Sprites have the same line and keep it, as their pictures were to stay; see the questions.
 - Tiles in a texture were slow to change (#157). A shadow from three channels had specks (#159).
 - All shaders of 2D were loaded at the start, 12 ms more for a program with sprites alone. They come with their first pipeline now (#161).
+- A pick on the edge of a small text differed between two versions of lavapipe: half of that pixel was covered, exactly. The scene has moved by a third of a pixel.
 - The script of `window` waited for one lost device only.
 
 **Speed.** Four cores without a GPU, 1 worker on Null. "All" is `render()`; on Null about 0.5 ms of it is the copy of the picture. GPU time is that of a software driver at 640 by 360, and says nothing about a card.

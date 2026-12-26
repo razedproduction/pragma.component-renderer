@@ -579,7 +579,8 @@ pub fn texts(c: &mut SceneCommands, target: RenderTarget) -> Res<()> {
             (0.4, coverage, GlyphAtlas::Coverage),
         ] {
             let mut small = Text::new(texture, kind, line("TEXT 0123", height));
-            small.sprite.transform = at(x, 1.6 - 0.9 * i as f64);
+            // A third of a pixel aside: else edges cover exactly half of a pixel, and rounding picks.
+            small.sprite.transform = at(x + 0.016, 1.6 - 0.9 * i as f64);
             small.sprite.object = 641 + i as u64;
             let _ = c.spawn_sprite(small);
         }
