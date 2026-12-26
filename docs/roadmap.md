@@ -3550,7 +3550,7 @@ For extensions: `ResidentBuffer::parts`, `PrepareContext::places`, `PrepareConte
 | Allocations of a frame with a map, texts and shapes that change, and 500 or 40,000 moving sprites | 928 each, on 1 and on 4 workers |
 | Format, Clippy, docs, each feature, samples, audit, shader hashes | pass |
 | MSRV 1.88, `cargo deny` over three lock files, Windows | in CI only |
-| CI | @CI@ |
+| CI | [run 51918039845](https://github.com/razedproduction/pragma.component-renderer/actions/runs/51918039845) on `eed37da`, the last commit with code: 13 jobs green, the longest 10:36 min. The tests of 2D are in the job of the scenes: in the longest one they brought it to 14:41 on a slow machine. After it only this record changed, and `ci.yml`: the trigger is out |
 
 **What the tests catch.** Each of these was made, looked at with the test `kinds`, and taken back:
 
