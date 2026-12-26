@@ -118,7 +118,7 @@ ShaderPackage::new(
             "pragma::shadow_view",
             &[],
             &[
-                ("pragma::shadow_view", 0x6e04_2d2c_d1d9_4607),
+                ("pragma::shadow_view", 0x7f3a_b3a3_c9b6_825a),
                 ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
             include_bytes!("compiled/pragma.shadow_view.spv"),

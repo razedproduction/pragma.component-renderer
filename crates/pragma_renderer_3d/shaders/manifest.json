@@ -100,7 +100,7 @@
     {
       "name": "pragma::shadow_view",
       "path": "pragma/shadow_view.slang",
-      "sha256": "c32ce0dbce4042b73841e9be65a304bd5d22e023a48e04dbdf410f2e95ecedf9"
+      "sha256": "19c8343b2a218f1f2b78505478f8f59b7333aa019edbb316f6f1af0fb7656c24"
     },
     {
       "name": "pragma::shadows",
@@ -288,7 +288,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.shadow_view.spv",
-      "sha256": "4f4ed77b8a04a4d36ae26e1427271a47f1ff58dcf05e4655be0286c0fe383809"
+      "sha256": "639430d49001d479877bbe0106c51b2ea5b54701c875da8eb17d7e6ecae0ff62"
     },
     {
       "root": "pragma::sky",

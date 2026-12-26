@@ -25,7 +25,8 @@ float4 fs(Corner i) : SV_Target0
 {
     uint2 size;
     atlas.GetDimensions(size.x, size.y);
-    float depth = atlas.Load(int3(int2(i.uv * float2(size)), 0));
+    // A little off, so that no pixel is right between two texels.
+    float depth = atlas.Load(int3(int2(i.uv * float2(size) + 0.25), 0));
     // The depth of a lamp is one over the distance: the root shows more of it.
     float3 color = depth == 0.0 ? float3(0.02, 0.05, 0.12) : float3(sqrt(depth));
     return display_color(color);
