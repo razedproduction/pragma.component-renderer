@@ -1,2 +1,7 @@
-# The renderer core's shaders: every file with an entry point, no variants (tools/shaders.py).
+# The renderer core's shaders: every file with an entry point (tools/shaders.py).
 crates = []
+
+# Views with an exposure of their own, with bloom or with local exposure (DECISIONS.md #180).
+[[variant]]
+root = "pragma::output"
+defs = { DEVELOPED = true }

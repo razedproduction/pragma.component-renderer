@@ -8,13 +8,14 @@ use pragma_rhi::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendComponent,
     BlendFactor, BlendOperation, BlendState, Buffer, BufferBinding, BufferDescriptor, BufferUsages,
     Color, ColorTargetState, CommandBuffer, CommandEncoder, ComputePassDescriptor, Device,
-    Extent3d, FragmentState, FrameInfo, Limits, LoadOp, MultisampleState, Operations, Origin3d,
-    PipelineLayout, PipelineLayoutDescriptor, PresentMode, PrimitiveState,
+    Extent3d, FilterMode, FragmentState, FrameInfo, Limits, LoadOp, MultisampleState, Operations,
+    Origin3d, PipelineLayout, PipelineLayoutDescriptor, PresentMode, PrimitiveState,
     RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
-    RenderPipeline, RenderPipelineDescriptor, RhiError, ShaderModule, ShaderStages, StoreOp,
-    Surface, SurfaceConfiguration, SurfaceError, TexelCopyTextureInfo, Texture, TextureDescriptor,
-    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
-    TextureViewDimension, VertexState,
+    RenderPipeline, RenderPipelineDescriptor, RhiError, Sampler, SamplerBindingType,
+    SamplerDescriptor, ShaderModule, ShaderStages, StoreOp, Surface, SurfaceConfiguration,
+    SurfaceError, TexelCopyTextureInfo, Texture, TextureDescriptor, TextureFormat,
+    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
+    VertexState,
 };
 
 use crate::assets::RENDER_TEXTURE_USAGE;
@@ -26,8 +27,8 @@ use crate::finish::{Targets, create_targets, is_upscaled};
 use crate::frame::{Scope, Sink};
 use crate::gpu::RingSlot;
 use crate::graph::{
-    ColorLoad, DepthLoad, GraphBinding, ImportedTexture, Origin, Part, PassContext, PassKind,
-    Recorder, RenderGraph, Res, RingBindings, TextureDesc, Uniform, pass_label,
+    ColorLoad, DepthLoad, GraphBinding, GraphTexture, ImportedTexture, Origin, Part, PassContext,
+    PassKind, Recorder, RenderGraph, Res, RingBindings, TextureDesc, Uniform, pass_label,
 };
 use crate::pick::{InFlightPicks, InFlightTexel, Joined, ObjectTable, PickRead, QueuedPick};
 use crate::spatial::{CELL_BYTES, Spatial, SpatialCommand, ViewCells};
@@ -36,9 +37,9 @@ use crate::{
     Assets, BindLayouts, BuildStage, Criticality, ExtractContext, FrameInput, FrameOutcome,
     FrameReport, FrameTable, IdSpace, IdTable, InitContext, Output, OverlayTarget, PickRequest,
     PickResult, PrepareContext, RENDER_TEXTURE_FORMAT, RenderError, RenderFeature,
-    RenderGraphBuilder, RenderTarget, RenderWarning, Ring, RingUse, SceneColor, SceneCommands,
-    SceneObjectIds, ShaderLibrary, SkipReason, SurfaceId, SurfaceOutcome, TextureId, Tonemapping,
-    ViewDesc, ViewIndex,
+    RenderGraphBuilder, RenderTarget, RenderWarning, Ring, RingUse, SceneBloom, SceneColor,
+    SceneCommands, SceneObjectIds, ShaderLibrary, SkipReason, SurfaceId, SurfaceOutcome,
+    SurroundingLight, TextureId, Tonemapping, ViewDesc, ViewExposure, ViewIndex,
 };
 
 /// The format of the HDR scene color ([`SceneColor`]).
@@ -248,10 +249,12 @@ pub const DISPLAY_BLEND: BlendState = BlendState {
 /// The renderer's output pass: HDR scene color to the surface, with the view's exposure and tone curve.
 #[derive(Debug)]
 struct OutputPipelines {
-    module: ShaderModule,
-    layout: BindGroupLayout,
-    pipeline_layout: PipelineLayout,
-    pipelines: Vec<((TextureFormat, Tonemapping), RenderPipeline)>,
+    /// As it is, and with what a feature found for the view.
+    modules: [ShaderModule; 2],
+    layouts: [BindGroupLayout; 2],
+    pipeline_layouts: [PipelineLayout; 2],
+    sampler: Sampler,
+    pipelines: Vec<((TextureFormat, Tonemapping, bool), RenderPipeline)>,
 }
 
 impl OutputPipelines {
@@ -262,27 +265,53 @@ impl OutputPipelines {
         modules: &mut crate::modules::ShaderModules,
     ) -> Result<Self, RenderError> {
         // Kept: a surface of another format or a view with another curve needs one more pipeline.
-        let module = modules.acquire(device, shaders, "pragma::output", &[], Some("output"))?;
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("pragma output (group 1)"),
-            entries: &[BindGroupLayoutEntry {
-                binding: 0,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Texture {
-                    sample_type: TextureSampleType::Float { filterable: false },
-                    view_dimension: TextureViewDimension::D2,
-                    multisampled: false,
-                },
-            }],
-        })?;
-        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+        let mut module = |defs: &[(String, crate::ShaderDef)]| {
+            modules.acquire(device, shaders, "pragma::output", defs, Some("output"))
+        };
+        let modules = [
+            module(&[])?,
+            module(&[("DEVELOPED".to_owned(), crate::ShaderDef::Bool(true))])?,
+        ];
+        let entry = |binding, ty| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::FRAGMENT,
+            ty,
+        };
+        let texture = |filterable| BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable },
+            view_dimension: TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let entries = [
+            entry(0, texture(false)),
+            entry(1, texture(false)),
+            entry(2, texture(true)),
+            entry(3, texture(true)),
+            entry(4, BindingType::Sampler(SamplerBindingType::Filtering)),
+        ];
+        let mut layout = |count: usize| -> Result<_, RenderError> {
+            let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("pragma output (group 1)"),
+                entries: entries.get(..count).unwrap_or_default(),
+            })?;
+            let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("pragma output"),
+                bind_group_layouts: &[layouts.view, layout],
+            })?;
+            Ok((layout, pipeline_layout))
+        };
+        let (plain, developed) = (layout(1)?, layout(entries.len())?);
+        let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("pragma output"),
-            bind_group_layouts: &[layouts.view, layout],
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..SamplerDescriptor::default()
         })?;
         Ok(Self {
-            module,
-            layout,
-            pipeline_layout,
+            modules,
+            layouts: [plain.0, developed.0],
+            pipeline_layouts: [plain.1, developed.1],
+            sampler,
             pipelines: Vec::new(),
         })
     }
@@ -292,8 +321,15 @@ impl OutputPipelines {
         device: &mut Device,
         format: TextureFormat,
         curve: Tonemapping,
+        developed: bool,
     ) -> Result<RenderPipeline, RenderError> {
-        let key = (format, curve);
+        let key = (format, curve, developed);
+        let ([plain, with], [plain_layout, layout]) = (self.modules, self.pipeline_layouts);
+        let (module, layout) = if developed {
+            (with, layout)
+        } else {
+            (plain, plain_layout)
+        };
         if let Some((_, pipeline)) = self.pipelines.iter().find(|(made, _)| *made == key) {
             return Ok(*pipeline);
         }
@@ -310,9 +346,9 @@ impl OutputPipelines {
         };
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("pragma output"),
-            layout: self.pipeline_layout,
+            layout,
             vertex: VertexState {
-                module: self.module,
+                module,
                 entry_point: Some("vs"),
                 buffers: &[],
             },
@@ -320,7 +356,7 @@ impl OutputPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             fragment: Some(FragmentState {
-                module: self.module,
+                module,
                 entry_point: Some(entry),
                 targets: &[Some(ColorTargetState::from(format))],
             }),
@@ -384,6 +420,8 @@ pub struct Renderer {
     requested: BindingBudget,
     base_limits: Option<Limits>,
     budget_warning: bool,
+    /// A view of the last frame wants an exposure that nothing measured.
+    unmeasured: bool,
     /// Limits below WebGPU's, until the first frame reports them.
     reduced_limits: Vec<crate::ReducedLimit>,
     /// Counts devices, from 0.
@@ -802,6 +840,7 @@ impl Renderer {
             budget,
             requested,
             base_limits: desc.required_limits,
+            unmeasured: false,
             budget_warning: budget.local_probes != requested.local_probes
                 || budget.material_extensions != requested.material_extensions,
             reduced_limits: crate::requirements::reduced(device.limits()),
@@ -1884,6 +1923,12 @@ impl Renderer {
                 enabled: self.budget,
             });
         }
+        if std::mem::take(&mut self.unmeasured) {
+            report.warn(RenderWarning::Feature {
+                feature: "output",
+                message: "automatic exposure needs a feature that measures the light, as `Develop` of pragma_renderer_post: the middle of its range is shown".to_owned(),
+            });
+        }
         if !self.reduced_limits.is_empty() {
             report.warn(RenderWarning::LimitsReduced {
                 limits: std::mem::take(&mut self.reduced_limits),
@@ -2424,7 +2469,7 @@ impl Renderer {
                     feature: slot.name,
                     asks: &mut self.asks,
                     finish: &mut self.finish,
-                    any_module: self.output.module,
+                    any_module: self.output.modules[0],
                 };
                 let _feature = Scope::new(&self.sink, slot.name);
                 let feature = &mut slot.feature;
@@ -2607,7 +2652,10 @@ impl Renderer {
         let mut graph = std::mem::take(&mut self.scratch_graph);
         graph.previous.clone_from(&self.history);
         graph.set_asks(&self.asks);
-        let output_layout = self.output.layout;
+        let [output_layout, developed_layout] = self.output.layouts;
+        let output_sampler = self.output.sampler;
+        let nothing = GraphBinding::ExternalTexture(self.assets.texture_or_fallback(None).view);
+        let mut unmeasured = false;
         let plan = self.plan_picks();
         if self.table.get::<OutputFrame>().is_none() {
             self.table.insert(OutputFrame::default());
@@ -2719,14 +2767,35 @@ impl Renderer {
                 // renderer's output pass does, with the view's exposure and tone curve.
                 if scene.version() > 0 && current == before && !view.is_overlay() {
                     let format = frame_target.imported.desc.format;
-                    let pipeline =
-                        self.output
-                            .pipeline(&mut self.device, format, view.tonemapping())?;
+                    let exposure = graph.written_slot::<ViewExposure>();
+                    unmeasured |= exposure.is_none() && view.auto_exposure().is_some();
+                    let bloom = graph.written_slot::<SceneBloom>();
+                    let around = graph.written_slot::<SurroundingLight>();
+                    let pipeline = self.output.pipeline(
+                        &mut self.device,
+                        format,
+                        view.tonemapping(),
+                        exposure.is_some(),
+                    )?;
                     let at = output.pipelines.len();
                     output.pipelines.push(pipeline);
                     let mut pass = graph.raster_pass("output");
-                    let group =
-                        pass.bind_group(output_layout, &[(0, GraphBinding::Texture(scene))]);
+                    let texture =
+                        |of: Option<GraphTexture>| of.map_or(nothing, GraphBinding::Texture);
+                    let scene = GraphBinding::Texture(scene);
+                    let group = match exposure {
+                        None => pass.bind_group(output_layout, &[(0, scene)]),
+                        Some(exposure) => pass.bind_group(
+                            developed_layout,
+                            &[
+                                (0, scene),
+                                (1, GraphBinding::Texture(exposure)),
+                                (2, texture(bloom)),
+                                (3, texture(around)),
+                                (4, GraphBinding::Sampler(output_sampler)),
+                            ],
+                        ),
+                    };
                     current = pass.write_color(current, ColorLoad::Load);
                     let viewport = view.viewport_px();
                     pass.record(move |ctx, rp| {
@@ -2803,6 +2872,7 @@ impl Renderer {
             graph.set_feature(None);
         }
 
+        self.unmeasured = unmeasured;
         let plan = PickPlan {
             screenshot,
             views: picked_views,

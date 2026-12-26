@@ -4,7 +4,68 @@ import pragma.color;
 import pragma.fullscreen;
 import pragma.view;
 
+#ifndef DEVELOPED
+#define DEVELOPED 0
+#endif
+
 [[vk::binding(0, 1)]] Texture2D<float4> scene;
+
+#if DEVELOPED
+// `ViewExposure`, `SceneBloom` and `SurroundingLight` (DECISIONS.md #180, #181, #182).
+[[vk::binding(1, 1)]] Texture2D<float4> exposure;
+[[vk::binding(2, 1)]] Texture2D<float4> bloom;
+[[vk::binding(3, 1)]] Texture2D<float4> around;
+[[vk::binding(4, 1)]] SamplerState smooth;
+
+// The parts of the range of light, the least of it as a logarithm, and the parts for each stop.
+static const float PARTS = 16.0;
+static const float LEAST = -14.0;
+static const float EACH = 0.5;
+
+float2 around_part(float2 uv, float part)
+{
+    uint2 size;
+    around.GetDimensions(size.x, size.y);
+    float across = float(size.x) / PARTS;
+    // Not into the next part.
+    float x = clamp(uv.x * across, 0.5, across - 0.5) + part * across;
+    return around.SampleLevel(smooth, float2(x / float(size.x), uv.y), 0.0).rg;
+}
+
+// How many stops the light of a texel is brought to the middle: by how bright it is around it, among what is
+// about as bright, so that nothing in it gets flatter and no edge has a halo.
+float local_stops(float3 light, float2 uv, float4 amounts, float4 middle)
+{
+    float bright = log2(max(dot(light, float3(0.2126, 0.7152, 0.0722)), 1e-12)) + middle.y;
+    float at = clamp((bright - LEAST) * EACH - 0.5, 0.0, PARTS - 1.0);
+    float part = min(floor(at), PARTS - 2.0);
+    float2 sum = lerp(around_part(uv, part), around_part(uv, part + 1.0), at - part);
+    float mean = sum.y > 1e-4 ? sum.x / sum.y : bright;
+    float over = mean - middle.x;
+    return clamp(-over * (over > 0.0 ? amounts.w : amounts.z), -4.0, 4.0);
+}
+#endif
+
+// The light of a texel as the tone curve gets it.
+float3 exposed(float3 color, float4 position)
+{
+#if DEVELOPED
+    float4 amounts = exposure.Load(int3(0, 0, 0));
+    float4 middle = exposure.Load(int3(1, 0, 0));
+    float2 uv = (position.xy - view.viewport.xy) / view.viewport.zw;
+    if (amounts.z + amounts.w > 0.0)
+    {
+        color *= exp2(local_stops(color, uv, amounts, middle));
+    }
+    if (amounts.y > 0.0)
+    {
+        color = lerp(color, bloom.SampleLevel(smooth, uv, 0.0).rgb, amounts.y);
+    }
+    return color * amounts.x;
+#else
+    return color * view.exposure;
+#endif
+}
 
 [shader("vertex")]
 float4 vs(uint vertex : SV_VulkanVertexID) : SV_Position
@@ -84,7 +145,7 @@ float4 toned<Curve : ICurve>(float4 position)
     float3 color = texel.rgb * view.exposure;
     float lit = saturate(texel.a);
     // Far above what the target can hold; an infinite number would come out as none.
-    float3 light = Curve.apply(clamp(color, 0.0, 1e6));
+    float3 light = Curve.apply(clamp(exposed(texel.rgb, position), 0.0, 1e6));
     // Half a step of 8 bits either way, in linear light: the slope of the sRGB curve is about 2 sqrt(c).
     // Interleaved gradient noise, the same in every frame.
     float noise = frac(52.9829189 * frac(dot(floor(position.xy), float2(0.06711056, 0.00583715)))) - 0.5;
@@ -99,7 +160,13 @@ float4 encoded(float4 color)
 
 float4 plain(float4 position)
 {
-    return float4(clamp(scene_texel(position).rgb * view.exposure, 0.0, 1.0), 1.0);
+    float4 texel = scene_texel(position);
+#if DEVELOPED
+    float3 light = clamp(exposed(texel.rgb, position), 0.0, 1.0);
+    return float4(lerp(clamp(texel.rgb * view.exposure, 0.0, 1.0), light, saturate(texel.a)), 1.0);
+#else
+    return float4(clamp(texel.rgb * view.exposure, 0.0, 1.0), 1.0);
+#endif
 }
 
 [shader("fragment")]

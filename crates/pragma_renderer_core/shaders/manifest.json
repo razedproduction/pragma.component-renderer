@@ -36,7 +36,7 @@
     {
       "name": "pragma::output",
       "path": "pragma/output.slang",
-      "sha256": "04d009c0ce07751b3feb4e3e530d01a6696ccb3816642da71883cd3ef6abdf8d"
+      "sha256": "94af2d5149d9725fc46df83dc5efa870cfb6bd92aa466b15bc25454fc5f0eba4"
     },
     {
       "name": "pragma::rescale",
@@ -98,7 +98,7 @@
         "fragment fs_agx_encode"
       ],
       "file": "compiled/pragma.output.spv",
-      "sha256": "43e0f1733d5f904290a3d548ca4e70301d50caffa6916f142aa3314e0c7defc0"
+      "sha256": "eef10b418ca2736c3c43de0f017467fc6f049cfdfd91f6b0173e6183976b91e4"
     },
     {
       "root": "pragma::rescale",
@@ -131,6 +131,31 @@
       ],
       "file": "compiled/pragma.resolve.spv",
       "sha256": "2885004d2190d064deeae71be9c4124e498f28bf759c97fa38122a29235ee6d3"
+    },
+    {
+      "root": "pragma::output",
+      "defs": {
+        "DEVELOPED": true
+      },
+      "modules": [
+        "pragma::color",
+        "pragma::fullscreen",
+        "pragma::output",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_reinhard",
+        "fragment fs_aces",
+        "fragment fs_agx",
+        "fragment fs_encode",
+        "fragment fs_reinhard_encode",
+        "fragment fs_aces_encode",
+        "fragment fs_agx_encode"
+      ],
+      "file": "compiled/pragma.output-DEVELOPED_1.spv",
+      "sha256": "0a354d00009a9808190e8aff945779eaaa0a965653e34492de5d9114957bb6ae"
     }
   ]
 }

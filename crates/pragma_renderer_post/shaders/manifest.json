@@ -14,6 +14,11 @@
   ],
   "modules": [
     {
+      "name": "pragma::develop",
+      "path": "pragma/develop.slang",
+      "sha256": "599761a99667bc6ea619410688bea41cd89096656b510deb0c4da3a69c320430"
+    },
+    {
       "name": "pragma::fullscreen",
       "sha256": "eb43dc966ad6960202a221f1d9ed65f08d278b73e14216ae313824d5e0c5aeb9"
     },
@@ -28,6 +33,26 @@
     }
   ],
   "variants": [
+    {
+      "root": "pragma::develop",
+      "defs": {},
+      "modules": [
+        "pragma::develop",
+        "pragma::fullscreen"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment meter",
+        "fragment histogram",
+        "fragment expose",
+        "fragment surrounding",
+        "fragment bloom_first",
+        "fragment bloom_down",
+        "fragment bloom_up"
+      ],
+      "file": "compiled/pragma.develop.spv",
+      "sha256": "5f7ade27729431ec8d2e0ec5ccfeb9aa8ebcd0fc0cb2659045ce326a548ab5d4"
+    },
     {
       "root": "pragma::upscale",
       "defs": {},

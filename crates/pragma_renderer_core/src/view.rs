@@ -2,6 +2,7 @@
 
 use pragma_math::{DMat4, DVec3, Mat4, Quat, Rect};
 
+use crate::AutoExposure;
 use crate::{LinearRgba, RenderLayers, RenderResolution, SpatialFrameId, SurfaceId, TextureId};
 
 /// Where a view renders.
@@ -135,6 +136,9 @@ pub struct ViewDesc {
     overlay: bool,
     /// Where the camera is, in a spatial frame.
     place: Option<(SpatialFrameId, DVec3)>,
+    auto_exposure: Option<AutoExposure>,
+    /// Who it is in every frame, and the cuts that it had.
+    identity: Option<(u64, u32)>,
     // Filled by the renderer.
     index: ViewIndex,
     viewport_px: [u32; 4],
@@ -172,6 +176,8 @@ impl ViewDesc {
             layers: RenderLayers::ALL,
             overlay: false,
             place: None,
+            auto_exposure: None,
+            identity: None,
             index: ViewIndex(0),
             viewport_px: [0; 4],
             targets: (0, 0),
@@ -251,6 +257,36 @@ impl ViewDesc {
     pub const fn with_exposure(mut self, exposure: f32) -> Self {
         self.exposure = exposure;
         self
+    }
+
+    /// The view with an exposure that follows its light, if it is `Some` (DECISIONS.md #180): a feature that
+    /// measures it writes [`ViewExposure`](crate::ViewExposure). The [exposure](Self::exposure) is then
+    /// that at the [middle](AutoExposure::middle) of the range, times what the picture is to be brighter.
+    #[must_use]
+    pub const fn with_auto_exposure(mut self, auto: Option<AutoExposure>) -> Self {
+        self.auto_exposure = auto;
+        self
+    }
+
+    /// How the exposure follows the light.
+    #[must_use]
+    pub const fn auto_exposure(&self) -> Option<AutoExposure> {
+        self.auto_exposure
+    }
+
+    /// The view of the same camera in every frame, for what remembers something from one frame to the next: a
+    /// number that no other view of the frame has, and one that is another when the camera jumped, so that what
+    /// was before does not count. Without it nothing is remembered.
+    #[must_use]
+    pub const fn with_identity(mut self, camera: u64, cuts: u32) -> Self {
+        self.identity = Some((camera, cuts));
+        self
+    }
+
+    /// The camera and its cuts, from [`with_identity`](Self::with_identity).
+    #[must_use]
+    pub const fn identity(&self) -> Option<(u64, u32)> {
+        self.identity
     }
 
     /// The view with a tone curve.

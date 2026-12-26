@@ -27,7 +27,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
-                ("pragma::output", 0xdba3_fb7e_2766_b02f),
+                ("pragma::output", 0x708d_3d28_d79d_88e6),
                 ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
             include_bytes!("compiled/pragma.output.spv"),
@@ -51,6 +51,17 @@ ShaderPackage::new(
                 ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
             include_bytes!("compiled/pragma.resolve.spv"),
+        ),
+        ShaderPackage::variant(
+            "pragma::output",
+            &[("DEVELOPED", ShaderPackage::flag(true))],
+            &[
+                ("pragma::color", 0x0145_2a49_eb54_a3c2),
+                ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
+                ("pragma::output", 0x708d_3d28_d79d_88e6),
+                ("pragma::view", 0xd0ac_3414_30ba_2847),
+            ],
+            include_bytes!("compiled/pragma.output-DEVELOPED_1.spv"),
         ),
     ],
 )

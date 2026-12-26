@@ -67,6 +67,7 @@ mod commands;
 mod cull;
 mod draw_state;
 mod error;
+mod exposure;
 mod feature;
 mod finish;
 mod frame;
@@ -109,6 +110,7 @@ pub use cull::{
 };
 pub use draw_state::DrawState;
 pub use error::RenderError;
+pub use exposure::AutoExposure;
 pub use feature::{
     BuildStage, Criticality, ExtractContext, InitContext, OffscreenView, OverlayTarget,
     PrepareContext, RenderFeature,
@@ -124,8 +126,8 @@ pub use gpu::{
 pub use graph::{
     BufferDesc, ColorLoad, ComputePassBuilder, DepthLoad, GraphBindGroup, GraphBinding,
     GraphBuffer, GraphTexture, ImportedTexture, Output, PassContext, PassKind, RasterPass,
-    RenderGraph, RenderGraphBuilder, RenderGraphError, SceneColor, SceneDepth, SceneNormals,
-    SceneObjectIds, Slot, TextureDesc, TransferPass,
+    RenderGraph, RenderGraphBuilder, RenderGraphError, SceneBloom, SceneColor, SceneDepth,
+    SceneNormals, SceneObjectIds, Slot, SurroundingLight, TextureDesc, TransferPass, ViewExposure,
 };
 pub use ids::{IdSpace, IdTable, MaterialId, MeshId, ObjectId, RawId, SurfaceId, TextureId};
 pub use pick::{OBJECT_ID_FORMAT, PickRequest, PickResult};

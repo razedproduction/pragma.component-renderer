@@ -237,6 +237,35 @@ impl Slot for SceneColor {
     const NAME: &'static str = "SceneColor";
 }
 
+/// What the output pass shows a view with, in place of its [exposure](crate::ViewDesc::exposure)
+/// (DECISIONS.md #180): two texels of `Rgba32Float`, from a feature that wrote it before the output pass.
+///
+/// The first: the factor from [`SceneColor`] to display values, then how much of [`SceneBloom`] is mixed in, and
+/// how much darker and brighter places are brought to the middle by [`SurroundingLight`], from 0 to 1. The second:
+/// the logarithm to base 2 of the nits that are shown as 0.18, and that of the nits for each 1 of the scene color.
+/// Colors that are shown as given keep the exposure of the view.
+#[derive(Debug)]
+pub struct ViewExposure;
+impl Slot for ViewExposure {
+    const NAME: &'static str = "ViewExposure";
+}
+
+/// The light of [`SceneColor`] as it is scattered in a lens, in a texture of any size, for [`ViewExposure`].
+#[derive(Debug)]
+pub struct SceneBloom;
+impl Slot for SceneBloom {
+    const NAME: &'static str = "SceneBloom";
+}
+
+/// How bright it is around each place of the picture, for [`ViewExposure`]: 16 pictures side by side, one for
+/// each part of the range from 2^-14 to 2^18 nits, with the sum of the logarithms to base 2 of what is as bright
+/// as that, and the sum of the weights.
+#[derive(Debug)]
+pub struct SurroundingLight;
+impl Slot for SurroundingLight {
+    const NAME: &'static str = "SurroundingLight";
+}
+
 /// The view's depth (`Depth32Float`, reversed-Z).
 #[derive(Debug)]
 pub struct SceneDepth;
