@@ -2972,6 +2972,10 @@ that is shown as given had white edges (#134); two passes with one name in views
 `extensions` and for `relief` in `Low` with four samples at half the resolution. Format, Clippy, documentation, each feature alone, Rust 1.88, Windows, the audit, `cargo deny`, SPIR-V compiled again to the same bytes and accepted by `spirv-val`, `render_sim`: all in CI,
 [run 51874604100](https://github.com/razedproduction/pragma.component-renderer/actions/runs/51874604100) on `cc2d5a1`; after it only this record and the trigger of the workflow changed. Its longest job takes 9:39 minutes instead of 7:53, for the new scenes under validation.
 
+After #136 and #137 the same checks passed again: [run 51884405939](https://github.com/razedproduction/pragma.component-renderer/actions/runs/51884405939) on `0bc03dc`, with 394 workspace tests passed, 0 failed, 7 ignored, and 28 of the samples; no message from the validation; the longest job took 11:55 minutes. After it only this
+record and the trigger changed. The pictures and picks of the default settings, the files of `views_pick` and the pictures of the gallery were compared with M3g again and are equal byte for byte. Of the 127 expected pictures 18 are new, those of `Low` and of scaled scenes. With the old shader the new tests fail: `ambient_light_is_the_same_in_both_tiers`,
+and the one for arrays with the old upscaler, the old debug view and the old example.
+
 **Gaps.**
 - No real GPU in the container. What `Low` and the upscaler cost on the GTX 650 as they are now is not known: the numbers below are from versions that are close to them. The early way out of the upscaler (#137) was never measured on a GPU.
 - `Low` and `Medium` look different among lamps where surfaces are seen flat (above).
