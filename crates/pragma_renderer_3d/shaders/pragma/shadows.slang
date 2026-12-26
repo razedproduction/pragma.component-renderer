@@ -14,22 +14,22 @@ import pragma.scene3d;
 [[vk::binding(6, 1)]] Texture2D<float> shadow_atlas;
 // Lit where the reference is at least as near to the light as what is stored.
 [[vk::binding(7, 1)]] SamplerComparisonState shadow_sampler;
+// The tables of the view. Not in the frame's storage buffer: a pixel reads them for each cascade and lamp.
+struct ShadowTable
+{
+    float4 rows[529];
+};
+[[vk::binding(9, 1)]] ConstantBuffer<ShadowTable> shadow_table;
 
-// `Shadows::write_table` writes the tables: a head, four rows for each of four cascades, and eight for
+// `Shadows::write_table` writes them: a head, four rows for each of four cascades, and eight for
 // each lamp: where it is, how it is turned, and its tiles.
 static const uint LAMPS = 17u;
 static const uint LAMP_ROWS = 8u;
 
-// Where the view's table starts, plus one; 0 without shadows.
-uint shadow_table()
-{
-    return asuint(scene.light_illuminance.w);
-}
-
 /// Whether anything in the view may be in shadow.
 public bool has_shadows()
 {
-    return shadow_table() != 0u;
+    return asuint(scene.light_illuminance.w) != 0u;
 }
 
 // The part of the light at a place of a tile, 0 to 1 in x and y. `rect` has the tile's corner and size in
@@ -73,8 +73,7 @@ float3 shadow_offset(float4 head, float3 normal, float3 to_light)
 /// or 4.
 public float sun_shadow_at(float3 position, float3 normal, float3 to_sun, out uint cascade)
 {
-    uint table = shadow_table() - 1u;
-    float4 head = table_row(table);
+    float4 head = shadow_table.rows[0];
     uint count = uint(head.x);
     float3 offset = shadow_offset(head, normal, to_sun);
     float light = 0.0;
@@ -82,14 +81,14 @@ public float sun_shadow_at(float3 position, float3 normal, float3 to_sun, out ui
     cascade = 4u;
     for (uint c = 0u; c < count; ++c)
     {
-        uint row = table + 1u + 4u * c;
-        float4 rect = table_row(row + 3u);
+        uint row = 1u + 4u * c;
+        float4 rect = shadow_table.rows[row + 3u];
         float4 p = float4(position + offset * rect.w, 1.0);
-        float4 x = table_row(row);
-        float4 y = table_row(row + 1u);
+        float4 x = shadow_table.rows[row];
+        float4 y = shadow_table.rows[row + 1u];
         float2 at = float2(dot(x, p), dot(y, p));
         float edge = max(abs(at.x), abs(at.y));
-        float4 z = table_row(row + 2u);
+        float4 z = shadow_table.rows[row + 2u];
         float depth = dot(z, p);
         // What is behind the volume of the cascade is not in it, however near to its middle.
         if (edge < 1.0 && depth > 0.0)
@@ -114,28 +113,26 @@ public float sun_shadow_at(float3 position, float3 normal, float3 to_sun, out ui
 /// What all lamps have in common, for `lamp_shadow`: read it once for a pixel. All 0 in a view without shadows.
 public float4 lamp_shadow_head()
 {
-    uint table = shadow_table();
-    return table == 0u ? float4(0.0) : table_row(table - 1u);
+    return has_shadows() ? shadow_table.rows[0] : float4(0.0);
 }
 
 /// The part of the light of a lamp that arrives at a camera-relative point; `number` is that of
 /// `LightData`, `head` is from `lamp_shadow_head`.
 public float lamp_shadow(float4 head, uint number, float3 position, float3 normal, float3 to_light)
 {
-    uint table = shadow_table();
-    if (table == 0u || number == 0u)
+    if (number == 0u || !has_shadows())
     {
         return 1.0;
     }
-    uint row = table - 1u + LAMPS + LAMP_ROWS * (number - 1u);
+    uint row = LAMPS + LAMP_ROWS * (number - 1u);
     // Where the lamp is, and how strong its shadow is: less than 0 for a point light.
-    float4 place = table_row(row);
+    float4 place = shadow_table.rows[row];
     if (place.w == 0.0)
     {
         return 1.0;
     }
     // The turn into the axes of the lamp, a quaternion whose w is not negative; the size of a texel in 1 m.
-    float4 turn = table_row(row + 1u);
+    float4 turn = shadow_table.rows[row + 1u];
     float3 v = position - place.xyz;
     v += shadow_offset(head, normal, to_light) * (turn.w * length(v));
     float3 t = 2.0 * cross(turn.xyz, v);
@@ -167,7 +164,7 @@ public float lamp_shadow(float4 head, uint number, float3 position, float3 norma
         }
     }
     // The last number is the near plane.
-    float4 rect = table_row(row + 2u + face);
+    float4 rect = shadow_table.rows[row + 2u + face];
     if (ahead <= rect.w || rect.z <= 0.0)
     {
         return 1.0;

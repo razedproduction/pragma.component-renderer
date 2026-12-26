@@ -15,8 +15,8 @@ use crate::batch::Batch;
 use crate::extras::ExtraPipelines;
 use crate::inputs::{
     ATLAS_BINDING, COMPARE_BINDING, FLAGS_BINDING, FLAGS_SIZE, InputBindings, LIGHT_BINDING,
-    LIGHT_SIZE, MAP_BINDING, MAP_SAMPLER_BINDING, SAMPLER_BINDING, ShadowBindings,
-    SurroundingsBindings, TABLE_BINDING,
+    LIGHT_SIZE, MAP_BINDING, MAP_SAMPLER_BINDING, SAMPLER_BINDING, SHADOW_TABLE_BINDING,
+    ShadowBindings, SurroundingsBindings, TABLE_BINDING,
 };
 use crate::material::Cut;
 use crate::pipelines::{COLOR, COLOR_IDS, Family, Pipelines, ReadyPasses, TypePipelines};
@@ -41,6 +41,10 @@ pub const SCENE_DATA_VERSION: u32 = 3;
 
 /// Bytes between two views' scene uniforms (the dynamic offset alignment).
 pub(crate) const SCENE_STRIDE: u64 = 256;
+/// The rows of `ShadowTable` in `shadows.slang`, and where the table of the next view begins.
+pub(crate) const SHADOW_TABLE_ROWS: usize = 529;
+pub(crate) const SHADOW_TABLE_SIZE: u64 = SHADOW_TABLE_ROWS as u64 * 16;
+const SHADOW_TABLE_STRIDE: u64 = SHADOW_TABLE_SIZE.next_multiple_of(256);
 /// The scene uniform's size.
 pub(crate) const SCENE_SIZE: u64 = 192;
 
@@ -130,10 +134,12 @@ impl SceneLayouts {
         } else {
             None
         };
-        // One texture and one sampler more.
+        // One texture, one sampler and two buffers more: the flags and the tables.
         let fits = limits.max_sampled_textures_per_shader_stage >= 12
             && limits.max_samplers_per_shader_stage >= 3
-            && limits.max_bindings_per_bind_group >= 9;
+            && limits.max_uniform_buffers_per_shader_stage >= 4
+            && limits.max_uniform_buffer_binding_size >= SHADOW_TABLE_SIZE
+            && limits.max_bindings_per_bind_group >= 10;
         let uniform_of = |size| BindingType::Buffer {
             ty: BufferBindingType::Uniform,
             has_dynamic_offset: false,
@@ -143,6 +149,7 @@ impl SceneLayouts {
         let compare = BindingType::Sampler(SamplerBindingType::Comparison);
         let compare = fragment(COMPARE_BINDING, compare);
         let flags = fragment(FLAGS_BINDING, uniform_of(FLAGS_SIZE));
+        let table = fragment(SHADOW_TABLE_BINDING, uniform_of(SHADOW_TABLE_SIZE));
         let scene_with_shadows = if fits {
             Some(device.create_bind_group_layout(&BindGroupLayoutDescriptor {
                 label: Some("3d scene with shadows (group 1)"),
@@ -156,16 +163,18 @@ impl SceneLayouts {
                     atlas,
                     compare,
                     flags,
+                    table,
                 ],
             })?)
         } else {
             None
         };
-        // Two textures, one sampler and a buffer more: the view, the scene, the flags and the harmonics.
-        let fits = limits.max_sampled_textures_per_shader_stage >= 14
-            && limits.max_uniform_buffers_per_shader_stage >= 4
+        // Two textures, one sampler and a buffer more: the harmonics.
+        let fits = fits
+            && limits.max_sampled_textures_per_shader_stage >= 14
+            && limits.max_uniform_buffers_per_shader_stage >= 5
             && limits.max_samplers_per_shader_stage >= 4
-            && limits.max_bindings_per_bind_group >= 13;
+            && limits.max_bindings_per_bind_group >= 14;
         let scene_with_surroundings = if fits {
             let smooth = TextureSampleType::Float { filterable: true };
             let map = BindingType::Texture {
@@ -185,6 +194,7 @@ impl SceneLayouts {
                     atlas,
                     compare,
                     flags,
+                    table,
                     fragment(LIGHT_BINDING, uniform_of(LIGHT_SIZE)),
                     fragment(MAP_BINDING, map),
                     sampled(TABLE_BINDING, smooth),
@@ -336,12 +346,38 @@ pub struct SceneData {
     pub(crate) blended: Vec<Run>,
 }
 
-/// The scene buffer of one frame slot: a uniform per view at dynamic offsets.
+/// The scene buffer of one frame slot: a uniform for each view at dynamic offsets, and after all of them
+/// the table of shadows for each.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SceneSlot {
     pub buffer: pragma_renderer_core::pragma_rhi::Buffer,
     pub group: BindGroup,
     pub views: u64,
+}
+
+/// A view's part of it: the shadow table is bound where it is.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ViewBuffer {
+    pub buffer: pragma_renderer_core::pragma_rhi::Buffer,
+    pub table: u64,
+}
+
+impl SceneSlot {
+    pub(crate) const fn size(views: u64) -> u64 {
+        views.saturating_mul(SCENE_STRIDE.saturating_add(SHADOW_TABLE_STRIDE))
+    }
+
+    /// Of the view whose scene uniform is at `offset`.
+    pub(crate) fn of_view(&self, offset: u32) -> ViewBuffer {
+        let before = (u64::from(offset) / SCENE_STRIDE).saturating_mul(SHADOW_TABLE_STRIDE);
+        ViewBuffer {
+            buffer: self.buffer,
+            table: self
+                .views
+                .saturating_mul(SCENE_STRIDE)
+                .saturating_add(before),
+        }
+    }
 }
 
 impl SceneData {

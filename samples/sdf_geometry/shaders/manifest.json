@@ -35,7 +35,7 @@
     },
     {
       "name": "pragma::shadows",
-      "sha256": "1465f51ad32ff8d2c0e75285dcadcced6c0598998e1d95e66a71bda8ed586336"
+      "sha256": "b3c39bfb712903650fa985eaeda3c304b0b4ae02e0627b848f2192a5f0e5534a"
     },
     {
       "name": "pragma::view",
@@ -120,7 +120,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/sdf.shape-SHADOWS_1.spv",
-      "sha256": "23367ab7c3e60c9baef00b1bef20f4a9095229e8f78e2e5ea21b2d58daf56e4e"
+      "sha256": "7bac7cebe4554ea9f6ade54cad0ff7825be702b50dd2a2677363167f94d246cf"
     }
   ]
 }

@@ -942,9 +942,10 @@ fn with_few_bindings() {
     let mut shaders = least;
     shaders.max_sampled_textures_per_shader_stage = 14;
     shaders.max_samplers_per_shader_stage = 4;
-    shaders.max_bindings_per_bind_group = 13;
+    shaders.max_bindings_per_bind_group = 14;
+    shaders.max_uniform_buffer_binding_size = 16_384;
     let mut buffers = shaders;
-    buffers.max_uniform_buffers_per_shader_stage = 4;
+    buffers.max_uniform_buffers_per_shader_stage = 5;
     let mut enough = buffers;
     enough.max_storage_textures_per_shader_stage = 1;
     enough.max_texture_array_layers = 6;

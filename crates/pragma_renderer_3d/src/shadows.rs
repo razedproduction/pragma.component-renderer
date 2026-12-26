@@ -12,11 +12,12 @@ use pragma_renderer_core::pragma_rhi::{
 use pragma_renderer_core::{
     ByteWriter, ColorLoad, DepthLoad, DrawState, FrameVolume, GraphBinding, ImportedTexture,
     OffscreenView, PassContext, PipelineKey, PrepareContext, RenderError, RenderGraphBuilder,
-    RenderLayers, RenderSettings, RingUse, SCENE_DEPTH_FORMAT, SceneColor, SpatialFrameId,
-    TextureDesc, ViewVolume,
+    RenderLayers, RenderSettings, SCENE_DEPTH_FORMAT, SceneColor, SpatialFrameId, TextureDesc,
+    ViewVolume,
 };
 
 use crate::batch::Batch;
+use crate::data::SHADOW_TABLE_ROWS;
 use crate::data::{SceneData, SceneLayouts};
 use crate::inputs::{ShadowAtlas, ShadowBindings};
 use crate::lights::{Lamp, Lights};
@@ -1356,15 +1357,15 @@ impl Shadows {
         Ok(cx.pipeline(key, None))
     }
 
-    /// Writes the table of a view, and returns where it is, plus one; 0 if nothing in it has a shadow.
+    /// Adds the table of a view to `bytes`, or nothing if nothing in it has a shadow; whether it did.
     pub(crate) fn write_table(
         &mut self,
-        cx: &mut PrepareContext<'_>,
+        bytes: &mut Vec<u8>,
         camera: CameraId,
         origin: DVec3,
-    ) -> Result<u32, RenderError> {
+    ) -> bool {
         let Some(on_device) = self.on_device.filter(|_| self.active) else {
-            return Ok(0);
+            return false;
         };
         let across = 1.0 / on_device.size.max(1) as f32;
         let rect = |tile: &Tile, last: f32| {
@@ -1407,7 +1408,8 @@ impl Shadows {
         self.rows.resize(HEAD_ROWS, [0.0; 4]);
         let mut lamps = self.units.iter().take(LAMPS);
         let used = |unit: &Unit| unit.drawn.is_some() && unit.strength > 0.0;
-        let last = lamps.rposition(|unit| unit.as_ref().is_some_and(used));
+        // Also of those that have no shadow yet: their lights have their numbers.
+        let last = lamps.rposition(Option::is_some);
         let count = last.map_or(0, |last| last.saturating_add(1));
         for unit in self.units.iter().take(count) {
             let from = self.rows.len();
@@ -1430,7 +1432,7 @@ impl Shadows {
             self.rows.resize(from.saturating_add(LAMP_ROWS), [0.0; 4]);
         }
         if !any {
-            return Ok(0);
+            return false;
         }
         if let Some(head) = self.rows.first_mut() {
             *head = [
@@ -1440,13 +1442,9 @@ impl Shadows {
                 self.settings.light_bias,
             ];
         }
-        let size = u32::try_from(self.rows.len().saturating_mul(16)).unwrap_or(u32::MAX);
-        let (alloc, bytes) = cx.ring().alloc(size, RingUse::Table)?;
-        let mut w = ByteWriter::new(bytes);
-        for row in &self.rows {
-            w.f32s(row);
-        }
-        Ok((alloc.offset / 16).saturating_add(1))
+        let rows = self.rows.iter().take(SHADOW_TABLE_ROWS);
+        bytes.extend(rows.flatten().flat_map(|n| n.to_le_bytes()));
+        true
     }
 
     /// The passes that draw the shadow maps, before all views.

@@ -1576,7 +1576,9 @@ fn shadow_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> 
     if let Some(limits) = &mut out.limits {
         limits.max_sampled_textures_per_shader_stage = 12;
         limits.max_samplers_per_shader_stage = 3;
-        limits.max_bindings_per_bind_group = limits.max_bindings_per_bind_group.max(9);
+        limits.max_uniform_buffers_per_shader_stage = 4;
+        limits.max_uniform_buffer_binding_size = 16_384;
+        limits.max_bindings_per_bind_group = limits.max_bindings_per_bind_group.max(10);
         limits.max_texture_dimension_2d = 4096;
     }
     // Every light in the first frame.
@@ -1642,10 +1644,11 @@ fn surrounding_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>
     if let Some(limits) = &mut out.limits {
         limits.max_sampled_textures_per_shader_stage = 14;
         limits.max_samplers_per_shader_stage = 4;
-        limits.max_uniform_buffers_per_shader_stage = 4;
+        limits.max_uniform_buffers_per_shader_stage = 5;
+        limits.max_uniform_buffer_binding_size = 16_384;
         limits.max_storage_textures_per_shader_stage = 1;
         limits.max_texture_array_layers = 6;
-        limits.max_bindings_per_bind_group = limits.max_bindings_per_bind_group.max(13);
+        limits.max_bindings_per_bind_group = limits.max_bindings_per_bind_group.max(14);
     }
     let meadow = LinearRgba::rgb(0.12, 0.2, 0.06);
     let sand = LinearRgba::rgb(0.5, 0.33, 0.16);

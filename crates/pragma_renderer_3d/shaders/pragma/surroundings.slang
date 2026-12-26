@@ -26,10 +26,10 @@ public struct SurroundingsLight
     internal float4 image;
 };
 
-[[vk::binding(9, 1)]] ConstantBuffer<SurroundingsLight> surroundings;
-[[vk::binding(10, 1)]] TextureCube<float4> surroundings_map;
-[[vk::binding(11, 1)]] Texture2D<float4> reflectance_table;
-[[vk::binding(12, 1)]] SamplerState surroundings_sampler;
+[[vk::binding(10, 1)]] ConstantBuffer<SurroundingsLight> surroundings;
+[[vk::binding(11, 1)]] TextureCube<float4> surroundings_map;
+[[vk::binding(12, 1)]] Texture2D<float4> reflectance_table;
+[[vk::binding(13, 1)]] SamplerState surroundings_sampler;
 
 // A bit for each lighting input that is there, in the order of their bindings, and NO_SHADOWS.
 [[vk::binding(8, 1)]] public ConstantBuffer<uint4> input_flags;

@@ -12,7 +12,7 @@ use pragma_renderer_core::{
     GraphBindGroup, GraphBinding, GraphTexture, RasterPass, RenderError, RenderGraphBuilder, Slot,
 };
 
-use crate::data::SCENE_SIZE;
+use crate::data::{SCENE_SIZE, SHADOW_TABLE_SIZE, ViewBuffer};
 
 /// How many inputs there are.
 const COUNT: usize = 4;
@@ -236,6 +236,7 @@ impl InputBindings {
 pub(crate) const ATLAS_BINDING: u32 = 6;
 pub(crate) const COMPARE_BINDING: u32 = 7;
 pub(crate) const FLAGS_BINDING: u32 = 8;
+pub(crate) const SHADOW_TABLE_BINDING: u32 = 9;
 /// Which inputs a view has: four words.
 pub(crate) const FLAGS_SIZE: u64 = 16;
 /// Each combination of inputs has its place in the buffer, so that nothing is written in a frame.
@@ -291,7 +292,7 @@ impl ShadowBindings {
     pub(crate) fn bind(
         &self,
         pass: &mut RasterPass<'_>,
-        scene: Buffer,
+        scene: ViewBuffer,
         inputs: Option<&ViewInputs>,
         atlas: GraphTexture,
     ) -> GraphBindGroup {
@@ -302,11 +303,11 @@ impl ShadowBindings {
     /// `flags` come on top of those for the inputs.
     fn entries(
         &self,
-        scene: Buffer,
+        scene: ViewBuffer,
         inputs: Option<&ViewInputs>,
         atlas: GraphBinding,
         flags: u64,
-    ) -> [(u32, GraphBinding); COUNT + 5] {
+    ) -> [(u32, GraphBinding); COUNT + 6] {
         let more = flags;
         let inputs = inputs.copied().unwrap_or(ViewInputs([None; COUNT]));
         let set = (0u32..).zip(inputs.0).filter(|(_, input)| input.is_some());
@@ -316,12 +317,18 @@ impl ShadowBindings {
             offset: (flags | more).saturating_mul(FLAGS_STRIDE),
             size: NonZeroU64::new(FLAGS_SIZE),
         };
-        let first = self.inputs.entries(scene, &inputs);
-        let mut entries = [(0u32, GraphBinding::Sampler(self.compare)); COUNT + 5];
+        let table = BufferBinding {
+            buffer: scene.buffer,
+            offset: scene.table,
+            size: NonZeroU64::new(SHADOW_TABLE_SIZE),
+        };
+        let first = self.inputs.entries(scene.buffer, &inputs);
+        let mut entries = [(0u32, GraphBinding::Sampler(self.compare)); COUNT + 6];
         let last = [
             (ATLAS_BINDING, atlas),
             (COMPARE_BINDING, GraphBinding::Sampler(self.compare)),
             (FLAGS_BINDING, GraphBinding::ExternalBuffer(flags)),
+            (SHADOW_TABLE_BINDING, GraphBinding::ExternalBuffer(table)),
         ];
         for (entry, value) in entries.iter_mut().zip(first.into_iter().chain(last)) {
             *entry = value;
@@ -332,10 +339,10 @@ impl ShadowBindings {
 
 /// The bindings of [`SceneLayouts::scene_with_surroundings`](crate::SceneLayouts::scene_with_surroundings)
 /// after those for shadows.
-pub(crate) const LIGHT_BINDING: u32 = 9;
-pub(crate) const MAP_BINDING: u32 = 10;
-pub(crate) const TABLE_BINDING: u32 = 11;
-pub(crate) const MAP_SAMPLER_BINDING: u32 = 12;
+pub(crate) const LIGHT_BINDING: u32 = 10;
+pub(crate) const MAP_BINDING: u32 = 11;
+pub(crate) const TABLE_BINDING: u32 = 12;
+pub(crate) const MAP_SAMPLER_BINDING: u32 = 13;
 /// `SurroundingsLight` of `pragma::surroundings`.
 pub(crate) const LIGHT_SIZE: u64 = 160;
 /// `NO_SHADOWS` there.
@@ -359,7 +366,7 @@ impl SurroundingsBindings {
     pub(crate) fn bind(
         &self,
         pass: &mut RasterPass<'_>,
-        scene: Buffer,
+        scene: ViewBuffer,
         inputs: Option<&ViewInputs>,
         atlas: Option<GraphTexture>,
     ) -> [GraphBindGroup; 2] {
@@ -380,7 +387,7 @@ impl SurroundingsBindings {
         ];
         let mut group = |flags| {
             let first = self.shadows.entries(scene, inputs, texture, flags);
-            let mut entries = [(0u32, texture); COUNT + 9];
+            let mut entries = [(0u32, texture); COUNT + 10];
             for (entry, value) in entries.iter_mut().zip(first.into_iter().chain(last)) {
                 *entry = value;
             }

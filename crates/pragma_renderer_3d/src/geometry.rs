@@ -553,8 +553,8 @@ pub struct GeometryFeature<G> {
     geometry: G,
     /// Of this frame, for the lighting inputs and the shadows.
     scene: Option<SceneBindings>,
-    /// The views that show it, and whether they have shadows.
-    views: Vec<(ViewIndex, bool)>,
+    /// The views that show it, whether they have shadows, and where their scene uniform is.
+    views: Vec<(ViewIndex, bool, u32)>,
 }
 
 /// What group 1 of the frame is made of.
@@ -636,11 +636,15 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
             receivers: scene.receivers,
             surroundings: scene.surroundings.filter(|_| G::SURROUNDINGS),
         });
-        self.views
-            .extend(scene.views().map(|view| (view.index(), view.shadows())));
+        self.views.extend(
+            scene
+                .views()
+                .map(|view| (view.index(), view.shadows(), view.bind_group().1)),
+        );
         let mut draws = cx.table().take::<Kept<G>>();
         let prepared = self.geometry.prepare(cx, &mut draws.0);
-        self.views.retain(|(view, _)| !G::is_empty(&draws.0, *view));
+        self.views
+            .retain(|(view, ..)| !G::is_empty(&draws.0, *view));
         cx.table().put(draws);
         prepared
     }
@@ -652,7 +656,9 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
         view: &ViewDesc,
     ) -> Result<(), RenderError> {
         let (index, samples) = (view.index(), view.samples());
-        let Some((_, shadows)) = self.views.iter().find(|(view, _)| *view == index).copied() else {
+        let Some((_, shadows, offset)) =
+            self.views.iter().find(|(view, ..)| *view == index).copied()
+        else {
             return Ok(());
         };
         match stage {
@@ -698,7 +704,7 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
                 let mut shadowed = None;
                 let mut surrounded = None;
                 if let Some(scene) = self.scene {
-                    let buffer = scene.slot.buffer;
+                    let buffer = scene.slot.of_view(offset);
                     let receivers = scene.receivers.filter(|_| G::SHADOWS);
                     if let Some(surroundings) = scene.surroundings {
                         let bound = surroundings.bind(&mut pass, buffer, inputs.as_ref(), atlas);
@@ -707,7 +713,7 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
                         let bound = receivers.bind(&mut pass, buffer, inputs.as_ref(), atlas);
                         shadowed = Some(bound);
                     } else if let (Some(inputs), Some(bindings)) = (inputs, scene.inputs) {
-                        group = Some(bindings.bind(&mut pass, buffer, &inputs));
+                        group = Some(bindings.bind(&mut pass, scene.slot.buffer, &inputs));
                     }
                 }
                 let color = pass.write_color(color, ColorLoad::Load);

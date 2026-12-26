@@ -124,6 +124,8 @@ pub struct Scene3d {
     /// Kept for their memory.
     queries: Vec<(CameraId, Query)>,
     scene_bytes: Vec<u8>,
+    /// The tables of the views with shadows, one after the other.
+    shadow_tables: Vec<u8>,
     changed_meshes: Vec<MeshId>,
     types: MaterialTypes,
     passes: Arc<BuiltPasses>,
@@ -254,6 +256,8 @@ struct Wire {
 #[derive(Debug, Clone, Copy)]
 struct ViewEntry {
     index: ViewIndex,
+    /// Where its scene uniform is.
+    offset: u32,
     camera: CameraId,
     /// Where visibility keeps what it sees.
     state: usize,
@@ -273,8 +277,8 @@ struct ViewEntry {
     drawn: Mode,
     /// The most lights in a cluster of it.
     lights: u32,
-    /// Where its table of shadows is, plus one; 0 without.
-    shadows: u32,
+    /// The bytes of its table of shadows in `Scene3d::shadow_tables`, if it has one.
+    shadows: Option<(usize, usize)>,
 }
 
 /// The [`Fog`] of a view.
@@ -913,7 +917,7 @@ impl Scene3d {
         let mut shown = cx.table().take::<SceneLights>();
         let mut bytes = std::mem::take(&mut self.scene_bytes);
         bytes.clear();
-        for (i, (view, draws)) in self.views.iter_mut().zip(draws).enumerate() {
+        for (i, (view, draws)) in self.views.iter_mut().zip(draws.iter_mut()).enumerate() {
             let clusters = match self.lights.write(cx, view.index, i) {
                 Ok(clusters) => clusters,
                 Err(error @ RenderError::LimitExceeded { .. }) => {
@@ -966,6 +970,18 @@ impl Scene3d {
             cx.capture(&bytes);
         }
         self.scene_bytes = bytes;
+        for (view, draws) in self.views.iter().zip(draws.iter()) {
+            let table = view
+                .shadows
+                .and_then(|(from, to)| self.shadow_tables.get(from..to));
+            if let Some(table) = table {
+                let place = slot.of_view(draws.scene_offset);
+                cx.device().write_buffer(place.buffer, place.table, table)?;
+                let counters = cx.counters();
+                counters.upload_bytes = counters.upload_bytes.saturating_add(table.len() as u64);
+                cx.capture(table);
+            }
+        }
         Ok(slot)
     }
 
@@ -1339,8 +1355,10 @@ impl Scene3d {
                         },
                     ));
                 }
+                let before = (self.views.len() as u64).saturating_mul(SCENE_STRIDE);
                 self.views.push(ViewEntry {
                     index,
+                    offset: u32::try_from(before).unwrap_or(0),
                     camera: id,
                     state: 0,
                     sky,
@@ -1353,7 +1371,7 @@ impl Scene3d {
                     wanted,
                     drawn: Mode::DEFAULT,
                     lights: if low { quality.low_lights } else { u32::MAX },
-                    shadows: 0,
+                    shadows: None,
                 });
             }
         }
@@ -1392,6 +1410,9 @@ impl Scene3d {
         self.modes
             .advance(cx, &pipelines, &self.types, &passes, quality.prepared)?;
         self.choose_modes(cx, &passes, with_inputs, &mut frame);
+        // What no view can be without, before the maps of shadows take what memory there is.
+        let last = (cx.device().frames_in_flight() as usize).saturating_sub(1);
+        let _ = self.scene_slot(cx.device(), last, 0, pipelines.scene.scene)?;
         let lighting = LightSettings::of(cx.settings());
         {
             let _scope = cx.profile("lights");
@@ -1429,16 +1450,14 @@ impl Scene3d {
                 show != 0,
                 &mut frame.shadows,
             )?;
+            self.shadow_tables.clear();
             for (view, (_, query)) in self.views.iter_mut().zip(&self.queries) {
                 let origin = query.view.origin();
-                view.shadows = match self.shadows.write_table(cx, view.camera, origin) {
-                    Ok(table) => table,
-                    Err(error @ RenderError::LimitExceeded { .. }) => {
-                        cx.skipped("shadows of a view", 1, error);
-                        0
-                    }
-                    Err(error) => return Err(error),
-                };
+                let from = self.shadow_tables.len();
+                let has = self
+                    .shadows
+                    .write_table(&mut self.shadow_tables, view.camera, origin);
+                view.shadows = has.then_some((from, self.shadow_tables.len()));
             }
             self.shadow_work = ShadowWork::of(&frame.shadows);
             self.receivers = self.shadows.receivers();
@@ -1457,11 +1476,11 @@ impl Scene3d {
         self.find_surroundings(cx, &pipelines, &mut frame)?;
         let blend = |batch: &Batch| matches!(batch.key.cut, Cut::Blend { .. });
         let any_blend = frame.batches.iter().flatten().any(blend);
-        for (i, entry) in self.views.iter_mut().enumerate() {
+        for entry in &mut self.views {
             let mut draws = ViewDraws {
                 view: entry.index,
                 mode: entry.drawn,
-                scene_offset: u32::try_from((i as u64).saturating_mul(SCENE_STRIDE)).unwrap_or(0),
+                scene_offset: entry.offset,
                 // The fog changes what is behind the scene, so a clear color has to be drawn.
                 sky: entry.sky || entry.fog.is_some(),
                 lights: 0,
@@ -1471,7 +1490,7 @@ impl Scene3d {
                 runs: (0, 0),
                 blended: (0, 0),
                 blended_list: 0,
-                shadows: entry.shadows != 0,
+                shadows: entry.shadows.is_some(),
                 image: false,
             };
             draws.image = entry.sky && frame.gathering.behind.is_some();
@@ -1763,7 +1782,7 @@ fn make_scene_slot(
 ) -> Result<SceneSlot, RenderError> {
     let buffer = device.create_buffer(&BufferDescriptor {
         label: Some("3d scene"),
-        size: views.max(1).saturating_mul(SCENE_STRIDE),
+        size: SceneSlot::size(views.max(1)),
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
     })?;
     let group = device.create_bind_group(
@@ -2135,8 +2154,13 @@ impl Scene3d {
         let atlas = graph.written_slot::<ShadowAtlas>();
         let mut pass = graph.raster_pass("opaque");
         let surroundings = surrounding.map(|(bindings, scene)| {
-            let atlas = atlas.filter(|_| entry.shadows != 0);
-            bindings.bind(&mut pass, scene.buffer, all_inputs.as_ref(), atlas)
+            let atlas = atlas.filter(|_| entry.shadows.is_some());
+            bindings.bind(
+                &mut pass,
+                scene.of_view(entry.offset),
+                all_inputs.as_ref(),
+                atlas,
+            )
         });
         let shadows = self.bind_shadows(&mut pass, entry, inputs.as_ref(), atlas);
         let inputs = match (inputs, self.inputs, self.scene) {
@@ -2214,9 +2238,9 @@ impl Scene3d {
         inputs: Option<&ViewInputs>,
         atlas: Option<GraphTexture>,
     ) -> Option<GraphBindGroup> {
-        let atlas = atlas.filter(|_| entry.shadows != 0)?;
+        let atlas = atlas.filter(|_| entry.shadows.is_some())?;
         let (receivers, scene) = (self.receivers?, self.scene?);
-        Some(receivers.bind(pass, scene.buffer, inputs, atlas))
+        Some(receivers.bind(pass, scene.of_view(entry.offset), inputs, atlas))
     }
 
     /// Draws the meshes again with the shadows that fall on them.
@@ -2347,8 +2371,8 @@ impl Scene3d {
         let mut pass = graph.raster_pass("transparent");
         let shadows = self.bind_shadows(&mut pass, entry, None, atlas);
         let surroundings = self.surrounding.zip(self.scene).map(|(bindings, scene)| {
-            let atlas = atlas.filter(|_| entry.shadows != 0);
-            bindings.bind(&mut pass, scene.buffer, None, atlas)
+            let atlas = atlas.filter(|_| entry.shadows.is_some());
+            bindings.bind(&mut pass, scene.of_view(entry.offset), None, atlas)
         });
         let color = pass.write_color(color, ColorLoad::Load);
         pass.read_depth(depth);
@@ -2516,7 +2540,7 @@ fn write_scene(
         }
         None => w.f32s(&[0.0; 7]),
     }
-    w.u32(view.shadows);
+    w.u32(u32::from(view.shadows.is_some()));
     for color in [sky.zenith, sky.horizon, ground_of(environment, light)] {
         w.f32s(&color.scaled(pre).to_array());
     }
@@ -2594,6 +2618,7 @@ fn shader_structs_match_the_uploads() {
     };
     let mut view = ViewEntry {
         index: ViewIndex(0),
+        offset: 0,
         camera: pragma_renderer_core::IdSpace::new().reserve(),
         state: 0,
         sky: false,
@@ -2611,7 +2636,7 @@ fn shader_structs_match_the_uploads() {
         wanted: Mode::DEFAULT,
         drawn: Mode::DEFAULT,
         lights: u32::MAX,
-        shadows: 28,
+        shadows: Some((0, 28)),
     };
     write_scene(&mut bytes, Some(&light), &environment, &view, &clusters);
     let sky_spirv = crate::SHADERS
@@ -2630,7 +2655,7 @@ fn shader_structs_match_the_uploads() {
             [0, 1, 2].map(|i| scene("light_illuminance", i)),
             [1.0, 2.0, 3.0]
         );
-        assert_eq!(scene("light_illuminance", 3).to_bits(), 28);
+        assert_eq!(scene("light_illuminance", 3).to_bits(), 1);
         assert_eq!([0, 1, 2].map(|i| scene("sky_zenith", i)), [0.5, 1.0, 1.5]);
         assert_eq!([0, 1, 2].map(|i| scene("sky_horizon", i)), [2.0, 2.5, 3.0]);
         assert_eq!([0, 1, 2].map(|i| scene("sky_ground", i)), [3.5, 4.0, 4.5]);

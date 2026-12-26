@@ -137,7 +137,7 @@ What each module binds, so that a shader of yours knows what is free:
 | Group | Bound by | Free for you |
 |---|---|---|
 | 0 | `pragma.view` | no |
-| 1 | `pragma.scene3d`; with `INPUTS` or `SHADOWS`, `pragma.shading`; with `SURROUNDINGS`, 9 to 12 too | if you import neither |
+| 1 | `pragma.scene3d`; with `INPUTS` or `SHADOWS`, `pragma.shading`; with `SHADOWS`, 6 to 9 too, and with `SURROUNDINGS`, 10 to 13 | if you import neither |
 | 2 | `pragma.materials` (0 to 2), `pragma.vertices` (3, 4), `pragma.maps` (5 to 10) | if you import neither |
 | 3 | `pragma.draw3d` | if you do not import it |
 
