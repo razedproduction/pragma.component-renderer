@@ -43,7 +43,7 @@ use crate::{
 
 /// The format of the HDR scene color ([`SceneColor`]).
 pub const SCENE_COLOR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
-/// The format of the scene depth ([`SceneDepth`]): reversed-Z, cleared to 0 (DECISIONS.md #29).
+/// The format of the scene depth ([`SceneDepth`](crate::SceneDepth)): reversed-Z, cleared to 0 (DECISIONS.md #29).
 pub const SCENE_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 /// The format of an offscreen surface ([`Renderer::add_offscreen_surface`]): 8-bit sRGB RGBA, as a
 /// window's swapchain usually is.
