@@ -3926,7 +3926,7 @@ cache of what stands still; two debug views. The shaders without them are the sa
   prepass, without one, and with the least limits that shadows need.
 - With 40 lights with shadows, holes and glass a frame allocates as often for 8,000 objects as for 600.
 - `window` has steps with shadows of the street lamps and of the sun, with a lost device between them. Synchronization validation says nothing about the window, the new pictures and the scenes of `frame_budget`.
-- 538 tests passed, 0 failed, 7 ignored, and 28 of the samples. [CI](https://github.com/razedproduction/pragma.component-renderer/actions/runs/51965847450) on `db8038f`, all 13 jobs; after it only this text, the README and the temporary trigger changed.
+- 542 tests passed, 0 failed, 7 ignored, and 28 of the samples. [CI](https://github.com/razedproduction/pragma.component-renderer/actions/runs/51971863081) on `f50bb12`, all 13 jobs; after it only this text and the temporary trigger changed. The times below are of `db8038f`, before the fixes of the review; the pictures are the same after them.
 
 **Times** on lavapipe with four cores at 1920 by 1080, medians in ms. A software renderer: they compare, they do not predict a GPU.
 
