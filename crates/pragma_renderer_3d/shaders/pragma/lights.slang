@@ -122,6 +122,7 @@ public struct LocalLights
     internal CellPlace cell;
 #if SHADOWS
     internal float3 normal;
+    internal float4 shadow_head;
 #endif
 };
 
@@ -141,6 +142,7 @@ public LocalLights lights_at(float3 position, float2 pixel)
     LocalLights lights;
 #if SHADOWS
     lights.normal = float3(0.0);
+    lights.shadow_head = float4(0.0);
 #endif
     lights.count = 0u;
     lights.position = position;
@@ -161,6 +163,12 @@ public LocalLights lights_at(float3 position, float2 pixel)
         lights.first = entry.x;
         // The other bytes are for the counts of other things in clusters.
         lights.count = entry.y & 255u;
+#if SHADOWS
+        if (lights.count != 0u)
+        {
+            lights.shadow_head = lamp_shadow_head();
+        }
+#endif
     }
     return lights;
 }
@@ -183,6 +191,15 @@ public bool cluster_is_full(uint count)
 
 /// The light `i` of `lights`, less than their count. Ask in ascending order: it is faster.
 public LocalLight local_light(inout LocalLights lights, uint i)
+#if SHADOWS
+{
+    return lamp_for(lights, i, float3(0.0), -1.0);
+}
+
+// The same for a surface that takes no light from where the cosine to its normal is not above `least`: such a
+// light is not asked for its shadow. What is lit from behind as well takes all.
+LocalLight lamp_for(inout LocalLights lights, uint i, float3 normal, float least)
+#endif
 {
     // Numbers of 16 bits, four in an entry.
     uint at = lights.first + i;
@@ -217,9 +234,9 @@ public LocalLight local_light(inout LocalLights lights, uint i)
         shadow = 0u;
     }
 #endif
-    if (shadow != 0u && window * cone > 0.0)
+    if (shadow != 0u && window * cone > 0.0 && dot(normal, o.direction) > least)
     {
-        o.illuminance *= lamp_shadow(shadow, lights.position, lights.normal, o.direction);
+        o.illuminance *= lamp_shadow(lights.shadow_head, shadow, lights.position, lights.normal, o.direction);
     }
 #endif
     return o;
@@ -266,7 +283,12 @@ public float3 local_lights(Surface s, float2 pixel)
     float3 color = float3(0.0);
     for (uint i = 0u; i < lights.count; ++i)
     {
+#if SHADOWS
+        // `direct_light` has nothing for a surface that is turned away.
+        LocalLight light = lamp_for(lights, i, s.normal, 0.0);
+#else
         LocalLight light = local_light(lights, i);
+#endif
         color += direct_light(s, light.direction, light.illuminance);
     }
     return color;

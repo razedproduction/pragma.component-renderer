@@ -11,7 +11,7 @@ ShaderPackage::new(
                 ("bounce::gather", 0x1d06_7165_98df_3c0b),
                 ("pragma::draw3d", 0xbe02_a517_c0b9_380b),
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
-                ("pragma::lights", 0xf8f4_bd24_3b7a_b87c),
+                ("pragma::lights", 0x18b3_ad40_511d_f085),
                 ("pragma::scene3d", 0x0e9f_5f1a_d0b5_45b1),
                 ("pragma::screen", 0xf5b3_8f63_221c_aea6),
                 ("pragma::shading", 0xe2e9_1033_9aab_b17d),

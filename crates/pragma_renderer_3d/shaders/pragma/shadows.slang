@@ -111,16 +111,22 @@ public float sun_shadow_at(float3 position, float3 normal, float3 to_sun, out ui
     return light + left;
 }
 
+/// What all lamps have in common, for `lamp_shadow`: read it once for a pixel. All 0 in a view without shadows.
+public float4 lamp_shadow_head()
+{
+    uint table = shadow_table();
+    return table == 0u ? float4(0.0) : table_row(table - 1u);
+}
+
 /// The part of the light of a lamp that arrives at a camera-relative point; `number` is that of
-/// `LightData`.
-public float lamp_shadow(uint number, float3 position, float3 normal, float3 to_light)
+/// `LightData`, `head` is from `lamp_shadow_head`.
+public float lamp_shadow(float4 head, uint number, float3 position, float3 normal, float3 to_light)
 {
     uint table = shadow_table();
     if (table == 0u || number == 0u)
     {
         return 1.0;
     }
-    float4 head = table_row(table - 1u);
     uint row = table - 1u + LAMPS + LAMP_ROWS * (number - 1u);
     // Where the lamp is, and how strong its shadow is: less than 0 for a point light.
     float4 place = table_row(row);
