@@ -14,6 +14,16 @@ use pragma_renderer_core::RenderLayers;
 pub struct Layer(pub i16);
 
 /// Into which picture a layer is drawn.
+///
+/// ```
+/// use pragma_renderer_2d::{LayerDesc, LayerSpace};
+///
+/// let hud = LayerDesc {
+///     space: LayerSpace::Overlay,
+///     ..LayerDesc::default()
+/// };
+/// assert_ne!(hud.space, LayerDesc::default().space);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LayerSpace {
@@ -37,6 +47,17 @@ impl Default for LayerSpace {
 
 /// How the sprites of a layer are ordered among themselves. What is equal is drawn in the order in
 /// which it was spawned.
+///
+/// ```
+/// use pragma_renderer_2d::{LayerDesc, SpriteOrder};
+///
+/// // Seen from above at an angle: who stands lower is in front.
+/// let people = LayerDesc {
+///     order: SpriteOrder::Y,
+///     ..LayerDesc::default()
+/// };
+/// # let _ = people;
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum SpriteOrder {

@@ -49,6 +49,19 @@ impl TexelRect {
 
 /// How a sprite mixes with what is below it (DECISIONS.md #147): `c` is its color, texture times
 /// [`Sprite::color`], `a` its alpha, all in linear light.
+///
+/// ```
+/// use pragma_renderer_2d::pragma_renderer_core::LinearRgba;
+/// use pragma_renderer_2d::pragma_renderer_core::pragma_math::Vec2;
+/// use pragma_renderer_2d::{Sprite, SpriteBlend};
+///
+/// let flame = Sprite {
+///     blend: SpriteBlend::Additive,
+///     color: LinearRgba::rgb(1.0, 0.5, 0.1),
+///     ..Sprite::new(None, Vec2::ONE)
+/// };
+/// # let _ = flame;
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum SpriteBlend {
@@ -65,6 +78,13 @@ pub enum SpriteBlend {
 }
 
 /// What the color channels of a texture hold where it is transparent (DECISIONS.md #146).
+///
+/// ```
+/// use pragma_renderer_2d::TextureAlpha;
+///
+/// // What image files have.
+/// assert_eq!(TextureAlpha::default(), TextureAlpha::Straight);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum TextureAlpha {
@@ -78,6 +98,17 @@ pub enum TextureAlpha {
 }
 
 /// How a texture is read between its texels.
+///
+/// ```
+/// use pragma_renderer_2d::pragma_renderer_core::pragma_math::Vec2;
+/// use pragma_renderer_2d::{Sprite, SpriteFilter};
+///
+/// let pixel_art = Sprite {
+///     filter: SpriteFilter::Nearest,
+///     ..Sprite::new(None, Vec2::ONE)
+/// };
+/// # let _ = pixel_art;
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum SpriteFilter {
@@ -253,6 +284,15 @@ impl Default for Sprite {
 }
 
 /// What was wrong with a call about sprites.
+///
+/// ```
+/// use pragma_renderer_2d::{SpriteError, premultiply};
+/// use pragma_renderer_core::{ImageData, ImageFormat};
+///
+/// let light = ImageData::new(ImageFormat::Rgba16Float, 1, 1, vec![0; 8])?;
+/// assert_eq!(premultiply(&light), Err(SpriteError::UnsupportedImage));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SpriteError {

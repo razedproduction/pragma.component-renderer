@@ -12,6 +12,14 @@ define_id!(
 );
 
 /// How much of the world a [`Camera2d`] sees.
+///
+/// ```
+/// use pragma_renderer_2d::CameraSize;
+///
+/// // Ten units from the lower to the upper edge, on every display.
+/// let size = CameraSize::Height(10.0);
+/// assert_ne!(size, CameraSize::Width(10.0));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum CameraSize {
@@ -25,6 +33,16 @@ pub enum CameraSize {
 
 /// What happens to a [`PixelPerfect`] picture whose size, times a whole number, is not that of the
 /// view.
+///
+/// ```
+/// use pragma_renderer_2d::{PixelFit, PixelPerfect};
+///
+/// let filled = PixelPerfect {
+///     fit: PixelFit::Cut,
+///     ..PixelPerfect::new(320, 180)
+/// };
+/// assert_ne!(filled, PixelPerfect::new(320, 180));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum PixelFit {
