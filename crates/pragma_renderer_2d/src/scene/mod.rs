@@ -1,23 +1,25 @@
 //! The 2D scene as a render feature: sprites, layers and 2D cameras (DECISIONS.md #144 to #153).
 
-use pragma_math::{DQuat, DVec3, Quat};
+use pragma_math::{DQuat, DVec3, Quat, Vec3};
+use pragma_renderer_core::clusters::SceneLights;
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{Grain, ThreadPool};
 use pragma_renderer_core::pragma_rhi::{BindGroup, Buffer, RenderPass, RenderPipeline};
 use pragma_renderer_core::{
     ByteWriter, ColorLoad, Criticality, DrawState, ExtractContext, GraphBinding, GraphTexture,
     IdTable, InitContext, LinearRgba, OBJECT_ID_FORMAT, ObjectId, Output, PassContext,
-    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RingUse, SCENE_COLOR_FORMAT,
-    SceneColor, SceneCommands, SceneDepth, SceneObjectIds, TextureDesc, ViewDesc, ViewIndex,
-    pragma_rhi::TextureFormat,
+    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RingUse,
+    SCENE_COLOR_FORMAT, SceneColor, SceneCommands, SceneDepth, SceneObjectIds, TextureDesc,
+    ViewDesc, ViewIndex, pragma_rhi::TextureFormat,
 };
 
 use crate::camera::Picture;
 use crate::{
-    Camera2d, Camera2dId, Drawable, Layer, LayerDesc, LayerSpace, Sprite, SpriteId,
-    SpriteTransform, Tile, TileRegion,
+    Camera2d, Camera2dId, Drawable, Layer, LayerDesc, LayerSpace, Light2d, Light2dId,
+    Light2dSettings, Sprite, SpriteId, SpriteTransform, Tile, TileRegion,
 };
 
 mod kinds;
+mod lamps;
 mod maps;
 mod pipelines;
 mod record;
@@ -27,10 +29,11 @@ mod tests;
 mod visible;
 
 use kinds::Family;
-use pipelines::{Depth, Pipelines};
-use record::{PARAMS, PIXELS};
+use lamps::Lamps;
+use pipelines::{Depth, Lit, Pipelines};
+use record::{LIT_PARAMS, PARAMS, PIXELS};
 use store::Store;
-use visible::{Eye, Scratch, ViewList};
+use visible::{Common, Eye, Light, Scratch, ViewList};
 
 enum Command2d {
     Sprite(SpriteId, Sprite),
@@ -44,6 +47,8 @@ enum Command2d {
     Camera(Camera2dId, Camera2d),
     DespawnCamera(Camera2dId),
     Layer(Layer, LayerDesc),
+    Light(Light2dId, Light2d),
+    DespawnLight(Light2dId),
 }
 
 /// The commands of the 2D scene, on [`SceneCommands`].
@@ -88,6 +93,12 @@ pub trait Scene2dCommands {
     fn despawn_camera_2d(&mut self, id: Camera2dId);
     /// Says what a layer is, for all sprites that are or will be in it.
     fn set_layer(&mut self, layer: Layer, desc: LayerDesc);
+    /// Adds a light for the world layers in views of 2D cameras.
+    fn spawn_light_2d(&mut self, light: Light2d) -> Light2dId;
+    /// Replaces a light, also by another kind.
+    fn update_light_2d(&mut self, id: Light2dId, light: Light2d);
+    /// Removes a light.
+    fn despawn_light_2d(&mut self, id: Light2dId);
 }
 
 impl Scene2dCommands for SceneCommands {
@@ -140,6 +151,20 @@ impl Scene2dCommands for SceneCommands {
     fn set_layer(&mut self, layer: Layer, desc: LayerDesc) {
         self.push(Command2d::Layer(layer, desc));
     }
+
+    fn spawn_light_2d(&mut self, light: Light2d) -> Light2dId {
+        let id = self.reserve();
+        self.push(Command2d::Light(id, light));
+        id
+    }
+
+    fn update_light_2d(&mut self, id: Light2dId, light: Light2d) {
+        self.push(Command2d::Light(id, light));
+    }
+
+    fn despawn_light_2d(&mut self, id: Light2dId) {
+        self.push(Command2d::DespawnLight(id));
+    }
 }
 
 /// A draw of a view, ready to be recorded.
@@ -150,6 +175,8 @@ struct Draw {
     /// Whether group 1 has the details too.
     details: bool,
     image: BindGroup,
+    /// For the ids: without the maps for the light.
+    ids_image: BindGroup,
     params: u32,
     first: u32,
     count: u32,
@@ -269,6 +296,9 @@ pub struct Scene2d {
     pipelines: Option<Pipelines>,
     /// By the index of the view.
     lists: Vec<ViewList>,
+    lamps: Lamps,
+    /// Whether the pipelines for lit layers are registered at the start.
+    prewarmed_lights: bool,
     scratch: Scratch,
     flats: Vec<CameraView>,
     plans: Vec<Plan>,
@@ -305,11 +335,21 @@ impl Scene2d {
             cameras: IdTable::new(),
             pipelines: None,
             lists: Vec::new(),
+            lamps: Lamps::default(),
+            prewarmed_lights: false,
             scratch: Scratch::default(),
             flats: Vec::new(),
             plans: Vec::new(),
             offsets: Vec::new(),
         })
+    }
+
+    /// Has [`Renderer::prewarm`](pragma_renderer_core::Renderer::prewarm) make the pipelines for lit layers
+    /// too. Without it they are made when the first light needs them, with a wait.
+    #[must_use]
+    pub const fn with_prewarmed_lights(mut self) -> Self {
+        self.prewarmed_lights = true;
+        self
     }
 
     /// Adds the views of the cameras.
@@ -432,6 +472,7 @@ impl Scene2d {
         cx: &mut PrepareContext<'_>,
         frame: &mut SpriteFrame,
         view: &ViewDesc,
+        lights: &SceneLights,
     ) -> Result<(), RenderError> {
         let index = view.index();
         let camera = self.flats.iter().find(|flat| flat.view == index).copied();
@@ -444,8 +485,10 @@ impl Scene2d {
         let eye = Eye {
             flat,
             slack: camera.map_or(0.0, |camera| camera.slack),
+            scene_lights: !flat && lights.of(index).is_some(),
         };
-        list.update(cx, &self.store, &mut self.scratch, index, eye, &limits)?;
+        let all = (&self.store, &self.lamps);
+        list.update(cx, all, &mut self.scratch, index, eye, &limits)?;
         let any = list.count > 0;
         let clear = (flat && !view.is_overlay()).then(|| view.clear());
         let counters = cx.counters();
@@ -478,18 +521,51 @@ impl Scene2d {
             let first_row = cx.add_cells(index, &list.cells)?;
             self.offsets.clear();
             let (map, size) = picture.map_or(([0.0; 4], [0.0; 2]), of_view);
-            let params = |cx: &mut PrepareContext<'_>, luminance: f32, row: u32| {
-                let mut bytes = [0u8; PARAMS as usize];
+            let lit = list
+                .commons
+                .iter()
+                .fold(None, |all, common| match (all, common.light) {
+                    (all, Light::None) => all,
+                    (_, Light::Scene) => Some(Light::Scene),
+                    (Some(Light::Plane(a)), Light::Plane(b)) => Some(Light::Plane(a.with(b))),
+                    (_, light) => Some(light),
+                });
+            let settings = Light2dSettings::of(cx.settings());
+            let lit_from = match (lit, lights.of(index)) {
+                (Some(Light::Plane(used)), _) => {
+                    self.lamps.write(cx, &settings, view, picture, used)?
+                }
+                (Some(Light::Scene), Some(lights)) => {
+                    lamps::write_scene(cx, self.lamps.rows(), view, lights)?
+                }
+                _ => 0,
+            };
+            let lamps = &self.lamps;
+            let params = |cx: &mut PrepareContext<'_>, common: &Common, row: u32| {
+                let mut bytes = [0u8; LIT_PARAMS as usize];
                 let mut w = ByteWriter::new(&mut bytes);
                 w.f32s(&map);
                 w.f32s(&size);
-                w.f32s(&[luminance]);
+                w.f32s(&[common.luminance]);
                 w.u32(first_row.saturating_add(row));
-                Ok::<u32, RenderError>(cx.ring().write(&bytes, RingUse::Draw)?.offset)
+                let mut size = PARAMS as usize;
+                if common.light != Light::None {
+                    size = LIT_PARAMS as usize;
+                    let (mask, everywhere) = match common.light {
+                        Light::Plane(mask) => (mask.0, lamps.everywhere(view.layers(), mask)),
+                        _ => (0, Vec3::ZERO),
+                    };
+                    for word in [mask, lit_from, 0, 0] {
+                        w.u32(word);
+                    }
+                    w.f32s(&[everywhere.x, everywhere.y, everywhere.z, 0.0]);
+                }
+                let bytes = bytes.get(..size).unwrap_or_default();
+                Ok::<u32, RenderError>(cx.ring().write(bytes, RingUse::Draw)?.offset)
             };
             for common in &list.commons {
                 self.offsets.try_reserve(1).map_err(oom)?;
-                self.offsets.push(params(cx, common.luminance, 0)?);
+                self.offsets.push(params(cx, common, 0)?);
             }
             let done = list.sync(cx)?;
             if let Some(old) = done.replaced {
@@ -520,28 +596,40 @@ impl Scene2d {
                     (true, false) => Depth::Always,
                     (true, true) => Depth::Test,
                 };
+                let lit = match common.light {
+                    Light::None => Lit::No,
+                    Light::Plane(_) => Lit::Plane,
+                    Light::Scene => Lit::Scene,
+                };
                 // One that could not be made was reported.
-                let Some(pipeline) = pipelines.draws(cx, Some(format), look, test)? else {
+                let Some(pipeline) = pipelines.draws(cx, Some(format), look, test, lit)? else {
                     continue;
                 };
                 let ids = if ids {
-                    pipelines.draws(cx, None, look, test)?
+                    pipelines.draws(cx, None, look, test, Lit::No)?
                 } else {
                     None
                 };
-                let Some(image) = pipelines.image(cx, &self.store, look, view.target())? else {
+                let mut image = |lit| pipelines.image(cx, &self.store, look, view.target(), lit);
+                let Some(image_of) = image(lit != Lit::No)? else {
                     continue;
+                };
+                let ids_image = if ids.is_some() && lit != Lit::No {
+                    image(false)?.unwrap_or(image_of)
+                } else {
+                    image_of
                 };
                 // The entries of a tile map have the map where others have the row of their cell.
                 let params = match look.family {
-                    Family::Tiles => params(cx, common.luminance, run.row)?,
+                    Family::Tiles => params(cx, common, run.row)?,
                     _ => params_of_all,
                 };
                 out.draws.push(Draw {
                     pipeline,
                     ids,
                     details: look.family != Family::Sprite,
-                    image,
+                    image: image_of,
+                    ids_image,
                     params,
                     first: run.first,
                     count: run.count,
@@ -597,6 +685,7 @@ impl Scene2d {
         &mut self,
         cx: &mut PrepareContext<'_>,
         frame: &mut SpriteFrame,
+        lights: &SceneLights,
     ) -> Result<(), RenderError> {
         self.store.update(cx)?;
         self.store.sync_maps(cx)?;
@@ -606,6 +695,8 @@ impl Scene2d {
         let error = RenderError::invalid("layer", "its luminance is negative or not finite");
         cx.skipped("2D layers", dark, error);
         self.add_views(cx)?;
+        let settings = Light2dSettings::of(cx.settings());
+        self.lamps.update(cx, &settings)?;
         self.plans.clear();
         let views = cx.views().len();
         while self.lists.len() < views {
@@ -633,7 +724,7 @@ impl Scene2d {
             let Some(&view) = cx.views().get(index) else {
                 continue;
             };
-            self.prepare_view(cx, frame, &view)?;
+            self.prepare_view(cx, frame, &view, lights)?;
         }
         if let Some(pipelines) = &mut self.pipelines {
             pipelines.end_frame(cx.device());
@@ -708,12 +799,17 @@ impl RenderFeature for Scene2d {
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
         // After a lost device everything here is new; the sprites and the lists go up again by
         // themselves.
-        self.pipelines = Some(Pipelines::new(cx)?);
+        self.pipelines = Some(Pipelines::new(cx, self.prewarmed_lights)?);
         Ok(())
+    }
+
+    fn validate_settings(&self, settings: &RenderSettings) -> Result<(), RenderError> {
+        Light2dSettings::of(settings).validate()
     }
 
     fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
         let (mut sprites, mut cameras, mut misfits) = (0u32, 0u32, 0u32);
+        let mut lights = 0u32;
         let ids = cx.ids().clone();
         let store = &mut self.store;
         store.begin_frame();
@@ -751,6 +847,14 @@ impl RenderFeature for Scene2d {
                     }
                 }
                 Command2d::Layer(layer, desc) => store.set_layer(layer, desc)?,
+                Command2d::Light(id, light) => self.lamps.set(id, light)?,
+                Command2d::DespawnLight(id) => {
+                    if self.lamps.remove(id) {
+                        ids.release(id);
+                    } else {
+                        lights = lights.saturating_add(1);
+                    }
+                }
             }
         }
         store.end_frame();
@@ -761,6 +865,12 @@ impl RenderFeature for Scene2d {
         }
         cx.stale_ids(SpriteId::KIND, sprites);
         cx.stale_ids(Camera2dId::KIND, cameras);
+        cx.stale_ids(Light2dId::KIND, lights);
+        if self.store.wants_scene_lights() {
+            let mut lights = cx.table().take::<SceneLights>();
+            lights.ask();
+            cx.table().put(lights);
+        }
         Ok(())
     }
 
@@ -768,7 +878,9 @@ impl RenderFeature for Scene2d {
         let _scope = cx.profile("sprites");
         let mut frame = cx.table().take::<SpriteFrame>();
         frame.used = 0;
-        let result = self.prepare_views(cx, &mut frame);
+        let lights = cx.table().take::<SceneLights>();
+        let result = self.prepare_views(cx, &mut frame, &lights);
+        cx.table().put(lights);
         cx.table().put(frame);
         result
     }
@@ -941,7 +1053,7 @@ fn record(
         };
         state.pipeline(rp, pipeline);
         state.bind_group(rp, 1, group, &[]);
-        state.bind_group(rp, 2, draw.image, &[]);
+        state.bind_group(rp, 2, if ids { draw.ids_image } else { draw.image }, &[]);
         state.bind_group(rp, 3, data, &[draw.params]);
         rp.draw(0..4, draw.first..draw.first.saturating_add(draw.count));
     }

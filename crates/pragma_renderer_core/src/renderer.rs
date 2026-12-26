@@ -2210,6 +2210,7 @@ impl Renderer {
                     assets: &self.assets,
                     report,
                     capture,
+                    table: &mut self.table,
                     feature: slot.name,
                 };
                 let _feature = Scope::new(&self.sink, slot.name);

@@ -14,7 +14,7 @@ use pragma_renderer_core::{
 use super::kinds::{DETAILS, Extra, Family, Kind, More};
 use super::maps::MapState;
 use super::oom;
-use super::record::{Bounds, RECORD, Shape, TURNS, key};
+use super::record::{Bounds, RECORD, Shape, TURNS, is_lit, key};
 use crate::{
     Drawable, Layer, LayerDesc, Sprite, SpriteBlend, SpriteId, SpriteOrder, SpriteTransform, Tile,
     TileRegion,
@@ -39,6 +39,8 @@ pub(super) struct Look {
     pub(super) family: Family,
     /// The number of a tile map, whose tiles are bound for its draw; 0 for all else.
     pub(super) map: u32,
+    /// For its normals, and for what it shines of itself.
+    pub(super) maps: [Option<TextureId>; 2],
 }
 
 /// The blend states there are: alpha and additive share one (DECISIONS.md #147).
@@ -59,6 +61,11 @@ impl Look {
                 _ => 0,
             },
             texture: sprite.texture,
+            maps: if is_lit(sprite) {
+                [sprite.normal_map, sprite.emission_map]
+            } else {
+                [None; 2]
+            },
             mix: match sprite.blend {
                 SpriteBlend::Alpha | SpriteBlend::Additive => Mix::Over,
                 SpriteBlend::Multiply => Mix::Multiply,
@@ -438,6 +445,11 @@ impl Store {
             .ok()
             .and_then(|at| self.layers.get(at))
             .map_or_else(LayerDesc::default, |&(_, desc)| desc)
+    }
+
+    /// Whether a layer wants the light of the 3D scene.
+    pub(super) fn wants_scene_lights(&self) -> bool {
+        self.layers.iter().any(|(_, desc)| desc.scene_lights)
     }
 
     pub(super) fn set_layer(&mut self, layer: Layer, desc: LayerDesc) -> Result<(), RenderError> {

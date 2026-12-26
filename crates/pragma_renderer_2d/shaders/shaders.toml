@@ -1,2 +1,43 @@
-# The 2D path's shaders: every file with an entry point, no variants (tools/shaders.py).
+# The 2D path's shaders: every file with an entry point (tools/shaders.py).
 crates = ["pragma_renderer_core"]
+
+# In the light of 2D (1) and in that of the 3D scene (2), DECISIONS.md #167.
+[[variant]]
+root = "pragma::glyphs"
+defs = { LIT = 1 }
+
+[[variant]]
+root = "pragma::glyphs"
+defs = { LIT = 2 }
+
+[[variant]]
+root = "pragma::shapes"
+defs = { LIT = 1 }
+
+[[variant]]
+root = "pragma::shapes"
+defs = { LIT = 2 }
+
+[[variant]]
+root = "pragma::slices"
+defs = { LIT = 1 }
+
+[[variant]]
+root = "pragma::slices"
+defs = { LIT = 2 }
+
+[[variant]]
+root = "pragma::sprite"
+defs = { LIT = 1 }
+
+[[variant]]
+root = "pragma::sprite"
+defs = { LIT = 2 }
+
+[[variant]]
+root = "pragma::tiles"
+defs = { LIT = 1 }
+
+[[variant]]
+root = "pragma::tiles"
+defs = { LIT = 2 }

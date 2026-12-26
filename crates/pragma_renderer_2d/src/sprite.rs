@@ -231,6 +231,19 @@ pub struct Sprite {
     pub blend: SpriteBlend,
     /// The layer it is in.
     pub layer: Layer,
+    /// Not lit where its layer is: drawn as it is. [`SpriteBlend::Additive`] and [`SpriteBlend::Multiply`] never
+    /// are lit (DECISIONS.md #165).
+    pub unlit: bool,
+    /// How much it shines of itself where its layer is lit: its own color times this is added to what the
+    /// light shows, or the [`emission_map`](Self::emission_map) times this. 0 by default.
+    pub emission: f32,
+    /// What it shines of itself, instead of its own color. Its place in this texture is that in
+    /// [`texture`](Self::texture), of whatever size it is. Nothing until it is ready. Not for texts and shapes.
+    pub emission_map: Option<TextureId>,
+    /// Relief for the light: a linear texture, red to the right and green up, at the same place as in
+    /// [`texture`](Self::texture). Blue is not read, so two channels are enough. Flat until it is ready. Not for
+    /// texts and shapes.
+    pub normal_map: Option<TextureId>,
     /// For layers with [`SpriteOrder::Y`](crate::SpriteOrder::Y): the point whose height in the world
     /// counts, in units from the pivot in the axes of the frame. The feet of a character, say.
     pub sort_point: Vec2,
@@ -261,6 +274,10 @@ impl Sprite {
             color: LinearRgba::WHITE,
             blend: SpriteBlend::Alpha,
             layer: Layer(0),
+            unlit: false,
+            emission: 0.0,
+            emission_map: None,
+            normal_map: None,
             sort_point: Vec2::ZERO,
             frame: None,
             object: 0,

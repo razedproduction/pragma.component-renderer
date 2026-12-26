@@ -5,11 +5,13 @@
 
 use pragma_math::{DVec2, Vec3};
 use pragma_renderer_core::{
-    LocalVolume, PrepareContext, RenderError, ResidentBuffer, ResidentSync, ViewDesc, ViewIndex,
+    LocalVolume, PrepareContext, RenderError, RenderLayers, ResidentBuffer, ResidentSync, ViewDesc,
+    ViewIndex,
     pragma_rhi::{Buffer, BufferUsages, Limits},
 };
 
 use super::kinds::Family;
+use super::lamps::Lamps;
 use super::record::Bounds;
 use super::store::{Span, Store};
 use super::{in_chunks, oom};
@@ -30,6 +32,18 @@ const FEW: usize = 256;
 pub(super) struct Common {
     pub(super) luminance: f32,
     pub(super) depth_test: bool,
+    pub(super) light: Light,
+}
+
+/// Which light a layer is in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Light {
+    /// None: drawn as it is.
+    None,
+    /// That of 2D, for these light layers.
+    Plane(RenderLayers),
+    /// That of the 3D scene.
+    Scene,
 }
 
 /// One draw: entries `first..first + count` of the list.
@@ -51,6 +65,8 @@ pub(super) struct Eye {
     pub(super) flat: bool,
     /// Units that a sprite may be moved by to stand on a pixel.
     pub(super) slack: f32,
+    /// Whether the light of the 3D scene in it is known.
+    pub(super) scene_lights: bool,
 }
 
 /// What a list was made for.
@@ -61,6 +77,8 @@ struct Seen {
     revision: u64,
     moves: u64,
     poses: u64,
+    /// Of which lights there are for which layers.
+    lamps: u64,
 }
 
 impl Seen {
@@ -72,6 +90,7 @@ impl Seen {
             && self.view.pre_exposure() == other.view.pre_exposure()
             && self.revision == other.revision
             && self.poses == other.poses
+            && self.lamps == other.lamps
     }
 }
 
@@ -178,7 +197,7 @@ impl ViewList {
     pub(super) fn update(
         &mut self,
         cx: &PrepareContext<'_>,
-        store: &Store,
+        (store, lamps): (&Store, &Lamps),
         scratch: &mut Scratch,
         index: ViewIndex,
         eye: Eye,
@@ -193,6 +212,7 @@ impl ViewList {
             revision: store.revision,
             moves: store.moves,
             poses: cx.poses_revision(),
+            lamps: lamps.revision,
         };
         if let Some(seen) = &mut self.seen
             && seen.like(&now)
@@ -203,14 +223,14 @@ impl ViewList {
             if seen.moves.wrapping_add(1) == now.moves
                 && !store.moved_many
                 && store.moved.len() <= FEW
-                && self.still_right(cx, store, scratch, &now)
+                && self.still_right(cx, store, scratch, &now, lamps)
             {
                 self.seen = Some(now);
                 return Ok(());
             }
         }
         self.seen = None;
-        self.make(cx, store, scratch, &now, limits)?;
+        self.make(cx, store, scratch, &now, lamps, limits)?;
         self.seen = Some(now);
         Ok(())
     }
@@ -222,6 +242,7 @@ impl ViewList {
         store: &Store,
         scratch: &mut Scratch,
         now: &Seen,
+        lamps: &Lamps,
     ) -> bool {
         scratch.volumes.clear();
         let volume = cx.view_volume(&now.view);
@@ -230,7 +251,7 @@ impl ViewList {
                 return false;
             };
             let layer = store.layer_of(slot).map(|layer| store.layer(layer));
-            if !layer.is_some_and(|desc| common(&desc, now).is_some()) {
+            if !layer.is_some_and(|desc| common(&desc, now, lamps).is_some()) {
                 return true;
             }
             // One that covers others is more than its own place in the list, and of a tile map there are
@@ -257,6 +278,7 @@ impl ViewList {
         store: &Store,
         scratch: &mut Scratch,
         now: &Seen,
+        lamps: &Lamps,
         limits: &Limits,
     ) -> Result<(), RenderError> {
         self.runs.clear();
@@ -266,7 +288,7 @@ impl ViewList {
         self.count = 0;
         self.sprites = 0;
         self.culled = 0;
-        let chunks = self.plan(store, scratch, now)?;
+        let chunks = self.plan(store, scratch, now, lamps)?;
         if chunks == 0 {
             return Ok(());
         }
@@ -399,10 +421,11 @@ impl ViewList {
         store: &Store,
         scratch: &mut Scratch,
         now: &Seen,
+        lamps: &Lamps,
     ) -> Result<usize, RenderError> {
         let mut used = 0usize;
         for &Span { layer, from, to } in &store.spans {
-            let Some(common) = common(&store.layer(layer), now) else {
+            let Some(common) = common(&store.layer(layer), now, lamps) else {
                 continue;
             };
             let common = match self.commons.iter().position(|other| *other == common) {
@@ -434,7 +457,7 @@ impl ViewList {
 }
 
 /// What the sprites of a layer have in common in a view; `None` when it does not draw the layer.
-fn common(desc: &LayerDesc, seen: &Seen) -> Option<Common> {
+fn common(desc: &LayerDesc, seen: &Seen, lamps: &Lamps) -> Option<Common> {
     let view = &seen.view;
     if desc.layers.0 & view.layers().0 == 0 || !desc.has_light() {
         return None;
@@ -445,10 +468,22 @@ fn common(desc: &LayerDesc, seen: &Seen) -> Option<Common> {
             luminance: (desc.luminance * view.pre_exposure()).min(f32::MAX),
             // There is no depth in the scene of a 2D camera.
             depth_test: depth_test && !seen.eye.flat,
+            light: if seen.eye.flat {
+                if lamps.has(view.layers(), desc.light_layers) {
+                    Light::Plane(desc.light_layers)
+                } else {
+                    Light::None
+                }
+            } else if desc.scene_lights && seen.eye.scene_lights {
+                Light::Scene
+            } else {
+                Light::None
+            },
         }),
         LayerSpace::Overlay if view.is_overlay() => Some(Common {
             luminance: 1.0,
             depth_test: false,
+            light: Light::None,
         }),
         _ => None,
     }

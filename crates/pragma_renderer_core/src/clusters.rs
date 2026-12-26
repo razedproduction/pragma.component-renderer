@@ -21,6 +21,8 @@
 
 use pragma_math::{Mat4, Vec3, Vec4, scalar};
 
+use crate::ViewIndex;
+
 /// The most clusters of a view.
 pub const MAX_CLUSTERS: u32 = 65_536;
 /// The most lights in the list of a view: their numbers are 16 bits in the clusters.
@@ -126,6 +128,116 @@ pub struct Slicing {
     pub scale: f32,
     /// What is added.
     pub bias: f32,
+}
+
+/// A point or spot light as a view sees it, for shaders that do not read the light's slot.
+///
+/// At a distance `d` with the direction `l` to it, it gives
+/// `color * saturate(dot(axis, l) + fade)² * (1 - (d / reach)⁴)² / d²` lux.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SeenLight {
+    /// Where it is, in the space of the view.
+    pub position: Vec3,
+    /// Where its light ends.
+    pub reach: f32,
+    /// In candela.
+    pub color: Vec3,
+    /// Against the direction of a spot light, scaled; 0 for a point light.
+    pub axis: Vec3,
+    /// 1 for a point light.
+    pub fade: f32,
+}
+
+/// The light of the 3D scene in one view: [`SceneLights`].
+#[derive(Debug, Clone, Default)]
+pub struct ViewLights {
+    /// Which view.
+    pub view: Option<ViewIndex>,
+    /// The direction to the sun in the space of the view, and its light in lux; 0 without a sun.
+    pub sun: [Vec3; 2],
+    /// Which way is up, in the space of the view.
+    pub up: Vec3,
+    /// The radiance of the sky and of the ground, in nits.
+    pub sky: [Vec3; 2],
+    /// The point and spot lights that it may see.
+    pub lights: Vec<SeenLight>,
+    /// Columns, rows and slices of its clusters.
+    pub grid: [u32; 3],
+    /// How a depth finds its slice.
+    pub slicing: Slicing,
+    /// Where the lists are in the ring, in entries of 8 bytes: for each cluster the number of its first
+    /// light in the second list and how many it has, 32 bits each; then the numbers of the lights, 16 bits
+    /// each. `None` when none of the lights reaches what it sees.
+    pub lists: Option<[u32; 2]>,
+}
+
+/// The light of the 3D scene for other features, in the [`FrameTable`](crate::FrameTable) (DECISIONS.md
+/// #166). One that needs it calls [`ask`](Self::ask) in `extract`, in every frame, and reads it in
+/// `prepare`, after the feature that has the scene.
+///
+/// ```
+/// use pragma_renderer_core::clusters::SceneLights;
+/// use pragma_renderer_core::{ViewIndex, pragma_math};
+///
+/// let mut lights = SceneLights::default();
+/// lights.ask();
+/// // The feature of the scene:
+/// if lights.asked() {
+///     lights.add(ViewIndex(0), |view| view.up = pragma_math::Vec3::Y);
+/// }
+/// assert!(lights.of(ViewIndex(0)).is_some());
+/// assert!(lights.of(ViewIndex(1)).is_none());
+/// ```
+#[derive(Debug, Default)]
+pub struct SceneLights {
+    asked: bool,
+    views: Vec<ViewLights>,
+    used: usize,
+}
+
+impl SceneLights {
+    /// Asks for the lights of this frame.
+    pub const fn ask(&mut self) {
+        self.asked = true;
+        self.used = 0;
+    }
+
+    /// Whether a feature asked for them.
+    #[must_use]
+    pub const fn asked(&self) -> bool {
+        self.asked
+    }
+
+    /// They are all there: nobody asks for those of the next frame yet.
+    pub const fn finish(&mut self) {
+        self.asked = false;
+    }
+
+    /// Adds the lights of a view.
+    pub fn add(&mut self, view: ViewIndex, fill: impl FnOnce(&mut ViewLights)) {
+        if self.used == self.views.len() {
+            self.views.push(ViewLights::default());
+        }
+        let Some(lights) = self.views.get_mut(self.used) else {
+            return;
+        };
+        self.used = self.used.saturating_add(1);
+        let mut list = std::mem::take(&mut lights.lights);
+        list.clear();
+        *lights = ViewLights {
+            view: Some(view),
+            lights: list,
+            ..ViewLights::default()
+        };
+        fill(lights);
+    }
+
+    /// The lights of a view in this frame.
+    #[must_use]
+    pub fn of(&self, view: ViewIndex) -> Option<&ViewLights> {
+        let mut views = self.views.iter().take(self.used);
+        views.find(|lights| lights.view == Some(view))
+    }
 }
 
 /// Two depths.

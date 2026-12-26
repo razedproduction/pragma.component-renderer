@@ -28,13 +28,14 @@ pub struct Layer(pub i16);
 #[non_exhaustive]
 pub enum LayerSpace {
     /// Part of the scene: drawn into the scene color of every view that sees the layer, those of 3D
-    /// cameras too, before exposure and tone curve. Not lit.
+    /// cameras too, before exposure and tone curve. Lit as [`LayerDesc::light_layers`] and
+    /// [`LayerDesc::scene_lights`] say.
     World {
         /// Whether the opaque scene of a 3D view hides what is behind it.
         depth_test: bool,
     },
     /// Over the finished picture, in display space, for 2D cameras only: a color of 1 is the white of
-    /// the display.
+    /// the display. Never lit.
     Overlay,
 }
 
@@ -92,6 +93,15 @@ pub struct LayerDesc {
     /// cameras. A 3D scene with an exposure for daylight needs thousands. A layer whose value is negative or
     /// not finite is left out with a warning.
     pub luminance: f32,
+    /// Which [`Light2d`](crate::Light2d)s light a world layer in views of 2D cameras: those that share one of
+    /// these with their own `light_layers`. As soon as there is one it is lit, wherever that light is, and
+    /// black where none reaches; without any it is drawn as it is (DECISIONS.md #164). All by default;
+    /// [`RenderLayers::NONE`] for a layer that no light changes.
+    pub light_layers: RenderLayers,
+    /// Whether a world layer is lit by the sun, the sky and the lamps of the 3D scene in views of 3D cameras
+    /// (DECISIONS.md #166). [`luminance`](Self::luminance) is then only for what is unlit or shines of
+    /// itself. Off by default.
+    pub scene_lights: bool,
 }
 
 impl LayerDesc {
@@ -108,6 +118,8 @@ impl Default for LayerDesc {
             order: SpriteOrder::default(),
             layers: RenderLayers::ALL,
             luminance: 1.0,
+            light_layers: RenderLayers::ALL,
+            scene_lights: false,
         }
     }
 }

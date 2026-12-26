@@ -1,6 +1,11 @@
 // Pictures with borders that keep their size (DECISIONS.md #158): one quad, the nine parts are found for
 // each pixel.
 import pragma.flat;
+import pragma.light2d;
+
+#ifndef LIT
+#define LIT 0
+#endif
 
 struct VertexOut
 {
@@ -18,6 +23,9 @@ struct VertexOut
     nointerpolation float4 borders : TEXCOORD4;
     // Width and height in units; units for a texel of the borders, across and down.
     nointerpolation float4 size : TEXCOORD5;
+#if LIT
+    Lit lit;
+#endif
 };
 
 /// `a`: width and height in units; units for a texel of the borders, across and down. `b`: the borders
@@ -40,6 +48,9 @@ VertexOut vs(uint vertex: SV_VulkanVertexID, [[vk::location(0)]] uint2 item)
     o.at = across * o.size.xy;
     o.shared = float4(texel, layer[0].luminance, float(most));
     o.color = float4(halves(s.color.x), halves(s.color.y));
+#if LIT
+    o.lit = lit(s, item.y, corner);
+#endif
     o.flags_object_repeat = uint3(s.flags | (pixel_perfect() ? FLAG_NEAREST : 0u), s.object, d.b.z);
     o.borders = float4(
         float(d.b.x & 0xFFFFu), float(d.b.x >> 16u), float(d.b.y & 0xFFFFu), float(d.b.y >> 16u));
@@ -90,6 +101,10 @@ Along along(float at, float size, float unit, float first, float last, float fro
     return o;
 }
 
+#if LIT
+static Spot spot;
+#endif
+
 float4 texel(VertexOut i)
 {
     uint repeat = i.flags_object_repeat.z;
@@ -102,17 +117,40 @@ float4 texel(VertexOut i)
     if (nearest)
     {
         at = clamp(floor(at + 1.0 / 256.0), rect.xy, max(rect.zw - 1.0, rect.xy));
+#if LIT
+        spot.at = at;
+        spot.rect = rect;
+        spot.texel = i.shared.xy;
+        spot.level = 0.0;
+        spot.most = i.shared.w;
+        spot.nearest = true;
+        spot.turn = turn_of(i.flags_object_repeat.x);
+#endif
         return image.Load(int3(int2(at), 0));
     }
     float2 step = float2(x.step, y.step);
     float level = settled_level_of(ddx(i.at) * step, ddy(i.at) * step, i.shared.w);
+#if LIT
+    spot.at = at;
+    spot.rect = rect;
+    spot.texel = i.shared.xy;
+    spot.level = level_from(ddx(i.at) * step, ddy(i.at) * step);
+    spot.most = i.shared.w;
+    spot.nearest = false;
+    spot.turn = turn_of(i.flags_object_repeat.x);
+#endif
     return image.SampleLevel(image_sampler, inside(at, rect, level) * i.shared.xy, level);
 }
 
 float4 shade(VertexOut i)
 {
     uint flags = i.flags_object_repeat.x;
+#if LIT
+    float4 color = premultiplied(flags, i.color, texel(i));
+    return blended_in_light(flags, color, i.shared.z, i.lit, i.clip.xy, spot);
+#else
     return blended(flags, premultiplied(flags, i.color, texel(i)), i.shared.z);
+#endif
 }
 
 [shader("fragment")]
@@ -127,6 +165,7 @@ float4 fs_encode(VertexOut i) : SV_Target0
     return encoded(shade(i));
 }
 
+#if !LIT
 [shader("fragment")]
 uint fs_id(VertexOut i) : SV_Target0
 {
@@ -136,3 +175,4 @@ uint fs_id(VertexOut i) : SV_Target0
     }
     return i.flags_object_repeat.y;
 }
+#endif

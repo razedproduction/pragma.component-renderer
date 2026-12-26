@@ -1,6 +1,11 @@
 // Glyphs of a text (DECISIONS.md #159): a quad for each, from an atlas of coverage, of distances (MSDF)
 // or of colors.
 import pragma.flat;
+import pragma.light2d;
+
+#ifndef LIT
+#define LIT 0
+#endif
 
 struct VertexOut
 {
@@ -16,6 +21,9 @@ struct VertexOut
     // For distances, in texels: how many the whole range is, how far out the edge is, half of how far it
     // fades.
     nointerpolation float3 edge : TEXCOORD4;
+#if LIT
+    Lit lit;
+#endif
 };
 
 static const uint ATLAS_COVERAGE = 0u;
@@ -63,6 +71,9 @@ VertexOut vs(uint vertex: SV_VulkanVertexID, [[vk::location(0)]] uint2 item)
     }
     VertexOut o;
     o.clip = placed(s, item.y & 0x3FFFFFFFu, at / asfloat(text.a.xy) + s.pivot);
+#if LIT
+    o.lit = lit(s, item.y & 0x3FFFFFFFu, at / asfloat(text.a.xy) + s.pivot);
+#endif
     Sprite own = s;
     own.rect = glyph.b.xy;
     float2 texel;
@@ -135,7 +146,12 @@ float4 glyph(VertexOut i)
 
 float4 shade(VertexOut i)
 {
+#if LIT
+    float4 color = glyph(i);
+    return blended_in_light(i.flags_object_atlas.x, color, i.shared.z, i.lit, i.clip.xy, no_spot());
+#else
     return blended(i.flags_object_atlas.x, glyph(i), i.shared.z);
+#endif
 }
 
 [shader("fragment")]
@@ -150,6 +166,7 @@ float4 fs_encode(VertexOut i) : SV_Target0
     return encoded(shade(i));
 }
 
+#if !LIT
 /// The object index where the glyph or its outline covers at least half. A shadow is not the text.
 [shader("fragment")]
 uint fs_id(VertexOut i) : SV_Target0
@@ -161,3 +178,4 @@ uint fs_id(VertexOut i) : SV_Target0
     }
     return i.flags_object_atlas.y;
 }
+#endif

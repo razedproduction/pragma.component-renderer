@@ -10,6 +10,8 @@ use crate::{Sprite, SpriteBlend, SpriteFilter, TextureAlpha};
 pub(super) const RECORD: u32 = 64;
 /// Bytes of a layer's data: `Layer` in the same file.
 pub(super) const PARAMS: u32 = 32;
+/// The same for layers that are lit.
+pub(super) const LIT_PARAMS: u32 = 64;
 /// Bytes of `Pixels` in `pragma/pixels.slang`.
 pub(super) const PIXELS: u32 = 32;
 
@@ -20,6 +22,9 @@ const FLIP_Y: u32 = 1 << 7;
 const ADDITIVE: u32 = 1 << 8;
 const MULTIPLY: u32 = 1 << 9;
 const OPAQUE: u32 = 1 << 10;
+const UNLIT: u32 = 1 << 11;
+const NORMAL_MAP: u32 = 1 << 12;
+const EMISSION_MAP: u32 = 1 << 13;
 
 /// The bounds of a sprite in its cell.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -55,7 +60,8 @@ impl Shape {
             && transform.rotation.is_finite()
             && sprite.pivot.is_finite()
             && sprite.sort_point.is_finite()
-            && sprite.color.is_finite();
+            && sprite.color.is_finite()
+            && sprite.emission.is_finite();
         if !finite {
             return Err(RenderError::invalid("sprite", "a value is not finite"));
         }
@@ -153,12 +159,25 @@ fn flags(sprite: &Sprite) -> u32 {
         (sprite.blend == SpriteBlend::Additive, ADDITIVE),
         (sprite.blend == SpriteBlend::Multiply, MULTIPLY),
         (sprite.blend == SpriteBlend::Opaque, OPAQUE),
+        (!is_lit(sprite), UNLIT),
+        (sprite.normal_map.is_some(), NORMAL_MAP),
+        (sprite.emission_map.is_some(), EMISSION_MAP),
     ] {
         if is {
             flags |= flag;
         }
     }
+    if sprite.emission > 0.0 {
+        // As much as a half float has.
+        let emission = f16::from_f32_const(sprite.emission.min(65504.0));
+        flags |= u32::from(emission.to_bits()) << 16;
+    }
     flags
+}
+
+/// Whether light matters to it, where its layer has some.
+pub(super) fn is_lit(sprite: &Sprite) -> bool {
+    !sprite.unlit && matches!(sprite.blend, SpriteBlend::Alpha | SpriteBlend::Opaque)
 }
 
 /// The coarsest mip level of which no texel within `rect` has a part of what is around it: as often as
@@ -253,6 +272,7 @@ mod tests {
             color: LinearRgba::new(0.5, 2.0, 0.25, 1.0),
             flip_y: true,
             blend: SpriteBlend::Multiply,
+            emission: 1.5,
             ..Sprite::new(None, Vec2::new(3.0, 5.0))
         };
         let shape = Shape::of(&sprite, DVec3::new(-1.0, -2.0, -3.0))
@@ -271,9 +291,13 @@ mod tests {
         );
         assert_eq!([0, 1].map(|lane| read("pivot", lane)), [0.25, 0.75]);
         let bits = |name, lane| read(name, lane).to_bits();
+        let half_of = |v: f32| u32::from(f16::from_f32(v).to_bits());
         assert_eq!(bits("rect", 0), 16 | 32 << 16);
         assert_eq!(bits("rect", 1), 48 | 64 << 16);
-        assert_eq!(bits("flags", 0), 4 | FLIP_Y | MULTIPLY);
+        assert_eq!(
+            bits("flags", 0),
+            4 | FLIP_Y | MULTIPLY | UNLIT | half_of(1.5) << 16
+        );
         assert_eq!(bits("detail", 0), 9);
         let half = |bits: u32| f16::from_bits(bits as u16).to_f32();
         assert_eq!(half(bits("color", 0) >> 16), 2.0);
