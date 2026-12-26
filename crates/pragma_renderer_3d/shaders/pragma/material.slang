@@ -36,13 +36,25 @@ public struct ShadingPoint
     public float2 pixel;
     /// For `material_parameters`.
     public ObjectRef object;
-    // As it was interpolated, on the side that is seen.
+    /// How much of the ambient light arrives, by the material's occlusion map: 1 without one. The
+    /// ambient functions of `pragma.shading` do not know it: multiply what they give, or pass it to
+    /// `far_light`.
+    public float occlusion;
+    // On the side that is seen: with the normal map, and as it was interpolated.
     internal float3 facing;
+    internal float3 mesh_facing;
 
-    /// The normal of the mesh, normalized; of a two-sided type on the side that is seen.
+    /// The normal, normalized, with the normal map of a root that defines MATERIAL_MAPS; of a two-sided
+    /// type on the side that is seen.
     public float3 normal()
     {
         return normalize(facing);
+    }
+
+    /// The normal of the mesh, without a normal map.
+    public float3 mesh_normal()
+    {
+        return normalize(mesh_facing);
     }
 
     /// The point for the functions of `pragma.lights` and `pragma.shading`.
@@ -56,13 +68,23 @@ public struct ShadingPoint
 public ShadingPoint shading_point(
     ObjectRef object, float3 position, float3 facing, float2 uv, float2 pixel)
 {
+    return shading_point_with(
+        load_material(object, uv), 1.0, facing, object, position, facing, uv, pixel);
+}
+
+/// The same with what maps have changed: the material, the occlusion and the normal `mapped`.
+public ShadingPoint shading_point_with(Material material, float occlusion, float3 mapped,
+    ObjectRef object, float3 position, float3 facing, float2 uv, float2 pixel)
+{
     ShadingPoint p;
-    p.material = load_material(object, uv);
+    p.material = material;
     p.position = position;
     p.uv = uv;
     p.pixel = pixel;
     p.object = object;
-    p.facing = facing;
+    p.occlusion = occlusion;
+    p.facing = mapped;
+    p.mesh_facing = facing;
     return p;
 }
 

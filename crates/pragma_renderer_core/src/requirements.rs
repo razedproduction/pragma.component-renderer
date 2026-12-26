@@ -41,12 +41,13 @@ macro_rules! for_each_limit {
             // View, pass, material, draw; and one vertex buffer.
             max_bind_groups: max 4,
             max_bind_groups_plus_vertex_buffers: max 5,
-            // The wire view binds a mesh at 3 and 4.
-            max_bindings_per_bind_group: max 5,
+            // A material with maps has bindings up to 10.
+            max_bindings_per_bind_group: max 11,
             // The view and the scene; the draw window.
             max_dynamic_uniform_buffers_per_pipeline_layout: max 2,
             max_dynamic_storage_buffers_per_pipeline_layout: max 1,
-            max_sampled_textures_per_shader_stage: max 1,
+            // Those of a material.
+            max_sampled_textures_per_shader_stage: max 7,
             max_samplers_per_shader_stage: max 1,
             // Group 3's list, objects and tables; the materials, or the wire view's vertices.
             max_storage_buffers_per_shader_stage: max 4,
@@ -59,8 +60,8 @@ macro_rules! for_each_limit {
             min_uniform_buffer_offset_alignment: min 256,
             min_storage_buffer_offset_alignment: min 256,
             max_vertex_buffers: max 1,
-            // The wide skinned layout.
-            max_vertex_attributes: max 5,
+            // The skinned layouts with tangents.
+            max_vertex_attributes: max 6,
             max_vertex_buffer_array_stride: max 40,
             // Color and object ids.
             max_color_attachments: max 2,

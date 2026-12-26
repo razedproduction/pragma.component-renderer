@@ -1,5 +1,5 @@
 //! The pipelines of the 3D path: which there are, and how the built-in ones and those of material
-//! types are made from the same recipes (DECISIONS.md #66, #88, #95, #98, #100).
+//! types are made from the same recipes (DECISIONS.md #66, #88, #95, #98, #100, #116).
 
 use std::num::NonZeroU64;
 
@@ -17,7 +17,8 @@ use pragma_renderer_core::{
 };
 
 use crate::data::SceneLayouts;
-use crate::material::MATERIAL_SIZE;
+use crate::material::{MATERIAL_SIZE, MaterialLayouts, TEXTURE_BINDINGS};
+use crate::material_type::MaterialType;
 use crate::scene::DebugView;
 
 /// Group 2 of the wireframe: the vertices, after the bindings of a material.
@@ -35,6 +36,10 @@ const FADE_INPUTS: &Defs = &[
     ("FADE", ShaderDef::Bool(true)),
     ("INPUTS", ShaderDef::Bool(true)),
 ];
+
+/// The vertex layouts: whether compact, whether skinned.
+pub(crate) const LAYOUTS: [(bool, bool); 4] =
+    [(true, false), (false, false), (true, true), (false, true)];
 
 /// One for each vertex layout of a mesh.
 #[derive(Debug, Clone, Copy, Default)]
@@ -199,6 +204,8 @@ pub(crate) struct TypePasses<T = RenderPipeline> {
     pub inputs: Option<Fading<Lit<T>>>,
     /// Without culling, for two-sided types.
     pub sided: Option<Sided<T>>,
+    /// Whether the color passes bind the group with maps.
+    pub maps: bool,
 }
 
 /// The passes that need not know the type, but whether it is two-sided.
@@ -232,7 +239,18 @@ impl TypePasses<PipelineKey> {
             lit: plain,
             inputs: inputs.flatten(),
             sided,
+            maps: self.maps,
         })
+    }
+
+    /// Those of the color passes.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = PipelineKey> + use<> {
+        let of = |passes: Fading<Lit<PipelineKey>>| {
+            [passes.whole, passes.fading]
+                .into_iter()
+                .flat_map(|p| [p.plain, p.ids, p.lights, p.lights_ids])
+        };
+        of(self.lit).chain(self.inputs.into_iter().flat_map(of))
     }
 }
 
@@ -248,7 +266,7 @@ pub(crate) fn resolve(
     stand_in: RenderPipeline,
 ) -> TypePipelines {
     let mut all = TypePipelines::default();
-    for (compact, skin) in [(true, false), (false, false), (true, true), (false, true)] {
+    for (compact, skin) in LAYOUTS {
         if used.pick(compact, skin) {
             *all.pick_mut(compact, skin) = keys.pick(compact, skin).resolve(cx, stand_in);
         }
@@ -270,7 +288,7 @@ pub(crate) struct Pipelines {
     pub id_view: RenderPipeline,
     pub id_view_layout: BindGroupLayout,
     pub scene: SceneLayouts,
-    pub material_layout: BindGroupLayout,
+    pub materials: MaterialLayouts,
     layouts: Layouts,
 }
 
@@ -278,6 +296,8 @@ pub(crate) struct Pipelines {
 struct Layouts {
     lit: PipelineLayout,
     inputs: PipelineLayout,
+    maps: PipelineLayout,
+    maps_inputs: PipelineLayout,
     wire: PipelineLayout,
 }
 
@@ -291,6 +311,8 @@ struct Shader<'a> {
     root: &'a str,
     defs: &'static Defs,
     module: ShaderModule,
+    /// Whether it reads tangents, as those with maps do.
+    tangents: bool,
 }
 
 fn cull(two_sided: bool) -> PrimitiveState {
@@ -321,6 +343,11 @@ fn lit<T>(
 ) -> Result<T, RenderError> {
     let targets = SceneLayouts::color_targets(ids);
     with_vertices(skinned, compact, |name, buffers| {
+        let mut attributes = attributes_of(buffers);
+        if shader.tangents {
+            attributes.push(GpuMesh::tangent_attribute(compact));
+        }
+        let buffers = &with_attributes(buffers, &attributes);
         make(
             shader.root,
             shader.defs,
@@ -383,11 +410,7 @@ fn depth<T>(
     with_vertices(skinned, compact, |name, buffers| {
         let mut attributes = attributes_of(buffers);
         attributes.retain(|a| !matches!(a.shader_location, 1 | 2));
-        let buffers = [VertexBufferLayout {
-            array_stride: buffers.first().map_or(0, |b| b.array_stride),
-            step_mode: VertexStepMode::Vertex,
-            attributes: &attributes,
-        }];
+        let buffers = with_attributes(buffers, &attributes);
         make(
             "pragma::depth",
             if fades { FADE } else { NONE },
@@ -416,6 +439,18 @@ fn attributes_of(buffers: &[VertexBufferLayout<'_>]) -> Vec<VertexAttribute> {
     buffers
         .first()
         .map_or(Vec::new(), |b| b.attributes.to_vec())
+}
+
+/// The same buffer with other attributes.
+fn with_attributes<'a>(
+    buffers: &[VertexBufferLayout<'_>],
+    attributes: &'a [VertexAttribute],
+) -> [VertexBufferLayout<'a>; 1] {
+    [VertexBufferLayout {
+        array_stride: buffers.first().map_or(0, |b| b.array_stride),
+        step_mode: VertexStepMode::Vertex,
+        attributes,
+    }]
 }
 
 /// The modules that the debug views draw with.
@@ -496,31 +531,35 @@ fn debug<T>(
     })
 }
 
-fn material_layout_entries() -> [BindGroupLayoutEntry; 3] {
+fn material_layout_entries(maps: bool) -> Vec<BindGroupLayoutEntry> {
     let entry = |binding, ty| BindGroupLayoutEntry {
         binding,
         visibility: ShaderStages::FRAGMENT,
         ty,
     };
+    let buffer = BindingType::Buffer {
+        ty: BufferBindingType::Storage { read_only: true },
+        has_dynamic_offset: false,
+        min_binding_size: NonZeroU64::new(MATERIAL_SIZE),
+    };
+    let texture = BindingType::Texture {
+        sample_type: TextureSampleType::Float { filterable: true },
+        view_dimension: TextureViewDimension::D2,
+        multisampled: false,
+    };
+    let textures = if maps { TEXTURE_BINDINGS.len() } else { 1 };
     [
-        entry(
-            0,
-            BindingType::Buffer {
-                ty: BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: NonZeroU64::new(MATERIAL_SIZE),
-            },
-        ),
-        entry(
-            1,
-            BindingType::Texture {
-                sample_type: TextureSampleType::Float { filterable: true },
-                view_dimension: TextureViewDimension::D2,
-                multisampled: false,
-            },
-        ),
+        entry(0, buffer),
         entry(2, BindingType::Sampler(SamplerBindingType::Filtering)),
     ]
+    .into_iter()
+    .chain(
+        TEXTURE_BINDINGS
+            .into_iter()
+            .take(textures)
+            .map(|binding| entry(binding, texture)),
+    )
+    .collect()
 }
 
 impl Pipelines {
@@ -557,10 +596,16 @@ impl Pipelines {
             None
         };
         let (device, cache) = cx.pipeline_parts();
-        let material_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("3d material (group 2)"),
-            entries: &material_layout_entries(),
-        })?;
+        let mut group = |label, maps| {
+            device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &material_layout_entries(maps),
+            })
+        };
+        let materials = MaterialLayouts {
+            plain: group("3d material (group 2)", false)?,
+            maps: group("3d material with maps (group 2)", true)?,
+        };
         let wire_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("wire mesh"),
             entries: &[
@@ -590,19 +635,28 @@ impl Pipelines {
                 bind_group_layouts: groups,
             })
         };
-        let lit_layout = layout(
-            "3d lit",
-            &[scene.view, scene.scene, material_layout, scene.objects],
-        )?;
-        let layouts = Layouts {
-            lit: lit_layout,
-            inputs: match scene.scene_with_inputs.filter(|_| inputs) {
+        let with_inputs = scene.scene_with_inputs.filter(|_| inputs);
+        let mut lit_layouts = |material| -> Result<_, RenderError> {
+            let lit = layout(
+                "3d lit",
+                &[scene.view, scene.scene, material, scene.objects],
+            )?;
+            let inputs = match with_inputs {
                 Some(group) => layout(
                     "3d lit with inputs",
-                    &[scene.view, group, material_layout, scene.objects],
+                    &[scene.view, group, material, scene.objects],
                 )?,
-                None => lit_layout,
-            },
+                None => lit,
+            };
+            Ok((lit, inputs))
+        };
+        let (plain, plain_inputs) = lit_layouts(materials.plain)?;
+        let (maps, maps_inputs) = lit_layouts(materials.maps)?;
+        let layouts = Layouts {
+            lit: plain,
+            inputs: plain_inputs,
+            maps,
+            maps_inputs,
             wire: layout(
                 "wire",
                 &[scene.view, scene.scene, wire_layout, scene.objects],
@@ -642,6 +696,7 @@ impl Pipelines {
                 root: "pragma::lit",
                 defs,
                 module,
+                tangents: false,
             };
             Lit::new(|entry, ids| {
                 Family::new(|skinned, compact| {
@@ -746,7 +801,7 @@ impl Pipelines {
             id_view,
             id_view_layout,
             scene,
-            material_layout,
+            materials,
             layouts,
         })
     }
@@ -755,9 +810,9 @@ impl Pipelines {
     pub(crate) fn register(
         &self,
         cx: &mut InitContext<'_>,
-        root: &str,
-        two_sided: bool,
+        kind: &MaterialType,
     ) -> Result<TypeKeys, RenderError> {
+        let (root, two_sided, maps) = (kind.root, kind.two_sided, kind.maps);
         let with_inputs = self.inputs.is_some();
         for (defs, needed) in [
             (NONE, true),
@@ -775,21 +830,31 @@ impl Pipelines {
         let mut make = |root: &str, defs: &Defs, desc: &RenderPipelineDescriptor<'_>| {
             cache.register(root, defs, desc)
         };
+        let (lit_layout, inputs_layout) = if maps {
+            (self.layouts.maps, self.layouts.maps_inputs)
+        } else {
+            (self.layouts.lit, self.layouts.inputs)
+        };
         let keys = Family::new(|skinned, compact| {
             let of = (skinned, compact);
             let mut passes = |defs, layout| {
-                let shader = Shader { root, defs, module };
+                let shader = Shader {
+                    root,
+                    defs,
+                    module,
+                    tangents: maps,
+                };
                 Lit::new(|entry, ids| lit(shader, layout, two_sided, of, (entry, ids), &mut make))
             };
             Ok(TypePasses {
                 lit: Fading {
-                    whole: passes(NONE, self.layouts.lit)?,
-                    fading: passes(FADE, self.layouts.lit)?,
+                    whole: passes(NONE, lit_layout)?,
+                    fading: passes(FADE, lit_layout)?,
                 },
                 inputs: if with_inputs {
                     Some(Fading {
-                        whole: passes(INPUTS, self.layouts.inputs)?,
-                        fading: passes(FADE_INPUTS, self.layouts.inputs)?,
+                        whole: passes(INPUTS, inputs_layout)?,
+                        fading: passes(FADE_INPUTS, inputs_layout)?,
                     })
                 } else {
                     None
@@ -815,6 +880,45 @@ impl Pipelines {
                 } else {
                     None
                 },
+                maps,
+            })
+        });
+        cx.release_shader_module(module)?;
+        keys
+    }
+
+    /// Registers those of [`DebugView::Normals`] for materials with maps.
+    pub(crate) fn register_map_normals(
+        &self,
+        cx: &mut InitContext<'_>,
+    ) -> Result<Family<PipelineKey>, RenderError> {
+        let module = cx.shader_module("pragma::depth")?;
+        let (_, cache) = cx.pipeline_parts();
+        let keys = Family::new(|skinned, compact| {
+            with_vertices(skinned, compact, |name, buffers| {
+                let mut attributes = attributes_of(buffers);
+                attributes.push(GpuMesh::tangent_attribute(compact));
+                cache.register(
+                    "pragma::lit_maps",
+                    NONE,
+                    &RenderPipelineDescriptor {
+                        label: Some("normals with maps"),
+                        layout: self.layouts.maps,
+                        vertex: VertexState {
+                            module,
+                            entry_point: Some(name),
+                            buffers: &with_attributes(buffers, &attributes),
+                        },
+                        primitive: cull(false),
+                        depth_stencil: Some(depth_state(false, CompareFunction::Equal)),
+                        multisample: MultisampleState::default(),
+                        fragment: Some(FragmentState {
+                            module,
+                            entry_point: Some("normals"),
+                            targets: SceneLayouts::color_targets(false),
+                        }),
+                    },
+                )
             })
         });
         cx.release_shader_module(module)?;

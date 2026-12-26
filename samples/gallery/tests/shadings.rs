@@ -8,15 +8,16 @@
 
 use gallery::pool;
 use pragma_renderer::core::{
-    BindingBudget, DeviceRequirements, FrameInput, FrameReport, LargeTransform, LinearRgba,
-    MaterialDesc, MaterialId, MeshData, MeshId, RenderError, RenderFeature, RenderTarget,
-    RenderWarning, Renderer, RendererDescriptor, SceneCommands, SurfaceDesc, SurfaceId,
-    Tonemapping,
+    BindingBudget, DeviceRequirements, FrameInput, FrameReport, ImageData, ImageFormat,
+    LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId, RenderError,
+    RenderFeature, RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands,
+    SurfaceDesc, SurfaceId, Tonemapping, ViewIndex,
 };
 use pragma_renderer::d3::{
-    Camera, MaterialShading, MeshInstance, MeshInstanceId, Scene3d, Scene3dCommands,
+    Camera, DirectionalLight, Environment, Exposure, Light, MaterialShading, MeshInstance,
+    MeshInstanceId, PointLight, Projection, Scene3d, Scene3dCommands, Sky,
 };
-use pragma_renderer::pragma_math::DVec3;
+use pragma_renderer::pragma_math::{DVec3, Quat, Vec2, Vec3};
 use pragma_renderer::pragma_rhi as rhi;
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{Adapter, Backend, Instance, InstanceDescriptor};
@@ -280,5 +281,157 @@ fn a_shading_needs_its_material() {
         world.renderer.apply(later).unwrap();
         let report = world.frame();
         assert_eq!((stale(&report), report.counters.draws), (vec![], 2));
+    }
+}
+
+/// So much light that the lamp does not end near the sheet.
+const LUX: f32 = 1000.0;
+
+/// A sheet of cloth that faces the camera, or shows its back, with the light behind it, or a lamp.
+/// `thickness` is a value of the type's texture; `tilted` gives it a normal map.
+fn cloth(
+    adapter: &Adapter,
+    back: bool,
+    lamp: bool,
+    thickness: Option<u8>,
+    tilted: bool,
+) -> [f32; 3] {
+    let mut scene = Scene3d::new();
+    let types = ToonTypes::add_to(&mut scene);
+    let desc = RendererDescriptor::default();
+    let mut renderer = Renderer::new(adapter, &desc, vec![Box::new(scene)]).unwrap();
+    let size = SurfaceDesc {
+        width: 32,
+        height: 32,
+        ..SurfaceDesc::default()
+    };
+    let surface = renderer.add_offscreen_surface(&size).unwrap();
+    let pool = pool(2).unwrap();
+    let executor = Executor::new(&pool, AsyncConfig::default()).unwrap();
+    let keys: Vec<_> = renderer.pipeline_keys().collect();
+    renderer.prewarm(&keys, &executor).unwrap();
+    let mut input = FrameInput::fixed(0, 1.0 / 60.0);
+    while renderer.prewarm_progress(&keys).pending > 0 {
+        renderer.render(&pool, &input).unwrap();
+        input = input.next(1.0 / 60.0);
+        std::thread::yield_now();
+    }
+    let mut commands = renderer.commands();
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let sheet = MeshData::new(
+        corners.map(|(x, y)| Vec3::new(x, y, 0.0)).into(),
+        vec![0, 1, 2, 0, 2, 3],
+    )
+    .unwrap()
+    .with_uvs(corners.map(|(x, y)| Vec2::new(x, -y)).into())
+    .unwrap();
+    let sheet = commands.add_mesh(sheet);
+    let mut texel = |bytes: [u8; 4]| {
+        let image = ImageData::new(ImageFormat::Rgba8Unorm, 1, 1, bytes.into());
+        commands.add_texture(image.unwrap())
+    };
+    let thickness = thickness.map(|value| texel([value, 0, 0, 255]));
+    let normal_texture = tilted.then(|| texel([218, 128, 218, 255]));
+    let material = commands.add_material(MaterialDesc {
+        base_color: LinearRgba::WHITE,
+        normal_texture,
+        ..MaterialDesc::default()
+    });
+    let look = Toon {
+        bands: 1000.0,
+        softness: 1.0,
+        rim_start: 2.0,
+        ..Toon::default()
+    };
+    commands.set_material_shading(material, Some(look.cloth(types, thickness)));
+    let turn = Quat::from_rotation_y(if back { std::f32::consts::PI } else { 0.0 });
+    let place = LargeTransform::new(DVec3::ZERO, turn, Vec3::ONE);
+    let _ = commands.spawn_mesh(MeshInstance::new(sheet, material, place));
+    commands.set_environment(Environment {
+        sky: Sky {
+            zenith: LinearRgba::BLACK,
+            horizon: LinearRgba::BLACK,
+            ground: LinearRgba::BLACK,
+        },
+        ..Environment::default()
+    });
+    // From the side of the camera, and to its left.
+    let _ = commands.spawn_light(if lamp {
+        Light::Point(PointLight {
+            position: DVec3::new(-40.0, 0.0, 40.0),
+            range: 1000.0,
+            lumens: 4.0 * std::f32::consts::PI * 3200.0 * LUX,
+            ..PointLight::default()
+        })
+    } else {
+        Light::Directional(DirectionalLight {
+            direction: Vec3::new(1.0, 0.0, 1.0),
+            illuminance: LUX,
+            ..DirectionalLight::default()
+        })
+    });
+    let _ = commands.spawn_camera(Camera {
+        position: DVec3::Z * 4.0,
+        projection: Projection::Orthographic {
+            height: 1.0,
+            near: 0.1,
+            far: 100.0,
+        },
+        exposure: Exposure::Linear(1.0 / LUX),
+        tonemapping: Tonemapping::None,
+        ..Camera::new(RenderTarget::Surface(surface))
+    });
+    renderer.apply(commands).unwrap();
+    renderer.capture(ViewIndex(0)).unwrap();
+    loop {
+        let report = renderer.render(&pool, &input).unwrap();
+        input = input.next(1.0 / 60.0);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        if let Some(image) = renderer.poll_capture() {
+            let image = image.unwrap();
+            let at = (16 * 32 + 16) * 8;
+            return [0, 2, 4].map(|c| half([image.pixels[at + c], image.pixels[at + c + 1]]));
+        }
+    }
+}
+
+fn half(bits: [u8; 2]) -> f32 {
+    let bits = u16::from_le_bytes(bits);
+    let mantissa = f32::from(bits & 1023) / 1024.0;
+    match bits >> 10 & 31 {
+        0 => mantissa / 16384.0,
+        exponent => (1.0 + mantissa) * 2f32.powi(i32::from(exponent) - 15),
+    }
+}
+
+/// Maps of a type with two sides, and its own texture: the light on both sides against known values.
+#[test]
+fn cloth_has_maps_and_a_texture_of_its_own() {
+    for adapter in adapters() {
+        if adapter.info().backend == Backend::Null {
+            assert_eq!(cloth(&adapter, true, false, Some(9), true), [0.0; 3]);
+            continue;
+        }
+        let near = |what: &str, shown: [f32; 3], expected: f32| {
+            let off = (shown[1] * std::f32::consts::PI / LUX - expected).abs();
+            assert!(off < 0.012, "{what}: {shown:?}, not {expected} / pi");
+        };
+        let cos = std::f32::consts::FRAC_1_SQRT_2;
+        // The map leans to the right of the image by 45 degrees.
+        for back in [false, true] {
+            // The Sun is behind the sheet, to the left: what is thin lets it through.
+            let sun = |thickness, tilted| cloth(&adapter, back, false, thickness, tilted);
+            near("no texture", sun(None, false), 0.0);
+            near("thick", sun(Some(255), false), 0.0);
+            near("thin", sun(Some(0), false), cos);
+            near("half", sun(Some(128), false), cos * 127.0 / 255.0);
+            // From behind it is the same bumpy sheet: the whole normal turns, so half a turn of the sheet
+            // gives the same normal again.
+            near("thin and tilted", sun(Some(0), true), 1.0);
+            // A lamp in front of it, to the left.
+            let lit = |tilted| cloth(&adapter, back, true, None, tilted);
+            near("lamp", lit(false), cos);
+            near("lamp and tilted", lit(true), 0.0);
+        }
     }
 }

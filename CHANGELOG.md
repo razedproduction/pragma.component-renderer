@@ -6,6 +6,33 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- **Breaking: materials have maps** (decisions #115 to #121). A scene that uses none keeps its pictures byte for byte, its
+  pipelines and its bind groups. To move:
+  - `MaterialDesc` has the new fields `normal_texture`, `normal_scale`, `metallic_roughness_texture`, `occlusion_texture`,
+    `occlusion_strength`, `emissive_texture` and `sampler`. Literals that end with `..MaterialDesc::default()` compile as they are.
+  - `MaterialShading` has `textures` and `MaterialType` has `maps`. Both have `new`; a full literal of `MaterialShading` needs
+    `textures: [None; 2]`.
+  - `ImageFormat` has the new value `Rg8Unorm`, and a `GpuTexture` its `format`.
+  - **Devices need** 7 sampled textures for a stage (1 before; 11 with lighting inputs, 5 before), 11 bindings in a group and
+    6 vertex attributes. Vulkan guarantees more than that of each. Applications that make their own device with
+    `DeviceRequirements` get them without a change.
+  - **`Renderer::pipeline_keys`** has the pipelines for maps as well: 8 for each of the four vertex layouts, 16 in a scene with
+    lighting inputs, and one for the view of normals. Who prewarms all keys compiles them too. Who does not gets those of a vertex
+    layout in the frame that first draws a material with maps in it; that frame waits for them, so prewarm on the loading screen.
+  - **Extensions with shaders:** run `tools/shaders.py build` again. `ShadingPoint` has `occlusion`, which is 1 without
+    maps: multiply ambient light with it.
+  - `pragma.component-assets`: read the textures of a glTF material into these fields, without repacking. Tangents of the file
+    go to `MeshData::with_tangents`; without them the renderer derives its own, so nothing has to be made for a first version. Where
+    tangents are made, use MikkTSpace and split the vertices of mirrored seams. Normal, metallic-roughness and
+    occlusion images are linear, base color and emission are sRGB. `occlusionTexture` with the same image as
+    `metallicRoughnessTexture` should be the same `TextureId`: it is then read once. A material has one sampler: take that of the
+    base color, and say so where others differ. Turn green around in maps made for Direct3D. For compressed maps bring mips
+    whose normals are means that are **not** normalized (BC7), so that the distance gets rougher; with BC5 put the variance of the
+    normals into the roughness of the smaller mips. `texCoord` other than 0 and `KHR_texture_transform` are not supported.
+  - `pragma.component-editor`: fields for the maps, their scale and strength and the sampler, and the two textures of a type;
+    show the warnings `normal map`, `metallic and roughness map`, `occlusion map` and `emission map` of `ContentSkipped`.
+  - `pragma.engine`: hand the new fields on in its material component, and prewarm the keys on its loading screen.
+
 - **Breaking: the picture of 3D cameras has a tone curve by default** (decisions #111 to #114). The units of lights and
   the meaning of `Exposure` have **not** changed: lux, lumens and nits as before, so no scene needs new numbers. To move:
   - **The old picture, byte for byte:** `tonemapping: Tonemapping::None` in every `Camera`. `Camera::new` has
@@ -48,6 +75,17 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Normal, metallic, roughness, occlusion and emission maps** for the built-in material (decision #115), packed as in glTF 2.0. Tangents come
+  from the vertices, or from each pixel where a mesh has none (#118). Normal maps in two or more linear channels; in the
+  distance their bumps become roughness instead of sparkling (#119).
+- **`TextureSampler`** for each material (decision #120): repeat, mirror or clamp for u and v, linear or nearest, and
+  anisotropy up to 16.
+- **Maps for material types** and two textures of their own (decision #121): `MaterialType::with_maps`,
+  `MaterialShading::textures`, `pragma.maps` with `type_texture_0` and `type_texture_1`.
+- Maps that are missing, or have a format that their slot cannot use, are neutral and named in the warnings of each frame.
+- `ImageFormat::Rg8Unorm`, with mips made on the GPU.
+- `PrepareContext::compile_now` for features that need a pipeline in the frame at hand.
+- `pass_images` has models in bricks, brushed metal and cloth; `frame_budget` has the scenes `maps` and `relief`; the gallery has cloth.
 - **Tone curves for each view** (decision #113): `Tonemapping::{None, Reinhard, Aces, AgX}` in `Camera` and
   `ViewDesc::with_tonemapping`, in the fullscreen pass that was there, with dithering against bands. Colors for the display (unlit
   materials, clear colors, lines, outlines, debug views, UI) are not changed by it.

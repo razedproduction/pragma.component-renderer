@@ -102,6 +102,17 @@ impl Recipe {
         module: ShaderModule,
         executor: &Executor,
     ) -> Result<PendingRenderPipeline, RenderError> {
+        self.describe(module, |desc| {
+            Ok(device.compile_render_pipeline(desc, executor)?)
+        })
+    }
+
+    /// Calls `f` with the descriptor over `module`.
+    fn describe<T>(
+        &self,
+        module: ShaderModule,
+        f: impl FnOnce(&RenderPipelineDescriptor<'_>) -> Result<T, RenderError>,
+    ) -> Result<T, RenderError> {
         let buffers: Vec<_> = self
             .buffers
             .iter()
@@ -111,29 +122,26 @@ impl Recipe {
                 attributes: attrs,
             })
             .collect();
-        Ok(device.compile_render_pipeline(
-            &RenderPipelineDescriptor {
-                label: Some(&self.root),
-                layout: self.layout,
-                vertex: VertexState {
-                    module,
-                    entry_point: self.vertex.as_deref(),
-                    buffers: &buffers,
-                },
-                primitive: self.primitive,
-                depth_stencil: self.depth,
-                multisample: self.samples,
-                fragment: self
-                    .fragment
-                    .as_ref()
-                    .map(|(entry, targets)| FragmentState {
-                        module,
-                        entry_point: entry.as_deref(),
-                        targets,
-                    }),
+        f(&RenderPipelineDescriptor {
+            label: Some(&self.root),
+            layout: self.layout,
+            vertex: VertexState {
+                module,
+                entry_point: self.vertex.as_deref(),
+                buffers: &buffers,
             },
-            executor,
-        )?)
+            primitive: self.primitive,
+            depth_stencil: self.depth,
+            multisample: self.samples,
+            fragment: self
+                .fragment
+                .as_ref()
+                .map(|(entry, targets)| FragmentState {
+                    module,
+                    entry_point: entry.as_deref(),
+                    targets,
+                }),
+        })
     }
 }
 
@@ -346,6 +354,55 @@ impl PipelineCache {
         }
         self.release_unused(device)?;
         result.map(|()| self.progress(keys))
+    }
+
+    /// Compiles the cold ones of `keys` on this thread. What fails is reported once and stays cold.
+    pub(crate) fn compile_now(
+        &mut self,
+        device: &mut Device,
+        lib: &ShaderLibrary,
+        keys: impl IntoIterator<Item = PipelineKey>,
+        report: &mut FrameReport,
+    ) -> Result<(), RenderError> {
+        // The pipelines would be of the old shaders.
+        if self.reloading() {
+            return Ok(());
+        }
+        let mut compiled = false;
+        for key in keys {
+            let Some(e) = self
+                .entries
+                .get_mut(key.0)
+                .filter(|e| e.cold() && !e.failed)
+            else {
+                continue;
+            };
+            compiled = true;
+            let (root, defs) = (&e.recipe.root, &e.recipe.defs);
+            let made = self
+                .modules
+                .acquire(device, lib, root, defs, None)
+                .and_then(|module| {
+                    e.recipe
+                        .describe(module, |desc| Ok(device.create_render_pipeline(desc)?))
+                });
+            match made {
+                Ok(handle) => {
+                    e.active = Some(handle);
+                    let done = &mut report.counters.pipeline_compiles;
+                    *done = done.saturating_add(1);
+                }
+                Err(error) if error.is_device_lost() => return Err(error),
+                Err(error) => {
+                    e.failed = true;
+                    report.warn(RenderWarning::PipelineFailed { error });
+                }
+            }
+        }
+        if compiled {
+            self.release_unused(device)?;
+        }
+        Ok(())
     }
 
     /// Gives the modules back that no compiling and no cold pipeline needs. A pipeline that

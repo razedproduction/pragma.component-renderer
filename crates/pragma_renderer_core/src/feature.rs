@@ -406,7 +406,8 @@ pub struct PrepareContext<'a> {
     pub(crate) pool: &'a ThreadPool,
     pub(crate) sink: &'a crate::frame::Sink,
     pub(crate) recording: Option<&'a mut crate::FrameRecorder>,
-    pub(crate) pipelines: &'a crate::PipelineCache,
+    pub(crate) pipelines: &'a mut crate::PipelineCache,
+    pub(crate) shaders: &'a crate::ShaderLibrary,
     pub(crate) device: &'a mut Device,
     pub(crate) epoch: u64,
     pub(crate) frame: FrameInfo,
@@ -502,6 +503,23 @@ impl PrepareContext<'_> {
             counters.pipeline_skips = counters.pipeline_skips.saturating_add(1);
         }
         fallback.map(|p| self.current_pipeline(p))
+    }
+
+    /// Compiles those of `keys` that nobody prewarmed, here and now: the frame waits for it. For what
+    /// must be right in the first frame that shows it; [`Renderer::prewarm`](crate::Renderer::prewarm)
+    /// avoids the wait. Afterwards [`pipeline`](Self::pipeline) finds them, except those that failed,
+    /// which are not tried again, and those that a prewarm or a hot reload is at work on.
+    ///
+    /// # Errors
+    ///
+    /// Only a lost device; the report has the others as
+    /// [`RenderWarning::PipelineFailed`](crate::RenderWarning::PipelineFailed).
+    pub fn compile_now(
+        &mut self,
+        keys: impl IntoIterator<Item = crate::PipelineKey>,
+    ) -> Result<(), RenderError> {
+        self.pipelines
+            .compile_now(self.device, self.shaders, keys, self.report)
     }
 
     /// Counts the devices of this renderer: as [`Renderer::device_epoch`].

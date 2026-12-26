@@ -25,3 +25,15 @@ defs = { INPUTS = true }
 [[variant]]
 root = "toon::sheet"
 defs = { FADE = true, INPUTS = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { FADE = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { INPUTS = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { FADE = true, INPUTS = true }

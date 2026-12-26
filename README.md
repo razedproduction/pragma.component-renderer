@@ -31,7 +31,7 @@ of the core's pool and frame graph, so one engine has one scheduler.
 
 **0.0.1 (unpublished) — M2 in review, including editor slices R1–R3 and E4.** The render core (renderer, render graph, features,
 commands, assets, shaders, offscreen surfaces, views on render textures, the object-id target and
-asynchronous picking and HDR screenshots), the 3D slice (scene, cameras, culling for each view, a directional light, point and spot lights in clusters, a depth prepass where lamps shine, a simple lit material,
+asynchronous picking and HDR screenshots), the 3D slice (scene, cameras, culling for each view, a directional light, point and spot lights in clusters, a depth prepass where lamps shine, a simple lit material with the maps of glTF 2.0 (normal, metallic and roughness, occlusion, emission),
 the sky, exposure by EV100 or a physical camera, tone curves for each view, exponential height fog, extension points for light, geometry, materials and scene data, debug lines and shapes, the infinite grid, primitive meshes, selection outlines, the
 object-id, normals, overdraw and wireframe debug views) and the UI path (textured triangle lists with scissor rectangles after post,
 texture pages with partial updates) with their final API and simple internals, pulled ahead of
@@ -67,7 +67,7 @@ is a complete example with a device loss; DECISIONS #70 has the rules.
 
 Use `Renderer::new_with_budget` to request extra material slots and local probes.
 Read `binding_budget()` before choosing texture data. BC1–7 and ASTC 4×4 LDR
-are optional. Supply compressed mip chains yourself. Single-level uncompressed
+are optional. Normal, roughness and occlusion maps are linear (`Rgba8Unorm`, `Rg8Unorm`, BC5, BC7 without sRGB); green points up. Supply compressed mip chains yourself. Single-level uncompressed
 images generate their mip chain on the GPU.
 
 Use `SceneCommands::add_mesh_async` or `add_texture_async` with the engine's

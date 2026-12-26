@@ -1,9 +1,11 @@
 //! Material types (DECISIONS.md #100, #101): shaders of others for the meshes of the scene.
 
 use pragma_renderer_core::pragma_rhi::RenderPipeline;
-use pragma_renderer_core::{InitContext, PrepareContext, RenderError, ShaderPackage};
+use pragma_renderer_core::{
+    InitContext, PipelineKey, PrepareContext, RenderError, ShaderPackage, TextureId,
+};
 
-use crate::pipelines::{Family, Pipelines, TypeKeys, TypePipelines, resolve};
+use crate::pipelines::{Family, LAYOUTS, Pipelines, TypeKeys, TypePipelines, resolve};
 
 /// A material type: a shader of one's own for meshes, with parameters of its own. It works with
 /// everything meshes do: batches, lights in clusters, the depth prepass, fades between levels of
@@ -24,6 +26,10 @@ pub struct MaterialType {
     /// Draws both sides of each triangle. The shader defines `MATERIAL_TWO_SIDED` as 1, so that the
     /// normal points to the side that is seen.
     pub two_sided: bool,
+    /// The shader gets the maps of its materials, and [`MaterialShading::textures`]. It defines
+    /// `MATERIAL_MAPS` as 1; without that, or with it for a type that does not say so, the pipelines
+    /// fail and the materials are drawn as built in.
+    pub maps: bool,
 }
 
 impl MaterialType {
@@ -34,7 +40,15 @@ impl MaterialType {
             package,
             root,
             two_sided: false,
+            maps: false,
         }
+    }
+
+    /// The type with [`maps`](Self::maps).
+    #[must_use]
+    pub const fn with_maps(mut self) -> Self {
+        self.maps = true;
+        self
     }
 
     /// The type with [`two_sided`](Self::two_sided).
@@ -66,15 +80,19 @@ pub struct MaterialShading {
     pub kind: MaterialTypeId,
     /// What `material_parameters` gives the shader. The type says what is what.
     pub parameters: [[f32; 4]; 8],
+    /// What `type_texture_0` and `type_texture_1` of `pragma.maps` read, in any format; white where
+    /// there is none. Only for a type [`with_maps`](MaterialType::with_maps), others ignore them.
+    pub textures: [Option<TextureId>; 2],
 }
 
 impl MaterialShading {
-    /// A shading with all parameters 0.
+    /// A shading with all parameters 0 and no textures.
     #[must_use]
     pub const fn new(kind: MaterialTypeId) -> Self {
         Self {
             kind,
             parameters: [[0.0; 4]; 8],
+            textures: [None; 2],
         }
     }
 
@@ -95,6 +113,63 @@ struct Entry {
     keys: Result<TypeKeys, RenderError>,
     /// The vertex layouts that batches have.
     used: Family<bool>,
+}
+
+/// The built-in pipelines for materials with maps (DECISIONS.md #116): made when they are needed.
+#[derive(Debug, Default)]
+pub(crate) struct MapPipelines {
+    keys: Option<(TypeKeys, Family<PipelineKey>)>,
+    used: Family<bool>,
+}
+
+impl MapPipelines {
+    pub(crate) fn init(
+        &mut self,
+        cx: &mut InitContext<'_>,
+        pipelines: &Pipelines,
+    ) -> Result<(), RenderError> {
+        let kind = MaterialType::new(&crate::SHADERS, "pragma::lit_maps").with_maps();
+        let keys = pipelines.register(cx, &kind)?;
+        self.keys = Some((keys, pipelines.register_map_normals(cx)?));
+        Ok(())
+    }
+
+    /// Takes over which vertex layouts are drawn with maps: compact, skinned.
+    pub(crate) fn use_for(&mut self, batches: impl Iterator<Item = (bool, bool)>) {
+        self.used = Family::default();
+        for (compact, skinned) in batches {
+            *self.used.pick_mut(compact, skinned) = true;
+        }
+    }
+
+    /// The pipelines of this frame. Those of a vertex layout that is new are compiled now; with
+    /// `normals` also those of that debug view.
+    pub(crate) fn resolve(
+        &self,
+        cx: &mut PrepareContext<'_>,
+        stand_in: RenderPipeline,
+        normals: bool,
+        passes: &mut TypePipelines,
+        shown: &mut Family<Option<RenderPipeline>>,
+    ) -> Result<(), RenderError> {
+        (*passes, *shown) = Default::default();
+        let Some((keys, normal_keys)) = &self.keys else {
+            return Ok(());
+        };
+        for (compact, skinned) in LAYOUTS {
+            if !self.used.pick(compact, skinned) {
+                continue;
+            }
+            cx.compile_now(keys.pick_ref(compact, skinned).keys())?;
+            if normals {
+                let key = normal_keys.pick(compact, skinned);
+                cx.compile_now([key])?;
+                *shown.pick_mut(compact, skinned) = cx.pipeline(key, None);
+            }
+        }
+        *passes = resolve(keys, &self.used, cx, stand_in);
+        Ok(())
+    }
 }
 
 /// The types of a scene.
@@ -129,7 +204,7 @@ impl MaterialTypes {
                 .shaders()
                 .add_package(kind.package)
                 .map_err(RenderError::from)
-                .and_then(|()| pipelines.register(cx, kind.root, kind.two_sided));
+                .and_then(|()| pipelines.register(cx, &kind));
         }
     }
 

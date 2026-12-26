@@ -103,6 +103,18 @@ public float3 far_light(Surface s, Material m, float2 pixel)
     return color + (ambient_light(s, pixel) + m.emissive);
 }
 
+/// The same for a surface that only the part `occlusion` of the ambient light reaches.
+public float3 far_light(Surface s, Material m, float2 pixel, float occlusion)
+{
+    float3 color = float3(0.0);
+    if (has_sun())
+    {
+        LocalLight sun = sun_light(pixel);
+        color = direct_light(s, sun.direction, sun.illuminance);
+    }
+    return color + (ambient_light(s, pixel) * occlusion + m.emissive);
+}
+
 /// The color of a surface with the built-in material model, in scene units, with everything that lights it.
 /// Without the fog: `surface_color` has it.
 public float3 shade_surface(Surface s, Material m, float2 pixel)

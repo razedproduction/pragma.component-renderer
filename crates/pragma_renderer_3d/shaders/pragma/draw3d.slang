@@ -202,6 +202,18 @@ public float3 vertex_normal(float2 encoded)
     return normalize(float3(select(z < 0.0, folded, encoded), z));
 }
 
+/// Decodes the tangent of a vertex, `GpuMesh::tangent_attribute`: its direction, and in w the sign of
+/// the bitangent `cross(normal, tangent) * w`; 0 in w for a mesh without tangents.
+public float4 vertex_tangent(int2 packed)
+{
+    if (packed.x == -32768)
+    {
+        return float4(0.0);
+    }
+    float3 direction = vertex_normal(float2(float(packed.x), float(packed.y & ~1)) / 32767.0);
+    return float4(direction, (packed.y & 1) != 0 ? -1.0 : 1.0);
+}
+
 // A joint's matrix; `joint` counts from the start of the ring, 0 is none.
 float4x4 joint_matrix(uint joint)
 {
@@ -252,6 +264,28 @@ public float3 skin_normal(float4x4 skin, float3 normal)
         n = (cx * normal.x + cy * normal.y + cz * normal.z) / det;
     }
     return normalize(n);
+}
+
+/// The tangent and the bitangent that belong to a normal which `skin_normal` turns: through the same
+/// matrix with the same factor, so that a normal map's result is that of the mesh in this pose.
+public void skin_tangents(float4x4 skin, float3 normal, inout float3 tangent, inout float3 bitangent)
+{
+    float3x3 columns = transpose((float3x3)skin);
+    float3 cx = cross(columns[1], columns[2]);
+    float3 cy = cross(columns[2], columns[0]);
+    float3 cz = cross(columns[0], columns[1]);
+    float det = dot(columns[0], cx);
+    if (abs(det) > 1e-12)
+    {
+        float factor = sign(det) * rsqrt(max(dot2(cx * normal.x + cy * normal.y + cz * normal.z), 1e-30));
+        tangent = (cx * tangent.x + cy * tangent.y + cz * tangent.z) * factor;
+        bitangent = (cx * bitangent.x + cy * bitangent.y + cz * bitangent.z) * factor;
+    }
+}
+
+float dot2(float3 v)
+{
+    return dot(v, v);
 }
 
 // ---- Lights: slots among the objects (DECISIONS.md #86). What is public here is for

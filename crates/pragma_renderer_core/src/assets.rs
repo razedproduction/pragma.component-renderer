@@ -683,6 +683,8 @@ pub enum ImageFormat {
     Rgba8Unorm,
     /// 8-bit single channel, linear.
     R8Unorm,
+    /// 8-bit, two channels, linear (normal maps: x and y).
+    Rg8Unorm,
     /// 16-bit float RGBA, linear (HDR images).
     Rgba16Float,
     /// Bc1RgbaUnorm compressed 4×4 blocks.
@@ -733,6 +735,7 @@ impl ImageFormat {
             Self::Rgba8UnormSrgb => TextureFormat::Rgba8UnormSrgb,
             Self::Rgba8Unorm => TextureFormat::Rgba8Unorm,
             Self::R8Unorm => TextureFormat::R8Unorm,
+            Self::Rg8Unorm => TextureFormat::Rg8Unorm,
             Self::Rgba16Float => TextureFormat::Rgba16Float,
             Self::Bc1RgbaUnorm => TextureFormat::Bc1RgbaUnorm,
             Self::Bc1RgbaUnormSrgb => TextureFormat::Bc1RgbaUnormSrgb,
@@ -925,6 +928,142 @@ pub struct MaterialDesc {
     pub emissive: LinearRgba,
     /// Shade with the base color only, ignoring lights.
     pub unlit: bool,
+    /// A normal map in tangent space, as in glTF 2.0: x and y in the red and green channels, 0.5 is
+    /// flat, and green points up in the image. z is worked out from them, so two channels are enough
+    /// ([`ImageFormat::Rg8Unorm`], [`ImageFormat::Bc5RgUnorm`]). With a third channel, highlights in
+    /// the distance keep their size (DECISIONS.md #119). The format must be linear.
+    ///
+    /// A mesh with [`MeshData::with_tangents`] uses them; for any other, the shader works the
+    /// tangents out from the texture coordinates.
+    pub normal_texture: Option<TextureId>,
+    /// Multiplies x and y of the normal map: 0 is flat, 1 as it is.
+    pub normal_scale: f32,
+    /// Roughness in the green channel and metallic in the blue one, as in glTF 2.0; multiplied with
+    /// [`roughness`](Self::roughness) and [`metallic`](Self::metallic). The format must be linear.
+    pub metallic_roughness_texture: Option<TextureId>,
+    /// How much of the ambient light arrives, in the red channel, as in glTF 2.0. It may be the
+    /// texture of metallic and roughness, which is then read once. The format must be linear.
+    pub occlusion_texture: Option<TextureId>,
+    /// How much of the occlusion map counts, 0 to 1.
+    pub occlusion_strength: f32,
+    /// A color that is multiplied with [`emissive`](Self::emissive), which therefore must not be
+    /// black (sRGB, or any other format).
+    pub emissive_texture: Option<TextureId>,
+    /// How all the textures of the material are sampled.
+    pub sampler: TextureSampler,
+}
+
+/// What a texture shows outside of 0 to 1.
+///
+/// ```
+/// assert_eq!(pragma_renderer_core::TextureWrap::default(), pragma_renderer_core::TextureWrap::Repeat);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum TextureWrap {
+    /// The same again.
+    #[default]
+    Repeat,
+    /// The same again, every other time mirrored.
+    Mirror,
+    /// The texels of the edge.
+    Clamp,
+}
+
+/// How texels become pixels.
+///
+/// ```
+/// assert_eq!(pragma_renderer_core::TextureFilter::default(), pragma_renderer_core::TextureFilter::Linear);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum TextureFilter {
+    /// Between texels and between mips.
+    #[default]
+    Linear,
+    /// The nearest texel, for pixel art; mips still blend in the distance.
+    Nearest,
+}
+
+/// How the textures of a material are sampled (DECISIONS.md #120).
+///
+/// ```
+/// use pragma_renderer_core::{MaterialDesc, TextureSampler, TextureWrap};
+///
+/// let floor = MaterialDesc {
+///     sampler: TextureSampler { anisotropy: 8, ..TextureSampler::default() },
+///     ..MaterialDesc::default()
+/// };
+/// assert_eq!(floor.sampler.wrap_u, TextureWrap::Repeat);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TextureSampler {
+    /// Along the first texture coordinate.
+    pub wrap_u: TextureWrap,
+    /// Along the second one.
+    pub wrap_v: TextureWrap,
+    /// How texels are filtered.
+    pub filter: TextureFilter,
+    /// The most samples along the direction in which a surface seen at an angle is squeezed: 1, 2, 4,
+    /// 8 or 16, others are rounded down. More is sharper and slower. Only with
+    /// [`TextureFilter::Linear`].
+    pub anisotropy: u8,
+}
+
+impl Default for TextureSampler {
+    fn default() -> Self {
+        Self {
+            wrap_u: TextureWrap::Repeat,
+            wrap_v: TextureWrap::Repeat,
+            filter: TextureFilter::Linear,
+            anisotropy: 1,
+        }
+    }
+}
+
+impl TextureSampler {
+    /// The one of those that look the same that stands for all of them.
+    #[must_use]
+    pub const fn canonical(mut self) -> Self {
+        self.anisotropy = match (self.filter, self.anisotropy) {
+            (TextureFilter::Nearest, _) | (_, 0 | 1) => 1,
+            (_, 2 | 3) => 2,
+            (_, 4..=7) => 4,
+            (_, 8..=15) => 8,
+            _ => 16,
+        };
+        self
+    }
+
+    /// The descriptor of the sampler on the device.
+    #[must_use]
+    pub const fn descriptor(self) -> SamplerDescriptor<'static> {
+        const fn address(wrap: TextureWrap) -> AddressMode {
+            match wrap {
+                TextureWrap::Repeat => AddressMode::Repeat,
+                TextureWrap::Mirror => AddressMode::MirrorRepeat,
+                TextureWrap::Clamp => AddressMode::ClampToEdge,
+            }
+        }
+        let canonical = self.canonical();
+        let filter = match canonical.filter {
+            TextureFilter::Linear => FilterMode::Linear,
+            TextureFilter::Nearest => FilterMode::Nearest,
+        };
+        SamplerDescriptor {
+            label: Some("material"),
+            address_mode_u: address(canonical.wrap_u),
+            address_mode_v: address(canonical.wrap_v),
+            address_mode_w: AddressMode::Repeat,
+            mag_filter: filter,
+            min_filter: filter,
+            mipmap_filter: FilterMode::Linear,
+            anisotropy_clamp: canonical.anisotropy as u16,
+            lod_min_clamp: 0.0,
+            lod_max_clamp: 32.0,
+            compare: None,
+        }
+    }
 }
 
 impl Default for MaterialDesc {
@@ -936,6 +1075,13 @@ impl Default for MaterialDesc {
             roughness: 0.5,
             emissive: LinearRgba::BLACK,
             unlit: false,
+            normal_texture: None,
+            normal_scale: 1.0,
+            metallic_roughness_texture: None,
+            occlusion_texture: None,
+            occlusion_strength: 1.0,
+            emissive_texture: None,
+            sampler: TextureSampler::default(),
         }
     }
 }
@@ -960,6 +1106,22 @@ impl MaterialDesc {
         hash.f32s(&[self.metallic, self.roughness]);
         hash.f32s(&self.emissive.to_array());
         hash.u32(u32::from(self.unlit));
+        for texture in [
+            self.normal_texture,
+            self.metallic_roughness_texture,
+            self.occlusion_texture,
+            self.emissive_texture,
+        ] {
+            hash.u64(texture.map_or(u64::MAX, |t| crate::ObjectId::raw(t).to_bits()));
+        }
+        hash.f32s(&[self.normal_scale, self.occlusion_strength]);
+        let sampler = self.sampler.canonical();
+        hash.bytes(&[
+            sampler.wrap_u as u8,
+            sampler.wrap_v as u8,
+            sampler.filter as u8,
+            sampler.anisotropy,
+        ]);
         hash.finish()
     }
 }
@@ -1081,6 +1243,18 @@ impl GpuMesh {
     pub const WIDE_SKIN_ATTRIBUTES: [VertexAttribute; 5] =
         Self::with_joints(Self::WIDE_ATTRIBUTES, Self::WIDE_STRIDE);
 
+    /// The attribute of the tangent, at location 5 behind those of any of the layouts: the two
+    /// octahedral components of the direction, the lowest bit of the second one set where the
+    /// bitangent is turned around. The first one is -32768 in a mesh without tangents.
+    #[must_use]
+    pub const fn tangent_attribute(compact: bool) -> VertexAttribute {
+        VertexAttribute {
+            format: VertexFormat::Sint16x2,
+            offset: if compact { 16 } else { 24 },
+            shader_location: 5,
+        }
+    }
+
     const fn with_joints([p, n, uv]: [VertexAttribute; 3], offset: u64) -> [VertexAttribute; 5] {
         [
             p,
@@ -1115,6 +1289,8 @@ pub struct GpuTexture {
     pub width: u32,
     /// The height of mip level 0 in pixels.
     pub height: u32,
+    /// Its texel format.
+    pub format: TextureFormat,
 }
 
 /// The format of a render texture ([`SceneCommands::add_render_texture`](crate::SceneCommands::add_render_texture)):
@@ -2104,6 +2280,7 @@ fn upload_texture(
             revision,
             width,
             height,
+            format: data.format().texture_format(),
         },
         data.bytes().len() as u64,
     ))
@@ -2144,6 +2321,7 @@ fn fallback_texture(
         revision: 0,
         width: side,
         height: side,
+        format,
     })
 }
 
@@ -2171,6 +2349,7 @@ fn create_render_texture(
             revision,
             width: desc.width,
             height: desc.height,
+            format: RENDER_TEXTURE_FORMAT,
         }),
         Err(err) => {
             let _ = device.destroy_texture(texture);

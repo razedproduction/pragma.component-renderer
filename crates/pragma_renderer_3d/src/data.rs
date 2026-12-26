@@ -75,8 +75,8 @@ impl SceneLayouts {
             label: Some("3d scene (group 1)"),
             entries: &[uniform],
         })?;
-        // With the texture and the sampler of a material.
-        let fits = limits.max_sampled_textures_per_shader_stage >= 5
+        // With the textures and the sampler of a material.
+        let fits = limits.max_sampled_textures_per_shader_stage >= 11
             && limits.max_samplers_per_shader_stage >= 2
             && limits.max_bindings_per_bind_group >= 6;
         let scene_with_inputs = if fits {
@@ -196,6 +196,11 @@ pub struct SceneData {
     pub(crate) pipelines: Option<Pipelines>,
     /// By the number of the material type, less one.
     pub(crate) types: Vec<TypePipelines>,
+    /// The built-in ones for materials with maps, and those for [`DebugView::Normals`].
+    ///
+    /// [`DebugView::Normals`]: crate::DebugView::Normals
+    pub(crate) maps: TypePipelines,
+    pub(crate) map_normals: Family<Option<RenderPipeline>>,
     pub(crate) scene: Option<SceneSlot>,
     pub(crate) inputs: Option<InputBindings>,
     pub(crate) views: Vec<ViewDraws>,
@@ -264,14 +269,16 @@ impl SceneData {
             .ok_or_else(RenderError::missing_frame_data::<Self>)
     }
 
-    /// The pipelines of a type for a draw; `None` for the built-in type and while the type's own are
-    /// not ready.
+    /// The pipelines of a type for a draw, and those with maps; `None` for a built-in material without
+    /// maps, and while the pipelines are not ready: it is then drawn as one.
     pub(crate) fn passes(&self, draw: &Draw<'_>) -> Option<&TypePasses> {
-        let at = (draw.batch.key.kind as usize).checked_sub(1)?;
-        let family = self.types.get(at)?;
-        family
-            .pick_ref(draw.batch.gpu.compact, draw.batch.skinned())
-            .as_ref()
+        let layout = (draw.batch.gpu.compact, draw.batch.skinned());
+        let own = (draw.batch.key.kind as usize)
+            .checked_sub(1)
+            .and_then(|at| self.types.get(at))
+            .and_then(|family| family.pick_ref(layout.0, layout.1).as_ref());
+        let maps = || self.maps.pick_ref(layout.0, layout.1).as_ref();
+        own.or_else(|| draw.batch.maps.and_then(|_| maps()))
     }
 }
 

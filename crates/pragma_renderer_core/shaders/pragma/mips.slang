@@ -142,3 +142,20 @@ void mask(uint3 p : SV_DispatchThreadID)
         average(uint2(min(x + 3u, last), p.y)).x);
     dst[p.y * pitch((size.x + 3u) / 4u) + p.x] = packUnorm4x8(v);
 }
+
+// One word of two texels with two channels.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void pair(uint3 p : SV_DispatchThreadID)
+{
+    uint2 size = target_size();
+    uint x = p.x * 2u;
+    if (x >= size.x || p.y >= size.y)
+    {
+        return;
+    }
+    float4 v = float4(
+        average(uint2(x, p.y)).xy,
+        average(uint2(min(x + 1u, size.x - 1u), p.y)).xy);
+    dst[p.y * pitch((size.x + 1u) / 2u) + p.x] = packUnorm4x8(v);
+}

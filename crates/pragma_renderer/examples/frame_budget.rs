@@ -16,6 +16,7 @@
 //! - `churn`: the same objects and flight, 100 of them are replaced in every frame.
 //! - `materials`, `textures`: 2,000 objects of 40 meshes and 286 materials, which share 4 textures
 //!   or have one each.
+//! - `maps`: the same with a normal map and a packed map for each material, a thousand textures more.
 //! - `meshes`: 500 small meshes, 4 objects of each.
 //! - `views`: 2,500 objects in four views with flying cameras.
 //!
@@ -41,6 +42,12 @@
 //!   lamps: the most overdraw.
 //! - `lampviews`: `lamps` in four views.
 //! - `statues`: 600 Utah teapots and Suzannes and 36 lamps on a map of 60 m: many small triangles.
+//!
+//! Materials that fill the picture:
+//!
+//! - `relief`: teapots and Suzannes in front of a wall by the Sun and eight lamps. `--maps none|normal|all`
+//!   gives them no maps, a normal map, or all of them (as without it), `--tangents` takes the tangents of
+//!   the vertices instead of those of the pixels.
 //!
 //! Levels of detail:
 //!
@@ -72,6 +79,10 @@ mod models;
 mod parade;
 #[path = "support/pipelines.rs"]
 mod pipelines;
+#[path = "support/relief.rs"]
+mod relief;
+#[path = "support/surfaces.rs"]
+mod surfaces;
 #[path = "support/worlds.rs"]
 mod worlds;
 
@@ -117,6 +128,9 @@ struct Setup {
     tonemapping: Tonemapping,
     /// Of every scene.
     fog: Option<Fog>,
+    /// Of `relief`.
+    maps: relief::Maps,
+    tangents: bool,
 }
 
 impl Setup {
@@ -241,6 +255,8 @@ struct Crowd {
     materials: u32,
     /// 0 for none.
     textures: u32,
+    /// Each material has a normal map and a packed one.
+    maps: bool,
     views: u32,
     /// The camera flies over the scene.
     fly: bool,
@@ -255,13 +271,14 @@ const PLAIN: Crowd = Crowd {
     meshes: 10,
     materials: 10,
     textures: 0,
+    maps: false,
     views: 1,
     fly: false,
     moved: 0,
     replaced: 0,
 };
 
-const CROWDS: [Crowd; 8] = [
+const CROWDS: [Crowd; 9] = [
     PLAIN,
     Crowd {
         name: "moving",
@@ -293,6 +310,15 @@ const CROWDS: [Crowd; 8] = [
         objects: 2_000,
         materials: 2_000,
         textures: 500,
+        fly: true,
+        ..PLAIN
+    },
+    Crowd {
+        name: "maps",
+        objects: 2_000,
+        materials: 2_000,
+        textures: 500,
+        maps: true,
         fly: true,
         ..PLAIN
     },
@@ -352,14 +378,30 @@ impl Crowd {
                 texel.repeat(16),
             )?));
         }
+        let mut maps = Vec::new();
+        for i in 0..if self.maps { self.textures } else { 0 } {
+            let normal = [128 + (i % 60) as u8, 128, 240, 255];
+            let packed = [255, (i % 256) as u8, (i / 256 * 90) as u8, 255];
+            maps.push([normal, packed].map(|texel| {
+                ImageData::new(ImageFormat::Rgba8Unorm, 4, 4, texel.repeat(16))
+                    .map(|image| commands.add_texture(image))
+            }));
+        }
+        let maps: Vec<_> = maps
+            .into_iter()
+            .map(|[n, p]| Ok((n?, p?)))
+            .collect::<Res<_>>()?;
         let materials = (0..self.materials)
             .map(|i| {
+                let map = maps.get((i % self.textures.max(1)) as usize);
                 let part = |n: u32| (i * n % 17) as f32 / 17.0;
                 commands.add_material(MaterialDesc {
                     base_color: LinearRgba::rgb(part(3), part(5), part(7)),
                     base_color_texture: (self.textures > 0)
                         .then(|| textures.get((i % self.textures) as usize).copied())
                         .flatten(),
+                    normal_texture: map.map(|(normal, _)| *normal),
+                    metallic_roughness_texture: map.map(|(_, packed)| *packed),
                     ..MaterialDesc::default()
                 })
             })
@@ -435,6 +477,7 @@ fn run() -> Res<()> {
     let (mut workers, mut objects, mut out) = (4, None, None);
     let (mut size, mut lights) = ((1280, 720), true);
     let (mut tonemapping, mut fog) = (Tonemapping::None, None);
+    let (mut maps, mut tangents) = (relief::Maps::All, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if gpu.accept(&arg, &mut args)? {
@@ -445,6 +488,13 @@ fn run() -> Res<()> {
             "--workers" => workers = args.next().ok_or("--workers needs a number")?.parse()?,
             "--out" => out = Some(PathBuf::from(args.next().ok_or("--out needs a directory")?)),
             "--no-lights" => lights = false,
+            "--tangents" => tangents = true,
+            "--maps" => {
+                maps = args
+                    .next()
+                    .and_then(|name| relief::Maps::named(&name))
+                    .ok_or("--maps needs none, normal or all")?;
+            }
             "--tonemap" => {
                 tonemapping = match args.next().as_deref() {
                     Some("none") => Tonemapping::None,
@@ -469,7 +519,7 @@ fn run() -> Res<()> {
     }
     let wanted = |name: &str| scene.as_deref().is_none_or(|scene| scene == name);
     if let Some(name) = &scene
-        && !["pipelines", "batches", "parade"].contains(&name.as_str())
+        && !["pipelines", "batches", "parade", "relief"].contains(&name.as_str())
         && CROWDS.iter().all(|crowd| crowd.name != name)
         && WORLDS.iter().all(|world| world.name != name)
         && NIGHTS.iter().all(|night| night.name != name)
@@ -488,6 +538,8 @@ fn run() -> Res<()> {
         size,
         tonemapping,
         fog,
+        maps,
+        tangents,
     };
     if wanted("pipelines") {
         pipelines::measure(&setup.adapter)?;
@@ -506,6 +558,9 @@ fn run() -> Res<()> {
     }
     if wanted("parade") {
         parade::measure(&setup)?;
+    }
+    if wanted("relief") {
+        relief::measure(&setup)?;
     }
     Ok(())
 }

@@ -2497,6 +2497,169 @@ cargo test --release --manifest-path samples/Cargo.toml -p gallery --test extens
 Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 ```
 
+### M3f — Several textures for each material
+
+Sixth part of M3: normal, metallic, roughness, occlusion and emission maps for the built-in material and for material types, two
+textures of a type's own, and a sampler for each material. Materials made at run time, alpha test, blending, image-based light, PBR tiers,
+clearcoat, parallax, texture arrays and descriptor indexing are not in it.
+
+- [x] The design with the rejected alternatives, committed before the code (DECISIONS #115 to #121)
+- [x] Normal, metallic-roughness, occlusion and emission maps, packed as in glTF 2.0 (#115)
+- [x] The same for material types, and two textures of their own (#121)
+- [x] Tangents from vertices or from each pixel, against known values: mirrored and oblique coordinates, seams, skins, non-uniform scale, spatial frames, two sides (#118)
+- [x] Normal maps in linear formats with two channels or more, with mips; bumps far away become roughness (#119)
+- [x] A sampler for each material (#120)
+- [x] Materials without maps: the pictures and picks of M3e, byte for byte, on lavapipe, in the same time (#116, #117)
+- [x] Missing, loading, wrong and replaced textures, lost devices, least limits, workers, replay, allocations; validation on lavapipe
+- [x] Migration notes, guide for extensions, architecture; what the import, the editor and the engine have to do is in `CHANGELOG.md`
+- [x] The CI workflow has run on this change
+- [ ] Acceptance on the GTX 650 under Windows: pictures, times, validation
+
+#### M3f implementation review — 2026-12-25
+
+Range `14f0ebc..` the commit with this record, on `codex/renderer-m3f-material-maps`. The review of the whole change was the author's own.
+`main` was merged in at the end; it brought plans in documents only.
+
+| Step | Commit | Decision |
+|---|---|---|
+| Design | `de00fba` | #115 to #121 |
+| Textures, samplers, formats, limits in the core | `f5643e1` | #117, #119, #120 |
+| Shaders and pipelines | `b55cda6` | #115 to #121 |
+| Tests | `3267b13`, `11fd5e9` | |
+| Cloth in the samples, `maps` scenes of `pass_images` | `4f115bb`, called `x` by mistake | #121 |
+| `maps` and `relief` of `frame_budget`, cloth in the gallery | `324a0b0` | |
+| Documents, expected pictures | `6c272c2` | |
+| A shorter hash for sets of textures | `815c18e` | |
+
+**API impact.** `CHANGELOG.md` has the notes. In short: `MaterialDesc` has seven new fields and `MaterialShading` one, so full literals need them; a device needs
+7 sampled textures for a stage, 11 with lighting inputs; `pipeline_keys` has more keys; shaders of extensions are built again. `SCENE_DATA_VERSION` stays 2: no
+layout on that page has changed. The consumers were not built against this branch.
+
+**Pictures against M3e**, lavapipe (LLVM 20.1.2): all 172 pictures of `pass_images` that M3e draws, and the picks in them, are equal byte for byte. `pragma.lit.spv` has the instructions of
+before with other result numbers.
+
+**Expected pictures.** `tests/expected/passes` has 12 more; the 94 from before are unchanged. Teapots and Suzannes in bricks, brushed metal and cloth, made in code, on
+bricks to the horizon: by day and among lamps, near and far, with tangents of the vertices and of the pixels, and the views for normals, wireframe, overdraw, object ids, levels of detail
+and clusters. They are equal with the least limits, on 1 and 4 workers, and with a prepass. They have no anisotropy: with it, block means of Mesa here and in CI differed by up to 14 steps,
+because the newer one filters more sharply. To look at them:
+`cargo run --release -p pragma_renderer --example pass_images -- --adapter any --size 1920x1080 --only maps --out target/m3f`.
+
+**Tangents.** A bent normal on a sphere, against the exact one in each pixel, in degrees:
+
+| Sphere | From vertices, mean | at most | From derivatives, mean | at most |
+|---|---:|---:|---:|---:|
+| 48 rows | 0.05 | 0.15 | 0.23 | 1.01 |
+| 8 rows, as a coarse level of detail | 1.01 | 3.91 | 1.76 | 7.46 |
+
+Vertex tangents are better and not dearer, but need an import that splits vertices; derivatives need nothing. So both stay, the vertices first. In `maps_near`
+0.35% of the pixels differ by more than 8 steps between the two. Neither takes memory: the four bytes were in every vertex already.
+
+**Highlights far away.** A bumpy metal by a lamp, at one pixel for 64 texels, against 64 samples in each pixel: off by 22% of the light with the roughness from the normals, by 144% without.
+The bumps have slopes in the shape of a bell; for a map with evenly spread slopes the error is 40%, because the light model has another shape.
+
+**Times.** lavapipe on 4 cores, 1280 by 720, `GPU passes`, medians in ms, in turns, with the range of the runs. It is a software rasterizer: the share says something, the milliseconds do not.
+
+| Without maps | M3e | M3f |
+|---|---:|---:|
+| `still`, 3 runs | 20.4 (20.2 to 21.4) | 20.3 (20.2 to 21.2) |
+| `lamps`, 3 runs | 48.5 (48.4 to 48.7) | 45.9 (45.7 to 47.8) |
+| `panels`, 2 runs | 69.5 (67.8 to 71.1) | 68.6 (67.9 to 69.3) |
+| `statues`, 2 runs | 159.9 (155.2 to 164.7) | 161.7 (161.1 to 162.3) |
+
+| `relief`, maps fill the picture, 4 runs | Tangents from derivatives | from vertices |
+|---|---:|---:|
+| Base color only | 73.0 (70.6 to 73.5) | |
+| And a normal map | 84.0 (82.7 to 85.7) | 81.4 (81.0 to 83.4) |
+| And metallic, roughness, occlusion | 92.4 (91.5 to 104.5) | 90.9 (88.7 to 100.8) |
+
+A normal map takes about 15% of such a frame, all of them about 27%. **Branches or variants:** a shader compiled for exactly these maps took 81.2 (79.6 to 84.1) with a normal map, where the branches took
+81.4 (80.3 to 92.5), and 87.9 (87.3 to 90.6) against 87.7 (85.6 to 91.7) with all, in 3 runs. There is no difference to be seen, so there are no variants for maps.
+
+CPU `render()` on Null, 11 runs: `still`, `batches`, `materials`, `textures` and `statues` between 0.015 ms faster and 0.012 ms slower than M3e, less than their spread.
+`crowd`, where 1,000 objects move, was 0.03 ms slower in 40 runs, because each looked its batch up by a longer key. With a shorter hash it is 0.01 to 0.02 ms, 1 to 2%, inside the spread
+but in the same direction in both series. `maps`, with a thousand textures more than `textures`, takes 0.82 instead of 0.74 ms.
+The first frame that shows a map waits for 8 pipelines: 105 ms on lavapipe, once for each vertex layout, and nothing after `prewarm`. Creating a renderer takes as long as before.
+
+**Tests.** `maps.rs`: normals on a leaning plane with oblique and mirrored coordinates, in four vertex layouts and three places; skins; seams; spheres; each channel against the number it stands for, by the Sun and the sky;
+two channels against four; samplers; loading, missing, wrong and replaced textures; which pipelines are made; roughness far away; 1, 2 and 4 workers, a lost device, the least limits and a replay. The samples: both sides of a cloth with a normal map and a
+thickness of its own, against known values. `alloc.rs`: a frame with maps and a texture that is replaced allocates the same for 600 and for 40,000 objects, but for the lists of a draw more.
+The hot-reload test of `churn.rs` could not run since M3e, because it looked for a line that was gone; it runs again.
+
+**Taken out, one at a time**, each made at least one test fail: the normal map; the roughness from it; the channel of metallic; occlusion; emission; the side of mirrored coordinates; the sign of a vertex tangent;
+the skin on tangents; the matrix for normals; the check of formats; the sampler; the pipelines made at once.
+
+**Validation and checks**, in the container on lavapipe: synchronization validation has no message for `maps.rs` and the `maps` scenes, and in CI for everything it runs. The workspace tests: 332 passed, 0 failed, 5 ignored. The samples' tests: 23 passed.
+Format, Clippy, documentation, each feature alone, the audit, `cargo deny`, SPIR-V compiled again to the same bytes and accepted by `spirv-val`, `render_sim`. The tests on Rust 1.88 and on Windows ran in CI.
+
+**Gaps.**
+- No real GPU in the container. What more interpolants, branches and up to five fetches cost on Kepler is not known, nor how long its driver takes for the pipelines.
+- A normal map of two channels has no roughness from its bumps. Whoever makes its mips has to put it into the roughness map.
+- Material types with maps are drawn by the built-in shader until `prewarm` has their pipelines, as all types.
+- `DebugView::Normals` shows the normals of the mesh for types with two sides.
+- One sampler and one set of coordinates for all maps of a material; no transform of coordinates.
+- Streaming mips is prepared, not built: a texture with more mips takes the place of the old one, and only bind groups are made again.
+- With derivatives, coarse triangles show in shiny maps as facets of the tangent.
+- The anisotropic samplers are tested on being the same in each run, not against a picture.
+
+**Questions for the owner.** The conservative answer was taken for each.
+- Should the pipelines with maps be made when the renderer starts, not in the first frame that needs them? Proposal: no; the engine prewarms on its loading screen, and scenes without maps start as fast as before. Look at the GTX 650's times first.
+- Should anisotropy be on by default? Proposal: not in the renderer; the import can set 4 or 8 for floors and walls, as they gain the most.
+- Are two textures of a type enough for the shader editor? Proposal: yes for now. With lighting inputs 11 of 16 are used; the next milestone can add bindings after 10 without a change of those that are there.
+- Should the import make tangents where a file has none? Proposal: only for maps that were baked from a model, where they are needed to be exact.
+
+#### M3f acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. Apart from the builds, about five minutes; that is an estimate. The commands were not run on Windows. Close other programs that draw.
+
+```powershell
+git fetch origin codex/renderer-m3e-hdr codex/renderer-m3f-material-maps
+$env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+$steps = [ordered]@{ base = "14f0ebcddfa5fef3c86362d03f3ae4552d3997bc"; end = "origin/codex/renderer-m3f-material-maps" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\m3f\bin.$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\m3f\bin.$s
+}
+```
+
+```powershell
+# 1. Pictures against M3e at 1920 by 1080: must say "0 differ" and 0 picks. The new ones to look at are target\m3f\end\maps*.
+foreach ($s in "base", "end") { & target\m3f\bin.$s\pass_images.exe --adapter any --size 1920x1080 --out target/m3f/$s | Out-Null }
+$root = (Resolve-Path target\m3f\base).Path; $other = (Resolve-Path target\m3f\end).Path
+$files = @(Get-ChildItem -File $root | Where-Object { $_.Extension -in ".rgba8", ".rgba16f" })
+$bad = @($files | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $_.FullName.Replace($root, $other)).Hash })
+"$($files.Count) pictures, $($bad.Count) differ"; $bad.Name
+$new = Get-Content target\m3f\end\picks.txt
+"picks that differ: $(@(Get-Content target\m3f\base\picks.txt | Where-Object { $_ -notin $new }).Count)"
+```
+
+```powershell
+# 2. Times in turns: scenes without maps on both, then what maps cost.
+foreach ($run in 1, 2, 3) {
+  foreach ($scene in "still", "crowd", "lamps", "panels", "statues") { foreach ($s in "base", "end") {
+    $out = & target\m3f\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene
+    $out | Select-String "CPU render", "GPU passes" | ForEach-Object { "$s $run $($_.Line)" } | Tee-Object -Append target\m3f\times.txt
+  } }
+  foreach ($maps in "none", "normal", "all") { foreach ($more in @(), @("--tangents")) {
+    $out = & target\m3f\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene relief --maps $maps @more
+    $out | Select-String "GPU passes" | ForEach-Object { "$maps $more $run $($_.Line)" } | Tee-Object -Append target\m3f\times.txt
+  } }
+}
+& target\m3f\bin.end\frame_budget.exe --adapter any --scene maps | Tee-Object -Append target\m3f\times.txt
+foreach ($s in "base", "end") { & target\m3f\bin.$s\frame_budget.exe --adapter any --scene pipelines | Tee-Object -Append target\m3f\times.txt }
+```
+
+```powershell
+# 3. With the Vulkan SDK's layer: each must end with "no message". Then the tests on the GPU.
+python tools/validated.py -- target\m3f\bin.end\pass_images.exe --adapter any --only maps --out target/m3f/validated
+$env:PRAGMA_RENDERER_GPU = "required"
+python tools/validated.py -- cargo test --release -p pragma_renderer --all-features --test maps -- --nocapture --test-threads 1
+cargo test --release --manifest-path samples/Cargo.toml -p gallery --test shadings
+cargo run --release --manifest-path samples/Cargo.toml -p gallery -- --adapter any --only cloth --out target/m3f/gallery
+Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
+
 ## M4 — 2D (0.4.0)
 
 - [ ] Sprites (persistent and immediate), atlases, blend modes

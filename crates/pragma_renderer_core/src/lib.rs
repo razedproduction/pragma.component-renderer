@@ -92,7 +92,7 @@ mod view;
 pub use assets::{
     AssetChanges, AssetError, AssetState, Assets, GpuMesh, GpuMeshLod, GpuTexture, ImageData,
     ImageFormat, MaterialDesc, MaterialEntry, MeshData, MeshLod, RENDER_TEXTURE_FORMAT,
-    ReloadAsset, RenderTextureDesc, Retention,
+    ReloadAsset, RenderTextureDesc, Retention, TextureFilter, TextureSampler, TextureWrap,
 };
 pub use color::LinearRgba;
 pub use commands::SceneCommands;

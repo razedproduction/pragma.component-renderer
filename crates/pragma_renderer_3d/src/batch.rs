@@ -25,6 +25,8 @@ pub(crate) struct Batch {
     pub key: Key,
     pub gpu: GpuMesh,
     pub group: BindGroup,
+    /// The bind group with maps, for materials that have some.
+    pub maps: Option<BindGroup>,
     /// The bind group of the wireframe, while a view shows it.
     pub wire: Option<BindGroup>,
 }
@@ -144,12 +146,13 @@ impl BatchTable {
             if let (Some(&(key, _)), Some(out)) =
                 (self.held.get(index as usize), out.get_mut(index as usize))
                 && let Some(&gpu) = cx.assets().mesh(key.mesh)
-                && let Some(group) = materials.group(key.textures)
+                && let Some((group, maps)) = materials.groups(&key.textures)
             {
                 *out = Some(Batch {
                     key,
                     gpu,
                     group,
+                    maps,
                     wire: None,
                 });
             }

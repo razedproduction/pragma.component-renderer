@@ -317,13 +317,13 @@ fn slangc_reloading_the_lit_shader_many_times_leaks_nothing() {
             .source("pragma::lit")
             .unwrap()
             .to_owned();
-        let end = "return float4(color, 1.0);";
+        let end = "return color;";
         assert!(shipped.contains(end));
         let (mut live, mut middle, mut entries) = (None, None, None);
         let mut seen = std::collections::BTreeSet::from([world.pixels()]);
         for round in 1..=ROUNDS {
             let scale = 1.0 / f64::from(round + 1);
-            let source = shipped.replace(end, &format!("return float4(color * {scale:.4}, 1.0);"));
+            let source = shipped.replace(end, &format!("return color * {scale:.4};"));
             world
                 .renderer
                 .reload_shader_module(&compiler, "pragma::lit", &source, &executor)
