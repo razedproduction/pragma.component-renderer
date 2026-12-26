@@ -4174,16 +4174,20 @@ earlier; the milestone stays open until its remaining items land.
 
 ## Decided, not yet broken down
 
-Decisions of the owner from 2026-12-23 to 2026-12-25. *What* is decided; the notes on *how* and *when* are
+Decisions of the owner from 2026-12-23 to 2026-12-26. *What* is decided; the notes on *how* and *when* are
 proposals, and each gets its own design and DECISIONS entry when its work starts. All of it is optional
 and costs a program that does not use it nothing.
 
 | Subject | Decided | Proposal |
 |---|---|---|
 | Water | in the base; Physis simulates, the renderer draws; Physis owns the buffers and the renderer reads them on the GPU without readback | crate `pragma_renderer_water`, height field in M6, particle surfaces later; works without Physis |
+| Caustics, imitated | under water, with the water crate (2026-12-26) | a pattern times the direct light of the sun below the surface: projected along its direction, weaker with depth, none in shadow. A moving texture on weak GPUs, above that from the waves themselves, so that a splash changes it. Light from glass, or from water onto walls, is a light pattern of a spot light, painted or made by itself (next row) |
+| Light patterns made by themselves | what glass and water do to the light of a lamp, instead of only textures by hand (2026-12-26) | after the light patterns of M5: from the lamp a grid of rays is bent by the normals of the surface, those of its normal map too, and gathered where it lands, with the color of the glass; a cheaper kind takes the brightness straight from how the normal map curves; the result is the pattern of that lamp. Made anew only when lamp, glass or what lies behind changed, under a budget. A setting of a lamp, off by default; a texture by hand stays possible, and the editor can save a made one for weak GPUs. Exact for one or two layers of glass, approximate beyond |
 | Grass and vegetation | in the base | crate `pragma_renderer_vegetation`: trees in M5, grass in M6; bends in a wind input |
 | Terrain | in the base, two kinds to choose from: simple (height map) and SDF (caves, digging) | crate `pragma_renderer_terrain` in M5 after shadows; the SDF kind is a feature |
-| SDF | supported by the renderer in general | one brick format shared with Physis; fields of meshes and simple shapes; 2D shapes |
+| Shadows of terrain far away | mountains shade valleys beyond the cascades of the sun (2026-12-26) | with the terrain crate: a ray to the sun through the height map, kept in a small texture around the camera that is renewed in parts when sun or ground changed; a soft change from the cascades to it. Up close terrain casts and receives shadows in the cascades like everything else. The SDF kind uses a coarse height map there |
+| Shadows of transparent surfaces | a pattern of points in the shadow map, as dense as the surface is opaque; colored shadows later (2026-12-26) | the pattern in M5 together with temporal anti-aliasing, which hides it: a setting of a material, off by default, without a new texture. Colored shadows for the sun and chosen lamps are optional and have no date. Smoke comes with M6, clouds with their crate |
+| SDF | supported by the renderer in general | one brick format shared with Physis; fields of meshes and simple shapes; 2D shapes. The field around the camera is a clipmap (2026-12-26): nested cubes, each coarser than the one inside, renewed at the edges as the camera moves and where something changed, so its memory does not grow with the world. For shadows of distant buildings and rocks only if it beats the shadow map in milliseconds; mountains use the height map |
 | Clouds, driven by weather | in the base | crate `pragma_renderer_clouds` in M6: a flat layer for weak GPUs, volumetric above |
 | Baked light probes | optional, after M5 | a grid of spherical harmonics baked by a tool; the one exception to "no offline baking" (DECISIONS #39) |
 | HDR displays | together with the tone curve of Gran Turismo 7, not before M5 | needs surface formats in `pragma_rhi`, the range of the display from `pragma_platform`, a paper white for the UI; source and licence of the curve are checked first |
