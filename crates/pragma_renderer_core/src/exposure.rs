@@ -84,7 +84,7 @@ impl AutoExposure {
     /// Whether all numbers are in their ranges.
     ///
     /// # Errors
-    /// [`RenderError::InvalidDescriptor`] for the first one that is not.
+    /// [`RenderError::Invalid`] for the first one that is not.
     pub fn validate(&self) -> Result<(), RenderError> {
         let part = |n: f32| (0.0..=1.0).contains(&n);
         let stops = |n: f32| (0.0..=16.0).contains(&n);
