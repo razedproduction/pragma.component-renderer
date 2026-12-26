@@ -8,11 +8,14 @@ cd examples
 cargo run --release
 ```
 
-`window` shows the scenes of the [light reference](../docs/light-reference.md). Resize it, minimize it, and:
+`window` shows the scenes of the [light reference](../docs/light-reference.md), a small world of sprites, and both together. Resize it, minimize it, and:
 
 | Key | Does |
 |---|---|
 | `1` to `5` | color chart, by a candle, in a room, in a street at night, at noon |
+| `6` | sprites: a world in pixel art, sorted by y, with light and a bar over it |
+| `7` | sprites in and over the scene at noon |
+| `P` | pixel art: whole pixels with bars, whole pixels cut, smooth with a camera that turns |
 | `T` | tone curve: AgX, ACES, Reinhard, none |
 | `+` `-`, up and down | exposure, half a stop |
 | `Q` | tier: `Medium`, `Low` |
@@ -28,10 +31,11 @@ The title says what is on, the size of the 3D scene in pixels, the frame rate, a
 | Option | Does |
 |---|---|
 | `--frames N` | without a hand on the keyboard: goes through all of the above in about `N` frames, prints a line for each step, and exits with an error if one fails or takes over 30 seconds |
+| `--target-ms T` | the dynamic scale aims at `T` milliseconds, without waiting for the display. With `--frames` the scale has to come to rest, and has to be lower if the GPU is too slow |
 | `--no-vsync` | does not wait for the display |
 | `--size WxH` | the size at the start, 1280x720 |
 
 **To copy from it:** the surface before the choice of the GPU, `render_into`, what to do for each `FrameOutcome`, recovery of a lost device (`window/src/view.rs`), and dynamic resolution
 from real frame times: a `ProfileSink` takes the waits for the GPU and the display off the time of `render`.
 
-2D and its composition with the 3D scene join in M4. On Linux it needs X11 or XWayland.
+On Linux it needs X11 or XWayland.

@@ -1046,6 +1046,7 @@ impl Scene3d {
             .with_exposure(exposure)
             .with_tonemapping(camera.tonemapping)
             .with_order(camera.order)
+            .with_layers(camera.layers)
             .with_object_ids(camera.object_ids || camera.debug_view == DebugView::ObjectIds);
             if let Some(viewport) = camera.viewport {
                 desc = desc.with_viewport(viewport);

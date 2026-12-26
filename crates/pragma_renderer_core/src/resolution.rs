@@ -188,6 +188,10 @@ impl Default for DynamicResolutionSettings {
 /// a second without a late frame; when that makes frames late, it goes back and waits twice as long
 /// before it tries again.
 ///
+/// Bringing the scene to full size has a fixed price. In a scene that is cheap at full size it is more than
+/// fewer pixels save: on a GTX 650 a room of 1.55 ms took 1.85 ms at half the width and height. The scale helps where
+/// the scene is what takes long.
+///
 /// ```
 /// use pragma_renderer_core::{DynamicResolution, FrameInput, ResolutionScale};
 /// use std::time::Duration;

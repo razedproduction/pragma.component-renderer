@@ -6,6 +6,17 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Sprites, 2D cameras, and 2D with 3D** (decisions #144 to #153): the feature `d2::Scene2d`. A program that does not list it keeps its pictures byte for byte.
+  - `Scene2dCommands` on `SceneCommands`: `spawn_sprite`, `update_sprite`, `set_sprite_transform`, `despawn_sprite`; `draw_sprite` for one frame; `spawn_camera_2d` and its like; `set_layer`.
+  - `SpriteAtlas`: numbered and named rectangles that never bleed. Rectangles on multiples of 8 or 16, or padding with repeated borders, give more mip levels. `premultiply` for textures with alpha.
+  - `SpriteBlend::{Alpha, Additive, Multiply, Opaque}`; order by `Layer`, then z or y, then spawning, the same in all views.
+  - `Camera2d`: size in units or pixels for each unit, zoom, rotation, viewport, several for each target; `PixelPerfect` with bars or cut.
+    One that sees nothing, or whose picture is larger than a texture may be, is left out with a warning, as is a layer whose luminance is negative or not finite.
+  - World layers, in nits before the tone curve, in 2D and in 3D views, with or without a depth test; overlay layers over the finished picture; the UI on top. Picks and outlines work for sprites.
+  - Still sprites cost nothing on the CPU: 5 microseconds for the feature with 1,000 or 100,000 of them. [Numbers](docs/roadmap.md#m4a--sprites-2d-cameras-and-composition).
+- For extensions: `ViewDesc::{with_overlay, is_overlay, with_layers, layers, pixels_on}`, `PrepareContext::may_have_object_ids`, `Assets::missing_texture`, `ResidentBuffer::with_usage`, the counters `sprites` and
+  `culled_sprites`. [How](docs/extensions.md#2d-views-layers-and-passes).
+- `window`: a world of sprites and a composition by key, and `--target-ms` for the dynamic scale (decision #154).
 - **Color from kelvins** (decision #138): `LinearRgba::black_body` for lamps and candles, `LinearRgba::daylight` for the Sun and the sky, and `LinearRgba::luminance`. Both
   colors have a luminance of 1, so a lamp keeps its lumens at every temperature. `pragma.component-editor`: a slider in kelvins beside the color of a light, 1,000 to 15,000.
 - **[Light reference](docs/light-reference.md)** (decision #140): lux, lumens, nits and kelvins of real lights and places, with sources, and four scenes that use them. A chart with 24 patches (#139)
@@ -32,6 +43,15 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 - `ShaderError::Compile` has `messages`: what the compiler said, one by one.
 
 ### Changed
+
+- **2D changes three things for those who do not use it yet.** To move:
+  - `FrameCounters` has the new fields `sprites` and `culled_sprites`.
+  - Views may be overlays: a feature that draws into `SceneColor` skips those with `ViewDesc::is_overlay`.
+  - `DebugLines` draws in views without a depth texture too: nothing is in front of a line there.
+  - `pragma.engine`: put `Scene2d` after `Scene3d` and before `SelectionOutline` in the list, hand its sprites on as commands, and pick with `object`.
+  - `pragma.component-editor`: sprites give their `object` to picks where their alpha is at least one half. A sprite without `object` hides what is below from a pick.
+  - `pragma.component-assets`: an atlas is a texture and rectangles in texels; say whether its alpha is premultiplied.
+  - `pragma.component-ecs` bridges: `set_sprite_transform` for what only moves; `update_sprite` for the rest.
 
 - **Quality, samples and resolution change five things.** To move:
   - `Camera` has the new fields `tier`, `anti_aliasing` and `resolution`, all `None` for what the settings say. Literals that end with `..Camera::new(target)` compile as they are.

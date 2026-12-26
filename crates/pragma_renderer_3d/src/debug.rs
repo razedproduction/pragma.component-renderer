@@ -443,7 +443,8 @@ impl RenderFeature for DebugLines {
             _ => None,
         });
         self.origins.clear();
-        for view in cx.views() {
+        // Those over a finished picture have no scene for lines.
+        for view in cx.views().iter().filter(|view| !view.is_overlay()) {
             if self.origins.try_reserve(1).is_ok() {
                 self.origins.push((view.index(), view.origin()));
             }
@@ -552,12 +553,17 @@ impl RenderFeature for DebugLines {
         let color = graph.slot::<SceneColor>()?;
         let depth = graph.slot::<SceneDepth>()?;
         // Without a scene drawn first there is nothing to draw over.
-        if color.version() == 0 || depth.version() == 0 {
+        if color.version() == 0 {
             return Ok(());
         }
+        // The scene of a 2D camera has no depth: nothing is in front of a line.
+        let load = match depth.version() {
+            0 => DepthLoad::Clear(0.0),
+            _ => DepthLoad::Load,
+        };
         let mut pass = graph.raster_pass("debug");
         let color = pass.write_color(color, ColorLoad::Load);
-        let depth = pass.write_depth(depth, DepthLoad::Load);
+        let depth = pass.write_depth(depth, load);
         pass.record(move |ctx, rp| {
             let frame = ctx.data::<DebugFrame>()?;
             let missing = RenderError::missing_frame_data::<DebugFrame>;

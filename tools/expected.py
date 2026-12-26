@@ -15,7 +15,7 @@ They are the results of the last run in which native Vulkan and wgpu drew the sa
 passes and 57 at the horizon of the grid; that moves the mean of a block by at most 1 and 3. So a mean may
 be off by 1 in `passes` and by 4 in the others. `ui_path.sse41` is `ui_path` as lavapipe draws it without
 AVX, as on Windows in CI: where the UI is stretched by 1.25, texels end in the middle of pixels, and the
-rounding goes the other way. Its lines are those of `ui_path`. Lines and `picks.txt` have to be equal. `--bless` writes the files instead; say in the commit why the picture is another one.
+rounding goes the other way. Its lines are those of `ui_path`. Lines and the `*picks.txt` have to be equal. `--bless` writes the files instead; say in the commit why the picture is another one.
 
 Standard library only.
 """
@@ -96,8 +96,9 @@ def main():
     for path in files:
         width, height, channels, texels = read(path)
         found[path.name] = ((width, height), blocks(width, height, channels, texels))
-    picks = options.pictures / "picks.txt"
-    digest = hashlib.sha256(picks.read_bytes()).hexdigest() if picks.exists() else None
+    # Those of the 3D scenes, and of the scenes with sprites.
+    picks = b"".join(p.read_bytes() for p in sorted(options.pictures.glob("*picks.txt")))
+    digest = hashlib.sha256(picks).hexdigest() if picks else None
     lines = frames(options.log) if options.log else None
     if not found or lines == []:
         sys.exit("expected: no pictures, or no `frame` lines")
@@ -135,7 +136,7 @@ def main():
             x, y = above[0] % across * BLOCK, above[0] // across * BLOCK
             failures.append(f"{name}: {len(set(above))} blocks differ by up to {max(steps)}, the first at ({x}, {y})")
     if digest != head["picks"]:
-        failures.append("picks.txt differs")
+        failures.append("the answers of picks differ")
     if lines is not None:
         want = frames_file.read_text(encoding="utf-8").splitlines()
         if len(want) != len(lines):

@@ -3140,7 +3140,7 @@ Last part of M3. Designed in #138 to #143. The default pictures and picks of all
 - [x] It compiles and runs in CI on Linux, under the validation layer, and on Windows
 - [x] The list of M3 is gone through: ticked with the place that shows it, or moved with a reason (#142, #143)
 - [x] Pictures and picks of before are the same, on lavapipe
-- [ ] Acceptance on the GTX 650 under Windows: pictures, the four places, the window
+- [x] Acceptance on the GTX 650 under Windows: pictures, the four places, the window
 
 #### M3i implementation review — 2026-12-26
 
@@ -3202,7 +3202,33 @@ window, not which of the two ways brought it.
 - Should lights take kelvins as a field beside their color? Proposal: no. A color says the same, and the editor can keep the slider's value in its own component.
 - `docs/light-reference.md` has gaps where only standards that cost money have the numbers. Proposal: leave them marked until a scene needs one.
 
-#### M3i acceptance on the GTX 650
+#### M3i acceptance on Windows — 2026-12-26
+
+**Accepted** by the coordinator at `dcd3046` on the GTX 650 under Windows, at 1920 by 1080; [PR 21](https://github.com/razedproduction/pragma.component-renderer/pull/21) is open.
+
+| Check | Result |
+|---|---|
+| Pictures against M3h | 522 files, 0 differ, 0 picks lost. The chart and the four places were looked at and are right |
+| Tests | 399 passed, 0 failed, 7 ignored; samples 24 passed |
+| `window --frames 900 --size 1920x1080`, with and without `--no-vsync` | 897 frames, all steps, one device lost, exit code 0. Intervals of 16.7 ms with vsync, 0.8 to 7.0 ms without |
+| Synchronization validation | no message, for `window --frames 200` and for `pass_images --only reference` |
+
+Two tests fewer than on Linux: `outdated_compilations_are_stopped` and `a_compiler_that_disappears_or_fails_keeps_the_working_version` put a shell script in the place of the
+compiler and are built on Unix only.
+
+Medians of three runs in ms, M3h and then M3i:
+
+| Scene | `GPU passes` | CPU `render()` |
+|---|---|---|
+| `still` | 2.023 and 2.024 | 0.256 and 0.252 |
+| `lamps` | 4.949 and 4.952 | 0.588 and 0.586 |
+| `statues` | 18.181 and 18.176 | 0.623 and 0.617 |
+
+**Open.** The dynamic scale never had to move: every scene of the window is cheap enough for 60 Hz on this card. M4a gives the window a target time for that (`--target-ms`). Nobody pulled at the border by hand.
+
+The five questions went to the owner; until there is an answer the proposals hold.
+
+#### M3i acceptance on the GTX 650: commands
 
 PowerShell, from the root of a clean clone. About five minutes apart from the builds; that is an estimate. The commands were not run on Windows.
 
@@ -3256,20 +3282,255 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ## M4 — 2D (0.4.0)
 
-- [ ] Sprites (persistent and immediate), atlases, blend modes
-- [ ] Batching by texture and pipeline; layers, z / y-sort; 2D cameras; pixel-perfect mode
-- [ ] Composition: world sprites into `SceneColor` (unlit in nits or lit by 3D clusters in 3D
-      views, DECISIONS #24), overlay sprites into `Output`; a 2D-only configuration without any
-      3D feature
-- [ ] Text as glyph quads from an engine-provided atlas; MSDF text
+In three parts (corrected on 2026-12-26). In one, sprites would wait for text, tile maps and light, and a review would have to look at three kinds of work at once. The order follows what needs what: M4b draws
+its glyphs, tiles and shapes in the layers, cameras and order of M4a; M4c lights what the two draw and needs their data to be settled. Each part ends with something of use by itself.
+
 - [x] UI path (DECISIONS #35, #55): textured triangle lists with scissor rectangles after post,
       at native resolution (editor slice R2)
+
+### M4a — Sprites, 2D cameras and composition
+
+- [x] Sprites as persistent objects and as an immediate list; atlases with named or numbered rectangles that do not bleed; blend modes. `Scene2dCommands`, `SpriteAtlas`, `SpriteBlend` (DECISIONS #144, #146, #147); `neighbours_in_an_atlas_never_show`, `blend_modes_are_what_they_say`, `textures_come_straight_or_premultiplied`
+- [x] Spatial frames for 2D: precision far away from the origin. `far_away_is_like_near`: the same bytes at the origin, 10¹² units away, and in a frame as far away again (#145)
+- [x] Order by layer, then z or y; stable, whatever the number of workers; batches never change it. `everything_seen_is_drawn_in_its_order`, against a model written on its own (#148)
+- [x] Fast: culled, instanced, next to no work for sprites that stay; 1,000, 10,000 and 100,000 measured. 5 microseconds for the feature while they stay, about 0.1 for each that moves; the numbers are in the record below (#151)
+- [x] 2D cameras, several for each target; pixel-perfect mode. `cameras_share_targets_and_textures`, `pixel_perfect_pictures_have_whole_pixels`, `a_turned_sprite_keeps_its_pixels_while_it_moves` (#150)
+- [x] Composition: world layers into `SceneColor` in nits, with or without a depth test, overlay layers into `Output`, in a defined order with the UI. `sprites_stand_in_and_over_a_3d_scene`, and the pictures `sprites_models*` (#149)
+- [x] A program with 2D alone, without anything of 3D. `two_dimensions_alone_bring_nothing_of_the_third`; start and memory below
+- [x] Antialiasing, internal resolution, picks, debug views, capture and a lost device: each defined for sprites. #152; `sprites_stand_in_and_over_a_3d_scene`, `frames_with_sprites_repeat`, `a_capture_has_the_world_sprites`, `debug_lines_are_drawn_in_2d_views`
+- [x] Pictures: sorting, blending, pixel-perfect, atlas edges, rotation and scale, over and in 3D, 2D alone. eleven scenes `sprites_*` in `pass_images`, expected on Linux and on Windows, and under the validation layer
+- [x] A 2D scene and a composition in `examples/window` (DECISIONS #37, #142); a target time for its dynamic scale. keys `6`, `7` and `P`, and `--target-ms`; both in `--frames` and in CI (#154)
+- [x] Pictures and picks of before are the same; the default 3D times do not grow. 255 files, 0 differ; times on lavapipe equal within the spread. The card has to confirm the times
+- [x] Acceptance on the GTX 650 under Windows: pictures, times, validation, the window
+
+#### M4a implementation review — 2026-12-26
+
+Range `05758bf..` the commit with this record, on `codex/renderer-m4a-2d`. The review was the author's own.
+
+**API impact.** `d2::Scene2d` with all that belongs to it is new; the changelog has the list. For others: `FrameCounters` has two new fields, views may be overlays, and `DebugLines` draws in views without a depth
+texture. No shader of before changed, and the 3D crates have no new pipeline.
+
+**Checks**, on lavapipe (LLVM 20.1.2) if nothing else is said:
+
+| Check | Result |
+|---|---|
+| `pass_images` against `dcd3046` at 960 by 540, picks included | 255 files, 0 differ |
+| Expected pictures | 11 more, 146 in all; the 135 of before unchanged |
+| Tests, release, all features, GPU required | 448 passed, 0 failed, 7 ignored; 446 on Windows, without the two that need Unix |
+| The order of what is drawn against a simple model written on its own, 6 worlds of 150 frames with 1 to 3 workers | equal in every frame |
+| Sprite scenes with the least limits a device may have | the same pictures |
+| Sprite scenes, tests and `window --frames`, also with `--target-ms 3`, under synchronization validation | no message |
+| `frame_budget` with the sprite scenes under validation, in CI | no message |
+| Allocations of a frame | 736, with 500 and with 40,000 moving sprites, on 1 and on 4 workers |
+| Format, Clippy, docs, each feature, MSRV 1.88, `cargo deny` over three lock files, audit, shader hashes | pass |
+| CI | [run 51901852982](https://github.com/razedproduction/pragma.component-renderer/actions/runs/51901852982) on `bd6c471`, the last commit with code: 13 jobs green, the longest 10:06 min. After it only this record changed, and `ci.yml`: the trigger is out, and the window's two runs on Windows are two steps, because PowerShell does not stop at the first that fails |
+
+**What the tests catch.** Each of these made the tests named fail, and was taken back. The first run of this list found three that nothing noticed but the pictures; there are tests for them now.
+
+| Changed | Fails |
+|---|---|
+| Taps in an atlas not kept half a texel inside | `neighbours_in_an_atlas_never_show` |
+| Straight textures not multiplied by their alpha | `textures_come_straight_or_premultiplied` |
+| Ids also where a texture is nearly transparent | the same |
+| No whole pixels in pixel-perfect pictures | `a_turned_sprite_keeps_its_pixels_while_it_moves` |
+| Pixels on the border of two texels take the one before | `a_pixel_between_two_texels_has_the_next_one` |
+| A sprite that moves never makes the list anew | `everything_seen_is_drawn_in_its_order`, `still_sprites_cost_nothing` |
+| Order of spawning turned around | `everything_seen_is_drawn_in_its_order` |
+
+**Found on the way.** Lavapipe on Windows and on Linux drew other columns in sprites with the nearest filter whose texels are 7.5 pixels large, say: every other border then goes through the middle of a pixel,
+and rounding decided. Such pixels now always go to the next texel. The pictures of the two systems, which CI compares, found it; no test had.
+
+**Speed of sprites.** Four cores without a GPU, medians in ms. "All" is `render()`; on Null about 0.6 ms of it is the copy of the picture. GPU time is that of a software driver at 1280 by 720, and says
+nothing about a card.
+
+| Scene | Null: all / sprites | Lavapipe: `render()` / GPU | Uploaded |
+|---|---|---|---:|
+| 1,000 still | 0.63 / 0.005 | 0.13 / 12.4 | 64 B |
+| 10,000 still | 0.62 / 0.005 | 0.17 / 23.9 | 64 B |
+| 100,000 still | 0.62 / 0.005 | 0.20 / 68.8 | 64 B |
+| 1,000 moving | 0.77 / 0.09 | 0.24 / 12.4 | 64 KB |
+| 10,000 moving | 1.76 / 0.96 | 1.40 / 24.7 | 0.64 MB |
+| 100,000 moving | 12.5 / 9.2 | 17.0 / 65.8 | 6.4 MB |
+| 10,000 given anew in every frame, unchanged | 0.74 / 0.004 | 0.57 / 23.8 | 64 B |
+
+The compared layouts are in decision #151. Of the 9.2 ms for 100,000 moving sprites 7.3 are the change of the records in order, on one thread and bound by memory; the lists are made on the pool.
+
+**2D alone.** One sprite, a surface of 1280 by 720. Without `Scene3d` in the list there is no pipeline of any 3D shader (a test counts them) and none of its passes; a frame has three: clear, sprites, output.
+
+| | Renderer made | First picture | Memory of the process |
+|---|---:|---:|---:|
+| Null, 2D alone | 1.6 ms | 3.2 ms | |
+| Null, with 3D | 6.8 ms | 8.5 ms | |
+| Lavapipe, 2D alone | 42 ms | 85 ms | 53 MiB |
+| Lavapipe, with 3D | 308 ms | 368 ms | 95 MiB |
+
+Memory on the device is 13.8 MiB in both: nearly all is the pictures and the ring, and the 3D scene takes its buffers when it has objects.
+
+**3D as before.** Lavapipe, three runs in turns, M3i and then M4a:
+
+| Scene | GPU passes | CPU `render()` |
+|---|---|---|
+| `still` | 29.2 and 29.4 | 0.343 and 0.357 |
+| `lamps` | 62.7 and 60.9 | 0.573 and 0.549 |
+| `statues` | 201.8 and 205.6 | 0.574 and 0.562 |
+
+Equal within the spread, which reaches 20% on this shared machine. The card has to say it exactly.
+
+**Left from M3i.** `window --target-ms 3` on lavapipe goes from 1 to 0.5 and rests there; with 25 ms it stays at 1. The two tests that Windows does not build are named in the acceptance of M3i above. Tests
+new in M4a are built on both systems.
+
+**What does not apply to sprites, or not yet.**
+- Samples, tiers, fog and lights: sprites have none of them (#152). The debug views of `Scene3d` show meshes; world sprites are drawn over them as they are.
+- A capture in nits has no overlay sprites, as it is taken before them. The UI gives no ids.
+- In 3D views sprites are sorted by layer and z like everywhere, not by distance; those that overlap each other at an angle need layers. They have no anisotropic filter, so at a flat angle they are soft.
+
+**Gaps.**
+- No real GPU saw any of this.
+- The first sprite of a blend mode or of a surface format compiles its pipeline in that frame, with a wait. There is no prewarming for sprites yet.
+- `hot-reload` was not tried with the sprite shaders.
+- 100,000 moving sprites change their records on one thread. The pool could do it in ranges; more code, and nobody needs it yet.
+- A texture that is still on its way is white, one that failed is magenta. A render texture that is sampled in the view that draws it is magenta too.
+- Multiply in an overlay picture that is pixel-perfect works among the sprites of that camera, not on what lies below the picture.
+- `pragma_rhi`: a depth attachment cannot be for reading alone, so sprites with a depth test load and store it; and its screening of shaders refuses `UnpackHalf2x16` and 16-bit integers, so the shader unpacks half floats by
+  hand. Neither costs a picture. Both would be small additions there.
+- `window` was looked at under Xvfb: the pixel world, the composition, the bars. Nobody pressed the new keys by hand.
+
+**Questions for the owner.** The conservative answer was taken for each.
+- The bars of a letterbox have the color of the camera's background. Black instead, or a color of their own? Proposal: leave it.
+- A sprite without an `object` hides what is below it from a pick, as a wall does. Proposal: leave it; a flag can come when an editor needs it.
+- Overlay sprites are always below the UI. Proposal: leave it (#149).
+- A draw without instances was faster on the software driver (60 in place of 75 ms for 100,000 sprites), but needs a fifth storage buffer in the vertex stage. If `sprites100k` is slow on the GTX 650: try it there? Proposal: only then.
+- Should pipelines of sprites be made ahead, as for the quality modes? Proposal: with M4b, when text and shapes add theirs.
+- Custom sprite materials are designed and not built (#153). Proposal: after M4c, which settles what a lit sprite needs.
+
+#### M4a acceptance on Windows — 2026-12-26
+
+**Accepted** by the coordinator at `8c52cd5` on the GTX 650 under Windows, at 1920 by 1080, but for the defect below; [PR 22](https://github.com/razedproduction/pragma.component-renderer/pull/22) is open.
+
+| Check | Result |
+|---|---|
+| Pictures against M3i | 538 files, 0 differ, 0 picks lost. The new sprite pictures were looked at and are right |
+| Tests | 446 passed, 0 failed, 7 ignored; samples 24 passed |
+| Synchronization validation | no message, for the window, `--only sprites` and the test `sprites` |
+| `window --frames 900 --size 1920x1080` | 884 frames, all steps, one device lost, exit code 0 |
+| `--target-ms 3` and `--target-ms 1` | met at full size (1.33 ms at 1061 by 577); at rest at 0.5 |
+| Start, 2D alone and with 3D | 69 to 73 and 195 to 200 ms for the renderer, 93 and 217 ms to the first picture |
+
+3D, medians of three runs in ms, M3i and then M4a; the CPU is equal within the spread:
+
+| Scene | `GPU passes` |
+|---|---|
+| `still` | 2.024 and 2.024 |
+| `lamps` | 4.948 and 4.944 |
+| `statues` | 18.184 and 18.182 |
+
+Sprites, medians in ms:
+
+| Scene | `GPU passes` | CPU `render()` | of it sprites |
+|---|---|---|---|
+| `sprites1k` | 1.42 | 0.15 | 0.008 |
+| `sprites10k` | 1.83 | 0.15 | 0.008 |
+| `sprites100k` | 4.45 | 0.16 | 0.009 |
+| `moving1k` | 1.42 | 0.50 | 0.29 |
+| `moving10k` | 1.84 | 3.8 | 2.96 |
+| `moving100k` | 4.4 to 17.4 between runs | 36 | 28 |
+| `instant10k` | 2.02 | 1.04 | 0.012 |
+
+- Drawing without instances is not needed: `sprites100k` is fast on the card.
+- A moving sprite costs 0.28 microseconds there, three times what it does on the machine of the review above. M4b begins with that.
+- At a scale of 0.5 the room took 1.85 ms, at full size 1.55: the upscaler costs about as much as the scene saves. It matters only in scenes as cheap as this one, and the docs of the dynamic scale say so.
+- The memory of the process is unknown on Windows, and `start` says that.
+
+**Fixed after it.** A pixel-perfect picture larger than a texture may be made every `render()` fail with `LimitExceeded`: one wrong value stopped all views. Such a camera is left out with a
+warning now, as others that see nothing. Read in the code by the coordinator, and tried then:
+
+- A luminance that is negative or not finite was taken as it was: such a layer is left out with a warning now. So is a camera with a background that is not finite.
+- A color above 65504 did not become infinite in the record, because the shader unpacks half floats by hand and makes 65536 of it. It could in scene color, as could a color times the luminance:
+  that is limited to 65504 now, and the background too. lavapipe rounds toward zero there and hides a missing limit; the sum of blended sprites is not limited, as nowhere in 3D.
+- The parallel sort of more than 8,192 new sprites had no test. It has one now, with 1, 2 and 4 workers against a plain sort, and it was right.
+- `window --target-ms` says "scale:" once.
+
+#### M4a acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. The commands were not run on Windows.
+
+```powershell
+git fetch origin codex/renderer-m3i-color-reference codex/renderer-m4a-2d
+$env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+$steps = [ordered]@{ base = "dcd3046"; end = "origin/codex/renderer-m4a-2d" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\m4a\bin.$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\m4a\bin.$s
+}
+cargo build --release --locked --manifest-path examples/Cargo.toml
+```
+
+```powershell
+# 1. Pictures against M3i at 1920 by 1080: must say "0 differ" and 0 picks.
+#    The new pictures sprites_*.rgba8 in target\m4a\end are to look at.
+foreach ($s in "base", "end") { & target\m4a\bin.$s\pass_images.exe --adapter any --size 1920x1080 --out target/m4a/$s | Out-Null }
+$root = (Resolve-Path target\m4a\base).Path; $other = (Resolve-Path target\m4a\end).Path
+$files = @(Get-ChildItem -File $root | Where-Object { $_.Extension -in ".rgba8", ".rgba16f" })
+$bad = @($files | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $_.FullName.Replace($root, $other)).Hash })
+"$($files.Count) pictures, $($bad.Count) differ"; $bad.Name
+$new = Get-Content target\m4a\end\picks.txt
+"picks that differ: $(@(Get-Content target\m4a\base\picks.txt | Where-Object { $_ -notin $new }).Count)"
+```
+
+```powershell
+# 2. 3D times in turns: must be equal within the spread.
+foreach ($run in 1, 2, 3) { foreach ($scene in "still", "lamps", "statues") { foreach ($s in "base", "end") {
+  $out = & target\m4a\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene
+  $out | Select-String "CPU render", "GPU passes" | ForEach-Object { "$s $run $($_.Line)" } | Tee-Object -Append target\m4a\times.txt
+} } }
+```
+
+```powershell
+# 3. Sprites: still, moving, 1,000 to 100,000. Then start and memory of 2D alone and with 3D.
+foreach ($run in 1, 2, 3) {
+  $out = & target\m4a\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene flats
+  $out | Select-String "CPU render", "GPU passes" | ForEach-Object { "$run $($_.Line)" } | Tee-Object -Append target\m4a\sprites.txt
+}
+foreach ($run in 1, 2) { & target\m4a\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene start | Tee-Object -Append target\m4a\start.txt }
+```
+
+```powershell
+# 4. The window without a hand. With a target of 3 ms the line "scale:" says where the scale came to rest.
+#    If the card makes 3 ms at full size, it says so: then try 1.
+examples\target\release\window.exe --frames 900 --size 1920x1080; $LASTEXITCODE
+examples\target\release\window.exe --frames 900 --size 1920x1080 --target-ms 3; $LASTEXITCODE
+```
+
+```powershell
+# 5. With the Vulkan SDK's layer: each must end with "no message".
+python tools/validated.py -- examples\target\release\window.exe --frames 200
+python tools/validated.py -- target\m4a\bin.end\pass_images.exe --adapter any --only sprites --size 1920x1080 --out target/m4a/validated
+$env:PRAGMA_RENDERER_GPU = "required"
+python tools/validated.py -- cargo test --release -p pragma_renderer --all-features --test sprites -- --nocapture --test-threads 1
+```
+
+```powershell
+# 6. By hand, a minute: 6 for the pixel world, P twice, pull at the border; 7 for sprites in 3D, S three times; L in both.
+examples\target\release\window.exe --size 1920x1080
+Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
+
+### M4b — Tile maps, text and shapes
+
+- [ ] Tile maps that stay on the GPU, culled by chunk
 - [ ] 9-slice sprites
+- [ ] Text as glyph quads from an atlas of the engine; MSDF text
+- [ ] Vector shapes from distance functions
+
+### M4c — Light in 2D
+
 - [ ] 2D lighting (DECISIONS #24): global, point, spot and directional lights; tiled light
       assignment in compute; normal-mapped and emissive sprites; light layers and unlit sprites;
       quantized lighting in pixel-perfect mode
-- [ ] Golden scenes: sorting, blending, pixel-perfect, 2D over 3D, lit and normal-mapped sprites
-- [ ] 2D and its composition with the 3D scene in `examples/window`, from M3 (DECISIONS #37, #142)
+- [ ] World sprites in 3D views lit by the 3D clusters (DECISIONS #24)
+- [ ] Pictures: lit and normal-mapped sprites
 
 ## M5 — 3D completeness (0.5.0)
 

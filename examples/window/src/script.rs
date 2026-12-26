@@ -4,10 +4,11 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{AntiAliasing, RenderResolution, SkipReason, Tonemapping};
+use pragma_renderer::d2::PixelFit;
 use pragma_renderer::d3::PbrTier;
 
 use crate::reference::Place;
-use crate::view::{DYNAMIC, Look, Shown, View};
+use crate::view::{DYNAMIC, Kind, Look, Shown, Times, View};
 
 /// What happens to the window or to what it shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,18 +39,26 @@ pub struct Script {
     was_minimized: bool,
     /// The window's size when the step began.
     size: (u32, u32),
+    /// What the scale aims at when it was asked for: the last step then waits until it rests.
+    target: Option<Duration>,
+    /// The scale and the times of each frame of that step.
+    scales: Vec<(f32, Times)>,
 }
 
 /// A step that takes longer than this has failed.
 const LIMIT: Duration = Duration::from_secs(30);
 /// How long the window stays minimized.
 const AWAY: Duration = Duration::from_millis(500);
+/// How many frames say how long one takes, and that the scale is at rest.
+const FIRST: usize = 6;
+const REST: usize = 40;
 
 impl Script {
     /// All steps in about so many frames, for a window that begins with this size.
-    pub fn new(frames: u32, (width, height): (u32, u32)) -> Self {
+    pub fn new(frames: u32, (width, height): (u32, u32), target: Option<Duration>) -> Self {
         let plain = Look {
-            place: Place::Room,
+            kind: Kind::Place(Place::Room),
+            fit: Some(PixelFit::Letterbox),
             curve: Tonemapping::AgX,
             brighter: 0.0,
             tier: PbrTier::Medium,
@@ -57,13 +66,13 @@ impl Script {
             resolution: RenderResolution::Native,
         };
         let low = Look {
-            place: Place::Street,
+            kind: Kind::Place(Place::Street),
             tier: PbrTier::Low,
             ..plain
         };
         let look = |place, curve, brighter| {
             Step::Look(Look {
-                place,
+                kind: Kind::Place(place),
                 curve,
                 brighter,
                 ..plain
@@ -85,6 +94,24 @@ impl Script {
                 ..low
             }),
             Step::LoseDevice,
+            Step::Look(Look {
+                kind: Kind::Flat,
+                ..plain
+            }),
+            Step::Look(Look {
+                kind: Kind::Flat,
+                fit: Some(PixelFit::Cut),
+                ..plain
+            }),
+            Step::Look(Look {
+                kind: Kind::Flat,
+                fit: None,
+                ..plain
+            }),
+            Step::Look(Look {
+                kind: Kind::Both,
+                ..plain
+            }),
             Step::Minimize,
             Step::Restore,
             Step::Look(Look {
@@ -104,6 +131,8 @@ impl Script {
             recovered: 0,
             was_minimized: false,
             size: (width, height),
+            target,
+            scales: Vec::new(),
         }
     }
 
@@ -126,6 +155,12 @@ impl Script {
         }
         let step = self.now.and_then(|now| self.steps.get(now)).copied();
         let time = self.since.elapsed();
+        let aims = self
+            .target
+            .filter(|_| matches!(step, Some(Step::Look(look)) if look.resolution == DYNAMIC));
+        if aims.is_some() && shown == Shown::Presented && view.settled() {
+            self.scales.push((view.scale(), view.times()));
+        }
         let done = match step {
             Some(Step::Minimize) => time > AWAY && self.was_minimized,
             _ => {
@@ -134,7 +169,12 @@ impl Script {
                 // be the one that was asked for: the display may be too small.
                 let resized = !matches!(step, Some(Step::Resize(..))) || window != self.size;
                 let fits = resized && view.size() == window;
-                self.shown >= self.each && fits && recovered && view.settled()
+                // The scale last: it says where it rests, once.
+                self.shown >= self.each
+                    && fits
+                    && recovered
+                    && view.settled()
+                    && aims.is_none_or(|target| self.rests(target))
             }
         };
         if !done {
@@ -167,6 +207,45 @@ impl Script {
         self.size = window;
         self.since = Instant::now();
         Ok(self.steps.get(next).copied())
+    }
+
+    /// Whether the scale has found its place: it moves by no more than the one step up that it tries again
+    /// and again, and frames are in time or the scale is the least. The limit of a step ends the wait.
+    fn rests(&self, target: Duration) -> bool {
+        let Some(last) = self.scales.len().checked_sub(REST.max(FIRST)) else {
+            return false;
+        };
+        let median = |of: &[(f32, Times)]| {
+            let mut times: Vec<_> = of.iter().map(|(_, times)| times.interval).collect();
+            times.sort_unstable();
+            times.get(times.len() / 2).copied().unwrap_or_default()
+        };
+        let last = self.scales.get(last..).unwrap_or_default();
+        let scales = last.iter().map(|(scale, _)| *scale);
+        let (least, most) = (
+            scales.clone().fold(1.0, f32::min),
+            scales.fold(0.0, f32::max),
+        );
+        let (now, limit) = (median(last), target.mul_f32(1.1));
+        // One step of 32. In between, or on its way.
+        let still = most - least < 0.04;
+        if !still || (now > limit && least > 0.5) {
+            return false;
+        }
+        let first = median(self.scales.get(1..FIRST).unwrap_or_default());
+        let ms = |time: Duration| time.as_secs_f64() * 1e3;
+        println!(
+            "scale: {:.2} ms at full size, at rest at {least:.2} to {most:.2} with {:.2} ms; the target is {:.2} ms{}",
+            ms(first),
+            ms(now),
+            ms(target),
+            if first > limit {
+                ""
+            } else {
+                ", which this GPU keeps at full size"
+            },
+        );
+        true
     }
 
     /// Whether all steps are done.

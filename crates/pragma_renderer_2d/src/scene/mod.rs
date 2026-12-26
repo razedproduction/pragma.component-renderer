@@ -1,0 +1,876 @@
+//! The 2D scene as a render feature: sprites, layers and 2D cameras (DECISIONS.md #144 to #153).
+
+use pragma_math::{DQuat, DVec3, Quat};
+use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{Grain, ThreadPool};
+use pragma_renderer_core::pragma_rhi::{BindGroup, Buffer, RenderPass, RenderPipeline};
+use pragma_renderer_core::{
+    ByteWriter, ColorLoad, Criticality, DrawState, ExtractContext, GraphBinding, GraphTexture,
+    IdTable, InitContext, LinearRgba, OBJECT_ID_FORMAT, ObjectId, Output, PassContext,
+    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RingUse, SCENE_COLOR_FORMAT,
+    SceneColor, SceneCommands, SceneDepth, SceneObjectIds, TextureDesc, ViewDesc, ViewIndex,
+    pragma_rhi::TextureFormat,
+};
+
+use crate::camera::Picture;
+use crate::{
+    Camera2d, Camera2dId, Layer, LayerDesc, LayerSpace, Sprite, SpriteId, SpriteTransform,
+};
+
+mod pipelines;
+mod record;
+mod store;
+#[cfg(test)]
+mod tests;
+mod visible;
+
+use pipelines::{Depth, Pipelines};
+use record::{PARAMS, PIXELS};
+use store::Store;
+use visible::{Eye, Scratch, ViewList};
+
+enum Command2d {
+    Sprite(SpriteId, Sprite),
+    Transform(SpriteId, SpriteTransform),
+    Despawn(SpriteId),
+    Draw(Sprite),
+    Camera(Camera2dId, Camera2d),
+    DespawnCamera(Camera2dId),
+    Layer(Layer, LayerDesc),
+}
+
+/// The commands of the 2D scene, on [`SceneCommands`].
+///
+/// ```
+/// use pragma_math::Vec2;
+/// use pragma_renderer_2d::{Camera2d, Scene2dCommands, Sprite, SpriteTransform};
+/// use pragma_renderer_core::{IdSpace, RenderTarget, SceneCommands};
+///
+/// let ids = IdSpace::new(); // The renderer's: `renderer.ids()`.
+/// let mut commands = SceneCommands::new(&ids);
+/// commands.spawn_camera_2d(Camera2d::new(RenderTarget::Surface(ids.reserve())));
+/// let player = commands.spawn_sprite(Sprite::new(None, Vec2::new(1.0, 2.0)));
+/// commands.set_sprite_transform(player, SpriteTransform::at(3.0, 0.0));
+/// // A spark, for this frame alone.
+/// commands.draw_sprite(Sprite::new(None, Vec2::splat(0.1)));
+/// assert_eq!(commands.len(), 4);
+/// ```
+pub trait Scene2dCommands {
+    /// Adds a sprite that stays until it is despawned.
+    fn spawn_sprite(&mut self, sprite: Sprite) -> SpriteId;
+    /// Replaces a sprite. It keeps its turn among those at the same height of its layer.
+    fn update_sprite(&mut self, id: SpriteId, sprite: Sprite);
+    /// Moves a sprite.
+    fn set_sprite_transform(&mut self, id: SpriteId, transform: SpriteTransform);
+    /// Removes a sprite.
+    fn despawn_sprite(&mut self, id: SpriteId);
+    /// Draws a sprite in the next frame only. At the same height of a layer they come after those that
+    /// stay, in the order of the calls. One that is given again in every frame, unchanged and at the
+    /// same place among the calls, costs little more than one that stays.
+    fn draw_sprite(&mut self, sprite: Sprite);
+    /// Adds a 2D camera.
+    fn spawn_camera_2d(&mut self, camera: Camera2d) -> Camera2dId;
+    /// Replaces a 2D camera.
+    fn update_camera_2d(&mut self, id: Camera2dId, camera: Camera2d);
+    /// Removes a 2D camera.
+    fn despawn_camera_2d(&mut self, id: Camera2dId);
+    /// Says what a layer is, for all sprites that are or will be in it.
+    fn set_layer(&mut self, layer: Layer, desc: LayerDesc);
+}
+
+impl Scene2dCommands for SceneCommands {
+    fn spawn_sprite(&mut self, sprite: Sprite) -> SpriteId {
+        let id = self.reserve();
+        self.push(Command2d::Sprite(id, sprite));
+        id
+    }
+
+    fn update_sprite(&mut self, id: SpriteId, sprite: Sprite) {
+        self.push(Command2d::Sprite(id, sprite));
+    }
+
+    fn set_sprite_transform(&mut self, id: SpriteId, transform: SpriteTransform) {
+        self.push(Command2d::Transform(id, transform));
+    }
+
+    fn despawn_sprite(&mut self, id: SpriteId) {
+        self.push(Command2d::Despawn(id));
+    }
+
+    fn draw_sprite(&mut self, sprite: Sprite) {
+        self.push(Command2d::Draw(sprite));
+    }
+
+    fn spawn_camera_2d(&mut self, camera: Camera2d) -> Camera2dId {
+        let id = self.reserve();
+        self.push(Command2d::Camera(id, camera));
+        id
+    }
+
+    fn update_camera_2d(&mut self, id: Camera2dId, camera: Camera2d) {
+        self.push(Command2d::Camera(id, camera));
+    }
+
+    fn despawn_camera_2d(&mut self, id: Camera2dId) {
+        self.push(Command2d::DespawnCamera(id));
+    }
+
+    fn set_layer(&mut self, layer: Layer, desc: LayerDesc) {
+        self.push(Command2d::Layer(layer, desc));
+    }
+}
+
+/// A draw of a view, ready to be recorded.
+#[derive(Debug, Clone, Copy)]
+struct Draw {
+    pipeline: RenderPipeline,
+    ids: Option<RenderPipeline>,
+    image: BindGroup,
+    params: u32,
+    first: u32,
+    count: u32,
+}
+
+/// How a view's picture gets onto its target.
+#[derive(Debug, Clone, Copy)]
+struct PixelDraw {
+    pipeline: RenderPipeline,
+    params: u32,
+    /// x, y, width, height on the target.
+    scissor: [u32; 4],
+}
+
+/// The data of a frame for the passes of one view.
+#[derive(Debug, Default)]
+struct ViewDraws {
+    view: Option<ViewIndex>,
+    /// Set for a view that draws into its target directly.
+    viewport: Option<[u32; 4]>,
+    draws: Vec<Draw>,
+    list: Option<Buffer>,
+    records: Option<BindGroup>,
+    empty: Option<BindGroup>,
+    pixels: Option<PixelDraw>,
+    pixel_ids: Option<PixelDraw>,
+}
+
+#[derive(Debug, Default)]
+struct SpriteFrame {
+    views: Vec<ViewDraws>,
+    used: usize,
+}
+
+impl SpriteFrame {
+    fn view(&self, index: ViewIndex) -> Result<&ViewDraws, RenderError> {
+        self.views
+            .iter()
+            .take(self.used)
+            .find(|view| view.view == Some(index))
+            .ok_or_else(RenderError::missing_frame_data::<Self>)
+    }
+
+    /// The next view, with the memory it had.
+    fn next(&mut self) -> Result<&mut ViewDraws, RenderError> {
+        if self.used == self.views.len() {
+            self.views.try_reserve(1).map_err(oom)?;
+            self.views.push(ViewDraws::default());
+        }
+        let at = self.used;
+        self.used = at.saturating_add(1);
+        let view = self
+            .views
+            .get_mut(at)
+            .ok_or_else(RenderError::missing_frame_data::<Self>)?;
+        view.draws.clear();
+        Ok(view)
+    }
+}
+
+/// The passes that a view gets.
+#[derive(Debug, Clone, Copy)]
+struct Plan {
+    view: ViewIndex,
+    /// The background of a 2D camera's scene.
+    clear: Option<LinearRgba>,
+    picture: Option<Picture>,
+    format: TextureFormat,
+    /// Whether it draws a sprite.
+    any: bool,
+    /// Whether one of them may be hidden by the scene.
+    depth: bool,
+}
+
+/// A view of a 2D camera.
+#[derive(Debug, Clone, Copy)]
+struct CameraView {
+    view: ViewIndex,
+    picture: Option<Picture>,
+    /// Units that a sprite may be moved by to stand on a pixel.
+    slack: f32,
+}
+
+/// The 2D scene (`"2d"`, optional): sprites, layers and 2D cameras, from [`Scene2dCommands`].
+///
+/// Put it after `Scene3d`, whose views get the world layers too, and before features that draw over
+/// both.
+///
+/// ```
+/// use pragma_math::Vec2;
+/// use pragma_renderer_2d::{Camera2d, Scene2d, Scene2dCommands, Sprite};
+/// use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+/// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+/// use pragma_renderer_core::{FrameInput, RenderTarget, Renderer, RendererDescriptor, SurfaceDesc};
+///
+/// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+/// // Nothing else is needed for a 2D program.
+/// let features: Vec<Box<dyn pragma_renderer_core::RenderFeature>> = vec![Box::new(Scene2d::new()?)];
+/// let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), features)?;
+/// let size = SurfaceDesc { width: 640, height: 360, ..SurfaceDesc::default() };
+/// let surface = renderer.add_offscreen_surface(&size)?;
+///
+/// let mut commands = renderer.commands();
+/// commands.spawn_camera_2d(Camera2d::new(RenderTarget::Surface(surface)));
+/// commands.spawn_sprite(Sprite::new(None, Vec2::new(4.0, 2.0)));
+/// renderer.apply(commands)?;
+/// let pool = ThreadPool::new(PoolConfig::default())?;
+/// let report = renderer.render(&pool, &FrameInput::fixed(0, 1.0 / 60.0))?;
+/// assert_eq!(report.counters.sprites, 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug)]
+pub struct Scene2d {
+    store: Store,
+    cameras: IdTable<Camera2dId, Camera2d>,
+    pipelines: Option<Pipelines>,
+    /// By the index of the view.
+    lists: Vec<ViewList>,
+    scratch: Scratch,
+    flats: Vec<CameraView>,
+    plans: Vec<Plan>,
+    offsets: Vec<u32>,
+}
+
+fn oom(_: std::collections::TryReserveError) -> RenderError {
+    RenderError::out_of_memory(64)
+}
+
+fn in_chunks<T: Send>(
+    pool: &ThreadPool,
+    items: &mut [T],
+    size: usize,
+    f: impl Fn(usize, &mut [T]) + Sync,
+) -> Result<(), RenderError> {
+    if items.len() <= size {
+        f(0, items);
+        return Ok(());
+    }
+    pool.parallel_for_chunks(items, Grain::Fixed(size), f)
+        .map_err(|_| RenderError::invalid("sprites", "a task of the pool failed"))
+}
+
+impl Scene2d {
+    /// The feature, with nothing in it.
+    ///
+    /// # Errors
+    ///
+    /// None for now.
+    pub fn new() -> Result<Self, RenderError> {
+        Ok(Self {
+            store: Store::new()?,
+            cameras: IdTable::new(),
+            pipelines: None,
+            lists: Vec::new(),
+            scratch: Scratch::default(),
+            flats: Vec::new(),
+            plans: Vec::new(),
+            offsets: Vec::new(),
+        })
+    }
+
+    /// Adds the views of the cameras.
+    fn add_views(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.flats.clear();
+        let (mut lost, mut blind) = (0u32, 0u32);
+        let (mut large, mut largest) = (0u32, 0u32);
+        let most = cx.device().limits().max_texture_dimension_2d;
+        for (_, camera) in self.cameras.iter().filter(|(_, camera)| camera.active) {
+            let Some(size) = cx.target_size(camera.target) else {
+                continue;
+            };
+            let Some(pose) = cx.frame_pose(camera.frame) else {
+                lost = lost.saturating_add(1);
+                continue;
+            };
+            let base = ViewDesc::new(
+                camera.target,
+                DVec3::ZERO,
+                Quat::IDENTITY,
+                pragma_math::Mat4::IDENTITY,
+            );
+            let base = match camera.viewport {
+                Some(viewport) => base.with_viewport(viewport),
+                None => base,
+            };
+            let [_, _, width, height] = base.pixels_on(size);
+            if width == 0 || height == 0 {
+                continue;
+            }
+            let side = camera.pixel_perfect.map_or(0, |p| p.width.max(p.height));
+            if side > most {
+                large = large.saturating_add(1);
+                largest = largest.max(side);
+                continue;
+            }
+            let valid = camera.exposure >= 0.0
+                && camera.exposure < f32::INFINITY
+                && camera.background.is_none_or(|color| color.is_finite());
+            let Some(shot) = camera.shot((width, height)).filter(|_| valid) else {
+                blind = blind.saturating_add(1);
+                continue;
+            };
+            let place = DVec3::new(shot.centre.x, shot.centre.y, 0.0);
+            let turn = DQuat::from_rotation_z(f64::from(camera.rotation));
+            let mut view = ViewDesc::new(
+                camera.target,
+                pose.transform_point3(place),
+                (pose.rotation * turn).as_quat(),
+                shot.projection((width, height)),
+            )
+            .with_order(camera.order)
+            .with_layers(camera.layers)
+            .with_object_ids(camera.object_ids);
+            if let Some(viewport) = camera.viewport {
+                view = view.with_viewport(viewport);
+            }
+            if let Some(frame) = camera.frame {
+                view = view.with_place(frame, place);
+            }
+            let slack = shot
+                .picture
+                .map_or(0.0, |picture| (shot.unit * f64::from(picture.scale)) as f32);
+            let mut add = |cx: &mut PrepareContext<'_>, view: ViewDesc| {
+                self.flats.try_reserve(1).map_err(oom)?;
+                if let Some(view) = cx.add_view(view) {
+                    self.flats.push(CameraView {
+                        view,
+                        picture: shot.picture,
+                        slack,
+                    });
+                }
+                Ok::<_, RenderError>(())
+            };
+            if let Some(background) = camera.background {
+                let view = view
+                    .with_exposure(camera.exposure)
+                    .with_tonemapping(camera.tonemapping);
+                // Shown as given, whatever the exposure and the tone curve (DECISIONS.md #113).
+                let color = background
+                    .scaled(1.0 / camera.exposure.max(f32::MIN_POSITIVE))
+                    .scaled(view.pre_exposure());
+                // As much as scene color holds.
+                let [r, g, b, _] = color.to_array().map(|v| v.clamp(-65504.0, 65504.0));
+                let clear = LinearRgba::new(r, g, b, 0.0);
+                add(cx, view.with_clear(clear))?;
+            }
+            let over = self.store.spans.iter().any(|span| {
+                let desc = self.store.layer(span.layer);
+                desc.space == LayerSpace::Overlay && desc.layers.0 & camera.layers.0 != 0
+            });
+            if over {
+                add(cx, view.with_overlay(true))?;
+            }
+        }
+        let invalid = |what| RenderError::invalid("2D camera", what);
+        cx.skipped(
+            "2D cameras",
+            blind,
+            invalid("it sees nothing: a size, zoom, exposure or background"),
+        );
+        cx.skipped(
+            "2D cameras",
+            large,
+            RenderError::limit_exceeded(
+                "max_texture_dimension_2d for a pixel-perfect picture",
+                u64::from(largest),
+                u64::from(most),
+            ),
+        );
+        let reason =
+            RenderError::invalid("spatial frame", "removed, in a circle or nested too deep");
+        cx.skipped("2D cameras", lost, reason);
+        Ok(())
+    }
+
+    /// The list, the draws and the passes of a view.
+    fn prepare_view(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        frame: &mut SpriteFrame,
+        view: &ViewDesc,
+    ) -> Result<(), RenderError> {
+        let index = view.index();
+        let camera = self.flats.iter().find(|flat| flat.view == index).copied();
+        let flat = camera.is_some();
+        let picture = camera.and_then(|camera| camera.picture);
+        let limits = *cx.device().limits();
+        let Some(list) = self.lists.get_mut(index.0 as usize) else {
+            return Ok(());
+        };
+        let eye = Eye {
+            flat,
+            slack: camera.map_or(0.0, |camera| camera.slack),
+        };
+        list.update(cx, &self.store, &mut self.scratch, index, eye, &limits)?;
+        let any = list.count > 0;
+        let clear = (flat && !view.is_overlay()).then(|| view.clear());
+        let counters = cx.counters();
+        counters.culled_sprites = counters.culled_sprites.saturating_add(list.culled);
+        if !any && clear.is_none() {
+            return Ok(());
+        }
+        let format = if view.is_overlay() {
+            match cx.target_format(view.target()) {
+                Some(format) => format,
+                None => return Ok(()),
+            }
+        } else {
+            SCENE_COLOR_FORMAT
+        };
+        let pipelines = self
+            .pipelines
+            .as_mut()
+            .ok_or_else(RenderError::missing_frame_data::<Pipelines>)?;
+        let depth = any && list.commons.iter().any(|common| common.depth_test);
+        let ids = cx.may_have_object_ids(view);
+        let out = frame.next()?;
+        out.view = Some(index);
+        out.viewport = (view.is_overlay() && picture.is_none()).then(|| view.viewport_px());
+        out.empty = Some(pipelines.empty);
+        out.pixels = None;
+        out.pixel_ids = None;
+        out.list = None;
+        if any {
+            let first_row = cx.add_cells(index, &list.cells)?;
+            self.offsets.clear();
+            for common in &list.commons {
+                let mut bytes = [0u8; PARAMS as usize];
+                let mut w = ByteWriter::new(&mut bytes);
+                let (map, size) = picture.map_or(([0.0; 4], [0.0; 2]), of_view);
+                w.f32s(&map);
+                w.f32s(&size);
+                w.f32s(&[common.luminance]);
+                w.u32(first_row);
+                self.offsets.try_reserve(1).map_err(oom)?;
+                let written = cx.ring().write(&bytes, RingUse::Draw)?;
+                self.offsets.push(written.offset);
+            }
+            let done = list.sync(cx)?;
+            if let Some(old) = done.replaced {
+                let _ = cx.device().destroy_buffer(old);
+            }
+            out.list = list.buffer();
+            let buffer = self
+                .store
+                .records
+                .buffer()
+                .ok_or_else(RenderError::missing_frame_data::<Store>)?;
+            out.records = Some(pipelines.records(cx.device(), buffer)?);
+            out.draws.try_reserve(list.runs.len()).map_err(oom)?;
+            for run in &list.runs {
+                let (Some(look), Some(common), Some(&params)) = (
+                    self.store.look(run.look),
+                    list.commons.get(run.common as usize),
+                    self.offsets.get(run.common as usize),
+                ) else {
+                    continue;
+                };
+                let test = match (depth, common.depth_test) {
+                    (false, _) => Depth::None,
+                    (true, false) => Depth::Always,
+                    (true, true) => Depth::Test,
+                };
+                let device = cx.device();
+                let pipeline = pipelines.sprites(device, Some(format), look.mix, test)?;
+                let ids = if ids {
+                    Some(pipelines.sprites(device, None, look.mix, test)?)
+                } else {
+                    None
+                };
+                let image = pipelines.image(cx, look.texture, view.target())?;
+                out.draws.push(Draw {
+                    pipeline,
+                    ids,
+                    image,
+                    params,
+                    first: run.first,
+                    count: run.count,
+                });
+                // The draw stream, without handles.
+                let mut key = [0u8; 24];
+                let mut w = ByteWriter::new(&mut key);
+                let texture = look.texture.map_or(u64::MAX, |id| id.raw().to_bits());
+                w.put(&texture.to_le_bytes());
+                w.u32(look.mix as u32);
+                w.u32(run.common);
+                w.u32(run.first);
+                w.u32(run.count);
+                cx.capture(&key);
+            }
+            let draws = u32::try_from(out.draws.len()).unwrap_or(u32::MAX);
+            let counters = cx.counters();
+            counters.sprites = counters.sprites.saturating_add(list.count);
+            counters.instances = counters.instances.saturating_add(list.count);
+            counters.draws = counters.draws.saturating_add(draws);
+            let triangles = u64::from(list.count).saturating_mul(2);
+            counters.triangles = counters.triangles.saturating_add(triangles);
+        }
+        if let Some(picture) = picture
+            && (any || clear.is_some())
+        {
+            // The output is as large as the target, everything else as the view.
+            let [x, y, ..] = view.viewport_px();
+            let corner = if view.is_overlay() { (x, y) } else { (0, 0) };
+            let pipeline = pipelines.pixels(cx.device(), format, view.is_overlay())?;
+            out.pixels = pixels(cx, pipeline, picture, corner, view.extent())?;
+            if ids && any {
+                let pipeline = pipelines.pixels_ids(cx.device())?;
+                out.pixel_ids = pixels(cx, pipeline, picture, (0, 0), view.extent())?;
+            }
+        }
+        self.plans.try_reserve(1).map_err(oom)?;
+        self.plans.push(Plan {
+            view: index,
+            clear,
+            picture,
+            format,
+            any,
+            depth,
+        });
+        Ok(())
+    }
+
+    fn prepare_views(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        frame: &mut SpriteFrame,
+    ) -> Result<(), RenderError> {
+        self.store.update(cx)?;
+        let spans = self.store.spans.iter();
+        let dark = spans.filter(|span| !self.store.layer(span.layer).has_light());
+        let dark = u32::try_from(dark.count()).unwrap_or(u32::MAX);
+        let error = RenderError::invalid("layer", "its luminance is negative or not finite");
+        cx.skipped("2D layers", dark, error);
+        self.add_views(cx)?;
+        self.plans.clear();
+        let views = cx.views().len();
+        while self.lists.len() < views {
+            self.lists.try_reserve(1).map_err(oom)?;
+            self.lists.push(ViewList::new()?);
+        }
+        for list in self.lists.drain(views..) {
+            if let Some(buffer) = list.buffer() {
+                let _ = cx.device().destroy_buffer(buffer);
+            }
+        }
+        if !self.store.records.is_empty() {
+            let done = cx.sync_resident(&mut self.store.records)?;
+            if let Some(old) = done.replaced {
+                let _ = cx.device().destroy_buffer(old);
+            }
+        }
+        for index in 0..views {
+            let Some(&view) = cx.views().get(index) else {
+                continue;
+            };
+            self.prepare_view(cx, frame, &view)?;
+        }
+        if let Some(pipelines) = &mut self.pipelines {
+            pipelines.end_frame(cx.device());
+        }
+        Ok(())
+    }
+}
+
+/// From the pixels of a view to those of its picture, and the size of that: `Layer` in the shader.
+fn of_view(picture: Picture) -> ([f32; 4], [f32; 2]) {
+    let scale = 1.0 / picture.scale as f32;
+    let (x, y) = picture.origin;
+    (
+        [scale, scale, -(x as f32) * scale, -(y as f32) * scale],
+        [picture.size.0 as f32, picture.size.1 as f32],
+    )
+}
+
+/// How the picture of a pixel-perfect camera gets into a view with this upper left corner and size;
+/// `None` when it is outside of it.
+fn pixels(
+    cx: &mut PrepareContext<'_>,
+    pipeline: RenderPipeline,
+    picture: Picture,
+    (x, y): (u32, u32),
+    (width, height): (u32, u32),
+) -> Result<Option<PixelDraw>, RenderError> {
+    let signed = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+    let along = |start: u32, room: u32, origin: i32, own: u32| {
+        let from = signed(start).saturating_add(origin);
+        let long = signed(own.saturating_mul(picture.scale));
+        let first = from.max(signed(start));
+        let end = from
+            .saturating_add(long)
+            .min(signed(start.saturating_add(room)));
+        let long = u32::try_from(end.saturating_sub(first)).unwrap_or(0);
+        (from, u32::try_from(first).unwrap_or(0), long)
+    };
+    let (left, sx, sw) = along(x, width, picture.origin.0, picture.size.0);
+    let (top, sy, sh) = along(y, height, picture.origin.1, picture.size.1);
+    if sw == 0 || sh == 0 {
+        return Ok(None);
+    }
+    let mut bytes = [0u8; PIXELS as usize];
+    let mut w = ByteWriter::new(&mut bytes);
+    for value in [
+        left,
+        top,
+        signed(picture.size.0),
+        signed(picture.size.1),
+        signed(picture.scale),
+    ] {
+        w.put(&value.to_le_bytes());
+    }
+    let params = cx.ring().write(&bytes, RingUse::Draw)?.offset;
+    Ok(Some(PixelDraw {
+        pipeline,
+        params,
+        scissor: [sx, sy, sw, sh],
+    }))
+}
+
+impl RenderFeature for Scene2d {
+    fn name(&self) -> &'static str {
+        "2d"
+    }
+
+    fn criticality(&self) -> Criticality {
+        Criticality::Optional
+    }
+
+    fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        // After a lost device everything here is new; the sprites and the lists go up again by
+        // themselves.
+        self.pipelines = Some(Pipelines::new(cx)?);
+        Ok(())
+    }
+
+    fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
+        let (mut sprites, mut cameras) = (0u32, 0u32);
+        let ids = cx.ids().clone();
+        let store = &mut self.store;
+        store.begin_frame();
+        for command in cx.commands::<Command2d>() {
+            match command {
+                Command2d::Sprite(id, sprite) => store.set(id, sprite)?,
+                Command2d::Transform(id, transform) => {
+                    if !store.set_transform(id, transform) {
+                        sprites = sprites.saturating_add(1);
+                    }
+                }
+                Command2d::Despawn(id) => {
+                    if store.remove(id) {
+                        ids.release(id);
+                    } else {
+                        sprites = sprites.saturating_add(1);
+                    }
+                }
+                Command2d::Draw(sprite) => store.draw(sprite)?,
+                Command2d::Camera(id, camera) => {
+                    self.cameras.insert(id, camera)?;
+                }
+                Command2d::DespawnCamera(id) => {
+                    if self.cameras.remove(id).is_some() {
+                        ids.release(id);
+                    } else {
+                        cameras = cameras.saturating_add(1);
+                    }
+                }
+                Command2d::Layer(layer, desc) => store.set_layer(layer, desc)?,
+            }
+        }
+        store.end_frame();
+        cx.stale_ids(SpriteId::KIND, sprites);
+        cx.stale_ids(Camera2dId::KIND, cameras);
+        Ok(())
+    }
+
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let _scope = cx.profile("sprites");
+        let mut frame = cx.table().take::<SpriteFrame>();
+        frame.used = 0;
+        let result = self.prepare_views(cx, &mut frame);
+        cx.table().put(frame);
+        result
+    }
+
+    fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError> {
+        let index = view.index();
+        let Some(plan) = self.plans.iter().find(|plan| plan.view == index).copied() else {
+            return Ok(());
+        };
+        let over = view.is_overlay();
+        let target = if over {
+            graph.slot::<Output>()?
+        } else {
+            graph.slot::<SceneColor>()?
+        };
+        let load = if !over && target.version() == 0 {
+            ColorLoad::Clear(plan.clear.unwrap_or(LinearRgba::TRANSPARENT))
+        } else {
+            ColorLoad::Load
+        };
+        let layouts = self
+            .pipelines
+            .as_ref()
+            .ok_or_else(RenderError::missing_frame_data::<Pipelines>)?
+            .picture_layouts;
+        let depth = plan.depth.then(|| graph.slot::<SceneDepth>()).transpose()?;
+        let drawn = match plan.picture {
+            None => {
+                let mut pass = graph.raster_pass("sprites");
+                let drawn = pass.write_color(target, load);
+                if let Some(depth) = depth {
+                    pass.read_depth(depth);
+                }
+                pass.record(move |ctx, rp| record(ctx, rp, index, false));
+                drawn
+            }
+            Some(picture) => {
+                let (width, height) = picture.size;
+                let desc = TextureDesc::new(width, height, plan.format);
+                let own = graph.create_texture("sprite picture", desc);
+                let mut pass = graph.raster_pass("sprites");
+                let clear = plan.clear.unwrap_or(LinearRgba::TRANSPARENT);
+                let own = pass.write_color(own, ColorLoad::Clear(clear));
+                pass.record(move |ctx, rp| record(ctx, rp, index, false));
+                pixel_pass(
+                    graph,
+                    "sprite pixels",
+                    (own, target),
+                    load,
+                    (index, layouts, false),
+                )
+            }
+        };
+        if over {
+            graph.set_slot::<Output>(drawn);
+        } else {
+            graph.set_slot::<SceneColor>(drawn);
+        }
+        let Ok(ids) = graph.slot::<SceneObjectIds>() else {
+            return Ok(());
+        };
+        if !plan.any {
+            return Ok(());
+        }
+        let load = if ids.version() == 0 {
+            ColorLoad::Clear(LinearRgba::TRANSPARENT)
+        } else {
+            ColorLoad::Load
+        };
+        let ids = match plan.picture {
+            None => {
+                let mut pass = graph.raster_pass("sprite ids");
+                let ids = pass.write_color(ids, load);
+                if let Some(depth) = depth {
+                    pass.read_depth(depth);
+                }
+                pass.record(move |ctx, rp| record(ctx, rp, index, true));
+                ids
+            }
+            Some(picture) => {
+                let (width, height) = picture.size;
+                let desc = TextureDesc::new(width, height, OBJECT_ID_FORMAT);
+                let own = graph.create_texture("sprite picture ids", desc);
+                let mut pass = graph.raster_pass("sprite ids");
+                let own = pass.write_color(own, ColorLoad::Clear(LinearRgba::TRANSPARENT));
+                pass.record(move |ctx, rp| record(ctx, rp, index, true));
+                pixel_pass(
+                    graph,
+                    "sprite pixel ids",
+                    (own, ids),
+                    load,
+                    (index, layouts, true),
+                )
+            }
+        };
+        graph.set_slot::<SceneObjectIds>(ids);
+        Ok(())
+    }
+}
+
+/// Brings a picture onto its target.
+fn pixel_pass(
+    graph: &mut RenderGraphBuilder,
+    name: &'static str,
+    (picture, target): (GraphTexture, GraphTexture),
+    load: ColorLoad,
+    (index, [colors, numbers], ids): (
+        ViewIndex,
+        [pragma_renderer_core::pragma_rhi::BindGroupLayout; 2],
+        bool,
+    ),
+) -> GraphTexture {
+    let mut pass = graph.raster_pass(name);
+    let (layout, binding) = if ids { (numbers, 1) } else { (colors, 0) };
+    let group = pass.bind_group(layout, &[(binding, GraphBinding::Texture(picture))]);
+    let target = pass.write_color(target, load);
+    pass.record(move |ctx, rp| {
+        let view = ctx.data::<SpriteFrame>()?.view(index)?;
+        let pixels = if ids { view.pixel_ids } else { view.pixels };
+        let (Some(pixels), Some(empty)) = (pixels, view.empty) else {
+            return Ok(());
+        };
+        let (view_group, offset) = ctx.view_bind_group();
+        let [x, y, width, height] = pixels.scissor;
+        rp.set_scissor_rect(x, y, width, height);
+        let mut state = DrawState::new(ctx);
+        state.pipeline(rp, pixels.pipeline);
+        state.bind_group(rp, 0, view_group, &[offset]);
+        state.bind_group(rp, 1, ctx.bind_group(group)?, &[]);
+        state.bind_group(rp, 2, empty, &[]);
+        state.bind_group(rp, 3, ctx.draw_bind_group(), &[pixels.params]);
+        rp.draw(0..3, 0..1);
+        Ok(())
+    });
+    target
+}
+
+/// Draws the sprites of a view, or their object ids.
+fn record(
+    ctx: &PassContext<'_>,
+    rp: &mut RenderPass<'_>,
+    index: ViewIndex,
+    ids: bool,
+) -> Result<(), RenderError> {
+    let view = ctx.data::<SpriteFrame>()?.view(index)?;
+    let (Some(list), Some(records)) = (view.list, view.records) else {
+        // A background without sprites.
+        return Ok(());
+    };
+    if let Some([x, y, width, height]) = view.viewport.filter(|_| !ids) {
+        rp.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
+        rp.set_scissor_rect(x, y, width, height);
+    }
+    let (view_group, offset) = ctx.view_bind_group();
+    let mut state = DrawState::new(ctx);
+    state.bind_group(rp, 0, view_group, &[offset]);
+    state.bind_group(rp, 1, records, &[]);
+    state.vertex_buffer(rp, list, 0, None);
+    for draw in &view.draws {
+        let Some(pipeline) = (if ids { draw.ids } else { Some(draw.pipeline) }) else {
+            continue;
+        };
+        state.pipeline(rp, pipeline);
+        state.bind_group(rp, 2, draw.image, &[]);
+        state.bind_group(rp, 3, ctx.draw_bind_group(), &[draw.params]);
+        rp.draw(0..4, draw.first..draw.first.saturating_add(draw.count));
+    }
+    Ok(())
+}

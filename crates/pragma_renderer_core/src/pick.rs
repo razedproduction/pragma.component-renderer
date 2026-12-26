@@ -218,7 +218,30 @@ pub(crate) struct QueuedPick {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct InFlightTexel {
     pub(crate) pick: QueuedPick,
+    /// Its [`Part`] of a pick that asks several views.
+    pub(crate) part: Option<u32>,
     pub(crate) texel: u32,
+}
+
+/// A pick that asks several views: those over the scene and the one below them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Joined {
+    pub(crate) pick: QueuedPick,
+    /// Reads that are not back yet.
+    pub(crate) left: u32,
+    /// The answer of the uppermost view so far that has one, by its place from the top.
+    pub(crate) best: Option<(u32, NonZeroU64)>,
+    /// One of them could not start: all are asked again.
+    pub(crate) again: bool,
+}
+
+/// What became of one read of a pick.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PickRead {
+    /// What the view shows there.
+    Found(Option<NonZeroU64>),
+    /// It has to wait for a later frame.
+    Later,
 }
 
 /// Picks whose texels are being read back together.

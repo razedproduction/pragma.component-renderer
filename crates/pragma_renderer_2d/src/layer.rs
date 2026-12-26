@@ -1,0 +1,113 @@
+//! Layers: what is drawn over what, and into which picture (DECISIONS.md #148, #149).
+
+use pragma_renderer_core::RenderLayers;
+
+/// A layer of the 2D scene, by its number: higher ones are drawn over lower ones.
+///
+/// ```
+/// use pragma_renderer_2d::Layer;
+///
+/// const GROUND: Layer = Layer(-10);
+/// assert!(GROUND < Layer::default());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct Layer(pub i16);
+
+/// Into which picture a layer is drawn.
+///
+/// ```
+/// use pragma_renderer_2d::{LayerDesc, LayerSpace};
+///
+/// let hud = LayerDesc {
+///     space: LayerSpace::Overlay,
+///     ..LayerDesc::default()
+/// };
+/// assert_ne!(hud.space, LayerDesc::default().space);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum LayerSpace {
+    /// Part of the scene: drawn into the scene color of every view that sees the layer, those of 3D
+    /// cameras too, before exposure and tone curve. Not lit.
+    World {
+        /// Whether the opaque scene of a 3D view hides what is behind it.
+        depth_test: bool,
+    },
+    /// Over the finished picture, in display space, for 2D cameras only: a color of 1 is the white of
+    /// the display.
+    Overlay,
+}
+
+impl Default for LayerSpace {
+    /// World, with the depth test.
+    fn default() -> Self {
+        Self::World { depth_test: true }
+    }
+}
+
+/// How the sprites of a layer are ordered among themselves. What is equal is drawn in the order in
+/// which it was spawned.
+///
+/// ```
+/// use pragma_renderer_2d::{LayerDesc, SpriteOrder};
+///
+/// // Seen from above at an angle: who stands lower is in front.
+/// let people = LayerDesc {
+///     order: SpriteOrder::Y,
+///     ..LayerDesc::default()
+/// };
+/// # let _ = people;
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum SpriteOrder {
+    /// Lower [`z`](crate::SpriteTransform::z) first.
+    #[default]
+    Z,
+    /// Higher up in the world first, so that what stands farther down is in front: by the y of each
+    /// sprite's [`sort_point`](crate::Sprite::sort_point).
+    Y,
+}
+
+/// What a [`Layer`] is; set with [`set_layer`](crate::Scene2dCommands::set_layer). A layer that was
+/// never described has the default.
+///
+/// ```
+/// use pragma_renderer_2d::{LayerDesc, LayerSpace, SpriteOrder};
+///
+/// let characters = LayerDesc { order: SpriteOrder::Y, ..LayerDesc::default() };
+/// let hud = LayerDesc { space: LayerSpace::Overlay, ..LayerDesc::default() };
+/// assert_eq!(characters.space, LayerSpace::World { depth_test: true });
+/// # let _ = hud;
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayerDesc {
+    /// Into which picture.
+    pub space: LayerSpace,
+    /// The order within the layer.
+    pub order: SpriteOrder,
+    /// Only cameras that see one of these render layers draw it. All by default.
+    pub layers: RenderLayers,
+    /// What a color of 1 is in the scene, in nits, for a world layer: 1 by default, right for 2D
+    /// cameras. A 3D scene with an exposure for daylight needs thousands. A layer whose value is negative or
+    /// not finite is left out with a warning.
+    pub luminance: f32,
+}
+
+impl LayerDesc {
+    /// Whether its luminance is one.
+    pub(crate) fn has_light(&self) -> bool {
+        self.luminance >= 0.0 && self.luminance < f32::INFINITY
+    }
+}
+
+impl Default for LayerDesc {
+    fn default() -> Self {
+        Self {
+            space: LayerSpace::default(),
+            order: SpriteOrder::default(),
+            layers: RenderLayers::ALL,
+            luminance: 1.0,
+        }
+    }
+}

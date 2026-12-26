@@ -164,6 +164,11 @@ pub struct FrameCounters {
     pub ui_batches: u32,
     /// UI batches not drawn: an empty scissor rectangle on the surface, or no indices.
     pub ui_culled_batches: u32,
+    /// Sprites drawn, in all views (DECISIONS.md #151).
+    pub sprites: u32,
+    /// Sprites not drawn in a view that sees their layer: outside of it, or behind an opaque one that
+    /// fills it.
+    pub culled_sprites: u32,
     /// Bind groups set by passes that count them
     /// ([`PassContext::count_state`](crate::PassContext::count_state)): the built-in ones do.
     pub bind_groups: u32,

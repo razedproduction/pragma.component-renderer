@@ -1,16 +1,22 @@
-//! 2D rendering for the pragma renderer.
+//! 2D rendering for the pragma renderer: sprites, 2D cameras and the UI path.
 //!
-//! **Status: editor slice R2** (roadmap): the **UI path** (DECISIONS.md #35, #55) with its final
-//! API — [`UiRenderer`], a render feature that draws indexed, textured triangle lists with a
-//! scissor rectangle per batch after post-processing, at each surface's native resolution; fed by
-//! [`UiCommands`] with texture pages (glyph atlases, images; partial updates) and retained
-//! [`UiFrame`]s per surface layer. It is the format immediate-mode UI libraries emit, so a UI
-//! renderer (pragma.component-ui) is a thin adapter.
+//! **[`Scene2d`]** draws sprites, in views of [`Camera2d`]s and of 3D cameras. [`Scene2dCommands`]
+//! puts all of it into the commands of a frame: [`Sprite`]s that stay or are there for one frame,
+//! cameras with an optional pixel-perfect picture, and [`Layer`]s that lie in the world, in nits before
+//! the tone curve, or over the finished picture. [`SpriteAtlas`] names the parts of a texture.
+//! (DECISIONS.md #144 to #153)
 //!
-//! Planned (roadmap M4): sprites from textures and atlases, batching by texture and pipeline,
-//! sorting layers, 2D cameras, composition of 2D over or under a 3D scene, 9-slice sprites and
-//! MSDF text. Every part is a render feature of `pragma_renderer_core` (`docs/architecture.md`
-//! §7).
+//! **[`UiRenderer`]** draws indexed, textured triangle lists with a scissor rectangle for each batch
+//! after everything else, at the native resolution of each surface (DECISIONS.md #35, #55). It is fed
+//! by [`UiCommands`] with texture pages (glyph atlases, images; partial updates) and retained
+//! [`UiFrame`]s. Libraries for immediate-mode UI emit this format, so a UI renderer
+//! (pragma.component-ui) is a thin adapter.
+//!
+//! Each is a render feature of `pragma_renderer_core`; a program lists those that it needs. A game in
+//! 2D without `Scene3d` has no pipeline, buffer or pass of the 3D scene.
+//!
+//! Planned (roadmap M4b, M4c): tile maps, text, 9-slice sprites, shapes, and light in 2D
+//! (`docs/architecture.md` §7).
 //!
 //! ```
 //! // Built on the renderer core, whose version it shares (lockstep, DECISIONS.md #4).
@@ -21,7 +27,31 @@
 
 use pragma_renderer_core::ShaderPackage;
 
+#[cfg(test)]
+#[path = "../../pragma_renderer_core/tests/support/spirv.rs"]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+mod spirv;
+
+mod atlas;
+mod camera;
+mod layer;
+mod scene;
+mod sprite;
 mod ui;
+
+pub use atlas::SpriteAtlas;
+pub use camera::{Camera2d, Camera2dId, CameraSize, PixelFit, PixelPerfect};
+pub use layer::{Layer, LayerDesc, LayerSpace, SpriteOrder};
+pub use scene::{Scene2d, Scene2dCommands};
+pub use sprite::{
+    Sprite, SpriteBlend, SpriteError, SpriteFilter, SpriteId, SpriteTransform, TexelRect,
+    TextureAlpha, premultiply,
+};
 
 pub use ui::{
     UiBatch, UiCommand, UiCommands, UiError, UiFilter, UiFrame, UiRenderer, UiTexture,
@@ -31,7 +61,8 @@ pub use ui::{
 /// The shader modules of the 2D path.
 ///
 /// ```
-/// assert_eq!(pragma_renderer_2d::SHADERS.modules().collect::<Vec<_>>(), ["pragma::ui"]);
+/// let modules: Vec<_> = pragma_renderer_2d::SHADERS.modules().collect();
+/// assert_eq!(modules, ["pragma::pixels", "pragma::sprite", "pragma::ui"]);
 /// ```
 pub static SHADERS: ShaderPackage = include!("../shaders/package.rs");
 

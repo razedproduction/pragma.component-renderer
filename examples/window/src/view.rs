@@ -10,6 +10,7 @@ use pragma_renderer::core::{
     FrameReport, ProfileSink, RenderError, RenderResolution, RenderTarget, Renderer,
     RendererDescriptor, SkipReason, SurfaceDesc, SurfaceId, Tonemapping,
 };
+use pragma_renderer::d2::{PixelFit, Scene2d};
 use pragma_renderer::d3::{
     Camera, CameraId, Exposure, PbrTier, QualityMode, QualityStates, Scene3d, Scene3dCommands,
 };
@@ -19,13 +20,47 @@ use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{Adapter, RhiError, Surface};
 
+use crate::flat::{Flat, Textures};
 use crate::reference::{Place, Spawned};
+
+/// What the window shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// A 3D scene.
+    Place(Place),
+    /// Sprites alone.
+    Flat,
+    /// Sprites in and over the scene at noon.
+    Both,
+}
+
+impl Kind {
+    /// The 3D scene, if there is one.
+    fn place(self) -> Option<Place> {
+        match self {
+            Self::Place(place) => Some(place),
+            Self::Flat => None,
+            Self::Both => Some(Place::Noon),
+        }
+    }
+
+    /// For the title.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Place(place) => place.name(),
+            Self::Flat => "sprites",
+            Self::Both => "noon with sprites",
+        }
+    }
+}
 
 /// What the keys change.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
-    /// The scene. The 2D scene and the composition of M4 become further kinds.
-    pub place: Place,
+    /// The scene.
+    pub kind: Kind,
+    /// How the pixel art is brought to the window; smooth without it.
+    pub fit: Option<PixelFit>,
     /// The tone curve.
     pub curve: Tonemapping,
     /// In stops, on top of what a light meter shows in the scene.
@@ -115,6 +150,10 @@ pub struct View {
     look: Look,
     camera: CameraId,
     spawned: Option<Spawned>,
+    textures: Textures,
+    flat: Option<Flat>,
+    /// Seconds in which things moved.
+    time: f64,
     dynamic: DynamicResolution,
     presented: Option<Instant>,
     times: Times,
@@ -135,12 +174,12 @@ impl View {
     ) -> Result<Self, Box<dyn Error>> {
         let pool = ThreadPool::new(PoolConfig::default())?;
         let executor = Executor::new(&pool, AsyncConfig::default())?;
-        // M4: the 2D features go here, after the 3D scene.
         let mut renderer = Renderer::new(
             &adapter,
             &RendererDescriptor::default(),
             vec![
                 Box::new(Scene3d::new().with_executor(&executor)),
+                Box::new(Scene2d::new()?),
                 Box::new(Upscale::new()),
             ],
         )?;
@@ -150,6 +189,7 @@ impl View {
         let input = FrameInput::fixed(0, 1.0 / 60.0);
         let mut commands = renderer.commands();
         let camera = commands.spawn_camera(Camera::new(RenderTarget::Surface(surface)));
+        let textures = Textures::new(&mut commands)?;
         renderer.apply(commands)?;
         Ok(Self {
             report: FrameReport::clone(&renderer.render(&pool, &input)?),
@@ -163,6 +203,9 @@ impl View {
             look,
             camera,
             spawned: None,
+            textures,
+            flat: None,
+            time: 0.0,
             dynamic: DynamicResolution::new(DynamicResolutionSettings {
                 target,
                 ..DynamicResolutionSettings::default()
@@ -181,8 +224,16 @@ impl View {
 
     /// Shows something else from the next frame on.
     pub fn show(&mut self, look: Look) -> Result<(), Box<dyn Error>> {
-        if look.place != self.look.place {
+        if look.kind != self.look.kind {
             self.clear()?;
+        }
+        if let Some(flat) = &mut self.flat
+            && look.kind == Kind::Flat
+            && look.fit != self.look.fit
+        {
+            let mut commands = self.renderer.commands();
+            flat.fit(&mut commands, look.fit);
+            self.renderer.apply(commands)?;
         }
         self.look = look;
         Ok(())
@@ -192,6 +243,11 @@ impl View {
         if let Some(spawned) = self.spawned.take() {
             let mut commands = self.renderer.commands();
             spawned.remove(&mut commands);
+            self.renderer.apply(commands)?;
+        }
+        if let Some(flat) = self.flat.take() {
+            let mut commands = self.renderer.commands();
+            flat.remove(&mut commands);
             self.renderer.apply(commands)?;
         }
         Ok(())
@@ -227,6 +283,9 @@ impl View {
     /// Whether the last frame had the tier and samples that were asked for: their pipelines take a
     /// moment the first time.
     pub fn settled(&self) -> bool {
+        if self.look.kind == Kind::Flat {
+            return true;
+        }
         self.renderer
             .frame_data::<QualityStates>()
             .and_then(|states| states.drawn(self.camera))
@@ -235,6 +294,9 @@ impl View {
 
     /// The pixels of the 3D scene in the last frame.
     pub fn scene_size(&self) -> (u32, u32) {
+        if self.look.kind == Kind::Flat {
+            return self.size();
+        }
         self.renderer
             .frame_data::<QualityStates>()
             .and_then(|states| states.drawn(self.camera))
@@ -292,16 +354,42 @@ impl View {
 
     /// The scene and its camera.
     fn place(&mut self, delta: Duration) -> Result<(), Box<dyn Error>> {
-        let scene = self.look.place.scene();
         let mut commands = self.renderer.commands();
+        let target = RenderTarget::Surface(self.surface);
+        if self.moving {
+            self.time += delta.as_secs_f64();
+            self.swing = (self.swing + delta.as_secs_f32() * 0.5) % std::f32::consts::TAU;
+        }
+        let Some(scene) = self.look.kind.place().map(Place::scene) else {
+            let flat = match &mut self.flat {
+                Some(flat) => flat,
+                none => {
+                    commands.update_camera(
+                        self.camera,
+                        Camera {
+                            active: false,
+                            ..Camera::new(target)
+                        },
+                    );
+                    let field = Flat::field(&mut commands, target, self.textures, self.look.fit)?;
+                    none.insert(field)
+                }
+            };
+            flat.step(&mut commands, self.time);
+            self.renderer.apply(commands)?;
+            return Ok(());
+        };
         if self.spawned.is_none() {
             self.spawned = Some(scene.spawn(&mut commands)?);
         }
-        if self.moving {
-            self.swing = (self.swing + delta.as_secs_f32() * 0.5) % std::f32::consts::TAU;
-        }
         let turn = Quat::from_rotation_y(self.swing.sin() * 0.25);
-        let camera = scene.camera(RenderTarget::Surface(self.surface));
+        let camera = scene.camera(target);
+        if self.look.kind == Kind::Both && self.flat.is_none() {
+            // What the exposure of the scene shows as white.
+            let white = 1.2 * camera.exposure.ev100().exp2();
+            let signs = Flat::signs(&mut commands, target, self.textures, white)?;
+            self.flat = Some(signs);
+        }
         commands.update_camera(
             self.camera,
             Camera {

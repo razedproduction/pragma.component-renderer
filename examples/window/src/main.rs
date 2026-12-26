@@ -1,14 +1,17 @@
-//! A 3D scene in a window: the scenes of `docs/light-reference.md` with resize, minimize, a lost device,
-//! and tone curve, exposure, tier, samples and scale by key (DECISIONS.md #37, #141).
+//! 3D and 2D in a window: the scenes of `docs/light-reference.md`, a world of sprites, and both together,
+//! with resize, minimize, a lost device, and tone curve, exposure, tier, samples and scale by key
+//! (DECISIONS.md #37, #141, #154).
 //!
 //! ```text
 //! cd examples
 //! cargo run --release
 //! cargo run --release -- --frames 600    # without a hand: goes through everything, then exits
+//! cargo run --release -- --target-ms 3   # the dynamic scale aims at 3 ms, without vertical sync
 //! ```
 //!
 //! `README.md` beside the workspace has the keys.
 
+mod flat;
 #[path = "../../../crates/pragma_renderer/examples/support/models/mod.rs"]
 #[allow(missing_docs)]
 mod models;
@@ -16,6 +19,9 @@ mod models;
 #[allow(missing_docs, missing_debug_implementations)]
 mod reference;
 mod script;
+#[path = "../../../crates/pragma_renderer/examples/support/sprites.rs"]
+#[allow(missing_docs)]
+mod sprites;
 mod view;
 
 use std::error::Error;
@@ -24,11 +30,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{AntiAliasing, RenderResolution, SurfaceDesc, Tonemapping};
+use pragma_renderer::d2::PixelFit;
 use pragma_renderer::d3::PbrTier;
 use pragma_renderer::pragma_rhi::{Backends, Instance, InstanceDescriptor, PresentMode};
 use reference::Place;
 use script::{Script, Step};
-use view::{DYNAMIC, Look, Shown, View};
+use view::{DYNAMIC, Kind, Look, Shown, View};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
@@ -40,6 +47,9 @@ type Res<T> = Result<T, Box<dyn Error>>;
 
 const KEYS: &str = "\
 1 to 5  color chart, by a candle, in a room, in a street at night, at noon
+6       sprites: a world in pixel art
+7       sprites in and over the scene at noon
+P       pixel art: whole pixels with bars, whole pixels cut, smooth
 T       tone curve: AgX, ACES, Reinhard, none
 + -     exposure, half a stop (also up and down)
 Q       tier: Medium, Low
@@ -54,6 +64,8 @@ struct Options {
     /// Goes through all steps in about so many frames, then ends.
     frames: Option<u32>,
     vsync: bool,
+    /// What the dynamic scale aims at; the display's time when there is none.
+    target: Option<Duration>,
     size: PhysicalSize<u32>,
 }
 
@@ -61,6 +73,7 @@ fn options() -> Res<Options> {
     let mut options = Options {
         frames: None,
         vsync: true,
+        target: None,
         size: PhysicalSize::new(1280, 720),
     };
     let mut args = std::env::args().skip(1);
@@ -69,6 +82,15 @@ fn options() -> Res<Options> {
         match arg.as_str() {
             "--frames" => options.frames = Some(value()?.parse()?),
             "--no-vsync" => options.vsync = false,
+            "--target-ms" => {
+                let time: f64 = value()?.parse()?;
+                if !(time > 0.0 && time < 1000.0) {
+                    return Err("--target-ms needs a time over 0 and under 1000".into());
+                }
+                options.target = Some(Duration::from_secs_f64(time / 1000.0));
+                // With it every picture takes at least as long as the display does.
+                options.vsync = false;
+            }
             "--size" => {
                 let value = value()?;
                 let (width, height) = value.split_once('x').ok_or("--size needs WIDTHxHEIGHT")?;
@@ -128,14 +150,16 @@ impl App {
             },
         };
         let look = Look {
-            place: Place::Room,
+            kind: Kind::Place(Place::Room),
+            fit: Some(PixelFit::Letterbox),
             curve: Tonemapping::AgX,
             brighter: 0.0,
             tier: PbrTier::Medium,
             samples: AntiAliasing::Off,
             resolution: RenderResolution::Native,
         };
-        let target = Duration::from_secs_f64(1.0 / hertz);
+        let target = self.options.target;
+        let target = target.unwrap_or(Duration::from_secs_f64(1.0 / hertz));
         self.view = Some(View::new(adapter, surface, &desc, look, target)?);
         self.window = Some(window);
         self.last = Instant::now();
@@ -216,11 +240,20 @@ impl App {
         };
         let mut look = view.look();
         match key {
-            KeyCode::Digit1 => look.place = Place::Chart,
-            KeyCode::Digit2 => look.place = Place::Candle,
-            KeyCode::Digit3 => look.place = Place::Room,
-            KeyCode::Digit4 => look.place = Place::Street,
-            KeyCode::Digit5 => look.place = Place::Noon,
+            KeyCode::Digit1 => look.kind = Kind::Place(Place::Chart),
+            KeyCode::Digit2 => look.kind = Kind::Place(Place::Candle),
+            KeyCode::Digit3 => look.kind = Kind::Place(Place::Room),
+            KeyCode::Digit4 => look.kind = Kind::Place(Place::Street),
+            KeyCode::Digit5 => look.kind = Kind::Place(Place::Noon),
+            KeyCode::Digit6 => look.kind = Kind::Flat,
+            KeyCode::Digit7 => look.kind = Kind::Both,
+            KeyCode::KeyP => {
+                look.fit = match look.fit {
+                    Some(PixelFit::Letterbox) => Some(PixelFit::Cut),
+                    Some(_) => None,
+                    None => Some(PixelFit::Letterbox),
+                }
+            }
             KeyCode::KeyT => {
                 look.curve = match look.curve {
                     Tonemapping::AgX => Tonemapping::Aces,
@@ -289,7 +322,7 @@ fn title(view: &View, rate: f64, cpu: Duration) -> String {
     let (width, height) = view.scene_size();
     format!(
         "{} | {:?} {:+.1} | {:?}{} | samples {samples} | scale {scale} ({width}x{height}) | {rate:.0} fps, CPU at most {:.2} ms",
-        look.place.name(),
+        look.kind.name(),
         look.curve,
         look.brighter,
         look.tier,
@@ -350,7 +383,7 @@ fn run() -> Res<()> {
     events.set_control_flow(ControlFlow::Poll);
     let script = options
         .frames
-        .map(|frames| Script::new(frames, options.size.into()));
+        .map(|frames| Script::new(frames, options.size.into(), options.target));
     if script.is_none() {
         println!("{KEYS}");
     }

@@ -32,7 +32,7 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
             *variants.entry(root).or_insert(0) += 1;
         }
     }
-    assert_eq!(variants.len(), 14, "{variants:?}");
+    assert_eq!(variants.len(), 16, "{variants:?}");
     // What draws the scene has one with `discard`, for objects between two levels of detail (#95). The
     // lit shader has both again with lighting inputs, for scenes that ask for them (#98), and there is a
     // second one for materials with maps (#116). All of these have a cheaper form (#128).
