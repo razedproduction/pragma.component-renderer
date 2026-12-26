@@ -25,8 +25,11 @@
 //!   [`DebugView::ObjectIds`] shows it in false colors; [`SelectionOutline`] (feature
 //!   `"outline"`) outlines groups of objects set with [`OutlineCommands`].
 //!
-//! PBR tiers, shadows and the rest of M3–M5 replace the internals
-//! without changing this API (`docs/architecture.md` §6).
+//! - **Holes and transparency** ([`MaterialDesc::alpha`](pragma_renderer_core::MaterialDesc::alpha),
+//!   DECISIONS.md #169), and **shadows** of the sun, of point and of spot lights with a budget
+//!   ([`ShadowSettings`], DECISIONS.md #170, #171): off until a light asks for them.
+//!
+//! The rest of M5 replaces the internals without changing this API (`docs/architecture.md` §6).
 //!
 //! ```
 //! use pragma_renderer_3d::{Camera, DebugCommands, DebugLines, Grid, MeshInstance, Scene3d, Scene3dCommands};

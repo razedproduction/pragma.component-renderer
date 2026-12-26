@@ -260,8 +260,8 @@ Culling, lists, fades, picks, debug views and recovery stay with `Scene3d` and w
 - **Lights are data, all of them dynamic.** There is no baking: a light is spawned, moved,
   recolored or removed by a scene command at any frame, and lighting and shadows follow in that
   frame. A light has a color, an intensity in **physical units** (directional: lux; point and
-  spot: lumens; DECISIONS #22), a range, cone angles for spots, `shadows: bool` and an optional
-  shadow priority hint; everything else — which lights get shadows, at what resolution, how often
+  spot: lumens; DECISIONS #22), a range, cone angles for spots, and `shadows`: whether they cast some, and for lamps
+  how much that matters; everything else — which lights get shadows, at what resolution, how often
   they are redrawn — is the renderer's job (DECISIONS #21).
 - **Large worlds** (DECISIONS #29, #73): every positioned object — mesh instances, lights,
   decals, probes, cameras, effect emitters — has an `f64` position; an instance group has an
@@ -340,8 +340,8 @@ Culling, lists, fades, picks, debug views and recovery stay with `Scene3d` and w
    cluster, shadows, image-based ambient attenuated by SSAO, height fog; MSAA 4× with resolve when
    it is the anti-aliasing mode (it never combines with TAA, DECISIONS #49); output to the HDR
    `SceneColor` (`Rgba16Float`).
-5. **Sky / background**, then **transparent** pass (sorted, same lighting), then 2D world sprites
-   and post.
+5. **Sky / background**, then **transparent** pass (`BuildStage::Transparent`; the farthest first, same lighting, one sample;
+   DECISIONS #169), then 2D world sprites and post.
 
 Forward+ was chosen for the base because it works on weak GPUs, supports MSAA and
 transparency with the same shading, and scales to hundreds of lights; deferred and visibility
@@ -359,8 +359,11 @@ drawn together (DECISIONS #75).
 **Custom types** (M3d, DECISIONS #100, #101) are a Slang struct with one function, `shade`, and
 `Scene3d::add_material_type`. A material gets a type and eight rows of parameters with `set_material_shading`; the
 rows live in a slot of the resident objects. Pipelines are registered cold and compiled by `prewarm`; until they are
-there, the objects are drawn with the built-in shader. Two-sided is a property of the type. Alpha test,
-blending and moved vertices come with M5.
+there, the objects are drawn with the built-in shader. Two-sided is a property of the type. Moved vertices are not possible yet.
+
+**Alpha** (M5a, DECISIONS #169). `MaterialDesc::alpha` is `Opaque`, `Mask` or `Blend`, for the built-in material and all types. Masked objects are in every pass that opaque ones
+are in, with shaders of their own that discard; blended ones only in the transparent pass, which reads depth and has light, fog and
+shadows like the rest.
 
 **Maps** (M3f, DECISIONS #115 to #121). `MaterialDesc` has the textures of glTF 2.0: base color, normal, metallic
 and roughness (B and G), occlusion (R, for the ambient light only) and emission, each times its number, with one sampler for all of
@@ -420,47 +423,35 @@ samples is a **mode**, four in all. The default mode has registered pipelines. T
 only for what is drawn, on the threads of `Scene3d::with_executor`; until they are there the view is drawn in the nearest mode that is.
 `PbrSettings::prepare` has them made on a loading screen, `QualityStates` says how far they are.
 
-### 6.5 Shadows (M5)
+### 6.5 Shadows (M5a, DECISIONS #20, #21, #47, #170, #171)
 
-- **Directional** (DECISIONS #21): cascaded shadow maps, up to 4 cascades in a depth texture
-  array, stable cascade fitting with texel snapping. Near cascades are redrawn every frame; far
-  cascades may be staggered (every N frames) within the update budget.
-- **Spot and point** (DECISIONS #20): one depth **shadow atlas** shared by both. A spot light takes
-  one tile; a point light takes **six tiles**, one per cube face, each a 90° view (slightly wider,
-  a guard band, so PCF does not read across face borders); the shader picks the face from the
-  direction and samples its tile. Faces whose frustum holds no caster are not drawn.
-- **Filtering:** hardware PCF through comparison samplers; normal and slope-scaled depth bias per
-  light, with defaults that work in world units.
-- **Casters** are culled per shadow view (cascade, spot, cube face) with the same visibility code
-  as cameras, and sorted and batched the same way (depth-only pipelines).
-- **Static and dynamic casters** (DECISIONS #47): a view with both keeps a static cache — static
-  casters drawn into a cache atlas only when the light or a static caster changes; a redraw writes
-  the cached depth into the live tile with a depth-output pass (WebGPU cannot copy a sub-rectangle
-  of a depth texture) and draws only the moving casters on top. Spot and point tiles, and
-  cascades between re-fits.
+- **One atlas** for all lights: a square depth texture, 4096 by default, divided by a buddy allocator into square tiles from 128 texels up. The
+  passes that fill it belong to no view (`RenderFeature::build_frame`), so every camera and every split screen reads the same maps of the lamps.
+- **Sun:** up to four cascades for each camera with a perspective, one for a flat one. A cascade is a sphere around its part of the view: its size does not
+  change when the camera turns, and its place moves by whole texels. Shaders take the first cascade that has the point and blend over the last tenth of it.
+- **Spot and point lights:** a spot light has one tile up to about 57 degrees from its middle, a point light and a wider spot light six, one for each side of a
+  cube, each a few texels wider than 90 degrees so that the filter never reads across a border.
+- **Filter:** four bilinear comparisons for `Medium`, a tent over 3 by 3 texels; one for `Low`. The point is moved along its normal and a little
+  towards the light, by numbers of texels, so the same settings are right for all lights and all sizes. Reversed depth, `f32`.
+- **Casters** are culled for each tile by the same code and at the same time as those of the cameras, with levels of detail by their size in the tile, and drawn in the same
+  batches with a shader that has only positions; materials with holes also read their alpha. Transparent ones cast nothing. Sides without a caster have no tile.
+- **What it costs without shadows:** nothing. Lights ask for them (`shadows`, off by default). A view with shadows is drawn with variants of the shaders of their own
+  (`SHADOWS`), only for objects that receive them.
 
-#### Shadow budget, priorities and caching (DECISIONS #21)
+#### Budget and caches (DECISIONS #21, #47, #171)
 
-The game only says `shadows: true`; the renderer keeps the cost bounded:
+1. **Which lamps:** the 64 that give the most light at the place nearest to a camera, less for those that are small on the screen, times the number in `shadows`. One that has a shadow keeps it until
+   another gives 1.25 times as much. Shadows come and go over `ShadowSettings::fade`; a lamp that comes into view has its own at once.
+2. **How large:** by the size of the light on the screen, in powers of two. When not all have room, the lamps, not the cascades, get at most a half, a quarter and so on; larger again when a
+   quarter of the atlas would stay free. A tile that changes its size is drawn in its new place first.
+3. **When:** a tile is drawn when what it shows is another picture than the one that is there: another place of the light, another caster, a pose, a material. A list
+   that is the same is not looked at again.
+4. **How many:** `max_views_per_frame`, 16 by default. The order is the weight of the light times the frames that it waits, so none waits forever. What waits shows what it had,
+   together with the matrix that it was drawn with.
+5. **Still things** (`MeshInstance::is_static`): when a tile is drawn again and its still casters are the same as before, they go into a second texture, at the same place. From then on the tile begins as
+   a copy of it, and only what moves is drawn.
 
-1. **Candidates**: shadowed lights whose volume intersects a view.
-2. **Priority**: estimated contribution to the image — intensity over distance², projected size
-   on screen, the game's optional priority hint — with hysteresis so lights near the cut-off do
-   not flicker on and off.
-3. **Allocation**: the atlas (`ShadowSettings::atlas_size`) is divided by a quadtree; the top
-   lights get tiles, larger for higher priority (e.g. 1024 → 128 px), a point light six of one
-   size. Lights left without a tile render unshadowed, with their shadow strength faded over a few
-   frames instead of popping.
-4. **Caching**: a tile is redrawn only when its light moved or changed, a caster inside the
-   light's volume moved, appeared or disappeared (the scene's dirty bounds), or its resolution
-   changed. A torch in a static room is drawn once; with a moving character next to it, only the
-   character is redrawn over the static cache.
-5. **Update budget**: at most `ShadowSettings::max_shadow_views_per_frame` shadow views are
-   redrawn per frame; the rest keep last frame's map and are served by staleness and priority
-   next frame.
-
-The frame report lists shadowed lights, tiles redrawn, cache hits and lights starved of a tile, so
-the cost is visible without a profiler.
+`FrameCounters::shadows` has lights, tiles, those drawn, postponed and begun from the cache, draws and instances. `DebugView::Shadows` shows the cascades in colors, `DebugView::ShadowAtlas` the atlas.
 
 ### 6.6 Also in the 3D base
 

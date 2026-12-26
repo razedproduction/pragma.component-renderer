@@ -479,7 +479,9 @@ mod tests {
                 assert_eq!(has("TIER_LOW"), low, "{extra:?}");
                 assert_eq!(has("SHADOWS"), extra.lighting() == Lighting::Shadows);
                 assert_eq!(has("INPUTS"), extra.lighting() == Lighting::Inputs);
-                assert_eq!(has("ALPHA"), !matches!(extra, Extra::Shadowed { .. }));
+                // The view of shadows finds the holes in the depth.
+                let solid = matches!(extra, Extra::Shadowed { .. } | Extra::ShadowLight);
+                assert_eq!(has("ALPHA"), !solid);
                 let medium = extra.variant(mode.medium()).unwrap();
                 assert_eq!(medium_variant(variant), medium);
             }

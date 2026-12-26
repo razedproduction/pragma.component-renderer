@@ -110,11 +110,11 @@ more fields.
 | `pragma.shading` | 3d | `surface_color`, `shade_surface`, `far_light`, `has_sun`, `sun_light`, `ambient_light`, `ambient_radiance` |
 | `pragma.material` | 3d | `IMaterialShader`, `ShadingPoint`; with it all modules a material type needs |
 | `pragma.maps` | 3d | `type_texture_0`, `type_texture_1`; for roots with `MATERIAL_MAPS` as 1 |
-| `pragma.materials` | 3d | `load_material`, `MaterialParameters`, `material_parameters` |
+| `pragma.materials` | 3d | `load_material`, `material_alpha`, `alpha_cutoff`, `MaterialParameters`, `material_parameters` |
 | `pragma.vertices` | 3d | `pull_position` |
 | `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `ObjectBox`, `object_box`, `MeshLayout`, `mesh_layout`, `table_row`, `object_detail`, `faded_out`, `detail_level` |
 
-**Definitions** that these modules know: `INPUTS` for lighting inputs and `TIER_LOW` for the cheaper light of `PbrTier::Low`. What they give keeps
+**Definitions** that these modules know: `INPUTS` for lighting inputs, `SHADOWS` for views with shadows (and lighting inputs), and `TIER_LOW` for the cheaper light of `PbrTier::Low`. What they give keeps
 its meaning, so a shader is the same text with and without them.
 
 **What a pass writes into scene color goes through `sample_color`** if the pass can have four samples. `surface_color` and `display_color` do it. In a view
@@ -136,7 +136,7 @@ What each module binds, so that a shader of yours knows what is free:
 | Group | Bound by | Free for you |
 |---|---|---|
 | 0 | `pragma.view` | no |
-| 1 | `pragma.scene3d`; with `INPUTS`, `pragma.shading` | if you import neither |
+| 1 | `pragma.scene3d`; with `INPUTS` or `SHADOWS`, `pragma.shading` | if you import neither |
 | 2 | `pragma.materials` (0 to 2), `pragma.vertices` (3, 4), `pragma.maps` (5 to 10) | if you import neither |
 | 3 | `pragma.draw3d` | if you do not import it |
 
@@ -152,7 +152,7 @@ its own goes through them:
 ```hlsl
 import pragma.lights;
 
-LocalLights lights = lights_at(position, sv_position.xy);
+LocalLights lights = lights_at(surface, sv_position.xy);
 for (uint i = 0u; i < lights.count; ++i)
 {
     LocalLight light = local_light(lights, i);
@@ -160,7 +160,7 @@ for (uint i = 0u; i < lights.count; ++i)
 }
 ```
 
-`position` is camera-relative. `lights_at` finds the cluster of the pixel; a view that no light
+`surface` is from `lit_surface`, so that shadows know the normal; a camera-relative position alone works too. `lights_at` finds the cluster of the pixel; a view that no light
 reaches has a count of 0 (DECISIONS #87, #88).
 
 Positions come out camera-relative and normals in the world's orientation, whatever spatial frame an
