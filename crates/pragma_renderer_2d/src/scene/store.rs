@@ -126,7 +126,6 @@ pub(super) struct Store {
     gone_maps: Vec<MapState>,
     /// The tile maps among them.
     maps: Vec<u32>,
-    bytes: Vec<u8>,
     /// By cell index: how many sprites hold it.
     cells: Vec<u32>,
     /// By slot.
@@ -173,7 +172,6 @@ impl Store {
             gone: Vec::new(),
             gone_maps: Vec::new(),
             maps: Vec::new(),
-            bytes: Vec::new(),
             cells: Vec::new(),
             bounds: Vec::new(),
             places: Vec::new(),
@@ -194,7 +192,7 @@ impl Store {
 
     /// Room for a sprite.
     fn add(&mut self, drawable: Drawable, turn: u64) -> Result<u32, RenderError> {
-        let (sprite, kind) = Kind::of(drawable);
+        let (sprite, kind) = Kind::of(drawable)?;
         let (family, extra) = match kind {
             None => (Family::Sprite, 0),
             Some(kind) => (kind.family, self.add_extra(kind)?),
@@ -278,27 +276,6 @@ impl Store {
         }
     }
 
-    /// Nothing that was on the device is there any more, but for what comes back by itself.
-    pub(super) fn device_lost(&mut self) {
-        self.gone_maps.clear();
-        for map in &self.maps {
-            if let Some(Some(extra)) = self.extras.get_mut(*map as usize)
-                && let More::Map(map) = &mut extra.kind.more
-            {
-                map.lost();
-                extra.changed = true;
-            }
-        }
-        for extra in &mut self.gone {
-            if let More::Map(map) = &mut extra.kind.more {
-                map.lost();
-            }
-        }
-        if !self.maps.is_empty() {
-            self.touch_all(|entry| entry.family == Family::Tiles);
-        }
-    }
-
     /// What is drawn for a sprite that is another kind.
     pub(super) fn extra(&self, slot: u32) -> Option<&Extra> {
         let entry = self.entries.get(slot as usize)?.as_ref()?;
@@ -363,7 +340,7 @@ impl Store {
     }
 
     fn replace(&mut self, slot: u32, drawable: Drawable) -> Result<(), RenderError> {
-        let (sprite, kind) = Kind::of(drawable);
+        let (sprite, kind) = Kind::of(drawable)?;
         let Some(Some(entry)) = self.entries.get_mut(slot as usize) else {
             return Ok(());
         };
@@ -641,13 +618,13 @@ impl Store {
         Ok(())
     }
 
-    /// Shows the tiles of this time.
-    pub(super) fn animate(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+    /// Shows the tiles of this time and brings those that changed to the device.
+    pub(super) fn sync_maps(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         for map in &self.maps {
             if let Some(Some(extra)) = self.extras.get_mut(*map as usize)
                 && let More::Map(map) = &mut extra.kind.more
             {
-                map.animate(cx, &mut self.bytes)?;
+                map.sync(cx)?;
             }
         }
         Ok(())
@@ -756,7 +733,7 @@ impl Store {
             && let Some(Some(extra)) = self.extras.get_mut(entry.extra as usize)
         {
             if extra.changed {
-                extra.sync(cx, &mut self.details, &mut self.bytes, slot)?;
+                extra.sync(cx, &mut self.details, slot)?;
             }
             if std::mem::take(&mut extra.relist) {
                 self.revision = self.revision.wrapping_add(1);

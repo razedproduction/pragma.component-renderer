@@ -379,7 +379,7 @@ impl TileSet {
 /// // The lower left corner is at the place of the transform, and row 0 is at the top.
 /// assert_eq!(map.tile_at(DVec2::new(2.5, 0.5)), Some((2, 31)));
 /// let map = commands.spawn_sprite(map);
-/// // Later: one tile goes up, 2 bytes.
+/// // Later: 64 bytes go up, the tile and those next to it.
 /// commands.set_tiles(map, TileRegion::one(2, 31), vec![Tile::new(5).turned(1)]);
 /// # Ok::<(), pragma_renderer_2d::SpriteError>(())
 /// ```

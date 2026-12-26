@@ -185,6 +185,9 @@ pub enum UiTexture {
     /// A texture asset ([`SceneCommands::add_texture`](pragma_renderer_core::SceneCommands::add_texture)):
     /// white while pending, magenta when failed or removed.
     Asset(TextureId),
+    /// A texture asset whose first channel is coverage, as a page of [`UiTextureFormat::Coverage`]: a
+    /// glyph atlas that a [`Text`](crate::Text) in the scene draws from too.
+    AssetCoverage(TextureId),
 }
 
 /// The texel format of a UI texture page.

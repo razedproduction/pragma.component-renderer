@@ -47,7 +47,7 @@ impl Glyph {
 /// use pragma_renderer_2d::GlyphAtlas;
 ///
 /// // As an MSDF generator was told: the field covers 4 texels around the outline of a glyph.
-/// let atlas = GlyphAtlas::Distances { range: 4.0 };
+/// let atlas = GlyphAtlas::Distances { range: 4.0, alpha: false };
 /// assert_ne!(atlas, GlyphAtlas::Coverage);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,6 +61,9 @@ pub enum GlyphAtlas {
     Distances {
         /// The texels from the value 0 to the value 1; one half is the outline of the glyph.
         range: f32,
+        /// Whether alpha has the plain distance to the nearest edge (MTSDF), which shadows are then made
+        /// from: far from the edge the three have specks that a soft shadow shows.
+        alpha: bool,
     },
     /// Pictures: emoji.
     Color,
@@ -131,7 +134,7 @@ pub struct TextShadow {
 /// };
 /// let text = Text {
 ///     outline: Some(TextOutline { width: 0.03, color: LinearRgba::BLACK }),
-///     ..Text::new(atlas, GlyphAtlas::Distances { range: 4.0 }, (0..5).map(letter))
+///     ..Text::new(atlas, GlyphAtlas::Distances { range: 4.0, alpha: false }, (0..5).map(letter))
 /// };
 /// assert_eq!(text.glyphs.len(), 5);
 /// ```

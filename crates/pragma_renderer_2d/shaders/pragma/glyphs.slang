@@ -20,6 +20,8 @@ struct VertexOut
 
 static const uint ATLAS_COVERAGE = 0u;
 static const uint ATLAS_DISTANCES = 1u;
+/// With the plain distance in alpha.
+static const uint ATLAS_DISTANCES_ALPHA = 3u;
 
 /// `item.x`: the number of the glyph; `item.y`: the row of its cell, and in the upper two bits what is
 /// drawn: 0 the glyph, 1 its outline, 2 its shadow.
@@ -87,10 +89,14 @@ float4 glyph(VertexOut i)
     bool shadow = (i.flags_object_atlas.z >> 8u) == 2u;
     float2 dx = ddx(i.texel);
     float2 dy = ddy(i.texel);
-    if (atlas == ATLAS_DISTANCES)
+    if (atlas == ATLAS_DISTANCES || atlas == ATLAS_DISTANCES_ALPHA)
     {
-        float3 t = image.SampleLevel(image_sampler, inside(i.texel, i.rect, 0.0) * i.shared.xy, 0.0).rgb;
-        float distance = (max(min(t.r, t.g), min(max(t.r, t.g), t.b)) - 0.5) * i.edge.x + i.edge.y;
+        float4 t = image.SampleLevel(image_sampler, inside(i.texel, i.rect, 0.0) * i.shared.xy, 0.0);
+        // The three keep corners sharp, but far from the edge they have specks, which a soft shadow shows.
+        float middle = shadow && atlas == ATLAS_DISTANCES_ALPHA
+            ? t.a
+            : max(min(t.r, t.g), min(max(t.r, t.g), t.b));
+        float distance = (middle - 0.5) * i.edge.x + i.edge.y;
         // Texels for a pixel. When it is more than the range, the edges get softer than a pixel: they
         // would lose whole strokes otherwise.
         float pixel = clamp(sqrt(0.5 * (dot(dx, dx) + dot(dy, dy))), 1e-6, i.edge.x);

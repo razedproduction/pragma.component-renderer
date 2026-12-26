@@ -132,14 +132,14 @@ fn nothing(sprite: Sprite) -> Sprite {
 
 impl Kind {
     /// The sprite of a drawable, and the rest.
-    pub(super) fn of(drawable: Drawable) -> (Sprite, Option<Self>) {
+    pub(super) fn of(drawable: Drawable) -> Result<(Sprite, Option<Self>), RenderError> {
         let (sprite, kind) = match drawable {
-            Drawable::Sprite(sprite) => return (sprite, None),
+            Drawable::Sprite(sprite) => return Ok((sprite, None)),
             Drawable::NineSlice(slice) => slices(&slice),
             Drawable::Text(text) => glyphs(&text),
             Drawable::Shape(shape) => shapes(&shape),
             Drawable::TileMap(map) => {
-                let (sprite, style, map) = MapState::of(map);
+                let (sprite, style, map) = MapState::of(map)?;
                 let wrong = style[2] == 0;
                 let kind = Self {
                     family: Family::Tiles,
@@ -151,7 +151,7 @@ impl Kind {
                 (Sprite { blend, ..sprite }, kind)
             }
         };
-        (sprite, Some(kind))
+        Ok((sprite, Some(kind)))
     }
 
     const fn plain(family: Family, style: [u32; WORDS], error: Option<&'static str>) -> Self {
@@ -216,10 +216,14 @@ fn slices(slice: &NineSlice) -> (Sprite, Kind) {
 fn glyphs(text: &Text) -> (Sprite, Kind) {
     let (atlas, range) = match text.atlas {
         GlyphAtlas::Coverage => (0, 0.0),
-        GlyphAtlas::Distances { range } => (1, range),
+        GlyphAtlas::Distances {
+            range,
+            alpha: false,
+        } => (1, range),
+        GlyphAtlas::Distances { range, alpha: true } => (3, range),
         GlyphAtlas::Color => (2, 0.0),
     };
-    let distances = atlas == 1;
+    let distances = matches!(atlas, 1 | 3);
     let outline = text
         .outline
         .filter(|line| distances && line.width != 0.0 && line.color.a > 0.0);
@@ -535,7 +539,6 @@ impl Extra {
         &mut self,
         cx: &mut PrepareContext<'_>,
         details: &mut ResidentBuffer,
-        scratch: &mut Vec<u8>,
         sprite: u32,
     ) -> Result<(), RenderError> {
         if let Some(error) = self.kind.error {
@@ -549,7 +552,7 @@ impl Extra {
         }
         match &mut self.kind.more {
             More::Nothing | More::Glyphs(_) => self.write_glyphs(details, &limits, sprite)?,
-            More::Map(map) => map.sync(cx, scratch)?,
+            More::Map(map) => map.fill(cx)?,
         }
         self.changed = false;
         Ok(())

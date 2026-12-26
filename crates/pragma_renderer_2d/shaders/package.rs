@@ -17,7 +17,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0x2321_2ee5_d139_f17b),
-                ("pragma::glyphs", 0xd26d_36d8_6a52_9614),
+                ("pragma::glyphs", 0xa2f3_8926_ea3f_558f),
                 ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
             include_bytes!("compiled/pragma.glyphs.spv"),
@@ -70,7 +70,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0x2321_2ee5_d139_f17b),
-                ("pragma::tiles", 0x7262_cd2b_2077_f137),
+                ("pragma::tiles", 0xc6ea_6493_f14a_1aa8),
                 ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
             include_bytes!("compiled/pragma.tiles.spv"),

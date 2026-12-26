@@ -59,6 +59,10 @@
 //! - `sprites1k`, `sprites10k`, `sprites100k`: as many sprites that stay, all in view.
 //! - `moving1k`, `moving10k`, `moving100k`: the same, all of them move in every frame.
 //! - `instant10k`: 10,000 sprites that the program gives anew in every frame, unchanged.
+//! - `tilemap`: two maps of 4096 by 4096 tiles over each other, 120 by 67 tiles in view; `scrolling`: the
+//!   camera moves over them; `digging`: and 100 tiles change in every frame.
+//! - `text8k`, `outlined8k`: 7,680 glyphs of distances in 192 texts, without and with an outline.
+//! - `shapes1k`, `shapes10k`: as many shapes of every form with a border.
 //! - `start`: from an adapter to the first picture, in time and memory, with sprites and UI alone and with
 //!   everything.
 //!
@@ -84,6 +88,8 @@ mod adapter;
 mod budget;
 #[path = "support/flats.rs"]
 mod flats;
+#[path = "support/kinds.rs"]
+mod kinds;
 #[path = "support/lamps.rs"]
 mod lamps;
 #[path = "support/models/mod.rs"]
@@ -107,7 +113,7 @@ use std::process::ExitCode;
 
 use adapter::Choice;
 use budget::Budget;
-use flats::FLATS;
+use flats::{FLATS, MIXES};
 use lamps::NIGHTS;
 use pragma_renderer::core::{
     AntiAliasing, FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
@@ -599,6 +605,7 @@ fn run() -> Res<()> {
         && WORLDS.iter().all(|world| world.name != name)
         && NIGHTS.iter().all(|night| night.name != name)
         && FLATS.iter().all(|flat| flat.name != name)
+        && MIXES.iter().all(|mix| mix.name != name)
     {
         return Err(format!("unknown scene `{name}`").into());
     }
@@ -650,6 +657,9 @@ fn run() -> Res<()> {
     let all = scene.as_deref() == Some("flats");
     for flat in FLATS.iter().filter(|flat| all || wanted(flat.name)) {
         flat.measure(&setup)?;
+    }
+    for mix in MIXES.iter().filter(|mix| all || wanted(mix.name)) {
+        mix.measure(&setup)?;
     }
     Ok(())
 }

@@ -110,7 +110,7 @@ enum Image {
 
 #[derive(Debug)]
 struct Group {
-    revision: (u64, TextureView, Option<[TextureView; 2]>),
+    revision: (u64, TextureView, Option<[Buffer; 2]>),
     group: BindGroup,
     used: bool,
 }
@@ -169,14 +169,13 @@ impl Pipelines {
             "sprite image (group 2)",
             &[texture_entry(0, float), sampled],
         )?;
+        let in_pixels = |binding| BindGroupLayoutEntry {
+            visibility: ShaderStages::FRAGMENT,
+            ..buffer(binding)
+        };
         let tiles_layout = group_layout(
             "tile map (group 2)",
-            &[
-                texture_entry(0, float),
-                sampled,
-                texture_entry(2, float),
-                texture_entry(3, float),
-            ],
+            &[texture_entry(0, float), sampled, in_pixels(2), in_pixels(3)],
         )?;
         let picture_layouts = [
             group_layout("sprite picture (group 1)", &[texture_entry(0, float)])?,
@@ -558,10 +557,10 @@ impl Pipelines {
             *cx.assets().texture_or_fallback(texture)
         };
         let (key, map) = if look.family == Family::Tiles {
-            let Some(views) = store.map(look.map).and_then(|map| map.views()) else {
+            let Some(buffers) = store.map(look.map).and_then(|map| map.buffers()) else {
                 return Ok(None);
             };
-            (Image::Map(look.map, texture, own), Some(views))
+            (Image::Map(look.map, texture, own), Some(buffers))
         } else if own {
             (Image::Missing, None)
         } else {
@@ -595,9 +594,13 @@ impl Pipelines {
             )?,
             Some([tiles, shown]) => {
                 let [picture, sampler] = image;
-                let entry = |binding, view| BindGroupEntry {
+                let entry = |binding, buffer| BindGroupEntry {
                     binding,
-                    resource: BindingResource::TextureView(view),
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer,
+                        offset: 0,
+                        size: None,
+                    }),
                 };
                 cx.device().create_bind_group(
                     self.tiles_layout,

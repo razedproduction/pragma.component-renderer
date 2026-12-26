@@ -599,7 +599,7 @@ impl Scene2d {
         frame: &mut SpriteFrame,
     ) -> Result<(), RenderError> {
         self.store.update(cx)?;
-        self.store.animate(cx)?;
+        self.store.sync_maps(cx)?;
         let spans = self.store.spans.iter();
         let dark = spans.filter(|span| !self.store.layer(span.layer).has_light());
         let dark = u32::try_from(dark.count()).unwrap_or(u32::MAX);
@@ -708,7 +708,6 @@ impl RenderFeature for Scene2d {
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
         // After a lost device everything here is new; the sprites and the lists go up again by
         // themselves.
-        self.store.device_lost();
         self.pipelines = Some(Pipelines::new(cx)?);
         Ok(())
     }

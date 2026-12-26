@@ -14,12 +14,15 @@ use pragma_math::{DVec2, Vec2};
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::PoolConfig;
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
 use pragma_renderer_core::{
-    FrameInput, FrameReport, RenderLayers, RenderTarget, Renderer, RendererDescriptor,
-    SpatialFrame, SpatialFrameId, SurfaceDesc, TextureId,
+    FrameInput, FrameReport, ImageData, ImageFormat, RenderLayers, RenderTarget, Renderer,
+    RendererDescriptor, SpatialFrame, SpatialFrameId, SurfaceDesc, TextureId,
 };
 
 use super::*;
-use crate::{CameraSize, SpriteBlend, SpriteOrder};
+use crate::{
+    CameraSize, Glyph, GlyphAtlas, Shape, ShapeForm, SpriteBlend, SpriteOrder, TexelRect, Text,
+    TileMap, TileSet, Tiles,
+};
 
 /// The feature in the renderer, with a hand of the test's on it.
 struct Shared(Arc<Mutex<Scene2d>>);
@@ -689,4 +692,71 @@ fn still_sprites_cost_nothing() {
         (report.counters.sprites, report.counters.culled_sprites),
         (5000, 1)
     );
+}
+
+/// Whatever becomes of texts, shapes and maps, their memory comes back.
+#[test]
+fn kinds_give_back_what_they_had() {
+    let mut stage = Stage::new(2);
+    let target = stage.target;
+    let glyphs = |count: u8| {
+        let glyph = |i| {
+            let at = Vec2::new(f32::from(i), 0.0);
+            Glyph::new(at, Vec2::ONE, TexelRect::new(0, 0, 8, 8))
+        };
+        (0..count).map(glyph)
+    };
+    let mut ids = Vec::new();
+    let mut texture = None;
+    let circle = Shape::new(ShapeForm::Circle { radius: 1.0 });
+    stage.frame(|c| {
+        let _ = c.spawn_camera_2d(Camera2d::new(target));
+        let image = ImageData::new(ImageFormat::Rgba8Unorm, 8, 8, vec![255; 256]).unwrap();
+        let image = c.add_texture(image);
+        texture = Some(image);
+        for i in 0..40u8 {
+            let tiles = Tiles::new(4, 4, vec![Tile::new(0); 16]).unwrap();
+            ids.push(match i % 3 {
+                0 => c.spawn_sprite(Text::new(image, GlyphAtlas::Coverage, glyphs(i))),
+                1 => c.spawn_sprite(circle),
+                _ => c.spawn_sprite(TileMap::new(
+                    image,
+                    TileSet::new((8, 8), 1),
+                    tiles,
+                    Vec2::ONE,
+                )),
+            });
+        }
+        c.draw_sprite(circle);
+    });
+    let used = |stage: &Stage| stage.scene.lock().unwrap().store.details.len();
+    // One slot and one for two glyphs each; the first text is empty and not there.
+    let texts = (3..40)
+        .step_by(3)
+        .map(|i: usize| 1 + i.div_ceil(2))
+        .sum::<usize>();
+    assert_eq!(used(&stage), texts + 27);
+    // All of them another kind, one of them a longer text.
+    stage.frame(|c| {
+        for (i, id) in ids.iter().enumerate() {
+            match i % 3 {
+                0 => c.update_sprite(*id, circle),
+                1 => c.update_sprite(*id, Sprite::default()),
+                _ => {
+                    let atlas = GlyphAtlas::Coverage;
+                    c.update_sprite(*id, Text::new(texture.unwrap(), atlas, glyphs(3)));
+                }
+            }
+        }
+    });
+    // What is gone gives its memory back in the frame after.
+    stage.frame(|_| {});
+    assert_eq!(used(&stage), 14 + 13 * 3);
+    stage.frame(|c| {
+        for id in &ids {
+            c.despawn_sprite(*id);
+        }
+    });
+    stage.frame(|_| {});
+    assert_eq!(used(&stage), 0);
 }
