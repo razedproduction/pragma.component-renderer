@@ -22,27 +22,28 @@ use crate::assets::{ApplyStats, AssetCommand};
 use crate::capture::Fnv;
 use crate::commands::Queues;
 use crate::feature::TargetInfo;
+use crate::finish::{Targets, create_targets, is_upscaled};
 use crate::frame::{Scope, Sink};
 use crate::gpu::RingSlot;
 use crate::graph::{
-    ColorLoad, DepthLoad, GraphBinding, ImportedTexture, Origin, PassContext, PassKind, Recorder,
-    RenderGraph, Res, RingBindings, TextureDesc, pass_label,
+    ColorLoad, DepthLoad, GraphBinding, ImportedTexture, Origin, Part, PassContext, PassKind,
+    Recorder, RenderGraph, Res, RingBindings, TextureDesc, Uniform, pass_label,
 };
 use crate::pick::{InFlightPicks, InFlightTexel, ObjectTable, QueuedPick};
 use crate::spatial::{CELL_BYTES, Spatial, SpatialCommand, ViewCells};
 use crate::view::view_uniform;
 use crate::{
-    Assets, BindLayouts, Criticality, ExtractContext, FrameInput, FrameOutcome, FrameReport,
-    FrameTable, IdSpace, IdTable, InitContext, OBJECT_ID_FORMAT, Output, OverlayTarget,
-    PickRequest, PickResult, PrepareContext, RENDER_TEXTURE_FORMAT, RenderError, RenderFeature,
+    Assets, BindLayouts, BuildStage, Criticality, ExtractContext, FrameInput, FrameOutcome,
+    FrameReport, FrameTable, IdSpace, IdTable, InitContext, Output, OverlayTarget, PickRequest,
+    PickResult, PrepareContext, RENDER_TEXTURE_FORMAT, RenderError, RenderFeature,
     RenderGraphBuilder, RenderTarget, RenderWarning, Ring, RingUse, SceneColor, SceneCommands,
-    SceneDepth, SceneObjectIds, ShaderLibrary, SkipReason, SurfaceId, SurfaceOutcome, TextureId,
-    Tonemapping, ViewDesc, ViewIndex,
+    SceneObjectIds, ShaderLibrary, SkipReason, SurfaceId, SurfaceOutcome, TextureId, Tonemapping,
+    ViewDesc, ViewIndex,
 };
 
 /// The format of the HDR scene color ([`SceneColor`]).
 pub const SCENE_COLOR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
-/// The format of the scene depth ([`SceneDepth`]): reversed-Z, cleared to 0 (DECISIONS.md #29).
+/// The format of the scene depth ([`SceneDepth`](crate::SceneDepth)): reversed-Z, cleared to 0 (DECISIONS.md #29).
 pub const SCENE_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 /// The format of an offscreen surface ([`Renderer::add_offscreen_surface`]): 8-bit sRGB RGBA, as a
 /// window's swapchain usually is.
@@ -392,7 +393,8 @@ pub struct Renderer {
     ring: Ring,
     table: FrameTable,
     views: Vec<ViewDesc>,
-    view_offsets: Vec<u32>,
+    /// The uniform of each view, and that of its scene: the same unless that has another resolution.
+    view_offsets: Vec<[u32; 3]>,
     targets: Vec<TargetInfo>,
     surfaces: IdTable<SurfaceId, SurfaceEntry>,
     settings: crate::RenderSettings,
@@ -406,6 +408,7 @@ pub struct Renderer {
     pooled_buffers: Vec<PooledBuffer>,
     bind_groups: Vec<CachedGroup>,
     output: OutputPipelines,
+    finish: crate::finish::Finish,
     /// One per frame in flight, by `FrameInfo::slot`.
     ring_slots: Vec<RingSlot>,
     assets: Assets,
@@ -668,6 +671,9 @@ impl Renderer {
     /// # Errors
     /// Any feature can reject the update. The previous settings remain active.
     pub fn apply_settings(&mut self, settings: crate::RenderSettings) -> Result<(), RenderError> {
+        if let Some(resolution) = settings.get::<crate::RenderResolution>() {
+            resolution.validate()?;
+        }
         for slot in &self.features {
             guarded(|| slot.feature.validate_settings(&settings))?;
         }
@@ -816,6 +822,7 @@ impl Renderer {
             pooled_buffers: Vec::new(),
             bind_groups: Vec::new(),
             output,
+            finish: Default::default(),
             ring_slots,
             assets,
             layouts,
@@ -1758,6 +1765,10 @@ impl Renderer {
             capture.str("decisions");
             capture.u64(bits);
         }
+        if let Some(scale) = input.resolution_scale() {
+            capture.str("resolution");
+            capture.u32(scale.steps().into());
+        }
         self.pipelines.poll(
             &mut self.device,
             &mut self.shaders,
@@ -2196,9 +2207,22 @@ impl Renderer {
                     0
                 }
             };
-            let bytes = view_uniform(view, input, table);
-            let alloc = self.ring.write(&bytes, RingUse::Uniform)?;
-            self.view_offsets.push(alloc.offset);
+            let single = view.with_samples(1);
+            let bytes = view_uniform(&single, input, table);
+            let own = self.ring.write(&bytes, RingUse::Uniform)?.offset;
+            let scene = if view.scaled() {
+                let bytes = view_uniform(&single.internal(), input, table);
+                self.ring.write(&bytes, RingUse::Uniform)?.offset
+            } else {
+                own
+            };
+            let samples = if view.samples() > 1 {
+                let bytes = view_uniform(&view.internal(), input, table);
+                self.ring.write(&bytes, RingUse::Uniform)?.offset
+            } else {
+                scene
+            };
+            self.view_offsets.push([own, scene, samples]);
         }
         if let Some((count, error)) = dropped {
             report.warn(RenderWarning::ContentSkipped {
@@ -2297,6 +2321,8 @@ impl Renderer {
                     capture,
                     feature: slot.name,
                     asks: &mut self.asks,
+                    finish: &mut self.finish,
+                    any_module: self.output.module,
                 };
                 let _feature = Scope::new(&self.sink, slot.name);
                 let feature = &mut slot.feature;
@@ -2556,49 +2582,18 @@ impl Renderer {
                 graph.begin_view(Some(view.index()));
                 graph.set_feature(None);
                 let (width, height) = view.extent();
-                let color = graph.create_texture(
-                    "scene color",
-                    TextureDesc::new(width, height, SCENE_COLOR_FORMAT),
-                );
-                let depth = graph.create_texture(
-                    "scene depth",
-                    TextureDesc::new(width, height, SCENE_DEPTH_FORMAT),
-                );
-                graph.set_slot::<SceneColor>(color);
-                graph.set_slot::<SceneDepth>(depth);
-                graph.set_slot::<Output>(current);
                 let picked = plan.view_has_picks(view.index());
-                if view.object_ids() || picked {
-                    let ids = graph.create_texture(
-                        "object ids",
-                        TextureDesc::new(width, height, OBJECT_ID_FORMAT),
-                    );
-                    graph.set_slot::<SceneObjectIds>(ids);
-                }
+                let builder = ViewBuilder {
+                    features: &self.features,
+                    sink: &self.sink,
+                    finish: &self.finish,
+                    view,
+                    ids: view.object_ids() || picked,
+                };
                 let before = current;
-                let stages = crate::BuildStage::ALL.map(Some).into_iter().chain([None]);
-                for stage in stages {
-                    for (index, slot) in self.features.iter().enumerate() {
-                        if slot.quarantine.is_some() {
-                            continue;
-                        }
-                        graph.set_feature(Some(index));
-                        let _feature = Scope::new(&self.sink, slot.name);
-                        let feature = &slot.feature;
-                        let built = guarded(|| match stage {
-                            Some(stage) => feature.build_stage(stage, &mut graph, view),
-                            None => feature.build(&mut graph, view),
-                        });
-                        if let Err(error) = built {
-                            return Ok(Err(FeatureFailure {
-                                feature: index,
-                                pass: None,
-                                error,
-                            }));
-                        }
-                    }
+                if let Err(failure) = builder.build(&mut graph, current) {
+                    return Ok(Err(failure));
                 }
-                graph.set_feature(None);
                 current = graph.slot::<Output>()?;
                 let scene = graph.slot::<SceneColor>()?;
                 // The scene was drawn and no feature (post-processing) resolved it: the
@@ -2927,6 +2922,7 @@ impl Renderer {
                 height: desc.height,
                 depth_or_array_layers: 1,
             },
+            sample_count: desc.samples,
             format: desc.format,
             usage: if usage.intersects(viewable) {
                 usage
@@ -3265,10 +3261,23 @@ fn record_pass(
                 };
                 colors.push(Some(RenderPassColorAttachment {
                     view,
-                    resolve_target: None,
+                    resolve_target: match target.resolve {
+                        Some(to) => Some(
+                            textures
+                                .get(to as usize)
+                                .copied()
+                                .flatten()
+                                .ok_or_else(missing)?,
+                        ),
+                        None => None,
+                    },
                     ops: Operations {
                         load,
-                        store: StoreOp::Store,
+                        store: if target.resolve.is_some() {
+                            StoreOp::Discard
+                        } else {
+                            StoreOp::Store
+                        },
                     },
                 }));
             }
@@ -3298,6 +3307,18 @@ fn record_pass(
                 color_attachments: &colors,
                 depth_stencil_attachment: depth,
             });
+            // The scene uses a part of its targets: the same part of whatever this pass draws to.
+            if !pass.part.whole
+                && let Some(view) = ctx.view
+            {
+                let part = |size: u32, used: u32, all: u32| {
+                    let part = f64::from(size) * f64::from(used) / f64::from(all.max(1));
+                    pragma_math::scalar::ceil(part as f32)
+                };
+                let ((w, h), (all_w, all_h)) = (view.scene_size(), view.extent());
+                let (w, h) = (part(pass.extent.0, w, all_w), part(pass.extent.1, h, all_h));
+                render_pass.set_viewport(0.0, 0.0, w, h, 0.0, 1.0);
+            }
             match recorder {
                 Recorder::Raster(record) => record(ctx, &mut render_pass),
                 _ => Ok(()),
@@ -3426,11 +3447,155 @@ impl Compiled {
     }
 }
 
+/// Builds the passes of one view, but not those that show it.
+struct ViewBuilder<'a> {
+    features: &'a [FeatureSlot],
+    sink: &'a Sink,
+    finish: &'a crate::finish::Finish,
+    view: &'a ViewDesc,
+    /// Whether it has object ids.
+    ids: bool,
+}
+
+impl ViewBuilder<'_> {
+    /// Calls the features for `stage`, or for `build`: all, or those that do or do not draw into several
+    /// samples.
+    fn call(
+        &self,
+        graph: &mut RenderGraphBuilder,
+        stage: Option<BuildStage>,
+        view: &ViewDesc,
+        multisampled: Option<bool>,
+    ) -> Result<(), FeatureFailure> {
+        for (index, slot) in self.features.iter().enumerate() {
+            let feature = &slot.feature;
+            if slot.quarantine.is_some()
+                || multisampled.is_some_and(|which| feature.multisampled() != which)
+            {
+                continue;
+            }
+            graph.set_feature(Some(index));
+            let _feature = Scope::new(self.sink, slot.name);
+            let built = guarded(|| match stage {
+                Some(stage) => feature.build_stage(stage, graph, view),
+                None => feature.build(graph, view),
+            });
+            if let Err(error) = built {
+                return Err(FeatureFailure {
+                    feature: index,
+                    pass: None,
+                    error,
+                });
+            }
+        }
+        graph.set_feature(None);
+        Ok(())
+    }
+
+    fn build(
+        &self,
+        graph: &mut RenderGraphBuilder,
+        output: crate::GraphTexture,
+    ) -> Result<(), FeatureFailure> {
+        const NAMES: [&str; 3] = ["scene color", "scene depth", "object ids"];
+        let view = self.view;
+        let scene = view.internal();
+        let scaled = view.scaled();
+        let part = Part {
+            uniform: if scaled {
+                Uniform::Scene
+            } else {
+                Uniform::View
+            },
+            scene: scaled,
+            whole: !(scaled && view.partial()),
+        };
+        graph.set_part(part);
+        graph.set_slot::<Output>(output);
+        match self.finish.resolve_passes().filter(|_| view.samples() > 1) {
+            Some(resolve) => self.multisampled(graph, &scene, &resolve, NAMES, part)?,
+            None => {
+                create_targets(graph, NAMES, scene.extent(), 1, self.ids);
+                for stage in BuildStage::SCENE {
+                    self.call(graph, Some(stage), &scene, None)?;
+                }
+            }
+        }
+        if let Some(rescale) = self.finish.rescale_passes().filter(|_| scaled) {
+            graph.set_part(Part {
+                uniform: Uniform::Scene,
+                ..Part::VIEW
+            });
+            let scene = Targets::of(graph).color;
+            self.call(graph, Some(BuildStage::Upscale), view, None)?;
+            let from = Targets::of(graph);
+            let ready = is_upscaled(graph, view, scene);
+            create_targets(
+                graph,
+                ["view color", "view depth", "view object ids"],
+                view.extent(),
+                1,
+                self.ids,
+            );
+            if ready && let Some(color) = from.color {
+                graph.set_slot::<SceneColor>(color);
+            } else {
+                rescale.color(graph, "scale color", &from);
+            }
+            rescale.depth(graph, "scale depth", &from);
+            rescale.ids(graph, "scale object ids", &from);
+        }
+        graph.set_part(Part::VIEW);
+        self.call(graph, None, view, None)
+    }
+
+    /// The scene with several samples (DECISIONS.md #130, #133).
+    fn multisampled(
+        &self,
+        graph: &mut RenderGraphBuilder,
+        scene: &ViewDesc,
+        resolve: &crate::finish::Passes<1>,
+        names: [&'static str; 3],
+        part: Part,
+    ) -> Result<(), FeatureFailure> {
+        let size = scene.extent();
+        // Depth with one sample, of everything: for `BuildStage::Lighting`, for who cannot draw into the
+        // samples, and for all that comes after the scene. Culled when none of them is there.
+        let single = scene.with_samples(1);
+        create_targets(graph, names, size, 1, self.ids);
+        graph.set_needed(Some(std::any::TypeId::of::<crate::SceneDepth>()));
+        let depth = self.call(graph, Some(BuildStage::Depth), &single, None);
+        graph.set_needed(None);
+        depth?;
+        self.call(graph, Some(BuildStage::Lighting), &single, None)?;
+        let one = Targets::of(graph);
+        create_targets(
+            graph,
+            ["samples color", "samples depth", "samples object ids"],
+            size,
+            scene.samples(),
+            self.ids,
+        );
+        let samples = Part {
+            uniform: Uniform::Samples,
+            ..part
+        };
+        graph.set_part(samples);
+        self.call(graph, Some(BuildStage::Depth), scene, Some(true))?;
+        self.call(graph, Some(BuildStage::Opaque), scene, Some(true))?;
+        let several = Targets::of(graph);
+        one.set(graph);
+        resolve.samples(graph, size, &several);
+        graph.set_part(part);
+        self.call(graph, Some(BuildStage::Opaque), &single, Some(false))
+    }
+}
+
 struct RecordingFrame {
     sink: Sink,
     passes: Vec<crate::graph::PassDecl>,
     views: Vec<ViewDesc>,
-    offsets: Vec<u32>,
+    offsets: Vec<[u32; 3]>,
     input: FrameInput,
     table: FrameTable,
     textures: Vec<Option<TextureView>>,
@@ -3453,12 +3618,16 @@ impl RecordingFrame {
             .get(index)
             .ok_or(RenderError::invalid("graph", "missing pass"))?;
         let _pass = Scope::new(&self.sink, pass.name);
+        let view = pass.view.and_then(|v| self.views.get(v.0 as usize));
+        // As the pass was built with it.
+        let scene = view.filter(|_| pass.part.scene).map(ViewDesc::internal);
         let ctx = PassContext {
             pass,
-            view: pass.view.and_then(|v| self.views.get(v.0 as usize)),
+            view: scene.as_ref().or(view),
             view_offset: pass
                 .view
                 .and_then(|v| self.offsets.get(v.0 as usize).copied())
+                .and_then(|offsets| offsets.get(pass.part.uniform as usize).copied())
                 .unwrap_or(0),
             input: &self.input,
             frame: &self.table,

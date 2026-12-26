@@ -34,15 +34,14 @@ struct VertexOut
     float3 normal : NORMAL;
 };
 
-static const uint2 CORNERS[6] = {
-    uint2(0u, 0u), uint2(0u, 1u), uint2(1u, 0u), uint2(1u, 0u), uint2(0u, 1u), uint2(1u, 1u),
-};
+// The corner of a square that each of the six vertices of its two triangles is at: a bit for each.
+static const uint2 CORNERS = uint2(0x2cu, 0x32u);
 
 [shader("vertex")]
 VertexOut vs(uint vertex : SV_VulkanVertexID)
 {
     uint square = vertex / 6u;
-    int2 at = int2(uint2(square % (GRID - 1u), square / (GRID - 1u)) + CORNERS[vertex % 6u]);
+    int2 at = int2(uint2(square % (GRID - 1u), square / (GRID - 1u)) + ((CORNERS >> (vertex % 6u)) & 1u));
     float size = surface.place.w / float(GRID - 1u);
     float3 p = surface.place.xyz + float3(float(at.x) * size, height(at), float(at.y) * size);
     VertexOut o;

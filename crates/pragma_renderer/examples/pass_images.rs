@@ -6,7 +6,8 @@
 //! lines, the grid, the output pass over split viewports, the eight UI fragment entries on an
 //! sRGB and a plain target. The `models` scenes show well-known models: the Utah teapot and
 //! Suzanne in several materials on a textured floor that runs into the distance, by day and among
-//! lamps at night, and these again with every tone curve and with fog; the `lod` scenes show them at every level of detail, the finest on the left; the `maps` scenes
+//! lamps at night, and these again with every tone curve and with fog; the `quality` scenes in every quality tier, with
+//! several samples and at other resolutions; the `lod` scenes show them at every level of detail, the finest on the left; the `maps` scenes
 //! show them in bricks, brushed metal and cloth, near and far and in every diagnostic view. For a 3D scene
 //! both the HDR scene color (before exposure) and the displayed surface are written; object ids are
 //! read back through [`Renderer::pick`].
@@ -43,10 +44,10 @@ use std::sync::{Arc, Mutex};
 use adapter::Choice;
 use pragma_renderer::core::FrameInput;
 use pragma_renderer::core::{
-    Criticality, DeviceRequirements, ImageData, ImageFormat, InitContext, LargeTransform,
-    LinearRgba, MaterialDesc, MeshData, MeshLod, PrepareContext, RenderError, RenderFeature,
-    RenderGraphBuilder, RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands,
-    SpatialFrame, SurfaceDesc, Tonemapping, ViewDesc, ViewIndex,
+    AntiAliasing, Criticality, DeviceRequirements, ImageData, ImageFormat, InitContext,
+    LargeTransform, LinearRgba, MaterialDesc, MeshData, MeshLod, PrepareContext, RenderError,
+    RenderFeature, RenderGraphBuilder, RenderResolution, RenderTarget, RenderWarning, Renderer,
+    RendererDescriptor, SceneCommands, SpatialFrame, SurfaceDesc, Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d2::{
     UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc, UiTextureFormat, UiVertex,
@@ -54,11 +55,13 @@ use pragma_renderer::d2::{
 use pragma_renderer::d3::{
     Background, Camera, DebugCommands, DebugDraw, DebugLines, DebugShape, DebugView,
     DirectionalLight, Environment, Exposure, Fog, Grid, Light, LodSettings, MeshInstance,
-    MeshInstanceId, Outline, OutlineCommands, PhysicalCamera, PointLight, Scene3d, Scene3dCommands,
-    SelectionOutline, Sky, SpotLight,
+    MeshInstanceId, Outline, OutlineCommands, PbrSettings, PbrTier, PhysicalCamera, PointLight,
+    QualityMode, QualityStates, Scene3d, Scene3dCommands, SelectionOutline, Sky, SpotLight,
 };
+use pragma_renderer::post::Upscale;
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{
     Adapter, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntry,
     BindingResource, BindingType, BufferBinding, BufferBindingType, BufferDescriptor, BufferUsages,
@@ -634,6 +637,8 @@ struct Output<'a> {
     /// The scene is shown in the middle of a cross-fade of a second, which begins with the changes
     /// of each frame, and the time stands still.
     fade: bool,
+    /// What the scenes are drawn in, if not in the default mode.
+    quality: Option<(PbrTier, AntiAliasing, RenderResolution)>,
 }
 
 impl Output<'_> {
@@ -660,12 +665,31 @@ fn scene(
         required_limits: out.limits,
         ..RendererDescriptor::default()
     };
-    let mut renderer = Renderer::new(adapter, &desc, features())?;
+    // Pipelines of other modes are made while frames are drawn.
+    let executor = Executor::new(pool, AsyncConfig::default())?;
+    let features = match out.quality {
+        Some(_) => {
+            let mut features = features();
+            features[0] = Box::new(Scene3d::new().with_executor(&executor));
+            features.push(Box::new(Upscale::new()));
+            features
+        }
+        None => features(),
+    };
+    let mut renderer = Renderer::new(adapter, &desc, features)?;
     let mut settings = out.gpu.settings();
     if out.fade
         && let Some(lod) = settings.get::<LodSettings>().copied()
     {
         settings.set(LodSettings { fade: 1.0, ..lod });
+    }
+    if let Some((tier, samples, resolution)) = out.quality {
+        settings.set(PbrSettings {
+            tier,
+            ..PbrSettings::default()
+        });
+        settings.set(samples);
+        settings.set(resolution);
     }
     renderer.apply_settings(settings)?;
     let size = out.size;
@@ -689,6 +713,28 @@ fn scene(
         renderer.render(pool, &input)?;
         input = input.next(0.5);
         delta = 0.0;
+    }
+    if let Some((tier, samples, resolution)) = out.quality {
+        let start = std::time::Instant::now();
+        loop {
+            renderer.render(pool, &input)?;
+            let states = renderer.frame_data::<QualityStates>();
+            let settled = states.is_some_and(|states| {
+                states.modes().iter().all(|state| state.waiting == 0)
+                    && states.cameras().all(|(_, drawn)| {
+                        let full = resolution == RenderResolution::Native;
+                        drawn.mode == QualityMode::new(tier, samples)
+                            && (drawn.scene_size == size) == full
+                    })
+            });
+            if settled {
+                break;
+            }
+            if start.elapsed().as_secs() > 60 {
+                return Err(format!("{name}: {states:?}").into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
     let mut picks = Vec::new();
     let mut saved = false;
@@ -1298,6 +1344,55 @@ fn tones(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> 
     scene(adapter, pool, out, "models_views", false, setup, nothing)
 }
 
+/// The [`famous`] models in every quality tier, with several samples and at other resolutions: by day with
+/// outlines and picks, among lamps, and with maps.
+fn qualities(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let (low, medium) = (PbrTier::Low, PbrTier::Medium);
+    let (off, four) = (AntiAliasing::Off, AntiAliasing::Msaa4);
+    let (native, scale) = (RenderResolution::Native, RenderResolution::Scale);
+    for (name, quality) in [
+        ("low", (low, off, native)),
+        ("msaa4", (medium, four, native)),
+        ("low_msaa4", (low, four, native)),
+        ("scale_75", (medium, off, scale(0.75))),
+        ("scale_50", (medium, off, scale(0.5))),
+        ("msaa4_scale_50", (medium, four, scale(0.5))),
+        ("low_msaa4_scale_50", (low, four, scale(0.5))),
+    ] {
+        out.quality = Some(quality);
+        for (kind, night, maps) in [
+            ("", false, false),
+            ("_lamps", true, false),
+            ("_maps", false, true),
+        ] {
+            let setup = |c: &mut SceneCommands, target| {
+                if maps {
+                    mapped(c, false)?;
+                } else {
+                    famous(c)?;
+                }
+                let mut camera = famous_camera(target);
+                camera.object_ids = true;
+                if night {
+                    famous_night(c)?;
+                    camera.exposure = Exposure::Ev100(4.0);
+                    camera.tonemapping = Tonemapping::AgX;
+                } else {
+                    let _ = c.spawn_light(Light::Directional(DirectionalLight::default()));
+                    let orange = LinearRgba::rgb(1.0, 0.5, 0.05);
+                    c.set_outline(0, Outline::new(vec![21, 24], orange).with_width(3.0));
+                }
+                let _ = c.spawn_camera(camera);
+                Ok(())
+            };
+            let name = format!("quality_{name}{kind}");
+            scene(adapter, pool, out, &name, !night && !maps, setup, |_| {})?;
+        }
+    }
+    out.quality = None;
+    Ok(())
+}
+
 fn run(options: &Options) -> Res<()> {
     let (_instance, adapter) = options.gpu.open()?;
     println!("{}", options.gpu.describe(&adapter));
@@ -1318,6 +1413,7 @@ fn run(options: &Options) -> Res<()> {
         size: SIZE,
         only: options.only.as_deref(),
         fade: false,
+        quality: None,
     };
     let nothing = |_: &mut SceneCommands| {};
 
@@ -1661,6 +1757,7 @@ fn run(options: &Options) -> Res<()> {
             nothing,
         )?;
     }
+    qualities(&adapter, &pool, &mut out)?;
     if out.only.is_none() {
         probe(&adapter, &pool, &out)?;
     }

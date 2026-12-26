@@ -33,13 +33,20 @@ float4 lod_levels(float4 pixel : SV_Position, Varyings i) : SV_Target0
     {
         discard;
     }
-    static const float3 COLORS[8] = {
-        float3(0.1, 0.8, 0.2), float3(0.9, 0.85, 0.1), float3(1.0, 0.45, 0.05),
-        float3(0.9, 0.1, 0.1), float3(0.9, 0.15, 0.7), float3(0.5, 0.2, 0.9),
-        float3(0.15, 0.3, 1.0), float3(0.1, 0.8, 0.95),
-    };
-    int level = detail_level(i.detail);
-    float3 color = level < 0 ? float3(0.35) : COLORS[level];
+    // No table: one with an index from outside would be an array in memory.
+    float3 color;
+    switch (detail_level(i.detail))
+    {
+    case 0: color = float3(0.1, 0.8, 0.2); break;
+    case 1: color = float3(0.9, 0.85, 0.1); break;
+    case 2: color = float3(1.0, 0.45, 0.05); break;
+    case 3: color = float3(0.9, 0.1, 0.1); break;
+    case 4: color = float3(0.9, 0.15, 0.7); break;
+    case 5: color = float3(0.5, 0.2, 0.9); break;
+    case 6: color = float3(0.15, 0.3, 1.0); break;
+    case 7: color = float3(0.1, 0.8, 0.95); break;
+    default: color = float3(0.35); break;
+    }
     // Enough of the shape to know the objects.
     return display_color(color * (0.7 + 0.3 * normalize(i.normal).y));
 }

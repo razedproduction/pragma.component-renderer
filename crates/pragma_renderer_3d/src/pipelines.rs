@@ -38,6 +38,22 @@ const FADE_INPUTS: &Defs = &[
     ("INPUTS", ShaderDef::Bool(true)),
 ];
 
+/// The same for the quality tier `Low` (DECISIONS.md #128).
+const LOW: &Defs = &[("TIER_LOW", ShaderDef::Bool(true))];
+const LOW_FADE: &Defs = &[
+    ("FADE", ShaderDef::Bool(true)),
+    ("TIER_LOW", ShaderDef::Bool(true)),
+];
+const LOW_INPUTS: &Defs = &[
+    ("INPUTS", ShaderDef::Bool(true)),
+    ("TIER_LOW", ShaderDef::Bool(true)),
+];
+const LOW_FADE_INPUTS: &Defs = &[
+    ("FADE", ShaderDef::Bool(true)),
+    ("INPUTS", ShaderDef::Bool(true)),
+    ("TIER_LOW", ShaderDef::Bool(true)),
+];
+
 /// The vertex layouts: whether compact, whether skinned.
 pub(crate) const LAYOUTS: [(bool, bool); 4] =
     [(true, false), (false, false), (true, true), (false, true)];
@@ -308,12 +324,16 @@ pub(crate) fn resolve(
 }
 
 /// The definitions of a variant of a type.
-pub(crate) const fn variant_defs(fade: bool, inputs: bool) -> &'static Defs {
-    match (fade, inputs) {
-        (false, false) => NONE,
-        (true, false) => FADE,
-        (false, true) => INPUTS,
-        (true, true) => FADE_INPUTS,
+pub(crate) const fn variant_defs((fade, inputs, low): (bool, bool, bool)) -> &'static Defs {
+    match (fade, inputs, low) {
+        (false, false, false) => NONE,
+        (true, false, false) => FADE,
+        (false, true, false) => INPUTS,
+        (true, true, false) => FADE_INPUTS,
+        (false, false, true) => LOW,
+        (true, false, true) => LOW_FADE,
+        (false, true, true) => LOW_INPUTS,
+        (true, true, true) => LOW_FADE_INPUTS,
     }
 }
 
@@ -423,6 +443,7 @@ pub(crate) struct Pipelines {
     pub scene: SceneLayouts,
     pub materials: MaterialLayouts,
     layouts: Layouts,
+    sky_layout: PipelineLayout,
     /// For recipes, which ignore it. It is gone.
     no_module: ShaderModule,
 }
@@ -533,6 +554,36 @@ fn with_vertices<R>(
     f(name, &buffers)
 }
 
+/// What is behind the scene.
+fn sky<T>(
+    module: ShaderModule,
+    layout: PipelineLayout,
+    ids: bool,
+    make: &mut Make<'_, T>,
+) -> Result<T, RenderError> {
+    make(
+        "pragma::sky",
+        NONE,
+        &RenderPipelineDescriptor {
+            label: Some("3d sky"),
+            layout,
+            vertex: VertexState {
+                module,
+                entry_point: Some("vs"),
+                buffers: &[],
+            },
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(depth_state(false, CompareFunction::GreaterEqual)),
+            multisample: MultisampleState::default(),
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some(if ids { "fs_ids" } else { "fs" }),
+                targets: SceneLayouts::color_targets(ids),
+            }),
+        },
+    )
+}
+
 /// The depth prepass: only what the place of a vertex needs, of the same buffers.
 fn depth<T>(
     module: ShaderModule,
@@ -568,6 +619,19 @@ fn depth<T>(
             },
         )
     })
+}
+
+fn with_samples<'a>(
+    desc: &RenderPipelineDescriptor<'a>,
+    count: u32,
+) -> RenderPipelineDescriptor<'a> {
+    RenderPipelineDescriptor {
+        multisample: MultisampleState {
+            count,
+            ..desc.multisample
+        },
+        ..*desc
+    }
 }
 
 fn attributes_of(buffers: &[VertexBufferLayout<'_>]) -> Vec<VertexAttribute> {
@@ -851,30 +915,8 @@ impl Pipelines {
             }),
             None => None,
         };
-        let mut sky = |entry, ids| {
-            make(
-                "pragma::sky",
-                NONE,
-                &RenderPipelineDescriptor {
-                    label: Some("3d sky"),
-                    layout: sky_layout,
-                    vertex: VertexState {
-                        module: sky_module,
-                        entry_point: Some("vs"),
-                        buffers: &[],
-                    },
-                    primitive: PrimitiveState::default(),
-                    depth_stencil: Some(depth_state(false, CompareFunction::GreaterEqual)),
-                    multisample: MultisampleState::default(),
-                    fragment: Some(FragmentState {
-                        module: sky_module,
-                        entry_point: Some(entry),
-                        targets: SceneLayouts::color_targets(ids),
-                    }),
-                },
-            )
-        };
-        let (sky, sky_ids) = (sky("fs", false)?, sky("fs_ids", true)?);
+        let sky_ids = sky(sky_module, sky_layout, true, &mut make)?;
+        let sky = sky(sky_module, sky_layout, false, &mut make)?;
         let mut depth_family = |module, fades| {
             Family::new(|skinned, compact| {
                 let of = (skinned, compact);
@@ -938,6 +980,7 @@ impl Pipelines {
             scene,
             materials,
             layouts,
+            sky_layout,
             no_module: depth_module,
         })
     }
@@ -1024,12 +1067,27 @@ impl Pipelines {
         keys
     }
 
-    /// Asks for the pipeline `of` of a run-time type. `code` is that of its variant.
+    /// Asks for the pipeline of the background, with four samples.
+    pub(crate) fn request_sky(
+        &self,
+        cx: &mut PrepareContext<'_>,
+        executor: &Executor,
+        ids: bool,
+    ) -> Result<RuntimePipeline, RenderError> {
+        let mut make = |root: &str, defs: &Defs, desc: &RenderPipelineDescriptor<'_>| {
+            let code = cx.shader_code(root, defs)?;
+            cx.request_pipeline(&code, &with_samples(desc, 4), executor)
+        };
+        sky(self.no_module, self.sky_layout, ids, &mut make)
+    }
+
+    /// Asks for the pipeline `of` for targets with `samples`. `code` is that of its variant.
     pub(crate) fn request(
         &self,
         cx: &mut PrepareContext<'_>,
         executor: &Executor,
         of: Combo,
+        samples: u32,
         (two_sided, maps): (bool, bool),
         code: Option<&ShaderCode>,
     ) -> Result<RuntimePipeline, RenderError> {
@@ -1040,7 +1098,7 @@ impl Pipelines {
                 Some(code) => code.clone(),
                 None => cx.shader_code(root, defs)?,
             };
-            cx.request_pipeline(&code, desc, executor)
+            cx.request_pipeline(&code, &with_samples(desc, samples), executor)
         };
         match of {
             Combo::Lit {
@@ -1048,7 +1106,7 @@ impl Pipelines {
                 inputs,
                 ids,
                 lights,
-                fade,
+                ..
             } => {
                 let layout = match (maps, inputs) {
                     (false, false) => self.layouts.lit,
@@ -1058,7 +1116,8 @@ impl Pipelines {
                 };
                 let shader = Shader {
                     root: code.map_or("", ShaderCode::name),
-                    defs: variant_defs(fade, inputs),
+                    // The code is that of the variant already.
+                    defs: NONE,
                     module,
                     tangents: maps,
                 };

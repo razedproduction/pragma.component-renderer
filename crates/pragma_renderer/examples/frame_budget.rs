@@ -58,6 +58,10 @@
 //! `--tonemap reinhard|aces|agx` puts a tone curve on every view and `--fog` a fog with a visibility of
 //! 2 km into every scene; without them the views have neither.
 //!
+//! Quality: `--tier low|medium`, `--samples 1|4` and `--scale 0.5` to `1` of every view; the frames before
+//! the measurement wait for the pipelines of that mode. `--upscaler filter|edges|sharp` says how a smaller scene gets
+//! to full size: by the renderer's own filter, by `Upscale`, or by that with its sharpening, as without the option.
+//!
 //! `--scene NAME` measures only that one, `--scene pipelines` only the pipelines. `--workers N` sets
 //! the threads of the pool. `--no-culling` draws everything in every view, `--every-size` what is
 //! smaller than a pixel too. The scenes for culling and at night take `--objects N` for another number
@@ -94,17 +98,19 @@ use adapter::Choice;
 use budget::Budget;
 use lamps::NIGHTS;
 use pragma_renderer::core::{
-    FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc, MaterialId,
-    MeshData, MeshId, RenderFeature, RenderTarget, Renderer, SceneCommands, SurfaceDesc, SurfaceId,
-    Tonemapping,
+    AntiAliasing, FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
+    MaterialId, MeshData, MeshId, RenderFeature, RenderResolution, RenderTarget, Renderer,
+    SceneCommands, SurfaceDesc, SurfaceId, Tonemapping,
 };
 use pragma_renderer::d3::{
-    Camera, DirectionalLight, Environment, Fog, Light, MeshInstance, MeshInstanceId, Scene3d,
-    Scene3dCommands,
+    Camera, DirectionalLight, Environment, Fog, Light, MeshInstance, MeshInstanceId, PbrSettings,
+    PbrTier, QualityMode, Scene3d, Scene3dCommands,
 };
+use pragma_renderer::post::{Upscale, UpscaleSettings};
 use pragma_renderer::pragma_math::{DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::Adapter;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use worlds::WORLDS;
 
 type Res<T> = Result<T, Box<dyn Error>>;
@@ -131,13 +137,39 @@ struct Setup {
     /// Of `relief`.
     maps: relief::Maps,
     tangents: bool,
+    /// Of every view.
+    tier: PbrTier,
+    samples: AntiAliasing,
+    resolution: RenderResolution,
+    /// How much `Upscale` sharpens; without it the renderer filters.
+    upscaler: Option<f32>,
+    /// Makes the pipelines of modes other than the default one.
+    executor: Executor,
 }
 
 impl Setup {
     fn start(&self, name: &'static str) -> Res<(Budget, Renderer)> {
-        let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene3d::new())];
-        let settings = self.settings.settings();
-        let (budget, mut renderer) = Budget::start(name, &self.adapter, settings, features)?;
+        let mut settings = self.settings.settings();
+        let mode = QualityMode::new(self.tier, self.samples);
+        let native = self.resolution == RenderResolution::Native;
+        let mut features: Vec<Box<dyn RenderFeature>> = Vec::new();
+        if mode == QualityMode::default() && native {
+            features.push(Box::new(Scene3d::new()));
+        } else {
+            features.push(Box::new(Scene3d::new().with_executor(&self.executor)));
+            if let Some(sharpness) = self.upscaler {
+                features.push(Box::new(Upscale::new()));
+                settings.set(UpscaleSettings { sharpness });
+            }
+            settings.set(PbrSettings {
+                tier: self.tier,
+                ..PbrSettings::default()
+            });
+            settings.set(self.samples);
+            settings.set(self.resolution);
+        }
+        let (mut budget, mut renderer) = Budget::start(name, &self.adapter, settings, features)?;
+        budget.mode = mode;
         let mut commands = renderer.commands();
         commands.set_environment(Environment {
             fog: self.fog,
@@ -478,6 +510,9 @@ fn run() -> Res<()> {
     let (mut size, mut lights) = ((1280, 720), true);
     let (mut tonemapping, mut fog) = (Tonemapping::None, None);
     let (mut maps, mut tangents) = (relief::Maps::All, false);
+    let (mut tier, mut samples) = (PbrTier::Medium, AntiAliasing::Off);
+    let mut resolution = RenderResolution::Native;
+    let mut upscaler = Some(UpscaleSettings::default().sharpness);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if gpu.accept(&arg, &mut args)? {
@@ -504,6 +539,34 @@ fn run() -> Res<()> {
                     _ => return Err("--tonemap needs none, reinhard, aces or agx".into()),
                 };
             }
+            "--tier" => {
+                tier = match args.next().as_deref() {
+                    Some("low") => PbrTier::Low,
+                    Some("medium") => PbrTier::Medium,
+                    _ => return Err("--tier needs low or medium".into()),
+                };
+            }
+            "--samples" => {
+                samples = match args.next().as_deref() {
+                    Some("1") => AntiAliasing::Off,
+                    Some("4") => AntiAliasing::Msaa4,
+                    _ => return Err("--samples needs 1 or 4".into()),
+                };
+            }
+            "--scale" => {
+                let scale: f32 = args.next().ok_or("--scale needs a number")?.parse()?;
+                if scale < 1.0 {
+                    resolution = RenderResolution::Scale(scale);
+                }
+            }
+            "--upscaler" => {
+                upscaler = match args.next().as_deref() {
+                    Some("filter") => None,
+                    Some("edges") => Some(0.0),
+                    Some("sharp") => upscaler,
+                    _ => return Err("--upscaler needs filter, edges or sharp".into()),
+                };
+            }
             "--fog" => fog = Some(Fog::from_visibility(2_000.0)),
             "--size" => {
                 let value = args.next().ok_or("--size needs WIDTHxHEIGHT")?;
@@ -528,6 +591,7 @@ fn run() -> Res<()> {
     }
     let (_instance, adapter) = gpu.open()?;
     println!("{}", gpu.describe(&adapter));
+    let background = ThreadPool::new(PoolConfig::default().with_workers(2))?;
     let setup = Setup {
         adapter,
         settings: gpu,
@@ -540,6 +604,11 @@ fn run() -> Res<()> {
         fog,
         maps,
         tangents,
+        tier,
+        samples,
+        resolution,
+        upscaler,
+        executor: Executor::new(&background, AsyncConfig::default())?,
     };
     if wanted("pipelines") {
         pipelines::measure(&setup.adapter)?;

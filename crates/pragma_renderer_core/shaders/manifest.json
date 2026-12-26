@@ -34,6 +34,16 @@
       "sha256": "04d009c0ce07751b3feb4e3e530d01a6696ccb3816642da71883cd3ef6abdf8d"
     },
     {
+      "name": "pragma::rescale",
+      "path": "pragma/rescale.slang",
+      "sha256": "d68211e557cd755933ad1811884a88c65ff65f262d4d6643f1741ce85d15bbab"
+    },
+    {
+      "name": "pragma::resolve",
+      "path": "pragma/resolve.slang",
+      "sha256": "0cf0d398a70f93e667e454a463364fd0b31b7a3f2d262c57d094c2418e454956"
+    },
+    {
       "name": "pragma::screen",
       "path": "pragma/screen.slang",
       "sha256": "309d96ae426dd9856aa8e5e18199a501d24aed50692fac4931dcab7a1d235779"
@@ -41,7 +51,7 @@
     {
       "name": "pragma::view",
       "path": "pragma/view.slang",
-      "sha256": "eb9c9273a39be379b7d41f9e33530dba29ccf06e512b45cb678937d640796b3f"
+      "sha256": "2c527481200aef24b9b2f33de1b64754d0769c9e4eeb8c1151c16e2f25431195"
     }
   ],
   "variants": [
@@ -83,7 +93,39 @@
         "fragment fs_agx_encode"
       ],
       "file": "compiled/pragma.output.spv",
-      "sha256": "f25810eb37423e44f3aefeee4ef95749cb95f05092327e539683a5a93e463a81"
+      "sha256": "43e0f1733d5f904290a3d548ca4e70301d50caffa6916f142aa3314e0c7defc0"
+    },
+    {
+      "root": "pragma::rescale",
+      "defs": {},
+      "modules": [
+        "pragma::fullscreen",
+        "pragma::rescale",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs_color",
+        "fragment fs_depth",
+        "fragment fs_ids"
+      ],
+      "file": "compiled/pragma.rescale.spv",
+      "sha256": "80529a3244bb6ce2eb1a5873c394b68dba044f0cce36f406acff861ab14dfb2f"
+    },
+    {
+      "root": "pragma::resolve",
+      "defs": {},
+      "modules": [
+        "pragma::fullscreen",
+        "pragma::resolve",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.resolve.spv",
+      "sha256": "2885004d2190d064deeae71be9c4124e498f28bf759c97fa38122a29235ee6d3"
     }
   ]
 }

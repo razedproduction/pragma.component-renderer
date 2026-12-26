@@ -8,8 +8,10 @@ use pragma_renderer_core::{
     RenderSettings, SceneColor, SceneDepth, SceneObjectIds, ViewDesc, ViewIndex,
 };
 
-use crate::data::{SceneData, SceneLayouts, SceneSlot, SceneView};
+use crate::data::{Draw, SceneData, SceneLayouts, SceneSlot, SceneView};
 use crate::inputs::{InputBindings, ViewInputs};
+use crate::pipelines::ReadyPasses;
+use crate::quality::Mode;
 
 /// What a [`GeometryPass`] is for. More kinds will come, for shadow maps and motion vectors: draw
 /// nothing in one you do not know.
@@ -42,6 +44,7 @@ pub struct GeometryPass<'a> {
     view: SceneView,
     object_ids: bool,
     inputs: bool,
+    samples: u32,
 }
 
 impl<'a> GeometryPass<'a> {
@@ -69,6 +72,13 @@ impl<'a> GeometryPass<'a> {
     #[must_use]
     pub const fn lighting_inputs(&self) -> bool {
         self.inputs
+    }
+
+    /// The samples of the targets, for the pipeline: 1, or 4 for a provider that says
+    /// [`SceneGeometry::MULTISAMPLED`] in a view with multisampling.
+    #[must_use]
+    pub const fn samples(&self) -> u32 {
+        self.samples
     }
 
     /// The frame's data and the ring.
@@ -160,6 +170,12 @@ pub trait SceneGeometry: Send + 'static {
     /// its surfaces get the built-in ambient light also where a view has lighting inputs.
     const LIGHTING_INPUTS: bool = false;
 
+    /// Whether [`draw`](Self::draw) has pipelines for targets with four samples as well
+    /// ([`GeometryPass::samples`]): its edges are then smooth in views with multisampling. Without, it
+    /// draws after the samples of the meshes have become one, and is missing in the depth that lighting
+    /// inputs read there.
+    const MULTISAMPLED: bool = false;
+
     /// Makes pipelines and whatever else lives on the device: again after a lost device, which took
     /// all of it along.
     ///
@@ -219,6 +235,7 @@ impl SceneGeometry for Meshes {
     const NAME: &'static str = "meshes";
     const DEPTH_NAME: &'static str = "meshes depth";
     const LIGHTING_INPUTS: bool = true;
+    const MULTISAMPLED: bool = true;
 
     fn init(&mut self, _: &mut InitContext<'_>, _: &SceneLayouts) -> Result<(), RenderError> {
         Ok(())
@@ -239,6 +256,18 @@ impl SceneGeometry for Meshes {
     ) -> Result<(), RenderError> {
         let pipelines = scene.pipelines()?;
         let (view, state) = (pass.view.draws, &mut pass.state);
+        // Depth with one sample in a view with several (DECISIONS.md #133).
+        let of = if pass.samples == view.mode.samples() {
+            view.mode
+        } else {
+            Mode::DEFAULT
+        };
+        let mode = scene.mode(of);
+        // The built-in shading of another mode for a draw.
+        let other = |draw: &Draw<'_>| {
+            let layout = (draw.batch.gpu.compact, draw.batch.skinned());
+            mode?.lit.pick_ref(layout.0, layout.1).as_ref()
+        };
         match pass.kind {
             GeometryPassKind::Depth => {
                 for (i, draw) in scene.draws(&view).enumerate() {
@@ -246,7 +275,8 @@ impl SceneGeometry for Meshes {
                         // The layout has materials, which nothing here reads: any will do.
                         state.bind_group(rp, 2, draw.batch.group, &[]);
                     }
-                    let own = scene.passes(&draw).and_then(|own| own.sided.as_ref());
+                    let own = scene.passes(&draw, of).and_then(|own| own.sided.as_ref());
+                    let own = own.or_else(|| other(&draw)?.sided.as_ref());
                     let pipeline = match own.and_then(|sided| sided.depth.pick(draw.fading)) {
                         Some(pipeline) => pipeline,
                         None => draw.pipeline(&pipelines.depth.pick(draw.fading)),
@@ -265,7 +295,7 @@ impl SceneGeometry for Meshes {
                 let fading = built_in.fading.pick(pass.object_ids, lights);
                 for draw in scene.draws(&view) {
                     let mut group = draw.batch.group;
-                    let own = scene.passes(&draw).and_then(|own| {
+                    let find = |own: &ReadyPasses| {
                         let passes = match &own.inputs {
                             Some(inputs) if pass.inputs => inputs,
                             _ => &own.lit,
@@ -275,7 +305,9 @@ impl SceneGeometry for Meshes {
                         let pipeline = passes.pick(pass.object_ids, lights);
                         let pipeline = pipeline.or(passes.pick(pass.object_ids, false))?;
                         Some((pipeline, own.maps))
-                    });
+                    };
+                    let own = scene.passes(&draw, of).and_then(find);
+                    let own = own.or_else(|| other(&draw).and_then(find));
                     let pipeline = match own {
                         Some((pipeline, maps)) => {
                             if maps {
@@ -295,16 +327,40 @@ impl SceneGeometry for Meshes {
     }
 }
 
+/// What a pass is, apart from what it draws.
+#[derive(Clone, Copy)]
+pub(crate) struct PassShape {
+    pub kind: GeometryPassKind,
+    pub object_ids: bool,
+    pub inputs: Option<GraphBindGroup>,
+    pub samples: u32,
+}
+
+impl PassShape {
+    pub(crate) const fn depth(samples: u32) -> Self {
+        Self {
+            kind: GeometryPassKind::Depth,
+            object_ids: false,
+            inputs: None,
+            samples,
+        }
+    }
+}
+
 /// Binds what every pass over the scene has and lets `G` draw. Its state, to go on with.
 pub(crate) fn draw_geometry<'a, G: SceneGeometry>(
     draws: &G::Draws,
     context: &'a PassContext<'a>,
     rp: &mut RenderPass<'_>,
     view: SceneView,
-    kind: GeometryPassKind,
-    object_ids: bool,
-    inputs: Option<GraphBindGroup>,
+    shape: PassShape,
 ) -> Result<DrawState<'a>, RenderError> {
+    let PassShape {
+        kind,
+        object_ids,
+        inputs,
+        samples,
+    } = shape;
     let mut state = DrawState::new(context);
     let (group, offset) = context.view_bind_group();
     state.bind_group(rp, 0, group, &[offset]);
@@ -322,6 +378,7 @@ pub(crate) fn draw_geometry<'a, G: SceneGeometry>(
         view,
         object_ids,
         inputs: inputs.is_some(),
+        samples,
     };
     G::draw(draws, &mut pass, rp)?;
     Ok(pass.state)
@@ -374,6 +431,10 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
         Criticality::Optional
     }
 
+    fn multisampled(&self) -> bool {
+        G::MULTISAMPLED
+    }
+
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
         self.scene = None;
         // What imports the modules of the scene needs them.
@@ -413,7 +474,7 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
         graph: &mut RenderGraphBuilder,
         view: &ViewDesc,
     ) -> Result<(), RenderError> {
-        let index = view.index();
+        let (index, samples) = (view.index(), view.samples());
         if !self.views.contains(&index) {
             return Ok(());
         }
@@ -424,9 +485,7 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
                 };
                 let mut pass = graph.raster_pass(G::DEPTH_NAME);
                 let depth = pass.write_depth(depth, DepthLoad::Load);
-                pass.record(move |cx, rp| {
-                    record::<G>(cx, rp, index, GeometryPassKind::Depth, false, None)
-                });
+                pass.record(move |cx, rp| record::<G>(cx, rp, index, PassShape::depth(samples)));
                 graph.set_slot::<SceneDepth>(depth);
             }
             BuildStage::Opaque => {
@@ -454,7 +513,17 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
                 let depth = pass.write_depth(depth, DepthLoad::Load);
                 let with_ids = ids.is_some();
                 pass.record(move |cx, rp| {
-                    record::<G>(cx, rp, index, GeometryPassKind::Color, with_ids, group)
+                    record::<G>(
+                        cx,
+                        rp,
+                        index,
+                        PassShape {
+                            kind: GeometryPassKind::Color,
+                            object_ids: with_ids,
+                            inputs: group,
+                            samples,
+                        },
+                    )
                 });
                 graph.set_slot::<SceneColor>(color);
                 graph.set_slot::<SceneDepth>(depth);
@@ -476,11 +545,9 @@ fn record<G: SceneGeometry>(
     cx: &PassContext<'_>,
     rp: &mut RenderPass<'_>,
     index: ViewIndex,
-    kind: GeometryPassKind,
-    object_ids: bool,
-    inputs: Option<GraphBindGroup>,
+    shape: PassShape,
 ) -> Result<(), RenderError> {
     let view = cx.data::<SceneData>()?.require(index)?;
     let draws = &cx.data::<Kept<G>>()?.0;
-    draw_geometry::<G>(draws, cx, rp, view, kind, object_ids, inputs).map(drop)
+    draw_geometry::<G>(draws, cx, rp, view, shape).map(drop)
 }

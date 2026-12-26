@@ -384,7 +384,7 @@ SPIR-V only. A graph of nodes in the editor generates Slang and uses this same i
 - **Compiled is what is used:** the vertex layouts of the type's objects and the passes that views have had lately. What is missing is drawn as built in,
   in the prepass and the color pass alike; only lamps are left out until their pipelines are there.
 - **Run-time pipelines** stand next to the registry in the core, with ids that go stale, shared by equal shader and recipe, and destroyed with their
-  last user once no frame on the GPU needs them. A frame validates at most one module and starts at most four pipelines; `slangc` and the driver
+  last user once no frame on the GPU needs them. A frame makes at most one module, 5 to 15 ms of its thread (#127), and starts at most four pipelines; `slangc` and the driver
   work on the executor.
 - **Which version draws** depends on when a compilation ends, so a recording has these moments and a replay waits for them.
 
@@ -400,7 +400,7 @@ selected by shader defs (§10), never by different material data:
 
 | Tier | Direct light | Ambient / environment | Material extensions | Milestone |
 |---|---|---|---|---|
-| `Low` | GGX with a separable Schlick-GGX visibility, Schlick Fresnel; a lower per-cluster light cap | irradiance from L2 spherical harmonics; specular from an analytic environment-BRDF approximation, no cubemap sampling | ignored (the base layer is shaded) | M3 |
+| `Low` | GGX distribution times a line of the roughness, no visibility or Fresnel term (DECISIONS #136); a lower per-cluster light cap | as `Medium` today; no cubemap sampling once `Medium` has it | ignored (the base layer is shaded) | M3 |
 | `Medium` (default) | GGX, height-correlated Smith visibility, Schlick Fresnel | M3: spherical harmonics (from the engine's environment map or a constant ambient); M5: split-sum IBL (prefiltered specular cubemap + DFG lookup table) | ignored | M3, M5 |
 | `High` | as `Medium`, plus multiple-scattering energy compensation (from the same DFG table) and specular occlusion | split-sum IBL | clearcoat, anisotropy, sheen — compiled only into materials that use them | M5 |
 
@@ -418,6 +418,12 @@ selected by shader defs (§10), never by different material data:
   frame's PBR cost is dominated by texture bandwidth (packed channels, compressed formats, §11)
   and by light counts (clusters, §6.3), which no tier changes. The tiers are benchmarked
   (null backend: variant counts and compile times) and covered by golden images per tier (M8).
+
+**What there is since M3h** (DECISIONS #128, #129, #135, #136): `PbrTier::Low` and `Medium`. `Medium` is the shading of before,
+with the ambient light of before; harmonics and height-correlated visibility for it are open questions. `Low` differs only in what lights do. A tier with a number of
+samples is a **mode**, four in all. The default mode has registered pipelines. The others get theirs while the program runs,
+only for what is drawn, on the threads of `Scene3d::with_executor`; until they are there the view is drawn in the nearest mode that is.
+`PbrSettings::prepare` has them made on a loading screen, `QualityStates` says how far they are.
 
 ### 6.5 Shadows (M5)
 
@@ -663,6 +669,20 @@ how much of a texel is light of the scene: colors for the display (unlit materia
 and go around the curve. UI comes after it, at native resolution, and never sees it. With a curve, half a step of
 fixed noise prevents bands. Bloom, anti-aliasing, scaling and grading will come before or inside of it.
 
+### Multisampling (M3h, DECISIONS #130, #133, #134)
+
+`AntiAliasing`, off by default, is a view's own or the renderer's. The core makes the targets of such a view with four samples and turns
+them into textures with one before anything else sees them:
+
+1. `Depth` of all providers with **one** sample, and only if somebody reads depth: outlines, lines, lighting inputs.
+2. `Lighting`.
+3. `Depth` and `Opaque` with four samples of all features that say `RenderFeature::multisampled`.
+4. The fixed function takes the mean of the samples, and a pass divides by their weights. Shaders have multiplied each color by a weight that falls
+   with its brightness (`sample_color`), so an edge against a lamp is smooth *after* the tone curve.
+5. `Opaque` of the features that cannot draw into four samples.
+
+2x is in the enum and becomes off, because `pragma_rhi` has no two samples. A device without four samples gets one, with a report. Debug views have one.
+
 ### Anti-aliasing and temporal upscaling (M5, DECISIONS #49)
 
 - **One mode per 3D view**: off, FXAA, MSAA 4× (§6.3) or TAA; MSAA and TAA never combine. Presets
@@ -684,6 +704,11 @@ towards a target frame time with a damped controller (CPU frame time and present
 GPU timings from M8). Transient targets are allocated at the maximum internal size and passes render
 into a viewport, so a scale change never changes the graph's shape. The chosen scale is a recorded
 input (§3.1).
+
+As built (M3h, DECISIONS #131, #132): `RenderResolution` is a view's own or the renderer's. The core brings color to the view's size after `Opaque`, in
+`BuildStage::Upscale`: with `Upscale` of `pragma_renderer_post` if the renderer has it, else with a bilinear filter; and by the nearest texel
+depth and ids, if somebody reads them. Everything in `build` sees the view's size. At full size there is no pass more. `DynamicResolution` belongs to the
+application: it feeds it with times and hands the scale on with `FrameInput::with_resolution_scale`.
 
 ### Exposure (M3 manual, M5 automatic; DECISIONS #22)
 
@@ -977,6 +1002,8 @@ variants of `#[non_exhaustive]` enums — so it is a minor release (1.x) of `pra
 |---|---|---|
 | Optional device features and BC1–7 / ASTC 4×4 LDR | M2, shipped in `pragma_rhi` 1.2.0 | the base runs without them |
 | `RenderPass::set_stencil_reference`, `set_blend_constant` | M5 | stencil masks, outlines, decals |
+| `multisampled: true` for sampled 2D textures, in the native backend and its shader check | the shader resolve of DECISIONS #130: the nearest depth, a defined sample for ids, no weights in the shaders that draw | Null has it; native refuses it (DECISIONS #133) |
+| `sample_count: 2`, and a query for the sample counts of a format | `AntiAliasing::Msaa2` | today the renderer finds out by making a small texture |
 | Timestamp queries | M8 (GPU timings per pass, dynamic resolution on GPU time; DECISIONS #32, #52) | the null backend returns zeros |
 | `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect` | M6 (GPU particles and GPU occlusion culling, DECISIONS #28, #50) | `BufferUsages::INDIRECT` already exists |
 | Render bundles (recorded and validated once, executed per frame) | M8 (stable draw streams, DECISIONS #51) | not in `pragma_rhi` yet; secondary command buffers on Vulkan |

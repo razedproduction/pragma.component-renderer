@@ -413,12 +413,13 @@ impl Lights {
         freed
     }
 
-    /// Finds the lights of each view, one of `queries` for each, and their clusters.
+    /// Finds the lights of each view, one of `queries` for each with the most lights for a cluster of
+    /// it, and their clusters.
     pub(crate) fn look(
         &mut self,
         cx: &PrepareContext<'_>,
         settings: &LightSettings,
-        queries: impl ExactSizeIterator<Item = (ViewDesc, RenderLayers)>,
+        queries: impl ExactSizeIterator<Item = (ViewDesc, RenderLayers, u32)>,
     ) -> Result<(), RenderError> {
         self.count = 0;
         if self.placed.is_empty() {
@@ -430,13 +431,16 @@ impl Lights {
         }
         let (revision, poses) = (self.revision, cx.poses_revision());
         let mut work = 0usize;
-        for (view, (desc, layers)) in self.views.iter_mut().zip(queries) {
+        for (view, (desc, layers, cap)) in self.views.iter_mut().zip(queries) {
             let key = Key {
                 view: desc,
                 layers,
                 revision,
                 poses,
-                settings: *settings,
+                settings: LightSettings {
+                    max_lights_per_cluster: settings.max_lights_per_cluster.min(cap),
+                    ..*settings
+                },
             };
             view.stale = view.key.as_ref().is_none_or(|old| !old.same(&key));
             view.key = Some(key);
@@ -526,7 +530,9 @@ impl Lights {
         {
             *out = number.to_le_bytes();
         }
-        let (width, height) = view.key.map_or((1, 1), |key| key.view.extent());
+        // Of the scene, whose resolution may change from frame to frame.
+        let seen = cx.views().get(index.0 as usize);
+        let (width, height) = seen.map_or((1, 1), ViewDesc::scene_size);
         let dims = view.grid.dims();
         let tiles = |n: u32, pixels: u32| n as f32 / pixels.max(1) as f32;
         let forward = view

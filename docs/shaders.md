@@ -101,7 +101,7 @@ more fields.
 
 | Module | Crate | Public |
 |---|---|---|
-| `pragma.view` | core | `View`, `view`, `clip_position`, `view_ray`, `display_color`, `display_referred` |
+| `pragma.view` | core | `View`, `view`, `clip_position`, `view_ray`, `display_color`, `display_referred`, `sample_color`, `sample_brightness` |
 | `pragma.fullscreen` | core | `fullscreen_position` |
 | `pragma.color` | core | `srgb_to_linear`, `linear_to_srgb` |
 | `pragma.screen` | core | `screen_position`, `screen_normal` |
@@ -113,6 +113,12 @@ more fields.
 | `pragma.materials` | 3d | `load_material`, `MaterialParameters`, `material_parameters` |
 | `pragma.vertices` | 3d | `pull_position` |
 | `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `ObjectBox`, `object_box`, `MeshLayout`, `mesh_layout`, `table_row`, `object_detail`, `faded_out`, `detail_level` |
+
+**Definitions** that these modules know: `INPUTS` for lighting inputs and `TIER_LOW` for the cheaper light of `PbrTier::Low`. What they give keeps
+its meaning, so a shader is the same text with and without them.
+
+**What a pass writes into scene color goes through `sample_color`** if the pass can have four samples. `surface_color` and `display_color` do it. In a view
+with one sample it changes nothing.
 
 All light in these modules is in **scene units**: nits, lux or candela times `view.pre_exposure`
 ([Light and the screen](extensions.md#light-and-the-screen)).
@@ -172,6 +178,12 @@ the meshes that it draws, so they work in material types only.
   matrix comes first; `m[row][column]`. SPIR-V calls this layout `RowMajor`, because Slang names
   rows columns there; the bytes are the ones Rust writes.
 - **No structure that ends in a runtime array.** Make two bindings, as `pragma/outline.slang`.
+- **No array of the shader's own with an index that is only known while it runs.** Some GPUs keep such an
+  array in slow memory: on a GTX 650 it made the upscaler take 31 ms instead of 2.4 (DECISIONS #137). Put
+  `[ForceUnroll]` in front of a loop over a local array. Write a small table as a `switch` or as bits; a
+  `static const` array becomes a variable as well. Buffers and textures are not meant. A test looks
+  for it in the SPIR-V of all packages here; `dynamic_arrays` in
+  `crates/pragma_renderer_core/tests/support/spirv.rs` does it, if you want it for yours.
 - **`module` names** must not be the name of a variable you use: modules are called
   `pragma_view`, imports go by path (`import pragma.view;`).
 - Dynamic indices into vectors and `column_major` matrices, and texels added up in a loop, were

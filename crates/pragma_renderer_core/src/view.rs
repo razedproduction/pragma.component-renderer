@@ -2,7 +2,7 @@
 
 use pragma_math::{DMat4, DVec3, Mat4, Quat, Rect};
 
-use crate::{LinearRgba, SpatialFrameId, SurfaceId, TextureId};
+use crate::{LinearRgba, RenderResolution, SpatialFrameId, SurfaceId, TextureId};
 
 /// Where a view renders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,6 +44,52 @@ pub enum Tonemapping {
     AgX,
 }
 
+/// How the edges of the opaque scene of a view are smoothed (DECISIONS.md #49, #130): one way for a
+/// view. As a value of [`RenderSettings`](crate::RenderSettings) it is what views of the 3D scene have
+/// that do not say anything else. Views of a 2D scene and the UI never have any.
+///
+/// The device decides what is there: a mode that it lacks becomes the next lower one that it has, and
+/// [`RenderWarning::AntiAliasingReduced`](crate::RenderWarning::AntiAliasingReduced) says so once.
+///
+/// ```
+/// use pragma_renderer_core::{AntiAliasing, RenderSettings};
+///
+/// let mut settings = RenderSettings::default();
+/// settings.set(AntiAliasing::Msaa4);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum AntiAliasing {
+    /// None.
+    #[default]
+    Off,
+    /// Two samples for each pixel. `pragma_rhi` 2.0.0 has no such targets: it becomes `Off` today.
+    Msaa2,
+    /// Four samples for each pixel. The surface is still shaded once; the depth and the borders of
+    /// triangles have four times the detail.
+    Msaa4,
+}
+
+impl AntiAliasing {
+    /// Samples of each pixel.
+    #[must_use]
+    pub const fn samples(self) -> u32 {
+        match self {
+            Self::Off => 1,
+            Self::Msaa2 => 2,
+            Self::Msaa4 => 4,
+        }
+    }
+
+    /// The next cheaper mode.
+    pub(crate) const fn lower(self) -> Self {
+        match self {
+            Self::Msaa4 => Self::Msaa2,
+            Self::Msaa2 | Self::Off => Self::Off,
+        }
+    }
+}
+
 /// The index of a view within its frame, in the order views were added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ViewIndex(pub u32);
@@ -83,11 +129,17 @@ pub struct ViewDesc {
     clear: LinearRgba,
     order: i32,
     object_ids: bool,
+    samples: u32,
+    resolution: RenderResolution,
     /// Where the camera is, in a spatial frame.
     place: Option<(SpatialFrameId, DVec3)>,
     // Filled by the renderer.
     index: ViewIndex,
     viewport_px: [u32; 4],
+    /// The size of the scene's targets, and how much of them this frame uses.
+    targets: (u32, u32),
+    used: (u32, u32),
+    before_upscale: bool,
     /// Not drawn: its cell table did not fit.
     pub(crate) dropped: bool,
 }
@@ -113,9 +165,14 @@ impl ViewDesc {
             clear: LinearRgba::BLACK,
             order: 0,
             object_ids: false,
+            samples: 1,
+            resolution: RenderResolution::Native,
             place: None,
             index: ViewIndex(0),
             viewport_px: [0; 4],
+            targets: (0, 0),
+            used: (0, 0),
+            before_upscale: false,
             dropped: false,
         }
     }
@@ -195,6 +252,89 @@ impl ViewDesc {
     pub const fn with_object_ids(mut self, object_ids: bool) -> Self {
         self.object_ids = object_ids;
         self
+    }
+
+    /// The view with `samples` for each pixel of its opaque scene (DECISIONS.md #130), as
+    /// [`PrepareContext::anti_aliasing`](crate::PrepareContext::anti_aliasing) gives them. The renderer
+    /// takes 1 for every other number.
+    #[must_use]
+    pub const fn with_samples(mut self, samples: u32) -> Self {
+        self.samples = samples;
+        self
+    }
+
+    /// The view with another resolution for its scene (DECISIONS.md #131). It stays native until
+    /// [`PrepareContext::scaling_ready`](crate::PrepareContext::scaling_ready).
+    #[must_use]
+    pub const fn with_resolution(mut self, resolution: RenderResolution) -> Self {
+        self.resolution = resolution;
+        self
+    }
+
+    /// Samples for each pixel in [`SceneColor`](crate::SceneColor), [`SceneDepth`](crate::SceneDepth) and
+    /// [`SceneObjectIds`](crate::SceneObjectIds) while the opaque scene is drawn: the pipelines of a
+    /// [multisampled](crate::RenderFeature::multisampled) feature need the same.
+    #[must_use]
+    pub const fn samples(&self) -> u32 {
+        self.samples
+    }
+
+    /// The resolution that was asked for.
+    #[must_use]
+    pub const fn resolution(&self) -> RenderResolution {
+        self.resolution
+    }
+
+    /// The pixels that the scene has in this frame, before they are brought to the view's size: the
+    /// viewport of the passes of a [`BuildStage`](crate::BuildStage). The size of the view unless its
+    /// [resolution](Self::with_resolution) is another one.
+    #[must_use]
+    pub const fn scene_size(&self) -> (u32, u32) {
+        self.used
+    }
+
+    /// `View::sample_weight` of `pragma.view`.
+    fn sample_weight(&self) -> f32 {
+        if self.samples > 1 {
+            self.exposure / self.pre_exposure()
+        } else {
+            0.0
+        }
+    }
+
+    /// `color` as the clear color of [`SceneColor`](crate::SceneColor) in a stage of this view: itself, or
+    /// with several [samples](Self::samples) what `sample_color` of `pragma.view` writes for it.
+    #[must_use]
+    pub fn sample_color(&self, color: LinearRgba) -> LinearRgba {
+        let k = self.sample_weight();
+        if k <= 0.0 {
+            return color;
+        }
+        let [r, g, b, a] = color.to_array();
+        let brightness = (r.max(0.0) * 0.25 + g.max(0.0) * 0.5 + b.max(0.0) * 0.25) * k;
+        let weight = 1.0 / (1.0 + brightness);
+        let a = a.clamp(0.0, 1.0);
+        LinearRgba::new(r * weight, g * weight, b * weight, a * weight - (1.0 - a))
+    }
+
+    /// Whether the scene has another size than the view.
+    pub(crate) fn scaled(&self) -> bool {
+        self.used != (self.viewport_px[2], self.viewport_px[3])
+    }
+
+    /// Whether the scene uses only a part of its targets.
+    pub(crate) fn partial(&self) -> bool {
+        self.targets != self.used
+    }
+
+    /// The view as the passes before the upscale have it: its extent is that of the scene's targets.
+    pub(crate) fn internal(&self) -> Self {
+        let mut view = *self;
+        if self.scaled() {
+            view.viewport_px = [0, 0, self.targets.0, self.targets.1];
+            view.before_upscale = true;
+        }
+        view
     }
 
     /// Whether the view asked for an object-id target.
@@ -300,7 +440,10 @@ impl ViewDesc {
         self.viewport_px
     }
 
-    /// The viewport's size in pixels: the extent of the view's scene targets.
+    /// The viewport's size in pixels: the extent of the view's targets. In a
+    /// [`BuildStage`](crate::BuildStage) that comes before the upscale this is the size of the scene's
+    /// targets, which another [resolution](Self::with_resolution) makes smaller, and of which a frame may
+    /// use a part: [`scene_size`](Self::scene_size).
     #[must_use]
     pub const fn extent(&self) -> (u32, u32) {
         (self.viewport_px[2], self.viewport_px[3])
@@ -324,9 +467,15 @@ impl ViewDesc {
         x >= vx && y >= vy && x.wrapping_sub(vx) < w && y.wrapping_sub(vy) < h
     }
 
-    pub(crate) fn resolve(&mut self, index: ViewIndex, target_size: (u32, u32)) {
+    pub(crate) fn resolve(
+        &mut self,
+        index: ViewIndex,
+        target_size: (u32, u32),
+        scale: Option<f32>,
+    ) {
         self.index = index;
         self.viewport_px = viewport_pixels(self.viewport, target_size);
+        (self.targets, self.used) = self.resolution.sizes(self.extent(), scale);
     }
 }
 
@@ -363,7 +512,7 @@ fn pre_exposure(exposure: f32) -> f32 {
 }
 
 /// The size of the `pragma::view` uniform in bytes.
-pub const VIEW_UNIFORM_SIZE: u64 = 4 * 64 + 16 + 16 + 16;
+pub const VIEW_UNIFORM_SIZE: u64 = 4 * 64 + 16 + 16 + 16 + 16;
 
 /// The bytes of a view's `pragma::view` uniform for this frame.
 pub(crate) fn view_uniform(
@@ -381,13 +530,22 @@ pub(crate) fn view_uniform(
     for matrix in [view_proj, inverse, view.view_matrix(), view.projection] {
         cursor.mat4(matrix);
     }
-    let [x, y, w, h] = view.viewport_px;
+    let [x, y, mut w, mut h] = view.viewport_px;
+    let mut used = [1.0; 2];
+    // Before the upscale: the part of the targets that this frame uses.
+    if view.before_upscale {
+        used = [
+            view.used.0 as f32 / view.targets.0 as f32,
+            view.used.1 as f32 / view.targets.1 as f32,
+        ];
+        (w, h) = view.used;
+    }
     cursor.f32s(&[x as f32, y as f32, w as f32, h as f32]);
     let pre = view.pre_exposure();
     cursor.f32s(&[input.time() as f32, input.delta(), view.exposure / pre]);
     cursor.u32((input.frame() & 0xffff_ffff) as u32);
     cursor.u32(cell_table);
-    cursor.f32s(&[pre]);
+    cursor.f32s(&[pre, used[0], used[1], view.sample_weight()]);
     bytes
 }
 
@@ -408,6 +566,7 @@ fn the_view_struct_matches_the_upload() {
         Mat4::from_cols_array(core::array::from_fn(|i| 1.0 + i as f32)),
     );
     view.viewport_px = [1, 2, 3, 4];
+    (view.targets, view.used) = ((3, 4), (3, 4));
     view.exposure = 0.75;
     let input = crate::FrameInput::fixed(7, 0.25);
     let bytes = view_uniform(&view, &input, 48);
@@ -416,8 +575,8 @@ fn the_view_struct_matches_the_upload() {
         .find_map(|(root, _, spirv)| (root == "pragma::output").then_some(spirv))
         .unwrap();
     let layout = members(output, "View");
-    // The last word, and what fills the uniform up to a multiple of 16.
-    let end = layout.last().map(|m| m.offset + 12);
+    // The last word, and three to the next multiple of 16.
+    let end = layout.last().map(|m| m.offset + 16);
     assert_eq!(end, Some(VIEW_UNIFORM_SIZE as usize));
     let matrix = |name| core::array::from_fn(|lane| read(&bytes, &layout, name, lane));
     assert_eq!(matrix("projection"), view.projection.to_cols_array());
@@ -434,6 +593,19 @@ fn the_view_struct_matches_the_upload() {
     assert_eq!(value("pre_exposure", 0), 0.5);
     assert_eq!(value("frame", 0).to_bits(), 7);
     assert_eq!(value("cell_table", 0).to_bits(), 48);
+    assert_eq!([value("used", 0), value("used", 1)], [1.0, 1.0]);
+    assert_eq!(value("sample_weight", 0), 0.0);
+    let several = view_uniform(&view.with_samples(4), &input, 48);
+    assert_eq!(read(&several, &layout, "sample_weight", 0), 1.5);
+    // A part of the targets.
+    (view.targets, view.used) = ((8, 10), (4, 5));
+    let bytes = view_uniform(&view.internal(), &input, 48);
+    let value = |name, lane| read(&bytes, &layout, name, lane);
+    assert_eq!(
+        [0, 1, 2, 3].map(|i| value("viewport", i)),
+        [0.0, 0.0, 4.0, 5.0]
+    );
+    assert_eq!([value("used", 0), value("used", 1)], [0.5, 0.5]);
 }
 
 #[test]

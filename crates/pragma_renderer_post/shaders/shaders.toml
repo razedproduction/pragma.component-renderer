@@ -1,0 +1,2 @@
+# The shaders of post-processing: every file with an entry point, no variants (tools/shaders.py).
+crates = ["pragma_renderer_core"]

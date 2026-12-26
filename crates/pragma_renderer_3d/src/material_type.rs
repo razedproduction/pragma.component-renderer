@@ -25,7 +25,8 @@ pub struct MaterialType {
     /// The package that has the shader.
     pub package: &'static ShaderPackage,
     /// The name of the root, such as `game::toon`. It has the variants `FADE`, and for a scene with
-    /// lighting inputs `INPUTS` and both.
+    /// lighting inputs `INPUTS` and both. All of them once more with `TIER_LOW` make it cheaper in views
+    /// with [`PbrTier::Low`](crate::PbrTier::Low); without, it is drawn there as in others.
     pub root: &'static str,
     /// Draws both sides of each triangle. The shader defines `MATERIAL_TWO_SIDED` as 1, so that the
     /// normal points to the side that is seen.
@@ -71,9 +72,17 @@ define_id!(
     "material type"
 );
 
-/// The variants of a type's shader: with `FADE`, with `INPUTS`.
-pub(crate) const VARIANTS: [(bool, bool); 4] =
-    [(false, false), (true, false), (false, true), (true, true)];
+/// The variants of a type's shader: with `FADE`, with `INPUTS`, with `TIER_LOW`.
+pub(crate) const VARIANTS: [(bool, bool, bool); 8] = [
+    (false, false, false),
+    (true, false, false),
+    (false, true, false),
+    (true, true, false),
+    (false, false, true),
+    (true, false, true),
+    (false, true, true),
+    (true, true, true),
+];
 
 /// A variant of the shader of a material type, by the definitions that it is compiled with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -87,12 +96,21 @@ pub enum MaterialVariant {
     Inputs,
     /// Both.
     FadeInputs,
+    /// `TIER_LOW=true`, for views with [`PbrTier::Low`](crate::PbrTier::Low). What a program lacks of
+    /// this and the next three is drawn with its variant for `Medium` there.
+    Low,
+    /// `FADE=true` and `TIER_LOW=true`.
+    LowFade,
+    /// `INPUTS=true` and `TIER_LOW=true`.
+    LowInputs,
+    /// All three.
+    LowFadeInputs,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) enum Source {
     /// As [`VARIANTS`].
-    Spirv([Option<ShaderCode>; 4]),
+    Spirv(Box<[Option<ShaderCode>; VARIANTS.len()]>),
     #[cfg(feature = "hot-reload")]
     Slang(Arc<str>),
 }
@@ -157,13 +175,17 @@ impl MaterialProgram {
                 "compiled for another version of the scene data: compile it again",
             ));
         }
-        let mut code: [Option<ShaderCode>; 4] = Default::default();
+        let mut code: [Option<ShaderCode>; VARIANTS.len()] = Default::default();
         for (variant, words) in variants {
             let at = match variant {
                 MaterialVariant::Plain => 0,
                 MaterialVariant::Fade => 1,
                 MaterialVariant::Inputs => 2,
                 MaterialVariant::FadeInputs => 3,
+                MaterialVariant::Low => 4,
+                MaterialVariant::LowFade => 5,
+                MaterialVariant::LowInputs => 6,
+                MaterialVariant::LowFadeInputs => 7,
             };
             if let Some(code) = code.get_mut(at) {
                 *code = Some(ShaderCode::new(name, words)?);
@@ -174,7 +196,7 @@ impl MaterialProgram {
                 return Err(ShaderError::unknown_variant(name, defs));
             }
         }
-        Ok(Self::new(name, Source::Spirv(code)))
+        Ok(Self::new(name, Source::Spirv(Box::new(code))))
     }
 
     /// The program of a type in a package, for instance to go back to it.
@@ -187,16 +209,8 @@ impl MaterialProgram {
         let mut library = ShaderLibrary::new();
         library.add_package(&crate::SHADERS)?;
         library.add_package(kind.package)?;
-        let mut code: [Option<ShaderCode>; 4] = Default::default();
-        for (code, (fade, inputs)) in code.iter_mut().zip(VARIANTS) {
-            *code = match library.code(kind.root, variant_defs(fade, inputs)) {
-                Ok(code) => Some(code),
-                // Only scenes with lighting inputs need them.
-                Err(RenderError::Shader(ShaderError::UnknownVariant { .. })) if inputs => None,
-                Err(error) => return Err(error),
-            };
-        }
-        let mut program = Self::new(kind.root, Source::Spirv(code));
+        let code = |of| library.code(kind.root, variant_defs(of));
+        let mut program = Self::from_code(kind.root, code)?;
         (program.two_sided, program.maps) = (kind.two_sided, kind.maps);
         Ok(program)
     }
@@ -236,6 +250,35 @@ impl MaterialProgram {
             return Err(ShaderError::rejected(name, "more than 256 KiB of source"));
         }
         Ok(Self::new(name, Source::Slang(source.into())))
+    }
+
+    /// The program of a root of the shader library as it is now.
+    pub(crate) fn from_library(
+        cx: &PrepareContext<'_>,
+        kind: &MaterialType,
+    ) -> Result<Self, RenderError> {
+        let code = |of| cx.shader_code(kind.root, variant_defs(of));
+        let mut program = Self::from_code(kind.root, code)?;
+        (program.two_sided, program.maps) = (kind.two_sided, kind.maps);
+        Ok(program)
+    }
+
+    fn from_code(
+        root: &str,
+        get: impl Fn((bool, bool, bool)) -> Result<ShaderCode, RenderError>,
+    ) -> Result<Self, RenderError> {
+        let mut code: [Option<ShaderCode>; VARIANTS.len()] = Default::default();
+        for (code, of) in code.iter_mut().zip(VARIANTS) {
+            *code = match get(of) {
+                Ok(code) => Some(code),
+                // Only scenes with lighting inputs need the ones, and nobody the others.
+                Err(RenderError::Shader(ShaderError::UnknownVariant { .. })) if of.1 || of.2 => {
+                    None
+                }
+                Err(error) => return Err(error),
+            };
+        }
+        Ok(Self::new(root, Source::Spirv(Box::new(code))))
     }
 
     fn new(name: &str, source: Source) -> Self {

@@ -26,11 +26,11 @@
     {
       "name": "demo::surface",
       "path": "demo/surface.slang",
-      "sha256": "9d7024342ab1254f88e7946058eaf549eaf6f3d3f13dae8378246d05c4c050ce"
+      "sha256": "b91d43d73614e1c4afe3f8a75368dcaa35b719093e9adcc32c398533ad00d65b"
     },
     {
       "name": "pragma::view",
-      "sha256": "eb9c9273a39be379b7d41f9e33530dba29ccf06e512b45cb678937d640796b3f"
+      "sha256": "2c527481200aef24b9b2f33de1b64754d0769c9e4eeb8c1151c16e2f25431195"
     }
   ],
   "variants": [
@@ -60,7 +60,7 @@
         "fragment fs"
       ],
       "file": "compiled/demo.surface.spv",
-      "sha256": "6036e66332d3173d724ca404bf5039753e003dd3ba6ec7ceff40631d03f6d5a7"
+      "sha256": "939516b57cc87c23a3b94e24b9c9761606c57a2f9219c3ad1bb1a9e99d87435e"
     }
   ]
 }

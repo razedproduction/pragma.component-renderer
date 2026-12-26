@@ -6,7 +6,9 @@ use crate::{
 };
 use pragma_rhi::pragma_core::jobs::ThreadPool;
 
-const MAGIC: &[u8; 8] = b"PRFR\x01\0\0\0";
+/// Version 2 has the resolution scale; streams of version 1 are read without one.
+const MAGIC: &[u8; 8] = b"PRFR\x02\0\0\0";
+const OLD_MAGIC: &[u8; 8] = b"PRFR\x01\0\0\0";
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_RECORDS: usize = 1_000_000;
 
@@ -149,6 +151,7 @@ impl Writer {
         self.add(&[u8::from(f.input.decisions().is_some())])?;
         self.add(&f.input.decisions().unwrap_or_default().to_le_bytes())?;
         self.add(&f.input.ready_assets().to_le_bytes())?;
+        self.add(&[f.input.resolution_scale().map_or(0, |scale| scale.steps())])?;
         self.add(&f.asset_hash.to_le_bytes())?;
         self.add(&f.capture_hash.to_le_bytes())?;
         self.add(&[code(f.outcome)])?;
@@ -257,7 +260,7 @@ impl<'a> Reader<'a> {
     fn surface(&mut self) -> Result<SurfaceId, RenderError> {
         Ok(SurfaceId::from_raw(RawId::from_bits(self.u64()?)))
     }
-    fn frame(&mut self) -> Result<RecordedFrame, RenderError> {
+    fn frame(&mut self, scales: bool) -> Result<RecordedFrame, RenderError> {
         let mut input = FrameInput::new(
             self.u64()?,
             f64::from_le_bytes(self.bytes()?),
@@ -271,6 +274,15 @@ impl<'a> Reader<'a> {
             _ => return Err(invalid()),
         }
         input = input.with_ready_assets(self.u64()?);
+        if scales {
+            match self.byte()? {
+                0 => (),
+                steps => {
+                    let scale = crate::ResolutionScale::from_steps(steps).ok_or_else(invalid)?;
+                    input = input.with_resolution_scale(scale);
+                }
+            }
+        }
         let asset_hash = self.u64()?;
         let capture_hash = self.u64()?;
         let result = outcome(self.byte()?)?;
@@ -387,19 +399,24 @@ impl FrameRecorder {
         Ok(w.0)
     }
 
-    /// Reads an entire v1 stream.
+    /// Reads an entire stream of version 1 or 2.
     ///
     /// # Errors
     /// Truncated, oversized, malformed or unsupported stream.
     pub fn read(bytes: &[u8]) -> Result<Self, RenderError> {
         let mut reader = Reader(bytes);
-        if bytes.len() > MAX_BYTES || reader.take(8)? != MAGIC {
+        if bytes.len() > MAX_BYTES {
             return Err(invalid());
         }
+        let scales = match reader.take(8)? {
+            magic if magic == MAGIC => true,
+            magic if magic == OLD_MAGIC => false,
+            _ => return Err(invalid()),
+        };
         let mut frames = Vec::new();
         let mut events = 0usize;
         for _ in 0..reader.count()? {
-            let frame = reader.frame()?;
+            let frame = reader.frame(scales)?;
             events = events.saturating_add(frame.events.len());
             if events > MAX_RECORDS {
                 return Err(invalid());

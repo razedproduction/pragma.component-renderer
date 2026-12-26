@@ -124,6 +124,10 @@ pub(crate) struct Grid {
     /// Spheres around the clusters, once they are needed.
     spheres: Vec<Vec4>,
     corners: Vec<[Vec3; 2]>,
+    /// How far from its place a point may count as inside. Without a perspective, clip space rounds in
+    /// parts of the view's size, however small and near a light is. With one it rounds in parts of the
+    /// distance, which [`PAD`] has.
+    rounding: f32,
 }
 
 impl Grid {
@@ -152,6 +156,20 @@ impl Grid {
         }
         (self.projection, self.dims, self.far) = (projection, dims, far);
         self.spheres.clear();
+        self.rounding = if perspective {
+            0.0
+        } else {
+            let size = [x, y, z]
+                .iter()
+                .map(|row| (1.0 + row.w.abs()) / row.truncate().length())
+                .fold(0.0f32, |most, size| most.max(size));
+            // One that is not a projection has clusters that exclude nothing anyway.
+            if size.is_finite() {
+                size * 4.0 * f32::EPSILON
+            } else {
+                0.0
+            }
+        };
         let [across, down, deep] = dims;
         let share = |i: u32, n: u32| 2.0 * i as f32 / n as f32 - 1.0;
         let plane = |row: Vec4| {
@@ -567,7 +585,7 @@ fn cut(plane: Vec4, (centre, square): (Vec3, f32)) -> (Vec3, f32) {
 /// touches (after Persson). A test that fails for a NaN excludes nothing.
 fn touched(grid: &Grid, item: &Item, mut out: impl FnMut(u32, u32)) {
     let [across, down, _] = grid.dims;
-    let radius = item.radius * (1.0 + PAD.0) + item.centre.length() * PAD.1;
+    let radius = item.radius * (1.0 + PAD.0) + item.centre.length() * PAD.1 + grid.rounding;
     let whole = (item.centre, radius * radius);
     let area = across.saturating_mul(down);
     for (k, slice) in (0u32..).zip(&grid.slices) {
@@ -596,7 +614,7 @@ fn touched(grid: &Grid, item: &Item, mut out: impl FnMut(u32, u32)) {
                 .saturating_add(j.saturating_mul(across));
             let sphere = |i: u32| {
                 let sphere = grid.spheres.get(row.saturating_add(i) as usize);
-                sphere.is_some_and(|s| item.misses(s.truncate(), s.w))
+                sphere.is_some_and(|s| item.misses(s.truncate(), s.w + grid.rounding))
             };
             let (mut from, mut to) = (0, across);
             while from < to && left(from.saturating_add(1)) > radius {
@@ -753,6 +771,22 @@ mod tests {
                     covers(&grid, &lists, &items, &mut dice);
                 }
             }
+        }
+    }
+
+    /// Behind the near plane by less than what its depth rounds away: 1 + z / 200 is 1 there.
+    #[test]
+    fn a_tiny_light_at_the_near_plane_of_a_large_view_is_not_missing() {
+        let position = Vec3::new(0.003_807_270_7, 0.000_992_986_8, 0.000_210_694_27);
+        let item = Item::new(position, 0.000_203_088_25, 1.0, None);
+        let point = Vec3::new(0.003_830_204, 0.001_013_261_5, 9.926_734_5e-6);
+        let projection = Mat4::orthographic_rh(-40.0, 40.0, -20.0, 20.0, 200.0, 0.0);
+        let (mut grid, mut lists) = (Grid::default(), Lists::default());
+        for most in [0.001, 1.0e5] {
+            grid.fit(projection, [3, 1, 2], reach(&[item]), most);
+            lists.assign(&mut grid, &[item], MAX_PER_CLUSTER);
+            assert_eq!(grid.cluster_of(point), Some(1));
+            assert_eq!(lists.of(1), [0]);
         }
     }
 

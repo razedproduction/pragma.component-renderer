@@ -10,6 +10,11 @@ import pragma.draw3d;
 import pragma.scene3d;
 import pragma.view;
 
+// The quality tier `Low` (DECISIONS.md #128): a definition for the whole root. Without it, `Medium`.
+#ifndef TIER_LOW
+#define TIER_LOW 0
+#endif
+
 static const float PI = 3.14159265;
 
 /// A point of a surface, ready to be lit.
@@ -46,6 +51,18 @@ public Surface lit_surface(float3 position, float3 normal, Material m)
 /// `illuminance` lux to a surface that faces it.
 public float3 direct_light(Surface s, float3 l, float3 illuminance)
 {
+#if TIER_LOW
+    // The distribution of `Medium`, and a line of the roughness instead of its visibility and Fresnel terms,
+    // after Karis: close to both but at grazing angles, where this mirrors less (DECISIONS.md #136).
+    float3 h = normalize(l + s.view);
+    float ndl = max(dot(s.normal, l), 0.0);
+    float ndh = max(dot(s.normal, h), 0.0);
+    float a = s.roughness * s.roughness;
+    float a2 = a * a;
+    float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+    float mirrored = a2 * (0.25 * s.roughness + 0.25) / (PI * denom * denom);
+    return (s.diffuse * (1.0 / PI) + s.f0 * mirrored) * illuminance * ndl;
+#else
     float a = s.roughness * s.roughness;
     float3 h = normalize(l + s.view);
     float ndl = max(dot(s.normal, l), 0.0);
@@ -60,6 +77,7 @@ public float3 direct_light(Surface s, float3 l, float3 illuminance)
     // Rounding makes the cosine a little larger than 1 where the light comes from the camera.
     float3 f = s.f0 + (1.0 - s.f0) * pow(max(1.0 - vdh, 0.0), 5.0);
     return (s.diffuse / PI + d * vis * f) * illuminance * ndl;
+#endif
 }
 
 /// The point and spot lights that may reach a pixel: those of its cluster (DECISIONS.md #87).

@@ -19,7 +19,7 @@
     },
     {
       "name": "pragma::lights",
-      "sha256": "f92c97bcf058e5e0a5a6c21790bd995304374bf4ab349648c014c08cb2e2dff1"
+      "sha256": "2e7ff8fc91b19fb8b53a0b34613f6a69f1495b81b8067555aba86f5fb4db0f59"
     },
     {
       "name": "pragma::scene3d",
@@ -31,7 +31,7 @@
     },
     {
       "name": "pragma::view",
-      "sha256": "eb9c9273a39be379b7d41f9e33530dba29ccf06e512b45cb678937d640796b3f"
+      "sha256": "2c527481200aef24b9b2f33de1b64754d0769c9e4eeb8c1151c16e2f25431195"
     },
     {
       "name": "probe::normal",
@@ -57,7 +57,7 @@
         "compute read_normals"
       ],
       "file": "compiled/probe.normal.spv",
-      "sha256": "25df20cfee29c8c2c0b59239a948d482dcba366b27e90cd3b56e207131d0e1af"
+      "sha256": "ee13f920364a3db4809769e4ceb059b63dea541bcab7eea16257603e25269755"
     },
     {
       "root": "probe::scene",
@@ -73,7 +73,7 @@
         "compute read_scene"
       ],
       "file": "compiled/probe.scene.spv",
-      "sha256": "d30c5c6ccc952104e841716eca9f130d08bbd3925a5daf8969feb01195f7e56d"
+      "sha256": "8cae175ab5b7534abdf8c9cba59c50931273f564618466f1b5d7d2a026d5f9ad"
     }
   ]
 }

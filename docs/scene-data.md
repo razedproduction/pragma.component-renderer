@@ -8,12 +8,14 @@ page is for code that reads the bytes in another way: a tool, or a shader in ano
 
 ## Version
 
-This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **2**.
+This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **3**.
 
 - The number changes whenever a layout on this page does, in any release, also a patch release.
 - Compare it in code that relies on this page, and refuse to run with another number.
 - Version 2 (DECISIONS #111, #114): the light in all of it is in scene units, `background.xyz` holds the
   camera's color, and the scene uniform ends with the fog.
+- Version 3 (DECISIONS #135): the tables are those of version 2. The view's uniform has two values more, and shaders write scene color
+  through `sample_color`: SPIR-V from before would draw wrong colors in views with several samples.
 - A test compares the tables below with the compiled shaders, and the tables with the number.
 
 ## Where it is

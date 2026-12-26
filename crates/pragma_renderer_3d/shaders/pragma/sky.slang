@@ -21,7 +21,7 @@ VertexOut vs(uint vertex : SV_VulkanVertexID)
 
 float4 sky(VertexOut i)
 {
-    return background_color(i.ndc);
+    return sample_color(background_color(i.ndc));
 }
 
 [shader("fragment")]

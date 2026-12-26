@@ -1,11 +1,20 @@
 //! The shaders the renderer ships, as a whole.
 #![cfg(all(feature = "2d", feature = "3d"))]
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing
+)]
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 #[path = "../../pragma_renderer_core/tests/support/gpu.rs"]
 mod gpu;
+#[allow(dead_code)]
+#[path = "../../pragma_renderer_core/tests/support/spirv.rs"]
+mod spirv;
 
 use pragma_renderer::core::ShaderLibrary;
 use pragma_renderer::pragma_rhi::{self as rhi, DeviceDescriptor, Instance, InstanceDescriptor};
@@ -23,13 +32,13 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
             *variants.entry(root).or_insert(0) += 1;
         }
     }
-    assert_eq!(variants.len(), 12, "{variants:?}");
+    assert_eq!(variants.len(), 14, "{variants:?}");
     // What draws the scene has one with `discard`, for objects between two levels of detail (#95). The
     // lit shader has both again with lighting inputs, for scenes that ask for them (#98), and there is a
-    // second one for materials with maps (#116).
+    // second one for materials with maps (#116). All of these have a cheaper form (#128).
     for (root, count) in &variants {
         let expected = match *root {
-            "pragma::lit" | "pragma::lit_maps" => 4,
+            "pragma::lit" | "pragma::lit_maps" => 8,
             "pragma::depth" => 2,
             _ => 1,
         };
@@ -48,4 +57,38 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
             }
         }
     }
+}
+
+/// All compiled shaders of the repository: the crates, their examples, the samples and their tests.
+fn compiled(directory: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|name| name != "target") {
+                compiled(&path, found);
+            }
+        } else if path.extension().is_some_and(|extension| extension == "spv") {
+            found.push(path);
+        }
+    }
+}
+
+/// On a GTX 650 such arrays made the upscaler 13 times as expensive (DECISIONS.md #137).
+#[test]
+fn no_shader_indexes_an_array_in_its_own_memory_with_what_it_learns_while_running() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for directory in ["crates", "samples"] {
+        compiled(&root.join(directory), &mut files);
+    }
+    assert!(files.len() > 60, "{}", files.len());
+    let bad: Vec<_> = files
+        .iter()
+        .map(|file| (file, spirv::dynamic_arrays(&std::fs::read(file).unwrap())))
+        .filter(|(_, arrays)| !arrays.is_empty())
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "docs/shaders.md, rules for shaders: {bad:#?}"
+    );
 }

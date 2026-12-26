@@ -1,7 +1,8 @@
 crates = ["pragma_renderer_core", "pragma_renderer_3d"]
 
 # What every material type needs: without definitions, for objects between two levels of detail, for views
-# with lighting inputs, and for both.
+# with lighting inputs, and for both. And all four once more for the quality tier `Low`; a type without
+# those is drawn as in `Medium` there (soft_materials is one).
 [[variant]]
 root = "toon::solid"
 defs = { FADE = true }
@@ -37,3 +38,51 @@ defs = { INPUTS = true }
 [[variant]]
 root = "toon::cloth"
 defs = { FADE = true, INPUTS = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { TIER_LOW = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { FADE = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { INPUTS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { FADE = true, INPUTS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { TIER_LOW = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { FADE = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { INPUTS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { FADE = true, INPUTS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { TIER_LOW = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { FADE = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { INPUTS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { FADE = true, INPUTS = true, TIER_LOW = true }

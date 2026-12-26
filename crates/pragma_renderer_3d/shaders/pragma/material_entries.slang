@@ -6,7 +6,9 @@
 //
 // Compile the root without definitions, with FADE, with INPUTS and with both. FADE is for objects between
 // two levels of detail: `discard` costs early depth tests, and the pixel is a read more, so the others do
-// not pay for them (DECISIONS.md #95). INPUTS is for views with lighting inputs (DECISIONS.md #98).
+// not pay for them (DECISIONS.md #95). INPUTS is for views with lighting inputs (DECISIONS.md #98). For the
+// quality tier `Low` compile all of them once more with TIER_LOW (DECISIONS.md #128); without those a type is
+// drawn with the others there.
 #ifndef FADE
 #define FADE 0
 #endif
@@ -190,7 +192,7 @@ float4 material_color<let LIGHTS : bool>(Varyings i, float3 facing, float2 pixel
     // The largest number of the target: next to a lamp there is more light.
     color = LIGHTS ? min(color, 65504.0) : color;
     // An unlit material is shown as given, so the tone curve is not for it (DECISIONS.md #113).
-    return fogged(float4(color, p.material.unlit ? 0.0 : 1.0), i.position);
+    return sample_color(fogged(float4(color, p.material.unlit ? 0.0 : 1.0), i.position));
 }
 
 struct IdsOut

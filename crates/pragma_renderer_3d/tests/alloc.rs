@@ -10,14 +10,16 @@
 use pragma_math::{DQuat, DVec3, Quat};
 use pragma_renderer_3d::{
     Camera, DepthPrepass, Environment, Exposure, Fog, Light, LodSettings, MeshInstance,
-    MeshInstanceId, PhysicalCamera, PointLight, Scene3d, Scene3dCommands, VisibleObjects,
+    MeshInstanceId, PbrTier, PhysicalCamera, PointLight, QualityMode, QualityStates, Scene3d,
+    Scene3dCommands, VisibleObjects,
 };
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+use pragma_renderer_core::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
 use pragma_renderer_core::{
-    FrameInput, ImageData, ImageFormat, LargeTransform, MaterialDesc, MeshData, MeshLod,
-    RenderSettings, RenderTarget, Renderer, RendererDescriptor, SpatialFrame, SurfaceDesc,
-    Tonemapping,
+    AntiAliasing, FrameInput, ImageData, ImageFormat, LargeTransform, MaterialDesc, MeshData,
+    MeshLod, RenderResolution, RenderSettings, RenderTarget, Renderer, RendererDescriptor,
+    ResolutionScale, SpatialFrame, SurfaceDesc, Tonemapping,
 };
 
 #[global_allocator]
@@ -28,6 +30,7 @@ static ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::I
 /// `leveled` gives the mesh levels of detail, between which objects fade all the time.
 /// `busy`: every camera has another exposure and tone curve in every frame, and there is fog.
 /// `mapped`: every other object has a material with maps, of which one is replaced in every frame.
+/// `modes`: the views are drawn in the tier `Low` with four samples, at another scale in every frame.
 fn allocations(
     objects: u32,
     lights: u32,
@@ -35,14 +38,18 @@ fn allocations(
     leveled: bool,
     busy: bool,
     mapped: bool,
+    modes: bool,
 ) -> usize {
+    let background = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+    let executor = Executor::new(&background, AsyncConfig::default()).unwrap();
+    let scene = Scene3d::new().with_executor(&executor);
     let adapter = Instance::new(&InstanceDescriptor::null())
         .adapters()
         .remove(0);
     let mut renderer = Renderer::new(
         &adapter,
         &RendererDescriptor::default(),
-        vec![Box::new(Scene3d::new())],
+        vec![Box::new(scene)],
     )
     .unwrap();
     // A pass allocates a little, and few lights do not reach a view in every frame: the same passes
@@ -130,6 +137,12 @@ fn allocations(
             _ => Tonemapping::None,
         },
         fog: t.is_multiple_of(2),
+        tier: modes.then_some(PbrTier::Low),
+        anti_aliasing: modes.then_some(AntiAliasing::Msaa4),
+        resolution: modes.then_some(RenderResolution::Dynamic {
+            least: 0.5,
+            most: 1.0,
+        }),
         ..Camera::new(RenderTarget::Surface(surface))
     };
     commands.set_environment(Environment {
@@ -146,6 +159,16 @@ fn allocations(
     .unwrap();
     let mut input = FrameInput::fixed(0, 1.0 / 60.0);
     let mut report = renderer.render(&pool, &input).unwrap();
+    let wanted = QualityMode::new(PbrTier::Low, AntiAliasing::Msaa4);
+    let mode = |renderer: &Renderer| {
+        let states = renderer.frame_data::<QualityStates>().unwrap();
+        states.drawn(cameras[0]).unwrap().mode
+    };
+    while modes && mode(&renderer) != wanted {
+        input = input.next(1.0 / 60.0);
+        renderer.render_into(&pool, &input, &mut report).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     let (mut count, mut lit, mut faded) = (0, 0, 0);
     for t in 0..80 {
         let mut commands = renderer.commands();
@@ -163,6 +186,10 @@ fn allocations(
         }
         renderer.apply(commands).unwrap();
         input = input.next(1.0 / 60.0);
+        if modes {
+            let scale = 0.5 + (t % 11) as f32 * 0.05;
+            input = input.with_resolution_scale(ResolutionScale::nearest(scale));
+        }
         let region = stats_alloc::Region::new(ALLOCATOR);
         renderer.render_into(&pool, &input, &mut report).unwrap();
         let seen = renderer.frame_data::<VisibleObjects>().unwrap();
@@ -175,6 +202,7 @@ fn allocations(
             count += change.allocations + change.reallocations;
         }
     }
+    assert!(!modes || mode(&renderer) == wanted);
     assert!(lit > 20, "{lit}");
     assert_eq!(faded > 10, leveled, "{faded}");
     count
@@ -186,7 +214,7 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
         // Now and then another thread of the process allocates once meanwhile: the smaller of two.
         let [few, many] = [(600, 40), (40_000, 2_000)].map(|(objects, lights)| {
             [0; 2]
-                .map(|_| allocations(objects, lights, workers, leveled, false, false))
+                .map(|_| allocations(objects, lights, workers, leveled, false, false, false))
                 .into_iter()
                 .min()
                 .unwrap()
@@ -203,7 +231,7 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
     for workers in [1, 4] {
         let [neutral, busy] = [false, true].map(|busy| {
             [0; 2]
-                .map(|_| allocations(600, 40, workers, false, busy, false))
+                .map(|_| allocations(600, 40, workers, false, busy, false, false))
                 .into_iter()
                 .min()
                 .unwrap()
@@ -214,7 +242,7 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
     for workers in [1, 4] {
         let [few, many] = [(600, 40), (40_000, 2_000)].map(|(objects, lights)| {
             [0; 2]
-                .map(|_| allocations(objects, lights, workers, false, false, true))
+                .map(|_| allocations(objects, lights, workers, false, false, true, false))
                 .into_iter()
                 .min()
                 .unwrap()
@@ -223,5 +251,21 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
         // Among few objects a view may see one of the two materials: a draw less, for which the lists of
         // commands and draws are shorter by up to three allocations.
         assert!(many <= few + 32 * 3, "{many} instead of {few}");
+    }
+    // Another mode, and another scale in every frame: a few passes more, whatever the scene has.
+    for workers in [1, 4] {
+        let run = |objects, lights, modes| {
+            [0; 2]
+                .map(|_| allocations(objects, lights, workers, false, false, false, modes))
+                .into_iter()
+                .min()
+                .unwrap()
+        };
+        let plain = run(600, 40, false);
+        let (few, many) = (run(600, 40, true), run(8_000, 400, true));
+        println!(
+            "{workers} workers, modes: {few} allocations with 600 objects ({plain} without), {many} with 8,000"
+        );
+        assert!(many <= few + 32, "{many} instead of {few}");
     }
 }

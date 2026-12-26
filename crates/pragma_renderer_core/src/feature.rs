@@ -39,10 +39,17 @@ pub enum BuildStage {
     Lighting,
     /// Opaque surfaces and the background, into [`SceneColor`](crate::SceneColor).
     Opaque,
+    /// Brings [`SceneColor`](crate::SceneColor) from the size of the scene to that of the view, which is
+    /// the extent of the view that the feature gets: only in views whose scene has another
+    /// [resolution](crate::ViewDesc::with_resolution). A feature that does it writes a new texture and sets
+    /// the slot; without one the renderer filters. `pragma.view` has the viewport of the scene here:
+    /// texels outside of it are not of this frame.
+    Upscale,
 }
 
 impl BuildStage {
-    pub(crate) const ALL: [Self; 3] = [Self::Depth, Self::Lighting, Self::Opaque];
+    /// Those that draw the scene.
+    pub(crate) const SCENE: [Self; 3] = [Self::Depth, Self::Lighting, Self::Opaque];
 }
 
 /// A rendering technique: the built-in 3D and debug paths and any third-party technique alike
@@ -188,6 +195,14 @@ pub trait RenderFeature: Send + 'static {
     ) -> Result<(), RenderError> {
         let _ = (stage, graph, view);
         Ok(())
+    }
+
+    /// Whether [`BuildStage::Depth`] and [`BuildStage::Opaque`] of this feature draw into targets with
+    /// [`ViewDesc::samples`] samples, with pipelines for them (DECISIONS.md #130). Those of a feature
+    /// that does not are called later in views with more than one: when the scene of the others has one
+    /// sample again, so that it works with the pipelines that it has, without smooth edges.
+    fn multisampled(&self) -> bool {
+        false
     }
 
     /// Declares the passes of `view` (stage 4). Called for every view of the frame; a
@@ -427,6 +442,9 @@ pub struct PrepareContext<'a> {
     pub(crate) capture: &'a mut Fnv,
     pub(crate) feature: &'static str,
     pub(crate) asks: &'a mut Vec<Ask>,
+    pub(crate) finish: &'a mut crate::finish::Finish,
+    /// For descriptors that ignore it.
+    pub(crate) any_module: ShaderModule,
 }
 
 /// A slot that a feature reads before the opaque scene, in one view or in all.
@@ -900,12 +918,70 @@ impl PrepareContext<'_> {
     pub fn add_view(&mut self, mut view: ViewDesc) -> Option<ViewIndex> {
         let size = self.target_size(view.target())?;
         let index = ViewIndex(u32::try_from(self.views.len()).ok()?);
-        view.resolve(index, size);
+        if view.samples() != 4 || !self.finish.can_resolve() {
+            view = view.with_samples(1);
+        }
+        if !self.finish.can_rescale() {
+            view = view.with_resolution(crate::RenderResolution::Native);
+        }
+        let scale = self.input.resolution_scale();
+        view.resolve(index, size, scale.map(crate::ResolutionScale::get));
         if view.extent().0 == 0 || view.extent().1 == 0 || self.views.try_reserve(1).is_err() {
             return None;
         }
         self.views.push(view);
         Some(index)
+    }
+
+    /// What a view with `wanted` can have in this frame (DECISIONS.md #130). The first call starts to
+    /// compile what it takes, on `executor`: until that is there, and without an executor, it is not
+    /// ready. Call it in every frame. A mode that the device lacks is reported once and becomes a lower
+    /// one.
+    ///
+    /// # Errors
+    ///
+    /// Only a lost device.
+    pub fn anti_aliasing(
+        &mut self,
+        wanted: crate::AntiAliasing,
+        executor: Option<&pragma_rhi::pragma_core::tasks::Executor>,
+    ) -> Result<crate::AntiAliasingState, RenderError> {
+        let (finish, mut maker) = self.maker();
+        finish.samples(&mut maker, executor, wanted)
+    }
+
+    /// Takes the several samples of a view that was added away again: for a feature that finds out later
+    /// that it has no pipelines for them.
+    pub fn use_one_sample(&mut self, view: ViewIndex) {
+        if let Some(view) = self.views.get_mut(view.0 as usize) {
+            *view = view.with_samples(1);
+        }
+    }
+
+    /// Whether views can have another resolution for their scene in this frame (DECISIONS.md #131). As
+    /// [`anti_aliasing`](Self::anti_aliasing) it compiles what it takes when it is first called.
+    ///
+    /// # Errors
+    ///
+    /// Only a lost device.
+    pub fn scaling_ready(
+        &mut self,
+        executor: Option<&pragma_rhi::pragma_core::tasks::Executor>,
+    ) -> Result<bool, RenderError> {
+        let (finish, mut maker) = self.maker();
+        finish.scaling(&mut maker, executor)
+    }
+
+    fn maker(&mut self) -> (&mut crate::finish::Finish, crate::finish::Maker<'_>) {
+        let maker = crate::finish::Maker {
+            device: self.device,
+            shaders: self.shaders,
+            layouts: self.layouts,
+            runtime: &mut self.pipelines.runtime,
+            module: self.any_module,
+            report: self.report,
+        };
+        (self.finish, maker)
     }
 
     /// The frame's views so far.

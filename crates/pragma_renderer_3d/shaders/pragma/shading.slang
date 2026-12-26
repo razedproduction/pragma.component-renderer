@@ -30,7 +30,7 @@ import pragma.view;
 
 float4 input_at(Texture2D<float4> input, float2 pixel)
 {
-    return input.SampleLevel(input_sampler, pixel / view.viewport.zw, 0.0);
+    return input.SampleLevel(input_sampler, pixel / view.viewport.zw * view.used, 0.0);
 }
 #endif
 
