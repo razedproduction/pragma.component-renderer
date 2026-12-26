@@ -436,6 +436,10 @@ impl RenderSettings {
 /// Receives synchronous scope events on the thread doing the work.
 /// Passes may overlap on different workers. Implementations should never block.
 ///
+/// Three scopes inside `frame` wait for others: `wait` for the GPU to finish an older frame, `acquire` and
+/// `present` for the display. The time of `frame` without them is the work of the CPU, which is what
+/// [`DynamicResolution::update`](crate::DynamicResolution::update) wants to know.
+///
 /// ```
 /// use pragma_renderer_core::ProfileSink;
 /// struct Log;

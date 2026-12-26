@@ -1782,7 +1782,11 @@ impl Renderer {
             self.recording.as_mut(),
             self.replay.as_ref(),
         )?;
-        let frame = self.device.begin_frame()?;
+        let frame = {
+            // Blocks until the oldest frame on its way is done.
+            let _wait = Scope::new(&self.sink, "wait");
+            self.device.begin_frame()?
+        };
         self.frames = self.frames.wrapping_add(1);
         if std::mem::take(&mut self.budget_warning) {
             report.warn(RenderWarning::BudgetReduced {
@@ -1981,7 +1985,11 @@ impl Renderer {
                 continue;
             };
             let presented = match &mut entry.presenter {
-                Presenter::Window(surface) => self.device.present(surface),
+                Presenter::Window(surface) => {
+                    // Blocks with some drivers while the display has a picture that waits.
+                    let _present = Scope::new(&self.sink, "present");
+                    self.device.present(surface)
+                }
                 Presenter::Offscreen(_) => Ok(()),
             };
             let outcome = match presented {
