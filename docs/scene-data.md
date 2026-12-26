@@ -8,7 +8,7 @@ page is for code that reads the bytes in another way: a tool, or a shader in ano
 
 ## Version
 
-This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **3**.
+This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **4**.
 
 - The number changes whenever a layout on this page does, in any release, also a patch release.
 - Compare it in code that relies on this page, and refuse to run with another number.
@@ -16,6 +16,8 @@ This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **3**.
   camera's color, and the scene uniform ends with the fog.
 - Version 3 (DECISIONS #135): the tables are those of version 2. The view's uniform has two values more, and shaders write scene color
   through `sample_color`: SPIR-V from before would draw wrong colors in views with several samples.
+- Version 4 (DECISIONS #177, #178): the scene uniform ends with the air between the camera and what it sees. A view with air and
+  without a fog has a fog of nothing: `fog_color.w` is 0 or more.
 - A test compares the tables below with the compiled shaders, and the tables with the number.
 
 ## Where it is
@@ -90,7 +92,7 @@ The second half of a slot; the first half is free.
 
 ## The scene uniform
 
-`Scene`, 192 bytes. Light is in scene units.
+`Scene`, 240 bytes. Light is in scene units.
 
 | Offset | Member | Content |
 |---|---|---|
@@ -105,7 +107,10 @@ The second half of a slot; the first half is free.
 | 128 | `light_grid` | Columns, rows, slices; where the list of lights starts |
 | 144 | `light_lists` | Where the clusters and the numbers of lights start; how many lights; the most of a cluster |
 | 160 | `fog_axis` | Up in the world of the camera, times the falloff of the fog for each metre; `w`: the natural logarithm of the density at the camera |
-| 176 | `fog_color` | The light of dense fog; `w`: the distance where it starts, in metres; below 0: the view has no fog |
+| 176 | `fog_color` | The light of dense fog; `w`: the distance where it starts, in metres; below 0: the view has neither fog nor air |
+| 192 | `air_rayleigh` | What the molecules of the air scatter at the camera for each metre; `w`: one over the height in which their density falls to 1/e |
+| 208 | `air_mie` | What the dust scatters there, and what it takes from the light; one over its height; its anisotropy |
+| 224 | `air_around` | The light that the air gets from all sides, in scene units; `w`: 1 if the view has air |
 
 The last three places count pairs of `uint` at binding 0:
 

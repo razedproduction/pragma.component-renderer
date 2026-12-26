@@ -32,7 +32,7 @@
     },
     {
       "name": "pragma::scene3d",
-      "sha256": "a8dcf20e77b88a7c604c5fddb24ad66e6797f48856d93e9297b5bb2fb15f0edd"
+      "sha256": "c2445cf6213eec7a05c3605fe958c0e7d66597133559e1c21ec003a4d7f43b2a"
     },
     {
       "name": "pragma::screen",
@@ -66,7 +66,7 @@
         "fragment fs"
       ],
       "file": "compiled/bounce.gather.spv",
-      "sha256": "86a5d846c5ba1eb38f2fbc69eae02233172f5f8e6ab02eaca5e6d915045acfe7"
+      "sha256": "3e552d4d780a7ffe661384e21f92fc5b94d3815d3222573b2f53fcde8e0fd392"
     }
   ]
 }

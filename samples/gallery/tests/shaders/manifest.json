@@ -23,7 +23,7 @@
     },
     {
       "name": "pragma::scene3d",
-      "sha256": "a8dcf20e77b88a7c604c5fddb24ad66e6797f48856d93e9297b5bb2fb15f0edd"
+      "sha256": "c2445cf6213eec7a05c3605fe958c0e7d66597133559e1c21ec003a4d7f43b2a"
     },
     {
       "name": "pragma::screen",
@@ -73,7 +73,7 @@
         "compute read_scene"
       ],
       "file": "compiled/probe.scene.spv",
-      "sha256": "8cae175ab5b7534abdf8c9cba59c50931273f564618466f1b5d7d2a026d5f9ad"
+      "sha256": "94b1a1d39b8cd30813fe2b14bad7d5f181c7e8f11817d26038f4b7a42d7856c1"
     }
   ]
 }

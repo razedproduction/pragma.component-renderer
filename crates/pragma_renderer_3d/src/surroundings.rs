@@ -1,5 +1,6 @@
 //! The light of the surroundings (DECISIONS.md #172): makes a cube map with a level for each roughness and
-//! nine harmonics of the built-in sky or of an image, on the device, when what they are made of changed.
+//! nine harmonics of the sky or of an image, on the device, when what they are made of changed: at once, or if
+//! it changed little over several frames beside those that are shown, which they are blended into (#179).
 //!
 //! The first pass draws what is around into a cube map; all that follow know nothing of where it came from.
 
@@ -25,6 +26,7 @@ use crate::data::{SceneData, SceneLayouts};
 use crate::inputs::{ShadowBindings, SurroundingsBindings};
 use crate::pipelines::depth_state;
 use crate::scene::{DirectionalLight, Environment, Surroundings};
+use crate::sky_tables::SkyTable;
 
 const ROOT: &str = "pragma::environment_maps";
 const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
@@ -39,9 +41,18 @@ const LIGHT_BYTES: u64 = 176;
 const PARAMS_BYTES: u64 = 96;
 const PARAMS_STRIDE: u64 = 256;
 /// One for the steps without a level, and ten levels of 512 texels.
-const PARAMS_BLOCKS: usize = 11;
+const PARAMS_BLOCKS: usize = 11 + SIDES;
+/// The sides of the second level are made one in a frame.
+const SIDES: usize = 6;
 /// Frames between two attempts to make what the device refused.
-const ASK_AGAIN: u32 = 30;
+pub(crate) const ASK_AGAIN: u32 = 30;
+/// Surroundings that change by more than this part of them from one frame to the next are made at once.
+const JUMP: f32 = 0.25;
+/// Those that are off by less than this part of them wait until nothing has changed for `STILL` frames.
+const CLOSE: f32 = 0.01;
+const STILL: u32 = 30;
+/// The frames in which new maps are made, before they are blended in.
+const SLICES: u32 = 8;
 
 /// How the light of the [`Surroundings`] is made, in the renderer's settings.
 ///
@@ -66,6 +77,10 @@ pub struct SurroundingsSettings {
     /// How many directions a texel of a rough reflection is made of, 8 to 256: only when the surroundings
     /// change. Too few show as rings around something bright.
     pub samples: u32,
+    /// Surroundings that change slowly, as with a sun that moves, are made in 8 frames and then blended in
+    /// over this many: 0 to 240. With 0 all of the work is in the frame of each change. What changes
+    /// suddenly does so at once in any case.
+    pub blend_frames: u32,
 }
 
 impl Default for SurroundingsSettings {
@@ -74,6 +89,7 @@ impl Default for SurroundingsSettings {
             enabled: true,
             size: 128,
             samples: 64,
+            blend_frames: 16,
         }
     }
 }
@@ -88,6 +104,8 @@ impl SurroundingsSettings {
             "size is no power of two from 32 to 512"
         } else if !(8..=256).contains(&self.samples) {
             "samples is not in 8..=256"
+        } else if self.blend_frames > 240 {
+            "blend_frames is not in 0..=240"
         } else {
             return Ok(());
         };
@@ -96,7 +114,7 @@ impl SurroundingsSettings {
 }
 
 /// How bright the ground is under the sun, without the sky: for a color of the ground of 1 (Lambert).
-fn sun_on_ground(sun: Option<&DirectionalLight>) -> LinearRgba {
+pub(crate) fn ground_light(sun: Option<&DirectionalLight>) -> LinearRgba {
     let Some(sun) = sun else {
         return LinearRgba::BLACK;
     };
@@ -119,16 +137,20 @@ pub(crate) fn ground_of(environment: &Environment, sun: Option<&DirectionalLight
     let Some(color) = environment.ground else {
         return sky.ground;
     };
-    // The mean of `sky_radiance` over the upper half, weighted by the cosine: the integral of
-    // 2 y sqrt(y) is 4/5.
-    let mean = |horizon: f32, zenith: f32| 0.2f32.mul_add(horizon, 0.8 * zenith);
-    let sun = sun_on_ground(sun);
-    let light = LinearRgba::rgb(
-        sun.r + mean(sky.horizon.r, sky.zenith.r),
-        sun.g + mean(sky.horizon.g, sky.zenith.g),
-        sun.b + mean(sky.horizon.b, sky.zenith.b),
-    );
+    let mean = mean_of_sky(sky);
+    let sun = ground_light(sun);
+    let light = LinearRgba::rgb(sun.r + mean.r, sun.g + mean.g, sun.b + mean.b);
     times(color, light)
+}
+
+/// The mean of `sky_radiance` over the upper half, weighted by the cosine: the integral of 2 y sqrt(y) is 4/5.
+pub(crate) fn mean_of_sky(sky: &crate::Sky) -> LinearRgba {
+    let mean = |horizon: f32, zenith: f32| 0.2f32.mul_add(horizon, 0.8 * zenith);
+    LinearRgba::rgb(
+        mean(sky.horizon.r, sky.zenith.r),
+        mean(sky.horizon.g, sky.zenith.g),
+        mean(sky.horizon.b, sky.zenith.b),
+    )
 }
 
 /// `Params` of `environment_maps.slang`, but for the levels.
@@ -141,6 +163,10 @@ struct Params {
     albedo: LinearRgba,
     /// Cosine and sine, nits.
     image: Option<[f32; 3]>,
+    /// Towards the sun and the angle of the horizon, for the table of an atmosphere in place of the image.
+    air: Option<[f32; 4]>,
+    /// The side that is made, with the parameters of one alone.
+    side: u8,
 }
 
 impl Params {
@@ -148,15 +174,19 @@ impl Params {
         let mut w = ByteWriter::new(out);
         let color =
             |w: &mut ByteWriter<'_>, c: LinearRgba, last: f32| w.f32s(&[c.r, c.g, c.b, last]);
-        color(&mut w, self.zenith, 0.0);
+        match self.air {
+            Some(air) => w.f32s(&air),
+            None => color(&mut w, self.zenith, 0.0),
+        }
         color(&mut w, self.horizon, 0.0);
         color(
             &mut w,
             self.ground,
             if self.ground_below { 1.0 } else { 0.0 },
         );
-        color(&mut w, self.albedo, 0.0);
+        color(&mut w, self.albedo, f32::from(self.side));
         match self.image {
+            _ if self.air.is_some() => w.f32s(&[1.0, 0.0, 1.0, 2.0]),
             Some([cosine, sine, nits]) => w.f32s(&[cosine, sine, nits, 1.0]),
             None => w.f32s(&[1.0, 0.0, 0.0, 0.0]),
         }
@@ -166,18 +196,64 @@ impl Params {
     }
 }
 
+/// What the light is read from, if it is a texture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Seen {
+    Nothing,
+    /// The image and its revision.
+    Image(TextureId, u64),
+    Sky(TextureView),
+}
+
 /// What the maps were made of.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Source {
     params: Params,
-    /// The image and its revision.
-    image: Option<(TextureId, u64)>,
+    seen: Seen,
+    /// Goes up when the table of the sky is made.
+    revision: u64,
     samples: u32,
+}
+
+impl Source {
+    /// How much of it is another: a part of the larger one, and for a direction half an angle in radians or so.
+    /// `None` if one does not go over into the other.
+    fn far(&self, other: &Self) -> Option<f32> {
+        if (self.seen, self.samples, self.params.ground_below)
+            != (other.seen, other.samples, other.params.ground_below)
+        {
+            return None;
+        }
+        let (a, b) = (&self.params, &other.params);
+        let mut most = 0.0f32;
+        for (a, b) in [
+            (a.zenith, b.zenith),
+            (a.horizon, b.horizon),
+            (a.ground, b.ground),
+            (a.albedo, b.albedo),
+        ] {
+            let largest = [a.r, a.g, a.b, b.r, b.g, b.b]
+                .into_iter()
+                .fold(1.0e-9, f32::max);
+            for (a, b) in [(a.r, b.r), (a.g, b.g), (a.b, b.b)] {
+                most = most.max((a - b).abs() / largest);
+            }
+        }
+        if let (Some([ac, az, an]), Some([bc, bz, bn])) = (a.image, b.image) {
+            most = most.max((ac - bc).abs() + (az - bz).abs());
+            most = most.max((an - bn).abs() / an.max(bn).max(1.0e-9));
+        }
+        if let (Some(a), Some(b)) = (a.air, b.air) {
+            let off = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+            most = most.max(off.fold(0.0, f32::max));
+        }
+        Some(most)
+    }
 }
 
 /// Everything that goes when it is not needed any more: groups, then views, then textures and buffers.
 #[derive(Debug, Default)]
-struct Owned {
+pub(crate) struct Owned {
     groups: Vec<BindGroup>,
     views: Vec<TextureView>,
     textures: Vec<Texture>,
@@ -185,8 +261,15 @@ struct Owned {
 }
 
 impl Owned {
+    fn take(&mut self, other: Self) {
+        self.groups.extend(other.groups);
+        self.views.extend(other.views);
+        self.textures.extend(other.textures);
+        self.buffers.extend(other.buffers);
+    }
+
     /// Whether all of it is gone. What a group of the graph still names goes later.
-    fn destroy(&mut self, device: &mut Device) -> bool {
+    pub(crate) fn destroy(&mut self, device: &mut Device) -> bool {
         self.groups
             .retain(|group| device.destroy_bind_group(*group).is_err());
         self.views
@@ -201,19 +284,19 @@ impl Owned {
             && self.buffers.is_empty()
     }
 
-    fn texture(
+    pub(crate) fn texture(
         &mut self,
         device: &mut Device,
         label: &'static str,
-        (size, layers, levels): (u32, u32, u32),
+        ((width, height), layers, levels): ((u32, u32), u32, u32),
         format: TextureFormat,
         usage: TextureUsages,
     ) -> Result<Texture, RenderError> {
         let texture = device.create_texture(&TextureDescriptor {
             label: Some(label),
             size: Extent3d {
-                width: size,
-                height: size,
+                width,
+                height,
                 depth_or_array_layers: layers,
             },
             mip_level_count: levels,
@@ -225,7 +308,7 @@ impl Owned {
         Ok(texture)
     }
 
-    fn view(
+    pub(crate) fn view(
         &mut self,
         device: &mut Device,
         texture: Texture,
@@ -245,7 +328,7 @@ impl Owned {
         Ok(view)
     }
 
-    fn buffer(
+    pub(crate) fn buffer(
         &mut self,
         device: &mut Device,
         label: &'static str,
@@ -261,7 +344,7 @@ impl Owned {
         Ok(buffer)
     }
 
-    fn group(
+    pub(crate) fn group(
         &mut self,
         device: &mut Device,
         layout: BindGroupLayout,
@@ -295,6 +378,8 @@ struct Steps<T> {
     gather: T,
     prefilter: T,
     reflectance: T,
+    mix: T,
+    mix_light: T,
 }
 
 /// What stays while the device does.
@@ -314,6 +399,37 @@ struct Kit {
     behind_layout: PipelineLayout,
 }
 
+/// Maps on their way: made in the first [`SLICES`] frames, and then blended in.
+#[derive(Debug, Clone, Copy)]
+struct Cycle {
+    source: Source,
+    /// Which of the two sets they are made in, and the frames that it has had.
+    into: usize,
+    frame: u32,
+}
+
+/// Maps that are not shown: what is blended from and what to.
+#[derive(Debug)]
+struct Set {
+    gather: BindGroup,
+    /// For each level, and for each side of the second one.
+    prefilter: Vec<(BindGroup, u32)>,
+    sides: Vec<BindGroup>,
+}
+
+/// What blending needs, made when it first happens.
+#[derive(Debug)]
+struct Blend {
+    params: Buffer,
+    sets: [Set; 2],
+    /// From what is shown to the first set.
+    copy: (Vec<(BindGroup, u32)>, BindGroup),
+    /// To what is shown, from the first set to the second one, and from that to the first.
+    mix: [(Vec<(BindGroup, u32)>, BindGroup); 2],
+    /// The set that has what is shown.
+    kept: Option<usize>,
+}
+
 /// The maps of one size.
 #[derive(Debug)]
 struct Maps {
@@ -330,12 +446,18 @@ struct Maps {
     reflectance: BindGroup,
     /// Whether the table was made.
     has_table: bool,
+    /// What is around, with all its levels, the level that the harmonics are made of, and the levels of
+    /// the reflections: for the groups of [`Blend`].
+    cube: TextureView,
+    gathered: (TextureView, u32),
+    shown: Vec<TextureView>,
+    blend: Option<Blend>,
 }
 
 /// What depends on the image.
 #[derive(Debug)]
 struct Captured {
-    image: Option<(TextureId, u64)>,
+    seen: Seen,
     owned: Owned,
     /// For the steps `ground` and `capture`.
     group: BindGroup,
@@ -346,14 +468,23 @@ struct Captured {
 /// The compute work of a frame.
 #[derive(Debug, Default)]
 pub(crate) struct Gathering {
-    steps: Vec<(ComputePipeline, BindGroup, [u32; 3])>,
-    /// Group 2 of an image behind the scene, and its pipelines: with one sample and with four, each
-    /// without object ids and with.
+    pub steps: Vec<(ComputePipeline, BindGroup, [u32; 3])>,
+    /// Group 2 of what is behind the scene, whether it is the sky of an atmosphere and not an image, and its
+    /// pipelines: with one sample and with four, each without object ids and with.
     pub behind: Option<BindGroup>,
+    pub air: bool,
     pub background: [[Option<RenderPipeline>; 2]; 2],
 }
 
 impl Gathering {
+    /// For the next frame.
+    pub(crate) fn clear(&mut self) {
+        self.steps.clear();
+        self.behind = None;
+        self.air = false;
+        self.background = Default::default();
+    }
+
     fn record(&self, pass: &mut ComputePass<'_>) {
         for (pipeline, group, [x, y, z]) in &self.steps {
             pass.set_pipeline(*pipeline);
@@ -376,8 +507,11 @@ pub(crate) struct SurroundingsMaps {
     background: [[Option<PipelineKey>; 2]; 2],
     old: Vec<Owned>,
     refused: Option<(RenderError, u32)>,
-    /// Whether this frame has work.
-    pub works: bool,
+    /// What was asked for in the last frame, and for how many frames that has been the same.
+    last: Option<Source>,
+    still: u32,
+    /// New maps on their way.
+    cycle: Option<Cycle>,
 }
 
 /// What views show behind the scene, by [`Gathering::background`].
@@ -393,6 +527,19 @@ impl SurroundingsMaps {
         self.old.extend(self.maps.take().map(|maps| maps.owned));
         self.retire_captured();
         self.made_of = None;
+        self.cycle = None;
+    }
+
+    /// Nothing that is in the maps counts any more.
+    fn forget(&mut self) {
+        self.made_of = None;
+        self.cycle = None;
+        if let Some(maps) = &mut self.maps {
+            maps.has_table = false;
+            if let Some(blend) = &mut maps.blend {
+                blend.kept = None;
+            }
+        }
     }
 
     fn retire_captured(&mut self) {
@@ -407,24 +554,19 @@ impl SurroundingsMaps {
         layouts: &SceneLayouts,
         environment: &Environment,
         sun: Option<&DirectionalLight>,
+        table: Option<SkyTable>,
         out: &mut Gathering,
     ) -> Result<Option<SurroundingsBindings>, RenderError> {
-        out.steps.clear();
-        out.behind = None;
-        out.background = Default::default();
-        self.works = false;
+        let before = out.steps.len();
         self.old.retain_mut(|old| !old.destroy(cx.device()));
         if let Some(before) = self.pending.take()
             && cx.submitted_frames() == before
         {
             // The frame that was to make them never came to the device.
-            self.made_of = None;
-            if let Some(maps) = &mut self.maps {
-                maps.has_table = false;
-            }
+            self.forget();
         }
         let settings = SurroundingsSettings::of(cx.settings());
-        let Some(source) = self.source(cx, environment, sun, &settings) else {
+        let Some(source) = self.source(cx, environment, sun, table, &settings) else {
             self.retire();
             return Ok(None);
         };
@@ -446,11 +588,11 @@ impl SurroundingsMaps {
             }
             self.refused = None;
         }
-        match self.make(cx, (layouts, layout), source, settings.size, out) {
+        match self.make(cx, (layouts, layout), source, &settings, out) {
             Ok(bindings) => Ok(Some(bindings)),
             Err(error) if error.is_device_lost() => Err(error),
             Err(error) => {
-                out.steps.clear();
+                out.steps.truncate(before);
                 self.retire();
                 cx.skipped("surroundings", 1, error.clone());
                 self.refused = Some((error, ASK_AGAIN));
@@ -465,6 +607,7 @@ impl SurroundingsMaps {
         cx: &mut PrepareContext<'_>,
         environment: &Environment,
         sun: Option<&DirectionalLight>,
+        table: Option<SkyTable>,
         settings: &SurroundingsSettings,
     ) -> Option<Source> {
         if !settings.enabled {
@@ -482,8 +625,14 @@ impl SurroundingsMaps {
                     ground_below: false,
                     albedo: black,
                     image: None,
+                    air: table.map(|table| {
+                        let [x, y, z] = table.to_sun.to_array();
+                        [x, y, z, table.horizon]
+                    }),
+                    side: 0,
                 },
-                image: None,
+                seen: table.map_or(Seen::Nothing, |table| Seen::Sky(table.view)),
+                revision: table.map_or(0, |table| table.revision),
                 samples,
             }),
             Surroundings::Image(image) => {
@@ -503,7 +652,7 @@ impl SurroundingsMaps {
                 };
                 let revision = gpu.revision;
                 let albedo = environment.ground;
-                let below = albedo.map(|albedo| times(albedo, sun_on_ground(sun)));
+                let below = albedo.map(|albedo| times(albedo, ground_light(sun)));
                 let (sine, cosine) =
                     pragma_renderer_core::pragma_math::scalar::sin_cos(image.rotation);
                 Some(Source {
@@ -514,8 +663,11 @@ impl SurroundingsMaps {
                         ground_below: below.is_some(),
                         albedo: albedo.unwrap_or(black),
                         image: Some([cosine, sine, image.intensity]),
+                        air: None,
+                        side: 0,
                     },
-                    image: Some((image.texture, revision)),
+                    seen: Seen::Image(image.texture, revision),
+                    revision: 0,
                     samples,
                 })
             }
@@ -527,9 +679,10 @@ impl SurroundingsMaps {
         cx: &mut PrepareContext<'_>,
         (layouts, layout): (&SceneLayouts, BindGroupLayout),
         source: Source,
-        size: u32,
+        settings: &SurroundingsSettings,
         out: &mut Gathering,
     ) -> Result<SurroundingsBindings, RenderError> {
+        let size = settings.size;
         let revision = cx.shader_revision();
         let mut kit = match self.kit {
             Some(kit) => kit,
@@ -542,10 +695,7 @@ impl SurroundingsMaps {
             }
             kit.revision = revision;
             self.kit = Some(kit);
-            self.made_of = None;
-            if let Some(maps) = &mut self.maps {
-                maps.has_table = false;
-            }
+            self.forget();
         }
         if self.maps.as_ref().is_none_or(|maps| maps.size != size) {
             self.retire();
@@ -555,69 +705,75 @@ impl SurroundingsMaps {
             return Err(RenderError::invalid("surroundings", "no maps"));
         };
         let bindings = maps.bindings;
-        if self
-            .captured
-            .as_ref()
-            .is_none_or(|c| c.image != source.image)
-        {
+        if self.captured.as_ref().is_none_or(|c| c.seen != source.seen) {
             self.old
                 .extend(self.captured.take().map(|captured| captured.owned));
-            self.captured = Some(Captured::new(cx, &kit, maps, source.image)?);
+            self.captured = Some(Captured::new(cx, &kit, maps, source.seen)?);
         }
         let Some(captured) = &self.captured else {
             return Err(RenderError::invalid("surroundings", "no source"));
         };
-        out.behind = captured.behind;
-        if self.made_of == Some(source) {
+        if let Some(behind) = captured.behind {
+            (out.behind, out.air) = (Some(behind), false);
+        }
+        let steps = out.steps.len();
+        // At once, or little by little: what was there in the last frame says how fast it changes.
+        let before = self.last.replace(source);
+        self.still = if before == Some(source) {
+            self.still.saturating_add(1)
+        } else {
+            0
+        };
+        let slow = settings.blend_frames > 0
+            && self.made_of.is_some_and(|made| made.far(&source).is_some())
+            && before.is_some_and(|before| before.far(&source).is_some_and(|far| far < JUMP));
+        if slow {
+            let made = self.made_of;
+            let cycle = self.cycle.take();
+            let next = maps.change(
+                cx,
+                (&kit, captured),
+                made,
+                cycle,
+                (source, self.still),
+                settings,
+                out,
+            )?;
+            match next {
+                Next::Shown(made) => self.made_of = made,
+                Next::Cycle(cycle) => self.cycle = Some(cycle),
+            }
+            if out.steps.len() > steps {
+                self.pending = Some(cx.submitted_frames());
+            }
             return Ok(bindings);
         }
-        let last = u32::try_from(maps.prefilter.len())
-            .unwrap_or(1)
-            .saturating_sub(1);
-        // One for the steps without a level, one for each level of what is around.
-        let blocks = maps.shrink.len().saturating_add(2);
-        let mut all = [0u8; PARAMS_BLOCKS * PARAMS_STRIDE as usize];
-        let size_of = blocks.saturating_mul(PARAMS_STRIDE as usize);
-        let bytes = all.get_mut(..size_of).unwrap_or_default();
-        for (at, block) in (0u32..).zip(bytes.chunks_mut(PARAMS_STRIDE as usize)) {
-            let level = at.saturating_sub(1);
-            source
-                .params
-                .write(block, [level, last, size, source.samples]);
+        if self.made_of == Some(source) && self.cycle.is_none() {
+            return Ok(bindings);
         }
-        cx.device().write_buffer(maps.params, 0, bytes)?;
-        cx.capture(bytes.get(..PARAMS_BYTES as usize).unwrap_or_default());
+        self.cycle = None;
+        if let Some(blend) = &mut maps.blend {
+            blend.kept = None;
+        }
+        maps.write_params(cx, &source)?;
         let of = kit.pipelines;
-        let groups = |edge: u32| edge.div_ceil(8);
-        let faces = |edge: u32| [groups(edge), groups(edge), 6];
         if !maps.has_table {
             maps.has_table = true;
-            let edge = groups(TABLE);
+            let edge = TABLE.div_ceil(8);
             out.steps
                 .push((of.reflectance, maps.reflectance, [edge, edge, 1]));
         }
-        if source.params.ground_below {
-            out.steps.push((of.ground, captured.group, [1, 1, 1]));
-        }
-        out.steps.push((of.capture, captured.group, faces(size)));
-        for (group, edge) in &maps.shrink {
-            out.steps.push((of.shrink, *group, faces(*edge)));
-        }
-        out.steps.push((of.gather, maps.gather, [1, 1, 1]));
+        maps.capture(&kit, captured, &source, maps.gather, out);
         for (group, edge) in &maps.prefilter {
             out.steps.push((of.prefilter, *group, faces(*edge)));
         }
-        self.works = true;
         self.pending = Some(cx.submitted_frames());
         self.made_of = Some(source);
         Ok(bindings)
     }
 
     /// Adds the pass that makes them, before those of all views.
-    pub(crate) fn build(&self, graph: &mut RenderGraphBuilder) {
-        if !self.works {
-            return;
-        }
+    pub(crate) fn build(graph: &mut RenderGraphBuilder) {
         let mut pass = graph.compute_pass("3d surroundings");
         pass.side_effects();
         pass.record(|cx, pass| {
@@ -638,43 +794,51 @@ impl SurroundingsMaps {
         let Some(kit) = &self.kit else {
             return Ok(());
         };
-        let rows = self
-            .background
-            .iter_mut()
-            .zip(&mut out.background)
-            .zip(shown);
-        for (samples, ((keys, found), shown)) in [1u32, 4].into_iter().zip(rows) {
-            let places = keys.iter_mut().zip(found).zip(shown);
-            for (ids, ((key, found), _)) in [false, true]
-                .into_iter()
-                .zip(places)
-                .filter(|(_, (_, shown))| *shown)
-            {
-                let key = match *key {
-                    Some(key) => key,
-                    None => *key.insert(background(cx, (kit, module), samples, ids)?),
-                };
-                cx.compile_now([key])?;
-                *found = cx.pipeline(key, None);
-            }
-        }
-        Ok(())
+        let of = ("pragma::sky_image", kit.behind_layout, module);
+        backgrounds(cx, of, &mut self.background, shown, out)
     }
+}
+
+/// Gets the pipelines of what is behind the scene, where a view shows it: `root` with its layout.
+pub(crate) fn backgrounds(
+    cx: &mut PrepareContext<'_>,
+    of: (&'static str, PipelineLayout, ShaderModule),
+    keys: &mut [[Option<PipelineKey>; 2]; 2],
+    shown: Shown,
+    out: &mut Gathering,
+) -> Result<(), RenderError> {
+    let rows = keys.iter_mut().zip(&mut out.background).zip(shown);
+    for (samples, ((keys, found), shown)) in [1u32, 4].into_iter().zip(rows) {
+        let places = keys.iter_mut().zip(found).zip(shown);
+        for (ids, ((key, found), _)) in [false, true]
+            .into_iter()
+            .zip(places)
+            .filter(|(_, (_, shown))| *shown)
+        {
+            let key = match *key {
+                Some(key) => key,
+                None => *key.insert(background(cx, of, samples, ids)?),
+            };
+            cx.compile_now([key])?;
+            *found = cx.pipeline(key, None);
+        }
+    }
+    Ok(())
 }
 
 /// The image behind the scene, as the built-in sky is drawn.
 fn background(
     cx: &mut PrepareContext<'_>,
-    (kit, module): (&Kit, ShaderModule),
+    (root, layout, module): (&'static str, PipelineLayout, ShaderModule),
     samples: u32,
     ids: bool,
 ) -> Result<PipelineKey, RenderError> {
     cx.register_pipeline(
-        "pragma::sky_image",
+        root,
         &[],
         &RenderPipelineDescriptor {
-            label: Some("3d sky image"),
-            layout: kit.behind_layout,
+            label: Some("3d background"),
+            layout,
             vertex: VertexState {
                 module,
                 entry_point: Some("vs"),
@@ -696,7 +860,7 @@ fn background(
 }
 
 impl<T: Copy> Steps<T> {
-    const fn each(&self) -> [T; 6] {
+    const fn each(&self) -> [T; 8] {
         [
             self.ground,
             self.capture,
@@ -704,6 +868,8 @@ impl<T: Copy> Steps<T> {
             self.gather,
             self.prefilter,
             self.reflectance,
+            self.mix,
+            self.mix_light,
         ]
     }
 
@@ -718,6 +884,8 @@ impl<T: Copy> Steps<T> {
             gather: f("gather", self.gather)?,
             prefilter: f("prefilter", self.prefilter)?,
             reflectance: f("reflectance", self.reflectance)?,
+            mix: f("mix", self.mix)?,
+            mix_light: f("mix_light", self.mix_light)?,
         })
     }
 }
@@ -736,6 +904,11 @@ impl Kit {
         };
         let light = BindingType::Buffer {
             ty: BufferBindingType::Storage { read_only: false },
+            has_dynamic_offset: false,
+            min_binding_size: NonZeroU64::new(LIGHT_BYTES),
+        };
+        let before = BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only: true },
             has_dynamic_offset: false,
             min_binding_size: NonZeroU64::new(LIGHT_BYTES),
         };
@@ -790,6 +963,14 @@ impl Kit {
                 &[(0, uniform), (2, sampler), (4, cube), (5, target)],
             )?,
             reflectance: group(compute, &[(7, table)])?,
+            mix: group(
+                compute,
+                &[(0, uniform), (3, faces), (5, target), (8, faces)],
+            )?,
+            mix_light: group(
+                compute,
+                &[(0, uniform), (6, light), (9, before), (10, before)],
+            )?,
         };
         let behind = group(ShaderStages::FRAGMENT, &[(0, image), (1, sampler)])?;
         let behind_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -852,6 +1033,19 @@ impl Kit {
     }
 }
 
+/// The workgroups for all six faces.
+const fn faces(edge: u32) -> [u32; 3] {
+    [edge.div_ceil(8), edge.div_ceil(8), 6]
+}
+
+/// What a frame of slow changes leaves.
+#[derive(Debug)]
+enum Next {
+    /// Nothing is on its way: what is in the maps.
+    Shown(Option<Source>),
+    Cycle(Cycle),
+}
+
 /// The levels below the first one until `last` texels on an edge.
 fn levels(size: u32, last: u32) -> impl Iterator<Item = (u32, u32)> {
     let edges = std::iter::successors(Some(size), move |edge| (*edge > last).then_some(*edge / 2));
@@ -883,26 +1077,35 @@ impl Maps {
         let around = owned.texture(
             device,
             "3d surroundings",
-            (size, 6, count(1)),
+            ((size, size), 6, count(1)),
             FORMAT,
             usage,
         )?;
         let map = owned.texture(
             device,
             "3d reflections of surroundings",
-            (size, 6, count(LAST)),
+            ((size, size), 6, count(LAST)),
             FORMAT,
             usage,
         )?;
-        let table = owned.texture(device, "3d reflectance", (TABLE, 1, 1), FORMAT, usage)?;
+        let table = owned.texture(
+            device,
+            "3d reflectance",
+            ((TABLE, TABLE), 1, 1),
+            FORMAT,
+            usage,
+        )?;
         let no_atlas = owned.texture(
             device,
             "3d no shadow atlas",
-            (1, 1, 1),
+            ((1, 1), 1, 1),
             SCENE_DEPTH_FORMAT,
             TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
         )?;
-        let blocks = u64::from(count(1)).saturating_add(1);
+        // One for the steps without a level, one for each level, and one for each side.
+        let blocks = u64::from(count(1))
+            .saturating_add(SIDES as u64)
+            .saturating_add(1);
         let params = owned.buffer(
             device,
             "3d surroundings",
@@ -958,9 +1161,10 @@ impl Maps {
             ],
         )?;
         let cube = owned.view(device, around, D::Cube, None)?;
-        let mut prefilter = Vec::new();
+        let (mut prefilter, mut shown) = (Vec::new(), Vec::new());
         for (level, edge) in levels(size, LAST) {
             let view = owned.view(device, map, D::D2Array, Some(level))?;
+            shown.push(view);
             let group = owned.group(
                 device,
                 kit.layouts.prefilter,
@@ -998,7 +1202,324 @@ impl Maps {
             prefilter,
             reflectance,
             has_table: false,
+            cube,
+            gathered,
+            shown,
+            blend: None,
         })
+    }
+
+    /// Writes what the steps that make them read.
+    fn write_params(
+        &self,
+        cx: &mut PrepareContext<'_>,
+        source: &Source,
+    ) -> Result<(), RenderError> {
+        let last = u32::try_from(self.prefilter.len()).unwrap_or(1);
+        let last = last.saturating_sub(1);
+        let levels = self.shrink.len().saturating_add(2);
+        let blocks = levels.saturating_add(SIDES);
+        let mut all = [0u8; PARAMS_BLOCKS * PARAMS_STRIDE as usize];
+        let size_of = blocks.saturating_mul(PARAMS_STRIDE as usize);
+        let bytes = all.get_mut(..size_of).unwrap_or_default();
+        for (at, block) in bytes.chunks_mut(PARAMS_STRIDE as usize).enumerate() {
+            let (level, side) = match at.checked_sub(levels) {
+                Some(side) => (1, side as u8),
+                None => (at.saturating_sub(1) as u32, 0),
+            };
+            let params = Params {
+                side,
+                ..source.params
+            };
+            params.write(block, [level, last, self.size, source.samples]);
+        }
+        cx.device().write_buffer(self.params, 0, bytes)?;
+        cx.capture(bytes.get(..PARAMS_BYTES as usize).unwrap_or_default());
+        Ok(())
+    }
+
+    /// The steps that find what is around, and the nine harmonics of it.
+    fn capture(
+        &self,
+        kit: &Kit,
+        captured: &Captured,
+        source: &Source,
+        gather: BindGroup,
+        out: &mut Gathering,
+    ) {
+        let of = kit.pipelines;
+        if source.params.ground_below {
+            out.steps.push((of.ground, captured.group, [1, 1, 1]));
+        }
+        out.steps
+            .push((of.capture, captured.group, faces(self.size)));
+        for (group, edge) in &self.shrink {
+            out.steps.push((of.shrink, *group, faces(*edge)));
+        }
+        out.steps.push((of.gather, gather, [1, 1, 1]));
+    }
+
+    /// A frame of maps that change little by little.
+    #[allow(clippy::too_many_arguments)]
+    fn change(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        (kit, captured): (&Kit, &Captured),
+        made: Option<Source>,
+        cycle: Option<Cycle>,
+        (source, still): (Source, u32),
+        settings: &SurroundingsSettings,
+        out: &mut Gathering,
+    ) -> Result<Next, RenderError> {
+        let of = kit.pipelines;
+        let mut cycle = if let Some(cycle) = cycle {
+            cycle
+        } else {
+            let far = made.and_then(|made| made.far(&source)).unwrap_or(1.0);
+            if made == Some(source) || (far < CLOSE && still < STILL) {
+                return Ok(Next::Shown(made));
+            }
+            if self.blend.is_none() {
+                self.blend = Some(self.make_blend(cx.device(), kit)?);
+            }
+            Cycle {
+                source,
+                into: 0,
+                frame: 0,
+            }
+        };
+        let Some(mut blend) = self.blend.take() else {
+            return Ok(Next::Shown(None));
+        };
+        if cycle.frame == 0 {
+            // Of the source as it is now: the light around is caught in this frame.
+            self.write_params(cx, &cycle.source)?;
+            let kept = if let Some(kept) = blend.kept {
+                kept
+            } else {
+                self.write_mix(cx, blend.params, 0.0)?;
+                blend.copy(&of, out);
+                0
+            };
+            blend.kept = Some(kept);
+            cycle.into = 1usize.saturating_sub(kept);
+        }
+        if let Some(set) = blend.sets.get(cycle.into) {
+            match cycle.frame {
+                0 => self.capture(kit, captured, &cycle.source, set.gather, out),
+                1 => {
+                    let others = set.prefilter.iter().enumerate();
+                    for (_, (group, edge)) in others.filter(|(level, _)| *level != 1) {
+                        out.steps.push((of.prefilter, *group, faces(*edge)));
+                    }
+                }
+                frame if frame < SLICES => {
+                    let side = frame.saturating_sub(SLICES.saturating_sub(SIDES as u32)) as usize;
+                    if let (Some(group), Some((_, edge))) =
+                        (set.sides.get(side), set.prefilter.get(1))
+                    {
+                        let [x, y, _] = faces(*edge);
+                        out.steps.push((of.prefilter, *group, [x, y, 1]));
+                    }
+                }
+                frame => {
+                    let step = frame.saturating_sub(SLICES).saturating_add(1);
+                    let part = step as f32 / settings.blend_frames.max(1) as f32;
+                    self.write_mix(cx, blend.params, part.min(1.0))?;
+                    let from = 1usize.saturating_sub(cycle.into);
+                    if let Some((levels, light)) = blend.mix.get(from) {
+                        for (group, edge) in levels {
+                            out.steps.push((of.mix, *group, faces(*edge)));
+                        }
+                        out.steps.push((of.mix_light, *light, [2, 1, 1]));
+                    }
+                    if part >= 1.0 {
+                        blend.kept = Some(cycle.into);
+                        self.blend = Some(blend);
+                        return Ok(Next::Shown(Some(cycle.source)));
+                    }
+                }
+            }
+        }
+        cycle.frame = cycle.frame.saturating_add(1);
+        self.blend = Some(blend);
+        Ok(Next::Cycle(cycle))
+    }
+
+    /// Writes how much of the second maps is blended in, for each level.
+    fn write_mix(
+        &self,
+        cx: &mut PrepareContext<'_>,
+        params: Buffer,
+        part: f32,
+    ) -> Result<(), RenderError> {
+        let mut all = [0u8; PARAMS_BLOCKS * PARAMS_STRIDE as usize];
+        let size_of = self.shown.len().saturating_mul(PARAMS_STRIDE as usize);
+        let bytes = all.get_mut(..size_of).unwrap_or_default();
+        for (level, block) in (0u32..).zip(bytes.chunks_mut(PARAMS_STRIDE as usize)) {
+            let mut w = ByteWriter::new(block);
+            w.f32s(&[part, 0.0, 0.0, 0.0]);
+            w.f32s(&[0.0; 16]);
+            for word in [level, 0, self.size, 0] {
+                w.u32(word);
+            }
+        }
+        cx.device().write_buffer(params, 0, bytes)?;
+        cx.capture(&part.to_le_bytes());
+        Ok(())
+    }
+
+    fn make_blend(&mut self, device: &mut Device, kit: &Kit) -> Result<Blend, RenderError> {
+        let mut owned = Owned::default();
+        match self.fill_blend(device, kit, &mut owned) {
+            Ok(blend) => {
+                self.owned.take(owned);
+                Ok(blend)
+            }
+            Err(error) => {
+                let _ = owned.destroy(device);
+                Err(error)
+            }
+        }
+    }
+
+    fn fill_blend(
+        &self,
+        device: &mut Device,
+        kit: &Kit,
+        owned: &mut Owned,
+    ) -> Result<Blend, RenderError> {
+        use TextureViewDimension as D;
+        let block = |buffer, block: usize| {
+            BindingResource::Buffer(BufferBinding {
+                buffer,
+                offset: (block as u64).saturating_mul(PARAMS_STRIDE),
+                size: NonZeroU64::new(PARAMS_BYTES),
+            })
+        };
+        let whole = |buffer| {
+            BindingResource::Buffer(BufferBinding {
+                buffer,
+                offset: 0,
+                size: None,
+            })
+        };
+        let count = self.shown.len();
+        let params = owned.buffer(
+            device,
+            "3d surroundings to blend",
+            (count.max(1) as u64).saturating_mul(PARAMS_STRIDE),
+            BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        )?;
+        let first_side = self.shrink.len().saturating_add(2);
+        let mut set = |device: &mut Device| -> Result<_, RenderError> {
+            let map = owned.texture(
+                device,
+                "3d reflections to blend",
+                ((self.size, self.size), 6, count as u32),
+                FORMAT,
+                TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+            )?;
+            let light = owned.buffer(
+                device,
+                "3d light to blend",
+                LIGHT_BYTES,
+                BufferUsages::STORAGE,
+            )?;
+            let (view, level) = self.gathered;
+            let gather = owned.group(
+                device,
+                kit.layouts.gather,
+                &[
+                    (0, block(self.params, (level as usize).saturating_add(1))),
+                    (3, BindingResource::TextureView(view)),
+                    (6, whole(light)),
+                ],
+            )?;
+            let prefilter = |device: &mut Device, owned: &mut Owned, view, at| {
+                owned.group(
+                    device,
+                    kit.layouts.prefilter,
+                    &[
+                        (0, block(self.params, at)),
+                        (2, BindingResource::Sampler(kit.sampler)),
+                        (4, BindingResource::TextureView(self.cube)),
+                        (5, BindingResource::TextureView(view)),
+                    ],
+                )
+            };
+            let mut made = Set {
+                gather,
+                prefilter: Vec::new(),
+                sides: Vec::new(),
+            };
+            let mut views = Vec::new();
+            for (level, edge) in levels(self.size, LAST) {
+                let view = owned.view(device, map, D::D2Array, Some(level))?;
+                let at = (level as usize).saturating_add(1);
+                made.prefilter
+                    .push((prefilter(device, owned, view, at)?, edge));
+                if level == 1 {
+                    for side in 0..SIDES {
+                        let at = first_side.saturating_add(side);
+                        made.sides.push(prefilter(device, owned, view, at)?);
+                    }
+                }
+                views.push(view);
+            }
+            Ok((made, views, light))
+        };
+        let (a, a_views, a_light) = set(device)?;
+        let (b, b_views, b_light) = set(device)?;
+        let shown = (&self.shown, self.bindings.light);
+        let (a_maps, b_maps) = ((&a_views, a_light), (&b_views, b_light));
+        type Of<'a> = (&'a Vec<TextureView>, Buffer);
+        let mut mix = |from: Of<'_>, to: Of<'_>, into: Of<'_>| -> Result<_, RenderError> {
+            let mut groups = Vec::new();
+            let views = from.0.iter().zip(to.0).zip(into.0);
+            for ((level, edge), ((from, to), into)) in levels(self.size, LAST).zip(views) {
+                let group = owned.group(
+                    device,
+                    kit.layouts.mix,
+                    &[
+                        (0, block(params, level as usize)),
+                        (3, BindingResource::TextureView(*from)),
+                        (5, BindingResource::TextureView(*into)),
+                        (8, BindingResource::TextureView(*to)),
+                    ],
+                )?;
+                groups.push((group, edge));
+            }
+            let light = owned.group(
+                device,
+                kit.layouts.mix_light,
+                &[
+                    (0, block(params, 0)),
+                    (6, whole(into.1)),
+                    (9, whole(from.1)),
+                    (10, whole(to.1)),
+                ],
+            )?;
+            Ok((groups, light))
+        };
+        Ok(Blend {
+            params,
+            copy: mix(shown, shown, a_maps)?,
+            mix: [mix(a_maps, b_maps, shown)?, mix(b_maps, a_maps, shown)?],
+            sets: [a, b],
+            kept: None,
+        })
+    }
+}
+
+impl Blend {
+    /// The steps that put what is shown in the first set.
+    fn copy(&self, of: &Steps<ComputePipeline>, out: &mut Gathering) {
+        let (levels, light) = &self.copy;
+        for (group, edge) in levels {
+            out.steps.push((of.mix, *group, faces(*edge)));
+        }
+        out.steps.push((of.mix_light, *light, [2, 1, 1]));
     }
 }
 
@@ -1007,11 +1528,17 @@ impl Captured {
         cx: &mut PrepareContext<'_>,
         kit: &Kit,
         maps: &Maps,
-        image: Option<(TextureId, u64)>,
+        seen: Seen,
     ) -> Result<Self, RenderError> {
-        let assets = cx.assets();
-        let texture = assets.texture_or_fallback(image.map(|(texture, _)| texture));
-        let view = BindingResource::TextureView(texture.view);
+        let image = match seen {
+            Seen::Image(image, _) => Some(image),
+            Seen::Nothing | Seen::Sky(_) => None,
+        };
+        let view = match seen {
+            Seen::Sky(table) => table,
+            Seen::Nothing | Seen::Image(..) => cx.assets().texture_or_fallback(image).view,
+        };
+        let view = BindingResource::TextureView(view);
         let device = cx.device();
         let buffer = |buffer, size| {
             BindingResource::Buffer(BufferBinding {
@@ -1045,7 +1572,7 @@ impl Captured {
         };
         match make() {
             Ok((group, behind)) => Ok(Self {
-                image,
+                seen,
                 owned,
                 group,
                 behind,

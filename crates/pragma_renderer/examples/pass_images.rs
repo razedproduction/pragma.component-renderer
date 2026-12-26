@@ -59,23 +59,24 @@ use std::sync::{Arc, Mutex};
 use adapter::Choice;
 use pragma_renderer::core::FrameInput;
 use pragma_renderer::core::{
-    AlphaMode, AntiAliasing, Criticality, DeviceRequirements, ImageData, ImageFormat, InitContext,
-    LargeTransform, LinearRgba, MaterialDesc, MeshData, MeshLod, PrepareContext, RenderError,
-    RenderFeature, RenderGraphBuilder, RenderResolution, RenderTarget, RenderWarning, Renderer,
-    RendererDescriptor, SceneCommands, SpatialFrame, SurfaceDesc, Tonemapping, ViewDesc, ViewIndex,
+    AlphaMode, AntiAliasing, AutoExposure, Criticality, DeviceRequirements, ImageData, ImageFormat,
+    InitContext, LargeTransform, LinearRgba, MaterialDesc, MeshData, MeshLod, PrepareContext,
+    RenderError, RenderFeature, RenderGraphBuilder, RenderResolution, RenderTarget, RenderWarning,
+    Renderer, RendererDescriptor, SceneCommands, SpatialFrame, SurfaceDesc, Tonemapping, ViewDesc,
+    ViewIndex,
 };
 use pragma_renderer::d2::{
     PixelFit, Scene2d, UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc,
     UiTextureFormat, UiVertex,
 };
 use pragma_renderer::d3::{
-    AmbientOcclusion, AmbientOcclusionSettings, Background, Camera, DebugCommands, DebugDraw,
-    DebugLines, DebugShape, DebugView, DirectionalLight, Environment, Exposure, Fog, Grid, Light,
-    LodSettings, MeshInstance, MeshInstanceId, Outline, OutlineCommands, PbrSettings, PbrTier,
-    PhysicalCamera, PointLight, QualityMode, QualityStates, Scene3d, Scene3dCommands,
+    AmbientOcclusion, AmbientOcclusionSettings, Atmosphere, Background, Camera, DebugCommands,
+    DebugDraw, DebugLines, DebugShape, DebugView, DirectionalLight, Environment, Exposure, Fog,
+    Grid, Light, LodSettings, MeshInstance, MeshInstanceId, Outline, OutlineCommands, PbrSettings,
+    PbrTier, PhysicalCamera, PointLight, QualityMode, QualityStates, Scene3d, Scene3dCommands,
     SelectionOutline, ShadowSettings, Sky, SpotLight, Surroundings, SurroundingsImage,
 };
-use pragma_renderer::post::Upscale;
+use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Upscale};
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
@@ -680,6 +681,8 @@ struct Output<'a> {
     shadows: Option<ShadowSettings>,
     /// With the feature for it.
     occlusion: Option<AmbientOcclusionSettings>,
+    /// The same.
+    develop: Option<(BloomSettings, LocalExposureSettings)>,
 }
 
 impl Output<'_> {
@@ -759,8 +762,15 @@ fn shown_scene(
     if out.occlusion.is_some() {
         features.insert(1, Box::new(AmbientOcclusion::new()));
     }
+    if out.develop.is_some() {
+        features.push(Box::new(Develop::new()));
+    }
     let mut renderer = Renderer::new(adapter, &desc, features)?;
     let mut settings = out.gpu.settings();
+    if let Some((bloom, local)) = out.develop {
+        settings.set(bloom);
+        settings.set(local);
+    }
     if out.fade
         && let Some(lod) = settings.get::<LodSettings>().copied()
     {
@@ -1768,6 +1778,153 @@ fn surrounding_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>
     Ok(())
 }
 
+/// The [`famous`] models under the sky of an atmosphere (DECISIONS.md #177, #178), with Suzannes as large as
+/// mountains up to 60 km away.
+fn sky_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let native = RenderResolution::Native;
+    let low = Some((PbrTier::Low, AntiAliasing::Off, native));
+    let smooth = Some((PbrTier::Medium, AntiAliasing::Msaa4, native));
+    // The height of the sun in degrees, how high the camera is, and the exposure.
+    for (name, sun, height, ev, quality) in [
+        ("air_noon", 50.0f32, 3.4, 14.5, None),
+        ("air_evening", 2.5, 3.4, 11.5, None),
+        ("air_dusk", -4.0, 3.4, 6.5, None),
+        ("air_high", 25.0, 9_000.0, 14.5, None),
+        ("air_low", 50.0, 3.4, 14.5, low),
+        ("air_msaa4", 2.5, 3.4, 11.5, smooth),
+    ] {
+        out.quality = quality;
+        let setup = |c: &mut SceneCommands, target| {
+            famous(c)?;
+            let suzanne = c.add_mesh(models::suzanne()?);
+            let rock = c.add_material(MaterialDesc {
+                base_color: LinearRgba::rgb(0.2, 0.19, 0.17),
+                roughness: 0.9,
+                ..MaterialDesc::default()
+            });
+            for (x, z, size) in [
+                (-4_000.0, -8_000.0, 1_000.0f32),
+                (9_000.0, -20_000.0, 2_200.0),
+                (-22_000.0, -38_000.0, 4_000.0),
+                (22_000.0, -60_000.0, 6_000.0),
+            ] {
+                let place = LargeTransform::new(
+                    DVec3::new(x, f64::from(size) * 0.3, z),
+                    Quat::IDENTITY,
+                    Vec3::splat(size),
+                );
+                let _ = c.spawn_mesh(MeshInstance::new(suzanne, rock, place));
+            }
+            c.set_environment(Environment {
+                atmosphere: Some(Atmosphere::default()),
+                surroundings: Surroundings::Sky,
+                ground: Some(LinearRgba::rgb(0.16, 0.15, 0.1)),
+                ..Environment::default()
+            });
+            // Before the camera.
+            let up = sun.to_radians();
+            let to_sun = Vec3::new(0.12 * up.cos(), up.sin(), -0.9928 * up.cos());
+            let _ = c.spawn_light(Light::Directional(DirectionalLight {
+                direction: -to_sun,
+                illuminance: Atmosphere::SUN,
+                shadows: true,
+                ..DirectionalLight::default()
+            }));
+            let near = famous_camera(target);
+            let _ = c.spawn_camera(Camera {
+                position: DVec3::new(near.position.x, height, near.position.z),
+                rotation: Quat::from_rotation_x(-0.08),
+                exposure: Exposure::Ev100(ev),
+                tonemapping: Tonemapping::AgX,
+                ..near
+            });
+            Ok(())
+        };
+        scene(adapter, pool, out, name, false, setup, |_| {})?;
+    }
+    out.quality = None;
+    Ok(())
+}
+
+/// The [`famous`] models as `Develop` shows them (DECISIONS.md #180 to #182): with an exposure from their own
+/// light, with bright and dark places nearer to each other, and with bloom.
+fn develop_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let auto = Exposure::Auto(AutoExposure::default());
+    let night = Exposure::Ev100(4.0);
+    // The sun, or lamps.
+    for (name, sun, exposure, bloom, local, tonemapping) in [
+        (
+            "develop_day",
+            Some(50.0f32),
+            auto,
+            false,
+            false,
+            Tonemapping::AgX,
+        ),
+        (
+            "develop_evening",
+            Some(4.0),
+            auto,
+            true,
+            false,
+            Tonemapping::AgX,
+        ),
+        ("develop_night", None, auto, true, false, Tonemapping::AgX),
+        ("develop_bloom", None, night, true, false, Tonemapping::Aces),
+        (
+            "develop_local",
+            Some(4.0),
+            auto,
+            false,
+            true,
+            Tonemapping::AgX,
+        ),
+        (
+            "develop_all",
+            Some(4.0),
+            auto,
+            true,
+            true,
+            Tonemapping::None,
+        ),
+    ] {
+        let mut settings = (BloomSettings::default(), LocalExposureSettings::default());
+        settings.0.enabled = bloom;
+        settings.1.enabled = local;
+        out.develop = Some(settings);
+        let setup = |c: &mut SceneCommands, target| {
+            famous(c)?;
+            match sun {
+                Some(height) => {
+                    c.set_environment(Environment {
+                        atmosphere: Some(Atmosphere::default()),
+                        surroundings: Surroundings::Sky,
+                        ground: Some(LinearRgba::rgb(0.16, 0.15, 0.1)),
+                        ..Environment::default()
+                    });
+                    let up = height.to_radians();
+                    let _ = c.spawn_light(Light::Directional(DirectionalLight {
+                        direction: -Vec3::new(0.12 * up.cos(), up.sin(), -0.9928 * up.cos()),
+                        illuminance: Atmosphere::SUN,
+                        shadows: true,
+                        ..DirectionalLight::default()
+                    }));
+                }
+                None => lit_night(c, None)?,
+            }
+            let _ = c.spawn_camera(Camera {
+                exposure,
+                tonemapping,
+                ..famous_camera(target)
+            });
+            Ok(())
+        };
+        scene(adapter, pool, out, name, false, setup, |_| {})?;
+    }
+    out.develop = None;
+    Ok(())
+}
+
 /// The color chart with every tone curve, and the places of `docs/light-reference.md`.
 fn references(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
     for place in Place::ALL {
@@ -1931,6 +2088,7 @@ fn run(options: &Options) -> Res<()> {
         quality: None,
         shadows: None,
         occlusion: None,
+        develop: None,
     };
     let nothing = |_: &mut SceneCommands| {};
 
@@ -2281,6 +2439,8 @@ fn run(options: &Options) -> Res<()> {
     shadow_scenes(&adapter, &pool, &mut out)?;
     out.size = options.size;
     surrounding_scenes(&adapter, &pool, &mut out)?;
+    sky_scenes(&adapter, &pool, &mut out)?;
+    develop_scenes(&adapter, &pool, &mut out)?;
     if out.only.is_none() {
         probe(&adapter, &pool, &out)?;
     }

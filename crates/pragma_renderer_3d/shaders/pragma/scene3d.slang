@@ -36,6 +36,14 @@ public struct Scene
     internal float4 fog_axis;
     // rgb: the light of dense fog; w: where it starts, in metres. Less than 0: there is none.
     internal float4 fog_color;
+    // The air (DECISIONS.md #178). rgb: what the molecules scatter at the camera for each metre; w: one over
+    // their height.
+    internal float4 air_rayleigh;
+    // What the dust scatters there, and what it takes in all; one over its height; its anisotropy.
+    internal float4 air_mie;
+    // rgb: what the air gets from all sides; w: 1 if there is some. The view has a fog then, of nothing if of
+    // no more.
+    internal float4 air_around;
 };
 
 [[vk::binding(0, 1)]] public ConstantBuffer<Scene> scene;
@@ -51,7 +59,7 @@ public float3 sky_radiance(float3 direction)
     return lerp(scene.sky_horizon.rgb, scene.sky_ground.rgb, sqrt(-up));
 }
 
-/// Whether the view has fog.
+/// Whether the view has fog, or air that is seen.
 public bool has_fog()
 {
     return scene.fog_color.w >= 0.0;
@@ -99,12 +107,54 @@ public float fog_amount(float3 position)
     return fog_along(from, ray * rsqrt(max(square, 1e-12)), sqrt(square));
 }
 
-/// A texel of scene color at a camera-relative position, seen through the fog of the view. Apply it once,
-/// last. Material types get it without asking.
+// The metres of air on a way of `distance`, as if all were as dense as at the camera; `rise` is how much
+// higher the end is, in heights of the air.
+float2 air_on_way(float2 rise, float distance)
+{
+    float2 end = exp(-clamp(rise, -40.0, 40.0));
+    float2 mean = select(abs(rise) < 0.01, 1.0 - rise * (0.5 - rise / 6.0), (1.0 - end) / rise);
+    return mean * distance;
+}
+
+// A texel of scene color behind the air between it and the camera: what is left of its light, and what the
+// air sends of the light of the sun and of the sky.
+float4 behind_air(float4 color, float3 position)
+{
+    float3 ray = position;
+    if (is_orthographic())
+    {
+        float3 forward = -view.view[2].xyz;
+        ray = forward * dot(position, forward);
+    }
+    float distance = length(ray);
+    float2 way = air_on_way(ray.y * float2(scene.air_rayleigh.w, scene.air_mie.z), distance);
+    float cosine = -dot(ray, scene.light_direction.xyz) / max(distance, 1e-6);
+    float g = scene.air_mie.w;
+    float square = 1.0 + cosine * cosine;
+    float base = max(1.0 + g * g - 2.0 * g * cosine, 1e-4);
+    float molecules = 0.0596831 * square;
+    float dust = 0.1193662 * (1.0 - g * g) * square / ((2.0 + g * g) * base * sqrt(base));
+    float3 sun = scene.light_illuminance.rgb;
+    float3 around = scene.air_around.rgb;
+    float3 thin = scene.air_rayleigh.rgb * way.x;
+    float3 loss = thin + scene.air_mie.y * way.y;
+    float3 light = thin * (sun * molecules + around) + scene.air_mie.x * way.y * (sun * dust + around);
+    float3 left = exp(-loss);
+    float3 seen = light * select(loss < 0.001, 1.0 - 0.5 * loss, (1.0 - left) / max(loss, 1e-9));
+    float solid = 1.0 - (left.r + left.g + left.b) / 3.0;
+    return float4(color.rgb * left + seen, lerp(color.a, 1.0, solid));
+}
+
+/// A texel of scene color at a camera-relative position, seen through the air and the fog of the view. Apply it
+/// once, last. Material types get it without asking.
 public float4 fogged(float4 color, float3 position)
 {
     if (has_fog())
     {
+        if (scene.air_around.w > 0.5)
+        {
+            color = behind_air(color, position);
+        }
         return lerp(color, float4(scene.fog_color.rgb, 1.0), fog_amount(position));
     }
     return color;

@@ -39,7 +39,7 @@
     },
     {
       "name": "pragma::scene3d",
-      "sha256": "a8dcf20e77b88a7c604c5fddb24ad66e6797f48856d93e9297b5bb2fb15f0edd"
+      "sha256": "c2445cf6213eec7a05c3605fe958c0e7d66597133559e1c21ec003a4d7f43b2a"
     },
     {
       "name": "pragma::shading",
@@ -98,7 +98,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.leaf.spv",
-      "sha256": "a377afa18c7dab904f8d780f42ba68c41bf237b33e272923b12f408489d5ed44"
+      "sha256": "a0a026d1af266ff270ac53195801d8f67827bf2ab3e0cc025c5821b404666a3d"
     },
     {
       "root": "soft::solid",
@@ -127,7 +127,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.solid.spv",
-      "sha256": "3745730895920938347480fa67452f2d69a7c2bdcb6a1e0080a6f76fe1a5dd6b"
+      "sha256": "dbfd2116de2ea730cdc9531acc5afe5d70ee3583ad9473f61625cbbca7f38541"
     },
     {
       "root": "soft::thickness",
@@ -155,7 +155,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.thickness.spv",
-      "sha256": "11cf1ffbdbc1c46a82cd6ae22533927ba14a4026db4c39852d9c238280bda6f4"
+      "sha256": "68d2bd263d5f35ff0046df4abe3c0f40e076f14aa33b0a32bdee6df1f916cca4"
     },
     {
       "root": "soft::solid",
@@ -186,7 +186,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.solid-FADE_1.spv",
-      "sha256": "b42410d9db76a70b159ab5839f062ff478ab4f9b229694d3e1b3d9d3a223a273"
+      "sha256": "45e0abdf9a09c2c8f70808ff1aa834655410ae8a4b4f1ef0c94692e56079558a"
     },
     {
       "root": "soft::solid",
@@ -217,7 +217,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.solid-INPUTS_1.spv",
-      "sha256": "be170f0f533a45d8dd9836d426a8fe34e0afe40334d1350830c6587a9df7e781"
+      "sha256": "6de45a23a00293074a997b4533496ab17ce1a92fc10c203091964f1981f9a475"
     },
     {
       "root": "soft::solid",
@@ -249,7 +249,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.solid-FADE_1-INPUTS_1.spv",
-      "sha256": "e55bc7c66cb8e39906e7ab1b4764a82119eb6cfe6357550d9cc9f1d7b819b363"
+      "sha256": "5c4d19d8a5d536ea2fb8e96ee4a052343d0b83305b359ef0d7318fa864b6248f"
     },
     {
       "root": "soft::leaf",
@@ -280,7 +280,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.leaf-FADE_1.spv",
-      "sha256": "523661878516a91e7fe4f82fce19a749199d382c6859441dc1f6f77969e14b50"
+      "sha256": "0297d2b6a42999cd578abe85f1d0921ba0440a0700af44fb9a1a7d2953b1fafc"
     },
     {
       "root": "soft::leaf",
@@ -311,7 +311,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.leaf-INPUTS_1.spv",
-      "sha256": "fed14eb92166946e08a1bf3af7bd6c43c58eb7bcb6ec063447fea2da0f7d9ea1"
+      "sha256": "4c4b2b8bdb34e64e10af061b4dd75735df7f1552a2c1083cc8b1ff73dd128e93"
     },
     {
       "root": "soft::leaf",
@@ -343,7 +343,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.leaf-FADE_1-INPUTS_1.spv",
-      "sha256": "e89fb105e435e419029a09af70928cbea9ae4a1b1038191200edc13f1c6e92f7"
+      "sha256": "4d549403a29e0f8146c5a7298b90108551be48cf5ea1dcef7ef497e4dc708e61"
     },
     {
       "root": "soft::thickness",
@@ -373,7 +373,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.thickness-FADE_1.spv",
-      "sha256": "4e6c9573a97c1462ad0ff3c3edfd87675f4a3d707e05bebd095b5c9b2e7ca2a9"
+      "sha256": "c5f0948bbcc482758f74759816da3075c58483719f0656c832d1d64fb7ac0df2"
     },
     {
       "root": "soft::thickness",
@@ -403,7 +403,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.thickness-INPUTS_1.spv",
-      "sha256": "11cf1ffbdbc1c46a82cd6ae22533927ba14a4026db4c39852d9c238280bda6f4"
+      "sha256": "68d2bd263d5f35ff0046df4abe3c0f40e076f14aa33b0a32bdee6df1f916cca4"
     },
     {
       "root": "soft::thickness",
@@ -434,7 +434,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.thickness-FADE_1-INPUTS_1.spv",
-      "sha256": "4e6c9573a97c1462ad0ff3c3edfd87675f4a3d707e05bebd095b5c9b2e7ca2a9"
+      "sha256": "c5f0948bbcc482758f74759816da3075c58483719f0656c832d1d64fb7ac0df2"
     }
   ]
 }

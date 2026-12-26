@@ -22,6 +22,7 @@ use pragma_renderer_core::{
 };
 
 use crate::ambient_occlusion::AmbientOcclusionSettings;
+use crate::atmosphere::{Aerial, Atmosphere, Daylight};
 use crate::batch::{Batch, BatchTable, Casting, Key};
 use crate::data::{SCENE_SIZE, SCENE_STRIDE, SceneData, SceneSlot, ViewDraws};
 use crate::extras::{Extra, ExtraOf, Extras, Lighting, MaterialValue, NormalsCut};
@@ -40,9 +41,10 @@ use crate::quality::{
 use crate::scene::PaletteCommand;
 use crate::scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
-    Fog, FogColor, LightId, MaterialTypeCommand, MeshInstance, MeshInstanceId,
+    Fog, FogColor, LightId, MaterialTypeCommand, MeshInstance, MeshInstanceId, Surroundings,
 };
 use crate::shadows::{ShadowSettings, ShadowWork, Shadows, Views};
+use crate::sky_tables::{AirParams, SkyTables};
 use crate::surroundings::{SurroundingsMaps, SurroundingsSettings, ground_of};
 use crate::visibility::{CullSettings, Item, Query, Shared, VisibleObjects};
 
@@ -137,6 +139,11 @@ pub struct Scene3d {
     inputs: Option<InputBindings>,
     shadows: Shadows,
     surroundings: SurroundingsMaps,
+    /// The light of the atmosphere, and what it was found for.
+    day: Option<(DayOf, Daylight)>,
+    sky_tables: SkyTables,
+    /// Whether this frame makes a part of them.
+    gathers: bool,
     /// This frame's, for the views.
     surrounding: Option<SurroundingsBindings>,
     /// This frame's shadow passes, and what the views read them with.
@@ -270,6 +277,7 @@ struct ViewEntry {
     /// Whether its depth is drawn first.
     prepass: bool,
     fog: Option<ViewFog>,
+    air: Option<Aerial>,
     /// [`ViewDesc::pre_exposure`].
     pre_exposure: f32,
     /// What the camera wants to be drawn in, and what it is drawn in.
@@ -279,6 +287,17 @@ struct ViewEntry {
     lights: u32,
     /// The bytes of its table of shadows in `Scene3d::shadow_tables`, if it has one.
     shadows: Option<(usize, usize)>,
+}
+
+/// What the light of an atmosphere depends on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DayOf {
+    air: Atmosphere,
+    environment: Environment,
+    /// Above the air.
+    sun: Option<DirectionalLight>,
+    /// Above the sea, in metres.
+    height: f32,
 }
 
 /// The [`Fog`] of a view.
@@ -907,7 +926,8 @@ impl Scene3d {
     ) -> Result<SceneSlot, RenderError> {
         let slot = cx.frame().slot;
         let slot = self.scene_slot(cx.device(), slot, self.views.len(), layout)?;
-        let (sun, suns) = self.lights.directional();
+        let (sun, suns) = self.sun();
+        let environment = *self.environment();
         if suns > 1 {
             cx.warn(format!(
                 "{suns} directional lights: only the first one shines"
@@ -934,7 +954,7 @@ impl Scene3d {
                 let turn = cx.views().get(view.index.0 as usize);
                 let turn = turn.map_or(Quat::IDENTITY, |view| view.rotation().conjugate());
                 let rgb = |c: LinearRgba| Vec3::new(c.r, c.g, c.b);
-                let sky = &self.environment.sky;
+                let sky = &environment.sky;
                 shown.add(view.index, |out| {
                     if let Some(sun) = &sun {
                         let towards = -sun.direction.normalize_or(Vec3::NEG_Y);
@@ -942,10 +962,7 @@ impl Scene3d {
                         out.sun = [turn.mul_vec3(towards), light];
                     }
                     out.up = turn.mul_vec3(Vec3::Y);
-                    out.sky = [
-                        rgb(sky.zenith),
-                        rgb(ground_of(&self.environment, sun.as_ref())),
-                    ];
+                    out.sky = [rgb(sky.zenith), rgb(ground_of(&environment, sun.as_ref()))];
                     self.lights.show(i, clusters.as_ref(), out);
                 });
             }
@@ -958,7 +975,7 @@ impl Scene3d {
             bytes.resize(start.saturating_add(SCENE_SIZE as usize), 0);
             if let Some(chunk) = bytes.get_mut(start..) {
                 let clusters = clusters.unwrap_or_default();
-                write_scene(chunk, sun.as_ref(), &self.environment, view, &clusters);
+                write_scene(chunk, sun.as_ref(), &environment, view, &clusters);
             }
         }
         shown.finish();
@@ -1047,15 +1064,27 @@ impl Scene3d {
         frame: &mut SceneData,
     ) -> Result<(), RenderError> {
         let _scope = cx.profile("surroundings");
-        let (sun, _) = self.lights.directional();
+        let (sun, _) = self.sun();
+        let environment = *self.environment();
+        frame.gathering.clear();
+        // Only for who sees it.
+        let wanted = self.views.iter().any(|entry| entry.sky)
+            || environment.surroundings == Surroundings::Sky;
+        let air = self.day.as_ref().filter(|_| wanted);
+        let air = air.map(|(of, day)| AirParams::new(&of.air, day, of.sun.as_ref(), of.height));
+        let table = self
+            .sky_tables
+            .prepare(cx, &pipelines.scene, air, &mut frame.gathering)?;
         self.surrounding = self.surroundings.prepare(
             cx,
             &pipelines.scene,
-            &self.environment,
+            &environment,
             sun.as_ref(),
+            table,
             &mut frame.gathering,
         )?;
         frame.surroundings = self.surrounding;
+        self.gathers = !frame.gathering.steps.is_empty();
         if frame.gathering.behind.is_some() {
             let mut shown = [[false; 2]; 2];
             for entry in self.views.iter().filter(|entry| entry.sky) {
@@ -1069,10 +1098,62 @@ impl Scene3d {
                     *shown = true;
                 }
             }
-            self.surroundings
-                .show(cx, pipelines.no_module(), shown, &mut frame.gathering)?;
+            let (module, out) = (pipelines.no_module(), &mut frame.gathering);
+            if out.air {
+                self.sky_tables.show(cx, module, shown, out)?;
+            } else {
+                self.surroundings.show(cx, module, shown, out)?;
+            }
         }
         Ok(())
+    }
+
+    /// The environment as it lights the scene, with the colors of its atmosphere.
+    fn environment(&self) -> &Environment {
+        self.day
+            .as_ref()
+            .map_or(&self.environment, |(_, day)| &day.environment)
+    }
+
+    /// The directional light as it arrives, and how many there are.
+    fn sun(&self) -> (Option<DirectionalLight>, usize) {
+        let (sun, suns) = self.lights.directional();
+        match &self.day {
+            Some((_, day)) => (day.sun, suns),
+            None => (sun, suns),
+        }
+    }
+
+    /// Finds the light of the atmosphere, for the first active camera: all of them share one sky.
+    fn find_daylight(&mut self, cx: &mut PrepareContext<'_>) {
+        let Some(air) = self.environment.atmosphere else {
+            self.day = None;
+            return;
+        };
+        if let Err(error) = air.validate() {
+            cx.skipped("atmosphere", 1, error);
+            self.day = None;
+            return;
+        }
+        let mut cameras = self.cameras.iter().filter(|(_, camera)| camera.active);
+        let place = cameras.find_map(|(_, camera)| {
+            cx.target_size(camera.target)?;
+            match camera.frame {
+                None => Some(camera.position),
+                frame => Some(cx.frame_pose(frame)?.transform_point3(camera.position)),
+            }
+        });
+        let of = DayOf {
+            air,
+            environment: self.environment,
+            sun: self.lights.directional().0,
+            height: Atmosphere::step(air.height(place.map_or(air.sea_level, |place| place.y))),
+        };
+        if self.day.as_ref().is_none_or(|(made, _)| *made != of) {
+            let _scope = cx.profile("daylight");
+            let day = air.daylight(&of.environment, of.sun.as_ref(), of.height);
+            self.day = Some((of, day));
+        }
     }
 
     /// Says which pipelines for alpha the views draw with, and will.
@@ -1249,6 +1330,7 @@ impl Scene3d {
         let quality = Quality::of(cx, self.types.executor())?;
         let mut lost = 0u32;
         let mut no_exposure = 0u32;
+        self.find_daylight(cx);
         // Where its height is measured, and which way is up. `None`: there is no fog.
         let fog = self.environment.fog.filter(|fog| fog.density != 0.0);
         let fog = match fog.map(|fog| (fog.is_valid(), fog, cx.frame_pose(fog.frame))) {
@@ -1301,6 +1383,11 @@ impl Scene3d {
                 camera.projection.matrix(aspect),
             )
             .with_exposure(exposure)
+            .with_auto_exposure(match camera.exposure {
+                Exposure::Auto(auto) => Some(auto),
+                _ => None,
+            })
+            .with_identity(identity(id), camera.cuts)
             .with_tonemapping(camera.tonemapping)
             .with_order(camera.order)
             .with_layers(camera.layers)
@@ -1337,9 +1424,11 @@ impl Scene3d {
                 } else {
                     (position - pose.translation).dot(up)
                 };
-                let horizon = self.environment.sky.horizon;
+                let horizon = self.environment().sky.horizon;
                 ViewFog::new(&fog, horizon, up.as_vec3(), place - fog.height)
             });
+            let air = self.day.as_ref().filter(|_| camera.fog);
+            let air = air.and_then(|(of, day)| of.air.aerial(day, of.air.height(position.y)));
             if let Some(index) = cx.add_view(desc) {
                 // With its size.
                 if let Some(view) = cx.views().get(index.0 as usize) {
@@ -1367,6 +1456,7 @@ impl Scene3d {
                     blends: false,
                     prepass: false,
                     fog,
+                    air,
                     pre_exposure: desc.pre_exposure(),
                     wanted,
                     drawn: Mode::DEFAULT,
@@ -1425,7 +1515,7 @@ impl Scene3d {
             for (view, (_, query)) in self.views.iter_mut().zip(&self.queries) {
                 view.state = visible.ask(view.camera, view.index, query)?;
             }
-            let (sun, _) = self.lights.directional();
+            let (sun, _) = self.sun();
             let views = Views {
                 views: &self.queries,
                 sun: sun.as_ref(),
@@ -1837,6 +1927,7 @@ impl RenderFeature for Scene3d {
         self.extras.reset();
         self.shadows.reset();
         self.surroundings.reset();
+        self.sky_tables.reset();
         self.surrounding = None;
         self.receivers = None;
         self.shadow_work = ShadowWork::default();
@@ -2038,7 +2129,9 @@ impl RenderFeature for Scene3d {
     }
 
     fn build_frame(&self, graph: &mut RenderGraphBuilder) -> Result<(), RenderError> {
-        self.surroundings.build(graph);
+        if self.gathers {
+            SurroundingsMaps::build(graph);
+        }
         self.shadows.build(graph, &self.shadow_work);
         Ok(())
     }
@@ -2203,6 +2296,17 @@ impl Scene3d {
                 let image = image.and_then(|row| *row.get(usize::from(with_ids))?);
                 let image = image.filter(|_| view.draws.image);
                 let image = image.zip(surroundings).zip(scene.gathering.behind);
+                let air = scene.gathering.behind.filter(|_| scene.gathering.air);
+                let background = scene.gathering.background.get(row);
+                let background = background.and_then(|row| *row.get(usize::from(with_ids))?);
+                if let Some((pipeline, behind)) = background.zip(air).filter(|_| view.draws.image) {
+                    state.pipeline(rp, pipeline);
+                    let (group, offset) = view.bind_group();
+                    state.bind_group(rp, 1, group, &[offset]);
+                    state.bind_group(rp, 2, behind, &[]);
+                    rp.draw(0..3, 0..1);
+                    return Ok(());
+                }
                 if let Some(((pipeline, [group, _]), behind)) = image {
                     state.pipeline(rp, pipeline);
                     let group = ctx.bind_group(group)?;
@@ -2521,6 +2625,12 @@ fn depth_prepass(
     Ok(())
 }
 
+/// The number of a camera, for what remembers it from frame to frame.
+fn identity(camera: CameraId) -> u64 {
+    let raw = pragma_renderer_core::ObjectId::raw(camera);
+    u64::from(raw.generation()) << 32 | u64::from(raw.index())
+}
+
 /// Writes `Scene` of `pragma::scene3d`: all light times the view's pre-exposure (DECISIONS.md #111).
 fn write_scene(
     out: &mut [u8],
@@ -2558,7 +2668,18 @@ fn write_scene(
             let c = fog.color.scaled(pre);
             w.f32s(&[c.r, c.g, c.b, fog.start]);
         }
+        // Air alone goes through the same branch, as a fog of nothing.
+        None if view.air.is_some() => w.f32s(&[0.0, 0.0, 0.0, -1.0e9, 0.0, 0.0, 0.0, 0.0]),
         None => w.f32s(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0]),
+    }
+    match view.air {
+        Some(air) => {
+            w.f32s(&air.rayleigh);
+            w.f32s(&air.mie);
+            w.f32s(&air.around.map(|c| c * pre));
+            w.f32s(&[1.0]);
+        }
+        None => w.f32s(&[0.0; 12]),
     }
 }
 
@@ -2632,6 +2753,11 @@ fn shader_structs_match_the_uploads() {
             color: LinearRgba::rgb(24.0, 25.0, 26.0),
             start: 27.0,
         }),
+        air: Some(Aerial {
+            rayleigh: [29.0, 30.0, 31.0, 32.0],
+            mie: [33.0, 34.0, 35.0, 36.0],
+            around: [37.0, 38.0, 39.0],
+        }),
         pre_exposure: 0.5,
         wanted: Mode::DEFAULT,
         drawn: Mode::DEFAULT,
@@ -2645,7 +2771,7 @@ fn shader_structs_match_the_uploads() {
         .unwrap();
     for spirv in [lit, sky_spirv] {
         let layout = members(spirv, "Scene");
-        assert_eq!(layout.len(), 12);
+        assert_eq!(layout.len(), 15);
         let scene = |name, lane| read(&bytes, &layout, name, lane);
         assert_eq!(
             [0, 1, 2, 3].map(|i| scene("light_direction", i)),
@@ -2667,15 +2793,24 @@ fn shader_structs_match_the_uploads() {
             ("light_tiles", clusters.tiles),
             ("light_grid", clusters.grid.map(f32::from_bits)),
             ("light_lists", clusters.lists.map(f32::from_bits)),
+            ("air_rayleigh", [29.0, 30.0, 31.0, 32.0]),
+            ("air_mie", [33.0, 34.0, 35.0, 36.0]),
+            ("air_around", [18.5, 19.0, 19.5, 1.0]),
         ] {
             assert_eq!([0, 1, 2, 3].map(|i| scene(name, i)), expected);
         }
     }
-    (view.sky, view.fog) = (true, None);
+    // Air alone is a fog of nothing.
+    view.fog = None;
+    write_scene(&mut bytes, None, &environment, &view, &clusters);
+    let layout = members(sky_spirv, "Scene");
+    assert_eq!(read(&bytes, &layout, "fog_color", 3), 0.0);
+    (view.sky, view.air) = (true, None);
     write_scene(&mut bytes, None, &environment, &view, &clusters);
     let layout = members(sky_spirv, "Scene");
     assert_eq!(read(&bytes, &layout, "background", 3), 1.0);
     // Less than 0: no fog.
+    assert_eq!(read(&bytes, &layout, "air_around", 3), 0.0);
     assert_eq!(read(&bytes, &layout, "fog_color", 3), -1.0);
 
     let outline = crate::SHADERS

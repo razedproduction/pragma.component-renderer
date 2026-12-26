@@ -23,7 +23,7 @@
     },
     {
       "name": "pragma::scene3d",
-      "sha256": "a8dcf20e77b88a7c604c5fddb24ad66e6797f48856d93e9297b5bb2fb15f0edd"
+      "sha256": "c2445cf6213eec7a05c3605fe958c0e7d66597133559e1c21ec003a4d7f43b2a"
     },
     {
       "name": "pragma::screen",
@@ -69,7 +69,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/sdf.shape.spv",
-      "sha256": "3587333ceaf576033b193906b3142092133dd45beade178e9c8b088f9cc47129"
+      "sha256": "e7824212f964b3286b134dd53e40ce9f93960e96c550ab780b5d4015f1cbb46e"
     },
     {
       "root": "sdf::shape",
@@ -94,7 +94,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/sdf.shape-INPUTS_1.spv",
-      "sha256": "df87a942c0e33540cba90e6ed05ff24dfb16a216630c857fcbe130e408f34c40"
+      "sha256": "b9264edec7244029745623a68a54c2eddaae1c23a0ce38b6c5442f4bc0b3d155"
     },
     {
       "root": "sdf::shape",
@@ -120,7 +120,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/sdf.shape-SHADOWS_1.spv",
-      "sha256": "7bac7cebe4554ea9f6ade54cad0ff7825be702b50dd2a2677363167f94d246cf"
+      "sha256": "fc7fde23cc7478ffc5ca4059941fe9611c5eedef56ffb83b2d5e014a5a29e33e"
     }
   ]
 }

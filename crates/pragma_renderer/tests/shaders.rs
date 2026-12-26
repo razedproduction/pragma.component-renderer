@@ -18,7 +18,7 @@ mod spirv;
 
 use pragma_renderer::core::ShaderLibrary;
 use pragma_renderer::pragma_rhi::{self as rhi, DeviceDescriptor, Instance, InstanceDescriptor};
-use pragma_renderer::{core, d2, d3};
+use pragma_renderer::{core, d2, d3, post};
 
 /// The permutation policy (DECISIONS.md #16, #66): variants for structure only. A larger number
 /// here is a decision, not an accident.
@@ -26,7 +26,7 @@ use pragma_renderer::{core, d2, d3};
 fn variants_are_for_structure_only_and_every_adapter_takes_them() {
     let mut library = ShaderLibrary::new();
     let mut variants = BTreeMap::new();
-    for package in [&core::SHADERS, &d2::SHADERS, &d3::SHADERS] {
+    for package in [&core::SHADERS, &d2::SHADERS, &d3::SHADERS, &post::SHADERS] {
         library.add_package(package).unwrap();
         for (root, _, _) in package.variants() {
             *variants.entry(root).or_insert(0) += 1;
@@ -35,7 +35,9 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
     // One each for sprites, 9-slices, glyphs, shapes and tile maps (#156): what they do has little in common.
     // Shadows have two: a tile's old content or none, and the debug views of them (#170).
     // The surroundings have two, what makes them and their background (#172), and ambient occlusion one (#174).
-    assert_eq!(variants.len(), 25, "{variants:?}");
+    // The air of a planet has two, its tables and its background (#177); what follows the light of a picture has
+    // one (#180), beside the upscaler's (#131).
+    assert_eq!(variants.len(), 29, "{variants:?}");
     // What draws the scene has one with `discard`, for objects between two levels of detail (#95). The
     // lit shader has both again with lighting inputs, for scenes that ask for them (#98), and there is a
     // second one for materials with maps (#116). Both
@@ -51,6 +53,8 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
             // Without light, in that of 2D and in that of the 3D scene (#167).
             "pragma::sprite" | "pragma::slices" | "pragma::tiles" | "pragma::glyphs"
             | "pragma::shapes" => 3,
+            // As it is, and with what was found for the view (#180).
+            "pragma::output" => 2,
             _ => 1,
         };
         assert_eq!(*count, expected, "{variants:?}");
@@ -62,7 +66,7 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
         let mut device = adapter
             .request_device(&DeviceDescriptor::default())
             .unwrap();
-        for package in [&core::SHADERS, &d2::SHADERS, &d3::SHADERS] {
+        for package in [&core::SHADERS, &d2::SHADERS, &d3::SHADERS, &post::SHADERS] {
             for (root, defs, _) in package.variants() {
                 library.create_module_with(&mut device, root, defs).unwrap();
             }

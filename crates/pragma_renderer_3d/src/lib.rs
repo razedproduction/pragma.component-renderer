@@ -73,6 +73,7 @@
 use pragma_renderer_core::ShaderPackage;
 
 mod ambient_occlusion;
+mod atmosphere;
 mod batch;
 mod data;
 mod debug;
@@ -92,6 +93,7 @@ mod quality;
 mod scene;
 mod shadow_fit;
 mod shadows;
+mod sky_tables;
 #[cfg(test)]
 #[path = "../../pragma_renderer_core/tests/support/spirv.rs"]
 #[allow(clippy::arithmetic_side_effects)]
@@ -100,6 +102,7 @@ mod surroundings;
 mod visibility;
 
 pub use ambient_occlusion::{AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings};
+pub use atmosphere::Atmosphere;
 pub use data::{SCENE_DATA_VERSION, SceneData, SceneLayouts, SceneView};
 pub use debug::{DebugCommands, DebugDraw, DebugLines, DebugShape, Grid};
 pub use forward::{DepthPrepass, Scene3d};

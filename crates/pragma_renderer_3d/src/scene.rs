@@ -1,12 +1,13 @@
 //! The 3D scene's objects and the commands that change them (DECISIONS.md #11, #29).
 
+use crate::atmosphere::Atmosphere;
 use crate::material_type::{MaterialProgram, MaterialShading, MaterialTypeId};
 use crate::quality::PbrTier;
 use pragma_math::{Affine3, DAabb, DVec3, Mat4, Quat, Rect, Vec3, scalar};
 use pragma_renderer_core::{
-    AntiAliasing, AssetError, GpuMesh, LargeTransform, LinearRgba, MaterialId, MeshData, MeshId,
-    RenderLayers, RenderResolution, RenderTarget, SceneCommands, SpatialFrameId, TextureId,
-    Tonemapping, define_id,
+    AntiAliasing, AssetError, AutoExposure, GpuMesh, LargeTransform, LinearRgba, MaterialId,
+    MeshData, MeshId, RenderLayers, RenderResolution, RenderTarget, SceneCommands, SpatialFrameId,
+    TextureId, Tonemapping, define_id,
 };
 
 define_id!(
@@ -210,7 +211,7 @@ impl PhysicalCamera {
     }
 }
 
-/// How bright the scene appears (DECISIONS.md #22, #112: manual exposure; automatic exposure in M5).
+/// How bright the scene appears (DECISIONS.md #22, #112, #180).
 /// [`Camera::exposure_compensation`] comes on top.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -221,6 +222,9 @@ pub enum Exposure {
     Linear(f32),
     /// By aperture, shutter time and sensitivity.
     Physical(PhysicalCamera),
+    /// It follows the light of the picture. The renderer needs the feature `Develop` of `pragma_renderer_post`:
+    /// without it the middle of the range is shown.
+    Auto(AutoExposure),
 }
 
 impl Default for Exposure {
@@ -230,7 +234,8 @@ impl Default for Exposure {
 }
 
 impl Exposure {
-    /// The linear factor: `1 / (1.2 · 2^EV100)` (the saturation-based standard).
+    /// The linear factor: `1 / (1.2 · 2^EV100)` (the saturation-based standard). For [`Auto`](Self::Auto) that at
+    /// the middle of its range.
     ///
     /// ```
     /// use pragma_renderer_3d::Exposure;
@@ -242,6 +247,7 @@ impl Exposure {
             Self::Ev100(ev) => 1.0 / (1.2 * scalar::exp2(ev)),
             Self::Linear(factor) => factor,
             Self::Physical(camera) => Self::Ev100(camera.ev100()).factor(),
+            Self::Auto(auto) => Self::Ev100(auto.middle()).factor(),
         }
     }
 
@@ -252,6 +258,7 @@ impl Exposure {
             Self::Ev100(ev) => ev,
             Self::Linear(factor) => -scalar::log2(1.2 * factor),
             Self::Physical(camera) => camera.ev100(),
+            Self::Auto(auto) => auto.middle(),
         }
     }
 }
@@ -347,6 +354,10 @@ pub struct Camera {
     /// Stops on top of [`exposure`](Self::exposure), whichever kind it is: 1 is twice as bright, -1
     /// half as bright. 0 by default.
     pub exposure_compensation: f32,
+    /// Goes up when the camera jumped to another place or another scene, so that what the renderer remembers of
+    /// the pictures before is forgotten: an [automatic exposure](Exposure::Auto) starts anew. Any other number
+    /// than in the last frame does it.
+    pub cuts: u32,
     /// The tone curve (DECISIONS.md #113). [`Tonemapping::AgX`] by default.
     pub tonemapping: Tonemapping,
     /// Whether it sees the scene's [fog](Environment::fog). It does by default.
@@ -399,6 +410,7 @@ impl Camera {
             viewport: None,
             exposure: Exposure::default(),
             exposure_compensation: 0.0,
+            cuts: 0,
             tonemapping: Tonemapping::AgX,
             fog: true,
             background: Background::default(),
@@ -685,13 +697,17 @@ pub struct Environment {
     pub ground: Option<LinearRgba>,
     /// What surfaces mirror, and where the ambient light comes from. None by default.
     pub surroundings: Surroundings,
+    /// The air of a planet (DECISIONS.md #177). It gives the sky its colors in place of [`sky`](Self::sky), the
+    /// directional light its own, which then is that of the sun above the air, and what is far away its haze.
+    /// None by default.
+    pub atmosphere: Option<Atmosphere>,
 }
 
 /// What is around the scene, as light (DECISIONS.md #172): surfaces mirror it, by their roughness, and get
 /// their ambient light from it. Without it metal is dark.
 ///
-/// It is made on the device when it changes, in one frame ([`SurroundingsSettings`]), and all cameras share
-/// it. In views with [`PbrTier::Low`](crate::PbrTier::Low) only its colors from above and below count.
+/// It is made on the device when it changes: at once, or over some frames if it changes slowly
+/// ([`SurroundingsSettings`]). All cameras share it. In views with [`PbrTier::Low`](crate::PbrTier::Low) only its colors from above and below count.
 ///
 /// [`SurroundingsSettings`]: crate::SurroundingsSettings
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

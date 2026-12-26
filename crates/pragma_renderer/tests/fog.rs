@@ -32,6 +32,7 @@ const SIZE: u32 = 64;
 /// Of the light of the fog in most tests, and of nothing else: what a pixel has is how much of it is fog.
 const WHITE: FogColor = FogColor::Nits(LinearRgba::rgb(1.0, 0.5, 0.25));
 const DARK: Environment = Environment {
+    atmosphere: None,
     sky: Sky {
         zenith: LinearRgba::BLACK,
         horizon: LinearRgba::BLACK,
