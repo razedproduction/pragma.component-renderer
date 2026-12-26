@@ -997,14 +997,11 @@ fn blank(desc: UiTextureDesc, limit: u32) -> Result<Vec<u8>, RenderError> {
     Ok(pixels)
 }
 
-#[cfg(test)]
-#[path = "../../../pragma_renderer_core/tests/support/spirv.rs"]
-#[allow(clippy::arithmetic_side_effects)]
-mod spirv;
-
 #[test]
 fn the_screen_struct_matches_the_upload() {
-    let (_, _, ui) = crate::SHADERS.variants().next().unwrap();
+    use crate::spirv;
+    let mut all = crate::SHADERS.variants();
+    let (_, _, ui) = all.find(|(name, ..)| *name == "pragma::ui").unwrap();
     let screen = spirv::members(ui, "Screen");
     // As written in `prepare`: scale, then offset.
     let bytes: Vec<u8> = [1.0f32, 2.0, 3.0, 4.0]

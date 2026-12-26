@@ -15,6 +15,7 @@ publish = false
 [dependencies]
 pragma_renderer_core = { workspace = true }
 pragma_math = { workspace = true }
+half = { workspace = true }
 thiserror = { workspace = true }
 
 [lints]

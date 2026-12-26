@@ -419,6 +419,8 @@ impl ExtractContext<'_> {
 #[derive(Debug)]
 pub struct PrepareContext<'a> {
     pub(crate) pool: &'a ThreadPool,
+    /// Whether picks wait for this frame.
+    pub(crate) picking: bool,
     pub(crate) sink: &'a crate::frame::Sink,
     pub(crate) recording: Option<&'a mut crate::FrameRecorder>,
     pub(crate) pipelines: &'a mut crate::PipelineCache,
@@ -921,7 +923,10 @@ impl PrepareContext<'_> {
         if view.samples() != 4 || !self.finish.can_resolve() {
             view = view.with_samples(1);
         }
-        if !self.finish.can_rescale() {
+        if view.is_overlay() {
+            view = view.with_samples(1);
+        }
+        if !self.finish.can_rescale() || view.is_overlay() {
             view = view.with_resolution(crate::RenderResolution::Native);
         }
         let scale = self.input.resolution_scale();
@@ -982,6 +987,13 @@ impl PrepareContext<'_> {
             report: self.report,
         };
         (self.finish, maker)
+    }
+
+    /// Whether `view` may have an object-id target in this frame: it [asks](ViewDesc::with_object_ids)
+    /// for one, or a [pick](crate::Renderer::pick) waits. For pipelines that nothing else needs.
+    #[must_use]
+    pub const fn may_have_object_ids(&self, view: &ViewDesc) -> bool {
+        self.picking || view.object_ids()
     }
 
     /// The frame's views so far.

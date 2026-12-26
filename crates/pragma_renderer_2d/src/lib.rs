@@ -21,7 +21,31 @@
 
 use pragma_renderer_core::ShaderPackage;
 
+#[cfg(test)]
+#[path = "../../pragma_renderer_core/tests/support/spirv.rs"]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+mod spirv;
+
+mod atlas;
+mod camera;
+mod layer;
+mod scene;
+mod sprite;
 mod ui;
+
+pub use atlas::SpriteAtlas;
+pub use camera::{Camera2d, Camera2dId, CameraSize, PixelFit, PixelPerfect};
+pub use layer::{Layer, LayerDesc, LayerSpace, SpriteOrder};
+pub use scene::{Scene2d, Scene2dCommands};
+pub use sprite::{
+    Sprite, SpriteBlend, SpriteError, SpriteFilter, SpriteId, SpriteTransform, TexelRect,
+    TextureAlpha, premultiply,
+};
 
 pub use ui::{
     UiBatch, UiCommand, UiCommands, UiError, UiFilter, UiFrame, UiRenderer, UiTexture,
@@ -31,7 +55,8 @@ pub use ui::{
 /// The shader modules of the 2D path.
 ///
 /// ```
-/// assert_eq!(pragma_renderer_2d::SHADERS.modules().collect::<Vec<_>>(), ["pragma::ui"]);
+/// let modules: Vec<_> = pragma_renderer_2d::SHADERS.modules().collect();
+/// assert_eq!(modules, ["pragma::pixels", "pragma::sprite", "pragma::ui"]);
 /// ```
 pub static SHADERS: ShaderPackage = include!("../shaders/package.rs");
 

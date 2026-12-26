@@ -36,6 +36,8 @@ mod adapter;
 mod models;
 #[path = "support/reference.rs"]
 mod reference;
+#[path = "support/sprites.rs"]
+mod sprites;
 #[path = "support/surfaces.rs"]
 mod surfaces;
 
@@ -53,7 +55,8 @@ use pragma_renderer::core::{
     RendererDescriptor, SceneCommands, SpatialFrame, SurfaceDesc, Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d2::{
-    UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc, UiTextureFormat, UiVertex,
+    PixelFit, Scene2d, UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc,
+    UiTextureFormat, UiVertex,
 };
 use pragma_renderer::d3::{
     Background, Camera, DebugCommands, DebugDraw, DebugLines, DebugShape, DebugView,
@@ -634,6 +637,8 @@ struct Output<'a> {
     gpu: &'a Choice,
     dir: &'a Path,
     picks: String,
+    /// In scenes with sprites.
+    sprite_picks: String,
     limits: Option<Limits>,
     size: (u32, u32),
     /// Only scenes with this in their names.
@@ -664,6 +669,30 @@ fn scene(
     setup: impl FnOnce(&mut SceneCommands, RenderTarget) -> Res<()>,
     each: impl Fn(&mut SceneCommands),
 ) -> Res<()> {
+    let shown = Shown {
+        name,
+        pick,
+        flat: None,
+    };
+    shown_scene(adapter, pool, out, &shown, setup, each)
+}
+
+/// How a scene is drawn and what is kept of it.
+struct Shown<'a> {
+    name: &'a str,
+    pick: bool,
+    /// With sprites: `Some(true)` without the 3D features.
+    flat: Option<bool>,
+}
+
+fn shown_scene(
+    adapter: &Adapter,
+    pool: &ThreadPool,
+    out: &mut Output<'_>,
+    &Shown { name, pick, flat }: &Shown<'_>,
+    setup: impl FnOnce(&mut SceneCommands, RenderTarget) -> Res<()>,
+    each: impl Fn(&mut SceneCommands),
+) -> Res<()> {
     let named = |part: Option<&str>| part.is_some_and(|part| name.contains(part));
     if (out.only.is_some() && !named(out.only)) || named(out.skip) {
         return Ok(());
@@ -678,10 +707,24 @@ fn scene(
         Some(_) => {
             let mut features = features();
             features[0] = Box::new(Scene3d::new().with_executor(&executor));
+            if flat.is_some() {
+                features.insert(1, Box::new(Scene2d::new()?));
+            }
             features.push(Box::new(Upscale::new()));
             features
         }
-        None => features(),
+        None => match flat {
+            None => features(),
+            Some(true) => {
+                let scene: Box<dyn RenderFeature> = Box::new(Scene2d::new()?);
+                vec![scene, Box::new(UiRenderer::new())]
+            }
+            Some(false) => {
+                let mut features = features();
+                features.insert(1, Box::new(Scene2d::new()?));
+                features
+            }
+        },
     };
     let mut renderer = Renderer::new(adapter, &desc, features)?;
     let mut settings = out.gpu.settings();
@@ -789,8 +832,12 @@ fn scene(
             return Err(format!("{name}: {} picks answered", picks.len()).into());
         }
         let answers: Vec<_> = picks.iter().map(|(_, object)| object.to_string()).collect();
-        out.picks
-            .push_str(&format!("{name}: {}\n", answers.join(" ")));
+        // The answers for sprites have a file of their own, so that those of before stay as they are.
+        let answered = match flat {
+            None => &mut out.picks,
+            Some(_) => &mut out.sprite_picks,
+        };
+        answered.push_str(&format!("{name}: {}\n", answers.join(" ")));
     }
     renderer.wait_idle()?;
     Ok(())
@@ -1426,6 +1473,76 @@ fn references(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res
     Ok(())
 }
 
+/// Sprites (roadmap M4a): the first ones without any 3D feature, the last ones in and over a 3D scene.
+fn sprite_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    type Setup = fn(&mut SceneCommands, RenderTarget) -> Res<()>;
+    let nothing = |_: &mut SceneCommands| {};
+    out.size = SIZE;
+    let alone: [(&str, bool, Setup); 8] = [
+        ("sprites_order", true, sprites::order),
+        ("sprites_blend", false, sprites::blends),
+        ("sprites_turns", false, sprites::turns),
+        ("sprites_edges", false, sprites::edges),
+        ("sprites_views", true, sprites::views),
+        ("sprites_pixels", true, |c, t| {
+            sprites::pixels(c, t, PixelFit::Letterbox, false)
+        }),
+        ("sprites_pixels_cut", false, |c, t| {
+            sprites::pixels(c, t, PixelFit::Cut, false)
+        }),
+        ("sprites_pixels_over", true, |c, t| {
+            sprites::pixels(c, t, PixelFit::Letterbox, true)
+        }),
+    ];
+    for (name, pick, setup) in alone {
+        let shown = Shown {
+            name,
+            pick,
+            flat: Some(true),
+        };
+        shown_scene(adapter, pool, out, &shown, setup, nothing)?;
+    }
+    out.size = LARGE;
+    let default = out.quality;
+    for (name, night, quality) in [
+        ("sprites_models", false, None),
+        ("sprites_models_lamps", true, None),
+        (
+            "sprites_models_scaled",
+            false,
+            Some((
+                PbrTier::Medium,
+                AntiAliasing::Msaa4,
+                RenderResolution::Scale(0.5),
+            )),
+        ),
+    ] {
+        out.quality = quality;
+        let shown = Shown {
+            name,
+            pick: true,
+            flat: Some(false),
+        };
+        let setup = |c: &mut SceneCommands, target| {
+            famous(c)?;
+            let mut camera = famous_camera(target);
+            let mut white = 8000.0;
+            if night {
+                famous_night(c)?;
+                camera.exposure = Exposure::Ev100(4.0);
+                white = 12.0;
+            } else {
+                let _ = c.spawn_light(Light::Directional(DirectionalLight::default()));
+            }
+            let _ = c.spawn_camera(camera);
+            sprites::composition(c, target, white)
+        };
+        shown_scene(adapter, pool, out, &shown, setup, nothing)?;
+    }
+    out.quality = default;
+    Ok(())
+}
+
 fn run(options: &Options) -> Res<()> {
     let (_instance, adapter) = options.gpu.open()?;
     println!("{}", options.gpu.describe(&adapter));
@@ -1435,6 +1552,7 @@ fn run(options: &Options) -> Res<()> {
         dir: &options.out,
         gpu: &options.gpu,
         picks: String::new(),
+        sprite_picks: String::new(),
         limits: options.minimum_limits.then(|| {
             let mut limits = DeviceRequirements::minimum().limits;
             // A mesh has to fit into a binding, and the teapot is larger than the base needs.
@@ -1793,12 +1911,16 @@ fn run(options: &Options) -> Res<()> {
     }
     qualities(&adapter, &pool, &mut out)?;
     references(&adapter, &pool, &mut out)?;
+    sprite_scenes(&adapter, &pool, &mut out)?;
     if out.only.is_none() {
         probe(&adapter, &pool, &out)?;
     }
     // Some more scenes for a folder leave its answers alone.
     if out.only.is_none() || !out.picks.is_empty() {
         std::fs::write(options.out.join("picks.txt"), &out.picks)?;
+    }
+    if !out.sprite_picks.is_empty() {
+        std::fs::write(options.out.join("sprite_picks.txt"), &out.sprite_picks)?;
     }
     Ok(())
 }

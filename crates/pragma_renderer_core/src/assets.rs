@@ -1581,6 +1581,12 @@ impl Assets {
         self.textures.get(texture).map(|entry| entry.state)
     }
 
+    /// The magenta that stands for a texture that cannot be shown.
+    #[must_use]
+    pub const fn missing_texture(&self) -> &GpuTexture {
+        &self.missing
+    }
+
     /// The texture to sample for `texture`: its own when ready, white while it is pending
     /// or when there is none, magenta when it failed or was removed (architecture §11).
     #[must_use]

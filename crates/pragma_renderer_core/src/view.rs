@@ -2,7 +2,7 @@
 
 use pragma_math::{DMat4, DVec3, Mat4, Quat, Rect};
 
-use crate::{LinearRgba, RenderResolution, SpatialFrameId, SurfaceId, TextureId};
+use crate::{LinearRgba, RenderLayers, RenderResolution, SpatialFrameId, SurfaceId, TextureId};
 
 /// Where a view renders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -131,6 +131,8 @@ pub struct ViewDesc {
     object_ids: bool,
     samples: u32,
     resolution: RenderResolution,
+    layers: RenderLayers,
+    overlay: bool,
     /// Where the camera is, in a spatial frame.
     place: Option<(SpatialFrameId, DVec3)>,
     // Filled by the renderer.
@@ -167,6 +169,8 @@ impl ViewDesc {
             object_ids: false,
             samples: 1,
             resolution: RenderResolution::Native,
+            layers: RenderLayers::ALL,
+            overlay: false,
             place: None,
             index: ViewIndex(0),
             viewport_px: [0; 4],
@@ -212,6 +216,22 @@ impl ViewDesc {
     pub const fn with_viewport(mut self, viewport: Rect) -> Self {
         self.viewport = Some(viewport);
         self
+    }
+
+    /// The pixels `[x, y, width, height]` that the view gets on a target of `size` pixels: what
+    /// [`viewport_px`](Self::viewport_px) says once the view is added.
+    ///
+    /// ```
+    /// # use pragma_renderer_core::{IdSpace, RenderTarget, ViewDesc};
+    /// # use pragma_renderer_core::pragma_math::{DVec3, Mat4, Quat, Rect, Vec2};
+    /// # let target = RenderTarget::Surface(IdSpace::new().reserve());
+    /// let right = Rect::from_min_max(Vec2::new(0.5, 0.0), Vec2::ONE);
+    /// let view = ViewDesc::new(target, DVec3::ZERO, Quat::IDENTITY, Mat4::IDENTITY);
+    /// assert_eq!(view.with_viewport(right).pixels_on((1920, 1080)), [960, 0, 960, 1080]);
+    /// ```
+    #[must_use]
+    pub fn pixels_on(&self, size: (u32, u32)) -> [u32; 4] {
+        viewport_pixels(self.viewport, size)
     }
 
     /// The view with a linear exposure: the factor from scene luminance in nits to a display
@@ -269,6 +289,50 @@ impl ViewDesc {
     pub const fn with_resolution(mut self, resolution: RenderResolution) -> Self {
         self.resolution = resolution;
         self
+    }
+
+    /// The view with the render layers that its camera sees, all of them by default: for features that
+    /// draw into views that they did not add. The renderer itself does not look at them.
+    #[must_use]
+    pub const fn with_layers(mut self, layers: RenderLayers) -> Self {
+        self.layers = layers;
+        self
+    }
+
+    /// The view as an **overlay** (DECISIONS.md #149): it comes after all other views of its target,
+    /// whatever their [order](Self::with_order), and lies over them. It has no scene: features draw into
+    /// [`Output`](crate::Output) in [`build`](crate::RenderFeature::build), with a pass that sets the
+    /// [viewport](Self::viewport_px) itself, and there is no output pass, so neither exposure nor tone
+    /// curve. A [pick](crate::Renderer::pick) that finds nothing in it goes on to the views below.
+    ///
+    /// ```
+    /// # use pragma_renderer_core::{IdSpace, RenderTarget, ViewDesc};
+    /// # use pragma_renderer_core::pragma_math::{DVec3, Mat4, Quat};
+    /// # let target = RenderTarget::Surface(IdSpace::new().reserve());
+    /// # let view = ViewDesc::new(target, DVec3::ZERO, Quat::IDENTITY, Mat4::IDENTITY);
+    /// assert!(view.with_overlay(true).is_overlay());
+    /// ```
+    #[must_use]
+    pub const fn with_overlay(mut self, overlay: bool) -> Self {
+        self.overlay = overlay;
+        self
+    }
+
+    /// The render layers that the camera sees.
+    #[must_use]
+    pub const fn layers(&self) -> RenderLayers {
+        self.layers
+    }
+
+    /// Whether the view is an [overlay](Self::with_overlay).
+    #[must_use]
+    pub const fn is_overlay(&self) -> bool {
+        self.overlay
+    }
+
+    /// Where the view is among those of its target: the higher, the later it is drawn.
+    pub(crate) const fn rank(&self) -> (bool, i32, ViewIndex) {
+        (self.overlay, self.order, self.index)
     }
 
     /// Samples for each pixel in [`SceneColor`](crate::SceneColor), [`SceneDepth`](crate::SceneDepth) and

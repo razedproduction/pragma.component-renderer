@@ -18,12 +18,62 @@
       "sha256": "e18d38eff351da7222865379971a2f75a6fb81a6a58a759bc1ab83927484494b"
     },
     {
+      "name": "pragma::fullscreen",
+      "sha256": "eb43dc966ad6960202a221f1d9ed65f08d278b73e14216ae313824d5e0c5aeb9"
+    },
+    {
+      "name": "pragma::pixels",
+      "path": "pragma/pixels.slang",
+      "sha256": "ad6a5b06506fad42a760179341b50a68feff8928cc13d49588bd5734d6384926"
+    },
+    {
+      "name": "pragma::sprite",
+      "path": "pragma/sprite.slang",
+      "sha256": "cebb2fcdecd5f6ff0a656cb527fb304e69a1d5ed5c2ae96285b724b1d5328fb3"
+    },
+    {
       "name": "pragma::ui",
       "path": "pragma/ui.slang",
       "sha256": "fbd27a6cd74028bdeb7985a1230efb3ba6495cbfe503720bce68963895aeb0b9"
+    },
+    {
+      "name": "pragma::view",
+      "sha256": "2c527481200aef24b9b2f33de1b64754d0769c9e4eeb8c1151c16e2f25431195"
     }
   ],
   "variants": [
+    {
+      "root": "pragma::pixels",
+      "defs": {},
+      "modules": [
+        "pragma::fullscreen",
+        "pragma::pixels"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_id"
+      ],
+      "file": "compiled/pragma.pixels.spv",
+      "sha256": "76d80c86e4a62b364541fe6d6bbdcb31767a06c1ed700aa61cf428092e1dc777"
+    },
+    {
+      "root": "pragma::sprite",
+      "defs": {},
+      "modules": [
+        "pragma::color",
+        "pragma::sprite",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_encode",
+        "fragment fs_id"
+      ],
+      "file": "compiled/pragma.sprite.spv",
+      "sha256": "19e9be1c8cde8412652370dbfc5e879a2f4c8be4a11be9ab86586fae3eeac4a0"
+    },
     {
       "root": "pragma::ui",
       "defs": {},

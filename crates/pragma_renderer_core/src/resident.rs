@@ -36,6 +36,7 @@ const CLOSE: u32 = 4;
 pub struct ResidentBuffer {
     label: &'static str,
     stride: usize,
+    usage: BufferUsages,
     /// Every slot so far, freed ones included.
     bytes: Vec<u8>,
     free: Vec<u32>,
@@ -79,6 +80,7 @@ impl ResidentBuffer {
         Ok(Self {
             label,
             stride: stride as usize,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             bytes: Vec::new(),
             free: Vec::new(),
             dirty: Vec::new(),
@@ -87,6 +89,22 @@ impl ResidentBuffer {
             gpu: None,
             removals: 0,
         })
+    }
+
+    /// The buffer for other uses too: lists that are a vertex buffer, for example. Call it before the
+    /// first upload.
+    ///
+    /// ```
+    /// use pragma_renderer_core::{ResidentBuffer, pragma_rhi::BufferUsages};
+    ///
+    /// let list = ResidentBuffer::new("list", 512)?.with_usage(BufferUsages::VERTEX);
+    /// # assert!(list.is_empty());
+    /// # Ok::<(), pragma_renderer_core::RenderError>(())
+    /// ```
+    #[must_use]
+    pub fn with_usage(mut self, usage: BufferUsages) -> Self {
+        self.usage |= usage;
+        self
     }
 
     /// The slots in use.
@@ -233,7 +251,7 @@ impl ResidentBuffer {
                 let buffer = device.create_buffer(&BufferDescriptor {
                     label: Some(self.label),
                     size,
-                    usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                    usage: self.usage,
                 })?;
                 self.gpu = Some((buffer, size, epoch));
                 if !self.bytes.is_empty()
@@ -308,6 +326,7 @@ impl ResidentBuffer {
             Self {
                 label: self.label,
                 stride: self.stride,
+                usage: self.usage,
                 bytes: Vec::new(),
                 free: Vec::new(),
                 dirty: Vec::new(),
