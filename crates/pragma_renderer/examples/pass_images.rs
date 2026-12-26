@@ -1642,6 +1642,9 @@ fn surrounding_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>
     if let Some(limits) = &mut out.limits {
         limits.max_sampled_textures_per_shader_stage = 14;
         limits.max_samplers_per_shader_stage = 4;
+        limits.max_uniform_buffers_per_shader_stage = 4;
+        limits.max_storage_textures_per_shader_stage = 1;
+        limits.max_texture_array_layers = 6;
         limits.max_bindings_per_bind_group = limits.max_bindings_per_bind_group.max(13);
     }
     let meadow = LinearRgba::rgb(0.12, 0.2, 0.06);

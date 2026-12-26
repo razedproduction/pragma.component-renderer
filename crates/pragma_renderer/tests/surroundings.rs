@@ -20,11 +20,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod gpu;
 
 use pragma_renderer::core::{
-    AlphaMode, Criticality, FrameInput, FrameReport, ImageData, ImageFormat, InitContext,
-    LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, PrepareContext, RenderError,
-    RenderFeature, RenderGraphBuilder, RenderSettings, RenderTarget, Renderer, RendererDescriptor,
-    SceneCommands, ShaderPackage, SurfaceDesc, SurfaceId, TextureId, Tonemapping, ViewDesc,
-    ViewIndex,
+    AlphaMode, Criticality, DeviceRequirements, FrameInput, FrameReport, ImageData, ImageFormat,
+    InitContext, LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, PrepareContext,
+    RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RenderTarget, RenderWarning,
+    Renderer, RendererDescriptor, SceneCommands, ShaderPackage, SurfaceDesc, SurfaceId, TextureId,
+    Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d3::{
     AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Background, Camera,
@@ -36,7 +36,7 @@ use pragma_renderer::pragma_math::{DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{
-    self as rhi, Adapter, Backend, Instance, InstanceDescriptor, NullConfig,
+    self as rhi, Adapter, Backend, Instance, InstanceDescriptor, Limits, NullConfig,
 };
 
 static TOON: ShaderPackage = include!("../../../samples/toon_material/shaders/package.rs");
@@ -94,10 +94,15 @@ struct Stage {
 
 impl Stage {
     fn new(adapter: &Adapter, workers: usize) -> Self {
-        Self::with(adapter, workers, |_| {})
+        Self::with(adapter, workers, None, |_| {})
     }
 
-    fn with(adapter: &Adapter, workers: usize, change: impl FnOnce(&mut Scene3d)) -> Self {
+    fn with(
+        adapter: &Adapter,
+        workers: usize,
+        required_limits: Option<Limits>,
+        change: impl FnOnce(&mut Scene3d),
+    ) -> Self {
         let pool = ThreadPool::new(PoolConfig::default().with_workers(workers)).unwrap();
         let executor = Executor::new(&pool, AsyncConfig::default()).unwrap();
         let mut scene = Scene3d::new().with_executor(&executor);
@@ -105,7 +110,10 @@ impl Stage {
         let fails = Arc::new(AtomicBool::new(false));
         let mut renderer = Renderer::new(
             adapter,
-            &RendererDescriptor::default(),
+            &RendererDescriptor {
+                required_limits,
+                ..RendererDescriptor::default()
+            },
             vec![
                 Box::new(scene),
                 Box::new(AmbientOcclusion::new()),
@@ -881,7 +889,7 @@ fn every_material_has_surroundings() {
                     continue;
                 }
                 let mut of = None;
-                let mut stage = Stage::with(&adapter, 1, |scene| {
+                let mut stage = Stage::with(&adapter, 1, None, |scene| {
                     of = kind.map(|kind| scene.add_material_type(kind));
                 });
                 stage.set(|settings| {
@@ -922,6 +930,43 @@ fn every_material_has_surroundings() {
                     println!("{tier:?} {name}: {more}");
                     assert!(off < 0.1, "{tier:?} {name}: {more} times as bright");
                 }
+            }
+        }
+    }
+}
+
+/// A device that has less than the surroundings need draws the scene without them and says so.
+#[test]
+fn with_few_bindings() {
+    let least = DeviceRequirements::minimum().limits;
+    let mut shaders = least;
+    shaders.max_sampled_textures_per_shader_stage = 14;
+    shaders.max_samplers_per_shader_stage = 4;
+    shaders.max_bindings_per_bind_group = 13;
+    let mut buffers = shaders;
+    buffers.max_uniform_buffers_per_shader_stage = 4;
+    let mut enough = buffers;
+    enough.max_storage_textures_per_shader_stage = 1;
+    enough.max_texture_array_layers = 6;
+    for adapter in adapters() {
+        for (limits, works) in [
+            (least, false),
+            (shaders, false),
+            (buffers, false),
+            (enough, true),
+        ] {
+            let mut stage = Stage::with(&adapter, 1, Some(limits), |_| {});
+            let _ = stage.ball(MaterialDesc::default(), FROM);
+            stage.environment(even(100.0));
+            for _ in 0..2 {
+                let report = stage.renderer.render(&stage.pool, &stage.input).unwrap();
+                stage.input = stage.input.next(1.0 / 60.0);
+                assert!(report.quarantined.is_empty(), "{:?}", report.quarantined);
+                // The reduced limits have a warning of their own.
+                let said = report.warnings.iter().any(|warning| {
+                    matches!(warning, RenderWarning::ContentSkipped { kind, .. } if *kind == "surroundings")
+                });
+                assert_eq!(said, !works, "{:?}", report.warnings);
             }
         }
     }

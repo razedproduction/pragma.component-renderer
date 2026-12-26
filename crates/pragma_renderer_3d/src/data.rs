@@ -161,8 +161,9 @@ impl SceneLayouts {
         } else {
             None
         };
-        // Two textures and one sampler more.
+        // Two textures, one sampler and a buffer more: the view, the scene, the flags and the harmonics.
         let fits = limits.max_sampled_textures_per_shader_stage >= 14
+            && limits.max_uniform_buffers_per_shader_stage >= 4
             && limits.max_samplers_per_shader_stage >= 4
             && limits.max_bindings_per_bind_group >= 13;
         let scene_with_surroundings = if fits {
