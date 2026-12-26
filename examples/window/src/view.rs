@@ -34,6 +34,10 @@ pub enum Kind {
     Level,
     /// Sprites in and over the scene at noon.
     Both,
+    /// The sprites at night, in the light of lamps.
+    Night,
+    /// Sprites in the light of the street at night.
+    Lit,
 }
 
 impl Kind {
@@ -41,8 +45,9 @@ impl Kind {
     fn place(self) -> Option<Place> {
         match self {
             Self::Place(place) => Some(place),
-            Self::Flat | Self::Level => None,
+            Self::Flat | Self::Level | Self::Night => None,
             Self::Both => Some(Place::Noon),
+            Self::Lit => Some(Place::Street),
         }
     }
 
@@ -53,6 +58,8 @@ impl Kind {
             Self::Flat => "sprites",
             Self::Level => "tile map",
             Self::Both => "noon with sprites",
+            Self::Night => "sprites at night",
+            Self::Lit => "street with sprites",
         }
     }
 }
@@ -376,6 +383,7 @@ impl View {
                     );
                     let make = match self.look.kind {
                         Kind::Level => Flat::level,
+                        Kind::Night => Flat::night,
                         _ => Flat::field,
                     };
                     none.insert(make(&mut commands, target, self.textures, self.look.fit)?)
@@ -390,10 +398,12 @@ impl View {
         }
         let turn = Quat::from_rotation_y(self.swing.sin() * 0.25);
         let camera = scene.camera(target);
-        if self.look.kind == Kind::Both && self.flat.is_none() {
+        let kind = self.look.kind;
+        if matches!(kind, Kind::Both | Kind::Lit) && self.flat.is_none() {
             // What the exposure of the scene shows as white.
             let white = 1.2 * camera.exposure.ev100().exp2();
-            let signs = Flat::signs(&mut commands, target, self.textures, white)?;
+            let lit = kind == Kind::Lit;
+            let signs = Flat::signs(&mut commands, target, self.textures, white, lit)?;
             self.flat = Some(signs);
         }
         commands.update_camera(

@@ -1,16 +1,34 @@
 //! Which lights reach which part of a view (DECISIONS.md #87): the view is cut into clusters, tiles
 //! on the screen times slices of depth, and each gets the list of the lights that touch it.
 //!
-//! Everything here is in the view's space: relative to the camera, which looks along -Z.
+//! Everything here is in the view's space: relative to the camera, which looks along -Z. The 3D scene and
+//! the 2D scene share it (DECISIONS.md #162), and so may the feature of an extension.
+//!
+//! ```
+//! use pragma_renderer_core::clusters::{Grid, Item, Lists};
+//! use pragma_renderer_core::pragma_math::{Mat4, Vec3};
+//!
+//! // Four tiles by two over a view of 4 by 2 units, in one slice.
+//! let mut grid = Grid::default();
+//! grid.fit(Mat4::from_scale(Vec3::new(0.5, 1.0, 1.0)), [4, 2, 1], 0.0, 1.0);
+//! // A lamp in the upper left corner that reaches a little way.
+//! let lamp = Item::new(Vec3::new(-1.5, 0.5, 0.0), 0.25, 1.0, None);
+//! let mut lists = Lists::default();
+//! lists.assign(&mut grid, &[lamp], 64);
+//! assert_eq!(lists.table[0], [0, 1]);
+//! assert_eq!(lists.items, [0]);
+//! ```
 
 use pragma_math::{Mat4, Vec3, Vec4, scalar};
 
+use crate::ViewIndex;
+
 /// The most clusters of a view.
-pub(crate) const MAX_CLUSTERS: u32 = 65_536;
+pub const MAX_CLUSTERS: u32 = 65_536;
 /// The most lights in the list of a view: their numbers are 16 bits in the clusters.
-pub(crate) const MAX_ITEMS: usize = 4_096;
+pub const MAX_ITEMS: usize = 4_096;
 /// The most lights of a cluster: their count is 8 bits.
-pub(crate) const MAX_PER_CLUSTER: u32 = 255;
+pub const MAX_PER_CLUSTER: u32 = 255;
 
 /// How much larger a light is for the tests, for what the shader rounds: a part of its radius, a
 /// part of its distance. A light fades to nothing at its border, so this is more than enough.
@@ -20,28 +38,36 @@ const NEAREST: f32 = 1.0e-3;
 
 /// A light as a view sees it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Item {
+pub struct Item {
     /// A sphere around all that it lights.
     pub centre: Vec3,
+    /// Its radius.
     pub radius: f32,
+    /// Where the light is.
     pub position: Vec3,
     /// Where its light ends.
     pub reach: f32,
-    /// In candela.
+    /// In candela, or in any unit that all lights of a list share.
     pub intensity: f32,
+    /// What of it a spot light lights.
     pub cone: Option<Cone>,
 }
 
 /// What a spot light lights, up to its reach; at most a half space.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Cone {
+pub struct Cone {
+    /// Where it shines, normalized.
     pub direction: Vec3,
+    /// The sine of the angle from there to its edge.
     pub sin: f32,
+    /// The cosine of that.
     pub cos: f32,
 }
 
 impl Item {
-    pub(crate) fn new(position: Vec3, reach: f32, intensity: f32, cone: Option<Cone>) -> Self {
+    /// A light at `position` that ends at `reach`.
+    #[must_use]
+    pub fn new(position: Vec3, reach: f32, intensity: f32, cone: Option<Cone>) -> Self {
         let (centre, radius) = cone.map_or((position, reach), |cone| cone.sphere(position, reach));
         Self {
             centre,
@@ -77,8 +103,9 @@ impl Item {
 }
 
 impl Cone {
-    /// The sphere around a cone with its tip at `position`.
-    pub(crate) fn sphere(&self, position: Vec3, reach: f32) -> (Vec3, f32) {
+    /// The sphere around a cone with its tip at `position`: the centre and the radius.
+    #[must_use]
+    pub fn sphere(&self, position: Vec3, reach: f32) -> (Vec3, f32) {
         if self.cos > std::f32::consts::FRAC_1_SQRT_2 {
             let radius = reach / (2.0 * self.cos);
             (position + self.direction * radius, radius)
@@ -94,10 +121,123 @@ impl Cone {
 /// How the shader finds the slice of a depth: `floor(x * scale + bias)`, where `x` is the depth, or
 /// its logarithm to the base 2 with a perspective.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub(crate) struct Slicing {
+pub struct Slicing {
+    /// Whether the logarithm is taken.
     pub perspective: bool,
+    /// The factor.
     pub scale: f32,
+    /// What is added.
     pub bias: f32,
+}
+
+/// A point or spot light as a view sees it, for shaders that do not read the light's slot.
+///
+/// At a distance `d` with the direction `l` to it, it gives
+/// `color * saturate(dot(axis, l) + fade)² * (1 - (d / reach)⁴)² / d²` lux.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SeenLight {
+    /// Where it is, in the space of the view.
+    pub position: Vec3,
+    /// Where its light ends.
+    pub reach: f32,
+    /// In candela.
+    pub color: Vec3,
+    /// Against the direction of a spot light, scaled; 0 for a point light.
+    pub axis: Vec3,
+    /// 1 for a point light.
+    pub fade: f32,
+}
+
+/// The light of the 3D scene in one view: [`SceneLights`].
+#[derive(Debug, Clone, Default)]
+pub struct ViewLights {
+    /// Which view.
+    pub view: Option<ViewIndex>,
+    /// The direction to the sun in the space of the view, and its light in lux; 0 without a sun.
+    pub sun: [Vec3; 2],
+    /// Which way is up, in the space of the view.
+    pub up: Vec3,
+    /// The radiance of the sky and of the ground, in nits.
+    pub sky: [Vec3; 2],
+    /// The point and spot lights that it may see.
+    pub lights: Vec<SeenLight>,
+    /// Columns, rows and slices of its clusters.
+    pub grid: [u32; 3],
+    /// How a depth finds its slice.
+    pub slicing: Slicing,
+    /// Where the lists are in the ring, in entries of 8 bytes: for each cluster the number of its first
+    /// light in the second list and how many it has, 32 bits each; then the numbers of the lights, 16 bits
+    /// each. `None` when none of the lights reaches what it sees.
+    pub lists: Option<[u32; 2]>,
+}
+
+/// The light of the 3D scene for other features, in the [`FrameTable`](crate::FrameTable) (DECISIONS.md
+/// #166). One that needs it calls [`ask`](Self::ask) in `extract`, in every frame, and reads it in
+/// `prepare`, after the feature that has the scene.
+///
+/// ```
+/// use pragma_renderer_core::clusters::SceneLights;
+/// use pragma_renderer_core::{ViewIndex, pragma_math};
+///
+/// let mut lights = SceneLights::default();
+/// lights.ask();
+/// // The feature of the scene:
+/// if lights.asked() {
+///     lights.add(ViewIndex(0), |view| view.up = pragma_math::Vec3::Y);
+/// }
+/// assert!(lights.of(ViewIndex(0)).is_some());
+/// assert!(lights.of(ViewIndex(1)).is_none());
+/// ```
+#[derive(Debug, Default)]
+pub struct SceneLights {
+    asked: bool,
+    views: Vec<ViewLights>,
+    used: usize,
+}
+
+impl SceneLights {
+    /// Asks for the lights of this frame.
+    pub const fn ask(&mut self) {
+        self.asked = true;
+        self.used = 0;
+    }
+
+    /// Whether a feature asked for them.
+    #[must_use]
+    pub const fn asked(&self) -> bool {
+        self.asked
+    }
+
+    /// They are all there: nobody asks for those of the next frame yet.
+    pub const fn finish(&mut self) {
+        self.asked = false;
+    }
+
+    /// Adds the lights of a view.
+    pub fn add(&mut self, view: ViewIndex, fill: impl FnOnce(&mut ViewLights)) {
+        if self.used == self.views.len() {
+            self.views.push(ViewLights::default());
+        }
+        let Some(lights) = self.views.get_mut(self.used) else {
+            return;
+        };
+        self.used = self.used.saturating_add(1);
+        let mut list = std::mem::take(&mut lights.lights);
+        list.clear();
+        *lights = ViewLights {
+            view: Some(view),
+            lights: list,
+            ..ViewLights::default()
+        };
+        fill(lights);
+    }
+
+    /// The lights of a view in this frame.
+    #[must_use]
+    pub fn of(&self, view: ViewIndex) -> Option<&ViewLights> {
+        let mut views = self.views.iter().take(self.used);
+        views.find(|lights| lights.view == Some(view))
+    }
 }
 
 /// Two depths.
@@ -109,7 +249,7 @@ struct Slice {
 
 /// The clusters of a projection.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Grid {
+pub struct Grid {
     projection: Mat4,
     dims: [u32; 3],
     far: f32,
@@ -133,7 +273,7 @@ pub(crate) struct Grid {
 impl Grid {
     /// Makes the clusters of `projection`; `reach` is the depth that lights reach, `most` the
     /// setting for the start of the last slice.
-    pub(crate) fn fit(&mut self, projection: Mat4, dims: [u32; 3], reach: f32, most: f32) {
+    pub fn fit(&mut self, projection: Mat4, dims: [u32; 3], reach: f32, most: f32) {
         let dims = dims.map(|n| n.max(1));
         let [x, y, z, w] = {
             let t = projection.transpose();
@@ -256,11 +396,15 @@ impl Grid {
             }));
     }
 
-    pub(crate) const fn dims(&self) -> [u32; 3] {
+    /// Columns, rows and slices.
+    #[must_use]
+    pub const fn dims(&self) -> [u32; 3] {
         self.dims
     }
 
-    pub(crate) const fn slicing(&self) -> Slicing {
+    /// How a depth finds its slice.
+    #[must_use]
+    pub const fn slicing(&self) -> Slicing {
         self.slicing
     }
 
@@ -407,7 +551,7 @@ impl Crowd {
 
 /// The lists of all clusters of a view.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Lists {
+pub struct Lists {
     /// For each cluster where its list starts in `items` and how long it is.
     pub table: Vec<[u32; 2]>,
     /// Numbers of lights, ascending in each cluster.
@@ -427,7 +571,7 @@ pub(crate) struct Lists {
 impl Lists {
     /// Finds the clusters of `items`, at most [`MAX_ITEMS`]. A cluster takes `cap` lights: of more,
     /// those that light its middle the most.
-    pub(crate) fn assign(&mut self, grid: &mut Grid, items: &[Item], cap: u32) {
+    pub fn assign(&mut self, grid: &mut Grid, items: &[Item], cap: u32) {
         if items.iter().any(|item| item.cone.is_some()) {
             grid.surround();
         }

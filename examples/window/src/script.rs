@@ -123,6 +123,20 @@ impl Script {
                 kind: Kind::Both,
                 ..plain
             }),
+            Step::Look(Look {
+                kind: Kind::Night,
+                ..plain
+            }),
+            Step::LoseDevice,
+            Step::Look(Look {
+                kind: Kind::Night,
+                fit: None,
+                ..plain
+            }),
+            Step::Look(Look {
+                kind: Kind::Lit,
+                ..plain
+            }),
             Step::Minimize,
             Step::Restore,
             Step::Look(Look {

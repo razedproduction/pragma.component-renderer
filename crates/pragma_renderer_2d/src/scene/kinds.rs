@@ -121,6 +121,15 @@ fn soft(blend: SpriteBlend) -> SpriteBlend {
     }
 }
 
+/// What has no place in a picture has none in maps.
+fn plain(sprite: Sprite) -> Sprite {
+    Sprite {
+        normal_map: None,
+        emission_map: None,
+        ..sprite
+    }
+}
+
 /// Out of every view: for what has nothing to show.
 fn nothing(sprite: Sprite) -> Sprite {
     Sprite {
@@ -136,8 +145,14 @@ impl Kind {
         let (sprite, kind) = match drawable {
             Drawable::Sprite(sprite) => return Ok((sprite, None)),
             Drawable::NineSlice(slice) => slices(&slice),
-            Drawable::Text(text) => glyphs(&text),
-            Drawable::Shape(shape) => shapes(&shape),
+            Drawable::Text(text) => {
+                let (sprite, kind) = glyphs(&text);
+                (plain(sprite), kind)
+            }
+            Drawable::Shape(shape) => {
+                let (sprite, kind) = shapes(&shape);
+                (plain(sprite), kind)
+            }
             Drawable::TileMap(map) => {
                 let (sprite, style, map) = MapState::of(map)?;
                 let wrong = style[2] == 0;

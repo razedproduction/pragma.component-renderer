@@ -5,7 +5,8 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use pragma_math::{Affine3, DVec3, Vec3, scalar};
+use pragma_math::{Affine3, DVec3, Quat, Vec3, scalar};
+use pragma_renderer_core::clusters::SceneLights;
 use pragma_renderer_core::pragma_rhi::pragma_core::tasks::Executor;
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
@@ -876,6 +877,7 @@ impl Scene3d {
             ));
         }
         let prepass = cx.settings().get().copied().unwrap_or_default();
+        let mut shown = cx.table().take::<SceneLights>();
         let mut bytes = std::mem::take(&mut self.scene_bytes);
         bytes.clear();
         for (i, (view, draws)) in self.views.iter_mut().zip(draws).enumerate() {
@@ -891,6 +893,22 @@ impl Scene3d {
                 let [columns, rows, slices, _] = clusters.grid;
                 (draws.lights, draws.clusters) = (clusters.lists[2], [columns, rows, slices]);
             }
+            if shown.asked() {
+                let turn = cx.views().get(view.index.0 as usize);
+                let turn = turn.map_or(Quat::IDENTITY, |view| view.rotation().conjugate());
+                let rgb = |c: LinearRgba| Vec3::new(c.r, c.g, c.b);
+                let sky = &self.environment.sky;
+                shown.add(view.index, |out| {
+                    if let Some(sun) = &sun {
+                        let towards = -sun.direction.normalize_or(Vec3::NEG_Y);
+                        let light = rgb(sun.color.scaled(sun.illuminance));
+                        out.sun = [turn.mul_vec3(towards), light];
+                    }
+                    out.up = turn.mul_vec3(Vec3::Y);
+                    out.sky = [rgb(sky.zenith), rgb(sky.ground)];
+                    self.lights.show(i, clusters.as_ref(), out);
+                });
+            }
             view.prepass = match prepass {
                 DepthPrepass::Auto => clusters.is_some(),
                 DepthPrepass::Off => false,
@@ -903,6 +921,8 @@ impl Scene3d {
                 write_scene(chunk, sun.as_ref(), &self.environment, view, &clusters);
             }
         }
+        shown.finish();
+        cx.table().put(shown);
         if !bytes.is_empty() {
             cx.device().write_buffer(slot.buffer, 0, &bytes)?;
             let counters = cx.counters();
@@ -1164,7 +1184,11 @@ impl Scene3d {
             self.lights.sync(cx, &lighting);
             let seen = self.queries.iter().zip(&self.views);
             let seen = seen.map(|((_, q), view)| (q.view, q.layers, view.lights));
-            self.lights.look(cx, &lighting, seen)?;
+            let shown = cx
+                .table()
+                .get::<SceneLights>()
+                .is_some_and(SceneLights::asked);
+            self.lights.look(cx, &lighting, shown, seen)?;
         }
         for (i, entry) in self.views.iter().enumerate() {
             let mut draws = ViewDraws {

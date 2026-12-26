@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use pragma_renderer_core::pragma_rhi::*;
 use pragma_renderer_core::{
     GpuTexture, InitContext, OBJECT_ID_FORMAT, PipelineKey, PrepareContext, RenderError,
-    RenderTarget, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, TextureId,
+    RenderTarget, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, ShaderDef, ShaderPackage, TextureId,
 };
 
 use super::kinds::Family;
@@ -31,6 +31,27 @@ struct Key {
     format: Option<TextureFormat>,
     mix: Mix,
     depth: Depth,
+    lit: Lit,
+}
+
+/// The light that a shader is compiled for: LIT in `pragma/light2d.slang`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lit {
+    No,
+    Plane,
+    Scene,
+}
+
+impl Lit {
+    const fn defs(self) -> &'static [(&'static str, ShaderDef)] {
+        const PLANE: [(&str, ShaderDef); 1] = [("LIT", ShaderPackage::int(1))];
+        const SCENE: [(&str, ShaderDef); 1] = [("LIT", ShaderPackage::int(2))];
+        match self {
+            Self::No => &[],
+            Self::Plane => &PLANE,
+            Self::Scene => &SCENE,
+        }
+    }
 }
 
 /// The depth attachment of a pass and what a pipeline does with it.
@@ -61,6 +82,8 @@ fn made(
 struct Shader {
     root: &'static str,
     layout: PipelineLayout,
+    /// With the maps for the light.
+    lit: PipelineLayout,
 }
 
 #[derive(Debug)]
@@ -80,13 +103,17 @@ pub(super) struct Pipelines {
     pub(super) empty: BindGroup,
     records_layout: BindGroupLayout,
     details_layout: BindGroupLayout,
-    image_layout: BindGroupLayout,
-    tiles_layout: BindGroupLayout,
+    /// Without and with the maps for the light.
+    image_layouts: [BindGroupLayout; 2],
+    tiles_layouts: [BindGroupLayout; 2],
     sampler: Sampler,
     records: Option<(Buffer, BindGroup)>,
     details: Option<([Buffer; 2], BindGroup)>,
-    images: HashMap<Image, Group>,
+    images: HashMap<(Image, Option<Maps>), Group>,
 }
+
+/// The textures for the light, in the order of [`Look::maps`]; `None` where there is none to show.
+type Maps = [Option<TextureId>; 2];
 
 /// What group 2 shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -100,7 +127,12 @@ enum Image {
 
 #[derive(Debug)]
 struct Group {
-    revision: (u64, TextureView, Option<[Buffer; 2]>),
+    revision: (
+        u64,
+        TextureView,
+        Option<[Buffer; 2]>,
+        Option<[TextureView; 2]>,
+    ),
     group: BindGroup,
     used: bool,
 }
@@ -118,7 +150,8 @@ const fn texture_entry(binding: u32, sample_type: TextureSampleType) -> BindGrou
 }
 
 impl Pipelines {
-    pub(super) fn new(cx: &mut InitContext<'_>) -> Result<Self, RenderError> {
+    /// `lit`: whether those for lit layers can be made ahead of time too.
+    pub(super) fn new(cx: &mut InitContext<'_>, lit: bool) -> Result<Self, RenderError> {
         cx.shaders().add_package(&crate::SHADERS)?;
         let roots = Family::ALL.map(|family| match family {
             Family::Sprite => "pragma::sprite",
@@ -154,18 +187,30 @@ impl Pipelines {
             visibility: ShaderStages::FRAGMENT,
             ty: BindingType::Sampler(SamplerBindingType::Filtering),
         };
-        let image_layout = group_layout(
-            "sprite image (group 2)",
-            &[texture_entry(0, float), sampled],
-        )?;
+        let (picture, normals, emission) = (
+            texture_entry(0, float),
+            texture_entry(4, float),
+            texture_entry(5, float),
+        );
+        let image_layouts = [
+            group_layout("sprite image (group 2)", &[picture, sampled])?,
+            group_layout(
+                "lit sprite image (group 2)",
+                &[picture, sampled, normals, emission],
+            )?,
+        ];
         let in_pixels = |binding| BindGroupLayoutEntry {
             visibility: ShaderStages::FRAGMENT,
             ..buffer(binding)
         };
-        let tiles_layout = group_layout(
-            "tile map (group 2)",
-            &[texture_entry(0, float), sampled, in_pixels(2), in_pixels(3)],
-        )?;
+        let (map, shown) = (in_pixels(2), in_pixels(3));
+        let tiles_layouts = [
+            group_layout("tile map (group 2)", &[picture, sampled, map, shown])?,
+            group_layout(
+                "lit tile map (group 2)",
+                &[picture, sampled, map, shown, normals, emission],
+            )?,
+        ];
         let picture_layouts = [
             group_layout("sprite picture (group 1)", &[texture_entry(0, float)])?,
             group_layout(
@@ -186,21 +231,24 @@ impl Pipelines {
                 bind_group_layouts: groups,
             })
         };
-        let [sprites_layout, kinds_layout, maps_layout] = [
-            ("sprites", records_layout, image_layout, layouts.draw),
-            (
-                "sprite kinds",
-                details_layout,
-                image_layout,
-                layouts.draw_data,
-            ),
-            ("tile maps", details_layout, tiles_layout, layouts.draw_data),
-        ]
-        .map(|(label, records, image, draw)| {
-            pipeline_layout(label, &[layouts.view, records, image, draw])
-        });
-        let (sprites_layout, kinds_layout, maps_layout) =
-            (sprites_layout?, kinds_layout?, maps_layout?);
+        let mut pair = |label, records, images: [BindGroupLayout; 2], draw| {
+            let [plain, lit] =
+                images.map(|image| pipeline_layout(label, &[layouts.view, records, image, draw]));
+            Ok::<_, RenderError>((plain?, lit?))
+        };
+        let sprites_layout = pair("sprites", records_layout, image_layouts, layouts.draw)?;
+        let kinds_layout = pair(
+            "sprite kinds",
+            details_layout,
+            image_layouts,
+            layouts.draw_data,
+        )?;
+        let maps_layout = pair(
+            "tile maps",
+            details_layout,
+            tiles_layouts,
+            layouts.draw_data,
+        )?;
         let [colors, ids] = picture_layouts;
         let pixels_layout = pipeline_layout(
             "sprite pixels",
@@ -228,7 +276,7 @@ impl Pipelines {
             (shapes, kinds_layout),
             (tiles, maps_layout),
         ]
-        .map(|(root, layout)| Shader { root, layout });
+        .map(|(root, (layout, lit))| Shader { root, layout, lit });
         let mut new = Self {
             shaders,
             made: Vec::new(),
@@ -240,19 +288,24 @@ impl Pipelines {
             empty,
             records_layout,
             details_layout,
-            image_layout,
-            tiles_layout,
+            image_layouts,
+            tiles_layouts,
             sampler,
             records: None,
             details: None,
             images: HashMap::new(),
         };
-        new.register(cx)?;
+        new.register(cx, Lit::No)?;
+        if lit {
+            new.register(cx, Lit::Plane)?;
+            new.register(cx, Lit::Scene)?;
+        }
+        new.register_pixels(cx)?;
         Ok(new)
     }
 
     /// Registers what is known now, for [`Renderer::prewarm`](pragma_renderer_core::Renderer::prewarm).
-    fn register(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+    fn register(&mut self, cx: &mut InitContext<'_>, lit: Lit) -> Result<(), RenderError> {
         let (_, cache) = cx.pipeline_parts();
         for family in Family::ALL {
             for format in FORMATS.map(Some).into_iter().chain([None]) {
@@ -266,7 +319,11 @@ impl Pipelines {
                         }
                     };
                     for depth in [Depth::None, Depth::Always, Depth::Test] {
-                        if !has || (!scene && depth != Depth::None) {
+                        // Light falls on what is in the scene, and ids do not know of it.
+                        let never = lit != Lit::No
+                            && (format != Some(SCENE_COLOR_FORMAT)
+                                || (lit == Lit::Plane && depth != Depth::None));
+                        if !has || never || (!scene && depth != Depth::None) {
                             continue;
                         }
                         let key = Key {
@@ -274,14 +331,21 @@ impl Pipelines {
                             format,
                             mix,
                             depth,
+                            lit,
                         };
                         let root = self.shader(family).root;
-                        let made = self.describe(key, |desc| cache.register(root, &[], desc))?;
+                        let made =
+                            self.describe(key, |desc| cache.register(root, lit.defs(), desc))?;
                         self.made.push((key, made));
                     }
                 }
             }
         }
+        Ok(())
+    }
+
+    fn register_pixels(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        let (_, cache) = cx.pipeline_parts();
         let keys = FORMATS.map(|format| (Some(format), format != SCENE_COLOR_FORMAT));
         for key in keys.into_iter().chain([(None, false)]) {
             let made =
@@ -309,6 +373,7 @@ impl Pipelines {
         format: Option<TextureFormat>,
         look: Look,
         depth: Depth,
+        lit: Lit,
     ) -> Result<Option<RenderPipeline>, RenderError> {
         let key = Key {
             family: look.family,
@@ -320,13 +385,14 @@ impl Pipelines {
                 look.mix
             },
             depth,
+            lit,
         };
         if let Some((_, known)) = self.made.iter().find(|(other, _)| *other == key) {
             return made(cx, *known);
         }
         self.made.try_reserve(1).map_err(oom)?;
         let root = self.shader(look.family).root;
-        let new = self.describe(key, |desc| cx.register_pipeline(root, &[], desc))?;
+        let new = self.describe(key, |desc| cx.register_pipeline(root, lit.defs(), desc))?;
         self.made.push((key, new));
         made(cx, new)
     }
@@ -338,10 +404,16 @@ impl Pipelines {
             format,
             mix,
             depth,
+            lit,
         }: Key,
         make: impl FnOnce(&RenderPipelineDescriptor<'_>) -> Result<T, RenderError>,
     ) -> Result<T, RenderError> {
-        let layout = self.shader(family).layout;
+        let shader = self.shader(family);
+        let layout = if lit == Lit::No {
+            shader.layout
+        } else {
+            shader.lit
+        };
         let module = self.pixels;
         let keep = BlendComponent {
             src_factor: BlendFactor::Zero,
@@ -530,13 +602,15 @@ impl Pipelines {
         Ok(group)
     }
 
-    /// Group 2 with what `look` shows, in a view of `target`. `None` for a map that is not there.
+    /// Group 2 with what `look` shows, in a view of `target`, for shaders with or without light. `None` for a
+    /// map that is not there.
     pub(super) fn image(
         &mut self,
         cx: &mut PrepareContext<'_>,
         store: &Store,
         look: Look,
         target: RenderTarget,
+        lit: bool,
     ) -> Result<Option<BindGroup>, RenderError> {
         let texture = look.texture;
         let own = texture.is_some_and(|id| target == RenderTarget::Texture(id));
@@ -555,7 +629,22 @@ impl Pipelines {
         } else {
             (Image::Asset(texture), None)
         };
-        let revision = (gpu.revision, gpu.view, map);
+        // One that is not there yet, or that the view draws to, shows nothing.
+        let assets = cx.assets();
+        let ready =
+            |id: &TextureId| target != RenderTarget::Texture(*id) && assets.texture(*id).is_some();
+        let maps: Option<Maps> = lit.then(|| look.maps.map(|id| id.filter(ready)));
+        let views = maps.map(|[normals, emission]| {
+            let view = |id: Option<TextureId>, other: &GpuTexture| {
+                id.and_then(|id| assets.texture(id)).unwrap_or(other).view
+            };
+            [
+                view(normals, assets.flat_normal()),
+                view(emission, assets.black()),
+            ]
+        });
+        let key = (key, maps);
+        let revision = (gpu.revision, gpu.view, map, views);
         if let Some(entry) = self.images.get_mut(&key) {
             entry.used = true;
             if entry.revision == revision {
@@ -563,43 +652,54 @@ impl Pipelines {
             }
         }
         self.images.try_reserve(1).map_err(oom)?;
-        let image = [
-            BindGroupEntry {
-                binding: 0,
-                resource: BindingResource::TextureView(gpu.view),
-            },
-            BindGroupEntry {
-                binding: 1,
-                resource: BindingResource::Sampler(self.sampler),
-            },
-        ];
-        let group = match map {
-            None => cx.device().create_bind_group(
-                self.image_layout,
-                &BindGroupDescriptor {
-                    label: Some("sprite image"),
-                    entries: &image,
-                },
-            )?,
-            Some([tiles, shown]) => {
-                let [picture, sampler] = image;
-                let entry = |binding, buffer| BindGroupEntry {
-                    binding,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer,
-                        offset: 0,
-                        size: None,
-                    }),
-                };
-                cx.device().create_bind_group(
-                    self.tiles_layout,
-                    &BindGroupDescriptor {
-                        label: Some("tile map"),
-                        entries: &[picture, sampler, entry(2, tiles), entry(3, shown)],
-                    },
-                )?
-            }
+        let texture = |binding, view| BindGroupEntry {
+            binding,
+            resource: BindingResource::TextureView(view),
         };
+        let buffer = |binding, buffer| BindGroupEntry {
+            binding,
+            resource: BindingResource::Buffer(BufferBinding {
+                buffer,
+                offset: 0,
+                size: None,
+            }),
+        };
+        let picture = texture(0, gpu.view);
+        let sampler = BindGroupEntry {
+            binding: 1,
+            resource: BindingResource::Sampler(self.sampler),
+        };
+        let ([image, lit_image], [tiles, lit_tiles]) = (self.image_layouts, self.tiles_layouts);
+        let mut make = |layout, entries: &[BindGroupEntry]| {
+            let label = Some(if map.is_some() {
+                "tile map"
+            } else {
+                "sprite image"
+            });
+            cx.device()
+                .create_bind_group(layout, &BindGroupDescriptor { label, entries })
+        };
+        let group = match (map, views) {
+            (None, None) => make(image, &[picture, sampler]),
+            (None, Some([normals, emission])) => make(
+                lit_image,
+                &[picture, sampler, texture(4, normals), texture(5, emission)],
+            ),
+            (Some([map, shown]), None) => {
+                make(tiles, &[picture, sampler, buffer(2, map), buffer(3, shown)])
+            }
+            (Some([map, shown]), Some([normals, emission])) => make(
+                lit_tiles,
+                &[
+                    picture,
+                    sampler,
+                    buffer(2, map),
+                    buffer(3, shown),
+                    texture(4, normals),
+                    texture(5, emission),
+                ],
+            ),
+        }?;
         let entry = Group {
             revision,
             group,

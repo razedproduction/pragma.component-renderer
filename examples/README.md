@@ -16,6 +16,8 @@ cargo run --release
 | `6` | sprites: a world in pixel art, sorted by y, with light and a bar over it |
 | `7` | sprites in and over the scene at noon |
 | `8` | a map of 1024 by 1024 tiles, animated and changing, with a panel, text and shapes over it |
+| `9` | the world of `6` at night: fires, the Moon and a torch, with normal maps |
+| `0` | sprites in the light of the lamps in the street at night |
 | `P` | pixel art: whole pixels with bars, whole pixels cut, smooth with a camera that turns |
 | `T` | tone curve: AgX, ACES, Reinhard, none |
 | `+` `-`, up and down | exposure, half a stop |

@@ -45,6 +45,7 @@ mod atlas;
 mod camera;
 mod drawable;
 mod layer;
+mod light;
 mod scene;
 mod shape;
 mod slice;
@@ -57,6 +58,10 @@ pub use atlas::SpriteAtlas;
 pub use camera::{Camera2d, Camera2dId, CameraSize, PixelFit, PixelPerfect};
 pub use drawable::Drawable;
 pub use layer::{Layer, LayerDesc, LayerSpace, SpriteOrder};
+pub use light::{
+    DirectionalLight2d, GlobalLight2d, Light2d, Light2dId, Light2dSettings, PointLight2d,
+    SpotLight2d,
+};
 pub use scene::{Scene2d, Scene2dCommands};
 pub use shape::{LineCap, Shape, ShapeBorder, ShapeForm};
 pub use slice::{Borders, NineSlice, SliceFill};

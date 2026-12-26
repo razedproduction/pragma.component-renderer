@@ -371,6 +371,7 @@ pub struct ExtractContext<'a> {
     pub(crate) assets: &'a Assets,
     pub(crate) report: &'a mut FrameReport,
     pub(crate) capture: &'a mut Fnv,
+    pub(crate) table: &'a mut FrameTable,
     pub(crate) feature: &'static str,
 }
 
@@ -390,6 +391,12 @@ impl ExtractContext<'_> {
     #[must_use]
     pub const fn assets(&self) -> &Assets {
         self.assets
+    }
+
+    /// The frame table, as features have it in `prepare`: what is asked for here is known to all of them
+    /// there, whatever their order ([`SceneLights`](crate::clusters::SceneLights)).
+    pub const fn table(&mut self) -> &mut FrameTable {
+        self.table
     }
 
     /// Reports a degradation.

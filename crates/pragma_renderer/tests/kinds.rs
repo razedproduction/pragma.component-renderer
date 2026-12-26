@@ -1170,6 +1170,36 @@ fn changes_repeat_and_leave_nothing() {
     }
 }
 
+/// The device is lost when kinds with details were there and are gone: what stays is drawn.
+#[test]
+fn a_lost_device_after_the_last_kind_is_gone() {
+    for adapter in adapters() {
+        let mut stage = Stage::flat(&adapter);
+        let camera = dark(stage.camera());
+        let ids = stage.apply(|c| {
+            let _ = c.spawn_camera_2d(camera);
+            let _ = c.spawn_sprite(Sprite::new(None, Vec2::splat(64.0)));
+            let kinds = one_of_each(c).into_iter();
+            kinds.map(|one| c.spawn_sprite(one)).collect::<Vec<_>>()
+        });
+        stage.frame();
+        stage.apply(|c| {
+            for id in ids {
+                c.despawn_sprite(id);
+            }
+        });
+        stage.frame();
+        stage.renderer.simulate_device_loss();
+        let lost = stage.renderer.render(&stage.pool, &stage.input);
+        assert!(lost.unwrap_err().is_device_lost());
+        stage.renderer.recover(&adapter).unwrap();
+        stage.frame();
+        if let Some(picture) = stage.picture() {
+            near(picture.at(32, 32), [1.0; 3]);
+        }
+    }
+}
+
 /// What has no meaning is left out with a warning, and comes back when it is right.
 #[test]
 fn nonsense_is_left_out() {

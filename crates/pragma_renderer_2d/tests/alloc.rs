@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use pragma_math::{DVec2, Vec2};
 use pragma_renderer_2d::{
-    Camera2d, CameraSize, Glyph, GlyphAtlas, Layer, LayerDesc, Scene2d, Scene2dCommands, Shape,
-    ShapeForm, Sprite, SpriteOrder, SpriteTransform, TexelRect, Text, Tile, TileAnimation,
-    TileFrame, TileMap, TileRegion, TileSet, Tiles,
+    Camera2d, CameraSize, Glyph, GlyphAtlas, Layer, LayerDesc, Light2d, PointLight2d, Scene2d,
+    Scene2dCommands, Shape, ShapeForm, Sprite, SpriteOrder, SpriteTransform, TexelRect, Text, Tile,
+    TileAnimation, TileFrame, TileMap, TileRegion, TileSet, Tiles,
 };
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
@@ -24,7 +24,8 @@ static ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::I
 /// Allocations inside 32 frames of `render`. A tenth of the sprites moves up and down past others, some
 /// are given anew for each frame, and the camera moves. Behind them is a map with animated tiles, some of
 /// which change, and among them are texts and shapes, which move too.
-fn allocations(sprites: u32, workers: usize) -> usize {
+/// With `lamps` all of it is lit; some of them move.
+fn allocations(sprites: u32, workers: usize, lamps: u32) -> usize {
     let adapter = Instance::new(&InstanceDescriptor::null())
         .adapters()
         .remove(0);
@@ -106,6 +107,16 @@ fn allocations(sprites: u32, workers: usize) -> usize {
             (id, i * 50)
         })
         .collect();
+    let lamp = |i: u32, t: u32| {
+        Light2d::Point(PointLight2d {
+            position: place(i * 37 % 4000, t).position,
+            range: 3.0,
+            ..PointLight2d::default()
+        })
+    };
+    let lights: Vec<_> = (0..lamps)
+        .map(|i| commands.spawn_light_2d(lamp(i, 0)))
+        .collect();
     renderer.apply(commands).unwrap();
     let config = PoolConfig::default().with_workers(workers);
     let pool = ThreadPool::new(config.with_watchdog(None)).unwrap();
@@ -120,6 +131,9 @@ fn allocations(sprites: u32, workers: usize) -> usize {
         }
         for (id, i) in others.iter().step_by(5) {
             commands.set_sprite_transform(*id, place(*i, t));
+        }
+        for (i, id) in (0u32..).zip(&lights).step_by(3) {
+            commands.update_light_2d(*id, lamp(i, t));
         }
         for i in 0..sprites / 100 {
             let at = TileRegion::one(i % side, t % side);
@@ -150,14 +164,17 @@ fn allocations(sprites: u32, workers: usize) -> usize {
 fn a_frame_allocates_the_same_whatever_it_shows() {
     for workers in [1, 4] {
         // Now and then another thread of the process allocates once meanwhile: the smaller of two.
-        let [few, many] = [500, 40_000].map(|sprites| {
-            [0; 2]
-                .map(|_| allocations(sprites, workers))
-                .into_iter()
-                .min()
-                .unwrap()
-        });
+        let [few, many, lit, crowded] =
+            [(500, 0), (40_000, 0), (500, 8), (500, 400)].map(|(sprites, lamps)| {
+                [0; 2]
+                    .map(|_| allocations(sprites, workers, lamps))
+                    .into_iter()
+                    .min()
+                    .unwrap()
+            });
         println!("{workers} workers: {few} allocations with 500 sprites, {many} with 40,000");
         assert!(many <= few + 8, "{many} instead of {few}");
+        println!("{lit} with 8 lamps, {crowded} with 400");
+        assert!(crowded <= lit + 8, "{crowded} instead of {lit}");
     }
 }

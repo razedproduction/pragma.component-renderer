@@ -2,12 +2,14 @@
 //! the lights it may see in clusters.
 
 use pragma_math::{DVec3, Vec3};
+use pragma_renderer_core::clusters::{
+    Cone, Grid, Item, Lists, MAX_CLUSTERS, MAX_ITEMS, MAX_PER_CLUSTER, SeenLight, ViewLights,
+};
 use pragma_renderer_core::{
     ByteWriter, Cell, IdTable, PrepareContext, RenderError, RenderLayers, RenderSettings, RingUse,
     SpatialFrameId, ViewDesc, ViewIndex,
 };
 
-use crate::clusters::{Cone, Grid, Item, Lists, MAX_CLUSTERS, MAX_ITEMS, MAX_PER_CLUSTER};
 use crate::scene::{DirectionalLight, Light, LightId, PointLight, SpotLight};
 use crate::visibility::in_chunks;
 
@@ -189,8 +191,9 @@ struct Placed {
     position: DVec3,
     layers: RenderLayers,
     reach: f32,
-    intensity: f32,
+    color: Vec3,
     cone: Option<Cone>,
+    fade: (f32, f32),
 }
 
 impl Placed {
@@ -419,6 +422,7 @@ impl Lights {
         &mut self,
         cx: &PrepareContext<'_>,
         settings: &LightSettings,
+        shown: bool,
         queries: impl ExactSizeIterator<Item = (ViewDesc, RenderLayers, u32)>,
     ) -> Result<(), RenderError> {
         self.count = 0;
@@ -437,6 +441,7 @@ impl Lights {
                 layers,
                 revision,
                 poses,
+                shown,
                 settings: LightSettings {
                     max_lights_per_cluster: settings.max_lights_per_cluster.min(cap),
                     ..*settings
@@ -459,6 +464,19 @@ impl Lights {
             find(0, views);
             Ok(())
         }
+    }
+
+    /// Shows the lights of the view at `at` to another feature, with the lists that were written for it.
+    pub(crate) fn show(&self, at: usize, clusters: Option<&Clusters>, out: &mut ViewLights) {
+        let view = self.views.get(..self.count).and_then(|views| views.get(at));
+        let (Some(view), Some(clusters)) = (view, clusters) else {
+            return;
+        };
+        out.lights.extend_from_slice(&view.seen);
+        out.grid = view.grid.dims();
+        out.slicing = view.grid.slicing();
+        let [table, numbers, ..] = clusters.lists;
+        out.lists = Some([table, numbers]);
     }
 
     /// Writes the lists of the view that [`look`](Self::look) had at `at`. `None` when no light
@@ -605,8 +623,9 @@ fn put(
         position: shine.position,
         layers: shine.layers,
         reach: shine.reach,
-        intensity: shine.color.max_element(),
+        color: shine.color,
         cone: shine.cone,
+        fade: shine.fade,
     })
 }
 
@@ -617,6 +636,8 @@ struct Key {
     layers: RenderLayers,
     revision: u64,
     poses: u64,
+    /// Whether another feature wants to see the lights.
+    shown: bool,
     settings: LightSettings,
 }
 
@@ -625,6 +646,7 @@ impl Key {
         self.view.sees_like(&other.view)
             && (self.layers, self.revision, self.poses, self.settings)
                 == (other.layers, other.revision, other.poses, other.settings)
+            && (self.shown || !other.shown)
     }
 }
 
@@ -635,6 +657,8 @@ struct LightView {
     stale: bool,
     grid: Grid,
     items: Vec<Item>,
+    /// The same lights for another feature, if one asked.
+    seen: Vec<SeenLight>,
     /// The slot of each, and the place of its cell in `cells`.
     list: Vec<[u32; 2]>,
     cells: Vec<u32>,
@@ -650,6 +674,7 @@ impl LightView {
         };
         self.stale = false;
         self.items.clear();
+        self.seen.clear();
         self.list.clear();
         self.cells.clear();
         self.beyond = 0;
@@ -681,7 +706,16 @@ impl LightView {
                 });
                 let at = to_view.mul_vec3(frame.relative(light.position));
                 self.items
-                    .push(Item::new(at, light.reach, light.intensity, cone));
+                    .push(Item::new(at, light.reach, light.color.max_element(), cone));
+                if key.shown {
+                    self.seen.push(SeenLight {
+                        position: at,
+                        reach: light.reach,
+                        color: light.color,
+                        axis: cone.map_or(Vec3::ZERO, |cone| cone.direction * -light.fade.0),
+                        fade: light.fade.1,
+                    });
+                }
                 if self.cells.last() != Some(&light.cell) {
                     self.cells.push(light.cell);
                 }

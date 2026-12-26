@@ -1,5 +1,10 @@
 // Shapes from distances (DECISIONS.md #160): sharp at every scale, a quad each.
 import pragma.flat;
+import pragma.light2d;
+
+#ifndef LIT
+#define LIT 0
+#endif
 import pragma.view;
 
 struct VertexOut
@@ -17,6 +22,9 @@ struct VertexOut
     // Straight.
     nointerpolation float4 fill : COLOR0;
     nointerpolation float4 border : COLOR1;
+#if LIT
+    Lit lit;
+#endif
 };
 
 static const uint CIRCLE = 0u;
@@ -56,6 +64,9 @@ VertexOut vs(uint vertex: SV_VulkanVertexID, [[vk::location(0)]] uint2 item)
             o.clip = placed(s, item.y, corner);
         }
     }
+#if LIT
+    o.lit = lit(s, item.y, corner);
+#endif
     o.at = (corner - s.pivot) * size;
     o.kind_flags_object = uint3(first.a.x | (pixel_perfect() ? 0x100u : 0u), s.flags, s.object);
     o.edge = float4(asfloat(first.a.yzw), layer[0].luminance);
@@ -216,7 +227,12 @@ float4 shape(VertexOut i)
 
 float4 shade(VertexOut i)
 {
+#if LIT
+    float4 color = shape(i);
+    return blended_in_light(i.kind_flags_object.y, color, i.edge.w, i.lit, i.clip.xy, no_spot());
+#else
     return blended(i.kind_flags_object.y, shape(i), i.edge.w);
+#endif
 }
 
 [shader("fragment")]
@@ -231,6 +247,7 @@ float4 fs_encode(VertexOut i) : SV_Target0
     return encoded(shade(i));
 }
 
+#if !LIT
 [shader("fragment")]
 uint fs_id(VertexOut i) : SV_Target0
 {
@@ -240,3 +257,4 @@ uint fs_id(VertexOut i) : SV_Target0
     }
     return i.kind_flags_object.z;
 }
+#endif

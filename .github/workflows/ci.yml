@@ -208,7 +208,7 @@ jobs:
       # The longest of the validated programs, so it does not wait for the others.
       - run: python tools/validated.py --lavapipe --log target/validation/frame_budget.log -- target/release/examples/frame_budget --adapter lavapipe --batches 200
       # Those of 2D are here, and not with the others in `native`, which is the longest job.
-      - run: python tools/validated.py --lavapipe --log target/validation/flat.log -- cargo test --release -p pragma_renderer --all-features --test sprites --test kinds -- --nocapture --test-threads 1
+      - run: python tools/validated.py --lavapipe --log target/validation/flat.log -- cargo test --release -p pragma_renderer --all-features --test sprites --test kinds --test lights_2d -- --nocapture --test-threads 1
         env:
           PRAGMA_RENDERER_GPU: required
       - uses: actions/upload-artifact@v4

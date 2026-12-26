@@ -1,6 +1,11 @@
 // Tile maps (DECISIONS.md #157): a quad for each part of 32 by 32 tiles that is in view; the tile is found
 // for each pixel, so there is nothing between two tiles that could show.
 import pragma.flat;
+import pragma.light2d;
+
+#ifndef LIT
+#define LIT 0
+#endif
 
 /// The tiles, 16 bits each: the parts one after the other, each with its rows. Bits 0 to 12: 1 + the number of the tile in the
 /// texture, 0: none. Bits 13 to 15: mirrored left to right, upside down, along the diagonal.
@@ -26,6 +31,9 @@ struct VertexOut
     nointerpolation float4 tile : TEXCOORD4;
     // The first tile in texels; whether some tiles change with the time.
     nointerpolation float3 first : TEXCOORD5;
+#if LIT
+    Lit lit;
+#endif
 };
 
 /// `item.x`: the part, 16 bits each across and down; `item.y`: the map's sprite.
@@ -53,11 +61,18 @@ VertexOut vs(uint vertex: SV_VulkanVertexID, [[vk::location(0)]] uint2 item)
     rect_of(s, texel, most);
     o.shared = float4(texel, layer[0].luminance, float(most));
     o.color = float4(halves(s.color.x), halves(s.color.y));
+#if LIT
+    o.lit = lit(s, 0u, float2(along.x, 1.0 - along.y));
+#endif
     o.flags_object_columns = uint3(s.flags | (pixel_perfect() ? FLAG_NEAREST : 0u), s.object, d.a.z);
     o.tile = float4(float(d.b.x & 0xFFFFu), float(d.b.x >> 16u), float(d.b.y & 0xFFFFu), float(d.b.y >> 16u));
     o.first = float3(float(d.b.z & 0xFFFFu), float(d.b.z >> 16u), d.a.w != 0u ? 1.0 : 0.0);
     return o;
 }
+
+#if LIT
+static Spot spot;
+#endif
 
 /// The texel at a place of the map; nothing where there is no tile.
 float4 texel(VertexOut i)
@@ -78,6 +93,9 @@ float4 texel(VertexOut i)
     }
     if (number == 0u)
     {
+#if LIT
+        spot = no_spot();
+#endif
         return 0.0;
     }
     float2 within = at - tile;
@@ -90,17 +108,40 @@ float4 texel(VertexOut i)
     if ((i.flags_object_columns.x & FLAG_NEAREST) != 0u)
     {
         float2 texel = clamp(floor(within * size), 0.0, size - 1.0);
+#if LIT
+        spot.at = from + texel;
+        spot.rect = float4(from, from + size);
+        spot.texel = i.shared.xy;
+        spot.level = 0.0;
+        spot.most = i.shared.w;
+        spot.nearest = true;
+        spot.turn = t;
+#endif
         return image.Load(int3(int2(from + texel), 0));
     }
     float level = settled_level_of(dx * size, dy * size, i.shared.w);
     float2 from_here = inside(from + within * size, float4(from, from + size), level);
+#if LIT
+    spot.at = from + within * size;
+    spot.rect = float4(from, from + size);
+    spot.texel = i.shared.xy;
+    spot.level = level_from(dx * size, dy * size);
+    spot.most = i.shared.w;
+    spot.nearest = false;
+    spot.turn = t;
+#endif
     return image.SampleLevel(image_sampler, from_here * i.shared.xy, level);
 }
 
 float4 shade(VertexOut i)
 {
     uint flags = i.flags_object_columns.x;
+#if LIT
+    float4 color = premultiplied(flags, i.color, texel(i));
+    return blended_in_light(flags, color, i.shared.z, i.lit, i.clip.xy, spot);
+#else
     return blended(flags, premultiplied(flags, i.color, texel(i)), i.shared.z);
+#endif
 }
 
 [shader("fragment")]
@@ -115,6 +156,7 @@ float4 fs_encode(VertexOut i) : SV_Target0
     return encoded(shade(i));
 }
 
+#if !LIT
 [shader("fragment")]
 uint fs_id(VertexOut i) : SV_Target0
 {
@@ -124,3 +166,4 @@ uint fs_id(VertexOut i) : SV_Target0
     }
     return i.flags_object_columns.y;
 }
+#endif

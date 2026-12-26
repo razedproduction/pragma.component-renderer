@@ -5,6 +5,11 @@ module pragma_flat;
 import pragma.color;
 import pragma.view;
 
+// 1: in the light of 2D, 2: in that of the 3D scene (`pragma.light2d`). What it adds is there only then.
+#ifndef LIT
+#define LIT 0
+#endif
+
 /// `Record` in `scene/record.rs` is the Rust side.
 public struct Sprite
 {
@@ -19,7 +24,8 @@ public struct Sprite
     // Linear, straight, half floats.
     public uint2 color;
     public float2 pivot;
-    // Bits 0 to 3: the coarsest mip level of the rectangle; then the FLAG_ values.
+    // Bits 0 to 3: the coarsest mip level of the rectangle; then the FLAG_ values. Bits 16 to 31: how much it
+    // shines of itself, a half float.
     public uint flags;
     // Where the rest of a kind other than a sprite is in `details`.
     public uint detail;
@@ -33,6 +39,9 @@ public static const uint FLAG_FLIP_Y = 1u << 7;
 public static const uint FLAG_ADDITIVE = 1u << 8;
 public static const uint FLAG_MULTIPLY = 1u << 9;
 public static const uint FLAG_OPAQUE = 1u << 10;
+public static const uint FLAG_UNLIT = 1u << 11;
+public static const uint FLAG_NORMAL_MAP = 1u << 12;
+public static const uint FLAG_EMISSION_MAP = 1u << 13;
 
 /// What the sprites of a layer have in common in one view; `Params` in `scene/record.rs`.
 public struct Layer
@@ -45,6 +54,15 @@ public struct Layer
     public float luminance;
     // The first row of the view's cells for this list.
     public uint first_row;
+#if LIT
+    // Which lights reach it.
+    public uint light_layers;
+    // The first row of the view's lights.
+    public uint lights;
+    public uint2 unused;
+    // The light that is the same for every pixel.
+    public float4 everywhere;
+#endif
 };
 
 public struct Row
@@ -65,7 +83,12 @@ public struct Detail
 [[vk::binding(0, 2)]] public Texture2D<float4> image;
 [[vk::binding(1, 2)]] public SamplerState image_sampler;
 [[vk::binding(0, 3)]] public StructuredBuffer<Layer> layer;
+#if LIT
+// Numbers and bits as well.
+[[vk::binding(2, 3)]] public StructuredBuffer<uint4> rows;
+#else
 [[vk::binding(2, 3)]] public StructuredBuffer<Row> rows;
+#endif
 
 /// Two half floats. By hand: the screening of `pragma_rhi` lets neither `UnpackHalf2x16` nor 16-bit
 /// integers through. Below 2^-14 they are 0, and
@@ -96,9 +119,15 @@ public bool pixel_perfect()
 public float4 placed(Sprite s, uint row, float2 corner)
 {
     uint base = view.cell_table + 3u * (layer[0].first_row + row);
+#if LIT
+    float4 r0 = asfloat(rows[base]);
+    float4 r1 = asfloat(rows[base + 1u]);
+    float4 r2 = asfloat(rows[base + 2u]);
+#else
     float4 r0 = rows[base].row;
     float4 r1 = rows[base + 1u].row;
     float4 r2 = rows[base + 2u].row;
+#endif
     float3 cell = float3(r0.w, r1.w, r2.w);
     float2 along = corner - s.pivot;
     float3 local = float3(s.sides.xy * along.x + s.sides.zw * along.y, 0.0);

@@ -331,7 +331,7 @@ const DISTANCES: GlyphAtlas = GlyphAtlas::Distances {
     alpha: true,
 };
 
-fn text(atlas: TextureId, content: &str, height: f32) -> Text {
+pub fn text(atlas: TextureId, content: &str, height: f32) -> Text {
     Text::new(atlas, DISTANCES, line(content, height))
 }
 
@@ -408,7 +408,7 @@ pub fn ground(width: u32, height: u32) -> Res<Tiles> {
 }
 
 /// A map over another: walls here and there, and all ways an arrow can lie.
-fn walls(width: u32, height: u32) -> Res<Tiles> {
+pub fn walls(width: u32, height: u32) -> Res<Tiles> {
     let arrow = Tile::new(7);
     let tiles = (0..height).flat_map(|y| {
         (0..width).map(move |x| match (x, y) {
@@ -870,15 +870,18 @@ pub fn large_map(
     c: &mut SceneCommands,
     target: RenderTarget,
     side: u32,
+    normal_map: Option<TextureId>,
 ) -> Res<(Camera2d, SpriteId)> {
     let sheet = c.add_texture(tiles()?);
     let half = -f64::from(side) * 0.5;
     let mut map = TileMap::new(sheet, tile_set(), ground(side, side)?, Vec2::ONE);
     map.sprite.transform = at(half, half);
+    map.sprite.normal_map = normal_map;
     let below = c.spawn_sprite(map);
     let mut above = TileMap::new(sheet, tile_set(), walls(side, side)?, Vec2::ONE);
     above.sprite.transform = at(half, half);
     above.sprite.layer = Layer(1);
+    above.sprite.normal_map = normal_map;
     let _ = c.spawn_sprite(above);
     let camera = view(target, 67.5);
     Ok((camera, below))
