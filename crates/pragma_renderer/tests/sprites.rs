@@ -589,9 +589,13 @@ fn two_dimensions_alone_bring_nothing_of_the_third() {
         assert_eq!(report.counters.views, 1);
         // The clear of the surface, the sprites and the output.
         assert!(report.counters.passes <= 3, "{}", report.counters.passes);
-        for root in ["pragma::forward", "pragma::depth", "pragma::sky"] {
-            assert_eq!(stage.renderer.pipeline_variants(root), 0, "{root}");
-        }
+        let of_3d = |stage: &Stage| -> usize {
+            let modules = pragma_renderer::d3::SHADERS.modules();
+            modules
+                .map(|root| stage.renderer.pipeline_variants(root))
+                .sum()
+        };
+        assert_eq!(of_3d(&stage), 0);
         let flat = stage.renderer.device().allocated_bytes();
         if let Some(picture) = stage.picture() {
             near(picture.at(32, 32), [1.0, 0.0, 0.0]);
@@ -604,6 +608,7 @@ fn two_dimensions_alone_bring_nothing_of_the_third() {
             let _ = c.spawn_sprite(block(8.0, 0.0, 0.0, RED));
         });
         solid.frame();
+        assert!(of_3d(&solid) > 0, "what is counted is really there");
         if let (Some(flat), Some(solid)) = (flat, solid.renderer.device().allocated_bytes()) {
             assert!(flat <= solid, "{flat} and {solid}");
         }
