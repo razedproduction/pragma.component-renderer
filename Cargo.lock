@@ -615,6 +615,7 @@ name = "pragma_renderer_post"
 version = "0.0.1"
 dependencies = [
  "pragma_renderer_core",
+ "stats_alloc",
 ]
 
 [[package]]

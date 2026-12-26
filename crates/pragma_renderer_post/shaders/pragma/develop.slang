@@ -125,7 +125,8 @@ float2 measured()
         sum += max(min(passed + here, high) - max(passed, low), 0.0) * light;
         if (passed < top)
         {
-            brightest = light;
+            // Not from bin to bin: that would be a step.
+            brightest = light - (1.0 - saturate((top - passed) / max(here, 1e-6))) / EACH;
         }
         passed += here;
     }

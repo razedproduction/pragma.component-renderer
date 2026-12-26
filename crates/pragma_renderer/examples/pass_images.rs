@@ -2435,9 +2435,9 @@ fn run(options: &Options) -> Res<()> {
     qualities(&adapter, &pool, &mut out)?;
     references(&adapter, &pool, &mut out)?;
     sprite_scenes(&adapter, &pool, &mut out)?;
+    out.size = options.size;
     alpha_scenes(&adapter, &pool, &mut out)?;
     shadow_scenes(&adapter, &pool, &mut out)?;
-    out.size = options.size;
     surrounding_scenes(&adapter, &pool, &mut out)?;
     sky_scenes(&adapter, &pool, &mut out)?;
     develop_scenes(&adapter, &pool, &mut out)?;

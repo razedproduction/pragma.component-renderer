@@ -9,7 +9,7 @@ ShaderPackage::new(
             "pragma::develop",
             &[],
             &[
-                ("pragma::develop", 0xff4c_691b_e721_25ef),
+                ("pragma::develop", 0x1696_72e5_4f7b_756b),
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
             ],
             include_bytes!("compiled/pragma.develop.spv"),

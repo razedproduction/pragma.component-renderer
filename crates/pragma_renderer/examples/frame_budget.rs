@@ -74,6 +74,9 @@
 //! them where what does not move says so (`MeshInstance::is_static`).
 //! `--around none|sky|image` is what surfaces mirror and get their ambient light from; at night `image` is as `sky`.
 //! `--occlusion off|low|medium|high` takes ambient light from where things are near each other.
+//! `--air none|still|moving` puts the sky of an atmosphere over the scenes by day, with its haze and the color of
+//! its sun; in `relief` the sun can move in every frame. The scenes at night have none.
+//! `--develop exposure,bloom,local` turns on what `Develop` does, one or more of them, for every view.
 //! `--no-lights` leaves the lamps at night dark: what the lights cost is the difference.
 //! `--tonemap reinhard|aces|agx` puts a tone curve on every view and `--fog` a fog with a visibility of
 //! 2 km into every scene; without them the views have neither.
@@ -128,16 +131,18 @@ use budget::Budget;
 use flats::{FLATS, MIXES};
 use lamps::NIGHTS;
 use pragma_renderer::core::{
-    AntiAliasing, FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
-    MaterialId, MeshData, MeshId, RenderFeature, RenderResolution, RenderTarget, Renderer,
-    SceneCommands, SurfaceDesc, SurfaceId, Tonemapping,
+    AntiAliasing, AutoExposure, FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba,
+    MaterialDesc, MaterialId, MeshData, MeshId, RenderFeature, RenderResolution, RenderTarget,
+    Renderer, SceneCommands, SurfaceDesc, SurfaceId, Tonemapping,
 };
 use pragma_renderer::d3::{
-    AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Camera, DirectionalLight,
-    Environment, Fog, Light, MeshInstance, MeshInstanceId, PbrSettings, PbrTier, QualityMode,
-    Scene3d, Scene3dCommands, Surroundings, SurroundingsImage,
+    AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Atmosphere, Camera,
+    DirectionalLight, Environment, Exposure, Fog, Light, MeshInstance, MeshInstanceId, PbrSettings,
+    PbrTier, QualityMode, Scene3d, Scene3dCommands, Surroundings, SurroundingsImage,
 };
-use pragma_renderer::post::{Upscale, UpscaleSettings};
+use pragma_renderer::post::{
+    BloomSettings, Develop, LocalExposureSettings, Upscale, UpscaleSettings,
+};
 use pragma_renderer::pragma_math::{DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::Adapter;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -164,6 +169,9 @@ struct Setup {
     /// What is around, and the texture of it, if it is an image.
     around: Around,
     occlusion: AmbientOcclusionQuality,
+    /// Whether there is an atmosphere, and whether the sun moves.
+    air: (bool, bool),
+    develop: Developed,
     /// Of the picture, in pixels.
     size: (u32, u32),
     /// Of every view.
@@ -189,6 +197,29 @@ enum Around {
     Nothing,
     Sky,
     Image,
+}
+
+/// Of `--develop`.
+#[derive(Clone, Copy, PartialEq, Default)]
+struct Developed {
+    exposure: bool,
+    bloom: bool,
+    local: bool,
+}
+
+impl Developed {
+    fn named(names: &str) -> Option<Self> {
+        let mut out = Self::default();
+        for name in names.split(',') {
+            match name {
+                "exposure" => out.exposure = true,
+                "bloom" => out.bloom = true,
+                "local" => out.local = true,
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
 }
 
 impl Setup {
@@ -231,6 +262,17 @@ impl Setup {
                 ..AmbientOcclusionSettings::default()
             });
         }
+        if self.develop != Developed::default() {
+            features.push(Box::new(Develop::new()));
+            settings.set(BloomSettings {
+                enabled: self.develop.bloom,
+                ..BloomSettings::default()
+            });
+            settings.set(LocalExposureSettings {
+                enabled: self.develop.local,
+                ..LocalExposureSettings::default()
+            });
+        }
         let (mut budget, mut renderer) = Budget::start(name, &self.adapter, settings, features)?;
         budget.mode = mode;
         let mut commands = renderer.commands();
@@ -244,6 +286,7 @@ impl Setup {
         commands.set_environment(Environment {
             surroundings,
             fog: self.fog,
+            atmosphere: self.air.0.then(Atmosphere::default),
             ..Environment::default()
         });
         renderer.apply(commands)?;
@@ -254,6 +297,15 @@ impl Setup {
         DirectionalLight {
             shadows: self.shadows.0,
             ..DirectionalLight::default()
+        }
+    }
+
+    /// That of `--develop`, or this one.
+    fn exposure(&self, ev: f32) -> Exposure {
+        if self.develop.exposure {
+            Exposure::Auto(AutoExposure::default())
+        } else {
+            Exposure::Ev100(ev)
         }
     }
 
@@ -274,6 +326,11 @@ impl Setup {
     fn camera(&self, target: RenderTarget) -> Camera {
         Camera {
             tonemapping: self.tonemapping,
+            exposure: if self.develop.exposure {
+                self.exposure(0.0)
+            } else {
+                Exposure::default()
+            },
             ..Camera::new(target)
         }
     }
@@ -601,6 +658,7 @@ fn run() -> Res<()> {
     let (mut size, mut lights) = ((1280, 720), true);
     let mut shadows = (false, false);
     let (mut around, mut occlusion) = (Around::Nothing, AmbientOcclusionQuality::Off);
+    let (mut air, mut develop) = ((false, false), Developed::default());
     let (mut tonemapping, mut fog) = (Tonemapping::None, None);
     let (mut maps, mut tangents) = (relief::Maps::All, false);
     let (mut tier, mut samples) = (PbrTier::Medium, AntiAliasing::Off);
@@ -640,6 +698,20 @@ fn run() -> Res<()> {
                     Some("high") => AmbientOcclusionQuality::High,
                     _ => return Err("--occlusion needs off, low, medium or high".into()),
                 }
+            }
+            "--air" => {
+                air = match args.next().as_deref() {
+                    Some("none") => (false, false),
+                    Some("still") => (true, false),
+                    Some("moving") => (true, true),
+                    _ => return Err("--air needs none, still or moving".into()),
+                }
+            }
+            "--develop" => {
+                develop = args
+                    .next()
+                    .and_then(|names| Developed::named(&names))
+                    .ok_or("--develop needs some of exposure,bloom,local")?;
             }
             "--tangents" => tangents = true,
             "--maps" => {
@@ -722,6 +794,8 @@ fn run() -> Res<()> {
         shadows,
         around,
         occlusion,
+        air,
+        develop,
         size,
         tonemapping,
         fog,

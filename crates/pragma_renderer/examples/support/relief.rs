@@ -124,10 +124,11 @@ pub fn measure(setup: &Setup) -> Res<()> {
         };
         let _ = commands.spawn_mesh(setup.still(MeshInstance::new(mesh, material, place)));
     }
-    let _ = commands.spawn_light(Light::Directional(DirectionalLight {
+    let sun = DirectionalLight {
         illuminance: 800.0,
         ..setup.sun()
-    }));
+    };
+    let sun_id = commands.spawn_light(Light::Directional(sun));
     for i in 0..if setup.lights { 8u8 } else { 0 } {
         let (row, column) = (f64::from(i / 4), f64::from(i % 4) - 1.5);
         let _ = commands.spawn_light(Light::Point(PointLight {
@@ -141,13 +142,26 @@ pub fn measure(setup: &Setup) -> Res<()> {
     let _ = commands.spawn_camera(Camera {
         position: DVec3::new(0.0, 2.6, 5.5),
         background: Background::Sky,
-        exposure: pragma_renderer::d3::Exposure::Ev100(7.0),
+        exposure: setup.exposure(7.0),
         ..setup.camera(RenderTarget::Surface(surface))
     });
     renderer.apply(commands)?;
     let pool = setup.pool()?;
     let mut input = FrameInput::fixed(0, 1.0 / 60.0);
     for frame in 0..Budget::total(&setup.adapter) {
+        if setup.air.1 {
+            // As fast as over a day of 24 minutes.
+            let turn = Quat::from_rotation_z(frame as f32 * 7.3e-5);
+            let mut commands = renderer.commands();
+            commands.update_light(
+                sun_id,
+                Light::Directional(DirectionalLight {
+                    direction: turn * sun.direction,
+                    ..sun
+                }),
+            );
+            renderer.apply(commands)?;
+        }
         let report = budget.render(&mut renderer, &pool, &input)?;
         // The ring may grow in the first frames.
         if !report.presented() || (frame > 8 && !report.warnings.is_empty()) {
