@@ -61,7 +61,7 @@ public LocalLight sun_light(float2 pixel)
 // The mean radiance of the built-in sky, `sky_radiance`, around a direction with the height `up`, weighted by
 // the cosine: its spherical harmonics up to the second band. The sky is the same all around, so six of the
 // nine are 0, and what is left is a polynomial of the height for each of its three colors
-// (DECISIONS.md #133). `the_harmonics_are_those_of_the_sky` has the integrals.
+// (DECISIONS.md #135). `the_harmonics_are_those_of_the_sky` has the integrals.
 float3 sky_harmonics(float up)
 {
     float even = 51.0 / 168.0 + 15.0 / 168.0 * up * up;

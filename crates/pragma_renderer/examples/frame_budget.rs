@@ -59,7 +59,8 @@
 //! 2 km into every scene; without them the views have neither.
 //!
 //! Quality: `--tier low|medium`, `--samples 1|4` and `--scale 0.5` to `1` of every view; the frames before
-//! the measurement wait for the pipelines of that mode.
+//! the measurement wait for the pipelines of that mode. `--upscaler filter|edges|sharp` says how a smaller scene gets
+//! to full size: by the renderer's own filter, by `Upscale`, or by that with its sharpening, as without the option.
 //!
 //! `--scene NAME` measures only that one, `--scene pipelines` only the pipelines. `--workers N` sets
 //! the threads of the pool. `--no-culling` draws everything in every view, `--every-size` what is
@@ -105,7 +106,7 @@ use pragma_renderer::d3::{
     Camera, DirectionalLight, Environment, Fog, Light, MeshInstance, MeshInstanceId, PbrSettings,
     PbrTier, QualityMode, Scene3d, Scene3dCommands,
 };
-use pragma_renderer::post::Upscale;
+use pragma_renderer::post::{Upscale, UpscaleSettings};
 use pragma_renderer::pragma_math::{DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::Adapter;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -140,6 +141,8 @@ struct Setup {
     tier: PbrTier,
     samples: AntiAliasing,
     resolution: RenderResolution,
+    /// How much `Upscale` sharpens; without it the renderer filters.
+    upscaler: Option<f32>,
     /// Makes the pipelines of modes other than the default one.
     executor: Executor,
 }
@@ -154,7 +157,10 @@ impl Setup {
             features.push(Box::new(Scene3d::new()));
         } else {
             features.push(Box::new(Scene3d::new().with_executor(&self.executor)));
-            features.push(Box::new(Upscale::new()));
+            if let Some(sharpness) = self.upscaler {
+                features.push(Box::new(Upscale::new()));
+                settings.set(UpscaleSettings { sharpness });
+            }
             settings.set(PbrSettings {
                 tier: self.tier,
                 ..PbrSettings::default()
@@ -506,6 +512,7 @@ fn run() -> Res<()> {
     let (mut maps, mut tangents) = (relief::Maps::All, false);
     let (mut tier, mut samples) = (PbrTier::Medium, AntiAliasing::Off);
     let mut resolution = RenderResolution::Native;
+    let mut upscaler = Some(UpscaleSettings::default().sharpness);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if gpu.accept(&arg, &mut args)? {
@@ -552,6 +559,14 @@ fn run() -> Res<()> {
                     resolution = RenderResolution::Scale(scale);
                 }
             }
+            "--upscaler" => {
+                upscaler = match args.next().as_deref() {
+                    Some("filter") => None,
+                    Some("edges") => Some(0.0),
+                    Some("sharp") => upscaler,
+                    _ => return Err("--upscaler needs filter, edges or sharp".into()),
+                };
+            }
             "--fog" => fog = Some(Fog::from_visibility(2_000.0)),
             "--size" => {
                 let value = args.next().ok_or("--size needs WIDTHxHEIGHT")?;
@@ -592,6 +607,7 @@ fn run() -> Res<()> {
         tier,
         samples,
         resolution,
+        upscaler,
         executor: Executor::new(&background, AsyncConfig::default())?,
     };
     if wanted("pipelines") {
