@@ -730,12 +730,17 @@ application: it feeds it with times and hands the scale on with `FrameInput::wit
 
 ### Light reference and color
 
-Planned (M3, M5, M6; [roadmap](roadmap.md)). Physical units only help if their values are at hand:
+Physical units only help if their values are at hand:
 
-- **A table** in the documentation gives illuminance of natural light and typical places in lux, lamps in
+- **[A table](light-reference.md)** (M3i, DECISIONS #140) gives illuminance of natural light and typical places in lux, lamps in
   lumens, screens and signs in nits, each with a range, a matching EV100 and its source. It is
-  compiled from open sources and data sheets. Reference scenes use its values and a gray card checks them.
-- **The order of the picture** stays: light in physical units → global exposure → local exposure (a
+  compiled from open sources and data sheets. Four scenes use its values and a gray card checks them.
+- **Color temperature** (M3i, #138): `LinearRgba::black_body` for lamps, 1,000 to 15,000 K, and `LinearRgba::daylight` for the Sun, the sky
+  and lamps that are made like them, 4,000 to 25,000 K; beyond, the ends count. Both have a luminance of 1, so the lumens, lux or nits of a light
+  mean the same at every temperature. Some components are above 1 or below 0, as the color may lie outside of sRGB: that is right for light, not for a base color.
+- **A color chart** (M3i, #139): 24 patches of our own with known reflectances under a known light. A test works out each in nits on the CPU and
+  compares the linear capture; `pass_images` has a picture for each tone curve.
+- **The order of the picture** (exposure, curve and encoding are there; the rest is planned for M5 and M6): light in physical units → global exposure → local exposure (a
   setting) → white balance → tone curve → grading → encoding for the display. Everything before the curve is linear.
 - **HDR displays** change only the last steps: the curve gets the brightest value of the display, and the UI a paper white.
 
@@ -924,7 +929,8 @@ only provides what it alone can measure:
 
 - **Scopes with stable names**: frame → stage (§3) → feature → pass, emitted as begin and end
   events to an optional `ProfileSink` registered on the `Renderer`, on the thread that runs the
-  scope. No sink, no events and no measurement. A sink only receives, so a frame is the same with
+  scope. The scopes `wait`, `acquire` and `present` inside `frame` hold what waits for the GPU and the display; the rest of
+  `frame` is the work of the CPU. No sink, no events and no measurement. A sink only receives, so a frame is the same with
   a profiler attached or not (§3.1).
 - **Counters** in every `FrameReport`: draws, batches, triangles, culled objects, uploads,
   pipeline compiles, shadow redraws and cache hits, particles, probe captures, transient memory.

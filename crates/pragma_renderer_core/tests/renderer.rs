@@ -927,7 +927,8 @@ fn settings_are_atomic_and_profiling_is_observational() {
     assert_eq!(log.first(), Some(&("frame", true)));
     assert_eq!(log.last(), Some(&("frame", false)));
     for name in [
-        "frame", "prepare", "graph", "record", "probe", "output", "submit", "report",
+        "frame", "wait", "acquire", "prepare", "graph", "record", "probe", "output", "submit",
+        "present", "report",
     ] {
         let begins = log.iter().filter(|&&e| e == (name, true)).count();
         assert!(begins > 0);

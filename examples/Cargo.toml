@@ -1,0 +1,31 @@
+# Programs with a window (DECISIONS.md #37, #141): a workspace of its own, so that the crates of a
+# windowing library stay out of the renderer's tree.
+[workspace]
+resolver = "3"
+members = ["window"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+pragma_renderer = { version = "0.0.1", path = "../crates/pragma_renderer", default-features = false, features = ["native", "3d", "post"] }
+# Apache-2.0. Without its default features: X11 on Linux, no Wayland.
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -8,7 +8,8 @@
 //! Suzanne in several materials on a textured floor that runs into the distance, by day and among
 //! lamps at night, and these again with every tone curve and with fog; the `quality` scenes in every quality tier, with
 //! several samples and at other resolutions; the `lod` scenes show them at every level of detail, the finest on the left; the `maps` scenes
-//! show them in bricks, brushed metal and cloth, near and far and in every diagnostic view. For a 3D scene
+//! show them in bricks, brushed metal and cloth, near and far and in every diagnostic view; the `reference` scenes a color
+//! chart and four places with the light of `docs/light-reference.md`. For a 3D scene
 //! both the HDR scene color (before exposure) and the displayed surface are written; object ids are
 //! read back through [`Renderer::pick`].
 //!
@@ -19,7 +20,7 @@
 //!
 //! `--adapter any` takes the first GPU. `--minimum-limits` creates the devices with the least that the
 //! renderer accepts: the pictures have to be the same. `--size WIDTHxHEIGHT` is for the scenes with
-//! models; `--only TEXT` draws the scenes whose names contain it. Files are raw texels named
+//! models; `--only TEXT` draws the scenes whose names contain it, `--skip TEXT` the others. Files are raw texels named
 //! `<scene>.<width>x<height>.<format>`; `picks.txt` holds the pick answers.
 // An example: small integer arithmetic, fixed arrays and pixel loops.
 #![allow(
@@ -33,6 +34,8 @@
 mod adapter;
 #[path = "support/models/mod.rs"]
 mod models;
+#[path = "support/reference.rs"]
+mod reference;
 #[path = "support/surfaces.rs"]
 mod surfaces;
 
@@ -72,6 +75,7 @@ use pragma_renderer::pragma_rhi::{
     TextureSampleType, TextureUsages, TextureViewDescriptor, TextureViewDimension,
     VertexBufferLayout, VertexState, VertexStepMode,
 };
+use reference::Place;
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
@@ -634,6 +638,8 @@ struct Output<'a> {
     size: (u32, u32),
     /// Only scenes with this in their names.
     only: Option<&'a str>,
+    /// Not those with this.
+    skip: Option<&'a str>,
     /// The scene is shown in the middle of a cross-fade of a second, which begins with the changes
     /// of each frame, and the time stands still.
     fade: bool,
@@ -658,7 +664,8 @@ fn scene(
     setup: impl FnOnce(&mut SceneCommands, RenderTarget) -> Res<()>,
     each: impl Fn(&mut SceneCommands),
 ) -> Res<()> {
-    if out.only.is_some_and(|only| !name.contains(only)) {
+    let named = |part: Option<&str>| part.is_some_and(|part| name.contains(part));
+    if (out.only.is_some() && !named(out.only)) || named(out.skip) {
         return Ok(());
     }
     let desc = RendererDescriptor {
@@ -1393,6 +1400,32 @@ fn qualities(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<
     Ok(())
 }
 
+/// The color chart with every tone curve, and the places of `docs/light-reference.md`.
+fn references(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    for place in Place::ALL {
+        let known = place.scene();
+        let curves: &[_] = if place == Place::Chart {
+            &CURVES
+        } else {
+            &[("", Tonemapping::AgX)]
+        };
+        for &(curve, tonemapping) in curves {
+            let name = format!("reference_{}_{curve}", place.name());
+            let setup = |c: &mut SceneCommands, target| {
+                let _ = known.spawn(c)?;
+                let _ = c.spawn_camera(Camera {
+                    tonemapping,
+                    ..known.camera(target)
+                });
+                Ok(())
+            };
+            let name = name.trim_end_matches('_');
+            scene(adapter, pool, out, name, false, setup, |_| {})?;
+        }
+    }
+    Ok(())
+}
+
 fn run(options: &Options) -> Res<()> {
     let (_instance, adapter) = options.gpu.open()?;
     println!("{}", options.gpu.describe(&adapter));
@@ -1412,6 +1445,7 @@ fn run(options: &Options) -> Res<()> {
         }),
         size: SIZE,
         only: options.only.as_deref(),
+        skip: options.skip.as_deref(),
         fade: false,
         quality: None,
     };
@@ -1758,10 +1792,14 @@ fn run(options: &Options) -> Res<()> {
         )?;
     }
     qualities(&adapter, &pool, &mut out)?;
+    references(&adapter, &pool, &mut out)?;
     if out.only.is_none() {
         probe(&adapter, &pool, &out)?;
     }
-    std::fs::write(options.out.join("picks.txt"), &out.picks)?;
+    // Some more scenes for a folder leave its answers alone.
+    if out.only.is_none() || !out.picks.is_empty() {
+        std::fs::write(options.out.join("picks.txt"), &out.picks)?;
+    }
     Ok(())
 }
 
@@ -1773,6 +1811,7 @@ struct Options {
     /// Of the scenes with models.
     size: (u32, u32),
     only: Option<String>,
+    skip: Option<String>,
 }
 
 fn options() -> Res<Options> {
@@ -1783,6 +1822,7 @@ fn options() -> Res<Options> {
         out: "target/passes".into(),
         size: LARGE,
         only: None,
+        skip: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -1798,6 +1838,7 @@ fn options() -> Res<Options> {
             "--workers" => options.workers = value()?.parse()?,
             "--out" => options.out = value()?.into(),
             "--only" => options.only = Some(value()?),
+            "--skip" => options.skip = Some(value()?),
             "--size" => {
                 let value = value()?;
                 let (width, height) = value.split_once('x').ok_or("--size needs WIDTHxHEIGHT")?;

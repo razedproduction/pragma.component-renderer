@@ -22,7 +22,7 @@ pragma_renderer      = 2   # facade: re-exports, prelude, features
 # What the lock files may hold: every feature, every platform and the dev dependencies
 # (DECISIONS.md #107). A name ending in `*` stands for every name that begins so.
 [graph]
-locks = ["Cargo.lock", "samples/Cargo.lock"]
+locks = ["Cargo.lock", "samples/Cargo.lock", "examples/Cargo.lock"]
 # The GPU is reached through native Vulkan only, by `pragma_rhi`.
 forbidden = ["wgpu*", "d3d12*", "gpu-allocator", "pollster"]
 

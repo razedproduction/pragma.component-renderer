@@ -77,7 +77,6 @@ mod budget;
 #[path = "support/lamps.rs"]
 mod lamps;
 #[path = "support/models/mod.rs"]
-#[allow(dead_code)] // `check` is for `pass_images`.
 mod models;
 #[path = "support/parade.rs"]
 mod parade;

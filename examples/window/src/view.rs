@@ -1,0 +1,337 @@
+//! The renderer of the window: what it shows, in which quality, and the times of its frames.
+
+use std::error::Error;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use pragma_renderer::core::{
+    AntiAliasing, DynamicResolution, DynamicResolutionSettings, FrameInput, FrameOutcome,
+    FrameReport, ProfileSink, RenderError, RenderResolution, RenderTarget, Renderer,
+    RendererDescriptor, SkipReason, SurfaceDesc, SurfaceId, Tonemapping,
+};
+use pragma_renderer::d3::{
+    Camera, CameraId, Exposure, PbrTier, QualityMode, QualityStates, Scene3d, Scene3dCommands,
+};
+use pragma_renderer::post::Upscale;
+use pragma_renderer::pragma_math::Quat;
+use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
+use pragma_renderer::pragma_rhi::{Adapter, RhiError, Surface};
+
+use crate::reference::{Place, Spawned};
+
+/// What the keys change.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    /// The scene. The 2D scene and the composition of M4 become further kinds.
+    pub place: Place,
+    /// The tone curve.
+    pub curve: Tonemapping,
+    /// In stops, on top of what a light meter shows in the scene.
+    pub brighter: f32,
+    /// The tier of the shading.
+    pub tier: PbrTier,
+    /// The samples.
+    pub samples: AntiAliasing,
+    /// The resolution of the scene.
+    pub resolution: RenderResolution,
+}
+
+/// The scale follows the times of the frames.
+pub const DYNAMIC: RenderResolution = RenderResolution::Dynamic {
+    least: 0.5,
+    most: 1.0,
+};
+
+/// Adds up what `render()` waits for the GPU and the display: that is no work of the CPU.
+#[derive(Debug, Default)]
+struct Waits {
+    begun: Mutex<Option<Instant>>,
+    nanos: AtomicU64,
+}
+
+impl Waits {
+    fn is_wait(name: &str) -> bool {
+        matches!(name, "wait" | "acquire" | "present")
+    }
+
+    fn take(&self) -> Duration {
+        Duration::from_nanos(self.nanos.swap(0, Ordering::Relaxed))
+    }
+}
+
+impl ProfileSink for Waits {
+    fn begin(&self, name: &'static str) {
+        if Self::is_wait(name)
+            && let Ok(mut begun) = self.begun.lock()
+        {
+            *begun = Some(Instant::now());
+        }
+    }
+
+    fn end(&self, name: &'static str) {
+        if Self::is_wait(name)
+            && let Ok(mut begun) = self.begun.lock()
+            && let Some(begun) = begun.take()
+        {
+            let nanos = u64::try_from(begun.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            self.nanos.fetch_add(nanos, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The times of a frame.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Times {
+    /// From the present before to this one.
+    pub interval: Duration,
+    /// `render()` without its waits.
+    pub cpu: Duration,
+}
+
+/// What became of a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// It is on the screen.
+    Presented,
+    /// Not this time, as while the window is minimized.
+    Skipped(SkipReason),
+    /// The device was lost and a new one made. The next frame draws again.
+    Recovered,
+}
+
+/// A renderer that draws to one window.
+pub struct View {
+    renderer: Renderer,
+    adapter: Adapter,
+    surface: SurfaceId,
+    pool: ThreadPool,
+    // Pipelines of other tiers and sample counts are made beside the frames.
+    _executor: Executor,
+    waits: Arc<Waits>,
+    report: FrameReport,
+    input: FrameInput,
+    look: Look,
+    camera: CameraId,
+    spawned: Option<Spawned>,
+    dynamic: DynamicResolution,
+    presented: Option<Instant>,
+    times: Times,
+    /// The camera goes to and fro.
+    pub moving: bool,
+    swing: f32,
+}
+
+impl View {
+    /// The renderer on `adapter`, which presents to `surface`. `target` is the time between two pictures
+    /// of the display.
+    pub fn new(
+        adapter: Adapter,
+        surface: Surface,
+        desc: &SurfaceDesc,
+        look: Look,
+        target: Duration,
+    ) -> Result<Self, Box<dyn Error>> {
+        let pool = ThreadPool::new(PoolConfig::default())?;
+        let executor = Executor::new(&pool, AsyncConfig::default())?;
+        // M4: the 2D features go here, after the 3D scene.
+        let mut renderer = Renderer::new(
+            &adapter,
+            &RendererDescriptor::default(),
+            vec![
+                Box::new(Scene3d::new().with_executor(&executor)),
+                Box::new(Upscale::new()),
+            ],
+        )?;
+        let waits = Arc::new(Waits::default());
+        renderer.set_profile_sink(Some(waits.clone()));
+        let surface = renderer.add_surface(surface, desc)?;
+        let input = FrameInput::fixed(0, 1.0 / 60.0);
+        let mut commands = renderer.commands();
+        let camera = commands.spawn_camera(Camera::new(RenderTarget::Surface(surface)));
+        renderer.apply(commands)?;
+        Ok(Self {
+            report: FrameReport::clone(&renderer.render(&pool, &input)?),
+            renderer,
+            adapter,
+            surface,
+            pool,
+            _executor: executor,
+            waits,
+            input,
+            look,
+            camera,
+            spawned: None,
+            dynamic: DynamicResolution::new(DynamicResolutionSettings {
+                target,
+                ..DynamicResolutionSettings::default()
+            }),
+            presented: None,
+            times: Times::default(),
+            moving: true,
+            swing: 0.0,
+        })
+    }
+
+    /// What is shown.
+    pub fn look(&self) -> Look {
+        self.look
+    }
+
+    /// Shows something else from the next frame on.
+    pub fn show(&mut self, look: Look) -> Result<(), Box<dyn Error>> {
+        if look.place != self.look.place {
+            self.clear()?;
+        }
+        self.look = look;
+        Ok(())
+    }
+
+    fn clear(&mut self) -> Result<(), RenderError> {
+        if let Some(spawned) = self.spawned.take() {
+            let mut commands = self.renderer.commands();
+            spawned.remove(&mut commands);
+            self.renderer.apply(commands)?;
+        }
+        Ok(())
+    }
+
+    /// The window has another size; none while it is minimized.
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), RenderError> {
+        self.renderer.resize_surface(self.surface, width, height)
+    }
+
+    /// The size of the pictures that are presented.
+    pub fn size(&self) -> (u32, u32) {
+        self.renderer
+            .surface_configuration(self.surface)
+            .map_or((0, 0), |config| (config.width, config.height))
+    }
+
+    /// As if the driver had been updated or the GPU had hung.
+    pub fn lose_device(&mut self) {
+        self.renderer.simulate_device_loss();
+    }
+
+    /// The times of the last frame that was presented.
+    pub fn times(&self) -> Times {
+        self.times
+    }
+
+    /// The dynamic scale of the next frame.
+    pub fn scale(&self) -> f32 {
+        self.dynamic.scale().get()
+    }
+
+    /// Whether the last frame had the tier and samples that were asked for: their pipelines take a
+    /// moment the first time.
+    pub fn settled(&self) -> bool {
+        self.renderer
+            .frame_data::<QualityStates>()
+            .and_then(|states| states.drawn(self.camera))
+            .is_some_and(|drawn| drawn.mode == QualityMode::new(self.look.tier, self.look.samples))
+    }
+
+    /// The pixels of the 3D scene in the last frame.
+    pub fn scene_size(&self) -> (u32, u32) {
+        self.renderer
+            .frame_data::<QualityStates>()
+            .and_then(|states| states.drawn(self.camera))
+            .map_or((0, 0), |drawn| drawn.scene_size)
+    }
+
+    /// Draws a frame, `delta` after the one before.
+    pub fn frame(&mut self, delta: Duration) -> Result<Shown, Box<dyn Error>> {
+        self.place(delta)?;
+        let delta = delta.as_secs_f32().min(0.1);
+        self.input = self.input.next(delta);
+        if self.look.resolution == DYNAMIC {
+            self.input = self.input.with_resolution_scale(self.dynamic.scale());
+        }
+        let start = Instant::now();
+        let drawn = self
+            .renderer
+            .render_into(&self.pool, &self.input, &mut self.report);
+        let (end, waits) = (Instant::now(), self.waits.take());
+        match drawn {
+            Ok(()) => {}
+            Err(RenderError::Rhi(RhiError::DeviceLost)) => {
+                self.recover()?;
+                return Ok(Shown::Recovered);
+            }
+            Err(err) => return Err(err.into()),
+        }
+        for warning in &self.report.warnings {
+            eprintln!("warning: {warning:?}");
+        }
+        if let Some(name) = self.report.quarantined.first() {
+            return Err(format!("the feature `{name}` failed").into());
+        }
+        match self.report.outcome {
+            FrameOutcome::Presented => {
+                // A pause has no interval.
+                if let Some(before) = self.presented.replace(end) {
+                    self.times = Times {
+                        interval: end.duration_since(before),
+                        cpu: end.duration_since(start).saturating_sub(waits),
+                    };
+                    if self.look.resolution == DYNAMIC {
+                        self.dynamic.update(self.times.cpu, self.times.interval);
+                    }
+                }
+                Ok(Shown::Presented)
+            }
+            FrameOutcome::Skipped(reason) => {
+                self.presented = None;
+                Ok(Shown::Skipped(reason))
+            }
+            other => Err(format!("{other:?}").into()),
+        }
+    }
+
+    /// The scene and its camera.
+    fn place(&mut self, delta: Duration) -> Result<(), Box<dyn Error>> {
+        let scene = self.look.place.scene();
+        let mut commands = self.renderer.commands();
+        if self.spawned.is_none() {
+            self.spawned = Some(scene.spawn(&mut commands)?);
+        }
+        if self.moving {
+            self.swing = (self.swing + delta.as_secs_f32() * 0.5) % std::f32::consts::TAU;
+        }
+        let turn = Quat::from_rotation_y(self.swing.sin() * 0.25);
+        let camera = scene.camera(RenderTarget::Surface(self.surface));
+        commands.update_camera(
+            self.camera,
+            Camera {
+                position: turn.as_dquat() * camera.position,
+                rotation: turn * camera.rotation,
+                exposure: Exposure::Ev100(camera.exposure.ev100() - self.look.brighter),
+                tonemapping: self.look.curve,
+                tier: Some(self.look.tier),
+                anti_aliasing: Some(self.look.samples),
+                resolution: Some(self.look.resolution),
+                ..camera
+            },
+        );
+        self.renderer.apply(commands)?;
+        Ok(())
+    }
+
+    /// A new device on the same GPU. After a real loss it may take a moment until there is one.
+    fn recover(&mut self) -> Result<(), RenderError> {
+        self.presented = None;
+        let mut tries = 0;
+        loop {
+            match self.renderer.recover(&self.adapter) {
+                Ok(()) => return Ok(()),
+                Err(err) if tries == 10 => return Err(err),
+                Err(_) => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+        }
+    }
+}

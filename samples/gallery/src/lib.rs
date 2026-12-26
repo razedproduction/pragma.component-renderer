@@ -33,7 +33,7 @@ pub mod adapter;
 #[path = "../../../crates/pragma_renderer/examples/support/budget.rs"]
 pub mod budget;
 /// The Utah teapot and Suzanne.
-#[allow(missing_docs, dead_code)]
+#[allow(missing_docs)]
 #[path = "../../../crates/pragma_renderer/examples/support/models/mod.rs"]
 pub mod models;
 

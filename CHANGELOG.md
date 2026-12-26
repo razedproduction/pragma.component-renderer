@@ -6,6 +6,13 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Color from kelvins** (decision #138): `LinearRgba::black_body` for lamps and candles, `LinearRgba::daylight` for the Sun and the sky, and `LinearRgba::luminance`. Both
+  colors have a luminance of 1, so a lamp keeps its lumens at every temperature. `pragma.component-editor`: a slider in kelvins beside the color of a light, 1,000 to 15,000.
+- **[Light reference](docs/light-reference.md)** (decision #140): lux, lumens, nits and kelvins of real lights and places, with sources, and four scenes that use them. A chart with 24 patches (#139)
+  and gray cards check in nits what arrives in the picture.
+- **[An example with a window](examples/README.md)** (decision #141): resize, minimize, a lost device, tone curve, exposure, tier, samples and scale by key, dynamic resolution from real frame times,
+  and `--frames` to run it all without a hand. It has a workspace and a lock file of its own.
+- Profile scopes `wait` and `present`: with `acquire`, all that `render` waits for. What is left of `frame` is what `DynamicResolution::update` takes as the time of the CPU.
 - **Quality against speed for each 3D view** (decisions #128 to #137), all off by default. A program that sets none of it keeps its pictures byte for byte and its pipelines.
   - `PbrTier::Low`: cheaper highlights, which are weaker where light and eye are flat on a surface, and at most 16 lights for each cluster. `Camera::tier`, or `PbrSettings` for all.
   - `AntiAliasing::Msaa4`: four samples for the 3D scene, smooth also at edges against lamps. `Camera::anti_aliasing`, or as a setting. `Msaa2` becomes off until `pragma_rhi` has two samples.
