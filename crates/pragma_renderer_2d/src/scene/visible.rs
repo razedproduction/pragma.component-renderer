@@ -10,7 +10,7 @@ use pragma_renderer_core::{
 };
 
 use super::record::Bounds;
-use super::store::{Item, Span, Store};
+use super::store::{Span, Store};
 use super::{in_chunks, oom};
 use crate::{LayerDesc, LayerSpace};
 
@@ -86,13 +86,21 @@ pub(super) struct ViewList {
     pub(super) culled: u32,
 }
 
+/// A sprite that a view sees.
+#[derive(Debug, Clone, Copy)]
+struct Found {
+    slot: u32,
+    look: u32,
+    cell: u32,
+}
+
 /// A part of a span for one task, and what it found.
 #[derive(Debug, Default)]
 struct Chunk {
     from: usize,
     to: usize,
     common: u32,
-    found: Vec<Item>,
+    found: Vec<Found>,
     /// How many of `found` a sprite covers that may fill the view.
     cover: Option<usize>,
     failed: bool,
@@ -186,6 +194,7 @@ impl ViewList {
                 return Ok(());
             }
             if seen.moves.wrapping_add(1) == now.moves
+                && !store.moved_many
                 && store.moved.len() <= FEW
                 && self.still_right(cx, store, scratch, &now)
             {
@@ -298,6 +307,7 @@ impl ViewList {
             .iter()
             .map(|chunk| chunk.to.saturating_sub(chunk.from))
             .fold(0, usize::saturating_add);
+        let mut last = None;
         let mut out = Writer {
             block: [[0; 2]; BLOCK],
             filled: 0,
@@ -315,11 +325,11 @@ impl ViewList {
                 std::cmp::Ordering::Greater => 0,
             };
             for item in chunk.found.get(from..).unwrap_or_default() {
-                let cell = store
-                    .bounds
-                    .get(item.slot as usize)
-                    .map_or(0, |bounds| bounds.cell);
-                let row = row_of(rows, &mut self.cells, cell)?;
+                let row = match last {
+                    Some((cell, row)) if cell == item.cell => row,
+                    _ => row_of(rows, &mut self.cells, item.cell)?,
+                };
+                last = Some((item.cell, row));
                 out.push(self, limits, [item.slot, row])?;
                 match self.runs.last_mut() {
                     Some(run) if run.look == item.look && run.common == chunk.common => {
@@ -428,7 +438,11 @@ impl Chunk {
                 if bounds.opaque && covering.is_some_and(|c| c.may_cover(Some(bounds))) {
                     self.cover = Some(self.found.len());
                 }
-                self.found.push(*item);
+                self.found.push(Found {
+                    slot: item.slot,
+                    look: item.look,
+                    cell: bounds.cell,
+                });
             }
         }
     }

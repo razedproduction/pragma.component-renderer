@@ -16,6 +16,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   - Still sprites cost nothing on the CPU: 5 microseconds for the feature with 1,000 or 100,000 of them. [Numbers](docs/roadmap.md#m4a--sprites-2d-cameras-and-composition).
 - For extensions: `ViewDesc::{with_overlay, is_overlay, with_layers, layers, pixels_on}`, `PrepareContext::may_have_object_ids`, `Assets::missing_texture`, `ResidentBuffer::with_usage`, the counters `sprites` and
   `culled_sprites`. [How](docs/extensions.md#2d-views-layers-and-passes).
+- Many moving sprites take less time (decision #155): 15 % less for 1,000, 30 % for 10,000, 40 to 57 % for 100,000. For extensions: `ResidentBuffer::parts` and `PrepareContext::places`, to work on resident data from many tasks.
 - `window`: a world of sprites and a composition by key, and `--target-ms` for the dynamic scale (decision #154).
 - **Color from kelvins** (decision #138): `LinearRgba::black_body` for lamps and candles, `LinearRgba::daylight` for the Sun and the sky, and `LinearRgba::luminance`. Both
   colors have a luminance of 1, so a lamp keeps its lumens at every temperature. `pragma.component-editor`: a slider in kelvins beside the color of a light, 1,000 to 15,000.

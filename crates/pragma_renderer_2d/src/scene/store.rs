@@ -7,7 +7,8 @@ use std::collections::HashMap;
 
 use pragma_math::{DVec3, Vec3};
 use pragma_renderer_core::{
-    Cell, IdTable, PrepareContext, RenderError, ResidentBuffer, SpatialFrameId, TextureId,
+    Cell, IdTable, Places, PrepareContext, RenderError, ResidentBuffer, ResidentPart,
+    SpatialFrameId, TextureId,
 };
 
 use super::oom;
@@ -16,6 +17,12 @@ use crate::{Layer, LayerDesc, Sprite, SpriteBlend, SpriteId, SpriteOrder, Sprite
 
 /// No place in the order.
 const NOWHERE: u32 = u32::MAX;
+/// Changed sprites from which on they are worked out in ranges of slots, and on the pool.
+const SOME: usize = 64;
+const MANY: usize = 2048;
+/// The most tasks for that, and the fewest slots of one.
+const PARTS: usize = 64;
+const PART: usize = 256;
 /// The first turn of the sprites of one frame: after all others.
 const FRAME_TURNS: u64 = 1 << 47;
 
@@ -56,6 +63,8 @@ struct Entry {
     object: (u64, u32),
     /// Whether it waits in `dirty`.
     dirty: bool,
+    /// Set when all of it is worked out but its place in the order: whether its bounds are others.
+    risen: Option<bool>,
 }
 
 /// A place in the order.
@@ -107,6 +116,8 @@ pub(super) struct Store {
     /// Counts the frames in which only that changed, and the sprites of the last one.
     pub(super) moves: u64,
     pub(super) moved: Vec<u32>,
+    /// Whether there are so many that `moved` has not all.
+    pub(super) moved_many: bool,
     /// The counters of the spatial frames that were looked at.
     frames: (u64, u64),
     /// Sprites that a limit left out, and the counter of vacancies then.
@@ -140,6 +151,7 @@ impl Store {
             revision: 0,
             moves: 0,
             moved: Vec::new(),
+            moved_many: false,
             frames: (0, 0),
             waiting: Vec::new(),
             vacancies: 0,
@@ -154,6 +166,7 @@ impl Store {
             cell: None,
             object: (0, 0),
             dirty: false,
+            risen: None,
         };
         let slot = match self.free.pop() {
             Some(slot) => slot,
@@ -398,17 +411,32 @@ impl Store {
             }
         }
         self.moved.clear();
+        self.moved_many = false;
         if self.dirty.is_empty() {
             return Ok(());
         }
         let revision = self.revision;
+        // Slots of a part, and a bit for each part that has something left to do.
+        let (mut size, mut left) = (usize::MAX, u64::MAX);
+        // What is far apart is found faster one by one.
+        if self.dirty.len() >= SOME && self.dirty.len().saturating_mul(4) >= self.entries.len() {
+            (size, left) = self.refresh_many(cx)?;
+        }
         let mut failed: Option<(u32, RenderError)> = None;
         let mut dirty = std::mem::take(&mut self.dirty);
         for &slot in &dirty {
+            let part = (slot as usize).checked_div(size).unwrap_or(0);
+            if left & 1u64.wrapping_shl(part as u32) == 0 {
+                continue;
+            }
             if let Err(error) = self.refresh(cx, slot) {
                 if matches!(error, RenderError::OutOfMemory { .. }) {
                     // What is left stays to be done.
                     self.dirty = dirty;
+                    for entry in self.entries.iter_mut().flatten() {
+                        // They may change before that.
+                        entry.risen = None;
+                    }
                     return Err(error);
                 }
                 if matches!(error, RenderError::LimitExceeded { .. })
@@ -473,7 +501,17 @@ impl Store {
         let Some(entry) = place else {
             return Ok(());
         };
+        if !entry.dirty {
+            // Done on the pool.
+            return Ok(());
+        }
         entry.dirty = false;
+        if let Some(moved) = entry.risen.take() {
+            let (sprite, turn) = (entry.sprite, entry.turn);
+            let height = height(&sprite, self.layer(sprite.layer).order, cx.places());
+            let key = key(sprite.layer, height, turn);
+            return self.put(slot, key, Look::of(&sprite), (moved, true));
+        }
         if entry.turn == u64::MAX {
             let gone = place.take();
             self.free.push(slot);
@@ -524,22 +562,7 @@ impl Store {
         }
         self.records.write(slot, 0, &shape.record(&sprite, object));
 
-        let height = match self.layer(sprite.layer).order {
-            SpriteOrder::Z => transform.z,
-            SpriteOrder::Y => {
-                let point = DVec3::new(
-                    at.x + f64::from(sprite.sort_point.x),
-                    at.y + f64::from(sprite.sort_point.y),
-                    at.z,
-                );
-                -match sprite.frame {
-                    None => point.y,
-                    frame => cx
-                        .frame_pose(frame)
-                        .map_or(point.y, |pose| pose.transform_point3(point).y),
-                }
-            }
-        };
+        let height = height(&sprite, self.layer(sprite.layer).order, cx.places());
         let bounds = shape.bounds(&sprite, cell);
         let moved = self.bounds.get_mut(slot as usize).is_some_and(|old| {
             let moved = *old != bounds;
@@ -553,6 +576,52 @@ impl Store {
             Look::of(&sprite),
             (moved, same_cell),
         )
+    }
+
+    /// Works out, on the pool if there are many, the sprites that are where and what they were but for their transform,
+    /// size and color. The others stay to be done, one after the other: whatever gives an order to what
+    /// happens is left to that.
+    fn refresh_many(&mut self, cx: &PrepareContext<'_>) -> Result<(usize, u64), RenderError> {
+        let size = self.entries.len().div_ceil(PARTS).max(PART);
+        let (layers, order) = (&self.layers, &self.order);
+        let shared = Shared {
+            spatial: cx.places(),
+            layers,
+            order,
+            looks: &self.looks,
+        };
+        // On the stack: no memory is taken in a frame.
+        let mut parts: [Option<Part<'_>>; PARTS] = [const { None }; PARTS];
+        let entries = self.entries.chunks_mut(size);
+        let bounds = self.bounds.chunks_mut(size);
+        let of_part = entries.zip(bounds).zip(self.places.chunks(size));
+        for (part, ((entries, bounds), places)) in parts.iter_mut().zip(of_part) {
+            *part = Some(Part {
+                entries,
+                bounds,
+                places,
+                records: None,
+                moved: false,
+                left: true,
+            });
+        }
+        // Fewer when sprites are new.
+        for (part, records) in parts.iter_mut().zip(self.records.parts(size)) {
+            if let Some(part) = part {
+                part.records = Some(records);
+            }
+        }
+        let grain = if self.dirty.len() < MANY { PARTS } else { 1 };
+        super::in_chunks(cx.pool(), &mut parts, grain, |_, parts| {
+            for part in parts.iter_mut().flatten() {
+                part.refresh(&shared);
+            }
+        })?;
+        self.moved_many = parts.iter().flatten().any(|part| part.moved);
+        let left = parts.iter().rev().fold(0u64, |bits, part| {
+            bits << 1 | u64::from(part.as_ref().is_some_and(|part| part.left))
+        });
+        Ok((size, left))
     }
 
     /// Puts a sprite where it belongs in the order.
@@ -656,6 +725,107 @@ impl Store {
         }
         self.revision = self.revision.wrapping_add(1);
         Ok(())
+    }
+}
+
+/// What the tasks of [`Store::refresh_many`] read.
+struct Shared<'a> {
+    spatial: Places<'a>,
+    layers: &'a [(Layer, LayerDesc)],
+    order: &'a [Item],
+    looks: &'a [(Look, u32)],
+}
+
+/// The slots of one of them.
+struct Part<'a> {
+    entries: &'a mut [Option<Entry>],
+    bounds: &'a mut [Bounds],
+    places: &'a [u32],
+    records: Option<ResidentPart<'a>>,
+    moved: bool,
+    /// Whether something is still to be done.
+    left: bool,
+}
+
+impl Part<'_> {
+    fn refresh(&mut self, shared: &Shared<'_>) {
+        let Some(records) = &mut self.records else {
+            return;
+        };
+        let mut left = 0usize;
+        let slots = self.entries.iter_mut().zip(self.bounds.iter_mut());
+        for (at, ((entry, bounds), place)) in slots.zip(self.places).enumerate() {
+            let Some(entry) = entry.as_mut().filter(|entry| entry.dirty) else {
+                continue;
+            };
+            // Until it is done.
+            left = left.saturating_add(1);
+            let sprite = &entry.sprite;
+            let Some(cell) = &entry.cell else {
+                continue;
+            };
+            let Some(item) = shared.order.get(*place as usize) else {
+                continue;
+            };
+            let look = shared.looks.get(item.look as usize);
+            if entry.turn == u64::MAX
+                || entry.object.0 != sprite.object
+                || look.is_none_or(|&(look, _)| look != Look::of(sprite))
+            {
+                continue;
+            }
+            let transform = &sprite.transform;
+            let position = DVec3::new(transform.position.x, transform.position.y, transform.z);
+            let Some(centre) = shared.spatial.stays(cell, sprite.frame, position) else {
+                continue;
+            };
+            // What is wrong, empty or hidden goes the long way.
+            let Ok(Some(shape)) = Shape::of(sprite, centre) else {
+                continue;
+            };
+            if !records.write(at, &shape.record(sprite, entry.object.1)) {
+                continue;
+            }
+            let now = shape.bounds(sprite, cell.index());
+            let moved = *bounds != now;
+            *bounds = now;
+            let order = shared
+                .layers
+                .binary_search_by_key(&sprite.layer, |&(layer, _)| layer)
+                .ok()
+                .and_then(|at| shared.layers.get(at))
+                .map_or_else(SpriteOrder::default, |(_, desc)| desc.order);
+            let height = height(sprite, order, shared.spatial);
+            if item.key == key(sprite.layer, height, entry.turn) {
+                entry.dirty = false;
+                self.moved |= moved;
+                left = left.saturating_sub(1);
+            } else {
+                entry.risen = Some(moved);
+            }
+        }
+        self.left = left > 0;
+    }
+}
+
+/// What the order within a layer goes by.
+fn height(sprite: &Sprite, order: SpriteOrder, spatial: Places<'_>) -> f64 {
+    let at = &sprite.transform;
+    match order {
+        SpriteOrder::Z => at.z,
+        SpriteOrder::Y => {
+            let point = DVec3::new(
+                at.position.x + f64::from(sprite.sort_point.x),
+                at.position.y + f64::from(sprite.sort_point.y),
+                at.z,
+            );
+            -match sprite.frame {
+                None => point.y,
+                frame => spatial
+                    .frame_pose(frame)
+                    .map_or(point.y, |pose| pose.transform_point3(point).y),
+            }
+        }
     }
 }
 

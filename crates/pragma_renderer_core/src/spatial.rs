@@ -125,6 +125,31 @@ impl Cell {
     }
 }
 
+/// The cells and the frames, to read from many tasks: from
+/// [`PrepareContext::places`](crate::PrepareContext::places).
+#[derive(Debug, Clone, Copy)]
+pub struct Places<'a>(pub(crate) &'a Spatial);
+
+impl Places<'_> {
+    /// What [`enter_cell`](crate::PrepareContext::enter_cell) would return if the object stays in `cell`;
+    /// `None` when that has to be called: it goes into another cell, or cannot be placed.
+    #[must_use]
+    pub fn stays(
+        &self,
+        cell: &Cell,
+        frame: Option<SpatialFrameId>,
+        position: DVec3,
+    ) -> Option<DVec3> {
+        self.0.stays(cell, frame, position)
+    }
+
+    /// As [`frame_pose`](crate::PrepareContext::frame_pose).
+    #[must_use]
+    pub fn frame_pose(&self, frame: Option<SpatialFrameId>) -> Option<DIsometry3> {
+        self.0.world_pose(frame)
+    }
+}
+
 type CellKey = (Option<SpatialFrameId>, [u64; 3]);
 
 #[derive(Debug, Clone, Copy)]
@@ -363,6 +388,19 @@ impl Spatial {
 
     pub(crate) fn placed(&self, frame: Option<SpatialFrameId>) -> bool {
         frame.is_none_or(|id| self.nodes.get(id).is_some_and(|node| node.placed))
+    }
+
+    /// The centre of `cell` if an object at `position` in `frame` stays in it.
+    pub(crate) fn stays(
+        &self,
+        cell: &Cell,
+        frame: Option<SpatialFrameId>,
+        position: DVec3,
+    ) -> Option<DVec3> {
+        let entry = self.cells.get(cell.index as usize)?;
+        // Never equal for a NaN.
+        (entry.frame == frame && entry.centre == cell_of(position) && self.placed(frame))
+            .then_some(entry.centre)
     }
 
     /// The pose of `frame` in the world.

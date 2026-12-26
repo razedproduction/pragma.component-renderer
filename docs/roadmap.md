@@ -3519,6 +3519,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ### M4b — Tile maps, text and shapes
 
+- [x] Moving sprites on the pool, in ranges of slots (DECISIONS #155)
 - [ ] Tile maps that stay on the GPU, culled by chunk
 - [ ] 9-slice sprites
 - [ ] Text as glyph quads from an atlas of the engine; MSDF text

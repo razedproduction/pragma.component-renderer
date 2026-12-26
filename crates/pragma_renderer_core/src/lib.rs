@@ -134,7 +134,7 @@ pub use renderer::{
     SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SurfaceDesc,
 };
 pub use requirements::{DeviceRequirements, ReducedLimit};
-pub use resident::{ResidentBuffer, ResidentSync};
+pub use resident::{ResidentBuffer, ResidentPart, ResidentSync};
 pub use resolution::{
     DynamicResolution, DynamicResolutionSettings, RenderResolution, ResolutionScale,
 };
@@ -142,7 +142,7 @@ pub use shader::{
     SHADERS, SLANG_VERSION, ShaderDef, ShaderDiagnostic, ShaderError, ShaderLibrary, ShaderPackage,
     ShaderSeverity, ShaderVariant,
 };
-pub use spatial::{CELL_SIZE, Cell, Listed, MAX_FRAME_DEPTH, SpatialFrame, SpatialFrameId};
+pub use spatial::{CELL_SIZE, Cell, Listed, MAX_FRAME_DEPTH, Places, SpatialFrame, SpatialFrameId};
 pub use view::{AntiAliasing, RenderTarget, Tonemapping, VIEW_UNIFORM_SIZE, ViewDesc, ViewIndex};
 
 /// The `pragma_rhi` this crate is built with; `pragma_rhi::pragma_core` is the matching

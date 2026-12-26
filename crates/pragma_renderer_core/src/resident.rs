@@ -43,11 +43,40 @@ pub struct ResidentBuffer {
     dirty: Vec<u32>,
     /// Per slot, whether it is in `dirty`.
     marked: Vec<bool>,
+    /// Whether [`parts`](Self::parts) may have marked slots that are not in `dirty`.
+    scan: bool,
     /// Room to look for the widest gaps.
     gaps: Vec<u32>,
     /// The buffer, its size and the device it is of.
     gpu: Option<(Buffer, u64, u64)>,
     removals: u64,
+}
+
+/// Some slots of a [`ResidentBuffer`] for one task: from [`ResidentBuffer::parts`].
+#[derive(Debug)]
+pub struct ResidentPart<'a> {
+    stride: usize,
+    bytes: &'a mut [u8],
+    marked: &'a mut [bool],
+}
+
+impl ResidentPart<'_> {
+    /// Writes `data` at the start of the part's slot number `at`, as [`ResidentBuffer::write`] does.
+    /// `false` when there is no such slot, or `data` is longer than one.
+    pub fn write(&mut self, at: usize, data: &[u8]) -> bool {
+        let start = at.saturating_mul(self.stride);
+        let to = self.bytes.get_mut(start..start.saturating_add(data.len()));
+        let (Some(to), Some(marked), true) =
+            (to, self.marked.get_mut(at), data.len() <= self.stride)
+        else {
+            return false;
+        };
+        if to != data {
+            to.copy_from_slice(data);
+            *marked = true;
+        }
+        true
+    }
 }
 
 /// What a [`ResidentBuffer`] needs of its owner after a sync.
@@ -85,6 +114,7 @@ impl ResidentBuffer {
             free: Vec::new(),
             dirty: Vec::new(),
             marked: Vec::new(),
+            scan: false,
             gaps: Vec::new(),
             gpu: None,
             removals: 0,
@@ -215,6 +245,37 @@ impl ResidentBuffer {
         }
     }
 
+    /// The table in parts of `slots` slots each, the last one with what is left: tasks may write to
+    /// different parts at the same time. What goes up afterwards does not depend on who wrote first.
+    ///
+    /// ```
+    /// use pragma_renderer_core::ResidentBuffer;
+    /// use pragma_renderer_core::pragma_rhi::Limits;
+    ///
+    /// let mut table = ResidentBuffer::new("weights", 4)?;
+    /// for _ in 0..5 {
+    ///     table.insert(&[0; 4], &Limits::default())?;
+    /// }
+    /// // Slots 0 to 3, and slot 4.
+    /// for mut part in table.parts(4) {
+    ///     part.write(0, &[1; 4]);
+    /// }
+    /// assert_eq!(table.get(4), Some(&[1; 4][..]));
+    /// # Ok::<(), pragma_renderer_core::RenderError>(())
+    /// ```
+    pub fn parts(&mut self, slots: usize) -> impl Iterator<Item = ResidentPart<'_>> {
+        self.scan = true;
+        let (slots, stride) = (slots.max(1), self.stride);
+        self.bytes
+            .chunks_mut(slots.saturating_mul(stride))
+            .zip(self.marked.chunks_mut(slots))
+            .map(move |(bytes, marked)| ResidentPart {
+                stride,
+                bytes,
+                marked,
+            })
+    }
+
     /// The bytes of `slot`.
     #[must_use]
     pub fn get(&self, slot: u32) -> Option<&[u8]> {
@@ -236,6 +297,13 @@ impl ResidentBuffer {
         epoch: u64,
         mut written: impl FnMut(u64, &[u8]),
     ) -> Result<ResidentSync, RenderError> {
+        if std::mem::take(&mut self.scan) {
+            // There is room for all of them.
+            self.dirty.clear();
+            let marked = (0u32..).zip(&self.marked);
+            self.dirty
+                .extend(marked.filter_map(|(slot, marked)| marked.then_some(slot)));
+        }
         let current = self.gpu.filter(|&(_, _, of)| of == epoch);
         let needed = (self.bytes.len() as u64).max(self.stride as u64);
         let (buffer, replaced) = match current {
@@ -331,6 +399,7 @@ impl ResidentBuffer {
                 free: Vec::new(),
                 dirty: Vec::new(),
                 marked: Vec::new(),
+                scan: false,
                 gaps: Vec::new(),
                 gpu: None,
                 removals,
@@ -388,6 +457,50 @@ mod tests {
         adapter
             .request_device(&DeviceDescriptor::default())
             .unwrap()
+    }
+
+    /// Parts and single slots changed in one frame go up once each, also on a new device or in a larger
+    /// buffer, and nothing is left for the next frame.
+    #[test]
+    fn what_parts_write_goes_up_like_all_else() {
+        let mut device = device();
+        let limits = *device.limits();
+        let mut table = ResidentBuffer::new("test", 8).unwrap();
+        for i in 0..100u8 {
+            table.insert(&[i; 8], &limits).unwrap();
+        }
+        let mut sync = |table: &mut ResidentBuffer, epoch| {
+            let mut writes = Vec::new();
+            let _ = table
+                .sync(&mut device, epoch, |at, bytes| {
+                    writes.push((at, bytes.len()))
+                })
+                .unwrap();
+            writes
+        };
+        assert_eq!(sync(&mut table, 0), [(0, 800)]);
+        let stir = |table: &mut ResidentBuffer, with: u8| {
+            table.write(90, 0, &[with; 8]);
+            table.write(35, 0, &[with; 8]);
+            for (at, mut part) in table.parts(30).enumerate() {
+                assert!(part.write(5, &[with; 8]));
+                assert!(part.write(0, &[(at * 30) as u8; 4]), "as it was");
+                assert!(!part.write(30, &[0; 8]) && !part.write(6, &[0; 12]));
+            }
+            assert_eq!(table.parts(30).count(), 4);
+        };
+        stir(&mut table, 200);
+        // Slot 90 was marked by hand and had the first bytes put back.
+        let right = [(40, 8), (280, 8), (520, 8), (720, 8), (760, 8)];
+        assert_eq!(sync(&mut table, 0), right);
+        assert_eq!(sync(&mut table, 0), []);
+        table.write(5, 0, &[1; 8]);
+        assert_eq!(sync(&mut table, 0), [(40, 8)]);
+        stir(&mut table, 201);
+        assert_eq!(sync(&mut table, 1), [(0, 800)]);
+        assert_eq!(sync(&mut table, 1), []);
+        table.write(5, 0, &[1; 8]);
+        assert_eq!(sync(&mut table, 1), [(40, 8)]);
     }
 
     #[test]

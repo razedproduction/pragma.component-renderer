@@ -796,6 +796,12 @@ impl PrepareContext<'_> {
         self.spatial.leave(Some(cell));
     }
 
+    /// The cells and the frames for tasks on the [pool](Self::pool).
+    #[must_use]
+    pub const fn places(&self) -> crate::Places<'_> {
+        crate::Places(self.spatial)
+    }
+
     /// The pose of `frame` in the world; `None` when it was removed, is in a circle or nested
     /// deeper than [`MAX_FRAME_DEPTH`](crate::MAX_FRAME_DEPTH).
     #[must_use]
