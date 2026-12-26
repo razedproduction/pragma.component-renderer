@@ -3140,7 +3140,7 @@ Last part of M3. Designed in #138 to #143. The default pictures and picks of all
 - [x] It compiles and runs in CI on Linux, under the validation layer, and on Windows
 - [x] The list of M3 is gone through: ticked with the place that shows it, or moved with a reason (#142, #143)
 - [x] Pictures and picks of before are the same, on lavapipe
-- [ ] Acceptance on the GTX 650 under Windows: pictures, the four places, the window
+- [x] Acceptance on the GTX 650 under Windows: pictures, the four places, the window
 
 #### M3i implementation review — 2026-12-26
 
@@ -3202,7 +3202,33 @@ window, not which of the two ways brought it.
 - Should lights take kelvins as a field beside their color? Proposal: no. A color says the same, and the editor can keep the slider's value in its own component.
 - `docs/light-reference.md` has gaps where only standards that cost money have the numbers. Proposal: leave them marked until a scene needs one.
 
-#### M3i acceptance on the GTX 650
+#### M3i acceptance on Windows — 2026-12-26
+
+**Accepted** by the coordinator at `dcd3046` on the GTX 650 under Windows, at 1920 by 1080; [PR 21](https://github.com/razedproduction/pragma.component-renderer/pull/21) is open.
+
+| Check | Result |
+|---|---|
+| Pictures against M3h | 522 files, 0 differ, 0 picks lost. The chart and the four places were looked at and are right |
+| Tests | 399 passed, 0 failed, 7 ignored; samples 24 passed |
+| `window --frames 900 --size 1920x1080`, with and without `--no-vsync` | 897 frames, all steps, one device lost, exit code 0. Intervals of 16.7 ms with vsync, 0.8 to 7.0 ms without |
+| Synchronization validation | no message, for `window --frames 200` and for `pass_images --only reference` |
+
+Two tests fewer than on Linux: `outdated_compilations_are_stopped` and `a_compiler_that_disappears_or_fails_keeps_the_working_version` put a shell script in the place of the
+compiler and are built on Unix only.
+
+Medians of three runs in ms, M3h and then M3i:
+
+| Scene | `GPU passes` | CPU `render()` |
+|---|---|---|
+| `still` | 2.023 and 2.024 | 0.256 and 0.252 |
+| `lamps` | 4.949 and 4.952 | 0.588 and 0.586 |
+| `statues` | 18.181 and 18.176 | 0.623 and 0.617 |
+
+**Open.** The dynamic scale never had to move: every scene of the window is cheap enough for 60 Hz on this card. M4a gives the window a target time for that (`--target-ms`). Nobody pulled at the border by hand.
+
+The five questions went to the owner; until there is an answer the proposals hold.
+
+#### M3i acceptance on the GTX 650: commands
 
 PowerShell, from the root of a clean clone. About five minutes apart from the builds; that is an estimate. The commands were not run on Windows.
 
@@ -3256,20 +3282,41 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ## M4 — 2D (0.4.0)
 
-- [ ] Sprites (persistent and immediate), atlases, blend modes
-- [ ] Batching by texture and pipeline; layers, z / y-sort; 2D cameras; pixel-perfect mode
-- [ ] Composition: world sprites into `SceneColor` (unlit in nits or lit by 3D clusters in 3D
-      views, DECISIONS #24), overlay sprites into `Output`; a 2D-only configuration without any
-      3D feature
-- [ ] Text as glyph quads from an engine-provided atlas; MSDF text
+In three parts (corrected on 2026-12-26). In one, sprites would wait for text, tile maps and light, and a review would have to look at three kinds of work at once. The order follows what needs what: M4b draws
+its glyphs, tiles and shapes in the layers, cameras and order of M4a; M4c lights what the two draw and needs their data to be settled. Each part ends with something of use by itself.
+
 - [x] UI path (DECISIONS #35, #55): textured triangle lists with scissor rectangles after post,
       at native resolution (editor slice R2)
+
+### M4a — Sprites, 2D cameras and composition
+
+- [ ] Sprites as persistent objects and as an immediate list; atlases with named or numbered rectangles that do not bleed; blend modes
+- [ ] Spatial frames for 2D: precision far away from the origin
+- [ ] Order by layer, then z or y; stable, whatever the number of workers; batches never change it
+- [ ] Fast: culled, instanced, next to no work for sprites that stay; 1,000, 10,000 and 100,000 measured
+- [ ] 2D cameras, several for each target; pixel-perfect mode
+- [ ] Composition: world layers into `SceneColor` in nits, with or without a depth test, overlay layers into `Output`, in a defined order with the UI
+- [ ] A program with 2D alone, without anything of 3D
+- [ ] Antialiasing, internal resolution, picks, debug views, capture and a lost device: each defined for sprites
+- [ ] Pictures: sorting, blending, pixel-perfect, atlas edges, rotation and scale, over and in 3D, 2D alone
+- [ ] A 2D scene and a composition in `examples/window` (DECISIONS #37, #142); a target time for its dynamic scale
+- [ ] Pictures and picks of before are the same; the default 3D times do not grow
+- [ ] Acceptance on the GTX 650 under Windows
+
+### M4b — Tile maps, text and shapes
+
+- [ ] Tile maps that stay on the GPU, culled by chunk
 - [ ] 9-slice sprites
+- [ ] Text as glyph quads from an atlas of the engine; MSDF text
+- [ ] Vector shapes from distance functions
+
+### M4c — Light in 2D
+
 - [ ] 2D lighting (DECISIONS #24): global, point, spot and directional lights; tiled light
       assignment in compute; normal-mapped and emissive sprites; light layers and unlit sprites;
       quantized lighting in pixel-perfect mode
-- [ ] Golden scenes: sorting, blending, pixel-perfect, 2D over 3D, lit and normal-mapped sprites
-- [ ] 2D and its composition with the 3D scene in `examples/window`, from M3 (DECISIONS #37, #142)
+- [ ] World sprites in 3D views lit by the 3D clusters (DECISIONS #24)
+- [ ] Pictures: lit and normal-mapped sprites
 
 ## M5 — 3D completeness (0.5.0)
 
