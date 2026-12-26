@@ -13,14 +13,18 @@
     clippy::cast_possible_truncation
 )]
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 #[path = "../../pragma_renderer_core/tests/support/gpu.rs"]
 mod gpu;
 
 use pragma_renderer::core::{
-    AlphaMode, FrameInput, FrameReport, ImageData, ImageFormat, LargeTransform, LinearRgba,
-    MaterialDesc, MaterialId, MeshData, MeshId, RenderFeature, RenderLayers, RenderSettings,
-    RenderTarget, Renderer, RendererDescriptor, SceneCommands, ShaderPackage, ShadowCounts,
-    SpatialFrame, SurfaceDesc, SurfaceId, Tonemapping, ViewIndex,
+    AlphaMode, Criticality, FrameInput, FrameReport, ImageData, ImageFormat, InitContext,
+    LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId, PrepareContext,
+    RenderError, RenderFeature, RenderGraphBuilder, RenderLayers, RenderSettings, RenderTarget,
+    Renderer, RendererDescriptor, SceneCommands, ShaderPackage, ShadowCounts, SpatialFrame,
+    SurfaceDesc, SurfaceId, Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d3::{
     Background, Camera, DirectionalLight, Environment, Exposure, Light, LightId, MaterialShading,
@@ -53,7 +57,36 @@ fn at_once() -> ShadowSettings {
     }
 }
 
+/// Fails frames that everything before it was well prepared for.
+struct Fails(Arc<AtomicBool>);
+
+impl RenderFeature for Fails {
+    fn name(&self) -> &'static str {
+        "fails"
+    }
+
+    fn criticality(&self) -> Criticality {
+        Criticality::Essential
+    }
+
+    fn init(&mut self, _: &mut InitContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+
+    fn prepare(&mut self, _: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+
+    fn build(&self, _: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+        if self.0.load(Ordering::Relaxed) {
+            return Err(RenderError::out_of_memory(1));
+        }
+        Ok(())
+    }
+}
+
 struct Stage {
+    fails: Arc<AtomicBool>,
     renderer: Renderer,
     surface: SurfaceId,
     pool: ThreadPool,
@@ -76,7 +109,9 @@ impl Stage {
     ) -> Self {
         let mut scene = Scene3d::new();
         change(&mut scene);
-        let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(scene)];
+        let fails = Arc::new(AtomicBool::new(false));
+        let last = Box::new(Fails(fails.clone()));
+        let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(scene), last];
         let desc = RendererDescriptor::default();
         let mut renderer = Renderer::new(adapter, &desc, features).unwrap();
         let surface = renderer
@@ -103,6 +138,7 @@ impl Stage {
         });
         renderer.apply(commands).unwrap();
         let mut stage = Self {
+            fails,
             renderer,
             surface,
             pool: ThreadPool::new(PoolConfig::default().with_workers(workers)).unwrap(),
@@ -772,6 +808,31 @@ fn the_cache_of_what_does_not_move_changes_no_picture() {
         plain.step(20);
         cached.step(20);
         assert!(plain.stage.image() == cached.stage.image());
+    }
+}
+
+/// What a frame should have drawn into the maps is drawn by the next one when that frame came to nothing.
+#[test]
+fn a_frame_that_failed_leaves_no_holes() {
+    for adapter in adapters() {
+        for fail_at in [0, 1, 3] {
+            let mut good = Fair::new(&adapter, 1, at_once(), true);
+            let mut bad = Fair::new(&adapter, 1, at_once(), true);
+            for t in 0..=fail_at {
+                good.step(t);
+                bad.step(t);
+                if t == fail_at {
+                    let stage = &mut bad.stage;
+                    stage.fails.store(true, Ordering::Relaxed);
+                    for _ in 0..2 {
+                        let failed = stage.renderer.render(&stage.pool, &stage.input);
+                        assert!(failed.is_err());
+                    }
+                    stage.fails.store(false, Ordering::Relaxed);
+                }
+                assert!(good.stage.image() == bad.stage.image(), "{fail_at} {t}");
+            }
+        }
     }
 }
 
