@@ -3128,6 +3128,132 @@ cargo test --release --manifest-path samples/Cargo.toml -p gallery --test extens
 Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 ```
 
+### M3i — Color, light reference and a window
+
+Last part of M3. Designed in #138 to #143. The default pictures and picks of all scenes before stay as they are, byte for byte.
+
+- [x] The color of a light from kelvins, black body and daylight, against published chromaticities; the same luminance at every temperature (#138)
+- [x] A chart with 24 patches of our own under a known light, each checked in nits; a picture for each tone curve (#139)
+- [x] A table of real lights and places with ranges, EV100 and sources, and marks at what was not confirmed (#140)
+- [x] Four scenes from the table with teapots and Suzannes: by a candle, in a room, in a street at night, at noon; a gray card in each against the value worked out by hand
+- [x] A window: resize, minimize, a lost device, tone curve, exposure, tier, samples and scale by key; dynamic resolution from real frame times; a run without a hand (#141)
+- [x] It compiles and runs in CI on Linux, under the validation layer, and on Windows
+- [x] The list of M3 is gone through: ticked with the place that shows it, or moved with a reason (#142, #143)
+- [x] Pictures and picks of before are the same, on lavapipe
+- [ ] Acceptance on the GTX 650 under Windows: pictures, the four places, the window
+
+#### M3i implementation review — 2026-12-26
+
+Range `ea1cc91..` the commit with this record, on `codex/renderer-m3i-color-reference`. The review was the author's own.
+
+**API impact.** Only additions: `LinearRgba::{black_body, daylight, luminance}`, and the profile scopes `wait` and `present`. A sink that adds up the scopes inside `frame` finds two more. No shader changed.
+
+**Checks**, on lavapipe (LLVM 20.1.2) if nothing else is said:
+
+| Check | Result |
+|---|---|
+| `pass_images` at 960 by 540 against M3h | 239 files, 0 differ, with the picks |
+| `views_pick` against M3h | 189 files, 0 differ |
+| Tests, release, all features, GPU required | 401 passed, 0 failed, 7 ignored |
+| The 24 patches and four gray cards against the material model on the CPU | within 1% |
+| Expected pictures | 8 more, 135 in all; the old ones unchanged |
+| `window --frames` under synchronization validation, Xvfb | all steps, no message |
+| `window --frames` on Windows in CI, without the layer | all steps; minimized the window has a size of 0 by 0 |
+| CPU `render()` on Null, median of 5 runs in turns, M3h and M3i | `still` 0.725 and 0.730 ms, `lamps` 0.885 and 0.880 ms: equal within the spread |
+| Format, Clippy, docs, MSRV 1.88, `cargo deny` over three lock files, audit, shader hashes | pass |
+| CI | [run 51889890431](https://github.com/razedproduction/pragma.component-renderer/actions/runs/51889890431) on `d507b27`, the last commit with code: 13 jobs green, the longest 11:08 min, 11:55 at the end of M3h |
+
+CI has one job more for each system, the window, of about two minutes, beside the others. The new pictures are drawn once on Linux without the layer, as their passes are not new, and once on Windows.
+
+**Found on the way.** `churn.rs` measured the memory of the process while its other tests ran beside it, and failed once in a full run. Alone each grows by 0 to 8 KiB. They take turns now; the limits are the same.
+
+**What the tests catch.** Each of these made the test named fail, and was taken back:
+
+| Taken out | Fails |
+|---|---|
+| Colors scaled to their largest component in place of their luminance | `gray_cards_have_the_light_of_the_table` |
+| Lamps 2.6% brighter (3.9 π in place of 4 π) | both tests in `reference.rs`: 0.433 nits, not 0.420 |
+| No new device after a loss | `window --frames`: `LoseDevice did not come to an end`, exit code 1 |
+
+Without the window's resize events `window --frames` still passes: the renderer takes the size from the window itself when the driver says that the swapchain is out of date. The test shows that pictures have the size of the
+window, not which of the two ways brought it.
+
+**What the scenes say in numbers**, gray card in the linear capture, in nits:
+
+| | By hand | Highlight on top | Measured against the whole material model |
+|---|---:|---:|---|
+| Candle | 0.138 | 14% | within 1% |
+| Room | 3.66 | 6% | within 1% |
+| Street | 0.51 | 8% | within 1% |
+| Noon | 5,730 | 7% | within 1% |
+
+**Gaps.**
+- The window ran on lavapipe only: on Linux under Xvfb, there also with the window manager openbox, where the keys were pressed, and in CI on Windows without a hand. No real GPU and no real display. Minimizing gives a size of 0 on Windows alone; on Linux the run without a hand sets that size itself.
+- The dynamic resolution was fed with real times, but of a software driver on a shared machine. Whether it is calm on a display is for the GTX 650 to show.
+- While somebody pulls at the border of a window, Windows holds the program's loop; pictures then come with its redraw events only.
+- The table rests on encyclopedias for most of the natural light; such rows are marked *Overview*. Not confirmed: the color of moonlight, night skies over a city, shops and stadiums, neon tubes, traffic lights, torches, classes of HDR monitors.
+- The lamps of the four scenes cast no shadows, and light does not bounce: the light from the walls of the room is an even 10 lux, a guess.
+- The color temperature is that of the light. A camera has no white balance before M6, so a room at 3,000 K looks orange, more than to an eye that is used to it.
+
+**Questions for the owner.** The conservative answer was taken for each.
+- May the debug views of albedo, roughness, metallic and mip level wait for M5? Proposal: yes, together with the environments from images, which are what one looks at them for.
+- May screenshots of the finished picture wait for M5 (#143)? Proposal: yes. The editor can use offscreen surfaces and `read_surface` until then.
+- Should the window have Wayland too? Proposal: not now. XWayland runs it, and Wayland brings more crates into the lock file.
+- Should lights take kelvins as a field beside their color? Proposal: no. A color says the same, and the editor can keep the slider's value in its own component.
+- `docs/light-reference.md` has gaps where only standards that cost money have the numbers. Proposal: leave them marked until a scene needs one.
+
+#### M3i acceptance on the GTX 650
+
+PowerShell, from the root of a clean clone. About five minutes apart from the builds; that is an estimate. The commands were not run on Windows.
+
+```powershell
+git fetch origin codex/renderer-m3h-quality-tiers codex/renderer-m3i-color-reference
+$env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+$steps = [ordered]@{ base = "ea1cc918661f10a301ee023e3fcac40c790f0c32"; end = "origin/codex/renderer-m3i-color-reference" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\m3i\bin.$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\m3i\bin.$s
+}
+cargo build --release --locked --manifest-path examples/Cargo.toml
+```
+
+```powershell
+# 1. Pictures against M3h at 1920 by 1080: must say "0 differ" and 0 picks.
+#    The new pictures reference_*.rgba8 in target\m3i\end are the chart and the four places, to look at.
+foreach ($s in "base", "end") { & target\m3i\bin.$s\pass_images.exe --adapter any --size 1920x1080 --out target/m3i/$s | Out-Null }
+$root = (Resolve-Path target\m3i\base).Path; $other = (Resolve-Path target\m3i\end).Path
+$files = @(Get-ChildItem -File $root | Where-Object { $_.Extension -in ".rgba8", ".rgba16f" })
+$bad = @($files | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $_.FullName.Replace($root, $other)).Hash })
+"$($files.Count) pictures, $($bad.Count) differ"; $bad.Name
+$new = Get-Content target\m3i\end\picks.txt
+"picks that differ: $(@(Get-Content target\m3i\base\picks.txt | Where-Object { $_ -notin $new }).Count)"
+```
+
+```powershell
+# 2. The patches and gray cards in nits: 2 passed.
+$env:PRAGMA_RENDERER_GPU = "required"
+cargo test --release -p pragma_renderer --all-features --test reference
+```
+
+```powershell
+# 3. The window without a hand: about 15 seconds, a line for each step, at the end "all steps done, 1 device lost" and 0.
+examples\target\release\window.exe --frames 900 --size 1920x1080; $LASTEXITCODE
+```
+
+```powershell
+# 4. The same under the Vulkan SDK's layer: must end with "no message".
+python tools/validated.py -- examples\target\release\window.exe --frames 200
+```
+
+```powershell
+# 5. By hand, a minute: pull at the border, minimize and restore, L, then S three times for the dynamic scale and M for four samples.
+#    The title has the scale and the frame rate; the scale must come to rest.
+examples\target\release\window.exe --size 1920x1080
+Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
+
 ## M4 — 2D (0.4.0)
 
 - [ ] Sprites (persistent and immediate), atlases, blend modes
