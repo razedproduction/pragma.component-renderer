@@ -367,6 +367,7 @@ impl Night {
                 ground: gray(0.05),
             },
             fog: setup.fog,
+            ..Environment::default()
         });
         let cameras: Vec<_> = (0..self.views)
             .map(|view| commands.spawn_camera(self.camera(setup, target, view, 0)))

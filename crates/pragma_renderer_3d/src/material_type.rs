@@ -114,6 +114,20 @@ pub enum MaterialVariant {
     LowShadows,
     /// `FADE=true`, `SHADOWS=true` and `TIER_LOW=true`.
     LowFadeShadows,
+    /// `SHADOWS=true` and `SURROUNDINGS=true`, for views with [`Surroundings`](crate::Surroundings): the
+    /// shadows are in it. Without this and the next, objects of the type get the light of the
+    /// [`Sky`](crate::Sky) there, as in other views.
+    Surroundings,
+    /// `FADE=true`, `SHADOWS=true` and `SURROUNDINGS=true`.
+    FadeSurroundings,
+    /// `ALPHA=true`, `SHADOWS=true` and `SURROUNDINGS=true`.
+    AlphaSurroundings,
+    /// `SHADOWS=true`, `SURROUNDINGS=true` and `TIER_LOW=true`: this and the next two as [`Low`](Self::Low).
+    LowSurroundings,
+    /// `FADE=true`, `SHADOWS=true`, `SURROUNDINGS=true` and `TIER_LOW=true`.
+    LowFadeSurroundings,
+    /// `ALPHA=true`, `SHADOWS=true`, `SURROUNDINGS=true` and `TIER_LOW=true`.
+    LowAlphaSurroundings,
 }
 
 #[derive(Debug, Clone)]
@@ -205,6 +219,12 @@ impl MaterialProgram {
                 MaterialVariant::LowAlphaShadows => 15,
                 MaterialVariant::LowShadows => 16,
                 MaterialVariant::LowFadeShadows => 17,
+                MaterialVariant::Surroundings => 18,
+                MaterialVariant::FadeSurroundings => 19,
+                MaterialVariant::AlphaSurroundings => 20,
+                MaterialVariant::LowSurroundings => 21,
+                MaterialVariant::LowFadeSurroundings => 22,
+                MaterialVariant::LowAlphaSurroundings => 23,
             };
             if let Some(code) = code.get_mut(at) {
                 *code = Some(ShaderCode::new(name, words)?);

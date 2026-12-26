@@ -118,6 +118,13 @@ public float4 background_color(float2 ndc)
     float4 color = scene.background.w > 0.5
         ? float4(sky_radiance(direction), 1.0)
         : float4(scene.background.rgb, 0.0);
+    return behind_fog(color, ndc, direction);
+}
+
+/// `color` at a point of the screen behind all of the fog, however far that reaches: for a background.
+/// `direction` is the `view_ray` of the point.
+public float4 behind_fog(float4 color, float2 ndc, float3 direction)
+{
     if (has_fog())
     {
         float3 from = float3(0.0);

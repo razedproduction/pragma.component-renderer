@@ -29,6 +29,11 @@
       "sha256": "c026b9a940e8c73cb841b627d2b0f4e294321cc7ddca9d192a6ea6cfa3845e11"
     },
     {
+      "name": "pragma::normals",
+      "path": "pragma/normals.slang",
+      "sha256": "bd6af1cfe71c2ca1afd74f41d4d8edd43b0019860ec3cb0bce2a71992203f89f"
+    },
+    {
       "name": "pragma::output",
       "path": "pragma/output.slang",
       "sha256": "04d009c0ce07751b3feb4e3e530d01a6696ccb3816642da71883cd3ef6abdf8d"

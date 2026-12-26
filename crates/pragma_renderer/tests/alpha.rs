@@ -107,6 +107,7 @@ impl Stage {
                     ground: LinearRgba::BLACK,
                 },
                 fog: None,
+                ..Environment::default()
             });
         });
         stage

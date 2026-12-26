@@ -14,13 +14,15 @@ use pragma_renderer_core::{DrawState, InitContext, RenderError, ViewIndex};
 use crate::batch::Batch;
 use crate::extras::ExtraPipelines;
 use crate::inputs::{
-    ATLAS_BINDING, COMPARE_BINDING, FLAGS_BINDING, FLAGS_SIZE, InputBindings, SAMPLER_BINDING,
-    ShadowBindings,
+    ATLAS_BINDING, COMPARE_BINDING, FLAGS_BINDING, FLAGS_SIZE, InputBindings, LIGHT_BINDING,
+    LIGHT_SIZE, MAP_BINDING, MAP_SAMPLER_BINDING, SAMPLER_BINDING, ShadowBindings,
+    SurroundingsBindings, TABLE_BINDING,
 };
 use crate::material::Cut;
 use crate::pipelines::{COLOR, COLOR_IDS, Family, Pipelines, ReadyPasses, TypePipelines};
 use crate::quality::{BuiltPasses, MODES, Mode, ModePipelines};
 use crate::shadows::ShadowDraws;
+use crate::surroundings::Gathering;
 use crate::visibility::Run;
 
 /// The version of the layouts in `docs/scene-data.md`: of the scene uniform, the resident objects and
@@ -60,6 +62,10 @@ pub struct SceneLayouts {
     /// Group 1 with what [`scene_with_inputs`](Self::scene_with_inputs) has and the shadow maps: for
     /// shaders compiled with `SHADOWS`. `None` where the device has too few of either for a shader.
     pub scene_with_shadows: Option<BindGroupLayout>,
+    /// Group 1 with what [`scene_with_shadows`](Self::scene_with_shadows) has and the light of the
+    /// [`Surroundings`](crate::Surroundings): for shaders compiled with `SHADOWS` and `SURROUNDINGS`.
+    /// `None` where the device has too few bindings for a shader.
+    pub scene_with_surroundings: Option<BindGroupLayout>,
     /// Group 3: the lists of objects, with a dynamic offset, the objects, and the ring.
     pub objects: BindGroupLayout,
 }
@@ -128,12 +134,16 @@ impl SceneLayouts {
         let fits = limits.max_sampled_textures_per_shader_stage >= 12
             && limits.max_samplers_per_shader_stage >= 3
             && limits.max_bindings_per_bind_group >= 9;
+        let uniform_of = |size| BindingType::Buffer {
+            ty: BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: NonZeroU64::new(size),
+        };
+        let atlas = sampled(ATLAS_BINDING, TextureSampleType::Depth);
+        let compare = BindingType::Sampler(SamplerBindingType::Comparison);
+        let compare = fragment(COMPARE_BINDING, compare);
+        let flags = fragment(FLAGS_BINDING, uniform_of(FLAGS_SIZE));
         let scene_with_shadows = if fits {
-            let flags = BindingType::Buffer {
-                ty: BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: NonZeroU64::new(FLAGS_SIZE),
-            };
             Some(device.create_bind_group_layout(&BindGroupLayoutDescriptor {
                 label: Some("3d scene with shadows (group 1)"),
                 entries: &[
@@ -143,12 +153,44 @@ impl SceneLayouts {
                     texture(3),
                     texture(4),
                     sampler,
-                    sampled(ATLAS_BINDING, TextureSampleType::Depth),
+                    atlas,
+                    compare,
+                    flags,
+                ],
+            })?)
+        } else {
+            None
+        };
+        // Two textures and one sampler more.
+        let fits = limits.max_sampled_textures_per_shader_stage >= 14
+            && limits.max_samplers_per_shader_stage >= 4
+            && limits.max_bindings_per_bind_group >= 13;
+        let scene_with_surroundings = if fits {
+            let smooth = TextureSampleType::Float { filterable: true };
+            let map = BindingType::Texture {
+                sample_type: smooth,
+                view_dimension: TextureViewDimension::Cube,
+                multisampled: false,
+            };
+            Some(device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("3d scene with surroundings (group 1)"),
+                entries: &[
+                    uniform,
+                    texture(1),
+                    texture(2),
+                    texture(3),
+                    texture(4),
+                    sampler,
+                    atlas,
+                    compare,
+                    flags,
+                    fragment(LIGHT_BINDING, uniform_of(LIGHT_SIZE)),
+                    fragment(MAP_BINDING, map),
+                    sampled(TABLE_BINDING, smooth),
                     fragment(
-                        COMPARE_BINDING,
-                        BindingType::Sampler(SamplerBindingType::Comparison),
+                        MAP_SAMPLER_BINDING,
+                        BindingType::Sampler(SamplerBindingType::Filtering),
                     ),
-                    fragment(FLAGS_BINDING, flags),
                 ],
             })?)
         } else {
@@ -159,6 +201,7 @@ impl SceneLayouts {
             scene,
             scene_with_inputs,
             scene_with_shadows,
+            scene_with_surroundings,
             objects: layouts.draw,
         })
     }
@@ -192,6 +235,8 @@ pub(crate) struct ViewDraws {
     pub blended_list: u32,
     /// Whether shadows fall in it.
     pub shadows: bool,
+    /// Whether the image of the surroundings is behind it.
+    pub image: bool,
 }
 
 /// What is drawn at once.
@@ -268,6 +313,9 @@ pub struct SceneData {
     pub(crate) inputs: Option<InputBindings>,
     pub(crate) receivers: Option<ShadowBindings>,
     pub(crate) shadows: ShadowDraws,
+    /// Where the views of this frame take the light of the surroundings from, and what makes it.
+    pub(crate) surroundings: Option<SurroundingsBindings>,
+    pub(crate) gathering: Gathering,
     pub(crate) views: Vec<ViewDraws>,
     /// By the index of the batch. They stay until a mesh or a material changes them.
     pub(crate) batches: Vec<Option<Batch>>,
