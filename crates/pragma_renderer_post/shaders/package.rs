@@ -9,7 +9,7 @@ ShaderPackage::new(
             &[],
             &[
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
-                ("pragma::upscale", 0x29af_ae50_5ed1_bfa4),
+                ("pragma::upscale", 0xfa27_90ea_341a_fbaa),
                 ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
             include_bytes!("compiled/pragma.upscale.spv"),

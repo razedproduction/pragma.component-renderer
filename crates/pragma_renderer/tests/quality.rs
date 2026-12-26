@@ -24,9 +24,10 @@ use pragma_renderer::core::{
 };
 use pragma_renderer::d3::{
     Background, Camera, CameraId, DebugCommands, DebugLines, DebugView, DepthPrepass,
-    DirectionalLight, DrawnQuality, Environment, Exposure, Light, MaterialProgram, MaterialShading,
-    MaterialType, MaterialTypeId, MaterialTypeStates, MeshInstance, MeshInstanceId, PbrSettings,
-    PbrTier, PointLight, QualityMode, QualityStates, Scene3d, Scene3dCommands,
+    DirectionalLight, DrawnQuality, Environment, Exposure, Light, LightId, MaterialProgram,
+    MaterialShading, MaterialType, MaterialTypeId, MaterialTypeStates, MeshInstance,
+    MeshInstanceId, PbrSettings, PbrTier, PointLight, QualityMode, QualityStates, Scene3d,
+    Scene3dCommands,
 };
 use pragma_renderer::post::{Upscale, UpscaleSettings};
 use pragma_renderer::pragma_math::{DVec3, Quat, Vec3};
@@ -103,6 +104,7 @@ struct Stage {
     material: MaterialId,
     object: MeshInstanceId,
     camera: CameraId,
+    sun: LightId,
     view: Camera,
     /// For each frame.
     scale: Option<ResolutionScale>,
@@ -148,7 +150,7 @@ impl Stage {
             ..Camera::new(RenderTarget::Surface(surface))
         };
         let camera = c.spawn_camera(view);
-        let _ = c.spawn_light(Light::Directional(DirectionalLight::default()));
+        let sun = c.spawn_light(Light::Directional(DirectionalLight::default()));
         c.set_environment(Environment::default());
         renderer.apply(c).unwrap();
         let mut stage = Self {
@@ -162,6 +164,7 @@ impl Stage {
             material,
             object,
             camera,
+            sun,
             view,
             scale: None,
         };
@@ -724,6 +727,38 @@ fn picks_name_what_is_seen() {
                 }
             }
         }
+    }
+}
+
+/// Only what lights do is cheaper in `Low` (DECISIONS.md #136). Metal shows what is mirrored.
+#[test]
+fn ambient_light_is_the_same_in_both_tiers() {
+    for adapter in adapters().iter().filter(|a| draws(a)) {
+        let mut stage = Stage::new(adapter);
+        let (material, sun) = (stage.material, stage.sun);
+        stage.apply(|c| {
+            c.replace_material(
+                material,
+                MaterialDesc {
+                    metallic: 1.0,
+                    roughness: 0.5,
+                    ..MaterialDesc::default()
+                },
+            );
+        });
+        let both = |stage: &mut Stage| {
+            [MEDIUM, LOW].map(|tier| {
+                stage.set(tier, OFF, NATIVE);
+                let picture = stage.settled();
+                assert_eq!(stage.drawn().mode, QualityMode::new(tier, OFF));
+                picture
+            })
+        };
+        let [medium, low] = both(&mut stage);
+        assert_ne!(medium, low);
+        stage.apply(|c| c.despawn_light(sun));
+        let [medium, low] = both(&mut stage);
+        assert_eq!(medium, low);
     }
 }
 

@@ -88,3 +88,84 @@ pub fn read(bytes: &[u8], members: &[Member], name: &str, lane: usize) -> f32 {
     };
     f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
+
+/// The arrays in a shader's own memory that it indexes with something it only knows while it runs, by
+/// name where there is one: slow on some GPUs (DECISIONS.md #137).
+#[allow(dead_code)]
+pub fn dynamic_arrays(spirv: &[u8]) -> Vec<String> {
+    #[derive(Clone)]
+    enum Type {
+        Pointer(u32, u32),
+        Array(u32),
+        Vector(u32),
+        Struct(Vec<u32>),
+    }
+    let words: Vec<u32> = spirv
+        .as_chunks()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
+        .collect();
+    let (mut names, mut types) = (HashMap::new(), HashMap::new());
+    let (mut constants, mut pointers) = (HashMap::new(), HashMap::new());
+    let mut found = Vec::new();
+    let mut at = 5;
+    while at < words.len() {
+        let (count, opcode) = ((words[at] >> 16) as usize, words[at] & 0xffff);
+        let args = &words[at + 1..at + count];
+        match opcode {
+            5 => {
+                names.insert(args[0], text(&args[1..]));
+            }
+            // OpTypeVector and OpTypeMatrix, both arrays, OpTypeStruct, OpTypePointer.
+            23 | 24 => {
+                types.insert(args[0], Type::Vector(args[1]));
+            }
+            28 | 29 => {
+                types.insert(args[0], Type::Array(args[1]));
+            }
+            30 => {
+                types.insert(args[0], Type::Struct(args[1..].to_vec()));
+            }
+            32 => {
+                types.insert(args[0], Type::Pointer(args[1], args[2]));
+            }
+            43 => {
+                constants.insert(args[1], args[2]);
+            }
+            // OpFunctionParameter and OpVariable: what a chain can start at.
+            55 | 59 => {
+                pointers.insert(args[1], (args[0], args[1]));
+            }
+            // OpAccessChain and OpInBoundsAccessChain; the result can be the start of another.
+            65 | 66 => {
+                let (pointer, root) = pointers[&args[2]];
+                pointers.insert(args[1], (args[0], root));
+                let Type::Pointer(storage, mut inner) = types[&pointer].clone() else {
+                    panic!("a chain from something that is no pointer");
+                };
+                for index in &args[3..] {
+                    let known = constants.get(index);
+                    inner = match &types[&inner] {
+                        Type::Array(element) => {
+                            // Private and Function.
+                            if known.is_none() && matches!(storage, 6 | 7) {
+                                let name = names.get(&root).filter(|name| !name.is_empty());
+                                found.push(name.cloned().unwrap_or_else(|| format!("%{root}")));
+                            }
+                            *element
+                        }
+                        Type::Vector(element) => *element,
+                        Type::Struct(members) => members[*known.unwrap() as usize],
+                        Type::Pointer(..) => panic!("an index into a pointer"),
+                    };
+                }
+            }
+            _ => {}
+        }
+        at += count;
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+}

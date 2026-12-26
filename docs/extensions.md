@@ -144,7 +144,7 @@ A camera or the settings choose a tier, a number of samples and a resolution for
 | Lighting input | nothing to do | nothing to do: `SceneDepth` has one sample | nothing to do in a raster pass; in a compute pass read the used part, see below |
 | Pass in `build` | nothing to do | nothing to do | nothing to do: everything has the view's size |
 
-**Tiers.** Everything that a type calls from the renderer's modules is cheaper in `Low` once it is compiled with `TIER_LOW = true`: add the four variants
+**Tiers.** `direct_light`, and with it `shade_surface`, is cheaper in `Low` once a type is compiled with `TIER_LOW = true`; ambient light is the same in both tiers. A type that calls one of them gains from the four variants: add them
 to `shaders.toml`, each with and without `FADE` and `INPUTS`, as `samples/toon_material` does. `samples/soft_materials` has none and is drawn as in `Medium`.
 
 **Smooth edges for scene geometry.** Say `const MULTISAMPLED: bool = true`, and make a second set of pipelines whose `MultisampleState` has a count of 4; `pass.samples()` says

@@ -20,7 +20,7 @@ ShaderPackage::new(
             &[],
             &[
                 ("demo::heights", 0x4bc0_b059_de2b_95c5),
-                ("demo::surface", 0xa2d5_6430_389e_ce66),
+                ("demo::surface", 0x8a40_f424_032f_60a3),
                 ("pragma::view", 0xd0ac_3414_30ba_2847),
             ],
             include_bytes!("compiled/demo.surface.spv"),

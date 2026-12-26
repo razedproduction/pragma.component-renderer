@@ -18,9 +18,9 @@ use crate::scene::CameraId;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[non_exhaustive]
 pub enum PbrTier {
-    /// For slow devices: a cheaper form of the same model for lights, ambient light from the harmonics of
-    /// the sky, and only the strongest lights where many reach the same place
-    /// ([`PbrSettings::low_lights_per_cluster`]).
+    /// For slow devices: highlights without the terms for grazing angles, so that surfaces which are seen
+    /// flat mirror lights less, and only the strongest lights where many reach the same place
+    /// ([`PbrSettings::low_lights_per_cluster`]). Ambient light is that of `Medium`.
     Low,
     /// The full shading of this version.
     #[default]
@@ -642,29 +642,6 @@ mod tests {
             assert_eq!(Mode::new(public.tier, public.anti_aliasing.samples()), mode);
         }
         assert_eq!(Mode::new(PbrTier::default(), 2), Mode::DEFAULT);
-    }
-
-    /// `sky_harmonics` in the shader has these numbers.
-    #[test]
-    fn the_harmonics_are_those_of_the_sky() {
-        // The part of the zenith's color at a height, as `sky_radiance`.
-        let zenith = |up: f64| up.max(0.0).sqrt();
-        let steps = 200_000;
-        let integral = |f: &dyn Fn(f64) -> f64| -> f64 {
-            let width = 2.0 / f64::from(steps);
-            (0..steps)
-                .map(|i| f(-1.0 + (f64::from(i) + 0.5) * width) * width)
-                .sum()
-        };
-        // Projected on the bands, and each band with its part of the cosine's.
-        let a = 0.5 * integral(&|u| zenith(u));
-        let b = 1.5 * integral(&|u| zenith(u) * u) * 2.0 / 3.0;
-        let c = 2.5 * integral(&|u| zenith(u) * (1.5 * u * u - 0.5)) / 4.0;
-        // a + b u + c (3 u² - 1) / 2.
-        let close = |x: f64, y: f64| assert!((x - y).abs() < 1e-5, "{x} {y}");
-        close(a - c * 0.5, 51.0 / 168.0);
-        close(b, 0.4);
-        close(c * 1.5, 15.0 / 168.0);
     }
 
     #[test]

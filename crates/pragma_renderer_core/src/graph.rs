@@ -592,12 +592,12 @@ impl RenderGraphBuilder {
         self.feature = feature;
     }
 
-    /// Of the passes that follow.
     /// Slot `S` counts as asked for, or none does but those that are.
     pub(crate) fn set_needed(&mut self, slot: Option<TypeId>) {
         self.needed = slot;
     }
 
+    /// Of the passes that follow.
     pub(crate) const fn set_part(&mut self, part: Part) {
         self.part = part;
     }

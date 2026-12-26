@@ -6,8 +6,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
-- **Quality against speed for each 3D view** (decisions #128 to #135), all off by default. A program that sets none of it keeps its pictures byte for byte and its pipelines.
-  - `PbrTier::Low`: cheaper light and ambient light from the harmonics of the sky. `Camera::tier`, or `PbrSettings` for all.
+- **Quality against speed for each 3D view** (decisions #128 to #137), all off by default. A program that sets none of it keeps its pictures byte for byte and its pipelines.
+  - `PbrTier::Low`: cheaper highlights, which are weaker where light and eye are flat on a surface, and at most 16 lights for each cluster. `Camera::tier`, or `PbrSettings` for all.
   - `AntiAliasing::Msaa4`: four samples for the 3D scene, smooth also at edges against lamps. `Camera::anti_aliasing`, or as a setting. `Msaa2` becomes off until `pragma_rhi` has two samples.
   - `RenderResolution`: the scene with fewer pixels, a part, a fixed size or a scale that changes with every frame. UI, 2D, lines and outlines keep all of theirs. `Camera::resolution`, or as a setting.
   - `Upscale` in `pragma_renderer_post`: brings such a scene to full size along its edges and sharpens it. Without this feature it is filtered.

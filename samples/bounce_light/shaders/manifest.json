@@ -28,7 +28,7 @@
     },
     {
       "name": "pragma::lights",
-      "sha256": "79242573d38bc586950b49e25acdec48391ea5a01f0cb8c5c0e8965ce779551e"
+      "sha256": "2e7ff8fc91b19fb8b53a0b34613f6a69f1495b81b8067555aba86f5fb4db0f59"
     },
     {
       "name": "pragma::scene3d",
@@ -40,7 +40,7 @@
     },
     {
       "name": "pragma::shading",
-      "sha256": "a5b739bdd3c52756d1cba829fe00c4c38103ae42d1dc65da96623d18c83b2119"
+      "sha256": "7ba1b0e0eb17b549f1db2d73462c24f576b57eb2051e90c5740b7ab6fa7c7490"
     },
     {
       "name": "pragma::view",

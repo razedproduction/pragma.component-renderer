@@ -178,6 +178,12 @@ the meshes that it draws, so they work in material types only.
   matrix comes first; `m[row][column]`. SPIR-V calls this layout `RowMajor`, because Slang names
   rows columns there; the bytes are the ones Rust writes.
 - **No structure that ends in a runtime array.** Make two bindings, as `pragma/outline.slang`.
+- **No array of the shader's own with an index that is only known while it runs.** Some GPUs keep such an
+  array in slow memory: on a GTX 650 it made the upscaler take 31 ms instead of 2.4 (DECISIONS #137). Put
+  `[ForceUnroll]` in front of a loop over a local array. Write a small table as a `switch` or as bits; a
+  `static const` array becomes a variable as well. Buffers and textures are not meant. A test looks
+  for it in the SPIR-V of all packages here; `dynamic_arrays` in
+  `crates/pragma_renderer_core/tests/support/spirv.rs` does it, if you want it for yours.
 - **`module` names** must not be the name of a variable you use: modules are called
   `pragma_view`, imports go by path (`import pragma.view;`).
 - Dynamic indices into vectors and `column_major` matrices, and texels added up in a loop, were

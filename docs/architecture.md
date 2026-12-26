@@ -395,7 +395,7 @@ selected by shader defs (§10), never by different material data:
 
 | Tier | Direct light | Ambient / environment | Material extensions | Milestone |
 |---|---|---|---|---|
-| `Low` | GGX with a separable Schlick-GGX visibility, Schlick Fresnel; a lower per-cluster light cap | irradiance from L2 spherical harmonics; specular from an analytic environment-BRDF approximation, no cubemap sampling | ignored (the base layer is shaded) | M3 |
+| `Low` | GGX distribution times a line of the roughness, no visibility or Fresnel term (DECISIONS #136); a lower per-cluster light cap | as `Medium` today; no cubemap sampling once `Medium` has it | ignored (the base layer is shaded) | M3 |
 | `Medium` (default) | GGX, height-correlated Smith visibility, Schlick Fresnel | M3: spherical harmonics (from the engine's environment map or a constant ambient); M5: split-sum IBL (prefiltered specular cubemap + DFG lookup table) | ignored | M3, M5 |
 | `High` | as `Medium`, plus multiple-scattering energy compensation (from the same DFG table) and specular occlusion | split-sum IBL | clearcoat, anisotropy, sheen — compiled only into materials that use them | M5 |
 
@@ -414,8 +414,8 @@ selected by shader defs (§10), never by different material data:
   and by light counts (clusters, §6.3), which no tier changes. The tiers are benchmarked
   (null backend: variant counts and compile times) and covered by golden images per tier (M8).
 
-**What there is since M3h** (DECISIONS #128, #129, #135): `PbrTier::Low` and `Medium`. `Medium` is the shading of before,
-with the ambient light of before; harmonics and height-correlated visibility for it are open questions. A tier with a number of
+**What there is since M3h** (DECISIONS #128, #129, #135, #136): `PbrTier::Low` and `Medium`. `Medium` is the shading of before,
+with the ambient light of before; harmonics and height-correlated visibility for it are open questions. `Low` differs only in what lights do. A tier with a number of
 samples is a **mode**, four in all. The default mode has registered pipelines. The others get theirs while the program runs,
 only for what is drawn, on the threads of `Scene3d::with_executor`; until they are there the view is drawn in the nearest mode that is.
 `PbrSettings::prepare` has them made on a loading screen, `QualityStates` says how far they are.

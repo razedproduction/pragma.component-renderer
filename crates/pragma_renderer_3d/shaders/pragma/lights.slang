@@ -51,6 +51,18 @@ public Surface lit_surface(float3 position, float3 normal, Material m)
 /// `illuminance` lux to a surface that faces it.
 public float3 direct_light(Surface s, float3 l, float3 illuminance)
 {
+#if TIER_LOW
+    // The distribution of `Medium`, and a line of the roughness instead of its visibility and Fresnel terms,
+    // after Karis: close to both but at grazing angles, where this mirrors less (DECISIONS.md #136).
+    float3 h = normalize(l + s.view);
+    float ndl = max(dot(s.normal, l), 0.0);
+    float ndh = max(dot(s.normal, h), 0.0);
+    float a = s.roughness * s.roughness;
+    float a2 = a * a;
+    float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+    float mirrored = a2 * (0.25 * s.roughness + 0.25) / (PI * denom * denom);
+    return (s.diffuse * (1.0 / PI) + s.f0 * mirrored) * illuminance * ndl;
+#else
     float a = s.roughness * s.roughness;
     float3 h = normalize(l + s.view);
     float ndl = max(dot(s.normal, l), 0.0);
@@ -59,16 +71,6 @@ public float3 direct_light(Surface s, float3 l, float3 illuminance)
     float vdh = max(dot(s.view, h), 0.0);
     float a2 = a * a;
     float denom = ndh * ndh * (a2 - 1.0) + 1.0;
-#if TIER_LOW
-    // The same terms with one division, and the power as products.
-    float k = a * 0.5;
-    float below = (ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k);
-    float mirrored = 0.25 * a2 / (PI * denom * denom * below);
-    float away = max(1.0 - vdh, 0.0);
-    float square = away * away;
-    float3 f = s.f0 + (1.0 - s.f0) * (square * square * away);
-    return (s.diffuse * (1.0 / PI) + mirrored * f) * illuminance * ndl;
-#else
     float d = a2 / (PI * denom * denom);
     float k = a * 0.5;
     float vis = 0.25 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k));

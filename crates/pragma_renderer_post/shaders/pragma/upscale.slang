@@ -2,6 +2,9 @@
 // each pixel from twelve texels around it, with a kernel that is longer along the edge that they show;
 // `fs_sharpen` then takes back what every such filter blurs. Both work on light as the tone curve will
 // show it, so that a lamp has no rings, and neither leaves the range of the nearest texels.
+//
+// Every loop here is unrolled: an array with an index that is known while compiling is registers, any other
+// is memory, and on some GPUs slow memory (DECISIONS.md #137, docs/shaders.md).
 import pragma.fullscreen;
 import pragma.view;
 
@@ -60,6 +63,9 @@ static const int2 TAPS[12] = {
     int2(-1, 1), int2(2, 1), int2(0, 2), int2(1, 2)
 };
 
+/// How much the four texels in the middle may differ, as a part of the brightest.
+static const float FLAT = 1.0 / 64.0;
+
 [shader("fragment")]
 float4 fs(Place place) : SV_Target0
 {
@@ -69,10 +75,29 @@ float4 fs(Place place) : SV_Target0
     int2 last = int2(view.viewport.zw) - 1;
 
     float4 c[12];
-    float l[12];
-    for (int i = 0; i < 12; i++)
+    [ForceUnroll]
+    for (int i = 0; i < 4; i++)
     {
         c[i] = compress(scene.Load(int3(clamp(corner + TAPS[i], int2(0), last), 0)));
+    }
+    float4 low = min(min(c[0], c[1]), min(c[2], c[3]));
+    float4 high = max(max(c[0], c[1]), max(c[2], c[3]));
+    // The result stays between those four. Where they are nearly alike, nobody sees what the other eight
+    // would change, and most of a picture is like that.
+    if (all(high - low <= high * FLAT + float4(1.0 / 8192.0)))
+    {
+        return expand(lerp(lerp(c[0], c[1], part.x), lerp(c[2], c[3], part.x), part.y));
+    }
+
+    [ForceUnroll]
+    for (int i = 4; i < 12; i++)
+    {
+        c[i] = compress(scene.Load(int3(clamp(corner + TAPS[i], int2(0), last), 0)));
+    }
+    float l[12];
+    [ForceUnroll]
+    for (int i = 0; i < 12; i++)
+    {
         l[i] = luma(c[i]);
     }
 
@@ -81,8 +106,6 @@ float4 fs(Place place) : SV_Target0
         lerp(float2(l[1] - l[6], l[2] - l[4]), float2(l[7] - l[0], l[3] - l[5]), part.x),
         lerp(float2(l[3] - l[8], l[10] - l[0]), float2(l[9] - l[2], l[11] - l[1]), part.x),
         part.y);
-    float4 low = min(min(c[0], c[1]), min(c[2], c[3]));
-    float4 high = max(max(c[0], c[1]), max(c[2], c[3]));
     float steep = length(rise);
     // An edge is where all of the range is one step in one direction; noise and corners are not.
     float darkest = min(min(min(l[4], l[5]), min(l[6], l[7])), min(min(l[8], l[9]), min(l[10], l[11])));
@@ -97,6 +120,7 @@ float4 fs(Place place) : SV_Target0
 
     float4 sum = float4(0.0);
     float weights = 0.0;
+    [ForceUnroll]
     for (int i = 0; i < 12; i++)
     {
         float2 away = float2(TAPS[i]) - part;
@@ -121,6 +145,7 @@ float4 fs_sharpen(Place place) : SV_Target0
     float4 sum = float4(0.0);
     float4 low = middle;
     float4 high = middle;
+    [ForceUnroll]
     for (int i = 0; i < 4; i++)
     {
         float4 next = compress(scene.Load(int3(clamp(pixel + NEXT[i], int2(0), last), 0)));
