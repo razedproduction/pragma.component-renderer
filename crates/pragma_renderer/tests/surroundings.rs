@@ -20,21 +20,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod gpu;
 
 use pragma_renderer::core::{
-    Criticality, FrameInput, FrameReport, ImageData, ImageFormat, InitContext, LargeTransform,
-    LinearRgba, MaterialDesc, MaterialId, MeshData, PrepareContext, RenderError, RenderFeature,
-    RenderGraphBuilder, RenderSettings, RenderTarget, Renderer, RendererDescriptor, SceneCommands,
-    SurfaceDesc, SurfaceId, TextureId, Tonemapping, ViewDesc, ViewIndex,
+    AlphaMode, Criticality, FrameInput, FrameReport, ImageData, ImageFormat, InitContext,
+    LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, PrepareContext, RenderError,
+    RenderFeature, RenderGraphBuilder, RenderSettings, RenderTarget, Renderer, RendererDescriptor,
+    SceneCommands, ShaderPackage, SurfaceDesc, SurfaceId, TextureId, Tonemapping, ViewDesc,
+    ViewIndex,
 };
 use pragma_renderer::d3::{
     AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Background, Camera,
-    DirectionalLight, Environment, Exposure, Light, MeshInstance, PbrSettings, PbrTier, Projection,
-    Scene3d, Scene3dCommands, Sky, Surroundings, SurroundingsImage, SurroundingsSettings,
+    DirectionalLight, Environment, Exposure, Light, MaterialShading, MaterialType, MeshInstance,
+    PbrSettings, PbrTier, Projection, Scene3d, Scene3dCommands, Sky, Surroundings,
+    SurroundingsImage, SurroundingsSettings,
 };
 use pragma_renderer::pragma_math::{DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{
     self as rhi, Adapter, Backend, Instance, InstanceDescriptor, NullConfig,
 };
+
+static TOON: ShaderPackage = include!("../../../samples/toon_material/shaders/package.rs");
+/// It has no variant with `SURROUNDINGS`.
+static SOFT: ShaderPackage = include!("../../../samples/soft_materials/shaders/package.rs");
 
 const SIZE: u32 = 200;
 const FOV: f32 = 1.0;
@@ -78,6 +85,8 @@ struct Stage {
     renderer: Renderer,
     surface: SurfaceId,
     pool: ThreadPool,
+    /// For types of one's own.
+    _executor: Executor,
     input: FrameInput,
     draws: bool,
     fails: Arc<AtomicBool>,
@@ -85,12 +94,20 @@ struct Stage {
 
 impl Stage {
     fn new(adapter: &Adapter, workers: usize) -> Self {
+        Self::with(adapter, workers, |_| {})
+    }
+
+    fn with(adapter: &Adapter, workers: usize, change: impl FnOnce(&mut Scene3d)) -> Self {
+        let pool = ThreadPool::new(PoolConfig::default().with_workers(workers)).unwrap();
+        let executor = Executor::new(&pool, AsyncConfig::default()).unwrap();
+        let mut scene = Scene3d::new().with_executor(&executor);
+        change(&mut scene);
         let fails = Arc::new(AtomicBool::new(false));
         let mut renderer = Renderer::new(
             adapter,
             &RendererDescriptor::default(),
             vec![
-                Box::new(Scene3d::new()),
+                Box::new(scene),
                 Box::new(AmbientOcclusion::new()),
                 Box::new(Fails(fails.clone())),
             ],
@@ -106,7 +123,8 @@ impl Stage {
         Self {
             renderer,
             surface,
-            pool: ThreadPool::new(PoolConfig::default().with_workers(workers)).unwrap(),
+            pool,
+            _executor: executor,
             input: FrameInput::fixed(0, 1.0 / 60.0),
             draws: adapter.info().backend != Backend::Null,
             fails,
@@ -825,5 +843,86 @@ fn without_memory() {
             ..SurroundingsSettings::default()
         });
         assert!(stage.renderer.apply_settings(settings).is_err());
+    }
+}
+
+/// Light of the surroundings falls on every kind of material, also on types of one's own that have a shader
+/// for it. Those without get the light of the sky, as if nobody had asked.
+#[test]
+fn every_material_has_surroundings() {
+    let solid = MaterialType::new(&TOON, "toon::solid");
+    let cloth = MaterialType::new(&TOON, "toon::cloth")
+        .with_two_sides()
+        .with_maps();
+    let soft = MaterialType::new(&SOFT, "soft::solid").with_maps();
+    let plain = MaterialDesc::default();
+    let cut = MaterialDesc {
+        alpha: AlphaMode::Mask { cutoff: 0.5 },
+        ..plain
+    };
+    let clear = MaterialDesc {
+        alpha: AlphaMode::Blend,
+        ..plain
+    };
+    for adapter in adapters() {
+        for tier in [PbrTier::Low, PbrTier::Medium] {
+            for (name, kind, desc, takes) in [
+                ("plain", None, plain, true),
+                ("cut", None, cut, true),
+                ("clear", None, clear, true),
+                ("solid", Some(solid), plain, true),
+                ("cut solid", Some(solid), cut, true),
+                ("clear solid", Some(solid), clear, true),
+                ("cloth", Some(cloth), plain, true),
+                ("soft", Some(soft), plain, false),
+            ] {
+                // The kinds differ in the same way in both tiers.
+                if tier == PbrTier::Low && !["plain", "solid", "soft"].contains(&name) {
+                    continue;
+                }
+                let mut of = None;
+                let mut stage = Stage::with(&adapter, 1, |scene| {
+                    of = kind.map(|kind| scene.add_material_type(kind));
+                });
+                stage.set(|settings| {
+                    settings.set(PbrSettings {
+                        tier,
+                        ..PbrSettings::default()
+                    });
+                });
+                let material = stage.ball(desc, FROM);
+                if let Some(of) = of {
+                    let mut shading = MaterialShading::new(of);
+                    shading.parameters[0] = [3.0, 0.06, 0.0, 0.0];
+                    shading.parameters[1] = [1.0; 4];
+                    shading.parameters[2] = [1.0, 1.0, 1.0, 2.0];
+                    stage.apply(|c| c.set_material_shading(material, Some(shading)));
+                }
+                // Three times as bright as the sky.
+                let texture = stage.apply(|c| c.add_texture(image_of(|_| DVec3::splat(300.0), 64)));
+                let sky = Environment {
+                    surroundings: Surroundings::None,
+                    ..even(100.0)
+                };
+                stage.environment(sky);
+                for _ in 0..6 {
+                    let _ = stage.frame();
+                }
+                let before = stage.image();
+                stage.environment(Environment {
+                    surroundings: Surroundings::Image(SurroundingsImage::new(texture)),
+                    ..sky
+                });
+                let after = stage.image();
+                if stage.draws {
+                    let middle = (SIZE * SIZE / 2 + SIZE / 2) as usize;
+                    let more = after[middle].y / before[middle].y;
+                    let expected = if takes { 3.0 } else { 1.0 };
+                    let off = (more / expected - 1.0).abs();
+                    println!("{tier:?} {name}: {more}");
+                    assert!(off < 0.1, "{tier:?} {name}: {more} times as bright");
+                }
+            }
+        }
     }
 }
