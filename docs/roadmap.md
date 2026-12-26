@@ -4269,7 +4269,7 @@ parts; and `Develop`, a feature with automatic exposure, local exposure and bloo
 - `pass_images --size` now holds for the alpha and shadow scenes of M5a too. The default is still 960 by 540, so no expected file changed for it.
 - A frame allocates as often for 8,000 objects as for 600, also while the sun moves; `Develop` has the lists of its passes and no more.
 - `window`: `E` has the sky of an atmosphere with a day of a minute, `B` the eye. All steps done, 6 devices lost, and synchronization validation says nothing.
-- 576 tests passed, 0 failed, 7 ignored, and 28 of the samples. CI_LINE
+- 576 tests passed, 0 failed, 7 ignored, and 28 of the samples. [CI](https://github.com/razedproduction/pragma.component-renderer/actions/runs/52022129862) on `950a169`, all 13 jobs; after it only this text and the temporary trigger changed.
 
 **Times** on lavapipe with four cores, medians in ms. A software renderer: they compare, they do not predict a GPU.
 
@@ -4303,11 +4303,13 @@ With nothing new on, in turns with `eeb0a1c`, 1920 by 1080, two runs each:
 - Three tests of this repository know how many bytes a frame uploads. The scene uniform has 48 more.
 - A compute group ten wide broke the least limits; the pictures with minimum limits found it.
 - The brightest part of the histogram went from bin to bin, half a stop at a time, so exposure moved in steps. It is found within the bin now.
+- The horizon of the sky came from the driver's `acos` and was a part of a pixel off, in every version of Mesa in its own way. CI found it; the angle is a formula of the shader now.
 - Shadow tables in a uniform buffer have to be made before the atlas: with little memory the atlas took the last of it, and the whole scene was lost.
 
 **Gaps.**
 - Whether the cheaper tables help the GTX 650 is for you to measure. The data of the lights themselves is still in a storage buffer; if the three commits help, that is the next candidate.
 - Light scattered more than once is one factor for each height, as in the paper: skies are up to a tenth too dark. Air between the camera and a surface takes the light at the camera, so a mountain in the sun seen from a valley at dusk has too dark air before it.
+- The horizon of the planet itself has no smoothing: seen over a bare edge of the world it has steps of one pixel.
 - All views share the sky of the first active camera. The planet has no shadow in the air between the camera and what it sees.
 - Without `Surroundings::Sky` the ambient light is two colors fitted to the sky; at dusk they miss the bright side.
 - What is drawn after `Develop` is neither measured nor glows. The weights with which samples of an edge are resolved, and `Upscale`, take the middle of the range of an automatic exposure and not its value.
