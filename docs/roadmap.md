@@ -2857,6 +2857,178 @@ GTX 650, Windows, 1920 by 1080; run and reported by the coordinator. **Pictures*
 **The slowest `render()` with a change is 12 to 19 ms**, where 3.7 ms is normal: more than the record above expected, see its correction. **Memory:** 2,000 replacements stay at 87 MB, so the driver's own cache does not grow without end.
 **Synchronization validation:** no message. **Tests:** 353 passed, 1 failed: `no_light_is_missing_where_it_shines`, an error of M3b that one random case found; it is fixed after M3g. The 5 tests with `slangc` passed; samples 23 passed.
 
+### M3h — Quality against speed
+
+Eighth part of M3: tiers of the shading, several samples for each pixel, and a scene with fewer pixels than the picture. All of it is off by default. TAA, TSR, FXAA, shadows,
+transparent and alpha-tested materials, color temperature, the color chart and the light reference are not in it.
+
+- [x] The design with the rejected alternatives, committed before the code (DECISIONS #128 to #132; #133 to #135 for what building it showed)
+- [x] `PbrTier::Low` beside `Medium`, for each view with a renderer default, with harmonics of the sky as ambient light; `Medium` is the picture of before (#128, #135)
+- [x] A switch stops no frame and leaves nothing out; pipelines only for what is drawn; `prepare` for loading screens (#129)
+- [x] Multisampling 4x for the 3D passes; edges against lamps are smooth after the tone curve; depth, ids, lighting inputs, fog and HDR stay right (#130, #133, #134)
+- [ ] 2x: `pragma_rhi` has no two samples. `Msaa2` becomes off and says so
+- [x] The scene at 0.5 to 1 of the size, fixed or changing with every frame; an upscaler along edges with sharpening; UI, 2D, lines and outlines keep all pixels; picks stay right (#131)
+- [x] Dynamic resolution from CPU time and present interval, with hysteresis and limits, fed from outside and recorded (#132). Tested with made-up times; not yet on a GPU that is late
+- [x] Material types, maps, levels of detail, run-time types, scene geometry and lighting inputs in every mode
+- [x] Switching, resize, lost device, replay, 1, 2 and 4 workers, least limits, allocations; synchronization validation on lavapipe
+- [x] With default settings the pictures and picks of M3g, byte for byte, on lavapipe, in the same time
+- [x] Migration notes, guide for extensions, architecture
+- [x] The CI workflow has run on this change
+- [ ] Acceptance on the GTX 650 under Windows: pictures, times, how the modes look, validation
+
+#### M3h implementation review — 2026-12-26
+
+Range `e0b8dcf..` the commit with this record, on `codex/renderer-m3h-quality-tiers`. The review of the whole change was the author's own.
+
+| Step | Commit | Decision |
+|---|---|---|
+| A light that was missing (M3b), records of M3e to M3g | `6633fa3`, `bc05e9c` | #127 |
+| Design | `bd8ca9e`, `3baa414` | #128 to #133 |
+| Tiers, samples, internal resolution | `3d5f6ae` | #128 to #133 |
+| Upscaler, tests | `46e00aa` | #131, #134 |
+| Pictures, extensions, measuring, two errors | `aa32940`, `2009396`, `0443322`, `83295b9` | #135 |
+
+**API impact.** `CHANGELOG.md` has the notes. In short: `Camera` has `tier`, `anti_aliasing` and `resolution`, `TextureDesc` has `samples`; shader packages of extensions are built again; `SCENE_DATA_VERSION` is 3, so stored SPIR-V of material types is
+compiled again; recordings have version 2 and those of version 1 can be read. The consumers were not built against this branch.
+
+**Against M3g**, lavapipe (LLVM 20.1.2): the 196 pictures of `pass_images` and its picks, the 189 files of `views_pick` and the 7 pictures of the gallery are equal byte for byte. A frame allocates as often as before: 32 times for the gallery's plain scene, 77 for the 3D test scene.
+
+CPU `render()` on Null, in turns, 69 runs of each, medians in ms:
+
+| | M3g | M3h |
+|---|---:|---:|
+| `still` | 0.700 | 0.700 |
+| `batches` | 0.702 | 0.702 |
+| `materials` | 0.692 | 0.697 |
+| `textures` | 0.854 | 0.855 |
+| `statues` | 0.862 | 0.856 |
+| `maps` | 0.958 | 0.950 |
+| `lamps` | 0.850 | 0.855 |
+| `panels` | 0.822 | 0.816 |
+| `crowd` | 1.275 | 1.260 |
+
+`GPU passes` on lavapipe, in turns, 1280 by 720, medians in ms: `still` 27.4 and 27.7 (17 runs), then 29.1 and 27.9 (6 runs); `panels` 87.6 and 87.3 (6); `lamps` 65.2 and 64.8 (4); `relief` 124.4 and 123.4 (4). The first 4 runs of `still` gave 28.5 and 31.8; the longer
+series did not confirm that. The runs differ by up to 20%, so a cost below a few percent cannot be excluded: each pixel has one more condition on a uniform.
+
+**What the modes cost.** `GPU passes` on lavapipe, 1920 by 1080, medians of 3 runs, ms:
+
+| | `lamps` | `relief` |
+|---|---:|---:|
+| Default | 84.8 | 215.5 |
+| `Low` | 83.1 | 201.6 |
+| 4 samples | 198.6 | 379.4 |
+| `Low`, 4 samples | 186.1 | 363.6 |
+| Scale 0.75 | 124.8 | 196.8 |
+| Scale 0.5 | 114.4 | 143.3 |
+| `Low`, scale 0.5 | 113.8 | 138.5 |
+| 4 samples, scale 0.5 | 162.6 | 213.0 |
+
+**These say little about a GPU.** lavapipe pays for a full-screen pass over half floats like for a simple lit surface: of the 114 ms of `lamps` at half the resolution the upscaler takes about 20 more than the plain filter (94 against 73 ms), and the sharpening 20 more again. So a smaller scene only wins here
+where pixels are expensive, and `Low` wins 2 to 6%. A GPU has units for the samples, and rates of its own for all of it: the commands below measure that, and only then can presets be chosen.
+
+CPU: with a picture of 32 by 18 pixels a mode adds about 0.02 ms to `render()`. At 1280 by 720 Null takes 1.2 ms more with four samples, because it copies the texels of a resolve on the CPU; no real device does.
+
+**Start-up and pipelines.** What a renderer registers and creates at the start has not changed. All three other modes for every kind of mesh are 112 pipelines, ready after 209 ms on lavapipe and 20 ms on Null, on two threads; the longest frame meanwhile took 6.3 ms on lavapipe. A scene that
+does not `prepare` makes only those of the meshes that it shows. A material type has up to 8 shader variants instead of 4, and only if it brings those for `Low`.
+
+**How it looks.** `pass_images --only quality` draws the teapots and Suzannes in 7 modes by day with outlines and picks, among lamps, and with maps: 21 scenes. Looked at in 1920 by 1080: with four samples the lamp and the highlights in front of dark metal have smooth edges, without a white rim; at half
+the resolution there are no rings, and thin bright lines break into steps. **`Low` is no exact copy of `Medium`: rough metal by day is visibly brighter**, because `Low` mirrors the horizon and `Medium` has no light from there. By night they look alike. The upscaler is nearer to the native picture than the filter:
+the mean difference at half the resolution is 0.24 instead of 0.35 steps of 255 in the test's scene.
+
+**Tests.** `quality.rs` in the facade: 18 on lavapipe and on Null, 20 s. In the samples: all extensions in every mode and at half the resolution, and allocations with a run-time type in another mode. In the 3D crate: allocations of the modes with a new scale in every frame do not depend on the size of the scene (262 a frame, for its passes).
+The 21 scenes are equal byte for byte with a depth prepass, without one, and with the least limits on one worker.
+
+**Errors that these found, all in this part:** a view with a prepass, four samples and maps failed the frame (found by `frame_budget`; `a_depth_prepass_changes_no_mode` holds it); a type that came at run time had its program copied in every frame, two allocations (found by the samples' test); a lamp against a background
+that is shown as given had white edges (#134); two passes with one name in views with lighting inputs and four samples; no scaling when the limit of a dynamic scale is 1. **Of M3b:** in a large orthographic view a small light at its border could be missing from its cluster, because clip space rounds with the size of the view. A random case on the GTX 650 found it; it is a fixed test now, and 2,774 more seeds found none.
+
+**Taken out, one at a time**, each made a test fail: the weight of the samples, the depth with one sample, the viewport of a part, scaled ids, scaled depth, the prepass with maps, the late draw of what cannot have four samples.
+
+**Validation and checks.** The workspace tests: 393 passed, 0 failed, 7 ignored, of which the ones for `slangc` ran in their own job; the samples' tests: 28 passed. Synchronization validation has no message for everything that CI runs with it, `quality.rs` and the 21 new scenes among it, nor here for the samples'
+`extensions` and for `relief` in `Low` with four samples at half the resolution. Format, Clippy, documentation, each feature alone, Rust 1.88, Windows, the audit, `cargo deny`, SPIR-V compiled again to the same bytes and accepted by `spirv-val`, `render_sim`: all in CI,
+[run 51874604100](https://github.com/razedproduction/pragma.component-renderer/actions/runs/51874604100) on `cc2d5a1`; after it only this record and the trigger of the workflow changed. Its longest job takes 9:39 minutes instead of 7:53, for the new scenes under validation.
+
+**Gaps.**
+- No real GPU in the container: what each mode costs, and whether NVIDIA's compiler holds up a frame, is not known.
+- `pragma_rhi` 2.0.0 does not let a shader read samples on a device (#133), so depth has a pass of its own over the geometry when lines, outlines or lighting inputs read it, and an id at an edge is that of one sample that Vulkan does not name. **Smallest additions:** `multisampled: true` for sampled 2D textures in the native backend and its shader check;
+  `sample_count: 2`; a query for the sample counts of a format.
+- Scene geometry that does not say `MULTISAMPLED` has no smooth edges; `samples/sdf_geometry` is one.
+- Colors that are shown as given and more than about 100 times brighter than white lose precision at their edges with four samples.
+- When something is needed for the first time in a mode, as the first skinned mesh, a view can fall back to a nearer mode for some frames. `prepare` avoids that, but knows no maps until something with maps is drawn.
+- Compute passes in `BuildStage::Lighting` have to read the used part of a target from the view themselves.
+- The controller of the dynamic resolution was tested with made-up times only, and no example feeds it from a window.
+- The segmentation fault that M3g reports for the samples' test in CI did not come again.
+
+**Questions for the owner.** The conservative answer was taken for each.
+- #19 wants height-correlated visibility and the roadmap harmonics for `Medium`, but default pictures had to stay as they are. Should `Medium` get both? Proposal: yes, in one step together with environments from images (M5), when its pictures change anyway.
+- Should `Medium` know the color of the horizon now? It would bring `Low` and `Medium` closer together, and metal by day would look less black. Proposal: yes, as a small change of its own with new pictures.
+- Should `Msaa2` stay in the enum though it is off today? Proposal: yes, saved settings then need no change once the RHI has it.
+- Should the three additions to `pragma_rhi` be made? Proposal: yes; the first is worth the most.
+- Which modes should `Low` to `Ultra` of #34 stand for? Proposal: decide after the times of the GTX 650. If the upscaler costs too much there, `UpscaleSettings::sharpness` 0 leaves out a pass, and without the feature the filter does it.
+
+#### M3h acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. Apart from the builds, about five to eight minutes; that is an estimate. The commands were not run on Windows. Close other programs that draw.
+
+```powershell
+git fetch origin codex/renderer-m3g-runtime-materials codex/renderer-m3h-quality-tiers
+$env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+$steps = [ordered]@{ base = "e0b8dcfada23baaa2776beba415cd0ec6f4964e7"; end = "origin/codex/renderer-m3h-quality-tiers" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\m3h\bin.$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\m3h\bin.$s
+}
+```
+
+```powershell
+# 1. Pictures against M3g at 1920 by 1080, teapots and Suzannes: must say "0 differ" and 0 picks.
+#    The new pictures quality_*.rgba8 in target\m3h\end are the modes, to look at.
+foreach ($s in "base", "end") { & target\m3h\bin.$s\pass_images.exe --adapter any --size 1920x1080 --out target/m3h/$s | Out-Null }
+$root = (Resolve-Path target\m3h\base).Path; $other = (Resolve-Path target\m3h\end).Path
+$files = @(Get-ChildItem -File $root | Where-Object { $_.Extension -in ".rgba8", ".rgba16f" })
+$bad = @($files | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $_.FullName.Replace($root, $other)).Hash })
+"$($files.Count) pictures, $($bad.Count) differ"; $bad.Name
+$new = Get-Content target\m3h\end\picks.txt
+"picks that differ: $(@(Get-Content target\m3h\base\picks.txt | Where-Object { $_ -notin $new }).Count)"
+```
+
+```powershell
+# 2. Times in turns with default settings: must be equal within the spread.
+foreach ($run in 1, 2, 3) { foreach ($scene in "still", "crowd", "lamps", "statues") { foreach ($s in "base", "end") {
+  $out = & target\m3h\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene
+  $out | Select-String "CPU render", "GPU passes" | ForEach-Object { "$s $run $($_.Line)" } | Tee-Object -Append target\m3h\times.txt
+} } }
+```
+
+```powershell
+# 3. What each mode costs.
+$modes = [ordered]@{
+  "default" = @(); "low" = @("--tier", "low"); "msaa4" = @("--samples", "4"); "low msaa4" = @("--tier", "low", "--samples", "4")
+  "0.75" = @("--scale", "0.75"); "0.5" = @("--scale", "0.5"); "0.5 edges" = @("--scale", "0.5", "--upscaler", "edges"); "0.5 filter" = @("--scale", "0.5", "--upscaler", "filter")
+  "low 0.5" = @("--tier", "low", "--scale", "0.5"); "msaa4 0.5" = @("--samples", "4", "--scale", "0.5")
+}
+foreach ($run in 1, 2) { foreach ($scene in "relief", "lamps", "statues") { foreach ($m in $modes.Keys) {
+  $a = $modes[$m]
+  $out = & target\m3h\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene $scene @a
+  $out | Select-String "CPU render", "GPU passes" | ForEach-Object { "$run $m | $($_.Line)" } | Tee-Object -Append target\m3h\modes.txt
+} } }
+```
+
+```powershell
+# 4. Start-up, how long the other modes take to be ready, and the longest frame meanwhile. The second run has the driver's cache.
+foreach ($run in 1, 2) { & target\m3h\bin.end\frame_budget.exe --adapter any --scene pipelines | Tee-Object -Append target\m3h\pipelines.txt }
+```
+
+```powershell
+# 5. With the Vulkan SDK's layer: both must end with "no message". Then the samples on the GPU.
+python tools/validated.py -- target\m3h\bin.end\pass_images.exe --adapter any --only quality --size 1920x1080 --out target/m3h/validated
+$env:PRAGMA_RENDERER_GPU = "required"
+python tools/validated.py -- cargo test --release -p pragma_renderer --all-features --test quality -- --nocapture --test-threads 1
+cargo test --release --manifest-path samples/Cargo.toml -p gallery --test extensions
+Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
+
 ## M4 — 2D (0.4.0)
 
 - [ ] Sprites (persistent and immediate), atlases, blend modes
