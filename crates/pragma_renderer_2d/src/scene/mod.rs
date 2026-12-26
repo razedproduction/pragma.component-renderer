@@ -224,7 +224,8 @@ struct CameraView {
 /// // Nothing else is needed for a 2D program.
 /// let features: Vec<Box<dyn pragma_renderer_core::RenderFeature>> = vec![Box::new(Scene2d::new()?)];
 /// let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), features)?;
-/// let surface = renderer.add_offscreen_surface(&SurfaceDesc::default())?;
+/// let size = SurfaceDesc { width: 640, height: 360, ..SurfaceDesc::default() };
+/// let surface = renderer.add_offscreen_surface(&size)?;
 ///
 /// let mut commands = renderer.commands();
 /// commands.spawn_camera_2d(Camera2d::new(RenderTarget::Surface(surface)));
