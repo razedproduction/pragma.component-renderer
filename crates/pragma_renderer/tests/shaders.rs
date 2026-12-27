@@ -37,7 +37,9 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
     // The surroundings have two, what makes them and their background (#172), and ambient occlusion one (#174).
     // The air of a planet has two, its tables and its background (#177); what follows the light of a picture has
     // one (#180), beside the upscaler's (#131).
-    assert_eq!(variants.len(), 29, "{variants:?}");
+    // Where everything was in the frame before has one (#184), as have the gathering of frames (#185), ids that do
+    // not shake (#186), smooth edges in one picture (#187), and a window that is copied (#189).
+    assert_eq!(variants.len(), 34, "{variants:?}");
     // What draws the scene has one with `discard`, for objects between two levels of detail (#95). The
     // lit shader has both again with lighting inputs, for scenes that ask for them (#98), and there is a
     // second one for materials with maps (#116). Both
@@ -55,6 +57,8 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
             | "pragma::shapes" => 3,
             // As it is, and with what was found for the view (#180).
             "pragma::output" => 2,
+            // For opaque surfaces, and for those with an alpha.
+            "pragma::motion" | "pragma::object_ids" => 2,
             _ => 1,
         };
         assert_eq!(*count, expected, "{variants:?}");

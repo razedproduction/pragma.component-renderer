@@ -6,6 +6,15 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Smooth and calm edges** (decisions #184 to #187): the feature `post::Smooth`, listed after `Upscale`. A program that sets none of this and of the next two keeps its pictures and picks byte for byte.
+  - `AntiAliasing::Temporal` gathers the frames of a camera, also from a scene with a smaller resolution, and follows what moves and what joints move. `Camera::cuts` begins anew. `TemporalSettings` says how calm and how quick.
+  - `AntiAliasing::Fxaa` smooths the edges of one picture, for less. Both are a setting for all cameras or `Camera::anti_aliasing` for one.
+  - Picks, outlines and object ids do not shake.
+- **Shadows of glass** (decision #188): `MaterialDesc::pattern_shadow` for `AlphaMode::Blend`, off by default: as dense as the surface is opaque.
+- **Screenshots** of windows and offscreen surfaces with tone curve and UI (decision #189): `Renderer::screenshot`, `poll_screenshot`, `Screenshot`. No frame waits.
+- For extensions: the slots `SceneMotion`, with `SCENE_MOTION_FORMAT`, and `LastExposure`; `BuildStage::{AfterScene, ObjectIds}`; `RenderFeature::smooths`; `PrepareContext::{last_view, keep_frame_poses, last_frame_pose, frame_poses_moved}`;
+  `ViewDesc::{with_anti_aliasing, anti_aliasing, is_temporal, jitter, clip_from_relative}`; in shaders `view.texture_bias`. [How](docs/extensions.md#quality-samples-and-resolution).
+- `window` has the ways to smooth edges with `M` and saves a picture with `V`; `frame_budget` measures with `--smooth fxaa|temporal` and prints each pass with `--passes`. [Numbers](docs/roadmap.md#m5d--steady-pictures).
 - **The sky of an atmosphere** (decisions #177 to #179). A program that sets none of this and of the next keeps its pictures and picks byte for byte and its GPU times.
   - `Environment::atmosphere` with an `Atmosphere`: the sky, the color of the sun by its height and the haze of what is far away, from what the air is made of. The directional light is then the sun above the air, `Atmosphere::SUN`;
     `Atmosphere::sunlight` says what arrives. `aerial_perspective` is how much air is between the camera and what it sees.
@@ -94,6 +103,13 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- **Automatic exposure, local exposure and bloom take less time, and a program that uses none of them starts sooner** (decision #183). Pictures with them differ by at most one step of 8 bits.
+- **Smooth edges, for those who do not use them yet.** To move:
+  - `MaterialDesc` has the field `pattern_shadow`; end literals with `..Default::default()`.
+  - Modules of the renderer have changed: build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are.
+  - A material type that reads textures of its own passes `view.texture_bias` to `SampleBias`, or is a little softer in views with a smaller scene that are smoothed over time.
+  - `pragma.engine`: put `Smooth` after `Upscale` in the list, and count `Camera::cuts` up when a camera is moved to another place at once.
+  - `pragma.component-editor`: screenshots by `Renderer::screenshot`; a fixed picture for thumbnails takes some 16 frames with `Temporal`, or one with four samples.
 - **Reading the shadows of lamps takes less time** (decision #176). Pictures with them differ in single texels by rounding. Shadows need a device with 4 uniform buffers for a shader stage, 10 bindings in a group and uniform bindings of
   8,464 bytes, surroundings one with 5 and 14; on others they are off with a warning.
 - **The sky and the eye, for those who do not use them yet.** To move:
