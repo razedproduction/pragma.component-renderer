@@ -4779,7 +4779,6 @@ With `Temporal`, two runs: 121.6 and 111.4 without a night, 137.0 and 124.9 with
 `quality_scene` the renderer goes before its executor. Nothing destroyed while in use and no missing wait was found. That does not prove there is none.
 
 **Gaps.**
-- What it costs on the GTX 650 is not known. The first to go would be the image of the whole sky for the surroundings.
 - Under `Temporal` stars that are very bright in the picture lose light: the one of the test, of magnitude 0 in a picture 128 pixels wide, has 0.92 at an exposure of 8, 0.78 at 32 and 0.45 at 256. While the camera moves, their light goes to and fro by up to 16 %. What stands still behind the scene, as the edge of the horizon, is taken to turn with the stars; that is seen, if at all, only when time runs fast.
 - The Moon has no map: a disc without its seas. A very thin crescent of a few pixels has steps at its edge and is up to a quarter too bright.
 - Stars and a moon are not in what surfaces mirror as points, only their light; and in a scene without air the surroundings know nothing of the night.
@@ -4793,6 +4792,23 @@ With `Temporal`, two runs: 121.6 and 111.4 without a night, 137.0 and 124.9 with
 3. *Is moonlight to be bluish, as in films and for the eye?* Proposal: not now; as a setting of `Develop` later. Until then `Moon::color` does it for who wants it.
 4. *A map for the face of the Moon?* Proposal: later, as a texture that a program gives, like the Milky Way.
 5. *Is the time of the night in the window right, nine hours in a minute?* Proposal: yes.
+
+#### Results on the GTX 650 — 2026-12-27
+
+At `555db9b`, reported by the coordinator, who accepted this part ([PR 33](https://github.com/razedproduction/pragma.component-renderer/pull/33)).
+
+- 633 tests and 24 of the samples passed, 0 failed, 7 ignored. The window twice: all steps, 9 devices lost on purpose, 8 pictures. Synchronization validation says nothing for the window, `night_*` and the tests `night` and `temporal`. No device was lost that was not to be.
+- Against M5d 700 files of pictures, 95 of the UI and 189 of views are equal, with all picks; `still`, `lamps`, `relief`, `court` and `sprites10k` cost the same.
+- `moonlight`, medians in ms at 1920 by 1080:
+
+| | without a night | a night that stands still | the sky moves in each frame |
+|---|---|---|---|
+| all GPU passes | 3.38 | 3.95: 0.58 more, **goal of 1 met** | 4.59: 0.64 more, **goal of 0.5 missed** |
+| with `Temporal` | 8.77 | 9.38 | 9.99 |
+| CPU `render()` | 0.20 | 0.22 | 0.71 |
+| memory on the device, MiB | 41.7 | 52.3 | 52.3 |
+
+`3d surroundings` alone took 0.648. M5e begins with that (DECISIONS #197).
 
 #### M5d2 acceptance on the GTX 650: commands
 
