@@ -88,6 +88,10 @@
 //! `--smooth fxaa|temporal` smooths the edges in one picture or over time; over time it also brings a smaller scene
 //! to full size.
 //!
+//! `--quality low|medium|high|ultra` sets all of it as `examples/window` does: tier, samples, scale, maps for
+//! shadows, ambient occlusion and mirrors. Options after it change single ones. What it takes of the GPU's memory is
+//! in the line `GPU memory`.
+//!
 //! `--scene NAME` measures only that one, `--scene pipelines` only the pipelines. `--workers N` sets
 //! the threads of the pool. `--no-culling` draws everything in every view, `--every-size` what is
 //! smaller than a pixel too. The scenes for culling and at night take `--objects N` for another number
@@ -114,6 +118,8 @@ mod models;
 mod parade;
 #[path = "support/pipelines.rs"]
 mod pipelines;
+#[path = "support/quality.rs"]
+mod quality;
 #[path = "support/relief.rs"]
 mod relief;
 #[path = "support/sprites.rs"]
@@ -150,6 +156,7 @@ use pragma_renderer::pragma_math::{DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::Adapter;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
+use quality::Quality;
 use worlds::WORLDS;
 
 type Res<T> = Result<T, Box<dyn Error>>;
@@ -190,6 +197,8 @@ struct Setup {
     tier: PbrTier,
     samples: AntiAliasing,
     resolution: RenderResolution,
+    /// Sizes of maps, if not the default ones.
+    quality: Option<Quality>,
     /// How much `Upscale` sharpens; without it the renderer filters.
     upscaler: Option<f32>,
     /// Makes the pipelines of modes other than the default one.
@@ -240,6 +249,10 @@ impl Setup {
         let mut settings = self.settings.settings();
         let mode = QualityMode::new(self.tier, self.samples);
         let native = self.resolution == RenderResolution::Native;
+        if let Some(quality) = self.quality {
+            settings.set(quality.shadows());
+            settings.set(quality.surroundings());
+        }
         let mut features: Vec<Box<dyn RenderFeature>> = Vec::new();
         let mut scene = Scene3d::new();
         if self.occlusion != AmbientOcclusionQuality::Off {
@@ -673,6 +686,7 @@ fn run() -> Res<()> {
     let (mut maps, mut tangents) = (relief::Maps::All, false);
     let (mut tier, mut samples) = (PbrTier::Medium, AntiAliasing::Off);
     let mut resolution = RenderResolution::Native;
+    let mut quality = None;
     let mut upscaler = Some(UpscaleSettings::default().sharpness);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -739,6 +753,13 @@ fn run() -> Res<()> {
                     Some("agx") => Tonemapping::AgX,
                     _ => return Err("--tonemap needs none, reinhard, aces or agx".into()),
                 };
+            }
+            "--quality" => {
+                let one = args.next().and_then(|name| Quality::named(&name));
+                let one = one.ok_or("--quality needs low, medium, high or ultra")?;
+                (tier, samples) = (one.tier(), one.samples());
+                (resolution, occlusion) = (one.resolution(), one.occlusion());
+                quality = Some(one);
             }
             "--tier" => {
                 tier = match args.next().as_deref() {
@@ -823,6 +844,7 @@ fn run() -> Res<()> {
         tier,
         samples,
         resolution,
+        quality,
         upscaler,
         executor: Executor::new(&background, AsyncConfig::default())?,
     };

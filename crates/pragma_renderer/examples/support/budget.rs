@@ -132,6 +132,8 @@ pub struct Budget {
     interval: Series,
     last: Option<Instant>,
     counters: Option<pragma_renderer::core::FrameCounters>,
+    /// Of buffers and textures, after the first half.
+    memory: Option<u64>,
     /// What the views are to be drawn in.
     pub mode: QualityMode,
 }
@@ -176,6 +178,7 @@ impl Budget {
             interval: Series::default(),
             last: None,
             counters: None,
+            memory: None,
             mode: QualityMode::default(),
         };
         Ok((budget, renderer))
@@ -238,6 +241,9 @@ impl Budget {
         self.last = (!alone).then_some(end);
         self.frames += 1;
         self.counters = Some(report.counters);
+        if self.frames == WARMUP + self.half {
+            self.memory = renderer.device().memory_report().map(|m| m.allocated);
+        }
         Ok(report)
     }
 
@@ -359,6 +365,9 @@ impl Budget {
                     s.instances
                 );
             }
+        }
+        if let Some(bytes) = self.memory {
+            println!("{name:12} GPU memory: {:.1} MiB", bytes as f64 / 1048576.0);
         }
         self.cpu.line(name, "CPU render()");
         let [culling, lights, sprites, shadows] = &mut self.scopes;

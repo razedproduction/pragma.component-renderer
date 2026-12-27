@@ -42,6 +42,8 @@ mod kinds;
 mod lit;
 #[path = "support/models/mod.rs"]
 mod models;
+#[path = "support/quality.rs"]
+mod quality;
 #[path = "support/reference.rs"]
 mod reference;
 #[path = "support/sprites.rs"]
@@ -62,8 +64,8 @@ use pragma_renderer::core::{
     AlphaMode, AntiAliasing, AutoExposure, Criticality, DeviceRequirements, ImageData, ImageFormat,
     InitContext, LargeTransform, LinearRgba, MaterialDesc, MeshData, MeshLod, PrepareContext,
     RenderError, RenderFeature, RenderGraphBuilder, RenderResolution, RenderTarget, RenderWarning,
-    Renderer, RendererDescriptor, SceneCommands, SpatialFrame, SurfaceDesc, Tonemapping, ViewDesc,
-    ViewIndex,
+    Renderer, RendererDescriptor, SceneCommands, Screenshot, SpatialFrame, SurfaceDesc, SurfaceId,
+    Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d2::{
     PixelFit, Scene2d, UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc,
@@ -90,6 +92,7 @@ use pragma_renderer::pragma_rhi::{
     TextureSampleType, TextureUsages, TextureViewDescriptor, TextureViewDimension,
     VertexBufferLayout, VertexState, VertexStepMode,
 };
+use quality::Quality;
 use reference::Place;
 
 type Res<T> = Result<T, Box<dyn Error>>;
@@ -2112,6 +2115,44 @@ fn steady_scene(adapter: &Adapter, pool: &ThreadPool, out: &Output<'_>, one: &St
         }
     }
     renderer.apply(commands)?;
+    let mode = QualityMode::new(one.tier, one.mode);
+    let picture = steady_picture(
+        &mut renderer,
+        pool,
+        surface,
+        (mode, one.scale >= 1.0),
+        |c, frame| {
+            let t = f64::from(frame) / 60.0;
+            camera.cuts = 1;
+            if one.moves {
+                camera.position = DVec3::new(0.4 - t * 1.5, 3.4, 9.5);
+                if let [suzanne, teapot] = movers[..] {
+                    let at = [-3.0 + t * 8.0, 1.2, 3.2];
+                    c.set_mesh_transform(suzanne, place(at, 0.4, 0.8));
+                    let at = [3.4, 1.0, 3.4];
+                    c.set_mesh_transform(teapot, place(at, t as f32 * 5.0, 0.5));
+                }
+            }
+            c.update_camera(id, camera);
+        },
+    )
+    .map_err(|err| format!("{name}: {err}"))?;
+    out.save(name, size, "rgba8", &picture.pixels)
+}
+
+/// Waits for a mode, also for whether the scene has all pixels of the view. Then 24 frames, each after `change`,
+/// and a screenshot of the last one.
+fn steady_picture(
+    renderer: &mut Renderer,
+    pool: &ThreadPool,
+    surface: SurfaceId,
+    (mode, native): (QualityMode, bool),
+    mut change: impl FnMut(&mut SceneCommands, u32),
+) -> Res<Screenshot> {
+    let size = renderer
+        .surface_configuration(surface)
+        .map(|of| (of.width, of.height))
+        .ok_or("no surface")?;
     let mut input = FrameInput::fixed(0, 1.0 / 60.0);
     let start = std::time::Instant::now();
     // The time stands still until everything is there.
@@ -2119,39 +2160,27 @@ fn steady_scene(adapter: &Adapter, pool: &ThreadPool, out: &Output<'_>, one: &St
         let report = renderer.render(pool, &input)?;
         let reduced = |w: &RenderWarning| matches!(w, RenderWarning::LimitsReduced { .. });
         if !report.warnings.iter().all(reduced) || !report.quarantined.is_empty() {
-            return Err(format!("{name}: {:?} {:?}", report.warnings, report.quarantined).into());
+            return Err(format!("{:?} {:?}", report.warnings, report.quarantined).into());
         }
         let settled = renderer
             .frame_data::<QualityStates>()
             .is_some_and(|states| {
                 states.modes().iter().all(|state| state.waiting == 0)
                     && states.cameras().all(|(_, drawn)| {
-                        drawn.mode == QualityMode::new(one.tier, one.mode)
-                            && (drawn.scene_size == size) == (one.scale >= 1.0)
+                        drawn.mode == mode && (drawn.scene_size == size) == native
                     })
             });
         if settled {
             break;
         }
         if start.elapsed().as_secs() > 60 {
-            return Err(format!("{name}: the mode never came").into());
+            return Err("the mode never came".into());
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    camera.cuts += 1;
     for frame in 0..24u32 {
         let mut commands = renderer.commands();
-        let t = f64::from(frame) / 60.0;
-        if one.moves {
-            camera.position = DVec3::new(0.4 - t * 1.5, 3.4, 9.5);
-            if let [suzanne, teapot] = movers[..] {
-                let at = [-3.0 + t * 8.0, 1.2, 3.2];
-                commands.set_mesh_transform(suzanne, place(at, 0.4, 0.8));
-                let at = [3.4, 1.0, 3.4];
-                commands.set_mesh_transform(teapot, place(at, t as f32 * 5.0, 0.5));
-            }
-        }
-        commands.update_camera(id, camera);
+        change(&mut commands, frame);
         renderer.apply(commands)?;
         if frame == 23 {
             renderer.screenshot(surface)?;
@@ -2160,13 +2189,116 @@ fn steady_scene(adapter: &Adapter, pool: &ThreadPool, out: &Output<'_>, one: &St
         input = input.next(1.0 / 60.0);
     }
     renderer.wait_idle()?;
-    let picture = renderer.poll_screenshot().ok_or("no screenshot")??;
-    out.save(
-        name,
-        (picture.width, picture.height),
-        "rgba8",
-        &picture.pixels,
-    )
+    Ok(renderer.poll_screenshot().ok_or("no screenshot")??)
+}
+
+/// The four qualities of `examples/window`: the [`famous`] models with a teapot of chrome and a row of posts
+/// that goes 180 m away, in the light of a low sun and of lamps.
+fn quality_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    for (day, light) in [(true, "sun"), (false, "lamps")] {
+        for quality in Quality::ALL {
+            let name = format!("quality_{light}_{}", quality.name());
+            let named = |part: Option<&str>| part.is_some_and(|part| name.contains(part));
+            // What an atlas of 8192 texels needs is not in the least limits.
+            let fits = out.limits.is_none_or(|l| quality.within(&l) == quality);
+            if (out.only.is_some() && !named(out.only)) || named(out.skip) || !fits {
+                continue;
+            }
+            quality_scene(adapter, pool, out, quality, day)
+                .and_then(|(size, pixels)| out.save(&name, size, "rgba8", &pixels))
+                .map_err(|err| format!("{name}: {err}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn quality_scene(
+    adapter: &Adapter,
+    pool: &ThreadPool,
+    out: &Output<'_>,
+    quality: Quality,
+    day: bool,
+) -> Res<((u32, u32), Vec<u8>)> {
+    let executor = Executor::new(pool, AsyncConfig::default())?;
+    let desc = RendererDescriptor {
+        required_limits: out.limits,
+        ..RendererDescriptor::default()
+    };
+    let scene = Scene3d::new()
+        .with_executor(&executor)
+        .with_lighting_inputs();
+    let features: Vec<Box<dyn RenderFeature>> = vec![
+        Box::new(scene),
+        Box::new(AmbientOcclusion::new()),
+        Box::new(Upscale::new()),
+        Box::new(Develop::new()),
+        Box::new(Smooth::new()),
+    ];
+    let mut renderer = Renderer::new(adapter, &desc, features)?;
+    let mut settings = out.gpu.settings();
+    quality.apply(&mut settings, true);
+    renderer.apply_settings(settings)?;
+    let surface = renderer.add_offscreen_surface(&SurfaceDesc {
+        width: out.size.0,
+        height: out.size.1,
+        ..SurfaceDesc::default()
+    })?;
+    let mut commands = renderer.commands();
+    let c = &mut commands;
+    famous(c)?;
+    let teapot = c.add_mesh(models::teapot(12)?);
+    let post = c.add_mesh(MeshData::cuboid(Vec3::new(0.5, 6.0, 0.5))?);
+    let chrome = c.add_material(MaterialDesc {
+        base_color: LinearRgba::rgb(0.75, 0.77, 0.8),
+        metallic: 1.0,
+        roughness: 0.03,
+        ..MaterialDesc::default()
+    });
+    let wood = c.add_material(MaterialDesc {
+        base_color: LinearRgba::rgb(0.4, 0.27, 0.16),
+        ..MaterialDesc::default()
+    });
+    let mut put = |mesh, material, at: [f64; 3]| {
+        let at = LargeTransform::from_translation(DVec3::from_array(at));
+        let _ = c.spawn_mesh(MeshInstance::new(mesh, material, at));
+    };
+    put(teapot, chrome, [6.6, 0.0, 0.4]);
+    for i in 0..18 {
+        put(post, wood, [-9.0, 3.0, -10.0 * f64::from(i)]);
+    }
+    if day {
+        c.set_environment(Environment {
+            atmosphere: Some(Atmosphere::default()),
+            surroundings: Surroundings::Sky,
+            ground: Some(LinearRgba::rgb(0.16, 0.15, 0.1)),
+            ..Environment::default()
+        });
+        let _ = c.spawn_light(Light::Directional(DirectionalLight {
+            direction: Vec3::new(0.8, -0.35, -0.45),
+            illuminance: Atmosphere::SUN,
+            shadows: true,
+            ..DirectionalLight::default()
+        }));
+    } else {
+        lit_night(c, Some(1.0))?;
+    }
+    let mut camera = Camera {
+        exposure: Exposure::Auto(AutoExposure::default()),
+        tonemapping: Tonemapping::AgX,
+        tier: Some(quality.tier()),
+        anti_aliasing: Some(quality.samples()),
+        resolution: Some(quality.resolution()),
+        ..famous_camera(RenderTarget::Surface(surface))
+    };
+    let id = c.spawn_camera(camera);
+    renderer.apply(commands)?;
+    let mode = QualityMode::new(quality.tier(), quality.samples());
+    let native = quality.resolution() == RenderResolution::Native;
+    let picture = steady_picture(&mut renderer, pool, surface, (mode, native), |c, _| {
+        camera.cuts = 1;
+        c.update_camera(id, camera);
+    })?;
+    Ok(((picture.width, picture.height), picture.pixels))
 }
 
 /// The color chart with every tone curve, and the places of `docs/light-reference.md`.
@@ -2688,6 +2820,7 @@ fn run(options: &Options) -> Res<()> {
     sky_scenes(&adapter, &pool, &mut out)?;
     develop_scenes(&adapter, &pool, &mut out)?;
     steady_scenes(&adapter, &pool, &mut out)?;
+    quality_scenes(&adapter, &pool, &mut out)?;
     if out.only.is_none() {
         probe(&adapter, &pool, &out)?;
     }
