@@ -240,7 +240,9 @@ impl Develop {
                 usage,
                 ..TextureDescriptor::default()
             })?;
-            let view = device.create_texture_view(texture, &TextureViewDescriptor::default())?;
+            let view = device
+                .create_texture_view(texture, &TextureViewDescriptor::default())
+                .inspect_err(|_| self.gone.1.push(texture))?;
             let image = ImportedTexture {
                 view,
                 desc: STATE,
@@ -248,7 +250,11 @@ impl Develop {
             };
             Ok((texture, image))
         };
-        let (a, b) = (make()?, make()?);
+        let a = make()?;
+        let b = make().inspect_err(|_| {
+            self.gone.0.push(a.1.view);
+            self.gone.1.push(a.0);
+        })?;
         let images = [a.1, b.1];
         self.memories.push(Memory {
             camera,
@@ -383,7 +389,7 @@ impl RenderFeature for Develop {
             ..Self::default()
         };
         cx.shaders().add_package(&crate::SHADERS)?;
-        let module = cx.shader_module(ROOT)?;
+        let module = cx.any_module();
         let (device, cache) = cx.pipeline_parts();
         let entry = |binding, ty| BindGroupLayoutEntry {
             binding,
@@ -486,7 +492,7 @@ impl RenderFeature for Develop {
             sampler,
             nothing,
         });
-        cx.release_shader_module(module)
+        Ok(())
     }
 
     fn validate_settings(&self, settings: &RenderSettings) -> Result<(), RenderError> {

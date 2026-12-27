@@ -308,6 +308,7 @@ pub struct InitContext<'a> {
     pub(crate) shaders: &'a mut ShaderLibrary,
     pub(crate) layouts: &'a BindLayouts,
     pub(crate) assets: &'a Assets,
+    pub(crate) any_module: ShaderModule,
     pub(crate) feature: &'static str,
 }
 
@@ -368,6 +369,14 @@ impl InitContext<'_> {
     pub fn release_shader_module(&mut self, module: ShaderModule) -> Result<(), RenderError> {
         self.pipelines
             .release_module(self.device, module, Some(self.feature))
+    }
+
+    /// A module that stands for any other in what [`PipelineCache::register`](crate::PipelineCache::register)
+    /// gets: that of the root is made when the pipeline compiles. A feature that is off then costs no time at the
+    /// start. There is nothing to give back.
+    #[must_use]
+    pub const fn any_module(&self) -> ShaderModule {
+        self.any_module
     }
 
     /// The layouts of the renderer-owned groups 0 and 3.

@@ -249,29 +249,32 @@ pub const DISPLAY_BLEND: BlendState = BlendState {
 /// The renderer's output pass: HDR scene color to the surface, with the view's exposure and tone curve.
 #[derive(Debug)]
 struct OutputPipelines {
-    /// As it is, and with what a feature found for the view.
-    modules: [ShaderModule; 2],
-    layouts: [BindGroupLayout; 2],
-    pipeline_layouts: [PipelineLayout; 2],
-    sampler: Sampler,
+    plain: OutputShader,
+    /// With what a feature found for the view: from the first view on that has it.
+    developed: Option<(OutputShader, Sampler)>,
     pipelines: Vec<((TextureFormat, Tonemapping, bool), RenderPipeline)>,
 }
 
-impl OutputPipelines {
+/// One variant of the shader of the output pass.
+#[derive(Debug, Clone, Copy)]
+struct OutputShader {
+    module: ShaderModule,
+    layout: BindGroupLayout,
+    pipeline_layout: PipelineLayout,
+}
+
+impl OutputShader {
     fn new(
         device: &mut Device,
         shaders: &ShaderLibrary,
         layouts: &BindLayouts,
         modules: &mut crate::modules::ShaderModules,
+        developed: bool,
     ) -> Result<Self, RenderError> {
+        let defs = [("DEVELOPED".to_owned(), crate::ShaderDef::Bool(true))];
+        let defs = if developed { defs.as_slice() } else { &[] };
         // Kept: a surface of another format or a view with another curve needs one more pipeline.
-        let mut module = |defs: &[(String, crate::ShaderDef)]| {
-            modules.acquire(device, shaders, "pragma::output", defs, Some("output"))
-        };
-        let modules = [
-            module(&[])?,
-            module(&[("DEVELOPED".to_owned(), crate::ShaderDef::Bool(true))])?,
-        ];
+        let module = modules.acquire(device, shaders, "pragma::output", defs, Some("output"))?;
         let entry = |binding, ty| BindGroupLayoutEntry {
             binding,
             visibility: ShaderStages::FRAGMENT,
@@ -289,31 +292,57 @@ impl OutputPipelines {
             entry(3, texture(true)),
             entry(4, BindingType::Sampler(SamplerBindingType::Filtering)),
         ];
-        let mut layout = |count: usize| -> Result<_, RenderError> {
-            let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-                label: Some("pragma output (group 1)"),
-                entries: entries.get(..count).unwrap_or_default(),
-            })?;
-            let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-                label: Some("pragma output"),
-                bind_group_layouts: &[layouts.view, layout],
-            })?;
-            Ok((layout, pipeline_layout))
-        };
-        let (plain, developed) = (layout(1)?, layout(entries.len())?);
+        let count = if developed { entries.len() } else { 1 };
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("pragma output (group 1)"),
+            entries: entries.get(..count).unwrap_or_default(),
+        })?;
+        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("pragma output"),
+            bind_group_layouts: &[layouts.view, layout],
+        })?;
+        Ok(Self {
+            module,
+            layout,
+            pipeline_layout,
+        })
+    }
+}
+
+impl OutputPipelines {
+    fn new(
+        device: &mut Device,
+        shaders: &ShaderLibrary,
+        layouts: &BindLayouts,
+        modules: &mut crate::modules::ShaderModules,
+    ) -> Result<Self, RenderError> {
+        Ok(Self {
+            plain: OutputShader::new(device, shaders, layouts, modules, false)?,
+            developed: None,
+            pipelines: Vec::new(),
+        })
+    }
+
+    /// The shader that takes what a feature found, made when it is first asked for: it is the larger one, and
+    /// most programs never show a view with it.
+    fn developed(
+        &mut self,
+        device: &mut Device,
+        shaders: &ShaderLibrary,
+        layouts: &BindLayouts,
+        modules: &mut crate::modules::ShaderModules,
+    ) -> Result<(OutputShader, Sampler), RenderError> {
+        if let Some(made) = self.developed {
+            return Ok(made);
+        }
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("pragma output"),
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
             ..SamplerDescriptor::default()
         })?;
-        Ok(Self {
-            modules,
-            layouts: [plain.0, developed.0],
-            pipeline_layouts: [plain.1, developed.1],
-            sampler,
-            pipelines: Vec::new(),
-        })
+        let shader = OutputShader::new(device, shaders, layouts, modules, true)?;
+        Ok(*self.developed.insert((shader, sampler)))
     }
 
     fn pipeline(
@@ -321,15 +350,11 @@ impl OutputPipelines {
         device: &mut Device,
         format: TextureFormat,
         curve: Tonemapping,
-        developed: bool,
+        developed: Option<OutputShader>,
     ) -> Result<RenderPipeline, RenderError> {
-        let key = (format, curve, developed);
-        let ([plain, with], [plain_layout, layout]) = (self.modules, self.pipeline_layouts);
-        let (module, layout) = if developed {
-            (with, layout)
-        } else {
-            (plain, plain_layout)
-        };
+        let key = (format, curve, developed.is_some());
+        let shader = developed.unwrap_or(self.plain);
+        let (module, layout) = (shader.module, shader.pipeline_layout);
         if let Some((_, pipeline)) = self.pipelines.iter().find(|(made, _)| *made == key) {
             return Ok(*pipeline);
         }
@@ -906,6 +931,7 @@ impl Renderer {
             shaders: &mut self.shaders,
             layouts: &self.layouts,
             assets: &self.assets,
+            any_module: self.output.plain.module,
             feature: name,
         };
         let result = guarded(|| feature.init(&mut cx));
@@ -2469,7 +2495,7 @@ impl Renderer {
                     feature: slot.name,
                     asks: &mut self.asks,
                     finish: &mut self.finish,
-                    any_module: self.output.modules[0],
+                    any_module: self.output.plain.module,
                 };
                 let _feature = Scope::new(&self.sink, slot.name);
                 let feature = &mut slot.feature;
@@ -2652,8 +2678,6 @@ impl Renderer {
         let mut graph = std::mem::take(&mut self.scratch_graph);
         graph.previous.clone_from(&self.history);
         graph.set_asks(&self.asks);
-        let [output_layout, developed_layout] = self.output.layouts;
-        let output_sampler = self.output.sampler;
         let nothing = GraphBinding::ExternalTexture(self.assets.texture_or_fallback(None).view);
         let mut unmeasured = false;
         let plan = self.plan_picks();
@@ -2771,11 +2795,23 @@ impl Renderer {
                     unmeasured |= exposure.is_none() && view.auto_exposure().is_some();
                     let bloom = graph.written_slot::<SceneBloom>();
                     let around = graph.written_slot::<SurroundingLight>();
+                    let developed = match exposure {
+                        Some(exposure) => {
+                            let made = self.output.developed(
+                                &mut self.device,
+                                &self.shaders,
+                                &self.layouts,
+                                &mut self.pipelines.modules,
+                            )?;
+                            Some((exposure, made))
+                        }
+                        None => None,
+                    };
                     let pipeline = self.output.pipeline(
                         &mut self.device,
                         format,
                         view.tonemapping(),
-                        exposure.is_some(),
+                        developed.map(|(_, (shader, _))| shader),
                     )?;
                     let at = output.pipelines.len();
                     output.pipelines.push(pipeline);
@@ -2783,16 +2819,16 @@ impl Renderer {
                     let texture =
                         |of: Option<GraphTexture>| of.map_or(nothing, GraphBinding::Texture);
                     let scene = GraphBinding::Texture(scene);
-                    let group = match exposure {
-                        None => pass.bind_group(output_layout, &[(0, scene)]),
-                        Some(exposure) => pass.bind_group(
-                            developed_layout,
+                    let group = match developed {
+                        None => pass.bind_group(self.output.plain.layout, &[(0, scene)]),
+                        Some((exposure, (shader, sampler))) => pass.bind_group(
+                            shader.layout,
                             &[
                                 (0, scene),
                                 (1, GraphBinding::Texture(exposure)),
                                 (2, texture(bloom)),
                                 (3, texture(around)),
-                                (4, GraphBinding::Sampler(output_sampler)),
+                                (4, GraphBinding::Sampler(sampler)),
                             ],
                         ),
                     };

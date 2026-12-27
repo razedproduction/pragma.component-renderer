@@ -186,7 +186,7 @@ impl RenderFeature for AmbientOcclusion {
             },
         };
         let plain = TextureSampleType::Float { filterable: false };
-        let module = cx.shader_module(ROOT)?;
+        let module = cx.any_module();
         let (device, cache) = cx.pipeline_parts();
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("ambient occlusion (group 1)"),
@@ -242,7 +242,7 @@ impl RenderFeature for AmbientOcclusion {
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         })?);
         self.nothing = Some(texel(device, [0; 4])?);
-        cx.release_shader_module(module)
+        Ok(())
     }
 
     fn validate_settings(&self, settings: &RenderSettings) -> Result<(), RenderError> {

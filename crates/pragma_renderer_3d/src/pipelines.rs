@@ -1154,8 +1154,7 @@ impl Pipelines {
                 cx.shaders().check_variant(root, defs)?;
             }
         }
-        // A recipe has no module: any one stands for that of its root.
-        let module = cx.shader_module("pragma::depth")?;
+        let module = cx.any_module();
         let (_, cache) = cx.pipeline_parts();
         let mut make = |root: &str, defs: &Defs, desc: &RenderPipelineDescriptor<'_>| {
             cache.register(root, defs, desc)
@@ -1165,7 +1164,7 @@ impl Pipelines {
         } else {
             (self.layouts.lit, self.layouts.inputs)
         };
-        let keys = Family::new(|skinned, compact| {
+        Family::new(|skinned, compact| {
             let of = (skinned, compact);
             let mut passes = |defs, layout| {
                 let shader = Shader {
@@ -1230,9 +1229,7 @@ impl Pipelines {
                 maps,
                 ready: ALL_PASSES,
             })
-        });
-        cx.release_shader_module(module)?;
-        keys
+        })
     }
 
     /// Asks for the pipeline of the background, with four samples.
@@ -1463,9 +1460,9 @@ impl Pipelines {
         &self,
         cx: &mut InitContext<'_>,
     ) -> Result<Family<PipelineKey>, RenderError> {
-        let module = cx.shader_module("pragma::depth")?;
+        let module = cx.any_module();
         let (_, cache) = cx.pipeline_parts();
-        let keys = Family::new(|skinned, compact| {
+        Family::new(|skinned, compact| {
             with_vertices(skinned, compact, |name, buffers| {
                 let mut attributes = attributes_of(buffers);
                 attributes.push(GpuMesh::tangent_attribute(compact));
@@ -1491,9 +1488,7 @@ impl Pipelines {
                     },
                 )
             })
-        });
-        cx.release_shader_module(module)?;
-        keys
+        })
     }
 
     /// The pipelines as they are after hot reloads.
