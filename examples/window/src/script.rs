@@ -224,6 +224,13 @@ impl Script {
                 around: Around::Image,
                 ..plain
             }),
+            // A night, also on another device.
+            Step::Look(Look {
+                around: Around::Night,
+                ..day
+            }),
+            Step::Picture,
+            Step::LoseDevice,
             // The qualities, up and down again, also on another device.
             Step::Look(day.with_quality(Quality::Low)),
             Step::Picture,

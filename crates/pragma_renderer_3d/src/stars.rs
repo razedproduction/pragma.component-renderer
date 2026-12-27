@@ -426,6 +426,29 @@ mod tests {
         assert!((read.stars()[0].declination - 90.0).abs() < 1e-6);
     }
 
+    /// What `tools/stars.py` writes for Sirius and Polaris.
+    #[test]
+    fn the_file_of_the_tool_is_read() {
+        let mut file = MAGIC.to_vec();
+        file.extend(2u32.to_le_bytes());
+        file.extend(
+            [
+                [53, 192, 6, 72, 133, 217, 57, 232, 76, 250, 0, 0],
+                [201, 107, 253, 26, 93, 23, 244, 126, 228, 7, 88, 2],
+            ]
+            .as_flattened(),
+        );
+        let read = StarCatalogue::from_bytes(&file).unwrap();
+        let [sirius, polaris] = read.stars() else {
+            panic!("not two");
+        };
+        assert!((sirius.right_ascension - 101.2871).abs() < 1e-3);
+        assert!((sirius.declination + 16.7161).abs() < 1e-3);
+        assert_eq!((sirius.magnitude, sirius.color_index), (-1.46, 0.0));
+        assert!((polaris.declination - 89.2642).abs() < 1e-3);
+        assert_eq!((polaris.magnitude, polaris.color_index), (2.02, 0.6));
+    }
+
     #[test]
     fn bad_files_are_refused() {
         let good = StarCatalogue::new(vec![Star::default(); 3])

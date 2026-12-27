@@ -445,16 +445,27 @@ impl Spawned {
             if let Light::Directional(sun) = light {
                 let flat = Vec3::new(sun.direction.x, 0.0, sun.direction.z).normalize_or(Vec3::Z);
                 let up = Vec3::Y * f32::sin(height);
-                c.update_light(
-                    *id,
-                    Light::Directional(DirectionalLight {
-                        direction: flat * f32::sin(FRAC_PI_2 - height) - up,
-                        color: LinearRgba::WHITE,
-                        illuminance: pragma_renderer::d3::Atmosphere::SUN,
-                        shadows,
-                    }),
-                );
+                let light = DirectionalLight {
+                    direction: flat * f32::sin(FRAC_PI_2 - height) - up,
+                    color: LinearRgba::WHITE,
+                    illuminance: pragma_renderer::d3::Atmosphere::SUN,
+                    shadows,
+                };
+                c.update_light(*id, Light::Directional(light));
             }
+        }
+    }
+
+    /// Another light in place of the sun of the scene.
+    #[allow(dead_code)] // For the window.
+    pub fn sunlight(&self, c: &mut SceneCommands, scene: &Scene, light: DirectionalLight) {
+        for (id, _) in self
+            .lights
+            .iter()
+            .zip(&scene.lights)
+            .filter(|(_, light)| matches!(light, Light::Directional(_)))
+        {
+            c.update_light(*id, Light::Directional(light));
         }
     }
 

@@ -336,6 +336,7 @@ jobs:
       - run: python tools/shaders.py fetch
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends spirv-tools libvulkan1 mesa-vulkan-drivers
       - run: python tools/shaders.py check --spirv-val
+      - run: python tools/stars.py --self-test
       # Hot reload and material types from text with the real compiler.
       - run: cargo test -p pragma_renderer_core -p pragma_renderer --all-features slangc_ -- --ignored
         env:

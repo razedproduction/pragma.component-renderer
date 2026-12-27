@@ -13,8 +13,9 @@ use pragma_renderer::core::{
 };
 use pragma_renderer::d2::{PixelFit, Scene2d};
 use pragma_renderer::d3::{
-    AmbientOcclusion, Atmosphere, Camera, CameraId, Environment, Exposure, QualityMode,
-    QualityStates, Scene3d, Scene3dCommands, Surroundings, SurroundingsImage,
+    AmbientOcclusion, Atmosphere, Camera, CameraId, DirectionalLight, Environment, Exposure,
+    Heavens, MilkyWay, NightSky, QualityMode, QualityStates, Scene3d, Scene3dCommands, SkyPlace,
+    SkyTime, StarCatalogue, Surroundings, SurroundingsImage, generated_milky_way,
 };
 use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale};
 use pragma_renderer::pragma_math::Quat;
@@ -118,6 +119,8 @@ pub enum Around {
     Image,
     /// From the sky that air makes of the light of the sun, which goes up and down by day.
     Air,
+    /// The same with stars, a Milky Way and the Moon: a night of a minute.
+    Night,
 }
 
 impl Around {
@@ -127,7 +130,8 @@ impl Around {
             Self::Nothing => Self::Sky,
             Self::Sky => Self::Image,
             Self::Image => Self::Air,
-            Self::Air => Self::Nothing,
+            Self::Air => Self::Night,
+            Self::Night => Self::Nothing,
         }
     }
 
@@ -138,6 +142,7 @@ impl Around {
             Self::Sky => ", sky around",
             Self::Image => ", image around",
             Self::Air => ", sky of air",
+            Self::Night => ", a night",
         }
     }
 }
@@ -237,6 +242,9 @@ pub struct View {
     pub counts: bool,
     /// For [`Around::Image`], from its first time on.
     image: Option<TextureId>,
+    /// For [`Around::Night`], and when that night began.
+    milky_way: Option<TextureId>,
+    dusk: f64,
     textures: Textures,
     flat: Option<Flat>,
     /// Seconds in which things moved.
@@ -311,6 +319,8 @@ impl View {
             memory,
             counts: true,
             image: None,
+            milky_way: None,
+            dusk: 0.0,
             textures,
             flat: None,
             time: 0.0,
@@ -524,6 +534,13 @@ impl View {
         Ok(())
     }
 
+    /// The stars of the nights.
+    pub fn set_stars(&mut self, stars: StarCatalogue) -> Result<(), RenderError> {
+        let mut commands = self.renderer.commands();
+        commands.set_stars(Some(Arc::new(stars)));
+        self.renderer.apply(commands)
+    }
+
     /// The quality that the key goes to: after the best one that the device has room for, the cheapest.
     pub fn next_quality(&self) -> Quality {
         let next = self.look.quality.next();
@@ -600,7 +617,7 @@ impl View {
             self.around = self.look.around;
             let surroundings = match self.around {
                 Around::Nothing => Surroundings::None,
-                Around::Sky | Around::Air => Surroundings::Sky,
+                Around::Sky | Around::Air | Around::Night => Surroundings::Sky,
                 Around::Image => {
                     let image = match self.image {
                         Some(image) => image,
@@ -619,6 +636,7 @@ impl View {
                 atmosphere: (self.around == Around::Air).then(Atmosphere::default),
                 ..scene.environment()
             });
+            self.dusk = self.time;
             // The sun of the scene again.
             spawned.shadows(&mut commands, &scene, self.shadows);
         }
@@ -626,6 +644,36 @@ impl View {
             // A day of a minute: up to 57 degrees, down to 20 below the horizon. It is night for some 15 seconds.
             let height = 0.325 + 0.675 * (self.time as f32 * 0.1).cos();
             spawned.sun(&mut commands, &scene, height, self.shadows);
+        }
+        if self.around == Around::Night {
+            // Midsummer in the Alps, by a full moon in the south, where the camera looks: from the last light to the
+            // first in a minute, and again.
+            let hours = 18.8 + (self.time - self.dusk) * 0.15 % 9.0;
+            let place = SkyPlace {
+                north: std::f64::consts::PI,
+                ..SkyPlace::new(47.0, 8.0)
+            };
+            let heavens = Heavens::at(place, SkyTime::utc(2024, 6, 21, hours));
+            let map = match self.milky_way {
+                Some(map) => map,
+                None => *self
+                    .milky_way
+                    .insert(commands.add_texture(generated_milky_way(1)?)),
+            };
+            let sun = DirectionalLight {
+                shadows: self.shadows,
+                ..heavens.sun()
+            };
+            spawned.sunlight(&mut commands, &scene, sun);
+            commands.set_environment(Environment {
+                surroundings: Surroundings::Sky,
+                atmosphere: Some(Atmosphere::default()),
+                night: Some(NightSky {
+                    milky_way: Some(MilkyWay::new(map)),
+                    ..heavens.night()
+                }),
+                ..scene.environment()
+            });
         }
         if changed || self.set != Some((self.look.eye, self.look.quality)) {
             self.settle()?;

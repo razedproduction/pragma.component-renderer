@@ -67,6 +67,9 @@
 //!   camera moves over them; `digging`: and 100 tiles change in every frame.
 //! - `text8k`, `outlined8k`: 7,680 glyphs of distances in 192 texts, without and with an outline.
 //! - `shapes1k`, `shapes10k`: as many shapes of every form with a border.
+//! - `moonlight`, only when it is asked for: teapots under half a picture of night, three times: the air alone
+//!   (`moonlight_off`), with stars, a Milky Way and a full moon (`moonlight_still`), and with all of them moving
+//!   (`moonlight_moving`).
 //! - `start`: from an adapter to the first picture, in time and memory, with sprites and UI alone and with
 //!   everything.
 //!
@@ -114,6 +117,8 @@ mod lamps;
 mod lit;
 #[path = "support/models/mod.rs"]
 mod models;
+#[path = "support/moonlight.rs"]
+mod moonlight;
 #[path = "support/parade.rs"]
 mod parade;
 #[path = "support/pipelines.rs"]
@@ -811,7 +816,16 @@ fn run() -> Res<()> {
     }
     let wanted = |name: &str| scene.as_deref().is_none_or(|scene| scene == name);
     if let Some(name) = &scene
-        && !["pipelines", "batches", "parade", "relief", "start", "flats"].contains(&name.as_str())
+        && ![
+            "pipelines",
+            "batches",
+            "parade",
+            "relief",
+            "moonlight",
+            "start",
+            "flats",
+        ]
+        .contains(&name.as_str())
         && CROWDS.iter().all(|crowd| crowd.name != name)
         && WORLDS.iter().all(|world| world.name != name)
         && NIGHTS.iter().all(|night| night.name != name)
@@ -868,6 +882,9 @@ fn run() -> Res<()> {
     }
     if wanted("relief") {
         relief::measure(&setup)?;
+    }
+    if scene.as_deref() == Some("moonlight") {
+        moonlight::measure(&setup)?;
     }
     if wanted("start") {
         flats::start(&setup)?;

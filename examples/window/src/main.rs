@@ -44,6 +44,7 @@ use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{AntiAliasing, RenderResolution, Screenshot, SurfaceDesc, Tonemapping};
 use pragma_renderer::d2::PixelFit;
+use pragma_renderer::d3::StarCatalogue;
 use pragma_renderer::pragma_rhi::{Backends, Instance, InstanceDescriptor, PresentMode};
 use quality::Quality;
 use reference::Place;
@@ -72,7 +73,8 @@ Q       quality: low, medium, high, ultra; sets edges and scale too
 M       edges: as they are, 4 samples, FXAA, smoothed over time
 S       scale: 1, 0.75, 0.5, dynamic
 H       shadows: none, of every light in 3D
-E       what surfaces mirror in 3D: nothing, the sky, an image, the sky of air with a day of a minute
+E       what surfaces mirror in 3D: nothing, the sky, an image, the sky of air with a day of a minute,
+        and a night of a minute with stars and the Moon
 B       the eye: exposure that follows the light, local exposure, bloom
 Space   camera stops or moves
 V       a picture of the window, as window-1.bmp and so on
@@ -91,6 +93,8 @@ struct Options {
     /// The run without a hand writes its pictures, too.
     pictures: bool,
     quality: Quality,
+    /// For the night, in place of the generated ones: a file of `tools/stars.py`.
+    stars: Option<StarCatalogue>,
 }
 
 fn options() -> Res<Options> {
@@ -101,6 +105,7 @@ fn options() -> Res<Options> {
         size: PhysicalSize::new(1280, 720),
         pictures: false,
         quality: Quality::Medium,
+        stars: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -111,6 +116,9 @@ fn options() -> Res<Options> {
             "--quality" => {
                 options.quality = Quality::named(&value()?)
                     .ok_or("--quality needs low, medium, high or ultra")?;
+            }
+            "--stars" => {
+                options.stars = Some(StarCatalogue::from_bytes(&std::fs::read(value()?)?)?)
             }
             "--no-vsync" => options.vsync = false,
             "--target-ms" => {
@@ -200,7 +208,11 @@ impl App {
         .with_quality(self.options.quality);
         let target = self.options.target;
         let target = target.unwrap_or(Duration::from_secs_f64(1.0 / hertz));
-        self.view = Some(View::new(adapter, surface, &desc, look, target)?);
+        let mut view = View::new(adapter, surface, &desc, look, target)?;
+        if let Some(stars) = self.options.stars.take() {
+            view.set_stars(stars)?;
+        }
+        self.view = Some(view);
         self.window = Some(window);
         self.last = Instant::now();
         self.titled = self.last;
