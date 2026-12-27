@@ -74,9 +74,10 @@ use pragma_renderer::d2::{
 use pragma_renderer::d3::{
     AmbientOcclusion, AmbientOcclusionSettings, Atmosphere, Background, Camera, DebugCommands,
     DebugDraw, DebugLines, DebugShape, DebugView, DirectionalLight, Environment, Exposure, Fog,
-    Grid, Light, LodSettings, MeshInstance, MeshInstanceId, Outline, OutlineCommands, PbrSettings,
-    PbrTier, PhysicalCamera, PointLight, QualityMode, QualityStates, Scene3d, Scene3dCommands,
-    SelectionOutline, ShadowSettings, Sky, SpotLight, Surroundings, SurroundingsImage,
+    Grid, Light, LodSettings, MeshInstance, MeshInstanceId, MilkyWay, Moon, NightSky, Outline,
+    OutlineCommands, PbrSettings, PbrTier, PhysicalCamera, PointLight, QualityMode, QualityStates,
+    Scene3d, Scene3dCommands, SelectionOutline, ShadowSettings, Sky, SpotLight, Surroundings,
+    SurroundingsImage, generated_milky_way,
 };
 use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale};
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
@@ -1931,7 +1932,8 @@ fn develop_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) ->
         scene(adapter, pool, out, name, false, setup, |_| {})?;
     }
     out.develop = None;
-    day_scenes(adapter, pool, out)
+    day_scenes(adapter, pool, out)?;
+    night_scenes(adapter, pool, out)
 }
 
 /// The [`famous`] models from noon to night with an exposure that follows the light, and with that of the noon
@@ -1985,6 +1987,102 @@ fn day_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res
                 exposure: auto,
                 ..known.camera(target)
             });
+            Ok(())
+        };
+        scene(adapter, pool, out, name, false, setup, |_| {})?;
+    }
+    out.develop = None;
+    Ok(())
+}
+
+/// The [`famous`] models under the sky of a night (DECISIONS.md #192 to #197): by a full moon, by the stars alone, with a
+/// young moon after sunset, on a planet of another star without air, and the sky alone as with a longer
+/// exposure. The stars and the Milky Way are generated ones.
+fn night_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let auto = Exposure::Auto(AutoExposure::default());
+    let towards = |height: f32, turn: f32| {
+        let (up, turn) = (height.to_radians(), turn.to_radians());
+        Vec3::new(up.cos() * turn.sin(), up.sin(), -up.cos() * turn.cos())
+    };
+    // From the left, and a little from the front, as the Sun of `day_scenes`.
+    let front = towards(42.0, -127.0);
+    out.develop = Some(<_>::default());
+    for (name, exposure, sun, moon) in [
+        ("night_full_moon", auto, -front, Some(front)),
+        ("night_stars", auto, towards(-40.0, 60.0), None),
+        (
+            "night_young_moon",
+            auto,
+            towards(-7.0, -28.0),
+            Some(towards(9.0, -16.0)),
+        ),
+        (
+            "night_other_planet",
+            auto,
+            towards(35.0, -110.0),
+            Some(towards(9.0, 12.0)),
+        ),
+        (
+            "night_sky",
+            Exposure::Ev100(-7.0),
+            towards(-40.0, 60.0),
+            None,
+        ),
+    ] {
+        let other = name == "night_other_planet";
+        let setup = |c: &mut SceneCommands, target| {
+            famous(c)?;
+            let milky_way = MilkyWay::new(c.add_texture(generated_milky_way(1)?));
+            let mut moon = moon.map(|direction| Moon {
+                direction,
+                ..Moon::default()
+            });
+            if other {
+                moon = moon.map(|moon| Moon {
+                    // As bright as ours, and as much more light as it is larger.
+                    size: 0.12,
+                    illuminance: 56.0,
+                    color: LinearRgba::rgb(1.5, 0.9, 0.6),
+                    ..moon
+                });
+            }
+            c.set_environment(Environment {
+                atmosphere: (!other).then(Atmosphere::default),
+                sky: if other {
+                    Sky {
+                        zenith: LinearRgba::BLACK,
+                        horizon: LinearRgba::BLACK,
+                        ground: LinearRgba::rgb(2_000.0, 1_500.0, 1_100.0),
+                    }
+                } else {
+                    Sky::default()
+                },
+                surroundings: Surroundings::Sky,
+                ground: Some(LinearRgba::rgb(0.16, 0.15, 0.1)),
+                night: Some(NightSky {
+                    // The middle of the galaxy is over the horizon, and its band goes up from there.
+                    turn: Quat::from_xyzw(0.287_14, 0.267_62, 0.837_86, 0.379_37),
+                    milky_way: Some(milky_way),
+                    moon,
+                    ..NightSky::default()
+                }),
+                ..Environment::default()
+            });
+            let _ = c.spawn_light(Light::Directional(DirectionalLight {
+                direction: -sun,
+                illuminance: Atmosphere::SUN,
+                shadows: true,
+                ..DirectionalLight::default()
+            }));
+            let mut camera = Camera {
+                exposure,
+                tonemapping: Tonemapping::AgX,
+                ..famous_camera(target)
+            };
+            if name == "night_sky" {
+                camera.rotation = Quat::from_rotation_x(0.45);
+            }
+            let _ = c.spawn_camera(camera);
             Ok(())
         };
         scene(adapter, pool, out, name, false, setup, |_| {})?;
