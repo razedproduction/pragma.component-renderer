@@ -4702,23 +4702,158 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ### M5d2 — Night sky
 
-Wished for by the owner on 2026-12-27, with BeamNG.drive ([its documentation of the sky](https://documentation.beamng.com/modding/lighting/sky/)) as a good and correct example. Nothing of it is built. It comes after the review of M5d and before M5e.
+Wished for by the owner on 2026-12-27, with BeamNG.drive ([its documentation of the sky](https://documentation.beamng.com/modding/lighting/sky/)) as a good and correct example. Built with generated data; which real data comes with it is the owner's decision, see the review record.
 
-- [ ] Real stars: a catalogue of the about 9,000 that the eye can see, with the brightness of each and a color from its color index. The candidate is the Yale Bright Star Catalogue. Drawn as points with the right
+- [x] Stars, and the reader for a catalogue of the about 9,000 that the eye can see, with the brightness of each and a color from its color index. The candidate is the Yale Bright Star Catalogue; until the owner decides, the stars are generated. Drawn as points with the right
       light: calm under temporal anti-aliasing, fainter through air and near the horizon, with a little twinkle, and gone by day and in light places through the exposure alone
-- [ ] The sky turns by latitude, longitude, date and time. The same calculation gives the places of the Sun and the Moon; a program can also set them by hand. No clock of the system: the time comes in from the
+- [x] The sky turns by latitude, longitude, date and time. The same calculation gives the places of the Sun and the Moon; a program can also set them by hand. No clock of the system: the time comes in from the
       program, so replays stay the same
-- [ ] The Milky Way as a map of its own, which can be turned off. The candidate is NASA's Deep Star Maps 2020
-- [ ] The Moon: a disc with phases from the place of the Sun, its real brightness, and light and shadows at night
-- [ ] A sky of one's own for other planets and space games: another catalogue or a generated pattern
+- [x] The Milky Way as a map of its own, which can be turned off. The candidate is NASA's Deep Star Maps 2020
+- [x] The Moon: a disc with phases from the place of the Sun, its real brightness, and light and shadows at night
+- [x] A sky of one's own for other planets and space games: another catalogue or a generated pattern
 - [ ] Before use: the terms of the catalogue and of the maps are checked and written into DECISIONS.md, and their size in the crate is named. Nothing is downloaded into the repository before that. If the terms do
       not fit, the generated pattern is the default
 
-**Open:** the renderer has one directional light. The simple way is that the Moon takes the place of the Sun at night, without a jump at the change. Whether that is enough, as with both of them in the sky at dusk, is to be decided at the start of this part.
+**Decided:** the renderer keeps one directional light, and the brighter of Sun and Moon is it (DECISIONS #196).
 
 **Later, not in the base:** meteors and eclipses. The clouds of C5 cover stars and Moon.
 
 **Acceptance:** the places of a few known stars, of the Sun and of the Moon against an almanac; the phase of the Moon for known dates; teapot and Suzanne by moonlight at 1920 by 1080; turned off it costs nothing.
+
+#### M5d2 implementation review — 2026-12-27
+
+**What was built.** Decisions #192 to #196: `Heavens` for the places of Sun, Moon and stars; `StarCatalogue` with a file of its own and `tools/stars.py`; `Environment::night` with stars, a Milky Way and the Moon, its light and shadows. All of it is off until a program asks. **No data of others was downloaded**: stars and Milky Way
+are generated. In `window`, `E` has a night of a minute, from the last light to the first by a full moon in the Alps.
+
+**Goal for the time:** at 1920 by 1080 on the GTX 650 a night that stands still costs at most 1 ms more than the same scene without it, and a frame in which the sky moves at most 0.5 ms more than that. Not measured there; the commands are below.
+
+**Evidence.**
+- *Places* against the worked examples of Meeus, "Astronomical Algorithms", none of them from this code: the Sun (25.a) and the Moon (47.a) within 0.01 degrees and its distance within 40 km, a planet over Washington (13.b) within 0.01, a star after 28 years of precession (21.b) within 0.00001. Polaris stays at the height
+  of the latitude. In the solar eclipse of 2024-04-08 the Moon stands within 0.04 degrees of the Sun over Durango.
+- *Phases:* the part that is lit is under 0.02 % at known new moons, the example 48.a comes out within 0.001.
+- *On the screen* (`tests/night.rs`): stars within 0.03 pixels of where they belong and with their light within 3 %. The disc of the Moon sends what its phase says within 3 %, at 20 degrees from the Sun 23 % too much.
+- *Calm:* while the sky or the camera moves by parts of a pixel, the light of a star changes by at most 0.15 % without smoothing and with four samples; under `Temporal` it stays within 0.92 and 0.93 of what it is while nothing or only the real sky moves, and goes to and fro between 0.82 and 0.96 while the camera moves by 0.3 pixels a frame or the sky by 0.5.
+- *Found on the way:* `Temporal` did not know that the sky turns. With the night of a minute in the window, half a pixel a frame and more, stars had 0.21 to 0.57 of their light and flickered; now 0.83 to 0.95. No shader changed for it, and without a night nothing did.
+- *From Sun to Moon:* over the whole change no pixel in the middle of the spread differs by 1 % between a scene with the Moon and one without. A sky by moonlight is that by day, scaled: under 1 % in the median, 8 % at most.
+- *Off:* all 420 files of `pass_images` of M5d are the same byte for byte, also with a depth prepass, without one and with the least limits; no pass more, and by day with a night set only what the sky itself needs, no pass "stars". The new pictures are the same in all those ways too.
+- Two runs, 1 and 4 workers, and a replay give the same bytes, also on a machine that is busy. A first version of that test was wrong, not the renderer: it drew frames until the picture came back, so on a busy machine the stars twinkled later.
+- `window` without a hand: all steps done, 9 devices lost, 8 pictures.
+- Teapot and Suzanne at 1920 by 1080 by a full moon, by stars alone, with a young moon at dusk and under the moon of another planet: `night_*` of `pass_images`, looked at one by one.
+- 635 tests passed, 0 failed, 7 ignored. [CI](https://github.com/razedproduction/pragma.component-renderer/actions/runs/52077025801) on `aaab16a`, all 13 jobs; after it only this text changed and the temporary trigger went. Synchronization validation says nothing about the tests of the night, `pass_images` and `window`.
+
+**Exposure at night.** The curve of #190 still fits and was not changed. How bright the picture is with automatic exposure, as the mean of what the display shows, from 0 to 1:
+
+| | whole picture | the floor |
+|---|---|---|
+| dusk (`hours_4_dusk`) | 0.062 | 0.040 |
+| full moon (`night_full_moon`) | 0.025 | 0.025 |
+| stars and Milky Way (`night_stars`) | 0.014 | 0.004 |
+| the night of M5d (`hours_5_night`) | 0.011 | 0.004 |
+
+Each is darker than the one before. By moonlight one sees shapes and colors well; without a moon the ground is as dark as in M5d, and now there is a sky over it.
+
+**Times** on lavapipe with four cores, medians in ms at 1920 by 1080, `frame_budget --scene moonlight --passes`, three runs. A software renderer: they compare, they do not predict a GPU.
+
+| | without a night | a night that stands still | the sky moves in each frame |
+|---|---|---|---|
+| all GPU passes | 38.7, 44.6, 41.9 | 53.1, 59.8, 57.7 | 62.9, 73.9, 69.7 |
+| the sky and what stands before it, `opaque` | 29.8, 33.7, 31.8 | 35.5, 41.2, 38.5 | 35.7, 41.1, 37.1 |
+| `stars` | | 8.1, 8.5, 8.4 | 8.2, 8.4, 8.3 |
+| tables and surroundings | | | 8.9, 12.6, 15.0 |
+| CPU `render()` | 0.29, 0.31, 0.29 | 0.32, 0.35, 0.36 | 0.49, 0.51, 0.49 |
+| memory on the device, MiB | 35.5 | 46.2 | 46.2 |
+
+With `Temporal`, two runs: 121.6 and 111.4 without a night, 137.0 and 124.9 with one, 144.0 and 141.7 with a sky that moves.
+
+**The data: a decision of the owner.** Nothing of it was loaded; names, sizes and terms are what the pages say.
+
+| | Star catalogue | Map of the Milky Way |
+|---|---|---|
+| Source | Bright Star Catalogue, 5th Revised Edition, Hoffleit and Warren 1991, [CDS V/50](https://cdsarc.cds.unistra.fr/viz-bin/cat/V/50) ([its ReadMe, read at Debian](https://sources.debian.org/src/yale/1.0-14/orig-data/ReadMe)) | [Deep Star Maps 2020](https://science.nasa.gov/svs/deep-star-maps-2020), NASA Scientific Visualization Studio, Ernie Wright |
+| File | `catalog`, 9,110 lines of 197 characters | `milkyway_2020_4k.exr`, 4096 by 2048; also to 64k |
+| Size | about 1.8 MB, reckoned from its lines; the page of CDS could not be read | 34.75 MB |
+| Size here | 109 KiB | 4 MiB at 1024 by 512, 16 MiB at 2048 by 1024 |
+| Terms | **Not clear.** The ReadMe has none. [HEASARC](https://heasarc.gsfc.nasa.gov/W3Browse/catalog/bsc5p.html): "solely for the purposes of scientific research", and Yale and the authors "still retain the copyright". [data.gov](https://catalog.data.gov/dataset/bright-star-catalog) lists it as a work of the government. [Debian](https://sources.debian.org/src/yale/5.0.95-3/debian/copyright) keeps it among what is not free: "you may NOT redistribute modified versions" | [NASA](https://www.nasa.gov/nasa-brand-center/images-and-media/): "generally are not subject to copyright in the United States", and NASA "should be acknowledged as the source". **But** it is made from Gaia, among others, whose data are under [CC BY-NC 3.0 IGO](https://www.cosmos.esa.int/web/gaia-users/license), with a [request to ESA](https://www.cosmos.esa.int/web/esdc/terms-and-conditions) before commercial use. The page of the maps has no terms of its own |
+
+**The device that was lost on the GTX 650** (`quality_sun_medium` after `quality_sun_low`). A short look: each renderer has a device of its own. When it goes, its swapchains are retired, the compiling in the background ends, and the device is waited for before anything is destroyed (`pragma_rhi_vk`, `transfer.rs`); in
+`quality_scene` the renderer goes before its executor. Nothing destroyed while in use and no missing wait was found. That does not prove there is none.
+
+**Gaps.**
+- What it costs on the GTX 650 is not known. The first to go would be the image of the whole sky for the surroundings.
+- Under `Temporal` stars that are very bright in the picture lose light: the one of the test, of magnitude 0 in a picture 128 pixels wide, has 0.92 at an exposure of 8, 0.78 at 32 and 0.45 at 256. While the camera moves, their light goes to and fro by up to 16 %. What stands still behind the scene, as the edge of the horizon, is taken to turn with the stars; that is seen, if at all, only when time runs fast.
+- The Moon has no map: a disc without its seas. A very thin crescent of a few pixels has steps at its edge and is up to a quarter too bright.
+- Stars and a moon are not in what surfaces mirror as points, only their light; and in a scene without air the surroundings know nothing of the night.
+- No refraction: Sun and Moon set some minutes early. No eclipses: the Moon does not darken the Sun, nor the Earth the Moon.
+- By moonlight the picture is warm, as the light is. Eyes see such light bluish; that is not made.
+- No night behind `Surroundings::Image`, a color, or a camera with parallel rays.
+
+**Questions for the owner, each with a proposal.**
+1. *Which stars?* Proposal: do not put the Bright Star Catalogue into the repository. Keep the generated stars as the default, and let a program that wants the real sky bring the file, made by `tools/stars.py`. If real stars are to be in the box, I look for a catalogue with clear terms first.
+2. *Which Milky Way?* Proposal: the same: generated by default, the map of NASA beside the program. Before it goes into anything that is sold, ask NASA or ESA whether the terms of Gaia hold for the map.
+3. *Is moonlight to be bluish, as in films and for the eye?* Proposal: not now; as a setting of `Develop` later. Until then `Moon::color` does it for who wants it.
+4. *A map for the face of the Moon?* Proposal: later, as a texture that a program gives, like the Milky Way.
+5. *Is the time of the night in the window right, nine hours in a minute?* Proposal: yes.
+
+#### M5d2 acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. The commands were not run on Windows. The base is the code of M5d.
+
+```powershell
+git fetch origin codex/renderer-m5d-temporal codex/renderer-m5d2-night
+$env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+$steps = [ordered]@{ base = "3739887"; end = "origin/codex/renderer-m5d2-night" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\m5d2\bin.$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\m5d2\bin.$s
+}
+cargo build --release --locked --manifest-path examples/Cargo.toml
+```
+
+```powershell
+# 1. What the night costs: "moonlight_still" less "moonlight_off" is to be under 1 ms, "moonlight_moving" less "moonlight_still" under 0.5.
+foreach ($run in 1, 2, 3) {
+  & target\m5d2\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene moonlight --passes | Select-String "moonlight" | ForEach-Object { "$run $($_.Line)" } | Tee-Object -Append target\m5d2\night.txt
+}
+```
+
+```powershell
+# 2. Pictures against M5d at 1920 by 1080: 0 may differ. New and to look at in target\m5d2\end: night_*.
+foreach ($s in "base", "end") { & target\m5d2\bin.$s\pass_images.exe --adapter any --size 1920x1080 --out target/m5d2/$s | Out-Null }
+$root = (Resolve-Path "target\m5d2\base").Path; $other = (Resolve-Path "target\m5d2\end").Path
+$files = @(Get-ChildItem -File $root | Where-Object { $_.Extension -in ".rgba8", ".rgba16f", ".txt" })
+$bad = @($files | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $_.FullName.Replace($root, $other)).Hash })
+"$($files.Count) files, $($bad.Count) differ"; $bad.Name
+```
+
+```powershell
+# 3. In turns with M5d, without a night: equal within the spread.
+foreach ($run in 1, 2, 3) { foreach ($scene in "still", "lamps", "relief", "court", "sprites10k") { foreach ($s in "base", "end") {
+  $out = & target\m5d2\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene
+  $out | Select-String "CPU render", "GPU passes" | ForEach-Object { "$s $run $scene $($_.Line)" } | Tee-Object -Append target\m5d2\times.txt
+} } }
+```
+
+```powershell
+# 4. The window without a hand: must say "all steps done, 9 device lost, 8 pictures" and 0.
+examples\target\release\window.exe --frames 1000 --size 1920x1080; $LASTEXITCODE
+```
+
+```powershell
+# 5. With the Vulkan SDK's layer: each must end with "no message".
+python tools/validated.py -- examples\target\release\window.exe --frames 200
+python tools/validated.py -- target\m5d2\bin.end\pass_images.exe --adapter any --only night_ --size 1920x1080 --out target/m5d2/validated
+$env:PRAGMA_RENDERER_GPU = "required"
+python tools/validated.py -- cargo test --release -p pragma_renderer --all-features --test night -- --nocapture --test-threads 1
+```
+
+```powershell
+# 6. By hand, two minutes: 5, then E until the title says that it is night, H for shadows, B for the eye. A night takes a minute: the last light, the Moon rises on the left and passes, the first light.
+#    To look for: a jump of light or shadows when the Moon takes over, stars that flicker or jump, a Moon with an edge that is not clean. M for smooth edges over time, and look at the stars again.
+examples\target\release\window.exe --size 1920x1080
+Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
 
 ### M5e — Finer materials and places
 
