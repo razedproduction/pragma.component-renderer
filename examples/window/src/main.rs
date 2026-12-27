@@ -18,9 +18,13 @@ mod kinds;
 #[path = "../../../crates/pragma_renderer/examples/support/lit.rs"]
 #[allow(missing_docs)]
 mod lit;
+mod memory;
 #[path = "../../../crates/pragma_renderer/examples/support/models/mod.rs"]
 #[allow(missing_docs)]
 mod models;
+#[path = "../../../crates/pragma_renderer/examples/support/quality.rs"]
+#[allow(missing_docs)]
+mod quality;
 #[path = "../../../crates/pragma_renderer/examples/support/reference.rs"]
 #[allow(missing_docs, missing_debug_implementations)]
 mod reference;
@@ -40,8 +44,8 @@ use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{AntiAliasing, RenderResolution, Screenshot, SurfaceDesc, Tonemapping};
 use pragma_renderer::d2::PixelFit;
-use pragma_renderer::d3::PbrTier;
 use pragma_renderer::pragma_rhi::{Backends, Instance, InstanceDescriptor, PresentMode};
+use quality::Quality;
 use reference::Place;
 use script::{Script, Step};
 use view::{Around, DYNAMIC, Kind, Look, Shown, View};
@@ -64,13 +68,15 @@ const KEYS: &str = "\
 P       pixel art: whole pixels with bars, whole pixels cut, smooth
 T       tone curve: AgX, ACES, Reinhard, none
 + -     exposure, half a stop (also up and down)
-Q       tier: Medium, Low
+Q       quality: low, medium, high, ultra; sets edges and scale too
 M       edges: as they are, 4 samples, FXAA, smoothed over time
 S       scale: 1, 0.75, 0.5, dynamic
 H       shadows: none, of every light in 3D
-E       what surfaces mirror in 3D: nothing, the sky, an image, both with ambient occlusion
+E       what surfaces mirror in 3D: nothing, the sky, an image, the sky of air with a day of a minute
+B       the eye: exposure that follows the light, local exposure, bloom
 Space   camera stops or moves
 V       a picture of the window, as window-1.bmp and so on
+U       the memory in use: shown or not
 N       minimize
 L       lose the device
 Esc     quit";
@@ -84,6 +90,7 @@ struct Options {
     size: PhysicalSize<u32>,
     /// The run without a hand writes its pictures, too.
     pictures: bool,
+    quality: Quality,
 }
 
 fn options() -> Res<Options> {
@@ -93,6 +100,7 @@ fn options() -> Res<Options> {
         target: None,
         size: PhysicalSize::new(1280, 720),
         pictures: false,
+        quality: Quality::Medium,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -100,6 +108,10 @@ fn options() -> Res<Options> {
         match arg.as_str() {
             "--frames" => options.frames = Some(value()?.parse()?),
             "--pictures" => options.pictures = true,
+            "--quality" => {
+                options.quality = Quality::named(&value()?)
+                    .ok_or("--quality needs low, medium, high or ultra")?;
+            }
             "--no-vsync" => options.vsync = false,
             "--target-ms" => {
                 let time: f64 = value()?.parse()?;
@@ -117,6 +129,9 @@ fn options() -> Res<Options> {
             }
             other => return Err(format!("unknown argument `{other}`").into()),
         }
+    }
+    if options.frames.is_some() && options.quality != Quality::Medium {
+        return Err("--frames goes through all qualities; leave --quality out".into());
     }
     Ok(options)
 }
@@ -175,13 +190,14 @@ impl App {
             fit: Some(PixelFit::Letterbox),
             curve: Tonemapping::AgX,
             brighter: 0.0,
-            tier: PbrTier::Medium,
+            quality: Quality::Medium,
             samples: AntiAliasing::Off,
             resolution: RenderResolution::Native,
             shadows: false,
             around: Around::Nothing,
             eye: false,
-        };
+        }
+        .with_quality(self.options.quality);
         let target = self.options.target;
         let target = target.unwrap_or(Duration::from_secs_f64(1.0 / hertz));
         self.view = Some(View::new(adapter, surface, &desc, look, target)?);
@@ -305,10 +321,7 @@ impl App {
             KeyCode::Equal | KeyCode::NumpadAdd | KeyCode::ArrowUp => look.brighter += 0.5,
             KeyCode::Minus | KeyCode::NumpadSubtract | KeyCode::ArrowDown => look.brighter -= 0.5,
             KeyCode::KeyQ => {
-                look.tier = match look.tier {
-                    PbrTier::Medium => PbrTier::Low,
-                    _ => PbrTier::Medium,
-                }
+                look = look.with_quality(view.next_quality());
             }
             KeyCode::KeyM => {
                 look.samples = match look.samples {
@@ -330,6 +343,7 @@ impl App {
             KeyCode::KeyE => look.around = look.around.next(),
             KeyCode::KeyB => look.eye = !look.eye,
             KeyCode::Space => view.moving = !view.moving,
+            KeyCode::KeyU => view.counts = !view.counts,
             KeyCode::KeyV => view.take_picture()?,
             KeyCode::KeyN => self.step(Step::Minimize)?,
             KeyCode::KeyL => self.step(Step::LoseDevice)?,
@@ -393,11 +407,11 @@ fn title(view: &View, rate: f64, cpu: Duration) -> String {
     };
     let (width, height) = view.scene_size();
     format!(
-        "{} | {:?} {:+.1} | {:?}{}{}{}{} | {samples} | scale {scale} ({width}x{height}) | {rate:.0} fps, CPU at most {:.2} ms",
+        "{} | {:?} {:+.1} | {}{}{}{}{} | {samples} | scale {scale} ({width}x{height}) | {rate:.0} fps, CPU at most {:.2} ms",
         look.kind.name(),
         look.curve,
         look.brighter,
-        look.tier,
+        look.quality.name(),
         if view.settled() { "" } else { " (on its way)" },
         if look.shadows { ", shadows" } else { "" },
         look.around.name(),

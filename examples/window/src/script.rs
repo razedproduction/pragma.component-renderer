@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{AntiAliasing, RenderResolution, Screenshot, SkipReason, Tonemapping};
 use pragma_renderer::d2::PixelFit;
-use pragma_renderer::d3::PbrTier;
 
+use crate::quality::Quality;
 use crate::reference::Place;
 use crate::view::{Around, DYNAMIC, Kind, Look, Shown, Times, View};
 
@@ -65,7 +65,7 @@ impl Script {
             fit: Some(PixelFit::Letterbox),
             curve: Tonemapping::AgX,
             brighter: 0.0,
-            tier: PbrTier::Medium,
+            quality: Quality::Medium,
             samples: AntiAliasing::Off,
             resolution: RenderResolution::Native,
             shadows: false,
@@ -78,8 +78,14 @@ impl Script {
         };
         let low = Look {
             kind: Kind::Place(Place::Street),
-            tier: PbrTier::Low,
+            quality: Quality::Low,
             ..plain
+        };
+        let day = Look {
+            kind: Kind::Place(Place::Noon),
+            around: Around::Air,
+            eye: true,
+            ..shaded
         };
         let look = |place, curve, brighter| {
             Step::Look(Look {
@@ -157,7 +163,7 @@ impl Script {
             Step::Look(Look {
                 kind: Kind::Place(Place::Street),
                 samples: AntiAliasing::Msaa4,
-                tier: PbrTier::Low,
+                quality: Quality::Low,
                 ..shaded
             }),
             Step::Look(Look {
@@ -218,6 +224,24 @@ impl Script {
                 around: Around::Image,
                 ..plain
             }),
+            // The qualities, up and down again, also on another device.
+            Step::Look(day.with_quality(Quality::Low)),
+            Step::Picture,
+            Step::Look(day),
+            Step::Picture,
+            Step::Look(day.with_quality(Quality::High)),
+            Step::Picture,
+            Step::Look(day.with_quality(Quality::Ultra)),
+            Step::Picture,
+            Step::LoseDevice,
+            Step::Look(
+                Look {
+                    kind: Kind::Place(Place::Street),
+                    ..day
+                }
+                .with_quality(Quality::Ultra),
+            ),
+            Step::Look(day.with_quality(Quality::Low)),
             Step::Minimize,
             Step::Restore,
             Step::Look(Look {

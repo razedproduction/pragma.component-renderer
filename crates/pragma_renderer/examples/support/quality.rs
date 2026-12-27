@@ -13,7 +13,7 @@ use pragma_renderer::d3::{
 use pragma_renderer::pragma_rhi::{Limits, RhiError};
 
 /// How much a picture may cost.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Quality {
     /// For a weak GPU: three quarters of the resolution, cheaper light, small maps, no ambient occlusion.
     Low,
@@ -170,9 +170,11 @@ impl Quality {
     }
 }
 
-/// Whether the device has no memory for what the settings ask: something is not drawn for it.
+/// Whether the device has no memory for what the settings ask: something is not drawn for it. Shadows without
+/// their cache take longer, and are all there.
 pub fn is_too_much(warnings: &[RenderWarning]) -> bool {
     warnings.iter().any(|warning| match warning {
+        RenderWarning::ContentSkipped { kind, .. } if *kind == "shadow cache" => false,
         RenderWarning::ContentSkipped { error, .. }
         | RenderWarning::FeatureQuarantined { error, .. } => is_memory(error),
         _ => false,
