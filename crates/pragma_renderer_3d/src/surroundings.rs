@@ -474,6 +474,10 @@ struct Captured {
 #[derive(Debug, Default)]
 pub(crate) struct Gathering {
     pub steps: Vec<(ComputePipeline, BindGroup, [u32; 3])>,
+    /// The step that draws the whole sky of a night, and whether the surroundings are made of what is around in
+    /// this frame.
+    pub whole: Option<usize>,
+    pub reads: bool,
     /// Group 2 of what is behind the scene, whether it is the sky of an atmosphere and not an image, and its
     /// pipelines: with one sample and with four, each without object ids and with.
     pub behind: Option<BindGroup>,
@@ -487,6 +491,8 @@ impl Gathering {
     /// For the next frame.
     pub(crate) fn clear(&mut self) {
         self.steps.clear();
+        self.whole = None;
+        self.reads = false;
         self.behind = None;
         self.air = false;
         self.background = Default::default();
@@ -601,6 +607,7 @@ impl SurroundingsMaps {
             Err(error) if error.is_device_lost() => Err(error),
             Err(error) => {
                 out.steps.truncate(before);
+                out.reads = false;
                 self.retire();
                 cx.skipped("surroundings", 1, error.clone());
                 self.refused = Some((error, ASK_AGAIN));
@@ -1258,6 +1265,7 @@ impl Maps {
         out: &mut Gathering,
     ) {
         let of = kit.pipelines;
+        out.reads = true;
         if source.params.ground_below {
             out.steps.push((of.ground, captured.group, [1, 1, 1]));
         }

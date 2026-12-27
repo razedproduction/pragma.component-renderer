@@ -1,6 +1,8 @@
 //! The tables of an [`Atmosphere`] on the device (DECISIONS.md #177): made in compute passes when what they
 //! depend on changed, and read by the sky behind the scene and by the light of the surroundings.
 
+use std::ops::Range;
+
 use std::num::NonZeroU64;
 
 use pragma_renderer_core::pragma_math::{Vec3, scalar};
@@ -30,6 +32,9 @@ pub(crate) const SKY_SIZE: (u32, u32) = (192, 108);
 pub(crate) const AIR_BYTES: usize = 144;
 /// The steps along a way to the sun, along one of the camera, and the directions around a point.
 const STEPS: [f32; 3] = [40.0, 32.0, 64.0];
+
+/// Where the Sun lights nothing that is seen: 15 degrees below the horizon.
+const GONE: Range<f32> = -2.0..-0.26;
 
 /// `AirParams` of `air.slang`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -104,6 +109,27 @@ impl AirParams {
         }
     }
 
+    /// Whether a table of the sky for `other` shows what one for this does: by night, where a light is off by no more
+    /// than a quarter of the disc of the Moon and everything by a hundredth of it. Only while the light is within
+    /// `heights`, as the sine of its angle over the horizon: near it the sky changes too fast.
+    pub(crate) fn shows(&self, other: &Self, heights: &Range<f32>) -> bool {
+        let [r, m, o, p, to, light, color, below, night] = self.rows;
+        let [r2, m2, o2, p2, to2, light2, color2, below2, night2] = other.rows;
+        let near = |a: [f32; 4], b: [f32; 4]| {
+            let most = a.iter().chain(&b).fold(0.0f32, |most, v| most.max(v.abs()));
+            a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= 0.01 * most)
+        };
+        let [x, y, z, seen] = to;
+        let [x2, y2, z2, seen2] = to2;
+        let off = Vec3::new(x - x2, y - y2, z - z2).length();
+        (r, m, o, p, color, night, seen) == (r2, m2, o2, p2, color2, night2, seen2)
+            && off < 0.002
+            && heights.contains(&y)
+            && heights.contains(&y2)
+            && near(light, light2)
+            && near(below, below2)
+    }
+
     /// Whether the first two tables are the same: those that know nothing of the sun and the camera.
     fn same_air(&self, other: &Self) -> bool {
         let [r, m, [ox, oy, oz, _], [p, t, _, s], _, _, g, _, _] = self.rows;
@@ -170,6 +196,8 @@ struct Kit {
 pub(crate) struct SkyTables {
     kit: Option<(Kit, Owned)>,
     made_of: Option<AirParams>,
+    /// What was asked for in the last frame.
+    asked: Option<AirParams>,
     made: u64,
     /// The frames that were submitted before the one that makes them.
     pending: Option<u64>,
@@ -194,6 +222,7 @@ impl SkyTables {
         cx: &mut PrepareContext<'_>,
         layouts: &SceneLayouts,
         params: Option<AirParams>,
+        night: bool,
         out: &mut Gathering,
     ) -> Result<Option<SkyTable>, RenderError> {
         self.old.retain_mut(|old| !old.destroy(cx.device()));
@@ -215,7 +244,7 @@ impl SkyTables {
             }
             self.refused = None;
         }
-        match self.make(cx, layouts, params, out) {
+        match self.make(cx, layouts, (params, night), out) {
             Ok(table) => Ok(Some(table)),
             Err(error) if error.is_device_lost() => Err(error),
             Err(error) => {
@@ -232,7 +261,7 @@ impl SkyTables {
         &mut self,
         cx: &mut PrepareContext<'_>,
         layouts: &SceneLayouts,
-        params: AirParams,
+        (mut params, night): (AirParams, bool),
         out: &mut Gathering,
     ) -> Result<SkyTable, RenderError> {
         let revision = cx.shader_revision();
@@ -257,6 +286,14 @@ impl SkyTables {
             }
             kit.revision = revision;
             self.made_of = None;
+        }
+        // In a night that passes the table of some frames ago does; what stands still gets its own.
+        let moves = self.asked.replace(params) != Some(params);
+        if let Some(made) = self
+            .made_of
+            .filter(|made| night && moves && made.shows(&params, &GONE))
+        {
+            params = made;
         }
         if self.made_of != Some(params) {
             let bytes = params.bytes();

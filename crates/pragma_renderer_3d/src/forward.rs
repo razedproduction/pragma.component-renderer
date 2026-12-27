@@ -1150,9 +1150,10 @@ impl Scene3d {
             let air = of.air.as_ref()?;
             Some(AirParams::new(air, day, of.sun.as_ref(), of.height))
         });
-        let mut table = self
-            .sky_tables
-            .prepare(cx, &pipelines.scene, air, &mut frame.gathering)?;
+        let by_night = self.night().is_some();
+        let mut table =
+            self.sky_tables
+                .prepare(cx, &pipelines.scene, air, by_night, &mut frame.gathering)?;
         let night = self.find_night(cx, pipelines, (air, &mut table), frame)?;
         self.surrounding = self.surroundings.prepare(
             cx,
@@ -1162,6 +1163,7 @@ impl Scene3d {
             table,
             &mut frame.gathering,
         )?;
+        self.night.end(cx, &mut frame.gathering);
         frame.surroundings = self.surrounding;
         self.gathers = !frame.gathering.steps.is_empty();
         if frame.gathering.behind.is_some() {
@@ -1237,6 +1239,7 @@ impl Scene3d {
             Ok(shown) => Ok(shown),
             Err(error) => {
                 frame.gathering.steps.truncate(steps);
+                frame.gathering.whole = None;
                 self.night.refuse(cx, error)?;
                 Ok(false)
             }

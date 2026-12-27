@@ -28,6 +28,8 @@ use crate::sky_tables::{AIR_BYTES, AirKit, AirParams, SKY_SIZE, SkyTable};
 use crate::stars::StarCatalogue;
 use crate::surroundings::{ASK_AGAIN, Gathering, Owned, Shown, backgrounds};
 
+/// Where the Moon stands high enough that its sky changes slowly.
+const HIGH: std::ops::Range<f32> = 0.05..2.0;
 const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// `NightParams` of `night.slang`.
 const NIGHT_BYTES: usize = 128;
@@ -125,6 +127,8 @@ struct MoonAir {
     group: BindGroup,
     /// And with which hot reload.
     made_of: Option<(AirParams, u64)>,
+    /// What was asked for in the last frame.
+    asked: Option<AirParams>,
     whole: Option<Whole>,
 }
 
@@ -134,8 +138,10 @@ struct Whole {
     owned: Owned,
     view: TextureView,
     group: BindGroup,
-    /// The table of the Sun that is in it.
+    /// The table of the Sun that belongs in it.
     made_of: Option<u64>,
+    /// Whether it was drawn since then: only when somebody reads it.
+    drawn: bool,
 }
 
 /// The pipeline that makes it.
@@ -301,7 +307,12 @@ impl NightDrawer {
         };
         let mut changed = false;
         let revision = cx.shader_revision();
-        if moon.made_of != Some((params, revision)) {
+        // While it moves the table of some frames ago does; what stands still gets its own.
+        let moves = moon.asked.replace(params) != Some(params);
+        let does = moon
+            .made_of
+            .is_some_and(|(made, with)| with == revision && moves && made.shows(&params, &HIGH));
+        if !does && moon.made_of != Some((params, revision)) {
             let bytes = params.bytes();
             cx.device().write_buffer(moon.params, 0, &bytes)?;
             cx.capture(&bytes);
@@ -337,12 +348,16 @@ impl NightDrawer {
             }
             if let Some(whole) = &mut moon.whole {
                 if changed || whole.made_of != Some(sun.revision) {
-                    let (width, height) = WHOLE;
-                    let size = [width.div_ceil(8), height.div_ceil(8), 1];
-                    out.steps.push((maker.pipeline, whole.group, size));
                     whole.made_of = Some(sun.revision);
+                    whole.drawn = false;
                     self.made = self.made.wrapping_add(1);
                     changed = true;
+                }
+                if !whole.drawn {
+                    let (width, height) = WHOLE;
+                    let size = [width.div_ceil(8), height.div_ceil(8), 1];
+                    out.whole = Some(out.steps.len());
+                    out.steps.push((maker.pipeline, whole.group, size));
                 }
                 table = SkyTable {
                     view: whole.view,
@@ -356,6 +371,23 @@ impl NightDrawer {
             self.pending = Some(cx.submitted_frames());
         }
         Ok(table)
+    }
+
+    /// After the surroundings: the image of the whole sky is drawn only in frames in which they are made of it. While
+    /// the sky moves that is one of many, as they change little by little (#179).
+    pub(crate) fn end(&mut self, cx: &PrepareContext<'_>, out: &mut Gathering) {
+        let Some(step) = out.whole.take() else {
+            return;
+        };
+        if out.reads {
+            let whole = self.moon.as_mut().and_then(|moon| moon.whole.as_mut());
+            if let Some(whole) = whole {
+                whole.drawn = true;
+            }
+            self.pending = Some(cx.submitted_frames());
+        } else if step < out.steps.len() {
+            out.steps.remove(step);
+        }
     }
 
     /// The group of the sky behind the scene and of the stars.
@@ -678,6 +710,7 @@ impl MoonAir {
             table,
             group,
             made_of: None,
+            asked: None,
             whole: None,
         })
     }
@@ -764,6 +797,7 @@ impl Whole {
             view,
             group,
             made_of: None,
+            drawn: false,
         })
     }
 }

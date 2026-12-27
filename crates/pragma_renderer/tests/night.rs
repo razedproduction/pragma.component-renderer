@@ -131,8 +131,9 @@ impl Stage {
         report
     }
 
+    /// Those of a scene that stands still, for the second frame at least.
     fn passes(&mut self) -> u32 {
-        let _ = self.frame();
+        let _ = (self.frame(), self.frame());
         self.frame().counters.passes
     }
 
@@ -657,6 +658,55 @@ fn moonlight_in_the_air() {
             println!("{around:?}: {middle} {most}");
             assert!(middle < 0.01 && most < 0.08, "{around:?}: {middle} {most}");
         }
+    }
+}
+
+/// In a night that passes in a minute the light of the Moon in the air is not made anew in each frame. Nobody sees it:
+/// each picture is that of a sky that stands still, and as soon as it does the picture is the same to the last bit.
+#[test]
+fn a_night_that_passes() {
+    for adapter in gpu::gpu_adapters() {
+        let new = || {
+            let stage = Stage::new(&adapter, 1, Quat::from_rotation_x(0.2), 1.2);
+            let mut stage = stage;
+            things(&mut stage);
+            stage.change(|camera| camera.exposure = Exposure::Linear(64.0));
+            stage
+        };
+        let show = |stage: &mut Stage, step: u16| {
+            let angle = f32::from(step) * 6.5e-4;
+            let night = NightSky {
+                moon: Some(Moon {
+                    direction: up(0.6 + 0.3 * angle, 1.5 + angle),
+                    ..Moon::default()
+                }),
+                stars: None,
+                ..NightSky::default()
+            };
+            stage.environment(evening(Some(night), Surroundings::None));
+            stage.sun_at(up(-0.4 + 0.3 * angle, -1.5 + angle));
+        };
+        let mut moving = new();
+        let (mut most, mut made) = (0.0f64, 0);
+        for step in 0..24u16 {
+            show(&mut moving, step);
+            let image = moving.image();
+            let mut still = new();
+            show(&mut still, step);
+            let _ = still.frame();
+            let right = still.image();
+            let far = |(a, b): (&DVec3, &DVec3)| {
+                (*a - *b).abs().max_element() / b.max_element().max(1.0e-6)
+            };
+            most = image.iter().zip(&right).map(far).fold(most, f64::max);
+            made += u32::from(image != right);
+            if step == 23 {
+                let _ = moving.frame();
+                assert!(moving.image() == right);
+            }
+        }
+        println!("at most {most} off, in {made} of 24");
+        assert!(most < 0.02 && made > 8, "{most} {made}");
     }
 }
 
