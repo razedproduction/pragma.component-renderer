@@ -3885,7 +3885,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ## M5 — 3D completeness (0.5.0)
 
-In seven parts (2026-12-26), each with something of use by itself. The order follows what needs what, and among equals what does most for a picture that is believed: first
+In eight parts (2026-12-26, M5d2 since 2026-12-27), each with something of use by itself. The order follows what needs what, and among equals what does most for a picture that is believed: first
 where light does **not** arrive (shadows, then the shade between things), then what the surroundings add, then the sky and the eye, then steady edges. What comes after that makes single materials,
 places and crowds better. A later part may move something to the next one, but nothing leaves the list.
 
@@ -3895,6 +3895,7 @@ places and crowds better. A later part may move something to the next one, but n
 | M5b | Light of the surroundings: environments from images, ambient occlusion | the prepass with cut-outs (M5a) |
 | M5c | Sky, exposure by itself, bloom | the environment of M5b, fed from the sky |
 | M5d | Steady pictures: motion vectors, temporal anti-aliasing, screenshots | transparency (M5a) for the reactive mask, exposure (M5c) |
+| M5d2 | Night sky: stars, Milky Way, Moon, places of the Sun and the Moon by date | the sky and exposure of M5c, temporal anti-aliasing (M5d) |
 | M5e | Finer materials and places: tier `High`, reflection probes, light patterns | prefiltering (M5b), the shadow projections (M5a) |
 | M5f | Many and moving things: instance groups, impostors, morph targets | shadow casters (M5a), motion vectors (M5d) |
 | M5g | 2D shadows, quality presets | all settings of M5a to M5f |
@@ -4614,6 +4615,26 @@ foreach ($test in "temporal", "develop", "shadows") { python tools/validated.py 
 examples\target\release\window.exe --size 1920x1080
 Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 ```
+
+### M5d2 — Night sky
+
+Wished for by the owner on 2026-12-27, with BeamNG.drive ([its documentation of the sky](https://documentation.beamng.com/modding/lighting/sky/)) as a good and correct example. Nothing of it is built. It comes after the review of M5d and before M5e.
+
+- [ ] Real stars: a catalogue of the about 9,000 that the eye can see, with the brightness of each and a color from its color index. The candidate is the Yale Bright Star Catalogue. Drawn as points with the right
+      light: calm under temporal anti-aliasing, fainter through air and near the horizon, with a little twinkle, and gone by day and in light places through the exposure alone
+- [ ] The sky turns by latitude, longitude, date and time. The same calculation gives the places of the Sun and the Moon; a program can also set them by hand. No clock of the system: the time comes in from the
+      program, so replays stay the same
+- [ ] The Milky Way as a map of its own, which can be turned off. The candidate is NASA's Deep Star Maps 2020
+- [ ] The Moon: a disc with phases from the place of the Sun, its real brightness, and light and shadows at night
+- [ ] A sky of one's own for other planets and space games: another catalogue or a generated pattern
+- [ ] Before use: the terms of the catalogue and of the maps are checked and written into DECISIONS.md, and their size in the crate is named. Nothing is downloaded into the repository before that. If the terms do
+      not fit, the generated pattern is the default
+
+**Open:** the renderer has one directional light. The simple way is that the Moon takes the place of the Sun at night, without a jump at the change. Whether that is enough, as with both of them in the sky at dusk, is to be decided at the start of this part.
+
+**Later, not in the base:** meteors and eclipses. The clouds of C5 cover stars and Moon.
+
+**Acceptance:** the places of a few known stars, of the Sun and of the Moon against an almanac; the phase of the Moon for known dates; teapot and Suzanne by moonlight at 1920 by 1080; turned off it costs nothing.
 
 ### M5e — Finer materials and places
 
