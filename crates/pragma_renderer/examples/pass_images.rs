@@ -2155,7 +2155,9 @@ fn steady_picture(
         .ok_or("no surface")?;
     let mut input = FrameInput::fixed(0, 1.0 / 60.0);
     let start = std::time::Instant::now();
-    // The time stands still until everything is there.
+    // The time stands still until everything is there. Shadows of lamps come one after the other and need a quarter
+    // of a second to be as dark as they are; an exposure measured before that would still be seen at the end.
+    let mut rests = 0;
     loop {
         let report = renderer.render(pool, &input)?;
         let reduced = |w: &RenderWarning| matches!(w, RenderWarning::LimitsReduced { .. });
@@ -2170,7 +2172,13 @@ fn steady_picture(
                         drawn.mode == mode && (drawn.scene_size == size) == native
                     })
             });
-        if settled {
+        let shadows = report.counters.shadows;
+        rests = if settled && shadows.drawn == 0 && shadows.postponed == 0 {
+            rests + 1
+        } else {
+            0
+        };
+        if rests > 20 {
             break;
         }
         if start.elapsed().as_secs() > 60 {
