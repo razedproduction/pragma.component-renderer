@@ -182,7 +182,8 @@ impl RenderFeature for Upscale {
         graph: &mut RenderGraphBuilder,
         view: &ViewDesc,
     ) -> Result<(), RenderError> {
-        if stage != BuildStage::Upscale {
+        // The frames of a temporal view become one picture of its size, by `Smooth`.
+        if stage != BuildStage::Upscale || view.is_temporal() {
             return Ok(());
         }
         let (Some([upscale, sharpen]), Some(scene)) =

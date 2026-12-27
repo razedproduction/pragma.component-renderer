@@ -242,6 +242,7 @@ impl Finish {
         maker: &mut Maker<'_>,
         executor: Option<&Executor>,
         wanted: AntiAliasing,
+        [fxaa, temporal]: [bool; 2],
     ) -> Result<AntiAliasingState, RenderError> {
         if wanted == AntiAliasing::Off {
             return Ok(AntiAliasingState {
@@ -249,15 +250,18 @@ impl Finish {
                 ready: true,
             });
         }
-        let four = match self.four {
-            Some(four) => four,
-            None => *self.four.insert(has_four_samples(maker.device)?),
+        let four = match (wanted, self.four) {
+            (AntiAliasing::Fxaa | AntiAliasing::Temporal, _) => false,
+            (_, Some(four)) => four,
+            (_, None) => *self.four.insert(has_four_samples(maker.device)?),
         };
         let mut enabled = wanted;
         let has = |mode, failed: bool| match mode {
             AntiAliasing::Off => true,
             AntiAliasing::Msaa2 => false,
             AntiAliasing::Msaa4 => four && !failed,
+            AntiAliasing::Fxaa => fxaa,
+            AntiAliasing::Temporal => temporal,
         };
         let mut ready = true;
         while !has(enabled, matches!(self.resolve, Stage::Failed)) {
@@ -268,7 +272,7 @@ impl Finish {
                 .resolve
                 .advance(maker, executor, "pragma::resolve", ["fs"])?;
         }
-        let bit = 1u8 << (wanted.samples() & 7);
+        let bit = 1u8 << (wanted as u8 & 7);
         if enabled != wanted && self.reported & bit == 0 {
             self.reported |= bit;
             maker.report.warn(RenderWarning::AntiAliasingReduced {

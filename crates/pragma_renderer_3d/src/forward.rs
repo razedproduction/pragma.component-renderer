@@ -17,8 +17,8 @@ use pragma_renderer_core::{
     ExtractContext, GpuMesh, GraphBindGroup, GraphBinding, GraphTexture, IdTable, InitContext,
     LinearRgba, MaterialId, MeshId, ObjectId, PassContext, PrepareContext, RasterPass, RenderError,
     RenderFeature, RenderGraphBuilder, RenderResolution, RenderSettings, RingUse,
-    SCENE_NORMALS_FORMAT, SceneColor, SceneDepth, SceneNormals, SceneObjectIds, TextureDesc,
-    ViewDesc, ViewIndex,
+    SCENE_NORMALS_FORMAT, SceneColor, SceneDepth, SceneMotion, SceneNormals, SceneObjectIds,
+    TextureDesc, ViewDesc, ViewIndex,
 };
 
 use crate::ambient_occlusion::AmbientOcclusionSettings;
@@ -33,6 +33,7 @@ use crate::lod::LodSettings;
 use crate::material::{Cut, MaterialLayouts, Materials, Shaded};
 use crate::material_type::{MapPipelines, MaterialType, MaterialTypeId, MaterialTypeStates};
 use crate::material_types::{MaterialTypes, Passes};
+use crate::motion::{Motion, Now, ViewMotion};
 use crate::object::{DrawObject, frame_box, posed_bounds, sphere};
 use crate::pipelines::{DEPTH_BIT, Pipelines, WIRE_BINDING, WIRE_PLACE, debug_index, pass_bit};
 use crate::quality::{
@@ -139,6 +140,9 @@ pub struct Scene3d {
     inputs: Option<InputBindings>,
     shadows: Shadows,
     surroundings: SurroundingsMaps,
+    motion: Motion,
+    /// Somebody asked for the motion of a view in the last frame that was built.
+    asked_motion: AtomicBool,
     /// The light of the atmosphere, and what it was found for.
     day: Option<(DayOf, Daylight)>,
     sky_tables: SkyTables,
@@ -174,6 +178,8 @@ struct Entry {
     state: State,
     /// The joints of its palette, while it is drawn.
     joints: u32,
+    /// Where they are in this frame's ring, while a view shows it.
+    first_joint: u32,
     /// The revision of the mesh that visibility knows.
     mesh: u64,
     /// Whether it waits in [`DrawList::dirty`].
@@ -182,6 +188,15 @@ struct Entry {
     posed: bool,
     /// Whether it is in [`DrawList::aside`].
     aside: bool,
+}
+
+impl Entry {
+    /// Before a command changes it.
+    fn note(&self, id: MeshInstanceId, motion: &mut Motion) {
+        if self.batch.is_some() {
+            motion.moves(id, &self.instance.transform, self.instance.frame);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,6 +302,12 @@ struct ViewEntry {
     lights: u32,
     /// The bytes of its table of shadows in `Scene3d::shadow_tables`, if it has one.
     shadows: Option<(usize, usize)>,
+    /// Where its table has the cells of its list.
+    first_row: u32,
+    /// How it gets its motion, in views that want it.
+    motion: Option<ViewMotion>,
+    /// Whether its ids are drawn at the end.
+    late_ids: bool,
 }
 
 /// What the light of an atmosphere depends on.
@@ -841,25 +862,26 @@ impl Scene3d {
         cx: &mut PrepareContext<'_>,
         visible: &Shared,
     ) -> Result<(), RenderError> {
-        let (skinned, instances) = (&self.draws.skinned, &self.instances);
-        let shown = || {
-            skinned.iter().filter_map(|&(id, joints)| {
-                let entry = instances.get(id)?;
-                visible
-                    .drawn(entry.draw.slot()?)
-                    .then_some((id, entry, joints))
+        let (skinned, instances) = (&self.draws.skinned, &mut self.instances);
+        fn shown<'a>(
+            skinned: &'a [(MeshInstanceId, u32)],
+            instances: &'a IdTable<MeshInstanceId, Entry>,
+            visible: &'a Shared,
+        ) -> impl Iterator<Item = (MeshInstanceId, u32)> + 'a {
+            skinned.iter().copied().filter(|&(id, _)| {
+                let slot = instances.get(id).and_then(|entry| entry.draw.slot());
+                slot.is_some_and(|slot| visible.drawn(slot))
             })
-        };
-        let joints = shown().fold(0u64, |sum, (_, _, joints)| {
-            sum.saturating_add(joints.into())
-        });
+        }
+        let joints = shown(skinned, instances, visible)
+            .fold(0u64, |sum, (_, joints)| sum.saturating_add(joints.into()));
         if joints == 0 {
             return Ok(());
         }
         let size = u32::try_from(joints.saturating_mul(64)).unwrap_or(u32::MAX);
         let (alloc, bytes) = cx.ring().alloc(size, RingUse::Table)?;
         let mut writer = ByteWriter::new(bytes);
-        for (id, _, joints) in shown() {
+        for (id, joints) in shown(skinned, instances, visible) {
             let palette = self.palettes.get(&id).map_or(&[][..], Vec::as_slice);
             for matrix in palette.iter().take(joints as usize) {
                 writer.mat4(matrix.to_mat4());
@@ -867,9 +889,14 @@ impl Scene3d {
         }
         // In matrices; more than 0, which means none, because the list of objects comes first.
         let mut first = alloc.offset / 64;
-        for (_, entry, joints) in shown() {
-            entry.draw.set_joints(cx, first);
-            first = first.saturating_add(joints);
+        for &(id, joints) in skinned {
+            let entry = instances.get_mut(id);
+            let slot = entry.and_then(|entry| Some((entry.draw.slot()?, entry)));
+            if let Some((_, entry)) = slot.filter(|(slot, _)| visible.drawn(*slot)) {
+                entry.draw.set_joints(cx, first);
+                entry.first_joint = first;
+                first = first.saturating_add(joints);
+            }
         }
         Ok(())
     }
@@ -1028,8 +1055,18 @@ impl Scene3d {
                 cx.use_one_sample(view.index);
             }
             let drawn_quality = DrawnQuality {
-                mode: view.drawn.public(),
+                mode: QualityMode {
+                    anti_aliasing: smooths.unwrap_or(view.drawn.public().anti_aliasing),
+                    ..view.drawn.public()
+                },
                 scene_size,
+            // Those that take no samples are of the view, and there from the first frame on.
+            let of = cx.views().get(view.index.0 as usize);
+            let smooths = of
+                .filter(|_| view.drawn.samples() == 1)
+                .map(ViewDesc::anti_aliasing)
+                // Not one with samples that has none yet.
+                .filter(|mode| mode.samples() == 1);
             };
             states.cameras.push((view.camera, drawn_quality));
             if view.drawn != Mode::DEFAULT {
@@ -1184,7 +1221,7 @@ impl Scene3d {
             let ids = cx
                 .views()
                 .get(view.view.0 as usize)
-                .is_some_and(|view| cx.may_have_object_ids(view));
+                .is_some_and(|view| cx.may_have_object_ids(view) && !view.is_temporal());
             for draw in frame.draws(view).chain(frame.blended(view)) {
                 let (look, layout) = (draw.look(), draw.layout());
                 if view.shadows && entry.mode == DebugView::Shadows {
@@ -1287,6 +1324,77 @@ impl Scene3d {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// What the views that are smoothed over time need, and those whose motion somebody asked for.
+    fn find_motion(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pipelines: &Pipelines,
+        visible: &Shared,
+        frame: &mut SceneData,
+    ) -> Result<(), RenderError> {
+        let asked = std::mem::take(self.asked_motion.get_mut());
+        let instances = &self.instances;
+        self.motion.begin_views(&mut frame.late, |id| {
+            instances.get(id).and_then(|entry| entry.draw.slot())
+        })?;
+        let mut any = false;
+        for entry in &mut self.views {
+            let Some(view) = cx.views().get(entry.index.0 as usize).copied() else {
+                continue;
+            };
+            entry.late_ids = view.is_temporal() && cx.may_have_object_ids(&view);
+            // With several samples there is no depth that a mesh could find itself in again.
+            if !(view.is_temporal() || asked && view.samples() == 1 && !view.is_overlay()) {
+                any |= entry.late_ids;
+                continue;
+            }
+            any = true;
+            self.motion.watch_next(cx);
+            let last = cx.last_view(&view).copied();
+            let (Some(last), Some(state)) = (last, visible.view(entry.state)) else {
+                continue;
+            };
+            if !self.motion.watches() {
+                continue;
+            }
+            let (batches, posed) = (&frame.batches, frame.posed);
+            let opaque = |at: u32| {
+                let batch = batches.get(at as usize).and_then(Option::as_ref);
+                batch.is_some_and(|batch| {
+                    !matches!(batch.key.cut, Cut::Blend { .. }) && (posed || !batch.skinned())
+                })
+            };
+            entry.motion = Some(self.motion.view(
+                cx,
+                &view,
+                &last,
+                state,
+                entry.first_row,
+                entry.blends,
+                &mut frame.late,
+                opaque,
+                |cx, slot| {
+                    let entry = instances.get(visible.instance_in(slot)?)?;
+                    let mesh = cx.assets().mesh(entry.instance.mesh)?;
+                    Some(Now {
+                        transform: entry.instance.transform,
+                        frame: entry.instance.frame,
+                        bounds: mesh.bounds,
+                        compact: mesh.compact,
+                        skinned: mesh.required_joints != 0,
+                        first_joint: entry.first_joint,
+                    })
+                },
+            )?);
+        }
+        if any {
+            let sides = self.types.sides();
+            let views = self.views.iter().map(|view| (view.motion, view.late_ids));
+            self.motion.end_views(cx, pipelines, frame, sides, views)?;
         }
         Ok(())
     }
@@ -1408,8 +1516,9 @@ impl Scene3d {
                 }
             };
             let mut desc = desc.with_clear(clear);
-            let (wanted, samples) = quality.of_camera(cx, camera, self.types.executor())?;
-            desc = desc.with_samples(samples);
+            let (wanted, samples, smooths) =
+                quality.of_camera(cx, camera, self.types.executor())?;
+            desc = desc.with_samples(samples).with_anti_aliasing(smooths);
             let resolution = camera.resolution.unwrap_or(quality.resolution);
             if resolution != RenderResolution::Native && resolution.validate().is_ok() {
                 cx.scaling_ready(self.types.executor())?;
@@ -1462,6 +1571,9 @@ impl Scene3d {
                     drawn: Mode::DEFAULT,
                     lights: if low { quality.low_lights } else { u32::MAX },
                     shadows: None,
+                    first_row: 0,
+                    motion: None,
+                    late_ids: false,
                 });
             }
         }
@@ -1597,6 +1709,7 @@ impl Scene3d {
                     cx.capture(&word.to_le_bytes());
                 }
                 let first_row = cx.add_cells(entry.index, &state.cells)?;
+                entry.first_row = first_row;
                 match cx.ring().write_list(&state.list, first_row) {
                     Ok(list) => {
                         draws.list = list.start;
@@ -1643,6 +1756,7 @@ impl Scene3d {
             }
             Err(error) => return Err(error),
         };
+        self.find_motion(cx, &pipelines, visible, &mut frame)?;
         self.sync_wires(cx, pipelines.wire_layout, &mut frame.batches)?;
         let (mut draws, mut drawn, mut triangles, mut halves) = (0u32, 0u32, 0u64, 0u64);
         for view in &frame.views {
@@ -1774,15 +1888,16 @@ impl Quality {
         cx: &mut PrepareContext<'_>,
         camera: &Camera,
         executor: Option<&Executor>,
-    ) -> Result<(Mode, u32), RenderError> {
+    ) -> Result<(Mode, u32, AntiAliasing), RenderError> {
         // These views draw over the scene with pipelines for one sample.
         if camera.debug_view != DebugView::None {
-            return Ok((Mode::DEFAULT, 1));
+            return Ok((Mode::DEFAULT, 1, AntiAliasing::Off));
         }
         let wanted = camera.anti_aliasing.unwrap_or(self.anti_aliasing);
         let state = cx.anti_aliasing(wanted, executor)?;
         let tier = camera.tier.unwrap_or(self.tier);
-        Ok((Mode::new(tier, state.mode.samples()), state.samples()))
+        let mode = Mode::new(tier, state.mode.samples());
+        Ok((mode, state.samples(), state.mode))
     }
 }
 
@@ -1931,6 +2046,7 @@ impl RenderFeature for Scene3d {
         self.surrounding = None;
         self.receivers = None;
         self.shadow_work = ShadowWork::default();
+        self.motion.reset();
         self.pipelines = Some(pipelines);
         self.scene = None;
         self.old_scenes.clear();
@@ -1968,6 +2084,7 @@ impl RenderFeature for Scene3d {
     fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
         let (mut stale, mut no_type) = (0u32, 0u32);
         self.despawned.clear();
+        self.motion.begin_frame();
         let (ids, mut stale_types, mut untyped) = (cx.ids().clone(), 0u32, 0u32);
         for command in cx.commands::<MaterialTypeCommand>() {
             let materials = &mut self.materials;
@@ -1985,6 +2102,7 @@ impl RenderFeature for Scene3d {
             match command {
                 Command3d::Mesh(id, instance) => {
                     if let Some(entry) = self.instances.get_mut(id) {
+                        entry.note(id, &mut self.motion);
                         entry.instance = instance;
                         self.draws.touch(id, entry);
                     } else {
@@ -1997,6 +2115,7 @@ impl RenderFeature for Scene3d {
                                 batch: None,
                                 state: State::Hidden,
                                 joints: 0,
+                                first_joint: 0,
                                 mesh: 0,
                                 dirty: true,
                                 posed: false,
@@ -2008,6 +2127,7 @@ impl RenderFeature for Scene3d {
                 }
                 Command3d::MeshTransform(id, transform) => match self.instances.get_mut(id) {
                     Some(entry) => {
+                        entry.note(id, &mut self.motion);
                         entry.instance.transform = transform;
                         self.draws.touch(id, entry);
                     }
@@ -2091,6 +2211,13 @@ impl RenderFeature for Scene3d {
                             let same_len = self.palettes.get(&id).map(Vec::len)
                                 == Some(self.pending_palette.len());
                             if let Some(entry) = self.instances.get_mut(id) {
+                                if entry.batch.is_some() && same_len {
+                                    let MeshInstance {
+                                        transform, frame, ..
+                                    } = &entry.instance;
+                                    let old = &self.pending_palette;
+                                    self.motion.poses(id, transform, *frame, old);
+                                }
                                 match entry.state {
                                     State::Hidden => {}
                                     // Its bounds follow the pose.
@@ -2173,6 +2300,16 @@ impl RenderFeature for Scene3d {
             BuildStage::Transparent if entry.blends && debug_index(entry.mode).is_none() => {
                 self.transparent(graph, entry)
             }
+            BuildStage::AfterScene => {
+                if graph.asked::<SceneMotion>() {
+                    self.asked_motion.store(true, Ordering::Relaxed);
+                }
+                match entry.motion {
+                    Some(motion) => self.motion.build(graph, view, motion),
+                    None => Ok(()),
+                }
+            }
+            BuildStage::ObjectIds if entry.late_ids => Motion::build_ids(graph, entry.index),
             _ => Ok(()),
         }
     }
@@ -2763,6 +2900,9 @@ fn shader_structs_match_the_uploads() {
         drawn: Mode::DEFAULT,
         lights: u32::MAX,
         shadows: Some((0, 28)),
+        first_row: 0,
+        motion: None,
+        late_ids: false,
     };
     write_scene(&mut bytes, Some(&light), &environment, &view, &clusters);
     let sky_spirv = crate::SHADERS

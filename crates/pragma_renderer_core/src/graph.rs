@@ -283,6 +283,30 @@ impl Slot for SceneNormals {
     const NAME: &'static str = "SceneNormals";
 }
 
+/// Where the surfaces in [`SceneDepth`] were in the frame before (DECISIONS.md #184), in
+/// [`SCENE_MOTION_FORMAT`](crate::SCENE_MOTION_FORMAT): red and green have how far a point came since then, as
+/// parts of the width and the height of the picture, to the right and down, and blue has how much of a texel is
+/// something that the motion says nothing about, such as glass, from 0 to 1. Without the
+/// [jitter](ViewDesc::jitter) of either frame.
+///
+/// `Scene3d` of `pragma_renderer_3d` makes it in [`BuildStage::AfterScene`](crate::BuildStage::AfterScene), in
+/// [temporal](ViewDesc::is_temporal) views and for who [asks](crate::PrepareContext::ask). It is not set where
+/// there is no frame before: in the first one, and after a cut. A feature with surfaces of its own that move draws
+/// them over it in the same stage, where [`SceneDepth`] has them.
+#[derive(Debug)]
+pub struct SceneMotion;
+impl Slot for SceneMotion {
+    const NAME: &'static str = "SceneMotion";
+}
+
+/// The [`ViewExposure`] of the frame before, for what weighs light before this frame's is known. Set from
+/// [`BuildStage::AfterScene`](crate::BuildStage::AfterScene) on, in views with an automatic exposure.
+#[derive(Debug)]
+pub struct LastExposure;
+impl Slot for LastExposure {
+    const NAME: &'static str = "LastExposure";
+}
+
 /// The view's **object-id target** (DECISIONS.md #36, #57): [`OBJECT_ID_FORMAT`](crate::OBJECT_ID_FORMAT)
 /// (`R32Uint`), cleared to 0 ("nothing") by the first feature that writes it; each drawn
 /// object's index from [`PrepareContext::object_index`](crate::PrepareContext::object_index).

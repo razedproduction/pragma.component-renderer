@@ -806,6 +806,17 @@ impl MaterialTypes {
         u32::try_from(self.place(id)?.checked_add(1)?).ok()
     }
 
+    /// By the number of a type, less one: whether both of its sides are drawn.
+    pub(crate) fn sides(&self) -> impl Iterator<Item = bool> + '_ {
+        self.slots
+            .iter()
+            .map(|slot| match (&slot.active, &slot.packaged) {
+                (Some(version), _) => version.program.two_sided,
+                (None, Some(packaged)) => packaged.kind.two_sided,
+                (None, None) => false,
+            })
+    }
+
     /// Carries out a command. `Ok(false)` for a stale id; `removed` counts the materials that lost
     /// their type.
     pub(crate) fn command(

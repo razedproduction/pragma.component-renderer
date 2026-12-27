@@ -19,6 +19,7 @@ use crate::inputs::{
     ShadowBindings, SurroundingsBindings, TABLE_BINDING,
 };
 use crate::material::Cut;
+use crate::motion::LateDraws;
 use crate::pipelines::{COLOR, COLOR_IDS, Family, Pipelines, ReadyPasses, TypePipelines};
 use crate::quality::{BuiltPasses, MODES, Mode, ModePipelines};
 use crate::shadows::ShadowDraws;
@@ -344,6 +345,8 @@ pub struct SceneData {
     pub(crate) extras: ExtraPipelines,
     /// The transparent objects of all views, the farthest first.
     pub(crate) blended: Vec<Run>,
+    /// The motion and the ids of views that are smoothed over time.
+    pub(crate) late: LateDraws,
 }
 
 /// The scene buffer of one frame slot: a uniform for each view at dynamic offsets, and after all of them

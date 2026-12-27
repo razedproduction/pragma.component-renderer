@@ -44,7 +44,7 @@
     },
     {
       "name": "pragma::view",
-      "sha256": "2c527481200aef24b9b2f33de1b64754d0769c9e4eeb8c1151c16e2f25431195"
+      "sha256": "22ef9148f44e51a77a3281e0e3b4ea7ebdff73828a35efa934f2f9749e24a523"
     }
   ],
   "variants": [
@@ -66,7 +66,7 @@
         "fragment fs"
       ],
       "file": "compiled/bounce.gather.spv",
-      "sha256": "3e552d4d780a7ffe661384e21f92fc5b94d3815d3222573b2f53fcde8e0fd392"
+      "sha256": "dc5e8bf8963f617825681b225910b3a9e508e835278e357af63d1f5b8b78c0d6"
     }
   ]
 }

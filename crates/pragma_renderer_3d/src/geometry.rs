@@ -1,6 +1,7 @@
 //! Geometry from outside (DECISIONS.md #99): what draws into the passes of the scene, and the meshes of
 //! `Scene3d`, which are drawn the same way.
 
+use pragma_renderer_core::LinearRgba;
 use pragma_renderer_core::pragma_rhi::{BindGroup, RenderPass};
 use pragma_renderer_core::{
     BuildStage, ColorLoad, Criticality, DepthLoad, DrawState, ExtractContext, GraphBindGroup,
@@ -683,15 +684,19 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
                 }
                 graph.set_slot::<SceneDepth>(depth);
             }
-            BuildStage::Opaque => {
-                let (Some(color), Some(depth)) = (
-                    graph.written_slot::<SceneColor>(),
-                    graph.written_slot::<SceneDepth>(),
-                ) else {
+            // For the ids it is drawn again, into colors that nobody sees.
+            BuildStage::Opaque | BuildStage::ObjectIds => {
+                let seen = stage == BuildStage::Opaque;
+                let color = if seen {
+                    graph.written_slot::<SceneColor>()
+                } else {
+                    graph.slot::<SceneColor>().ok()
+                };
+                let (Some(color), Some(depth)) = (color, graph.written_slot::<SceneDepth>()) else {
                     return Ok(());
                 };
                 let ids = graph.written_slot::<SceneObjectIds>();
-                let inputs = if G::LIGHTING_INPUTS {
+                let inputs = if G::LIGHTING_INPUTS && seen {
                     ViewInputs::find(graph)
                 } else {
                     None
@@ -716,7 +721,12 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
                         group = Some(bindings.bind(&mut pass, scene.slot.buffer, &inputs));
                     }
                 }
-                let color = pass.write_color(color, ColorLoad::Load);
+                let load = if seen {
+                    ColorLoad::Load
+                } else {
+                    ColorLoad::Clear(LinearRgba::TRANSPARENT)
+                };
+                let color = pass.write_color(color, load);
                 let ids = ids.map(|ids| pass.write_color(ids, ColorLoad::Load));
                 let depth = pass.write_depth(depth, DepthLoad::Load);
                 let with_ids = ids.is_some();

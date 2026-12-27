@@ -2,6 +2,8 @@
 ShaderPackage::new(
     &[
         ("pragma::develop", include_str!("pragma/develop.slang")),
+        ("pragma::fxaa", include_str!("pragma/fxaa.slang")),
+        ("pragma::temporal", include_str!("pragma/temporal.slang")),
         ("pragma::upscale", include_str!("pragma/upscale.slang")),
     ],
     &[
@@ -15,12 +17,32 @@ ShaderPackage::new(
             include_bytes!("compiled/pragma.develop.spv"),
         ),
         ShaderPackage::variant(
+            "pragma::fxaa",
+            &[],
+            &[
+                ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
+                ("pragma::fxaa", 0xdf64_3ed0_18b9_5a41),
+                ("pragma::view", 0xcc67_0574_0b4f_5a97),
+            ],
+            include_bytes!("compiled/pragma.fxaa.spv"),
+        ),
+        ShaderPackage::variant(
+            "pragma::temporal",
+            &[],
+            &[
+                ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
+                ("pragma::temporal", 0x38e5_2b1b_6376_304d),
+                ("pragma::view", 0xcc67_0574_0b4f_5a97),
+            ],
+            include_bytes!("compiled/pragma.temporal.spv"),
+        ),
+        ShaderPackage::variant(
             "pragma::upscale",
             &[],
             &[
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
                 ("pragma::upscale", 0xfa27_90ea_341a_fbaa),
-                ("pragma::view", 0xd0ac_3414_30ba_2847),
+                ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
             include_bytes!("compiled/pragma.upscale.spv"),
         ),

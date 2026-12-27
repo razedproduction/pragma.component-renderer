@@ -7,15 +7,15 @@ use pragma_renderer_core::pragma_rhi::{
     Buffer, BufferBinding, BufferBindingType, BufferDescriptor, BufferUsages, ColorTargetState,
     Device, Extent3d, FilterMode, FragmentState, MultisampleState, PipelineLayoutDescriptor,
     PrimitiveState, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType,
-    SamplerDescriptor, ShaderStages, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture,
-    TextureDescriptor, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-    TextureViewDescriptor, TextureViewDimension, VertexState,
+    SamplerDescriptor, ShaderStages, Texture, TextureDescriptor, TextureFormat, TextureSampleType,
+    TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, VertexState,
 };
 use pragma_renderer_core::{
-    AutoExposure, ByteWriter, ColorLoad, Criticality, GraphBinding, GraphTexture, ImportedTexture,
-    InitContext, LinearRgba, PipelineKey, PrepareContext, RenderError, RenderFeature,
-    RenderGraphBuilder, RenderSettings, SCENE_COLOR_FORMAT, SceneBloom, SceneColor,
-    SurroundingLight, TextureDesc, ViewDesc, ViewExposure, ViewIndex,
+    AntiAliasing, AutoExposure, BuildStage, ByteWriter, ColorLoad, Criticality, GraphBinding,
+    GraphTexture, ImportedTexture, InitContext, LastExposure, LinearRgba, PipelineKey,
+    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings,
+    SCENE_COLOR_FORMAT, SceneBloom, SceneColor, Slot, SurroundingLight, TextureDesc, ViewDesc,
+    ViewExposure, ViewIndex,
 };
 
 const ROOT: &str = "pragma::develop";
@@ -115,6 +115,12 @@ impl Default for LocalExposureSettings {
             highlights: 0.35,
         }
     }
+}
+
+/// Where the exposure of this frame goes, if that of the last one was needed early.
+struct NextExposure;
+impl Slot for NextExposure {
+    const NAME: &'static str = "NextExposure";
 }
 
 /// A camera whose exposure goes on from frame to frame.
@@ -467,28 +473,7 @@ impl RenderFeature for Develop {
             min_filter: FilterMode::Linear,
             ..SamplerDescriptor::default()
         })?;
-        let size = Extent3d {
-            width: STATE.width,
-            height: STATE.height,
-            depth_or_array_layers: 1,
-        };
-        let nothing = device.create_texture(&TextureDescriptor {
-            label: Some("develop: nothing"),
-            size,
-            format: TextureFormat::Rgba8Unorm,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-            ..TextureDescriptor::default()
-        })?;
-        device.upload_texture(
-            TexelCopyTextureInfo::new(nothing),
-            &[0; 16],
-            TexelCopyBufferLayout {
-                bytes_per_row: Some(16),
-                ..TexelCopyBufferLayout::default()
-            },
-            size,
-        )?;
-        let nothing = device.create_texture_view(nothing, &TextureViewDescriptor::default())?;
+        let nothing = crate::nothing(device)?;
         self.fixed = Some(Fixed {
             layout,
             keys,
@@ -604,6 +589,31 @@ impl RenderFeature for Develop {
         Ok(())
     }
 
+    fn build_stage(
+        &self,
+        stage: BuildStage,
+        graph: &mut RenderGraphBuilder,
+        view: &ViewDesc,
+    ) -> Result<(), RenderError> {
+        // For what smooths the picture before the exposure of this frame is known.
+        let early = matches!(
+            view.anti_aliasing(),
+            AntiAliasing::Fxaa | AntiAliasing::Temporal
+        );
+        if stage == BuildStage::Depth
+            && early
+            && let Some(wanted) = self.views.iter().find(|w| w.view == view.index())
+            && let (Some(memory), true) = (wanted.memory, self.pipelines.is_some())
+        {
+            let (before, to) = graph.history_texture("exposure", memory)?;
+            if let Some(before) = before {
+                graph.set_slot::<LastExposure>(before);
+            }
+            graph.set_slot::<NextExposure>(to);
+        }
+        Ok(())
+    }
+
     fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError> {
         let wanted = self.views.iter().find(|wanted| wanted.view == view.index());
         let (Some(wanted), Some(kit), Some(scene)) =
@@ -634,9 +644,10 @@ impl RenderFeature for Develop {
             }
             None => None,
         };
-        let (before, to) = match wanted.memory {
-            Some(memory) => graph.history_texture("exposure", memory)?,
-            None => (None, graph.create_texture("exposure", STATE)),
+        let (before, to) = match (wanted.memory, graph.slot::<NextExposure>()) {
+            (Some(_), Ok(to)) => (graph.written_slot::<LastExposure>(), to),
+            (Some(memory), Err(_)) => graph.history_texture("exposure", memory)?,
+            (None, _) => (None, graph.create_texture("exposure", STATE)),
         };
         let exposure = self.pass(
             graph,

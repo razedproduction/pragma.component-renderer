@@ -2019,6 +2019,11 @@ impl Shared {
         }
     }
 
+    /// The object in `slot`.
+    pub(crate) fn instance_in(&self, slot: u32) -> Option<MeshInstanceId> {
+        Some(self.set.place(slot)?.id)
+    }
+
     /// The slot of the material of the object in `slot`, if that has holes.
     pub(crate) fn holed(&self, slot: u32) -> Option<u32> {
         self.set.holed.get(slot as usize)?.checked_sub(1)

@@ -23,13 +23,23 @@
       "sha256": "eb43dc966ad6960202a221f1d9ed65f08d278b73e14216ae313824d5e0c5aeb9"
     },
     {
+      "name": "pragma::fxaa",
+      "path": "pragma/fxaa.slang",
+      "sha256": "064f9527973dfd1af13d98df5c618fc1bfd88bd5f51881c72b4eb11603d48f59"
+    },
+    {
+      "name": "pragma::temporal",
+      "path": "pragma/temporal.slang",
+      "sha256": "1aad48f90251a5c5f1e0e08754b5dee7ba934d8eb24ad728fc24eb503af207f2"
+    },
+    {
       "name": "pragma::upscale",
       "path": "pragma/upscale.slang",
       "sha256": "af9115eaef5922813beb9b45fca4e2cfa06398d0b911ebae7e302b84fcc034c2"
     },
     {
       "name": "pragma::view",
-      "sha256": "2c527481200aef24b9b2f33de1b64754d0769c9e4eeb8c1151c16e2f25431195"
+      "sha256": "22ef9148f44e51a77a3281e0e3b4ea7ebdff73828a35efa934f2f9749e24a523"
     }
   ],
   "variants": [
@@ -55,6 +65,37 @@
       "sha256": "2bb45a17903bd5dd878307c29ffd660707a53c9de4428d09677af4303bcfcb21"
     },
     {
+      "root": "pragma::fxaa",
+      "defs": {},
+      "modules": [
+        "pragma::fullscreen",
+        "pragma::fxaa",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.fxaa.spv",
+      "sha256": "8adad70086569e91e679b2145bb80851d3d91c302584e742f2fb3b67d55ffb11"
+    },
+    {
+      "root": "pragma::temporal",
+      "defs": {},
+      "modules": [
+        "pragma::fullscreen",
+        "pragma::temporal",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs_first",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.temporal.spv",
+      "sha256": "97015d9f4e1a637b7a942683451c0a995153c7afeaa1b16a6bd0e2882407bfaa"
+    },
+    {
       "root": "pragma::upscale",
       "defs": {},
       "modules": [
@@ -68,7 +109,7 @@
         "fragment fs_sharpen"
       ],
       "file": "compiled/pragma.upscale.spv",
-      "sha256": "0994b2094899998d9d66bb2be278a6770dfbe9807e0b51a710c955beee84e751"
+      "sha256": "33ed12ba7643a7b423496bd44c978959eab01b1f1ae01074e819459a6a28c244"
     }
   ]
 }

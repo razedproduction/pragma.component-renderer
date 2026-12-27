@@ -49,6 +49,9 @@ pub const SCENE_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 /// The format of the normals of the scene ([`SceneNormals`](crate::SceneNormals)): 12 bits for each of two
 /// octahedral coordinates, as `pragma.normals` packs them (DECISIONS.md #174).
 pub const SCENE_NORMALS_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+
+/// The format of the [`SceneMotion`](crate::SceneMotion) slot.
+pub const SCENE_MOTION_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// The format of an offscreen surface ([`Renderer::add_offscreen_surface`]): 8-bit sRGB RGBA, as a
 /// window's swapchain usually is.
 pub const OFFSCREEN_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
@@ -462,6 +465,8 @@ pub struct Renderer {
     ring: Ring,
     table: FrameTable,
     views: Vec<ViewDesc>,
+    /// Those of the frame before.
+    last_views: Vec<ViewDesc>,
     /// The uniform of each view, and that of its scene: the same unless that has another resolution.
     view_offsets: Vec<[u32; 3]>,
     targets: Vec<TargetInfo>,
@@ -545,7 +550,11 @@ fn rhi_color(color: crate::LinearRgba) -> Color {
 impl Renderer {
     /// Starts recording the next frame and subsequent successful frames.
     /// Returns any previous capture.
+    ///
+    /// Views that are [temporal](crate::AntiAliasing::Temporal) begin anew with it: a recording knows nothing
+    /// of what was before its first frame.
     pub fn start_recording(&mut self) -> Option<crate::FrameRecorder> {
+        self.begin_anew();
         self.recording.replace(crate::FrameRecorder::default())
     }
 
@@ -553,6 +562,11 @@ impl Renderer {
     /// the next frame. Does nothing while recording is off.
     ///
     /// # Errors
+    /// The next frame knows of no view before it.
+    pub(crate) fn begin_anew(&mut self) {
+        self.views.clear();
+    }
+
     /// The payload exceeds the capture limit.
     pub fn record_input(&mut self, bytes: &[u8]) -> Result<(), RenderError> {
         if let Some(r) = &mut self.recording {
@@ -591,7 +605,7 @@ impl Renderer {
             }
         }
         self.replay = Some(expected.clone());
-        self.start_recording();
+        self.recording = Some(crate::FrameRecorder::default());
         let report = self.render(pool, &expected.input);
         self.replay = None;
         let actual = self
@@ -881,6 +895,7 @@ impl Renderer {
             ring,
             table: FrameTable::new(),
             views: Vec::new(),
+            last_views: Vec::new(),
             view_offsets: Vec::new(),
             targets: Vec::new(),
             surfaces: IdTable::new(),
@@ -2384,7 +2399,7 @@ impl Renderer {
             let single = view.with_samples(1);
             let bytes = view_uniform(&single, input, table);
             let own = self.ring.write(&bytes, RingUse::Uniform)?.offset;
-            let scene = if view.scaled() {
+            let scene = if view.apart() {
                 let bytes = view_uniform(&single.internal(), input, table);
                 self.ring.write(&bytes, RingUse::Uniform)?.offset
             } else {
@@ -2443,6 +2458,7 @@ impl Renderer {
         self.ring.reset();
         self.view_cells.begin_frame();
         self.asks.clear();
+        std::mem::swap(&mut self.views, &mut self.last_views);
         self.views.clear();
         self.targets.clear();
         self.objects.begin_frame(self.frames);
@@ -2462,6 +2478,11 @@ impl Renderer {
                 format: entry.config.format,
             });
         }
+        let smooths = [crate::AntiAliasing::Fxaa, crate::AntiAliasing::Temporal];
+        let smooths = smooths.map(|mode| {
+            let mut able = self.features.iter().filter(|f| f.quarantine.is_none());
+            able.any(|slot| slot.feature.smooths(mode))
+        });
         for index in 0..self.features.len() {
             let Some(slot) = self.features.get_mut(index) else {
                 continue;
@@ -2471,6 +2492,8 @@ impl Renderer {
             }
             let result = {
                 let mut cx = PrepareContext {
+                    smooths,
+                    last_views: &self.last_views,
                     pool,
                     picking: !self.picks.is_empty(),
                     sink: &self.sink,
@@ -3743,11 +3766,15 @@ impl ViewBuilder<'_> {
         output: crate::GraphTexture,
     ) -> Result<(), FeatureFailure> {
         const NAMES: [&str; 3] = ["scene color", "scene depth", "object ids"];
+        const ID_NAMES: [&str; 3] = ["color of ids", "depth of ids", "object ids"];
         let view = self.view;
         let scene = view.internal();
         let scaled = view.scaled();
+        // The ids of a view whose picture moves are drawn at the end, where they do not.
+        let temporal = view.is_temporal();
+        let ids = self.ids && !temporal;
         let part = Part {
-            uniform: if scaled {
+            uniform: if view.apart() {
                 Uniform::Scene
             } else {
                 Uniform::View
@@ -3762,9 +3789,10 @@ impl ViewBuilder<'_> {
                 self.multisampled(graph, &scene, &resolve, NAMES, part)?;
                 let single = scene.with_samples(1);
                 self.call(graph, Some(BuildStage::Transparent), &single, None)?;
+                self.call(graph, Some(BuildStage::AfterScene), &single, None)?;
             }
             None => {
-                create_targets(graph, NAMES, scene.extent(), 1, self.ids);
+                create_targets(graph, NAMES, scene.extent(), 1, ids);
                 for stage in BuildStage::SCENE {
                     self.call(graph, Some(stage), &scene, None)?;
                 }
@@ -3784,7 +3812,7 @@ impl ViewBuilder<'_> {
                 ["view color", "view depth", "view object ids"],
                 view.extent(),
                 1,
-                self.ids,
+                ids,
             );
             if ready && let Some(color) = from.color {
                 graph.set_slot::<SceneColor>(color);
@@ -3793,8 +3821,20 @@ impl ViewBuilder<'_> {
             }
             rescale.depth(graph, "scale depth", &from);
             rescale.ids(graph, "scale object ids", &from);
+        } else if temporal {
+            graph.set_part(Part {
+                uniform: part.uniform,
+                ..Part::VIEW
+            });
+            self.call(graph, Some(BuildStage::Upscale), view, None)?;
         }
         graph.set_part(Part::VIEW);
+        if temporal && self.ids {
+            let scene = Targets::of(graph);
+            create_targets(graph, ID_NAMES, view.extent(), 1, true);
+            self.call(graph, Some(BuildStage::ObjectIds), view, None)?;
+            scene.set(graph);
+        }
         self.call(graph, None, view, None)
     }
 

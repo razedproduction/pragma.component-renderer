@@ -86,6 +86,7 @@ mod lod;
 mod material;
 mod material_type;
 mod material_types;
+mod motion;
 mod object;
 mod outline;
 mod pipelines;

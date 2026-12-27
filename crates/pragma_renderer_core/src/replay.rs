@@ -465,6 +465,7 @@ impl FrameRecorder {
         pool: &ThreadPool,
         mut resolve: impl FnMut(&mut Renderer, &RecordedFrame) -> Result<(), RenderError>,
     ) -> Result<(), RenderError> {
+        renderer.begin_anew();
         for frame in &self.frames {
             resolve(renderer, frame)?;
             renderer.replay_frame(pool, frame)?;

@@ -223,3 +223,13 @@ defs = { VIEWS = true }
 [[variant]]
 root = "pragma::lit_maps"
 defs = { VIEWS = true }
+
+# What was where in the frame before (DECISIONS.md #184), and the ids of a view that is smoothed over time
+# (#186): for materials with an alpha.
+[[variant]]
+root = "pragma::motion"
+defs = { ALPHA = true }
+
+[[variant]]
+root = "pragma::object_ids"
+defs = { ALPHA = true }

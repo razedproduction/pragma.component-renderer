@@ -14,14 +14,15 @@ use pragma_renderer_core::pragma_rhi::{
 };
 use pragma_renderer_core::{
     GpuMesh, InitContext, OBJECT_ID_FORMAT, PipelineKey, PrepareContext, RenderError,
-    RuntimePipeline, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SCENE_NORMALS_FORMAT, ShaderCode,
-    ShaderDef,
+    RuntimePipeline, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SCENE_MOTION_FORMAT,
+    SCENE_NORMALS_FORMAT, ShaderCode, ShaderDef,
 };
 
 use crate::data::SceneLayouts;
 use crate::extras::{Extra, ExtraOf, Lighting, NormalsCut};
 use crate::material::{MATERIAL_SIZE, MaterialLayouts, TEXTURE_BINDINGS};
 use crate::material_type::MaterialType;
+use crate::motion::{COVER, IdCut, Late};
 use crate::scene::DebugView;
 
 /// Group 2 of the wireframe: the vertices, after the bindings of a material.
@@ -1453,6 +1454,90 @@ impl Pipelines {
             place,
             &mut make,
         )
+    }
+
+    /// Makes a pipeline for the motion or the ids of a view that is smoothed over time.
+    pub(crate) fn late<T>(
+        &self,
+        of: Late,
+        (compact, skinned): (bool, bool),
+        motion: PipelineLayout,
+        make: &mut Make<'_, T>,
+    ) -> Result<T, RenderError> {
+        let module = self.no_module;
+        let plain = [Some(target(SCENE_MOTION_FORMAT))];
+        let cover = [Some(COVER)];
+        let (root, entry, alpha) = match of {
+            Late::Screen => ("pragma::motion", "fs_screen", false),
+            Late::Moving => ("pragma::motion", "fs", false),
+            Late::Cover => ("pragma::motion", "fs", true),
+            Late::Ids(IdCut::None, _) => ("pragma::object_ids", "fs", false),
+            Late::Ids(IdCut::Mask, _) => ("pragma::object_ids", "fs_mask", true),
+            Late::Ids(IdCut::Blend, _) => ("pragma::object_ids", "fs_blend", true),
+        };
+        let (layout, sides, depth, targets) = match of {
+            Late::Screen => (motion, true, None, &plain),
+            // What is there is what was seen: from whichever side.
+            Late::Moving => (
+                motion,
+                true,
+                Some(depth_state(false, CompareFunction::Equal)),
+                &plain,
+            ),
+            Late::Cover => (
+                motion,
+                true,
+                Some(depth_state(false, CompareFunction::GreaterEqual)),
+                &cover,
+            ),
+            Late::Ids(IdCut::Blend, sides) => (
+                self.layouts.lit,
+                sides,
+                Some(depth_state(false, CompareFunction::GreaterEqual)),
+                &IDS,
+            ),
+            Late::Ids(_, sides) => (
+                self.layouts.lit,
+                sides,
+                Some(depth_state(true, CompareFunction::Greater)),
+                &IDS,
+            ),
+        };
+        let mut make = |vertex: &str, buffers: &[VertexBufferLayout<'_>]| {
+            make(
+                root,
+                if alpha { ALPHA } else { NONE },
+                &RenderPipelineDescriptor {
+                    label: Some("3d motion and ids"),
+                    layout,
+                    vertex: VertexState {
+                        module,
+                        entry_point: Some(vertex),
+                        buffers,
+                    },
+                    primitive: cull(sides),
+                    depth_stencil: depth,
+                    multisample: MultisampleState::default(),
+                    fragment: Some(FragmentState {
+                        module,
+                        entry_point: Some(entry),
+                        targets,
+                    }),
+                },
+            )
+        };
+        if of == Late::Screen {
+            return make("vs_screen", &[]);
+        }
+        with_vertices(skinned, compact, |name, buffers| {
+            let mut attributes = attributes_of(buffers);
+            attributes.retain(|a| match a.shader_location {
+                1 => false,
+                2 => alpha,
+                _ => true,
+            });
+            make(name, &with_attributes(buffers, &attributes))
+        })
     }
 
     /// Registers those of [`DebugView::Normals`] for materials with maps.

@@ -31,7 +31,7 @@
     },
     {
       "name": "pragma::view",
-      "sha256": "2c527481200aef24b9b2f33de1b64754d0769c9e4eeb8c1151c16e2f25431195"
+      "sha256": "22ef9148f44e51a77a3281e0e3b4ea7ebdff73828a35efa934f2f9749e24a523"
     },
     {
       "name": "probe::normal",
@@ -57,7 +57,7 @@
         "compute read_normals"
       ],
       "file": "compiled/probe.normal.spv",
-      "sha256": "ee13f920364a3db4809769e4ceb059b63dea541bcab7eea16257603e25269755"
+      "sha256": "47cee2dd09b4d8b43fb6b6674498b1772cc13cea53ecb2cdd6783225566341b1"
     },
     {
       "root": "probe::scene",
@@ -73,7 +73,7 @@
         "compute read_scene"
       ],
       "file": "compiled/probe.scene.spv",
-      "sha256": "94b1a1d39b8cd30813fe2b14bad7d5f181c7e8f11817d26038f4b7a42d7856c1"
+      "sha256": "208256b31e67b74670857155833b68453453eea24df55a89d9e50f03ffc11334"
     }
   ]
 }

@@ -43,18 +43,32 @@ pub enum BuildStage {
     /// [`SceneColor`](crate::SceneColor), test [`SceneDepth`](crate::SceneDepth) and leave it as it is. In
     /// a view with several samples they have become one already, so there is one sample here in any view.
     Transparent,
+    /// The scene is whole, at its own size: who knows where its surfaces were writes
+    /// [`SceneMotion`](crate::SceneMotion), and what smooths edges in the picture works here. In every view.
+    AfterScene,
     /// Brings [`SceneColor`](crate::SceneColor) from the size of the scene to that of the view, which is
     /// the extent of the view that the feature gets: only in views whose scene has another
-    /// [resolution](crate::ViewDesc::with_resolution). A feature that does it writes a new texture and sets
+    /// [resolution](crate::ViewDesc::with_resolution), and in those that are
+    /// [temporal](crate::ViewDesc::is_temporal), where the frames are gathered here. A feature that does it writes a new texture and sets
     /// the slot; without one the renderer filters. `pragma.view` has the viewport of the scene here:
     /// texels outside of it are not of this frame.
     Upscale,
+    /// [`SceneObjectIds`](crate::SceneObjectIds) of a [temporal](crate::ViewDesc::is_temporal) view, in the view
+    /// at its own size and without its jitter (DECISIONS.md #186): only there, and only while somebody wants
+    /// them. The earlier stages of such a view have no slot for ids. [`SceneDepth`](crate::SceneDepth) is a
+    /// target for this stage alone, and so is [`SceneColor`](crate::SceneColor), whose colors nobody sees.
+    ObjectIds,
 }
 
 impl BuildStage {
     /// Those that draw the scene.
-    pub(crate) const SCENE: [Self; 4] =
-        [Self::Depth, Self::Lighting, Self::Opaque, Self::Transparent];
+    pub(crate) const SCENE: [Self; 5] = [
+        Self::Depth,
+        Self::Lighting,
+        Self::Opaque,
+        Self::Transparent,
+        Self::AfterScene,
+    ];
 }
 
 /// A rendering technique: the built-in 3D and debug paths and any third-party technique alike
@@ -207,6 +221,14 @@ pub trait RenderFeature: Send + 'static {
     /// that does not are called later in views with more than one: when the scene of the others has one
     /// sample again, so that it works with the pipelines that it has, without smooth edges.
     fn multisampled(&self) -> bool {
+        false
+    }
+
+    /// Whether the feature smooths the edges of views with `mode`, which is
+    /// [`Fxaa`](crate::AntiAliasing::Fxaa) or [`Temporal`](crate::AntiAliasing::Temporal). While no feature
+    /// does, [`PrepareContext::anti_aliasing`] gives views a lower mode.
+    fn smooths(&self, mode: crate::AntiAliasing) -> bool {
+        let _ = mode;
         false
     }
 
@@ -482,6 +504,10 @@ pub struct PrepareContext<'a> {
     pub(crate) feature: &'static str,
     pub(crate) asks: &'a mut Vec<Ask>,
     pub(crate) finish: &'a mut crate::finish::Finish,
+    /// Whether a feature does FXAA, and whether one gathers frames.
+    pub(crate) smooths: [bool; 2],
+    /// The views of the frame before.
+    pub(crate) last_views: &'a [ViewDesc],
     /// For descriptors that ignore it.
     pub(crate) any_module: ShaderModule,
 }
@@ -874,6 +900,26 @@ impl PrepareContext<'_> {
         self.spatial.world_pose(frame)
     }
 
+    /// Asks for the poses of this frame in the next one, for [`last_frame_pose`](Self::last_frame_pose). Ask in
+    /// every frame: otherwise they are not kept.
+    pub const fn keep_frame_poses(&mut self) {
+        self.spatial.keep_poses();
+    }
+
+    /// The pose of a spatial frame in the world as it was in the frame before, to find how far something in it
+    /// has moved: that of the world itself for `None`. `None` when it had no place there. Without
+    /// [`keep_frame_poses`](Self::keep_frame_poses) in the frame before it is what it is now.
+    #[must_use]
+    pub fn last_frame_pose(&self, frame: Option<SpatialFrameId>) -> Option<DIsometry3> {
+        self.spatial.last_world_pose(frame)
+    }
+
+    /// Whether the poses of the frame before were kept, and whether this frame's commands changed one.
+    #[must_use]
+    pub fn frame_poses_moved(&self) -> (bool, bool) {
+        self.spatial.moved()
+    }
+
     /// The frame and the centre of the cell with this [index](Cell::index), while an object is in
     /// it.
     #[must_use]
@@ -1016,19 +1062,36 @@ impl PrepareContext<'_> {
         if view.samples() != 4 || !self.finish.can_resolve() {
             view = view.with_samples(1);
         }
-        if view.is_overlay() {
+        if view.is_overlay() || view.is_temporal() {
             view = view.with_samples(1);
         }
         if !self.finish.can_rescale() || view.is_overlay() {
             view = view.with_resolution(crate::RenderResolution::Native);
         }
+        view = view.with_anti_aliasing(match view.anti_aliasing() {
+            _ if view.is_overlay() => crate::AntiAliasing::Off,
+            crate::AntiAliasing::Temporal if view.identity().is_none() => crate::AntiAliasing::Fxaa,
+            mode => mode,
+        });
         let scale = self.input.resolution_scale();
-        view.resolve(index, size, scale.map(crate::ResolutionScale::get));
+        let scale = scale.map(crate::ResolutionScale::get);
+        view.resolve(index, size, scale, self.input.frame());
         if view.extent().0 == 0 || view.extent().1 == 0 || self.views.try_reserve(1).is_err() {
             return None;
         }
         self.views.push(view);
         Some(index)
+    }
+
+    /// The same view in the frame before, for what goes on from there: `None` without an
+    /// [identity](ViewDesc::with_identity), when the camera was not there or was cut, and when the view has
+    /// another size. Its [origin](ViewDesc::origin) is that in the world of the frame before. The device may still have lost what was drawn then.
+    #[must_use]
+    pub fn last_view(&self, view: &ViewDesc) -> Option<&ViewDesc> {
+        let identity = view.identity()?;
+        self.last_views
+            .iter()
+            .find(|last| last.identity() == Some(identity) && last.extent() == view.extent())
     }
 
     /// What a view with `wanted` can have in this frame (DECISIONS.md #130). The first call starts to
@@ -1044,8 +1107,9 @@ impl PrepareContext<'_> {
         wanted: crate::AntiAliasing,
         executor: Option<&pragma_rhi::pragma_core::tasks::Executor>,
     ) -> Result<crate::AntiAliasingState, RenderError> {
+        let smooths = self.smooths;
         let (finish, mut maker) = self.maker();
-        finish.samples(&mut maker, executor, wanted)
+        finish.samples(&mut maker, executor, wanted, smooths)
     }
 
     /// Takes the several samples of a view that was added away again: for a feature that finds out later

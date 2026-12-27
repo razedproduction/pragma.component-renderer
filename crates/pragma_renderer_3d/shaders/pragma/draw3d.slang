@@ -240,6 +240,13 @@ public float4x4 skin_matrix(uint instance, uint4 joints, float4 weights)
         + joint_matrix(base + joints.z) * weights.z + joint_matrix(base + joints.w) * weights.w;
 }
 
+/// The same with the matrices from `first` on in the frame's ring: those of the frame before.
+public float4x4 skin_matrix_at(uint first, uint4 joints, float4 weights)
+{
+    return joint_matrix(first + joints.x) * weights.x + joint_matrix(first + joints.y) * weights.y
+        + joint_matrix(first + joints.z) * weights.z + joint_matrix(first + joints.w) * weights.w;
+}
+
 /// A mesh-space position moved by its joints.
 public float3 skin_position(float4x4 skin, float3 position)
 {

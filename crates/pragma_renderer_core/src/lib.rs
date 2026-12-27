@@ -125,9 +125,10 @@ pub use gpu::{
 };
 pub use graph::{
     BufferDesc, ColorLoad, ComputePassBuilder, DepthLoad, GraphBindGroup, GraphBinding,
-    GraphBuffer, GraphTexture, ImportedTexture, Output, PassContext, PassKind, RasterPass,
-    RenderGraph, RenderGraphBuilder, RenderGraphError, SceneBloom, SceneColor, SceneDepth,
-    SceneNormals, SceneObjectIds, Slot, SurroundingLight, TextureDesc, TransferPass, ViewExposure,
+    GraphBuffer, GraphTexture, ImportedTexture, LastExposure, Output, PassContext, PassKind,
+    RasterPass, RenderGraph, RenderGraphBuilder, RenderGraphError, SceneBloom, SceneColor,
+    SceneDepth, SceneMotion, SceneNormals, SceneObjectIds, Slot, SurroundingLight, TextureDesc,
+    TransferPass, ViewExposure,
 };
 pub use ids::{IdSpace, IdTable, MaterialId, MeshId, ObjectId, RawId, SurfaceId, TextureId};
 pub use pick::{OBJECT_ID_FORMAT, PickRequest, PickResult};
@@ -135,7 +136,7 @@ pub use pick::{OBJECT_ID_FORMAT, PickRequest, PickResult};
 pub use pragma_math::LargeTransform;
 pub use renderer::{
     BindingBudget, DISPLAY_BLEND, HdrImage, OFFSCREEN_FORMAT, Renderer, RendererDescriptor,
-    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SCENE_NORMALS_FORMAT, SurfaceDesc,
+    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SCENE_MOTION_FORMAT, SCENE_NORMALS_FORMAT, SurfaceDesc,
 };
 pub use requirements::{DeviceRequirements, ReducedLimit};
 pub use resident::{ResidentBuffer, ResidentPart, ResidentSync};

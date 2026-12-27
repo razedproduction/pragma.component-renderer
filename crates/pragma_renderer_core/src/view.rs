@@ -1,6 +1,6 @@
 //! Views: what a feature renders, from where, into which target.
 
-use pragma_math::{DMat4, DVec3, Mat4, Quat, Rect};
+use pragma_math::{DMat4, DVec3, Mat4, Quat, Rect, Vec2};
 
 use crate::AutoExposure;
 use crate::{LinearRgba, RenderLayers, RenderResolution, SpatialFrameId, SurfaceId, TextureId};
@@ -45,11 +45,11 @@ pub enum Tonemapping {
     AgX,
 }
 
-/// How the edges of the opaque scene of a view are smoothed (DECISIONS.md #49, #130): one way for a
-/// view. As a value of [`RenderSettings`](crate::RenderSettings) it is what views of the 3D scene have
+/// How the edges of the scene of a view are smoothed (DECISIONS.md #49, #130, #184): one way for a view. As a value of [`RenderSettings`](crate::RenderSettings) it is what views of the 3D scene have
 /// that do not say anything else. Views of a 2D scene and the UI never have any.
 ///
-/// The device decides what is there: a mode that it lacks becomes the next lower one that it has, and
+/// The device decides what is there, and for [`Fxaa`](Self::Fxaa) and [`Temporal`](Self::Temporal) the
+/// features: `Smooth` of `pragma_renderer_post` does both. A mode that is missing becomes the next lower one, and
 /// [`RenderWarning::AntiAliasingReduced`](crate::RenderWarning::AntiAliasingReduced) says so once.
 ///
 /// ```
@@ -69,6 +69,14 @@ pub enum AntiAliasing {
     /// Four samples for each pixel. The surface is still shaded once; the depth and the borders of
     /// triangles have four times the detail.
     Msaa4,
+    /// Blends along the edges that are in the finished picture of the scene: the cheapest, also for the edges
+    /// inside of a surface. It knows nothing of what is smaller than a pixel, so that still crawls.
+    Fxaa,
+    /// Each frame samples other places within the pixels, and the picture gathers them: smooth and calm, also
+    /// inside of surfaces, and at a lower [resolution](RenderResolution) sharper than any one frame
+    /// (DECISIONS.md #185). What moves is followed by its motion ([`SceneMotion`](crate::SceneMotion)). Only for
+    /// a view with an [identity](ViewDesc::with_identity).
+    Temporal,
 }
 
 impl AntiAliasing {
@@ -76,7 +84,7 @@ impl AntiAliasing {
     #[must_use]
     pub const fn samples(self) -> u32 {
         match self {
-            Self::Off => 1,
+            Self::Off | Self::Fxaa | Self::Temporal => 1,
             Self::Msaa2 => 2,
             Self::Msaa4 => 4,
         }
@@ -86,7 +94,8 @@ impl AntiAliasing {
     pub(crate) const fn lower(self) -> Self {
         match self {
             Self::Msaa4 => Self::Msaa2,
-            Self::Msaa2 | Self::Off => Self::Off,
+            Self::Msaa2 | Self::Off | Self::Fxaa => Self::Off,
+            Self::Temporal => Self::Fxaa,
         }
     }
 }
@@ -131,6 +140,7 @@ pub struct ViewDesc {
     order: i32,
     object_ids: bool,
     samples: u32,
+    anti_aliasing: AntiAliasing,
     resolution: RenderResolution,
     layers: RenderLayers,
     overlay: bool,
@@ -145,7 +155,13 @@ pub struct ViewDesc {
     /// The size of the scene's targets, and how much of them this frame uses.
     targets: (u32, u32),
     used: (u32, u32),
+    /// The width of the view itself.
+    view_width: u32,
     before_upscale: bool,
+    /// How far the scene is moved within its pixels, in those.
+    jitter: Vec2,
+    /// The view as the passes of the scene have it: moved.
+    jittered: bool,
     /// Not drawn: its cell table did not fit.
     pub(crate) dropped: bool,
 }
@@ -172,6 +188,7 @@ impl ViewDesc {
             order: 0,
             object_ids: false,
             samples: 1,
+            anti_aliasing: AntiAliasing::Off,
             resolution: RenderResolution::Native,
             layers: RenderLayers::ALL,
             overlay: false,
@@ -182,7 +199,10 @@ impl ViewDesc {
             viewport_px: [0; 4],
             targets: (0, 0),
             used: (0, 0),
+            view_width: 0,
             before_upscale: false,
+            jitter: Vec2::ZERO,
+            jittered: false,
             dropped: false,
         }
     }
@@ -330,6 +350,37 @@ impl ViewDesc {
         self
     }
 
+    /// The view with a way to smooth its edges, as
+    /// [`PrepareContext::anti_aliasing`](crate::PrepareContext::anti_aliasing) gives it. For the modes with
+    /// several samples [`with_samples`](Self::with_samples) says how many there are by now. A view without an
+    /// [identity](Self::with_identity) cannot be smoothed over time and gets [`AntiAliasing::Fxaa`] instead.
+    #[must_use]
+    pub const fn with_anti_aliasing(mut self, mode: AntiAliasing) -> Self {
+        self.anti_aliasing = mode;
+        self
+    }
+
+    /// How its edges are smoothed.
+    #[must_use]
+    pub const fn anti_aliasing(&self) -> AntiAliasing {
+        self.anti_aliasing
+    }
+
+    /// Whether the frames of the view are gathered into one picture.
+    #[must_use]
+    pub const fn is_temporal(&self) -> bool {
+        matches!(self.anti_aliasing, AntiAliasing::Temporal)
+    }
+
+    /// How far the picture of the scene is moved within its pixels in this frame, in pixels of the scene to the
+    /// right and down, less than half of one: zero but for [temporal](Self::is_temporal) views. In a
+    /// [`BuildStage`](crate::BuildStage) `pragma.view` has it in all matrices, so a pass there needs not know
+    /// of it. After the scene is upscaled nothing is moved any more, and object ids never are.
+    #[must_use]
+    pub const fn jitter(&self) -> Vec2 {
+        self.jitter
+    }
+
     /// The view with another resolution for its scene (DECISIONS.md #131). It stays native until
     /// [`PrepareContext::scaling_ready`](crate::PrepareContext::scaling_ready).
     #[must_use]
@@ -433,6 +484,11 @@ impl ViewDesc {
         self.used != (self.viewport_px[2], self.viewport_px[3])
     }
 
+    /// The width of the scene over that of the view.
+    fn scaled_from(&self) -> f32 {
+        self.used.0 as f32 / self.view_width.max(1) as f32
+    }
+
     /// Whether the scene uses only a part of its targets.
     pub(crate) fn partial(&self) -> bool {
         self.targets != self.used
@@ -445,7 +501,25 @@ impl ViewDesc {
             view.viewport_px = [0, 0, self.targets.0, self.targets.1];
             view.before_upscale = true;
         }
+        view.jittered = true;
         view
+    }
+
+    /// Whether the passes of the scene need a uniform of their own.
+    pub(crate) fn apart(&self) -> bool {
+        self.scaled() || self.jitter != Vec2::ZERO
+    }
+
+    /// The projection as the uniform has it.
+    fn projected(&self) -> DMat4 {
+        let projection = self.projection.as_dmat4();
+        if !self.jittered || self.jitter == Vec2::ZERO {
+            return projection;
+        }
+        let (w, h) = (f64::from(self.used.0.max(1)), f64::from(self.used.1.max(1)));
+        let (x, y) = (f64::from(self.jitter.x), f64::from(self.jitter.y));
+        // Down in the picture is up in clip space.
+        DMat4::from_translation(DVec3::new(2.0 * x / w, -2.0 * y / h, 0.0)) * projection
     }
 
     /// Whether the view asked for an object-id target.
@@ -487,8 +561,13 @@ impl ViewDesc {
     /// The camera-relative view-projection matrix, computed in `f64`.
     #[must_use]
     pub fn view_projection(&self) -> Mat4 {
-        (self.projection.as_dmat4() * DMat4::from_quat(self.rotation.as_dquat().conjugate()))
-            .as_mat4()
+        self.clip_from_relative().as_mat4()
+    }
+
+    /// [`view_projection`](Self::view_projection) as it was computed.
+    #[must_use]
+    pub fn clip_from_relative(&self) -> DMat4 {
+        self.projection.as_dmat4() * DMat4::from_quat(self.rotation.as_dquat().conjugate())
     }
 
     /// The linear exposure: from nits to a display value.
@@ -583,10 +662,17 @@ impl ViewDesc {
         index: ViewIndex,
         target_size: (u32, u32),
         scale: Option<f32>,
+        frame: u64,
     ) {
         self.index = index;
         self.viewport_px = viewport_pixels(self.viewport, target_size);
+        self.view_width = self.viewport_px[2];
         (self.targets, self.used) = self.resolution.sizes(self.extent(), scale);
+        self.jitter = if self.is_temporal() {
+            jitter(frame, self.viewport_px[2], self.used.0)
+        } else {
+            Vec2::ZERO
+        };
     }
 }
 
@@ -622,6 +708,25 @@ fn pre_exposure(exposure: f32) -> f32 {
     }
 }
 
+/// Where the scene of a frame is sampled within its pixels: the points of Halton to the bases 2 and 3. There
+/// are eight for a pixel of the view, so more of them for a scene with fewer pixels.
+fn jitter(frame: u64, view: u32, scene: u32) -> Vec2 {
+    let ratio = f64::from(view) / f64::from(scene.max(1));
+    // From 8 to 128; `as` saturates.
+    let count = ((8.0 * ratio * ratio).ceil() as u64).clamp(8, 128);
+    let at = (frame % count).saturating_add(1) as u32;
+    let halton = |base: u32| {
+        let (mut left, mut part, mut sum) = (at, 1.0f64, 0.0f64);
+        while left > 0 {
+            part /= f64::from(base);
+            sum += part * f64::from(left % base);
+            left = left.checked_div(base).unwrap_or(0);
+        }
+        (sum - 0.5) as f32
+    };
+    Vec2::new(halton(2), halton(3))
+}
+
 /// The size of the `pragma::view` uniform in bytes.
 pub const VIEW_UNIFORM_SIZE: u64 = 4 * 64 + 16 + 16 + 16 + 16;
 
@@ -632,13 +737,13 @@ pub(crate) fn view_uniform(
     cell_table: u32,
 ) -> [u8; VIEW_UNIFORM_SIZE as usize] {
     let mut bytes = [0u8; VIEW_UNIFORM_SIZE as usize];
-    let view_proj = view.view_projection();
-    let inverse = (view.projection.as_dmat4()
-        * DMat4::from_quat(view.rotation.as_dquat().conjugate()))
-    .try_inverse()
-    .map_or(Mat4::IDENTITY, DMat4::as_mat4);
+    let projection = view.projected();
+    let view_proj = projection * DMat4::from_quat(view.rotation.as_dquat().conjugate());
+    let inverse = view_proj.try_inverse();
+    let inverse = inverse.map_or(Mat4::IDENTITY, DMat4::as_mat4);
     let mut cursor = crate::ByteWriter::new(&mut bytes);
-    for matrix in [view_proj, inverse, view.view_matrix(), view.projection] {
+    let (view_proj, projection) = (view_proj.as_mat4(), projection.as_mat4());
+    for matrix in [view_proj, inverse, view.view_matrix(), projection] {
         cursor.mat4(matrix);
     }
     let [x, y, mut w, mut h] = view.viewport_px;
@@ -657,6 +762,13 @@ pub(crate) fn view_uniform(
     cursor.u32((input.frame() & 0xffff_ffff) as u32);
     cursor.u32(cell_table);
     cursor.f32s(&[pre, used[0], used[1], view.sample_weight()]);
+    // What gathers more samples than it has pixels wants the texels of all of them.
+    let bias = if view.jittered && view.is_temporal() && view.scaled_from() < 1.0 {
+        pragma_math::scalar::log2(view.scaled_from())
+    } else {
+        0.0
+    };
+    cursor.f32s(&[bias]);
     bytes
 }
 
@@ -686,8 +798,8 @@ fn the_view_struct_matches_the_upload() {
         .find_map(|(root, _, spirv)| (root == "pragma::output").then_some(spirv))
         .unwrap();
     let layout = members(output, "View");
-    // The last word, and three to the next multiple of 16.
-    let end = layout.last().map(|m| m.offset + 16);
+    // The last word, and two to the next multiple of 16.
+    let end = layout.last().map(|m| m.offset + 12);
     assert_eq!(end, Some(VIEW_UNIFORM_SIZE as usize));
     let matrix = |name| core::array::from_fn(|lane| read(&bytes, &layout, name, lane));
     assert_eq!(matrix("projection"), view.projection.to_cols_array());
