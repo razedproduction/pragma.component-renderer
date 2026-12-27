@@ -11,11 +11,10 @@ use pragma_renderer_core::pragma_rhi::{
     TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, VertexState,
 };
 use pragma_renderer_core::{
-    AntiAliasing, AutoExposure, BuildStage, ByteWriter, ColorLoad, Criticality, GraphBinding,
-    GraphTexture, ImportedTexture, InitContext, LastExposure, LinearRgba, PipelineKey,
-    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings,
-    SCENE_COLOR_FORMAT, SceneBloom, SceneColor, Slot, SurroundingLight, TextureDesc, ViewDesc,
-    ViewExposure, ViewIndex,
+    AutoExposure, BuildStage, ByteWriter, ColorLoad, Criticality, GraphBinding, GraphTexture,
+    ImportedTexture, InitContext, LastExposure, LinearRgba, PipelineKey, PrepareContext,
+    RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, SCENE_COLOR_FORMAT, SceneBloom,
+    SceneColor, Slot, SurroundingLight, TextureDesc, ViewDesc, ViewExposure, ViewIndex,
 };
 
 const ROOT: &str = "pragma::develop";
@@ -597,13 +596,8 @@ impl RenderFeature for Develop {
         graph: &mut RenderGraphBuilder,
         view: &ViewDesc,
     ) -> Result<(), RenderError> {
-        // For what smooths the picture before the exposure of this frame is known.
-        let early = matches!(
-            view.anti_aliasing(),
-            AntiAliasing::Fxaa | AntiAliasing::Temporal
-        );
+        // For what smooths or enlarges the picture before the exposure of this frame is known.
         if stage == BuildStage::Depth
-            && early
             && let Some(wanted) = self.views.iter().find(|w| w.view == view.index())
             && let (Some(memory), true) = (wanted.memory, self.pipelines.is_some())
         {

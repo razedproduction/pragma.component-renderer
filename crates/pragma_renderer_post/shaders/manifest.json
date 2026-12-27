@@ -35,7 +35,7 @@
     {
       "name": "pragma::upscale",
       "path": "pragma/upscale.slang",
-      "sha256": "af9115eaef5922813beb9b45fca4e2cfa06398d0b911ebae7e302b84fcc034c2"
+      "sha256": "4f790e21f3d107424b909b16f35a39dfc69e211993c1a2db537fc447879032c8"
     },
     {
       "name": "pragma::view",
@@ -109,7 +109,7 @@
         "fragment fs_sharpen"
       ],
       "file": "compiled/pragma.upscale.spv",
-      "sha256": "33ed12ba7643a7b423496bd44c978959eab01b1f1ae01074e819459a6a28c244"
+      "sha256": "65a0ec19bd6ff1e93c99b7740f3ecfe356c3d6880d0df18a4e39312abc050a6b"
     }
   ]
 }

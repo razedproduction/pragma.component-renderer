@@ -9,6 +9,8 @@ import pragma.fullscreen;
 import pragma.view;
 
 [[vk::binding(0, 1)]] Texture2D<float4> scene;
+// What the frame before was shown with, where the light of the picture decides.
+[[vk::binding(1, 1)]] Texture2D<float4> exposure;
 
 struct Place
 {
@@ -17,6 +19,7 @@ struct Place
     float2 pixel;
     /// From 0 to 1: the instance is it in percent.
     nointerpolation float sharpness;
+    nointerpolation float exposure;
 };
 
 [shader("vertex")]
@@ -26,21 +29,23 @@ Place vs(uint vertex : SV_VulkanVertexID, uint instance : SV_VulkanInstanceID)
     place.position = fullscreen_position(vertex);
     place.pixel = (place.position.xy * float2(0.5, -0.5) + 0.5) * view.viewport.zw;
     place.sharpness = float(instance) * 0.01;
+    float measured = exposure.Load(int3(0, 0, 0)).x;
+    place.exposure = measured > 0.0 && measured < 1e30 ? measured : view.exposure;
     return place;
 }
 
 /// To at most 1, and back. Alpha stays.
-float4 compress(float4 color)
+float4 compress(float4 color, float factor)
 {
-    float3 light = max(color.rgb * view.exposure, 0.0);
+    float3 light = max(color.rgb * factor, 0.0);
     return float4(light / (1.0 + max(light.r, max(light.g, light.b))), color.a);
 }
 
-float4 expand(float4 color)
+float4 expand(float4 color, float factor)
 {
     float most = max(color.r, max(color.g, color.b));
     float3 light = color.rgb / max(1.0 - most, 1e-6);
-    return float4(min(light / max(view.exposure, 1e-20), 65504.0), color.a);
+    return float4(min(light / max(factor, 1e-20), 65504.0), color.a);
 }
 
 float luma(float4 color)
@@ -78,7 +83,7 @@ float4 fs(Place place) : SV_Target0
     [ForceUnroll]
     for (int i = 0; i < 4; i++)
     {
-        c[i] = compress(scene.Load(int3(clamp(corner + TAPS[i], int2(0), last), 0)));
+        c[i] = compress(scene.Load(int3(clamp(corner + TAPS[i], int2(0), last), 0)), place.exposure);
     }
     float4 low = min(min(c[0], c[1]), min(c[2], c[3]));
     float4 high = max(max(c[0], c[1]), max(c[2], c[3]));
@@ -86,13 +91,13 @@ float4 fs(Place place) : SV_Target0
     // would change, and most of a picture is like that.
     if (all(high - low <= high * FLAT + float4(1.0 / 8192.0)))
     {
-        return expand(lerp(lerp(c[0], c[1], part.x), lerp(c[2], c[3], part.x), part.y));
+        return expand(lerp(lerp(c[0], c[1], part.x), lerp(c[2], c[3], part.x), part.y), place.exposure);
     }
 
     [ForceUnroll]
     for (int i = 4; i < 12; i++)
     {
-        c[i] = compress(scene.Load(int3(clamp(corner + TAPS[i], int2(0), last), 0)));
+        c[i] = compress(scene.Load(int3(clamp(corner + TAPS[i], int2(0), last), 0)), place.exposure);
     }
     float l[12];
     [ForceUnroll]
@@ -129,7 +134,7 @@ float4 fs(Place place) : SV_Target0
         sum += c[i] * weight;
         weights += weight;
     }
-    return expand(clamp(sum / weights, low, high));
+    return expand(clamp(sum / weights, low, high), place.exposure);
 }
 
 /// `scene` has the size of the view here.
@@ -141,18 +146,18 @@ float4 fs_sharpen(Place place) : SV_Target0
     uint width, height;
     scene.GetDimensions(width, height);
     int2 last = int2(int(width), int(height)) - 1;
-    float4 middle = compress(scene.Load(int3(pixel, 0)));
+    float4 middle = compress(scene.Load(int3(pixel, 0)), place.exposure);
     float4 sum = float4(0.0);
     float4 low = middle;
     float4 high = middle;
     [ForceUnroll]
     for (int i = 0; i < 4; i++)
     {
-        float4 next = compress(scene.Load(int3(clamp(pixel + NEXT[i], int2(0), last), 0)));
+        float4 next = compress(scene.Load(int3(clamp(pixel + NEXT[i], int2(0), last), 0)), place.exposure);
         sum += next;
         low = min(low, next);
         high = max(high, next);
     }
     float3 sharp = middle.rgb + (middle.rgb - sum.rgb * 0.25) * place.sharpness;
-    return expand(float4(clamp(sharp, low.rgb, high.rgb), middle.a));
+    return expand(float4(clamp(sharp, low.rgb, high.rgb), middle.a), place.exposure);
 }

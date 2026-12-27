@@ -206,6 +206,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Fixed
 
+- `Upscale` drew dark dots along edges between two colors when the exposure followed the light and there was more or less of it than in the middle of the range. It works with the measured exposure now. Pictures with a fixed exposure stay as they are.
 - After a lost device sprites were not drawn any more if a tile map, a 9-slice, a text or a shape had been there before and was gone.
 - Surfaces whose format does not encode sRGB showed 3D views too dark: the output pass encodes for them now, as the UI did.
 - Colors for the display overflowed from EV100 15.7 on, and highlights in sunlight were cut at 65,504 nits.

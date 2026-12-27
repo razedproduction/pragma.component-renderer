@@ -17,16 +17,18 @@ mod gpu;
 
 use pragma_renderer::core::{
     AutoExposure, ExposureCurve, FrameInput, FrameReport, LargeTransform, LinearRgba, MaterialDesc,
-    MaterialId, MeshData, RenderFeature, RenderSettings, RenderTarget, RenderWarning, Renderer,
-    RendererDescriptor, SceneCommands, SurfaceDesc, SurfaceId, Tonemapping,
+    MaterialId, MeshData, RenderFeature, RenderResolution, RenderSettings, RenderTarget,
+    RenderWarning, Renderer, RendererDescriptor, SceneCommands, SurfaceDesc, SurfaceId,
+    Tonemapping,
 };
 use pragma_renderer::d3::{
     Atmosphere, Background, Camera, CameraId, DirectionalLight, Environment, Exposure, Light,
-    MeshInstance, Projection, Scene3d, Scene3dCommands, Sky, Surroundings,
+    MeshInstance, Projection, QualityStates, Scene3d, Scene3dCommands, Sky, Surroundings,
 };
 use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Upscale};
 use pragma_renderer::pragma_math::{DVec3, Quat, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{self as rhi, Adapter, Backend, Instance, InstanceDescriptor};
 
 const SIZE: u32 = 128;
@@ -56,6 +58,7 @@ struct Stage {
     renderer: Renderer,
     surface: SurfaceId,
     pool: ThreadPool,
+    _executor: Executor,
     input: FrameInput,
     draws: bool,
     camera: (CameraId, Camera),
@@ -63,8 +66,12 @@ struct Stage {
 
 impl Stage {
     fn new(adapter: &Adapter, workers: usize, develops: bool) -> Self {
-        let mut features: Vec<Box<dyn RenderFeature>> =
-            vec![Box::new(Scene3d::new()), Box::new(Upscale::new())];
+        let pool = ThreadPool::new(PoolConfig::default().with_workers(workers)).unwrap();
+        let executor = Executor::new(&pool, AsyncConfig::default()).unwrap();
+        let mut features: Vec<Box<dyn RenderFeature>> = vec![
+            Box::new(Scene3d::new().with_executor(&executor)),
+            Box::new(Upscale::new()),
+        ];
         if develops {
             features.push(Box::new(Develop::new()));
         }
@@ -97,7 +104,8 @@ impl Stage {
         Self {
             renderer,
             surface,
-            pool: ThreadPool::new(PoolConfig::default().with_workers(workers)).unwrap(),
+            pool,
+            _executor: executor,
             input: FrameInput::fixed(0, STEP),
             draws: adapter.info().backend != Backend::Null,
             camera: (id, camera),
@@ -733,6 +741,68 @@ fn places_nearer_to_each_other() {
             for x in [64, 65, 70] {
                 assert!((stops(at([x, 30])) - stops(right)).abs() < 0.15, "{x}");
             }
+        }
+    }
+}
+
+/// A smaller scene is brought to full size in the light that is shown, not in that of the middle of the range:
+/// at noon an edge has nothing that is darker or brighter than both of its sides.
+#[test]
+fn edges_of_a_smaller_scene() {
+    for adapter in gpu::gpu_adapters() {
+        let mut stage = Stage::new(&adapter, 1, true);
+        // Of two colors: the lightest channel of the one is not that of the other.
+        let blue = LinearRgba::rgb(3_000.0, 5_000.0, 9_000.0);
+        stage.apply(|c| {
+            c.set_environment(Environment {
+                sky: Sky {
+                    zenith: blue,
+                    horizon: blue,
+                    ground: blue,
+                },
+                ..Environment::default()
+            });
+            let mesh = c.add_mesh(MeshData::cuboid(Vec3::ONE).unwrap());
+            let material = c.add_material(MaterialDesc {
+                emissive: LinearRgba::rgb(9_000.0, 5_000.0, 3_000.0),
+                ..shining(0.0)
+            });
+            let place = LargeTransform::new(
+                DVec3::new(64.0, 64.0, 0.0),
+                Quat::from_rotation_z(0.3),
+                Vec3::new(30.0, 300.0, 1.0),
+            );
+            let _ = c.spawn_mesh(MeshInstance::new(mesh, material, place));
+        });
+        stage.look(|camera| {
+            camera.exposure = Exposure::Auto(AutoExposure::default());
+            camera.exposure_compensation = 1.0;
+            camera.resolution = Some(RenderResolution::Scale(0.75));
+        });
+        let drawn = |stage: &Stage| {
+            let states = stage.renderer.frame_data::<QualityStates>();
+            states.and_then(|states| Some(states.drawn(stage.camera.0)?.scene_size))
+        };
+        for _ in 0..200 {
+            stage.frame();
+            if drawn(&stage) == Some((96, 96)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(drawn(&stage), Some((96, 96)));
+        for _ in 0..4 {
+            stage.frame();
+        }
+        // Green is the same on both sides. Between them the tone curve takes a little of it, as with any exposure.
+        let shown = stage.shown();
+        let green = shown[at([64, 64])];
+        assert!((0.1..0.9).contains(&green), "{green}");
+        for (i, value) in shown.iter().enumerate() {
+            assert!(
+                (value / green - 1.0).abs() < 0.2,
+                "{i}: {value}, not {green}"
+            );
         }
     }
 }
