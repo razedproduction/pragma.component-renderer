@@ -62,10 +62,10 @@ use adapter::Choice;
 use pragma_renderer::core::FrameInput;
 use pragma_renderer::core::{
     AlphaMode, AntiAliasing, AutoExposure, Criticality, DeviceRequirements, ImageData, ImageFormat,
-    InitContext, LargeTransform, LinearRgba, MaterialDesc, MeshData, MeshLod, PrepareContext,
-    RenderError, RenderFeature, RenderGraphBuilder, RenderResolution, RenderTarget, RenderWarning,
-    Renderer, RendererDescriptor, SceneCommands, Screenshot, SpatialFrame, SurfaceDesc, SurfaceId,
-    Tonemapping, ViewDesc, ViewIndex,
+    InitContext, LargeTransform, LinearRgba, MaterialDesc, MaterialLayers, MeshData, MeshLod,
+    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderResolution, RenderTarget,
+    RenderWarning, Renderer, RendererDescriptor, SceneCommands, Screenshot, SpatialFrame,
+    SurfaceDesc, SurfaceId, Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d2::{
     PixelFit, Scene2d, UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc,
@@ -1788,6 +1788,135 @@ fn surrounding_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>
     Ok(())
 }
 
+/// Teapots and Suzannes with the layers of materials (DECISIONS.md #198): lacquer over metal and over a bumpy
+/// ground, metal brushed around and along, velvet and satin, and rough metal in the row behind.
+fn layered(commands: &mut SceneCommands) -> Res<()> {
+    let teapot = commands.add_mesh(surfaces::with_tangents(models::teapot(12)?)?);
+    let suzanne = commands.add_mesh(surfaces::with_tangents(models::suzanne()?)?);
+    let floor = commands.add_mesh(MeshData::cuboid(Vec3::new(60.0, 0.2, 60.0))?);
+    let bumps = surfaces::cloth(commands)?.material().normal_texture;
+    let none = MaterialLayers::default();
+    let mut material = |rgb: [f32; 3], metallic, roughness, layers, normal_texture| {
+        commands.add_material(MaterialDesc {
+            base_color: LinearRgba::rgb(rgb[0], rgb[1], rgb[2]),
+            metallic,
+            roughness,
+            layers,
+            normal_texture,
+            ..MaterialDesc::default()
+        })
+    };
+    let coat = MaterialLayers {
+        clearcoat: 1.0,
+        ..none
+    };
+    let brushed = |turn| MaterialLayers {
+        anisotropy: 0.85,
+        anisotropy_rotation: turn,
+        ..none
+    };
+    let sheen = |r, g, b, sheen_roughness| MaterialLayers {
+        sheen_color: LinearRgba::rgb(r, g, b),
+        sheen_roughness,
+        ..none
+    };
+    let ground = material([0.22, 0.21, 0.2], 0.0, 0.8, none, None);
+    let paint = material([0.55, 0.02, 0.03], 0.75, 0.45, coat, None);
+    let carbon = material([0.05, 0.05, 0.055], 0.2, 0.55, coat, bumps);
+    let around = material([0.9, 0.88, 0.85], 1.0, 0.35, brushed(0.0), None);
+    let along = material([0.95, 0.7, 0.45], 1.0, 0.35, brushed(1.5708), None);
+    let velvet = material(
+        [0.12, 0.01, 0.06],
+        0.0,
+        0.9,
+        sheen(0.9, 0.35, 0.55, 0.35),
+        None,
+    );
+    let satin = material([0.03, 0.08, 0.2], 0.0, 0.8, sheen(0.3, 0.5, 0.9, 0.2), None);
+    let gold = material([1.0, 0.76, 0.33], 1.0, 0.9, none, None);
+    let steel = material([0.9, 0.9, 0.9], 1.0, 0.7, none, None);
+    let mut spawn = |mesh, material, at: [f64; 3], turn: f32, scale: f32| {
+        let place = LargeTransform::new(
+            DVec3::from_array(at),
+            Quat::from_rotation_y(turn),
+            Vec3::splat(scale),
+        );
+        let _ = commands.spawn_mesh(MeshInstance::new(mesh, material, place));
+    };
+    spawn(floor, ground, [0.0, -0.1, 0.0], 0.0, 1.0);
+    spawn(teapot, paint, [-4.4, 0.0, 1.4], -0.5, 0.9);
+    spawn(suzanne, velvet, [-1.4, 0.95, 1.8], 0.25, 1.0);
+    spawn(teapot, around, [1.6, 0.0, 1.5], 0.5, 0.9);
+    spawn(suzanne, carbon, [4.6, 0.95, 1.5], -0.35, 1.0);
+    spawn(suzanne, paint, [-5.9, 1.2, -2.6], 0.5, 1.25);
+    spawn(teapot, gold, [-2.6, 0.0, -2.6], 0.3, 1.1);
+    spawn(suzanne, along, [1.0, 1.2, -2.8], 0.1, 1.25);
+    spawn(teapot, satin, [4.2, 0.0, -2.6], -0.4, 1.1);
+    spawn(suzanne, steel, [7.6, 1.2, -2.8], -0.5, 1.25);
+    Ok(())
+}
+
+/// What the tier `High` adds to `Medium` in the light of the surroundings (DECISIONS.md #198).
+fn fine_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let of = |tier, samples| Some((tier, samples, RenderResolution::Native));
+    let (one, four) = (AntiAliasing::Off, AntiAliasing::Msaa4);
+    let (medium, high) = (PbrTier::Medium, PbrTier::High);
+    #[derive(Clone, Copy, PartialEq)]
+    enum What {
+        Layers,
+        Famous,
+        Alpha,
+    }
+    use What::{Alpha, Famous, Layers};
+    for (name, what, quality, occluded, sun) in [
+        ("fine_medium", Layers, of(medium, one), false, true),
+        ("fine_high", Layers, of(high, one), false, true),
+        ("fine_high_msaa4", Layers, of(high, four), false, true),
+        ("fine_shade_medium", Famous, of(medium, one), true, false),
+        ("fine_shade_high", Famous, of(high, one), true, false),
+        ("fine_alpha", Alpha, of(high, one), false, true),
+    ] {
+        out.quality = quality;
+        out.occlusion = occluded.then(|| AmbientOcclusionSettings {
+            radius: 1.0,
+            ..AmbientOcclusionSettings::default()
+        });
+        let setup = |c: &mut SceneCommands, target| {
+            match what {
+                Layers => layered(c)?,
+                Famous => famous(c)?,
+                Alpha => alphas(c)?,
+            }
+            let image = c.add_texture(surround::image()?);
+            c.set_environment(Environment {
+                ground: Some(LinearRgba::rgb(0.2, 0.19, 0.18)),
+                surroundings: Surroundings::Image(SurroundingsImage {
+                    intensity: 1000.0,
+                    ..SurroundingsImage::new(image)
+                }),
+                ..Environment::default()
+            });
+            if sun {
+                let _ = c.spawn_light(Light::Directional(DirectionalLight {
+                    direction: Vec3::new(-0.45, -0.7, -0.55),
+                    illuminance: 30_000.0,
+                    shadows: true,
+                    ..DirectionalLight::default()
+                }));
+            }
+            let _ = c.spawn_camera(Camera {
+                exposure: Exposure::Ev100(13.0),
+                tonemapping: Tonemapping::AgX,
+                ..famous_camera(target)
+            });
+            Ok(())
+        };
+        scene(adapter, pool, out, name, false, setup, |_| {})?;
+    }
+    (out.quality, out.occlusion) = (None, None);
+    Ok(())
+}
+
 /// The [`famous`] models under the sky of an atmosphere (DECISIONS.md #177, #178), with Suzannes as large as
 /// mountains up to 60 km away.
 fn sky_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
@@ -2923,6 +3052,7 @@ fn run(options: &Options) -> Res<()> {
     alpha_scenes(&adapter, &pool, &mut out)?;
     shadow_scenes(&adapter, &pool, &mut out)?;
     surrounding_scenes(&adapter, &pool, &mut out)?;
+    fine_scenes(&adapter, &pool, &mut out)?;
     sky_scenes(&adapter, &pool, &mut out)?;
     develop_scenes(&adapter, &pool, &mut out)?;
     steady_scenes(&adapter, &pool, &mut out)?;

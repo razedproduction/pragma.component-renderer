@@ -161,13 +161,16 @@ float shared_cone(float a, float b, float between)
 float mirror_occlusion(Surface s, float3 mirrored, float roughness, float occlusion)
 {
     float a = roughness * roughness;
-    float highlight = acos(exp2(-3.32193 * a * a));
+    // Never narrow: one number says little about where the gap ends.
+    float highlight = max(acos(exp2(-3.32193 * a * a)), 0.4);
     float open = acos(sqrt(saturate(1.0 - occlusion)));
-    float between = acos(clamp(dot(s.normal, mirrored), -1.0, 1.0));
+    // A surface that is seen just past its edge still mirrors what is along it.
+    float between = acos(saturate(dot(s.normal, mirrored)));
     float seen = shared_cone(open, highlight, between)
-        / max(shared_cone(1.57079633, highlight, between), 1e-6);
+        / shared_cone(1.57079633, highlight, between);
     float above = saturate(1.0 + dot(mirrored, s.shadow_normal));
-    return min(seen, 1.0) * above * above;
+    // What hides the rest is not black: half of the light that comes to it goes on.
+    return lerp(0.5 * occlusion, 1.0, min(seen, 1.0)) * above * above;
 }
 #endif
 

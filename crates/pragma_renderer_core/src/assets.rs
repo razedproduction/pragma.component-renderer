@@ -1000,8 +1000,8 @@ pub struct MaterialLayers {
     /// How much longer highlights are in one direction than across, 0 to 1: brushed metal, hair, records.
     pub anisotropy: f32,
     /// The angle from the tangent of the mesh to that direction, in radians, counter-clockwise in the image of the
-    /// textures. A mesh without tangents has those of its texture coordinates; without coordinates there is no
-    /// direction, and highlights are round.
+    /// textures. Without tangents it follows the texture coordinates of each triangle, which shows its edges;
+    /// without coordinates there is no direction, and highlights are round.
     pub anisotropy_rotation: f32,
     /// The color of the light that the fibres of a cloth send back at grazing angles; black without.
     pub sheen_color: LinearRgba,
