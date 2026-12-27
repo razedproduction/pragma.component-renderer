@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use pragma_renderer::core::{
     AntiAliasing, AutoExposure, DynamicResolution, DynamicResolutionSettings, FrameInput,
     FrameOutcome, FrameReport, ProfileSink, RenderError, RenderResolution, RenderSettings,
-    RenderTarget, Renderer, RendererDescriptor, SkipReason, SurfaceDesc, SurfaceId, TextureId,
-    Tonemapping,
+    RenderTarget, Renderer, RendererDescriptor, Screenshot, SkipReason, SurfaceDesc, SurfaceId,
+    TextureId, Tonemapping,
 };
 use pragma_renderer::d2::{PixelFit, Scene2d};
 use pragma_renderer::d3::{
@@ -17,7 +17,7 @@ use pragma_renderer::d3::{
     Exposure, PbrTier, QualityMode, QualityStates, Scene3d, Scene3dCommands, Surroundings,
     SurroundingsImage,
 };
-use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Upscale};
+use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale};
 use pragma_renderer::pragma_math::Quat;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
@@ -223,6 +223,8 @@ pub struct View {
     /// The camera goes to and fro.
     pub moving: bool,
     swing: f32,
+    /// A screenshot is on its way.
+    asked: bool,
 }
 
 impl View {
@@ -253,6 +255,7 @@ impl View {
                 Box::new(Upscale::new()),
                 // The same.
                 Box::new(Develop::new()),
+                Box::new(Smooth::new()),
             ],
         )?;
         let waits = Arc::new(Waits::default());
@@ -290,6 +293,7 @@ impl View {
             times: Times::default(),
             moving: true,
             swing: 0.0,
+            asked: false,
         })
     }
 
@@ -339,6 +343,21 @@ impl View {
         self.renderer
             .surface_configuration(self.surface)
             .map_or((0, 0), |config| (config.width, config.height))
+    }
+
+    /// Asks for the finished picture; [`Self::picture`] gives it. Nothing while another one is on its way.
+    pub fn take_picture(&mut self) -> Result<(), RenderError> {
+        if !std::mem::replace(&mut self.asked, true) {
+            self.renderer.screenshot(self.surface)?;
+        }
+        Ok(())
+    }
+
+    /// The picture once it is there. A lost device takes it away.
+    pub fn picture(&mut self) -> Option<Result<Screenshot, RenderError>> {
+        let picture = self.renderer.poll_screenshot()?;
+        self.asked = false;
+        Some(picture)
     }
 
     /// As if the driver had been updated or the GPU had hung.

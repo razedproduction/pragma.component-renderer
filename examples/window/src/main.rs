@@ -38,7 +38,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pragma_renderer::core::{AntiAliasing, RenderResolution, SurfaceDesc, Tonemapping};
+use pragma_renderer::core::{AntiAliasing, RenderResolution, Screenshot, SurfaceDesc, Tonemapping};
 use pragma_renderer::d2::PixelFit;
 use pragma_renderer::d3::PbrTier;
 use pragma_renderer::pragma_rhi::{Backends, Instance, InstanceDescriptor, PresentMode};
@@ -65,11 +65,12 @@ P       pixel art: whole pixels with bars, whole pixels cut, smooth
 T       tone curve: AgX, ACES, Reinhard, none
 + -     exposure, half a stop (also up and down)
 Q       tier: Medium, Low
-M       samples: 1, 4
+M       edges: as they are, 4 samples, FXAA, smoothed over time
 S       scale: 1, 0.75, 0.5, dynamic
 H       shadows: none, of every light in 3D
 E       what surfaces mirror in 3D: nothing, the sky, an image, both with ambient occlusion
 Space   camera stops or moves
+V       a picture of the window, as window-1.bmp and so on
 N       minimize
 L       lose the device
 Esc     quit";
@@ -81,6 +82,8 @@ struct Options {
     /// What the dynamic scale aims at; the display's time when there is none.
     target: Option<Duration>,
     size: PhysicalSize<u32>,
+    /// The run without a hand writes its pictures, too.
+    pictures: bool,
 }
 
 fn options() -> Res<Options> {
@@ -89,12 +92,14 @@ fn options() -> Res<Options> {
         vsync: true,
         target: None,
         size: PhysicalSize::new(1280, 720),
+        pictures: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
             "--frames" => options.frames = Some(value()?.parse()?),
+            "--pictures" => options.pictures = true,
             "--no-vsync" => options.vsync = false,
             "--target-ms" => {
                 let time: f64 = value()?.parse()?;
@@ -127,6 +132,8 @@ struct App {
     titled: Instant,
     frames: u32,
     cpu: Duration,
+    /// The pictures that were written.
+    pictures: u32,
     result: Res<()>,
 }
 
@@ -209,6 +216,18 @@ impl App {
             ));
             (self.titled, self.frames, self.cpu) = (Instant::now(), 0, Duration::ZERO);
         }
+        // A lost device takes one away.
+        if let Some(Ok(picture)) = view.picture() {
+            if let Some(script) = &mut self.script {
+                script.picture(&picture)?;
+            }
+            if self.script.is_none() || self.options.pictures {
+                self.pictures += 1;
+                let name = format!("window-{}.bmp", self.pictures);
+                std::fs::write(&name, bmp(&picture)?)?;
+                println!("{name}: {}x{}", picture.width, picture.height);
+            }
+        }
         let Some(script) = &mut self.script else {
             return Ok(false);
         };
@@ -247,6 +266,7 @@ impl App {
                 }
             }
             Step::LoseDevice => view.lose_device(),
+            Step::Picture => view.take_picture()?,
         }
         Ok(())
     }
@@ -293,6 +313,8 @@ impl App {
             KeyCode::KeyM => {
                 look.samples = match look.samples {
                     AntiAliasing::Off => AntiAliasing::Msaa4,
+                    AntiAliasing::Msaa4 => AntiAliasing::Fxaa,
+                    AntiAliasing::Fxaa => AntiAliasing::Temporal,
                     _ => AntiAliasing::Off,
                 }
             }
@@ -308,6 +330,7 @@ impl App {
             KeyCode::KeyE => look.around = look.around.next(),
             KeyCode::KeyB => look.eye = !look.eye,
             KeyCode::Space => view.moving = !view.moving,
+            KeyCode::KeyV => view.take_picture()?,
             KeyCode::KeyN => self.step(Step::Minimize)?,
             KeyCode::KeyL => self.step(Step::LoseDevice)?,
             KeyCode::Escape => events.exit(),
@@ -330,6 +353,30 @@ impl App {
     }
 }
 
+/// A picture as a file that every viewer opens: 32 bits for each pixel, the first row on top.
+fn bmp(picture: &Screenshot) -> Res<Vec<u8>> {
+    let size = u32::try_from(picture.pixels.len())?;
+    let mut file = b"BM".to_vec();
+    let rows = -i32::try_from(picture.height)?;
+    for word in [size + 54, 0, 54, 40, picture.width, rows.cast_unsigned()] {
+        file.extend(word.to_le_bytes());
+    }
+    // One plane of 32 bits, not compressed.
+    for word in [1 | 32 << 16, 0, size, 2835, 2835, 0, 0] {
+        file.extend(u32::to_le_bytes(word));
+    }
+    let blue_first = |rgba: &[u8; 4]| [rgba[2], rgba[1], rgba[0], 255];
+    file.extend(
+        picture
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(blue_first),
+    );
+    Ok(file)
+}
+
 /// What the title says.
 fn title(view: &View, rate: f64, cpu: Duration) -> String {
     let look = view.look();
@@ -339,12 +386,14 @@ fn title(view: &View, rate: f64, cpu: Duration) -> String {
         _ => format!("dynamic {:.2}", view.scale()),
     };
     let samples = match look.samples {
-        AntiAliasing::Msaa4 => 4,
-        _ => 1,
+        AntiAliasing::Msaa4 => "4 samples",
+        AntiAliasing::Fxaa => "FXAA",
+        AntiAliasing::Temporal => "over time",
+        _ => "1 sample",
     };
     let (width, height) = view.scene_size();
     format!(
-        "{} | {:?} {:+.1} | {:?}{}{}{}{} | samples {samples} | scale {scale} ({width}x{height}) | {rate:.0} fps, CPU at most {:.2} ms",
+        "{} | {:?} {:+.1} | {:?}{}{}{}{} | {samples} | scale {scale} ({width}x{height}) | {rate:.0} fps, CPU at most {:.2} ms",
         look.kind.name(),
         look.curve,
         look.brighter,
@@ -422,6 +471,7 @@ fn run() -> Res<()> {
         titled: Instant::now(),
         frames: 0,
         cpu: Duration::ZERO,
+        pictures: 0,
         result: Ok(()),
     };
     events.run_app(&mut app)?;

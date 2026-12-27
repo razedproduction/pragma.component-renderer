@@ -22,7 +22,8 @@ cargo run --release
 | `T` | tone curve: AgX, ACES, Reinhard, none |
 | `+` `-`, up and down | exposure, half a stop |
 | `Q` | tier: `Medium`, `Low` |
-| `M` | samples: 1, 4 |
+| `M` | edges: as they are, 4 samples, FXAA, smoothed over time |
+| `V` | a picture of the window, as `window-1.bmp` and so on; also in the run without a hand with `--pictures` |
 | `S` | scale: 1, 0.75, 0.5, dynamic |
 | `H` | shadows of every light in the 3D scenes: none, on |
 | `E` | what surfaces mirror in the 3D scenes: nothing, the sky, an image, the sky of an atmosphere with a day of a minute; all but the first with ambient occlusion |

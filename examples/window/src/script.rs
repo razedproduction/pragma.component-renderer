@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::time::{Duration, Instant};
 
-use pragma_renderer::core::{AntiAliasing, RenderResolution, SkipReason, Tonemapping};
+use pragma_renderer::core::{AntiAliasing, RenderResolution, Screenshot, SkipReason, Tonemapping};
 use pragma_renderer::d2::PixelFit;
 use pragma_renderer::d3::PbrTier;
 
@@ -23,6 +23,8 @@ pub enum Step {
     Restore,
     /// The device is lost.
     LoseDevice,
+    /// A picture of the window, as it is then.
+    Picture,
 }
 
 /// The steps with the number of frames that each is shown for.
@@ -36,6 +38,8 @@ pub struct Script {
     shown: u32,
     all: u32,
     recovered: u32,
+    /// The pictures of the window that came.
+    pictures: usize,
     was_minimized: bool,
     /// The window's size when the step began.
     size: (u32, u32),
@@ -180,6 +184,29 @@ impl Script {
                 eye: true,
                 ..shaded
             }),
+            // Smoothed over time, with a history that a lost device and another size take away.
+            Step::Look(Look {
+                samples: AntiAliasing::Temporal,
+                ..shaded
+            }),
+            Step::Picture,
+            Step::Resize(width / 2, height / 2),
+            Step::LoseDevice,
+            Step::Look(Look {
+                kind: Kind::Place(Place::Noon),
+                around: Around::Air,
+                eye: true,
+                samples: AntiAliasing::Temporal,
+                resolution: RenderResolution::Scale(0.5),
+                ..shaded
+            }),
+            Step::Picture,
+            Step::Look(Look {
+                kind: Kind::Both,
+                samples: AntiAliasing::Fxaa,
+                ..plain
+            }),
+            Step::Picture,
             Step::LoseDevice,
             Step::Look(Look {
                 kind: Kind::Lit,
@@ -208,6 +235,7 @@ impl Script {
             shown: 0,
             all: 0,
             recovered: 0,
+            pictures: 0,
             was_minimized: false,
             size: (width, height),
             target,
@@ -244,9 +272,11 @@ impl Script {
             Some(Step::Minimize) => time > AWAY && self.was_minimized,
             _ => {
                 // One new device for each that was lost so far.
-                let so_far = self.steps.iter().take(self.now.map_or(0, |now| now + 1));
-                let lost = so_far.filter(|step| **step == Step::LoseDevice).count();
-                let recovered = usize::try_from(self.recovered) == Ok(lost);
+                let count = |of: Step| {
+                    let so_far = self.steps.iter().take(self.now.map_or(0, |now| now + 1));
+                    so_far.filter(|step| **step == of).count()
+                };
+                let recovered = usize::try_from(self.recovered) == Ok(count(Step::LoseDevice));
                 // The picture is as large as the window, which has another size than before. That need not
                 // be the one that was asked for: the display may be too small.
                 let resized = !matches!(step, Some(Step::Resize(..))) || window != self.size;
@@ -255,6 +285,7 @@ impl Script {
                 self.shown >= self.each
                     && fits
                     && recovered
+                    && self.pictures == count(Step::Picture)
                     && view.settled()
                     && view.has_shadows() == view.look().shadows
                     && aims.is_none_or(|target| self.rests(target))
@@ -290,6 +321,17 @@ impl Script {
         self.size = window;
         self.since = Instant::now();
         Ok(self.steps.get(next).copied())
+    }
+
+    /// Takes in a picture of the window: as large as that, and not of one color.
+    pub fn picture(&mut self, picture: &Screenshot) -> Result<(), Box<dyn Error>> {
+        self.pictures += 1;
+        let texels = picture.pixels.as_chunks::<4>().0;
+        let size = (picture.width, picture.height);
+        if size != self.size || texels.iter().all(|texel| Some(texel) == texels.first()) {
+            return Err(format!("a picture of {size:?} with nothing on it").into());
+        }
+        Ok(())
     }
 
     /// Whether the scale has found its place: it moves by no more than the one step up that it tries again
@@ -342,8 +384,8 @@ impl Script {
             return Err("closed before the end".into());
         }
         println!(
-            "window: {} frames, all steps done, {} device lost",
-            self.all, self.recovered,
+            "window: {} frames, all steps done, {} device lost, {} pictures",
+            self.all, self.recovered, self.pictures,
         );
         Ok(())
     }
