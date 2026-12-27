@@ -54,6 +54,11 @@
       "sha256": "309d96ae426dd9856aa8e5e18199a501d24aed50692fac4931dcab7a1d235779"
     },
     {
+      "name": "pragma::show",
+      "path": "pragma/show.slang",
+      "sha256": "46b72e53c8a4c91338e80aff68f6cc47c37bb39f4564b0025db941ed5349c811"
+    },
+    {
       "name": "pragma::view",
       "path": "pragma/view.slang",
       "sha256": "22ef9148f44e51a77a3281e0e3b4ea7ebdff73828a35efa934f2f9749e24a523"
@@ -131,6 +136,20 @@
       ],
       "file": "compiled/pragma.resolve.spv",
       "sha256": "be0c6040bffe73c79fd5f9c3496c9c482fbd06c5d5ac4cc4ef282a97517fed22"
+    },
+    {
+      "root": "pragma::show",
+      "defs": {},
+      "modules": [
+        "pragma::fullscreen",
+        "pragma::show"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.show.spv",
+      "sha256": "5a5de61f0965ff43c22a3097f834147d5603a956236018b24ee6bb7a8a4fb1dd"
     },
     {
       "root": "pragma::output",

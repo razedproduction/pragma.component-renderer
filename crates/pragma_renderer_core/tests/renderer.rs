@@ -1567,6 +1567,7 @@ fn stages_run_one_after_the_other_and_know_what_is_asked_for() {
             Some(BuildStage::Lighting),
             Some(BuildStage::Opaque),
             Some(BuildStage::Transparent),
+            Some(BuildStage::AfterScene),
             None,
         ];
         let expected: Vec<_> = stages
@@ -1575,4 +1576,63 @@ fn stages_run_one_after_the_other_and_know_what_is_asked_for() {
             .collect();
         assert_eq!(*calls.lock().unwrap(), expected);
     }
+}
+
+#[test]
+fn screenshots_of_windows_cost_one_frame_and_no_wait() {
+    let picture = |world: &mut World| {
+        for _ in 0..8 {
+            if let Some(picture) = world.renderer.poll_screenshot() {
+                return picture;
+            }
+            world.frame().unwrap();
+        }
+        panic!("no picture");
+    };
+    let (mut world, _) = with_probe(Fault::None, Criticality::Optional);
+    let (mut twin, _) = with_probe(Fault::None, Criticality::Optional);
+    let window = world.surface(16, 8);
+    twin.surface(16, 8);
+    assert!(world.renderer.poll_screenshot().is_none());
+    let usual = world.frame().unwrap().counters.passes;
+    twin.frame().unwrap();
+    world.renderer.screenshot(window).unwrap();
+    // One at a time.
+    assert!(world.renderer.screenshot(window).is_err());
+    let (with, without) = (world.frame().unwrap(), twin.frame().unwrap());
+    assert!(with.presented());
+    assert_eq!(with.counters.passes, usual + 2);
+    // Nothing in what the frame is.
+    assert_eq!(with.capture_hash, without.capture_hash);
+    assert_eq!(world.frame().unwrap().counters.passes, usual);
+    let shown = picture(&mut world).unwrap();
+    assert_eq!((shown.width, shown.height, shown.frame), (16, 8, 1));
+    assert_eq!(shown.pixels.len(), 16 * 8 * 4);
+    assert!(world.renderer.poll_screenshot().is_none());
+
+    // A minimized window keeps the request.
+    world.renderer.screenshot(window).unwrap();
+    world.renderer.resize_surface(window, 0, 0).unwrap();
+    world.frame().unwrap();
+    assert!(world.renderer.poll_screenshot().is_none());
+    world.renderer.resize_surface(window, 16, 8).unwrap();
+    assert_eq!(picture(&mut world).unwrap().width, 16);
+
+    // A lost device ends it with an error, and the next one works.
+    world.renderer.screenshot(window).unwrap();
+    let adapter = world.instance.adapters().remove(0);
+    world.renderer.simulate_device_loss();
+    world.renderer.recover(&adapter).unwrap();
+    assert!(picture(&mut world).unwrap_err().is_device_lost());
+    world.renderer.screenshot(window).unwrap();
+    assert!(picture(&mut world).is_ok());
+
+    // So does a window that is gone.
+    world.renderer.screenshot(window).unwrap();
+    world.renderer.remove_surface(window).unwrap();
+    assert!(matches!(
+        picture(&mut world),
+        Err(RenderError::UnknownSurface(id)) if id == window
+    ));
+    assert!(world.renderer.screenshot(window).is_err());
 }

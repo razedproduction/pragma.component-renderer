@@ -9,6 +9,7 @@ ShaderPackage::new(
         ("pragma::rescale", include_str!("pragma/rescale.slang")),
         ("pragma::resolve", include_str!("pragma/resolve.slang")),
         ("pragma::screen", include_str!("pragma/screen.slang")),
+        ("pragma::show", include_str!("pragma/show.slang")),
         ("pragma::view", include_str!("pragma/view.slang")),
     ],
     &[
@@ -51,6 +52,15 @@ ShaderPackage::new(
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
             include_bytes!("compiled/pragma.resolve.spv"),
+        ),
+        ShaderPackage::variant(
+            "pragma::show",
+            &[],
+            &[
+                ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
+                ("pragma::show", 0xb0e4_0fa6_ce82_c1e3),
+            ],
+            include_bytes!("compiled/pragma.show.spv"),
         ),
         ShaderPackage::variant(
             "pragma::output",

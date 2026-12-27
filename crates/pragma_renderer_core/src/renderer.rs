@@ -502,7 +502,11 @@ pub struct Renderer {
     /// Picks whose texel is being read back.
     in_flight: Vec<InFlightPicks>,
     joined: Vec<Joined>,
-    screenshot: Option<Screenshot>,
+    captured: Option<Capture>,
+    /// The picture of a surface that somebody asked for.
+    screenshot: Option<Shot>,
+    /// What puts such a picture into a window: from the first request on.
+    show: Option<Show>,
     next_pick: u64,
     device: Device,
 }
@@ -558,15 +562,15 @@ impl Renderer {
         self.recording.replace(crate::FrameRecorder::default())
     }
 
-    /// Stores the engine's encoded commands, settings or resource reference for
-    /// the next frame. Does nothing while recording is off.
-    ///
-    /// # Errors
     /// The next frame knows of no view before it.
     pub(crate) fn begin_anew(&mut self) {
         self.views.clear();
     }
 
+    /// Stores the engine's encoded commands, settings or resource reference for
+    /// the next frame. Does nothing while recording is off.
+    ///
+    /// # Errors
     /// The payload exceeds the capture limit.
     pub fn record_input(&mut self, bytes: &[u8]) -> Result<(), RenderError> {
         if let Some(r) = &mut self.recording {
@@ -924,7 +928,9 @@ impl Renderer {
             picks: Vec::new(),
             in_flight: Vec::new(),
             joined: Vec::new(),
+            captured: None,
             screenshot: None,
+            show: None,
             next_pick: 0,
             device,
         };
@@ -1116,8 +1122,11 @@ impl Renderer {
         next.picks
             .extend(self.joined.drain(..).map(|joined| joined.pick));
         next.picks.append(&mut self.picks);
+        if self.captured.is_some() {
+            next.captured = Some(Capture::Failed(RhiError::DeviceLost.into()));
+        }
         if self.screenshot.is_some() {
-            next.screenshot = Some(Screenshot::Failed(RhiError::DeviceLost.into()));
+            next.screenshot = Some(Shot::Failed(RhiError::DeviceLost.into()));
         }
         next.residents.adopt(&mut self.residents, next.epoch);
         *self = next;
@@ -1614,26 +1623,26 @@ impl Renderer {
     /// # Ok::<(),Box<dyn std::error::Error>>(())
     /// ```
     pub fn capture(&mut self, view: ViewIndex) -> Result<(), RenderError> {
-        if self.screenshot.is_some() {
+        if self.captured.is_some() {
             return Err(RenderError::invalid("capture", "request pending"));
         }
-        self.screenshot = Some(Screenshot::Queued(view));
+        self.captured = Some(Capture::Queued(view));
         Ok(())
     }
 
     /// Take the completed HDR image without waiting. Returns `None` while idle or pending,
     /// and an error for an absent view, an oversized image or a failed transfer.
     pub fn poll_capture(&mut self) -> Option<Result<HdrImage, RenderError>> {
-        let result = match self.screenshot.as_mut()? {
-            Screenshot::Queued(_) => return None,
-            Screenshot::Failed(_) => {
-                if let Some(Screenshot::Failed(err)) = self.screenshot.take() {
+        let result = match self.captured.as_mut()? {
+            Capture::Queued(_) => return None,
+            Capture::Failed(_) => {
+                if let Some(Capture::Failed(err)) = self.captured.take() {
                     return Some(Err(err));
                 } else {
                     return None;
                 }
             }
-            Screenshot::Reading {
+            Capture::Reading {
                 size,
                 frame,
                 pre_exposure,
@@ -1652,8 +1661,174 @@ impl Renderer {
                 })
                 .map_err(RenderError::from),
         };
+        self.captured = None;
+        Some(result)
+    }
+
+    /// Asks for the finished picture of a surface, a window or an offscreen one: with the tone curve, with all
+    /// views and with the UI, as the next frame shows it. [`Self::poll_screenshot`] gives it some frames later;
+    /// no frame waits for it. One request at a time (DECISIONS.md #189).
+    ///
+    /// In the frame of the request a window's picture takes a way through a texture, with one draw more: the
+    /// window itself need not allow copies. The first request makes the pipeline for that. A frame that does not
+    /// show the surface, as while the window is minimized, leaves the request for the next one.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::UnknownSurface`]; [`RenderError::Invalid`] while another request is there, for a surface
+    /// whose texels have not four channels of 8 bits, and for one of more than 7680 by 4320 pixels; what making
+    /// the pipeline returns.
+    ///
+    /// ```
+    /// use pragma_renderer_core::{FrameInput, Renderer, RendererDescriptor, SurfaceDesc};
+    /// use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+    /// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+    ///
+    /// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+    /// let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new())?;
+    /// let desc = SurfaceDesc { width: 4, height: 2, ..SurfaceDesc::default() };
+    /// let surface = renderer.add_offscreen_surface(&desc)?;
+    /// let pool = ThreadPool::new(PoolConfig::default().with_workers(1))?;
+    /// renderer.screenshot(surface)?;
+    /// let mut input = FrameInput::fixed(0, 1.0 / 60.0);
+    /// let picture = loop {
+    ///     renderer.render(&pool, &input)?;
+    ///     input = input.next(1.0 / 60.0);
+    ///     if let Some(picture) = renderer.poll_screenshot() {
+    ///         break picture?;
+    ///     }
+    /// };
+    /// assert_eq!((picture.width, picture.height, picture.frame), (4, 2, 0));
+    /// assert_eq!(&picture.pixels[..4], &[0, 0, 0, 255]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn screenshot(&mut self, surface: SurfaceId) -> Result<(), RenderError> {
+        if self.screenshot.is_some() {
+            return Err(RenderError::invalid("screenshot", "request pending"));
+        }
+        let entry = self
+            .surfaces
+            .get(surface)
+            .ok_or(RenderError::UnknownSurface(surface))?;
+        let format = entry.config.format;
+        if swapped(format).is_none() {
+            return Err(RenderError::invalid(
+                "screenshot",
+                "the surface has not four channels of 8 bits",
+            ));
+        }
+        if !small_enough(&entry.config) {
+            return Err(RenderError::invalid(
+                "screenshot",
+                "more than 7680 by 4320 pixels",
+            ));
+        }
+        if matches!(entry.presenter, Presenter::Window(_)) {
+            let show = match self.show {
+                Some(show) => show,
+                None => *self.show.insert(Show::new(&mut self.device)?),
+            };
+            if show.of(format).is_none() {
+                let pipeline = show.pipeline(
+                    &mut self.device,
+                    &self.shaders,
+                    &mut self.pipelines.modules,
+                    format,
+                )?;
+                let old = self
+                    .show
+                    .as_mut()
+                    .and_then(|show| show.made.replace((format, pipeline)));
+                if let Some((_, old)) = old {
+                    self.device.destroy_render_pipeline(old)?;
+                }
+            }
+        }
+        self.screenshot = Some(Shot::Queued(surface));
+        Ok(())
+    }
+
+    /// Takes the finished screenshot without waiting: `None` while none was asked for or it is on its way. An
+    /// error when the surface is gone or has become too large, for a lost device and for a failed transfer.
+    pub fn poll_screenshot(&mut self) -> Option<Result<Screenshot, RenderError>> {
+        let result = match self.screenshot.as_mut()? {
+            Shot::Queued(surface) if self.surfaces.get(*surface).is_none() => {
+                Err(RenderError::UnknownSurface(*surface))
+            }
+            Shot::Queued(_) => return None,
+            Shot::Failed(error) => Err(error.clone()),
+            Shot::Reading {
+                size: (width, height),
+                frame,
+                swap,
+                readback,
+            } => match self.device.poll_readback(readback)? {
+                Ok(mut pixels) => {
+                    if *swap {
+                        for [first, _, third, _] in pixels.as_chunks_mut::<4>().0 {
+                            std::mem::swap(first, third);
+                        }
+                    }
+                    Ok(Screenshot {
+                        width: *width,
+                        height: *height,
+                        frame: *frame,
+                        pixels,
+                    })
+                }
+                Err(error) => Err(error.into()),
+            },
+        };
         self.screenshot = None;
         Some(result)
+    }
+
+    /// Copies the picture that was asked for, once its frame is submitted.
+    fn start_screenshot(
+        &mut self,
+        plan: &PickPlan,
+        physical: &[Option<Texture>],
+        input: &FrameInput,
+        acquired: &[(SurfaceId, TextureView)],
+    ) {
+        let Some(Shot::Queued(surface)) = self.screenshot else {
+            return;
+        };
+        let Some(entry) = self.surfaces.get(surface) else {
+            return;
+        };
+        if !acquired.iter().any(|(id, _)| *id == surface) {
+            return;
+        }
+        let config = entry.config;
+        let texture = match (plan.shown, &entry.presenter) {
+            (Some(at), _) => physical.get(at as usize).copied().flatten(),
+            (None, Presenter::Offscreen(offscreen)) => offscreen.as_ref().map(|o| o.texture),
+            // Its format is another one since the request.
+            (None, Presenter::Window(_)) => None,
+        };
+        let size = Extent3d {
+            width: config.width,
+            height: config.height,
+            depth_or_array_layers: 1,
+        };
+        let read = match (texture, swapped(config.format)) {
+            (Some(texture), Some(swap)) if small_enough(&config) => self
+                .device
+                .read_texture_async(TexelCopyTextureInfo::new(texture), size)
+                .map(|readback| Shot::Reading {
+                    size: (config.width, config.height),
+                    frame: input.frame(),
+                    swap,
+                    readback,
+                })
+                .map_err(RenderError::from),
+            _ => Err(RenderError::invalid(
+                "screenshot",
+                "the surface has changed since the request",
+            )),
+        };
+        self.screenshot = Some(read.unwrap_or_else(Shot::Failed));
     }
 
     /// The texels of a render texture as the last frame that rendered it left them: rows of
@@ -2078,6 +2253,10 @@ impl Renderer {
         report.counters.passes = u32::try_from(graph.order_indices().len()).unwrap_or(u32::MAX);
         report.counters.culled_passes = u32::try_from(graph.culled().count()).unwrap_or(u32::MAX);
         for label in compiled.commands.recordings() {
+            // A screenshot changes nothing in what the frame shows: a replay knows nothing of it.
+            if label.starts_with("surface") && SHOT_PASSES.iter().any(|end| label.ends_with(end)) {
+                continue;
+            }
             if let Some(r) = &mut self.recording {
                 r.events.push(crate::ReplayEvent::Pass(label.to_owned()));
             }
@@ -2127,12 +2306,12 @@ impl Renderer {
         self.submitted = self.submitted.wrapping_add(1);
         self.history.clear();
         self.history.extend(graph.builder.submitted_histories());
-        if matches!(self.screenshot, Some(Screenshot::Queued(_))) {
-            self.screenshot = Some(
-                match plan.screenshot.and_then(|(id, w, h, pre)| {
+        if matches!(self.captured, Some(Capture::Queued(_))) {
+            self.captured = Some(
+                match plan.capture.and_then(|(id, w, h, pre)| {
                     Some((physical.get(id as usize).copied().flatten()?, w, h, pre))
                 }) {
-                    None => Screenshot::Failed(RenderError::invalid(
+                    None => Capture::Failed(RenderError::invalid(
                         "capture",
                         "missing scene or more than 16 megapixels",
                     )),
@@ -2144,17 +2323,18 @@ impl Renderer {
                             depth_or_array_layers: 1,
                         },
                     ) {
-                        Ok(readback) => Screenshot::Reading {
+                        Ok(readback) => Capture::Reading {
                             size: (w, h),
                             frame: input.frame(),
                             pre_exposure: pre,
                             readback,
                         },
-                        Err(err) => Screenshot::Failed(err.into()),
+                        Err(err) => Capture::Failed(err.into()),
                     },
                 },
             );
         }
+        self.start_screenshot(&plan, physical, input, acquired);
         self.start_picks(&plan, physical, input, report);
         if self.plans.len() >= 8 {
             self.plans.remove(0);
@@ -2775,7 +2955,12 @@ impl Renderer {
         }
         graph.set_feature(None);
         graph.end_frame_passes();
-        let mut screenshot = None;
+        let mut capture = None;
+        let mut shown = None;
+        let shot = match self.screenshot {
+            Some(Shot::Queued(surface)) => Some(surface),
+            _ => None,
+        };
         let mut picked_views: Vec<PickedView> = Vec::new();
         for (ordinal, frame_target) in (0u32..).zip(targets.iter()) {
             graph.begin_surface(ordinal);
@@ -2784,7 +2969,23 @@ impl Renderer {
             } else {
                 "render texture"
             };
-            let target = graph.import_texture(name, frame_target.imported);
+            let place = graph.import_texture(name, frame_target.imported);
+            // A window's picture that somebody wants: a texture of the renderer's takes its place in this frame,
+            // since few windows can be copied from (DECISIONS.md #189).
+            let show = frame_target
+                .overlay
+                .filter(|overlay| shot == Some(overlay.surface))
+                .filter(|_| {
+                    !frame_target
+                        .imported
+                        .usage
+                        .contains(TextureUsages::COPY_SRC)
+                })
+                .and_then(|overlay| self.show?.of(overlay.format));
+            let target = match show {
+                Some(_) => graph.create_texture("screenshot", frame_target.imported.desc),
+                None => place,
+            };
             let mut clear = graph.raster_pass("clear");
             let mut current = clear.write_color(target, ColorLoad::Clear(crate::LinearRgba::BLACK));
             drop(clear);
@@ -2877,7 +3078,7 @@ impl Renderer {
                         Ok(())
                     });
                 }
-                if matches!(self.screenshot, Some(Screenshot::Queued(index)) if index == view.index())
+                if matches!(self.captured, Some(Capture::Queued(index)) if index == view.index())
                     && let Ok(scene) = graph.slot::<SceneColor>()
                     && scene.version() > 0
                     && u64::from(width).saturating_mul(u64::from(height)) <= 16_777_216
@@ -2887,7 +3088,7 @@ impl Renderer {
                     pass.side_effects();
                     drop(pass);
                     graph.retain_for_readback(scene);
-                    screenshot = Some((scene.index, width, height, view.pre_exposure()));
+                    capture = Some((scene.index, width, height, view.pre_exposure()));
                 }
                 // Picks on this view read their texel once the frame is submitted.
                 if picked
@@ -2932,11 +3133,30 @@ impl Renderer {
                 }
             }
             graph.set_feature(None);
+            if let Some((layout, pipeline)) = show {
+                let picture = graph.slot::<Output>()?;
+                let mut pass = graph.transfer_pass("screenshot copy");
+                pass.copy_from_texture(picture);
+                pass.side_effects();
+                drop(pass);
+                graph.retain_for_readback(picture);
+                shown = Some(picture.index);
+                let mut pass = graph.raster_pass("screenshot shown");
+                let group = pass.bind_group(layout, &[(0, GraphBinding::Texture(picture))]);
+                let _ = pass.write_color(place, ColorLoad::Clear(crate::LinearRgba::BLACK));
+                pass.record(move |ctx, rp| {
+                    rp.set_pipeline(pipeline);
+                    rp.set_bind_group(0, ctx.bind_group(group)?, &[]);
+                    rp.draw(0..3, 0..1);
+                    Ok(())
+                });
+            }
         }
 
         self.unmeasured = unmeasured;
         let plan = PickPlan {
-            screenshot,
+            capture,
+            shown,
             views: picked_views,
             ..plan
         };
@@ -3396,7 +3616,9 @@ impl TexelRead {
 struct PickPlan {
     assigned: Vec<(QueuedPick, Option<ViewIndex>)>,
     views: Vec<PickedView>,
-    screenshot: Option<(u32, u32, u32, f32)>,
+    capture: Option<(u32, u32, u32, f32)>,
+    /// The texture that a window's picture was drawn to, for a screenshot.
+    shown: Option<u32>,
 }
 
 impl PickPlan {
@@ -3631,7 +3853,119 @@ pub struct HdrImage {
     /// view's exposure, and an alpha of 1.
     pub pixels: Vec<u8>,
 }
-enum Screenshot {
+
+/// The finished picture of a surface, from [`Renderer::poll_screenshot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Screenshot {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// The [`FrameInput::frame`] that it shows.
+    pub frame: u64,
+    /// Tightly packed rows of RGBA with 8 bits each, sRGB-encoded, top row first, whatever the order in the
+    /// window's own texels is. The alpha is that of the surface, 1 where nothing wrote another.
+    pub pixels: Vec<u8>,
+}
+
+/// How the labels of the passes end that a [`Screenshot`] adds.
+const SHOT_PASSES: [&str; 2] = ["/screenshot copy", "/screenshot shown"];
+
+/// A request for a [`Screenshot`].
+enum Shot {
+    Queued(SurfaceId),
+    Reading {
+        size: (u32, u32),
+        frame: u64,
+        /// Whether red and blue have to change places.
+        swap: bool,
+        readback: pragma_rhi::PendingReadback,
+    },
+    Failed(RenderError),
+}
+
+/// Whether red and blue change places in a [`Screenshot`] of this format; nothing for one that has none.
+const fn swapped(format: TextureFormat) -> Option<bool> {
+    match format {
+        TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => Some(false),
+        TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether a surface is small enough for a [`Screenshot`], which takes its size in host memory.
+fn small_enough(config: &SurfaceConfiguration) -> bool {
+    u64::from(config.width).saturating_mul(u64::from(config.height)) <= 7680 * 4320
+}
+
+/// Draws the picture of a [`Screenshot`] into its window.
+#[derive(Debug, Clone, Copy)]
+struct Show {
+    layout: BindGroupLayout,
+    pipeline_layout: PipelineLayout,
+    made: Option<(TextureFormat, RenderPipeline)>,
+}
+
+impl Show {
+    fn new(device: &mut Device) -> Result<Self, RenderError> {
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("pragma show"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: false },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            }],
+        })?;
+        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("pragma show"),
+            bind_group_layouts: &[layout],
+        })?;
+        Ok(Self {
+            layout,
+            pipeline_layout,
+            made: None,
+        })
+    }
+
+    fn of(&self, format: TextureFormat) -> Option<(BindGroupLayout, RenderPipeline)> {
+        let (_, pipeline) = self.made.filter(|(made, _)| *made == format)?;
+        Some((self.layout, pipeline))
+    }
+
+    fn pipeline(
+        &self,
+        device: &mut Device,
+        shaders: &ShaderLibrary,
+        modules: &mut crate::modules::ShaderModules,
+        format: TextureFormat,
+    ) -> Result<RenderPipeline, RenderError> {
+        let module = modules.acquire(device, shaders, "pragma::show", &[], Some("show"))?;
+        Ok(device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("pragma show"),
+            layout: self.pipeline_layout,
+            vertex: VertexState {
+                module,
+                entry_point: Some("vs"),
+                buffers: &[],
+            },
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some("fs"),
+                targets: &[Some(ColorTargetState::from(format))],
+            }),
+        })?)
+    }
+}
+
+enum Capture {
     Queued(ViewIndex),
     Reading {
         size: (u32, u32),

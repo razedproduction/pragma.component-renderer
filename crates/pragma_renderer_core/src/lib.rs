@@ -136,7 +136,8 @@ pub use pick::{OBJECT_ID_FORMAT, PickRequest, PickResult};
 pub use pragma_math::LargeTransform;
 pub use renderer::{
     BindingBudget, DISPLAY_BLEND, HdrImage, OFFSCREEN_FORMAT, Renderer, RendererDescriptor,
-    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SCENE_MOTION_FORMAT, SCENE_NORMALS_FORMAT, SurfaceDesc,
+    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SCENE_MOTION_FORMAT, SCENE_NORMALS_FORMAT, Screenshot,
+    SurfaceDesc,
 };
 pub use requirements::{DeviceRequirements, ReducedLimit};
 pub use resident::{ResidentBuffer, ResidentPart, ResidentSync};
