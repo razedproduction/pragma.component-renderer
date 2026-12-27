@@ -76,7 +76,7 @@ use pragma_renderer::d3::{
     PbrTier, PhysicalCamera, PointLight, QualityMode, QualityStates, Scene3d, Scene3dCommands,
     SelectionOutline, ShadowSettings, Sky, SpotLight, Surroundings, SurroundingsImage,
 };
-use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Upscale};
+use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale};
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
@@ -1500,6 +1500,11 @@ fn qualities(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<
 
 /// Panes, a glass monkey and a teapot with holes among the [`famous`] models (DECISIONS.md #169).
 fn alphas(commands: &mut SceneCommands) -> Res<()> {
+    alphas_with(commands, false)
+}
+
+/// As [`alphas`], also with shadows of what is transparent.
+fn alphas_with(commands: &mut SceneCommands, pattern_shadow: bool) -> Res<()> {
     famous(commands)?;
     let teapot = commands.add_mesh(models::teapot(12)?);
     let suzanne = commands.add_mesh(models::suzanne()?);
@@ -1519,6 +1524,7 @@ fn alphas(commands: &mut SceneCommands) -> Res<()> {
             roughness,
             base_color_texture: texture,
             alpha,
+            pattern_shadow,
             ..MaterialDesc::default()
         })
     };
@@ -1923,6 +1929,185 @@ fn develop_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) ->
     }
     out.develop = None;
     Ok(())
+}
+
+/// How the frames of [`steady_scenes`] are drawn.
+struct Steady {
+    name: &'static str,
+    mode: AntiAliasing,
+    scale: f32,
+    /// The camera and two of the models move.
+    moves: bool,
+    /// With transparent things that have shadows of points.
+    glass: bool,
+    tier: PbrTier,
+}
+
+/// The [`famous`] models with smooth edges: in one picture, over time, and at half the resolution, also while
+/// they move (DECISIONS.md #184 to #187); and the shadows of what is transparent (#188). Each is the last of 24
+/// frames after a cut, as a screenshot (#189).
+fn steady_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let steady = |name, mode, scale, moves| Steady {
+        name,
+        mode,
+        scale,
+        moves,
+        glass: false,
+        tier: PbrTier::Medium,
+    };
+    let glass = |name, mode, tier| Steady {
+        glass: true,
+        tier,
+        ..steady(name, mode, 1.0, false)
+    };
+    let (off, fxaa, temporal) = (
+        AntiAliasing::Off,
+        AntiAliasing::Fxaa,
+        AntiAliasing::Temporal,
+    );
+    for one in [
+        steady("steady_fxaa", fxaa, 1.0, false),
+        steady("steady_temporal", temporal, 1.0, false),
+        steady("steady_half", temporal, 0.5, false),
+        steady("steady_moves", temporal, 1.0, true),
+        steady("steady_moves_half", temporal, 0.5, true),
+        glass("steady_glass", temporal, PbrTier::Medium),
+        glass("steady_glass_off", off, PbrTier::Medium),
+        glass("steady_glass_low", off, PbrTier::Low),
+    ] {
+        let named = |part: Option<&str>| part.is_some_and(|part| one.name.contains(part));
+        if (out.only.is_some() && !named(out.only)) || named(out.skip) {
+            continue;
+        }
+        steady_scene(adapter, pool, out, &one)?;
+    }
+    Ok(())
+}
+
+fn steady_scene(adapter: &Adapter, pool: &ThreadPool, out: &Output<'_>, one: &Steady) -> Res<()> {
+    let name = one.name;
+    let executor = Executor::new(pool, AsyncConfig::default())?;
+    let desc = RendererDescriptor {
+        required_limits: out.limits,
+        ..RendererDescriptor::default()
+    };
+    let features: Vec<Box<dyn RenderFeature>> = vec![
+        Box::new(Scene3d::new().with_executor(&executor)),
+        Box::new(Upscale::new()),
+        Box::new(Smooth::new()),
+    ];
+    let mut renderer = Renderer::new(adapter, &desc, features)?;
+    let mut settings = out.gpu.settings();
+    settings.set(PbrSettings {
+        tier: one.tier,
+        ..PbrSettings::default()
+    });
+    settings.set(one.mode);
+    settings.set(if one.scale < 1.0 {
+        RenderResolution::Scale(one.scale)
+    } else {
+        RenderResolution::Native
+    });
+    settings.set(ShadowSettings {
+        max_views_per_frame: 64,
+        ..ShadowSettings::default()
+    });
+    renderer.apply_settings(settings)?;
+    let size = out.size;
+    let surface = renderer.add_offscreen_surface(&SurfaceDesc {
+        width: size.0,
+        height: size.1,
+        ..SurfaceDesc::default()
+    })?;
+    let mut camera = Camera {
+        tonemapping: Tonemapping::AgX,
+        ..famous_camera(RenderTarget::Surface(surface))
+    };
+    let mut commands = renderer.commands();
+    if one.glass {
+        alphas_with(&mut commands, true)?;
+    } else {
+        famous(&mut commands)?;
+    }
+    let _ = commands.spawn_light(Light::Directional(DirectionalLight {
+        shadows: true,
+        ..DirectionalLight::default()
+    }));
+    let id = commands.spawn_camera(camera);
+    let place = |at: [f64; 3], turn: f32, scale: f32| {
+        let turn = Quat::from_rotation_y(turn);
+        LargeTransform::new(DVec3::from_array(at), turn, Vec3::splat(scale))
+    };
+    let mut movers = Vec::new();
+    if one.moves {
+        let gold = commands.add_material(MaterialDesc {
+            base_color: LinearRgba::rgb(0.95, 0.65, 0.3),
+            metallic: 1.0,
+            roughness: 0.3,
+            ..MaterialDesc::default()
+        });
+        for mesh in [models::suzanne()?, models::teapot(12)?] {
+            let mesh = commands.add_mesh(mesh);
+            let at = place([0.0, 1.0, 3.0], 0.0, 0.8);
+            movers.push(commands.spawn_mesh(MeshInstance::new(mesh, gold, at)));
+        }
+    }
+    renderer.apply(commands)?;
+    let mut input = FrameInput::fixed(0, 1.0 / 60.0);
+    let start = std::time::Instant::now();
+    // The time stands still until everything is there.
+    loop {
+        let report = renderer.render(pool, &input)?;
+        let reduced = |w: &RenderWarning| matches!(w, RenderWarning::LimitsReduced { .. });
+        if !report.warnings.iter().all(reduced) || !report.quarantined.is_empty() {
+            return Err(format!("{name}: {:?} {:?}", report.warnings, report.quarantined).into());
+        }
+        let settled = renderer
+            .frame_data::<QualityStates>()
+            .is_some_and(|states| {
+                states.modes().iter().all(|state| state.waiting == 0)
+                    && states.cameras().all(|(_, drawn)| {
+                        drawn.mode == QualityMode::new(one.tier, one.mode)
+                            && (drawn.scene_size == size) == (one.scale >= 1.0)
+                    })
+            });
+        if settled {
+            break;
+        }
+        if start.elapsed().as_secs() > 60 {
+            return Err(format!("{name}: the mode never came").into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    camera.cuts += 1;
+    for frame in 0..24u32 {
+        let mut commands = renderer.commands();
+        let t = f64::from(frame) / 60.0;
+        if one.moves {
+            camera.position = DVec3::new(0.4 - t * 1.5, 3.4, 9.5);
+            if let [suzanne, teapot] = movers[..] {
+                let at = [-3.0 + t * 8.0, 1.2, 3.2];
+                commands.set_mesh_transform(suzanne, place(at, 0.4, 0.8));
+                let at = [3.4, 1.0, 3.4];
+                commands.set_mesh_transform(teapot, place(at, t as f32 * 5.0, 0.5));
+            }
+        }
+        commands.update_camera(id, camera);
+        renderer.apply(commands)?;
+        if frame == 23 {
+            renderer.screenshot(surface)?;
+        }
+        let _ = renderer.render(pool, &input)?;
+        input = input.next(1.0 / 60.0);
+    }
+    renderer.wait_idle()?;
+    let picture = renderer.poll_screenshot().ok_or("no screenshot")??;
+    out.save(
+        name,
+        (picture.width, picture.height),
+        "rgba8",
+        &picture.pixels,
+    )
 }
 
 /// The color chart with every tone curve, and the places of `docs/light-reference.md`.
@@ -2441,6 +2626,7 @@ fn run(options: &Options) -> Res<()> {
     surrounding_scenes(&adapter, &pool, &mut out)?;
     sky_scenes(&adapter, &pool, &mut out)?;
     develop_scenes(&adapter, &pool, &mut out)?;
+    steady_scenes(&adapter, &pool, &mut out)?;
     if out.only.is_none() {
         probe(&adapter, &pool, &out)?;
     }
