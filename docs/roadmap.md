@@ -4572,8 +4572,21 @@ and `quality_{sun,lamps}_{low,medium,high,ultra}` are new. The expected results 
 - The renderer with 3D starts in 194 to 197 ms instead of 205 to 220.
 - The branch for the bias of textures gains nothing there: 20.54 in `relief`, 20.48 before it. What it gained was on lavapipe only.
 
+**The GTX 650 at the end of the round**, by the coordinator, for `319140b` at 1920 by 1080.
+- 601 tests and 24 of the samples passed, none failed. The window did all its steps, with 8 lost devices and 7 pictures, twice. No message of the validation layer. Against `20b94d5` only `develop_{all,day,evening,local,night}` differ; everything of the UI and of `views_pick` is equal.
+- The four qualities with `--shadows all --around sky --develop exposure,bloom,local`. `ultra` fits into the card:
+
+| | low | medium | high | ultra |
+|---|---|---|---|---|
+| `relief`, GPU ms | 31.70 | 63.00 | 72.06 | 74.06 |
+| `relief`, memory in MiB | 116 | 158 | 240 | 456 |
+| `court`, GPU ms | 30.20 | 56.90 | 68.36 | 88.27 |
+| `court`, memory in MiB | 99 | 141 | 223 | 439 |
+
+- Medium takes twice as long as low. For M5g: a smaller step between them, or one more in between.
+- **Open:** at `27b5f1d` one of three whole runs of `pass_images` ended with "the device was lost" in `quality_sun_medium`, right after `quality_sun_low`. It did not come again in five more tries, one of them at `319140b`. At most 726 of 1024 MiB were in use, and the log of the system has nothing. That PC had faults of its hardware before, so this is not called a bug. A look at the code is in the record of M5d2.
+
 **Gaps of this round.**
-- The four qualities are not measured on the GTX 650, nor is `ultra` in its memory.
 - A night has no Moon and no stars until M5d2: what is lit by nothing else is nearly black.
 - In `quality_lamps_*` the teapot of chrome is black, as there is nothing around it to mirror.
 - On Windows the line does not say the memory of the process: that takes unsafe code or one more crate.
@@ -4727,6 +4740,7 @@ Wished for by the owner on 2026-12-27, with BeamNG.drive ([its documentation of 
       field rebuilt on change, soft shadows by ray marching, a budget of shadowed 2D lights
 - [ ] Quality presets `Low` … `Ultra` and `apply_settings` without a stall (DECISIONS #34). They start from the four steps of `examples/window` (`crates/pragma_renderer/examples/support/quality.rs`, #191); from then on the
       window, `frame_budget` and `pass_images` use the presets of the library, and that file goes
+      On the GTX 650 `medium` takes twice as long as `low` (M5d): the step should become smaller, or there should be one in between
 - [x] `pragma_rhi`: stencil reference and blend constant. Version 2.0.0 has both, in Null and native; the first
       feature that uses them (outlines by stencil, M6) tests them here
 
