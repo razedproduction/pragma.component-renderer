@@ -55,7 +55,7 @@ The title says what is on, the size of the 3D scene in pixels, the frame rate, a
 | Ambient occlusion | none | `Medium` | `High` | `High` |
 | What surfaces mirror | 32 pixels | 128 | 256 | 512 |
 
-**Ultra needs a card with much memory.** Its shadow map takes 256 MB, and as much again as soon as things that never move (`MeshInstance::is_static`) stand beside others that do. @MEM@
+**Ultra needs a card with much memory.** Its shadow map takes 256 MB, and as much again as soon as things that never move (`MeshInstance::is_static`) stand beside others that do. At 1920 by 1080 with the Sun, eight lamps, automatic exposure and bloom (`frame_budget --scene relief`) the renderer has 105, 148, 225 and 441 MB in the four qualities.
 A device that has no textures of that size, or no memory for it, gets the next lower quality and the program says so in a warning. From high to ultra the difference is small as long as nothing is far away or close to a lamp: look at the edges of shadows and at shadows beyond 50 m.
 
 **The line about memory** counts this program alone, not all of the computer. `GPU` is what the renderer has allocated on the device; how much the card has is not known to it. `RAM` is what the process has in memory, on Linux only: Windows tells it through a function that takes unsafe code or another

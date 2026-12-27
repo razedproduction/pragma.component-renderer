@@ -4472,10 +4472,10 @@ picture (`Fxaa`); the motion that it needs; object ids that do not shake; shadow
 - *The pattern:* the mean of what passes is 1 less the alpha within 0.01, for the sun and a lamp. Under `Temporal` what is left of the pattern is 0.018 of the light instead of 0.085, in `Low` 0.043 instead of 0.238. Glass itself is drawn as before, byte for byte.
 - Two runs, 1 and 4 workers, and a replay give the same bytes. Picks and ids of a still camera are the same in all frames. A screenshot is the picture that `read_surface` gives of that frame, and the frames after it do not change; it is not in the hash of a capture. A frame allocates as often with 500 moving
   things as with 60 (`tests/temporal_alloc.rs`).
-- Without the new features: 374 of the 378 files of `pass_images` of M5c are the same byte for byte on lavapipe, with all picks. The other four are the 8-bit pictures of `develop_all`, `develop_evening`, `develop_local` and `develop_night`, by one step at most, since the histogram is summed in another order.
-- Nine new pictures: `steady_*`, each the last of 24 frames after a cut, and `develop_day_brighter`. They are the same with and without a depth prepass and with the least limits. At 1920 by 1080 they were looked at one by one.
-- `window`: `M` goes through the ways to smooth, `V` saves a picture. All steps done, 7 devices lost, 3 pictures taken, and synchronization validation says nothing.
-- 595 tests passed, 0 failed, 7 ignored, and 28 of the samples. CI: @CI@
+- Before the round after it, without the new features: 374 of the 378 files of `pass_images` of M5c are the same byte for byte on lavapipe, with all picks. The other four are the 8-bit pictures of `develop_all`, `develop_evening`, `develop_local` and `develop_night`, by one step at most, since the histogram is summed in another order.
+- New pictures: `steady_*`, each the last of 24 frames after a cut. They are the same with and without a depth prepass and with the least limits. At 1920 by 1080 they were looked at one by one.
+- `window`: `M` goes through the ways to smooth, `V` saves a picture. All steps done, 8 devices lost, 7 pictures taken, and synchronization validation says nothing.
+- 603 tests passed, 0 failed, 7 ignored, and 28 of the samples. [CI](https://github.com/razedproduction/pragma.component-renderer/actions/runs/52063170631) on `319140b`, all 13 jobs; after it only this text, the README and the temporary trigger changed.
 
 **Times** on lavapipe with four cores, medians in ms at 1920 by 1080, two runs each. A software renderer: they compare, they do not predict a GPU. It is slow at reading textures, which is most of what `Temporal` does.
 
@@ -4517,10 +4517,71 @@ The new ways, GPU:
 - The first screenshot of a window makes its pipeline and waits for that. That it shows the window byte for byte was looked at but not measured, since a window cannot be read back on every device; for offscreen surfaces a test holds it.
 - `pragma_rhi`, nice to have and not worked around silently: `Rg16Float` for the motion, which takes twice the memory now.
 
+#### The round after it — 2026-12-27
+
+**Asked for** by the owner and the coordinator before the review was closed: a picture that gets darker with the light, four qualities in the window, and a line about memory. The coordinator's run of `20b94d5` on the GTX 650 is below. Decisions #190 and #191.
+
+**The exposure.** `AutoExposure::curve` says by how many stops a picture is brighter than a meter says, at four exposure values. The default is +0.75 at 15, -0.25 at 10, -0.5 at 5, -2.75 at -8. `tests/develop.rs` (`a_day_gets_darker`) measures what is shown of a gray card: noon +0.74, sunset
+-0.08, dusk -0.88, night -2.76 stops. The mean of the pictures, in linear light, from noon to night: 0.164, 0.145, 0.111, 0.064, 0.011, and with one fixed exposure 0.203, 0.078, 0.009, 0, 0. A room, a street and a candle stay at 0.067, 0.080 and 0.073. The Sun of the window goes from 57 degrees down to 20
+below the horizon now; before it hardly set.
+
+**The four qualities**, medians of two runs at 1920 by 1080 on lavapipe, `frame_budget --shadows all --around sky --develop exposure,bloom,local --quality NAME`. `relief` is the Sun with eight lamps and nothing that moves, `court` lamps at night with 40 statues that walk:
+
+| | low | medium | high | ultra |
+|---|---|---|---|---|
+| `relief`, GPU ms | 269, 264 | 559, 542 | 733, 682 | 656, 716 |
+| `relief`, memory in MiB | 105 | 148 | 225 | 441 |
+| `court`, GPU ms | 766, 752 | 1329, 1353 | 1470, 1479 | 2508, 2448 |
+| `court`, memory in MiB | 84 | 126 | 203 | 419 |
+
+- Low to medium: metal mirrors what is around it, contacts are darker, and the picture has all its pixels. Medium to high: edges without steps, finer shadows. High to ultra is small: 0.2 % of the texels of `quality_sun_*` differ by more than 8 steps, 0.6 % of `quality_lamps_*`. What it brings is in the edges of
+  shadows near lamps and in shadows beyond 50 m. It costs nothing more while nothing moves, and two thirds more when much does. More would need the tier `High` of M5e.
+- `low` has no smoothing. `Fxaa` was in it until the times of the GTX 650 came: there it takes more than four samples do in three of four scenes. Four samples in turn take memory, which is what `low` is to save.
+- Changing the quality while running leaves nothing of the one before (`tests/quality_steps.rs`): nine changes, each against a renderer that never had another. A device with textures of 4096 gets `high` for `ultra`. With too little memory the window steps down with a warning, after 12 frames in which something was left
+  out for it; that was tried with a shortage that was made up, not on a card that is really full.
+
+**The line about memory** is drawn by the 2D text over the finished picture. It allocates twice in a second and nothing in between.
+
+**Repaired.**
+- *CI, `quality_lamps_low` with a depth prepass.* The prepass had no part in it: three runs without it gave three pictures. There were two causes. In the library: in the first frame after a cut `Fxaa`, `Temporal` and `Upscale` worked with the exposure of the place before, and the new exposure was measured in that picture. Test:
+  `a_cut_forgets_the_light`, which found 42,510 different values before. In the example: it began to count its frames as soon as the pipelines were there, while the shadows of lamps still needed a quarter of a second to become dark. Now it waits for them. No threshold was changed.
+- Ultra is not drawn with minimum limits, which the comparison in CI took for a difference. It had stopped before that. `compare_passes.py --without` names such pictures.
+- `Upscale` drew dark dots along edges between two colors under automatic exposure (`edges_of_a_smaller_scene`). It was so since M5c.
+- `Q` could not have reached `low` on a card that has no room for `ultra`.
+
+**Pictures.** Against M5d before this round, all but these are the same byte for byte: `develop_all`, `develop_day`, `develop_evening`, `develop_local` and `develop_night`, by the curve. Of `develop_night` also 1,361 values of its light differ, by less than 0.000001, as the middle of the range is another. `develop_day_brighter` is gone; `hours_*`, `eye_*`
+and `quality_{sun,lamps}_{low,medium,high,ultra}` are new. The expected results of exactly these were written anew. With a prepass, without one and with minimum limits everything is equal.
+
+**The GTX 650**, by the coordinator, for `20b94d5` at 1920 by 1080, GPU in ms, medians. Nothing of this round is in it.
+- One of 658 pictures differs from M5c: `develop_day`, 223 of 8,294,400 values by 1. No pick differs. 593 tests passed, 7 ignored, 24 of the samples. No message of the validation layer.
+
+| All off | `still` | `world` | `lamps` | `statues` | with shadows | `relief` | with sky | `court` | `parade` |
+|---|---|---|---|---|---|---|---|---|---|
+| M5c | 2.04 | 1.57 | 4.95 | 18.18 | 31.38 | 20.48 | 30.32 | 18.18 | 7.05 |
+| M5d | 2.04 | 1.57 | 4.94 | 17.96 | 31.89 | 20.69 | 30.57 | 17.97 | 7.05 |
+
+| Smoothing | none | `fxaa` | `temporal` | 4 samples | 67 % | 67 %, `temporal` | 50 %, `temporal` |
+|---|---|---|---|---|---|---|---|
+| `still` | 2.04 | 5.90 | 7.45 | 3.73 | 5.16 | 6.51 | 6.17 |
+| `lamps` | 4.94 | 7.34 | 10.34 | 6.62 | 6.02 | 7.95 | 7.03 |
+| `relief` | 20.69 | 26.69 | 26.14 | 25.27 | 16.30 | 15.90 | 11.93 |
+| `court` | 17.97 | 19.88 | 23.52 | 20.14 | 13.85 | 15.90 | 13.12 |
+
+- Gathering takes 4.88 in `court`, the motion of the camera 0.53, that of things 0.13.
+- Automatic exposure in `still`: 3.96 in M5c, 2.50 after the histogram, 2.38 at the end. The histogram went from 1.51 to 0.075, the output pass from 1.11 to 1.04. So it was the histogram.
+- The renderer with 3D starts in 194 to 197 ms instead of 205 to 220.
+- The branch for the bias of textures gains nothing there: 20.54 in `relief`, 20.48 before it. What it gained was on lavapipe only.
+
+**Gaps of this round.**
+- The four qualities are not measured on the GTX 650, nor is `ultra` in its memory.
+- A night has no Moon and no stars until M5d2: what is lit by nothing else is nearly black.
+- In `quality_lamps_*` the teapot of chrome is black, as there is nothing around it to mirror.
+- On Windows the line does not say the memory of the process: that takes unsafe code or one more crate.
+- `pragma_rhi`, a wish and not worked around: how much memory the device has and how much of it a program may take (`VK_EXT_memory_budget`). Then the line could say "used of", and `ultra` could be refused before it is tried.
+
 **Questions for the owner.** The conservative answer was taken for each.
-- A day under automatic exposure looks dark: the mean of `develop_day` is 0.11 of white, that of `air_noon`, set by hand, 0.17. A meter aims at 0.10, what one calls middle gray is 0.18, and that is 0.8 stops. Proposal: **+0.75 stops** as the default of a camera with automatic exposure. `develop_day_brighter` is `develop_day` with it, with a mean
-  of 0.17; look at both beside `air_noon`. Nothing is changed. Until then `Camera::exposure_compensation` does it.
-- #49 wants `Temporal` by default from `Medium` up. It is off. Proposal: decide with the presets of M5g, when its price on the GTX 650 is known; `Fxaa` for that card if it is too dear.
+- The four numbers of the curve are a question of taste: +0.75 at noon, -0.25 at sunset, -0.5 in a lit room, -2.75 at night. Look at `hours_1_noon` to `hours_5_night`, each beside the one with `_fixed`, and at `eye_room`, `eye_street` and `eye_candle`. A night of -4 was nearly black. Is noon bright enough, and night dark enough?
+- #49 wants `Temporal` by default from `Medium` up. It is off. On the GTX 650 it takes 5.4 ms more than no smoothing at 1920 by 1080, and `Fxaa` 1.9 to 6.0. Proposal: decide with the presets of M5g; at two thirds of the resolution `Temporal` is cheaper than all pixels without it where the scene itself is dear.
 - Should glass cast pattern shadows by default? Proposal: no, as decided; the import of glTF may turn it on.
 - Should a smaller scene with `Temporal` be sharpened? Proposal: no; look at `steady_half` first.
 
@@ -4560,8 +4621,8 @@ foreach ($run in 1, 2, 3) { foreach ($scene in "still", "relief") { foreach ($de
 ```
 
 ```powershell
-# 3. Pictures against M5c at 1920 by 1080. Only develop_*.rgba8 may differ, by one step; 0 picks.
-#    The new pictures steady_* and develop_day_brighter in target\m5d\end are to look at.
+# 3. Pictures against M5c at 1920 by 1080. Only develop_all, _day, _evening, _local and _night may differ, and much: the curve of the exposure. 0 picks.
+#    New and to look at in target\m5d\end: steady_*, hours_*, eye_* and quality_{sun,lamps}_*.
 foreach ($s in "base", "end") { & target\m5d\bin.$s\pass_images.exe --adapter any --size 1920x1080 --out target/m5d/$s | Out-Null }
 $root = (Resolve-Path "target\m5d\base").Path; $other = (Resolve-Path "target\m5d\end").Path
 $files = @(Get-ChildItem -File $root | Where-Object { $_.Extension -in ".rgba8", ".rgba16f" -and (Test-Path $_.FullName.Replace($root, $other)) })
@@ -4597,20 +4658,30 @@ foreach ($run in 1, 2, 3) { foreach ($scene in "still", "lamps", "relief", "cour
 ```
 
 ```powershell
-# 6. The window without a hand: must say "all steps done, 7 device lost, 3 pictures" and 0.
+# 5b. The four qualities, time and memory, by the Sun and by lamps. If ultra has no room, frame_budget ends with an error: that is an answer too.
+foreach ($run in 1, 2) { foreach ($scene in "relief", "court") { foreach ($quality in "low", "medium", "high", "ultra") {
+  $out = & target\m5d\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene $scene --shadows all --around sky --develop "exposure,bloom,local" --quality $quality 2>&1
+  $out | Select-String "GPU memory", "GPU passes", "rror" | ForEach-Object { "$run $quality $scene $($_.Line)" } | Tee-Object -Append target\m5d\quality.txt
+} } }
+```
+
+```powershell
+# 6. The window without a hand: must say "all steps done, 8 device lost, 7 pictures" and 0, also with a warning that ultra has too little memory.
 examples\target\release\window.exe --frames 1000 --size 1920x1080; $LASTEXITCODE
 ```
 
 ```powershell
 # 7. With the Vulkan SDK's layer: each must end with "no message".
 python tools/validated.py -- examples\target\release\window.exe --frames 200
-foreach ($only in "steady_", "develop_", "shadows") { python tools/validated.py -- target\m5d\bin.end\pass_images.exe --adapter any --only $only --size 1920x1080 --out target/m5d/validated }
+foreach ($only in "steady_", "develop_", "hours_", "quality_", "shadows") { python tools/validated.py -- target\m5d\bin.end\pass_images.exe --adapter any --only $only --size 1920x1080 --out target/m5d/validated }
 $env:PRAGMA_RENDERER_GPU = "required"
-foreach ($test in "temporal", "develop", "shadows") { python tools/validated.py -- cargo test --release -p pragma_renderer --all-features --test $test -- --nocapture --test-threads 1 }
+foreach ($test in "temporal", "develop", "shadows", "quality_steps") { python tools/validated.py -- cargo test --release -p pragma_renderer --all-features --test $test -- --nocapture --test-threads 1 }
 ```
 
 ```powershell
 # 8. By hand, two minutes: 5 for noon, M until the title says that edges are smoothed over time, fly around, H for shadows, L for lost devices, V for a picture (window-1.bmp here). M once more to compare.
+#    Then 5, E until "sky of air", H and B, and a whole day of a minute: noon bright, evening darker, night dark but readable. Then 3 and 5 again: a room must not look like nightfall.
+#    Q through the four qualities, with an eye on the line about memory in the corner; U hides it. After ultra, does a warning say that it is too much?
 #    To look for: trails behind what moves, a picture that trembles while the camera stands, posts and wires that fade, texts that are soft.
 examples\target\release\window.exe --size 1920x1080
 Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
