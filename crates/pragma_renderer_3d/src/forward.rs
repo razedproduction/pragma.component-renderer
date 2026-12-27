@@ -306,6 +306,8 @@ struct ViewEntry {
     /// What the camera wants to be drawn in, and what it is drawn in.
     wanted: Mode,
     drawn: Mode,
+    /// Whether it wants [`PbrTier::High`].
+    high: bool,
     /// The most lights in a cluster of it.
     lights: u32,
     /// The bytes of its table of shadows in `Scene3d::shadow_tables`, if it has one.
@@ -1106,6 +1108,7 @@ impl Scene3d {
                 },
                 scene_size,
             };
+            // Without what `settle` says of `High`.
             states.cameras.push((view.camera, drawn_quality));
             if view.drawn != Mode::DEFAULT {
                 cx.capture(&[view.drawn.index() as u8]);
@@ -1121,6 +1124,22 @@ impl Scene3d {
             }
         }
         self.modes.report(passes, &mut states);
+        cx.table().put(states);
+    }
+
+    /// Notes which views have everything of [`PbrTier::High`].
+    fn report_high(&self, cx: &mut PrepareContext<'_>, frame: &SceneData) {
+        if !frame.views.iter().any(|view| view.high) {
+            return;
+        }
+        let mut states = cx.table().take::<QualityStates>();
+        for ((_, drawn), view) in states.cameras.iter_mut().zip(&frame.views) {
+            let coarse =
+                self.extras.is_coarse(view.mode) || self.extras.is_coarse(view.mode.single());
+            if view.high && !coarse {
+                drawn.mode.tier = PbrTier::High;
+            }
+        }
         cx.table().put(states);
     }
 
@@ -1455,6 +1474,12 @@ impl Scene3d {
                         extra,
                     };
                     if extra.lighting() == Lighting::Surroundings {
+                        // What it is drawn with until then is found with it.
+                        let fine = draw.fine(view).filter(|_| !soon);
+                        if let Some(extra) = fine.and_then(|fine| extra.with(fine)) {
+                            let of = ExtraOf { extra, ..of };
+                            return extras.need_surrounded(look, of, receives, true);
+                        }
                         extras.need_surrounded(look, of, receives, soon)
                     } else {
                         extras.need(look, of, soon)
@@ -1719,7 +1744,8 @@ impl Scene3d {
                 cx.scaling_ready(self.types.executor())?;
                 desc = desc.with_resolution(resolution);
             }
-            let low = camera.tier.unwrap_or(quality.tier) == PbrTier::Low;
+            let tier = camera.tier.unwrap_or(quality.tier);
+            let low = tier == PbrTier::Low;
             let fog = fog.filter(|_| camera.fog).map(|(fog, pose)| {
                 let up = pose.rotation * DVec3::Y;
                 let place = if fog.frame == camera.frame {
@@ -1767,6 +1793,7 @@ impl Scene3d {
                     pre_exposure: desc.pre_exposure(),
                     wanted,
                     drawn: Mode::DEFAULT,
+                    high: tier == PbrTier::High && camera.debug_view == DebugView::None,
                     lights: if low { quality.low_lights } else { u32::MAX },
                     shadows: None,
                     first_row: 0,
@@ -1902,7 +1929,11 @@ impl Scene3d {
                 blended_list: 0,
                 shadows: entry.shadows.is_some(),
                 image: false,
+                high: entry.high && !entry.drawn.is_low() && frame.surroundings.is_some(),
             };
+            if draws.high {
+                cx.capture(b"high");
+            }
             draws.image = entry.sky && frame.gathering.behind.is_some();
             if any_blend {
                 visible.sort_over(entry.state, |at| {
@@ -2024,6 +2055,7 @@ impl Scene3d {
             .saturating_add((halves / 2).saturating_sub(triangles));
         self.extras
             .settle(cx, &pipelines, &mut self.types, &mut frame.extras)?;
+        self.report_high(cx, &frame);
         let stand_in = pipelines.sky;
         if !self.types.is_empty() {
             self.types
@@ -2125,7 +2157,7 @@ fn pattern_step(frame: u64, tier: PbrTier) -> [f32; 2] {
     let y = if a == b { 1.0 } else { -1.0 };
     match tier {
         PbrTier::Low => [x + bit(2) - 0.5, y + bit(3) - 0.5],
-        PbrTier::Medium => [x, y],
+        PbrTier::Medium | PbrTier::High => [x, y],
     }
 }
 
@@ -2825,7 +2857,10 @@ impl Scene3d {
                 };
                 if let Some([taking, other]) = surrounded.filter(|_| !unlit) {
                     let extra = Extra::BlendedSurrounded;
-                    let own = scene.extras.own(draw.look(), mode, draw.layout(), extra);
+                    let (look, fine) = (draw.look(), draw.fine(&view.draws));
+                    let own = scene
+                        .extras
+                        .surrounded(look, mode, draw.layout(), extra, fine);
                     if let Some((pipeline, maps)) = own {
                         let own = draw.batch.maps.filter(|_| maps);
                         let takes = draw.batch.key.shadows.receives;
@@ -3164,6 +3199,7 @@ fn shader_structs_match_the_uploads() {
         pre_exposure: 0.5,
         wanted: Mode::DEFAULT,
         drawn: Mode::DEFAULT,
+        high: false,
         lights: u32::MAX,
         shadows: Some((0, 28)),
         first_row: 0,

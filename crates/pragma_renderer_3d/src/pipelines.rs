@@ -19,7 +19,7 @@ use pragma_renderer_core::{
 };
 
 use crate::data::SceneLayouts;
-use crate::extras::{Extra, ExtraOf, Lighting, NormalsCut};
+use crate::extras::{Extra, ExtraOf, Form, Lighting, NormalsCut};
 use crate::material::{MATERIAL_SIZE, MaterialLayouts, TEXTURE_BINDINGS};
 use crate::material_type::MaterialType;
 use crate::motion::{COVER, IdCut, Late};
@@ -38,6 +38,8 @@ const ON_LOW: Def = ("TIER_LOW", ShaderDef::Bool(true));
 const ON_ALPHA: Def = ("ALPHA", ShaderDef::Bool(true));
 const ON_SHADOWS: Def = ("SHADOWS", ShaderDef::Bool(true));
 const ON_SURROUNDINGS: Def = ("SURROUNDINGS", ShaderDef::Bool(true));
+const ON_HIGH: Def = ("TIER_HIGH", ShaderDef::Bool(true));
+const ON_LAYERS: Def = ("LAYERS", ShaderDef::Bool(true));
 const ON_NORMALS: Def = ("NORMALS", ShaderDef::Bool(true));
 const NONE: &Defs = &[];
 /// The variant of a shader for objects between two levels of detail (DECISIONS.md #95).
@@ -328,7 +330,7 @@ pub(crate) fn resolve(
 
 /// The variants of a type's shader, by their definitions. The first eight are the ways that opaque objects
 /// are drawn, with `FADE`, `INPUTS` and `TIER_LOW` as the bits of the place; then those of [`Extra`].
-pub(crate) const VARIANTS: [&Defs; 25] = [
+pub(crate) const VARIANTS: [&Defs; 31] = [
     NONE,
     FADE,
     INPUTS,
@@ -354,6 +356,12 @@ pub(crate) const VARIANTS: [&Defs; 25] = [
     &[ON_FADE, ON_SHADOWS, ON_SURROUNDINGS, ON_LOW],
     &[ON_ALPHA, ON_SHADOWS, ON_SURROUNDINGS, ON_LOW],
     &[("VIEWS", ShaderDef::Bool(true))],
+    &[ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH],
+    &[ON_FADE, ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH],
+    &[ON_ALPHA, ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH],
+    &[ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH, ON_LAYERS],
+    &[ON_FADE, ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH, ON_LAYERS],
+    &[ON_ALPHA, ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH, ON_LAYERS],
 ];
 
 /// The place of the same variant without `TIER_LOW`.
@@ -1387,14 +1395,19 @@ impl Pipelines {
                 targets: &IDS,
                 depth: over,
             },
-            Extra::BlendedSurrounded => Surface {
+            Extra::BlendedSurrounded
+            | Extra::Fine {
+                form: Form::Blended,
+                ..
+            } => Surface {
                 entry: "fs_blend",
                 targets: &BLEND,
                 depth: over,
             },
             Extra::Masked { ids, .. }
             | Extra::Shadowed { ids, .. }
-            | Extra::Surrounded { ids, .. } => {
+            | Extra::Surrounded { ids, .. }
+            | Extra::Fine { ids, .. } => {
                 Surface::opaque(if ids { "fs_lights_ids" } else { "fs_lights" }, ids)
             }
             Extra::MaskedDepth | Extra::Normals { .. } => Surface::opaque("fs", false),

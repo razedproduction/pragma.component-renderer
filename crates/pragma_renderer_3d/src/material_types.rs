@@ -233,8 +233,8 @@ pub(crate) struct Version {
     /// The pipelines for alpha and shadows that were asked for; `Err` for one that cannot be made.
     extras: Vec<(ExtraOf, Result<RuntimePipeline, ()>)>,
     /// The variants that they need besides those of the others, a bit for each, and those that cannot be had.
-    more: u32,
-    without: u32,
+    more: u64,
+    without: u64,
     /// Whether one of them was asked for in this frame and is not there.
     lacks: bool,
     #[cfg(feature = "hot-reload")]
@@ -409,7 +409,7 @@ impl Version {
         }
         self.more &= !self.without;
         for at in 0..VARIANTS.len() {
-            let bit = 1u32.wrapping_shl(at as u32);
+            let bit = 1u64.wrapping_shl(at as u32);
             if self.more & bit == 0 {
                 continue;
             }
@@ -525,7 +525,7 @@ impl Version {
             Some(at) => match self.code(at) {
                 Some(code) => Some(code.clone()),
                 None => {
-                    let bit = 1u32.wrapping_shl(at as u32);
+                    let bit = 1u64.wrapping_shl(at as u32);
                     self.more |= bit;
                     self.lacks |= self.without & bit == 0;
                     return Ok(None);

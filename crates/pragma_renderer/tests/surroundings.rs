@@ -21,15 +21,15 @@ mod gpu;
 
 use pragma_renderer::core::{
     AlphaMode, Criticality, DeviceRequirements, FrameInput, FrameReport, ImageData, ImageFormat,
-    InitContext, LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, PrepareContext,
-    RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RenderTarget, RenderWarning,
-    Renderer, RendererDescriptor, SceneCommands, ShaderPackage, SurfaceDesc, SurfaceId, TextureId,
-    Tonemapping, ViewDesc, ViewIndex,
+    InitContext, LargeTransform, LinearRgba, MaterialDesc, MaterialId, MaterialLayers, MeshData,
+    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RenderTarget,
+    RenderWarning, Renderer, RendererDescriptor, SceneCommands, ShaderPackage, SurfaceDesc,
+    SurfaceId, TextureId, Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d3::{
     AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Background, Camera,
     DirectionalLight, Environment, Exposure, Light, MaterialShading, MaterialType, MeshInstance,
-    PbrSettings, PbrTier, Projection, Scene3d, Scene3dCommands, Sky, Surroundings,
+    PbrSettings, PbrTier, Projection, QualityStates, Scene3d, Scene3dCommands, Sky, Surroundings,
     SurroundingsImage, SurroundingsSettings,
 };
 use pragma_renderer::pragma_math::{DVec3, Quat, Vec3};
@@ -970,5 +970,251 @@ fn with_few_bindings() {
                 assert_eq!(said, !works, "{:?}", report.warnings);
             }
         }
+    }
+}
+
+fn tier(tier: PbrTier) -> impl FnOnce(&mut RenderSettings) {
+    move |settings| {
+        settings.set(PbrSettings {
+            tier,
+            ..PbrSettings::default()
+        });
+    }
+}
+
+impl Stage {
+    fn drawn(&self) -> PbrTier {
+        let states = self.renderer.frame_data::<QualityStates>().unwrap();
+        states.cameras().next().unwrap().1.mode.tier
+    }
+
+    /// Frames until everything of the tier `High` is there.
+    fn finish_high(&mut self) -> u32 {
+        for frames in 1..12 {
+            let _ = self.frame();
+            if self.drawn() == PbrTier::High {
+                return frames;
+            }
+        }
+        panic!("never in high");
+    }
+}
+
+fn metal(base_color: LinearRgba, roughness: f32) -> MaterialDesc {
+    MaterialDesc {
+        base_color,
+        metallic: 1.0,
+        roughness,
+        ..MaterialDesc::default()
+    }
+}
+
+/// White metal sends back all the light there is, however rough; colored metal gets more color from light that
+/// goes from bump to bump, never more light than white.
+#[test]
+fn high_loses_no_light() {
+    for adapter in adapters() {
+        for roughness in [0.1, 0.4, 0.7, 1.0] {
+            let mut stage = Stage::new(&adapter, 1);
+            stage.environment(even(100.0));
+            stage.set(tier(PbrTier::High));
+            let ball = stage.ball(metal(LinearRgba::WHITE, roughness), FROM);
+            let _ = stage.finish_high();
+            for (normal, _, light) in seen(&stage.image(), FROM) {
+                assert!(
+                    near(light, DVec3::splat(100.0), 0.01),
+                    "{roughness} {normal:?}: {light:?}"
+                );
+            }
+            let gold = LinearRgba::rgb(0.9, 0.5, 0.2);
+            stage.apply(|c| c.replace_material(ball, metal(gold, roughness)));
+            let image = stage.image();
+            for (normal, view, light) in seen(&image, FROM).iter().step_by(53) {
+                let cosine = normal.dot(*view);
+                let [none, all] = [0.0, 1.0].map(|f0| mirrored(cosine, f64::from(roughness), f0));
+                let f0 = vector(gold);
+                let once = f0 * (all - none) + DVec3::splat(none);
+                let more = DVec3::ONE + f0 * (1.0 / all - 1.0);
+                let expected = once * more * 100.0;
+                assert!(
+                    near(*light, expected, 0.03),
+                    "{roughness} {normal:?}: {light:?} for {expected:?}"
+                );
+            }
+        }
+    }
+}
+
+const COAT: MaterialLayers = MaterialLayers {
+    clearcoat: 1.0,
+    clearcoat_roughness: 0.1,
+    anisotropy: 0.0,
+    anisotropy_rotation: 0.0,
+    sheen_color: LinearRgba::BLACK,
+    sheen_roughness: 0.5,
+};
+const GROOVES: MaterialLayers = MaterialLayers {
+    clearcoat: 0.0,
+    anisotropy: 0.8,
+    ..COAT
+};
+const SHEEN: MaterialLayers = MaterialLayers {
+    clearcoat: 0.0,
+    sheen_color: LinearRgba::WHITE,
+    ..COAT
+};
+
+/// Layers send back a part of the light and leave the rest to what is below: together never more than there is.
+/// Lamps and the surroundings alike.
+#[test]
+fn layers_make_no_light() {
+    for adapter in adapters() {
+        for (name, layers) in [("coat", COAT), ("grooves", GROOVES), ("sheen", SHEEN)] {
+            for base in [LinearRgba::WHITE, LinearRgba::BLACK] {
+                let mut stage = Stage::new(&adapter, 1);
+                stage.environment(even(100.0));
+                stage.set(tier(PbrTier::High));
+                let desc = |layers| MaterialDesc {
+                    layers,
+                    ..metal(base, 0.6)
+                };
+                let ball = stage.ball(desc(layers), FROM);
+                let _ = stage.finish_high();
+                let with = stage.image();
+                stage.apply(|c| c.replace_material(ball, desc(MaterialLayers::default())));
+                let _ = stage.finish_high();
+                let without = stage.image();
+                let (with, without) = (seen(&with, FROM), seen(&without, FROM));
+                let mut most = 0.0f64;
+                for ((normal, view, a), (_, _, b)) in with.iter().zip(&without) {
+                    assert!(
+                        a.max_element() <= 101.0,
+                        "{name} {normal:?}: {a:?}, {b:?} without"
+                    );
+                    most = most.max((*a - *b).x);
+                    if name == "coat" && base == LinearRgba::BLACK {
+                        // Black metal still mirrors at its rim.
+                        let coat = mirrored(normal.dot(*view), 0.1, 0.04);
+                        let expected = DVec3::splat(coat * 100.0) + *b * (1.0 - coat);
+                        assert!(near(*a, expected, 0.05), "{normal:?}: {a:?}, {expected:?}");
+                    }
+                }
+                if stage.draws && base == LinearRgba::BLACK && name != "grooves" {
+                    assert!(most > 3.0, "{name}: {most}");
+                }
+            }
+        }
+    }
+}
+
+/// The tiers below know nothing of layers, and `High` without surroundings is `Medium`.
+#[test]
+fn layers_need_the_high_tier() {
+    for adapter in adapters() {
+        let mut pictures = Vec::new();
+        for of in [PbrTier::Low, PbrTier::Medium, PbrTier::High] {
+            let mut stage = Stage::new(&adapter, 1);
+            stage.set(tier(of));
+            stage.environment(Environment {
+                surroundings: Surroundings::None,
+                ..even(100.0)
+            });
+            let plain = metal(gray(0.5), 0.4);
+            let ball = stage.ball(plain, FROM);
+            for _ in 0..8 {
+                let _ = stage.frame();
+            }
+            let without = stage.image();
+            let layers = SHEEN;
+            stage.apply(|c| c.replace_material(ball, MaterialDesc { layers, ..plain }));
+            for _ in 0..8 {
+                let _ = stage.frame();
+            }
+            assert_eq!(stage.drawn(), of.min(PbrTier::Medium));
+            let with = stage.image();
+            // The shader with maps makes a surface rougher where its normals turn fast, at the rim.
+            let (a, b) = (seen(&with, FROM), seen(&without, FROM));
+            for ((normal, view, a), (_, _, b)) in a.iter().zip(&b) {
+                let rim = normal.dot(*view) < 0.6;
+                assert!(rim || near(*a, *b, 0.01), "{of:?}: {a:?}, {b:?}");
+            }
+            pictures.push(without);
+        }
+        assert!(pictures[1] == pictures[2]);
+    }
+}
+
+/// `High` is drawn as `Medium` until its pipelines are there, one in a frame, and is the same for every number of
+/// workers and after a lost device. Layers go in and out of a material while it is drawn.
+#[test]
+fn high_comes_without_a_stop() {
+    for adapter in adapters() {
+        let mut pictures = Vec::new();
+        for (workers, lost) in [(1, false), (4, false), (1, true)] {
+            let mut stage = Stage::new(&adapter, workers);
+            stage.environment(colorful_surroundings());
+            let plain = metal(gray(0.7), 0.5);
+            let ball = stage.ball(plain, FROM);
+            let cut = MaterialDesc {
+                alpha: AlphaMode::Mask { cutoff: 0.5 },
+                ..plain
+            };
+            stage.apply(|c| {
+                let mesh = c.add_mesh(MeshData::sphere(0.3, 24, 16).unwrap());
+                let of = c.add_material(cut);
+                let place = LargeTransform::from_translation(DVec3::new(0.0, 0.9, 1.0));
+                let _ = c.spawn_mesh(MeshInstance::new(mesh, of, place));
+            });
+            let medium = stage.image();
+            stage.set(tier(PbrTier::High));
+            // The ball and the one with holes: a frame for each.
+            assert_eq!(stage.finish_high(), 2);
+            assert!(!stage.draws || stage.image() != medium);
+            let layers = MaterialLayers {
+                anisotropy_rotation: 0.7,
+                anisotropy: 0.7,
+                ..COAT
+            };
+            stage.apply(|c| c.replace_material(ball, MaterialDesc { layers, ..plain }));
+            let _ = stage.finish_high();
+            if lost {
+                stage.renderer.simulate_device_loss();
+                let lost = stage.renderer.render(&stage.pool, &stage.input);
+                assert!(lost.unwrap_err().is_device_lost());
+                stage.renderer.recover(&adapter).unwrap();
+                let _ = stage.finish_high();
+            }
+            let layered = stage.image();
+            pictures.push(layered.clone());
+            // Other numbers of the same layers need no pipeline.
+            let coat = MaterialLayers {
+                anisotropy: f32::NAN,
+                ..layers
+            };
+            stage.apply(|c| {
+                c.replace_material(
+                    ball,
+                    MaterialDesc {
+                        layers: coat,
+                        ..plain
+                    },
+                )
+            });
+            let _ = stage.frame();
+            assert_eq!(stage.drawn(), PbrTier::High);
+            assert!(!stage.draws || stage.image() != layered);
+            stage.set(tier(PbrTier::Medium));
+            stage.apply(|c| c.replace_material(ball, plain));
+            assert!(stage.image() == medium);
+        }
+        assert!(pictures.windows(2).all(|pair| pair[0] == pair[1]));
+    }
+}
+
+fn colorful_surroundings() -> Environment {
+    Environment {
+        sky: colorful(),
+        surroundings: Surroundings::Sky,
+        ..Environment::default()
     }
 }

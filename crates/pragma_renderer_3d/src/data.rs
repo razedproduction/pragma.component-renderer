@@ -12,7 +12,7 @@ use pragma_renderer_core::pragma_rhi::{
 use pragma_renderer_core::{DrawState, InitContext, RenderError, ViewIndex};
 
 use crate::batch::Batch;
-use crate::extras::ExtraPipelines;
+use crate::extras::{ExtraPipelines, Fine};
 use crate::inputs::{
     ATLAS_BINDING, COMPARE_BINDING, FLAGS_BINDING, FLAGS_SIZE, InputBindings, LIGHT_BINDING,
     LIGHT_SIZE, MAP_BINDING, MAP_SAMPLER_BINDING, SAMPLER_BINDING, SHADOW_TABLE_BINDING,
@@ -249,6 +249,8 @@ pub(crate) struct ViewDraws {
     pub shadows: bool,
     /// Whether the image of the surroundings is behind it.
     pub image: bool,
+    /// Drawn with [`PbrTier::High`](crate::PbrTier::High).
+    pub high: bool,
 }
 
 /// What is drawn at once.
@@ -263,6 +265,17 @@ impl Draw<'_> {
     /// Whether compact, whether skinned.
     pub(crate) const fn layout(&self) -> (bool, bool) {
         (self.batch.gpu.compact, self.batch.skinned())
+    }
+
+    /// The finer shader that it wants in `view`.
+    pub(crate) const fn fine(&self, view: &ViewDraws) -> Option<Fine> {
+        Some(if !view.high {
+            return None;
+        } else if self.batch.key.textures.layers() {
+            Fine::Layers
+        } else {
+            Fine::High
+        })
     }
 
     pub(crate) const fn look(&self) -> (u32, bool) {

@@ -14,7 +14,7 @@ use crate::scene::CameraId;
 /// How well surfaces are shaded, and what that costs (DECISIONS.md #128): for a camera with
 /// [`Camera::tier`](crate::Camera::tier), or for all of them with [`PbrSettings`].
 ///
-/// Materials, maps, lights, fog and object ids are the same in every tier. More tiers will come.
+/// Maps, lights, fog and object ids are the same in every tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[non_exhaustive]
 pub enum PbrTier {
@@ -22,9 +22,18 @@ pub enum PbrTier {
     /// flat mirror lights less, and only the strongest lights where many reach the same place
     /// ([`PbrSettings::low_lights_per_cluster`]). Ambient light is that of `Medium`.
     Low,
-    /// The full shading of this version.
+    /// All of the usual materials.
     #[default]
     Medium,
+    /// `Medium`, and in the light of [`Surroundings`](crate::Surroundings) what costs more (DECISIONS.md #198):
+    /// rough metal keeps the light that its bumps send to each other, the mirror image in a surface knows which
+    /// part of its surroundings [`AmbientOcclusionSettings`](crate::AmbientOcclusionSettings) and the bumps of
+    /// its normal map hide, and materials show their [layers](pragma_renderer_core::MaterialLayers).
+    ///
+    /// A view without surroundings is drawn as with `Medium`. So is each object until its pipeline is there:
+    /// that is made when the object is seen first, one in a frame, so that no frame waits.
+    /// [`PbrSettings::prepare`] prepares only the pipelines of `Medium` for it.
+    High,
 }
 
 /// A tier with a number of samples: what the pipelines of a view depend on.

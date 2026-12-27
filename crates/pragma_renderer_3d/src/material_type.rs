@@ -128,6 +128,14 @@ pub enum MaterialVariant {
     LowFadeSurroundings,
     /// `ALPHA=true`, `SHADOWS=true`, `SURROUNDINGS=true` and `TIER_LOW=true`.
     LowAlphaSurroundings,
+    /// `SHADOWS=true`, `SURROUNDINGS=true` and `TIER_HIGH=true`, for views with
+    /// [`PbrTier::High`](crate::PbrTier::High). What a program lacks of this and the next two is drawn with its
+    /// variant for `Medium` there.
+    HighSurroundings,
+    /// `FADE=true`, `SHADOWS=true`, `SURROUNDINGS=true` and `TIER_HIGH=true`.
+    HighFadeSurroundings,
+    /// `ALPHA=true`, `SHADOWS=true`, `SURROUNDINGS=true` and `TIER_HIGH=true`.
+    HighAlphaSurroundings,
 }
 
 #[derive(Debug, Clone)]
@@ -225,6 +233,9 @@ impl MaterialProgram {
                 MaterialVariant::LowSurroundings => 21,
                 MaterialVariant::LowFadeSurroundings => 22,
                 MaterialVariant::LowAlphaSurroundings => 23,
+                MaterialVariant::HighSurroundings => 25,
+                MaterialVariant::HighFadeSurroundings => 26,
+                MaterialVariant::HighAlphaSurroundings => 27,
             };
             if let Some(code) = code.get_mut(at) {
                 *code = Some(ShaderCode::new(name, words)?);

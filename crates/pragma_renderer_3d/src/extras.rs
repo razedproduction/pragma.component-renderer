@@ -64,6 +64,36 @@ pub(crate) enum Extra {
     ShadowLight,
     /// What a material says, for the debug views: only of the built-in ones.
     Value(MaterialValue),
+    /// One in the light of the surroundings, by a finer shader (DECISIONS.md #198). While it is not there, the
+    /// object is drawn as without.
+    Fine {
+        fine: Fine,
+        form: Form,
+        ids: bool,
+    },
+}
+
+/// What a finer shader has in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fine {
+    /// [`PbrTier::High`](crate::PbrTier::High).
+    High,
+    /// The same with the layers of a material: only of the built-in one with maps.
+    Layers,
+}
+
+impl Fine {
+    const ALL: [Self; 2] = [Self::High, Self::Layers];
+}
+
+/// How [`Extra::Fine`] draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Form {
+    Whole,
+    Fade,
+    Masked,
+    /// Never with ids.
+    Blended,
 }
 
 /// Which pixels [`Extra::Normals`] leaves out.
@@ -112,7 +142,7 @@ impl MaterialValue {
 }
 
 impl Extra {
-    pub(crate) const COUNT: usize = 31;
+    pub(crate) const COUNT: usize = 45;
 
     pub(crate) const fn at(self) -> usize {
         match self {
@@ -130,6 +160,9 @@ impl Extra {
             Self::Normals { cut } => 23usize.saturating_add(cut as usize),
             Self::ShadowLight => 26,
             Self::Value(value) => 27usize.saturating_add(value as usize),
+            Self::Fine { fine, form, ids } => 31usize
+                .saturating_add((fine as usize).saturating_mul(7))
+                .saturating_add(pair(form as usize, ids)),
         }
     }
 
@@ -149,6 +182,14 @@ impl Extra {
             )
             .chain([Self::ShadowLight])
             .chain(MaterialValue::ALL.map(Self::Value))
+            .chain(Fine::ALL.into_iter().flat_map(|fine| {
+                let forms = [Form::Whole, Form::Fade, Form::Masked];
+                let forms = forms
+                    .into_iter()
+                    .flat_map(|form| [(form, false), (form, true)]);
+                let forms = forms.chain([(Form::Blended, false)]);
+                forms.map(move |(form, ids)| Self::Fine { fine, form, ids })
+            }))
     }
 
     /// The place of the type's variant in [`VARIANTS`]; `None` for what the renderer's own depth shader
@@ -169,6 +210,16 @@ impl Extra {
             Self::ShadowLight => 11,
             Self::MaskedDepth | Self::Normals { .. } => return None,
             Self::Value(_) => return Some(24),
+            Self::Fine { fine, form, .. } => {
+                // Those with a pattern of holes and those that blend have the same shader.
+                let form = match form {
+                    Form::Whole => 0,
+                    Form::Fade => 1,
+                    Form::Masked | Form::Blended => 2,
+                };
+                let first = 25usize.saturating_add((fine as usize).saturating_mul(3));
+                return Some(first.saturating_add(form));
+            }
         };
         let low = mode.is_low() && !matches!(self, Self::BlendedIds);
         Some(if low {
@@ -184,7 +235,9 @@ impl Extra {
             Self::Shadowed { .. } | Self::Blended { shadows: true, .. } | Self::ShadowLight => {
                 Lighting::Shadows
             }
-            Self::Surrounded { .. } | Self::BlendedSurrounded => Lighting::Surroundings,
+            Self::Surrounded { .. } | Self::BlendedSurrounded | Self::Fine { .. } => {
+                Lighting::Surroundings
+            }
             _ => Lighting::Plain,
         }
     }
@@ -210,6 +263,37 @@ impl Extra {
                 unlit: false,
             },
             _ => return None,
+        })
+    }
+
+    /// The same with a finer shader, for one with the surroundings.
+    pub(crate) const fn with(self, fine: Fine) -> Option<Self> {
+        let (form, ids) = match self {
+            Self::Surrounded { fade: false, ids } => (Form::Whole, ids),
+            Self::Surrounded { fade: true, ids } => (Form::Fade, ids),
+            Self::Masked {
+                lighting: Lighting::Surroundings,
+                ids,
+            } => (Form::Masked, ids),
+            Self::BlendedSurrounded => (Form::Blended, false),
+            _ => return None,
+        };
+        Some(Self::Fine { fine, form, ids })
+    }
+
+    /// What is drawn in the place of a fine one that is not there.
+    const fn without_fine(self) -> Option<Self> {
+        let Self::Fine { form, ids, .. } = self else {
+            return None;
+        };
+        Some(match form {
+            Form::Whole => Self::Surrounded { fade: false, ids },
+            Form::Fade => Self::Surrounded { fade: true, ids },
+            Form::Masked => Self::Masked {
+                lighting: Lighting::Surroundings,
+                ids,
+            },
+            Form::Blended => Self::BlendedSurrounded,
         })
     }
 }
@@ -312,6 +396,19 @@ impl ExtraPipelines {
         let row = self.row(source(kind, maps), mode, layout)?;
         Some((row.pipelines.get(extra.at()).copied().flatten()?, row.maps))
     }
+
+    /// The one with the light of the surroundings for a batch: the finer one, if it wants that and it is there.
+    pub(crate) fn surrounded(
+        &self,
+        look: (u32, bool),
+        mode: Mode,
+        layout: (bool, bool),
+        extra: Extra,
+        fine: Option<Fine>,
+    ) -> Option<(RenderPipeline, bool)> {
+        fine.and_then(|fine| self.own(look, mode, layout, extra.with(fine)?))
+            .or_else(|| self.own(look, mode, layout, extra))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -324,16 +421,28 @@ enum Slot {
     Missing,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct Known {
     slots: [Slot; Extra::COUNT],
     /// What the views of this frame draw, and what they will when they get what they want.
-    now: u32,
-    soon: u32,
+    now: u64,
+    soon: u64,
     /// Of those with the surroundings, the ones that shadows fall on.
-    shadowed: u32,
+    shadowed: u64,
     /// Which built-in materials stand in for the type: without maps, with.
     stand_ins: u8,
+}
+
+impl Default for Known {
+    fn default() -> Self {
+        Self {
+            slots: [Slot::Unknown; Extra::COUNT],
+            now: 0,
+            soon: 0,
+            shadowed: 0,
+            stand_ins: 0,
+        }
+    }
 }
 
 /// The extra pipelines of a scene, from their first use on.
@@ -345,6 +454,8 @@ pub(crate) struct Extras {
     asked: Vec<usize>,
     /// The modes that a view waits for in vain without what is still missing.
     waiting: [bool; MODES],
+    /// The modes in which something fine is on its way.
+    coarse: [bool; MODES],
 }
 
 impl Extras {
@@ -356,6 +467,12 @@ impl Extras {
     /// Whether a view that wants `mode` should stay as it is for now.
     pub(crate) fn waits_for(&self, mode: Mode) -> bool {
         self.waiting.get(mode.index()).copied().unwrap_or(false)
+    }
+
+    /// Whether something is drawn without its finer shader in the frame of the last
+    /// [`settle`](Self::settle), as that is not there yet.
+    pub(crate) fn is_coarse(&self, mode: Mode) -> bool {
+        self.coarse.get(mode.index()).copied().unwrap_or(false)
     }
 
     /// Notes that a view draws something with `of`, or will.
@@ -382,7 +499,7 @@ impl Extras {
         if known.now | known.soon == 0 {
             self.asked.push(at);
         }
-        let bit = 1u32.wrapping_shl(of.extra.at() as u32);
+        let bit = 1u64.wrapping_shl(of.extra.at() as u32);
         known.stand_ins |= if maps { 2 } else { 1 };
         if soon {
             known.soon |= bit;
@@ -404,7 +521,7 @@ impl Extras {
         self.need(look, of, soon)?;
         let at = place(source(look.0, look.1), of.mode, layout_at(of.layout));
         if shadowed && let Some(known) = self.known.get_mut(at) {
-            known.shadowed |= 1u32.wrapping_shl(of.extra.at() as u32);
+            known.shadowed |= 1u64.wrapping_shl(of.extra.at() as u32);
         }
         Ok(())
     }
@@ -420,6 +537,7 @@ impl Extras {
     ) -> Result<(), RenderError> {
         out.rows.clear();
         self.waiting = [false; MODES];
+        self.coarse = [false; MODES];
         if self.asked.is_empty() {
             return Ok(());
         }
@@ -447,7 +565,7 @@ impl Extras {
                 std::mem::take(&mut known.now),
                 std::mem::take(&mut known.soon),
             );
-            let shadowed = std::mem::take(&mut known.shadowed);
+            let mut shadowed = std::mem::take(&mut known.shadowed);
             let of = match source {
                 BUILT_IN => TypeSource::Package(MaterialType::new(&crate::SHADERS, "pragma::lit")),
                 WITH_MAPS => TypeSource::Package(
@@ -464,12 +582,15 @@ impl Extras {
                 complete: !matches!(of, TypeSource::None),
                 ..Row::EMPTY
             };
-            // Those with the surroundings first: what lacks them needs others.
-            let far = |extra: &Extra| extra.without_surroundings().is_some();
-            let ordered = Extra::all().filter(far);
-            let ordered = ordered.chain(Extra::all().filter(|extra| !far(extra)));
+            // The finest first, then those with the surroundings: what lacks them needs others.
+            let rank = |extra: &Extra| match extra {
+                Extra::Fine { .. } => 0,
+                _ if extra.without_surroundings().is_some() => 1,
+                _ => 2,
+            };
+            let ordered = (0..3).flat_map(|of| Extra::all().filter(move |extra| rank(extra) == of));
             for extra in ordered {
-                let bit = 1u32.wrapping_shl(extra.at() as u32);
+                let bit = 1u64.wrapping_shl(extra.at() as u32);
                 if (now | soon) & bit == 0 {
                     continue;
                 }
@@ -502,7 +623,13 @@ impl Extras {
                                     cx.compile_now([key])?;
                                     cx.pipeline(key, None)
                                 } else {
-                                    if let Some(waiting) = self.waiting.get_mut(mode.index()) {
+                                    let fine = extra.without_fine().is_some();
+                                    let waiting = if fine {
+                                        &mut self.coarse
+                                    } else {
+                                        &mut self.waiting
+                                    };
+                                    if let Some(waiting) = waiting.get_mut(mode.index()) {
                                         *waiting = true;
                                     }
                                     None
@@ -522,11 +649,21 @@ impl Extras {
                         }
                     }
                 };
+                // What is there now is asked for only where the fine one is not: that never holds up a frame.
+                if found.is_none()
+                    && let Some(instead) = extra.without_fine()
+                {
+                    let instead = 1u64.wrapping_shl(instead.at() as u32);
+                    now |= instead;
+                    if shadowed & bit != 0 {
+                        shadowed |= instead;
+                    }
+                }
                 if found.is_none()
                     && shadowed & bit != 0
                     && let Some(instead) = extra.without_surroundings()
                 {
-                    let instead = 1u32.wrapping_shl(instead.at() as u32);
+                    let instead = 1u64.wrapping_shl(instead.at() as u32);
                     if now & bit != 0 {
                         now |= instead;
                     } else if !matches!(known.slots.get(extra.at()), Some(Slot::Registered(..))) {
@@ -546,7 +683,7 @@ impl Extras {
                 continue;
             }
             for extra in Extra::all() {
-                if now & 1u32.wrapping_shl(extra.at() as u32) == 0 {
+                if now & 1u64.wrapping_shl(extra.at() as u32) == 0 {
                     continue;
                 }
                 let of = ExtraOf {
@@ -616,20 +753,41 @@ mod tests {
                 };
                 let has = |name| VARIANTS[variant].iter().any(|(of, _)| *of == name);
                 let value = matches!(extra, Extra::Value(_));
-                let low = mode.is_low() && extra != Extra::BlendedIds && !value;
+                let fine = extra.without_fine().is_some();
+                let low = mode.is_low() && extra != Extra::BlendedIds && !value && !fine;
                 assert_eq!(has("TIER_LOW"), low, "{extra:?}");
                 assert_eq!(has("VIEWS"), value);
                 let surrounded = extra.lighting() == Lighting::Surroundings;
                 assert_eq!(has("SURROUNDINGS"), surrounded);
                 assert_eq!(has("SHADOWS"), extra.lighting().is_far());
                 let instead = extra.without_surroundings();
-                assert_eq!(instead.is_some(), surrounded);
+                let coarse = extra.without_fine();
+                assert_eq!(instead.is_some(), surrounded && coarse.is_none());
+                if let Extra::Fine { fine, .. } = extra {
+                    let coarse = coarse.unwrap();
+                    assert_eq!(coarse.with(fine), Some(extra));
+                    assert_eq!(has("LAYERS"), fine == Fine::Layers);
+                    let of = coarse.variant(mode.medium()).unwrap();
+                    let without: Vec<_> = VARIANTS[variant]
+                        .iter()
+                        .filter(|(name, _)| !matches!(*name, "TIER_HIGH" | "LAYERS"))
+                        .copied()
+                        .collect();
+                    assert_eq!(without, VARIANTS[of]);
+                }
+                assert_eq!(has("TIER_HIGH"), coarse.is_some());
                 assert!(instead.is_none_or(|of| of.lighting() == Lighting::Shadows));
                 assert_eq!(has("INPUTS"), extra.lighting() == Lighting::Inputs);
                 // The view of shadows finds the holes in the depth.
                 let solid = matches!(
                     extra,
-                    Extra::Shadowed { .. } | Extra::Surrounded { .. } | Extra::ShadowLight
+                    Extra::Shadowed { .. }
+                        | Extra::Surrounded { .. }
+                        | Extra::ShadowLight
+                        | Extra::Fine {
+                            form: Form::Whole | Form::Fade,
+                            ..
+                        }
                 );
                 let solid = solid || value;
                 assert_eq!(has("ALPHA"), !solid);

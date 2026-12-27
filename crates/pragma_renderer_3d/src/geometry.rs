@@ -383,7 +383,10 @@ impl SceneGeometry for Meshes {
                             let fade = draw.fading;
                             Extra::Surrounded { fade, ids }
                         };
-                        let own = scene.extras.own(draw.look(), of, draw.layout(), extra);
+                        let (look, fine) = (draw.look(), draw.fine(&view));
+                        let own = scene
+                            .extras
+                            .surrounded(look, of, draw.layout(), extra, fine);
                         if let Some((pipeline, maps)) = own {
                             let own = draw.batch.maps.filter(|_| maps);
                             let takes = draw.batch.key.shadows.receives;

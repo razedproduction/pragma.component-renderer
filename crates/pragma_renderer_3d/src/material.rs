@@ -3,14 +3,15 @@
 
 use std::collections::HashMap;
 
+use pragma_renderer_core::pragma_math::scalar::sin_cos;
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
     BufferBinding, Device, Sampler, TextureFormat, TextureView,
 };
-use pragma_renderer_core::pragma_math::scalar::sin_cos;
 use pragma_renderer_core::{
-    AlphaMode, AssetState, Assets, ByteWriter, GpuTexture, MaterialDesc, MaterialId, MaterialLayers, ObjectId,
-    PrepareContext, RenderError, ResidentBuffer, TextureId, TextureSampler,
+    AlphaMode, AssetState, Assets, ByteWriter, GpuTexture, MaterialDesc, MaterialId,
+    MaterialLayers, ObjectId, PrepareContext, RenderError, ResidentBuffer, TextureId,
+    TextureSampler,
 };
 
 use crate::material_type::MaterialShading;
@@ -65,11 +66,7 @@ impl std::hash::Hash for TextureSet {
 impl TextureSet {
     /// `typed` is the shading of a material with a type of its own, and whether that has maps. `parameters`:
     /// it has a slot for them, or for its layers.
-    fn of(
-        desc: &MaterialDesc,
-        typed: Option<(&MaterialShading, bool)>,
-        parameters: bool,
-    ) -> Self {
+    fn of(desc: &MaterialDesc, typed: Option<(&MaterialShading, bool)>, parameters: bool) -> Self {
         let bits = map_bits(desc);
         let layers = parameters && typed.is_none() && has_layers(desc);
         let maps = match typed {
