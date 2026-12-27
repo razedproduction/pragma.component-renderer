@@ -4251,6 +4251,30 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 #### M5c implementation review — 2026-12-26
 
+**Accepted** by the coordinator at `d15a8d1` on the GTX 650 under Windows, at 1920 by 1080, nothing that blocks; [PR 31](https://github.com/razedproduction/pragma.component-renderer/pull/31) is open. 608 earlier files are equal to those of
+M5b (`eeb0a1c`). Of the 28 files of the alpha and shadow scenes at 960 by 540, 21 are equal, and 7 of `shadows_*` differ in at most 59 of 2 million values by one step of 8 bits. No pick is lost. 574 tests and 24 of the samples passed, 0 failed, 7 ignored.
+The window: all steps with `--frames 1000`, twice, six lost devices each. Synchronization validation is silent. With nothing new on, the times of a frame are equal within the spread, but the start is longer: 2D alone 64 to 71 ms, with 3D 193 to 203 ms for
+the renderer. Shadows of lamps there, GPU for the whole frame, medians in ms:
+
+| Scene | no shadows | M5b | lamps behind | three rows | uniform buffer | `d15a8d1` |
+|---|---|---|---|---|---|---|
+| `lamps` | 4.94 | 9.76 | 9.08 | 8.80 | 8.59 | 8.60 |
+| `parade` | 7.01 | 13.72 | 13.60 | 13.46 | 12.82 | 12.84 |
+| `statues` | 18.18 | 38.40 | 32.76 | 31.58 | 31.37 | 31.35 |
+| `court`, still things cached | 18.18 | 41.14 | 35.42 | 34.33 | 34.10 | 34.11 |
+| `relief` | 20.49 | 54.74 | 54.18 | 50.93 | 47.60 | 47.87 |
+| `relief`, tier `Low` | | 49.51 | 46.92 | 43.18 | 39.58 | 39.29 |
+
+What is new:
+
+| Scene | none | exposure | bloom | local | all three | air | air, sky around | the same, sun moves |
+|---|---|---|---|---|---|---|---|---|
+| `still` | 2.03 | 3.96 | 3.11 | 2.95 | 5.35 | 3.11 | 4.35 | |
+| `lamps` | 4.94 | 6.86 | 6.00 | 5.87 | 8.22 | 4.94 | 6.65 | |
+| `relief` | 20.49 | 22.37 | 21.61 | 21.39 | 23.82 | 22.05 | 31.56 | 31.89 |
+
+The sun moves in `relief` only: `render()` takes 0.75 ms of the CPU instead of 0.37, and no frame stands out (GPU p99 is 0.14 ms over the median). Not checked: the window by hand. M5d looks first at the longer start and at the fixed cost of the exposure.
+
 **What was built.** Decisions #176 to #182. First, reading the shadows of lamps was made cheaper, in three commits to measure one by one. Then the sky of an atmosphere, with the sun as it arrives, haze in the distance, and surroundings that follow a moving sun in
 parts; and `Develop`, a feature with automatic exposure, local exposure and bloom. All of the new is off until a program asks. Clouds, screen-space reflections and a depth pyramid are not begun.
 
