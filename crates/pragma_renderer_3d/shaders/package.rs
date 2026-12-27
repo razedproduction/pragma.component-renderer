@@ -17,6 +17,8 @@ ShaderPackage::new(
         ("pragma::material_views", include_str!("pragma/material_views.slang")),
         ("pragma::materials", include_str!("pragma/materials.slang")),
         ("pragma::motion", include_str!("pragma/motion.slang")),
+        ("pragma::night", include_str!("pragma/night.slang")),
+        ("pragma::night_maps", include_str!("pragma/night_maps.slang")),
         ("pragma::object_id_view", include_str!("pragma/object_id_view.slang")),
         ("pragma::object_ids", include_str!("pragma/object_ids.slang")),
         ("pragma::outline", include_str!("pragma/outline.slang")),
@@ -28,7 +30,9 @@ ShaderPackage::new(
         ("pragma::sky", include_str!("pragma/sky.slang")),
         ("pragma::sky_air", include_str!("pragma/sky_air.slang")),
         ("pragma::sky_image", include_str!("pragma/sky_image.slang")),
+        ("pragma::sky_night", include_str!("pragma/sky_night.slang")),
         ("pragma::sky_tables", include_str!("pragma/sky_tables.slang")),
+        ("pragma::stars", include_str!("pragma/stars.slang")),
         ("pragma::surroundings", include_str!("pragma/surroundings.slang")),
         ("pragma::vertices", include_str!("pragma/vertices.slang")),
         ("pragma::wire", include_str!("pragma/wire.slang")),
@@ -129,6 +133,15 @@ ShaderPackage::new(
             include_bytes!("compiled/pragma.motion.spv"),
         ),
         ShaderPackage::variant(
+            "pragma::night_maps",
+            &[],
+            &[
+                ("pragma::air", 0xd6b3_5ba2_6960_1f53),
+                ("pragma::night_maps", 0xea9a_470d_7b16_f0fd),
+            ],
+            include_bytes!("compiled/pragma.night_maps.spv"),
+        ),
+        ShaderPackage::variant(
             "pragma::object_id_view",
             &[],
             &[
@@ -211,6 +224,19 @@ ShaderPackage::new(
             include_bytes!("compiled/pragma.sky_image.spv"),
         ),
         ShaderPackage::variant(
+            "pragma::sky_night",
+            &[],
+            &[
+                ("pragma::air", 0xd6b3_5ba2_6960_1f53),
+                ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
+                ("pragma::night", 0xf76c_99b6_863d_7e3b),
+                ("pragma::scene3d", 0xb683_5cef_3ff5_868c),
+                ("pragma::sky_night", 0xa9b5_880d_92dc_9ea2),
+                ("pragma::view", 0xcc67_0574_0b4f_5a97),
+            ],
+            include_bytes!("compiled/pragma.sky_night.spv"),
+        ),
+        ShaderPackage::variant(
             "pragma::sky_tables",
             &[],
             &[
@@ -218,6 +244,18 @@ ShaderPackage::new(
                 ("pragma::sky_tables", 0x422e_d479_e7b4_3b3c),
             ],
             include_bytes!("compiled/pragma.sky_tables.spv"),
+        ),
+        ShaderPackage::variant(
+            "pragma::stars",
+            &[],
+            &[
+                ("pragma::air", 0xd6b3_5ba2_6960_1f53),
+                ("pragma::night", 0xf76c_99b6_863d_7e3b),
+                ("pragma::scene3d", 0xb683_5cef_3ff5_868c),
+                ("pragma::stars", 0x7851_f3c6_4192_ae0d),
+                ("pragma::view", 0xcc67_0574_0b4f_5a97),
+            ],
+            include_bytes!("compiled/pragma.stars.spv"),
         ),
         ShaderPackage::variant(
             "pragma::wire",

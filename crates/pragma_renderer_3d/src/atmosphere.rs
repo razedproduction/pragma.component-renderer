@@ -9,6 +9,7 @@
 use pragma_renderer_core::pragma_math::{Vec3, scalar};
 use pragma_renderer_core::{LinearRgba, RenderError};
 
+use crate::night::brighter;
 use crate::scene::{DirectionalLight, Environment, Surroundings};
 use crate::surroundings::{ground_light, mean_of_sky};
 
@@ -388,6 +389,27 @@ impl Atmosphere {
     #[allow(clippy::unused_self)] // It belongs to it.
     pub(crate) fn ground(&self, environment: &Environment) -> LinearRgba {
         environment.ground.unwrap_or(LinearRgba::rgb(0.1, 0.1, 0.1))
+    }
+
+    /// Adds the light of the Moon in the air to that of the Sun; the brighter one of the two as they arrive is the
+    /// directional light. Where the Sun is brighter it has gone down to a third of a lux, below a sky of
+    /// hundreds, so nobody sees them change places (DECISIONS.md #193).
+    pub(crate) fn with_moon(
+        &self,
+        day: &mut Daylight,
+        environment: &Environment,
+        moon: &DirectionalLight,
+        height: f32,
+    ) {
+        let night = self.daylight(environment, Some(moon), height);
+        // What is there without both is in each.
+        let add =
+            |a: LinearRgba, b: LinearRgba| rgb(vec(a) + (vec(b) - vec(self.night)).max(Vec3::ZERO));
+        let (sky, other) = (&mut day.environment.sky, &night.environment.sky);
+        sky.zenith = add(sky.zenith, other.zenith);
+        sky.horizon = add(sky.horizon, other.horizon);
+        day.around += night.around - vec(self.night);
+        day.sun = brighter(day.sun, night.sun);
     }
 
     /// The air around a camera at `height`, for the way to what it sees.

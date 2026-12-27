@@ -35,6 +35,8 @@ use crate::material::{Cut, MaterialLayouts, Materials, Shaded};
 use crate::material_type::{MapPipelines, MaterialType, MaterialTypeId, MaterialTypeStates};
 use crate::material_types::{MaterialTypes, Passes};
 use crate::motion::{Motion, Now, ViewMotion};
+use crate::night::{Moonlight, NightSky, brighter, matters, over_horizon};
+use crate::night_sky::{NightDrawer, NightParams, stars_seen};
 use crate::object::{DrawObject, frame_box, posed_bounds, sphere};
 use crate::pipelines::{DEPTH_BIT, Pipelines, WIRE_BINDING, WIRE_PLACE, debug_index, pass_bit};
 use crate::quality::{
@@ -43,10 +45,12 @@ use crate::quality::{
 use crate::scene::PaletteCommand;
 use crate::scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
-    Fog, FogColor, LightId, MaterialTypeCommand, MeshInstance, MeshInstanceId, Surroundings,
+    Fog, FogColor, LightId, MaterialTypeCommand, MeshInstance, MeshInstanceId, StarsCommand,
+    Surroundings,
 };
 use crate::shadows::{ShadowSettings, ShadowWork, Shadows, Views};
-use crate::sky_tables::{AirParams, SkyTables};
+use crate::sky_tables::{AirParams, SkyTable, SkyTables};
+use crate::stars::StarCatalogue;
 use crate::surroundings::{SurroundingsMaps, SurroundingsSettings, ground_of};
 use crate::visibility::{CullSettings, Item, Query, Shared, VisibleObjects};
 
@@ -147,6 +151,9 @@ pub struct Scene3d {
     /// The light of the atmosphere, and what it was found for.
     day: Option<(DayOf, Daylight)>,
     sky_tables: SkyTables,
+    /// Given with [`Scene3dCommands::set_stars`](crate::Scene3dCommands::set_stars).
+    stars: Option<Arc<StarCatalogue>>,
+    night: NightDrawer,
     /// Whether this frame makes a part of them.
     gathers: bool,
     /// This frame's, for the views.
@@ -307,6 +314,8 @@ struct ViewEntry {
     first_row: u32,
     /// How it gets its motion, in views that want it.
     motion: Option<ViewMotion>,
+    /// How many stars it shows, the brightest first.
+    stars: u32,
     /// Whether its ids are drawn at the end.
     late_ids: bool,
 }
@@ -314,12 +323,38 @@ struct ViewEntry {
 /// What the light of an atmosphere depends on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct DayOf {
-    air: Atmosphere,
+    air: Option<Atmosphere>,
+    /// Without its night: stars that turn change nothing here.
     environment: Environment,
     /// Above the air.
     sun: Option<DirectionalLight>,
+    /// The Moon, and how large it is.
+    moon: Option<(Moonlight, f32)>,
     /// Above the sea, in metres.
     height: f32,
+}
+
+impl DayOf {
+    fn light(&self) -> Daylight {
+        let Some(air) = &self.air else {
+            // Without air they set as they go below the horizon, where there is a moon to take over.
+            let size = Atmosphere::default().sun_size;
+            let sun = self.sun.map(|sun| over_horizon(sun, size));
+            let moon = self.moon.map(|(moon, size)| over_horizon(moon.light, size));
+            return Daylight {
+                environment: self.environment,
+                sun: brighter(sun, moon),
+                around: Vec3::ZERO,
+            };
+        };
+        let mut day = air.daylight(&self.environment, self.sun.as_ref(), self.height);
+        if let Some((moon, _)) = &self.moon
+            && matters(moon, self.sun.as_ref())
+        {
+            air.with_moon(&mut day, &self.environment, &moon.light, self.height);
+        }
+        day
+    }
 }
 
 /// The [`Fog`] of a view.
@@ -1111,10 +1146,14 @@ impl Scene3d {
         let wanted = self.views.iter().any(|entry| entry.sky)
             || environment.surroundings == Surroundings::Sky;
         let air = self.day.as_ref().filter(|_| wanted);
-        let air = air.map(|(of, day)| AirParams::new(&of.air, day, of.sun.as_ref(), of.height));
-        let table = self
+        let air = air.and_then(|(of, day)| {
+            let air = of.air.as_ref()?;
+            Some(AirParams::new(air, day, of.sun.as_ref(), of.height))
+        });
+        let mut table = self
             .sky_tables
             .prepare(cx, &pipelines.scene, air, &mut frame.gathering)?;
+        let night = self.find_night(cx, pipelines, (air, &mut table), frame)?;
         self.surrounding = self.surroundings.prepare(
             cx,
             &pipelines.scene,
@@ -1139,7 +1178,9 @@ impl Scene3d {
                 }
             }
             let (module, out) = (pipelines.no_module(), &mut frame.gathering);
-            if out.air {
+            if night {
+                self.night.show(cx, module, shown, out)?;
+            } else if out.air {
                 self.sky_tables.show(cx, module, shown, out)?;
             } else {
                 self.surroundings.show(cx, module, shown, out)?;
@@ -1164,14 +1205,154 @@ impl Scene3d {
         }
     }
 
+    /// The night sky of this frame, if it can have one.
+    fn night(&self) -> Option<&NightSky> {
+        // An image has a sky of its own.
+        let image = matches!(self.environment.surroundings, Surroundings::Image(_));
+        self.environment.night.as_ref().filter(|_| !image)
+    }
+
+    /// Makes what a night sky needs of this frame, and says whether the views show one. `table` then has the
+    /// light of the Moon too.
+    fn find_night(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pipelines: &Pipelines,
+        (air, table): (Option<AirParams>, &mut Option<SkyTable>),
+        frame: &mut SceneData,
+    ) -> Result<bool, RenderError> {
+        let seen = self.views.iter().any(|entry| entry.sky);
+        let around = self.environment.surroundings == Surroundings::Sky;
+        // Without an atmosphere the surroundings know nothing of it.
+        let night = self.night().filter(|_| seen || around && air.is_some());
+        let night = night.copied();
+        if !self.night.begin(cx, night.is_some()) {
+            return Ok(false);
+        }
+        let Some(night) = night else {
+            return Ok(false);
+        };
+        let steps = frame.gathering.steps.len();
+        match self.make_night(cx, pipelines, &night, (air, table), (seen, around), frame) {
+            Ok(shown) => Ok(shown),
+            Err(error) => {
+                frame.gathering.steps.truncate(steps);
+                self.night.refuse(cx, error)?;
+                Ok(false)
+            }
+        }
+    }
+
+    fn make_night(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pipelines: &Pipelines,
+        night: &NightSky,
+        (air, table): (Option<AirParams>, &mut Option<SkyTable>),
+        (seen, around): (bool, bool),
+        frame: &mut SceneData,
+    ) -> Result<bool, RenderError> {
+        let out = &mut frame.gathering;
+        // As the sun of the day has it: above the air.
+        let (sun, _) = self.lights.directional();
+        let moon = match &self.day {
+            Some((of, _)) => of.moon.map(|(moon, _)| moon),
+            None => None,
+        };
+        // The tables may have been refused.
+        let kit = table.and_then(|_| self.sky_tables.kit());
+        let mut lights = false;
+        let mut with_moon = *table;
+        if let (Some(kit), Some(air), Some(sky), Some(moon)) = (kit, air, *table, &moon) {
+            lights = matters(moon, sun.as_ref());
+            let mut light = moon.light;
+            if !lights {
+                // Always the same by day, so that nothing is made.
+                (light.illuminance, light.direction) = (0.0, Vec3::NEG_Y);
+            }
+            let made = (sky, around);
+            let made = self
+                .night
+                .light_air(cx, kit, air.lit_by(&light), made, out)?;
+            with_moon = Some(made);
+        }
+        if !seen {
+            *table = with_moon;
+            return Ok(false);
+        }
+        let sky = self.environment().sky;
+        let dark = sky.zenith.luminance().min(sky.horizon.luminance()).max(0.0);
+        let to_sun = sun.map_or(Vec3::Y, |sun| -sun.direction.normalize_or(Vec3::NEG_Y));
+        let lit = (moon.as_ref(), lights);
+        let params = NightParams::new(night, kit.is_some(), lit, to_sun, dark);
+        let stars = self.night.catalogue(self.stars.as_ref());
+        let mut most = 0;
+        for entry in self.views.iter_mut().filter(|entry| entry.sky) {
+            let Some(view) = cx.views().get(entry.index.0 as usize) else {
+                continue;
+            };
+            let (projection, (width, height)) = (view.projection(), view.scene_size());
+            // With parallel rays all pixels look at one place.
+            if projection.w_axis.w == 0.0 {
+                let pixels = width as f32 * height as f32;
+                let zoom = (projection.x_axis.x * projection.y_axis.y).abs();
+                let solid = 4.0 / (pixels * zoom).max(f32::MIN_POSITIVE);
+                entry.stars = stars_seen(&stars, night, solid, dark);
+                most = most.max(entry.stars);
+            }
+        }
+        let behind = self
+            .night
+            .behind(cx, &pipelines.scene, (night, params), kit, stars);
+        let made = match behind {
+            Ok(group) if most > 0 => {
+                let points = self.night.points(cx, pipelines.no_module(), group);
+                points.map(|points| (group, points))
+            }
+            Ok(group) => Ok((group, None)),
+            Err(error) => Err(error),
+        };
+        match made {
+            Ok((group, points)) => {
+                out.stars = points;
+                (out.behind, out.air) = (Some(group), true);
+                *table = with_moon;
+                Ok(true)
+            }
+            Err(error) => {
+                for entry in &mut self.views {
+                    entry.stars = 0;
+                }
+                Err(error)
+            }
+        }
+    }
+
     /// Finds the light of the atmosphere, for the first active camera: all of them share one sky.
     fn find_daylight(&mut self, cx: &mut PrepareContext<'_>) {
-        let Some(air) = self.environment.atmosphere else {
-            self.day = None;
-            return;
+        if let Some(Err(error)) = self.environment.night.map(|night| night.validate()) {
+            cx.skipped("night sky", 1, error);
+            self.environment.night = None;
+        }
+        let air = self.environment.atmosphere;
+        let air = match air.map(|air| air.validate()) {
+            Some(Err(error)) => {
+                cx.skipped("atmosphere", 1, error);
+                None
+            }
+            _ => air,
         };
-        if let Err(error) = air.validate() {
-            cx.skipped("atmosphere", 1, error);
+        let sun = self.lights.directional().0;
+        let moon = self.night().and_then(|night| night.moon);
+        let moon = moon.map(|moon| {
+            // It shines by the light of the Sun.
+            let dark = DirectionalLight {
+                illuminance: 0.0,
+                ..DirectionalLight::default()
+            };
+            (moon.under(sun.as_ref().unwrap_or(&dark)), moon.size)
+        });
+        if air.is_none() && moon.is_none() {
             self.day = None;
             return;
         }
@@ -1183,16 +1364,22 @@ impl Scene3d {
                 frame => Some(cx.frame_pose(frame)?.transform_point3(camera.position)),
             }
         });
+        let height = |air: Atmosphere| {
+            Atmosphere::step(air.height(place.map_or(air.sea_level, |place| place.y)))
+        };
         let of = DayOf {
             air,
-            environment: self.environment,
-            sun: self.lights.directional().0,
-            height: Atmosphere::step(air.height(place.map_or(air.sea_level, |place| place.y))),
+            environment: Environment {
+                night: None,
+                ..self.environment
+            },
+            sun,
+            moon,
+            height: air.map_or(0.0, height),
         };
         if self.day.as_ref().is_none_or(|(made, _)| *made != of) {
             let _scope = cx.profile("daylight");
-            let day = air.daylight(&of.environment, of.sun.as_ref(), of.height);
-            self.day = Some((of, day));
+            self.day = Some((of, of.light()));
         }
     }
 
@@ -1540,7 +1727,10 @@ impl Scene3d {
                 ViewFog::new(&fog, horizon, up.as_vec3(), place - fog.height)
             });
             let air = self.day.as_ref().filter(|_| camera.fog);
-            let air = air.and_then(|(of, day)| of.air.aerial(day, of.air.height(position.y)));
+            let air = air.and_then(|(of, day)| {
+                let air = of.air?;
+                air.aerial(day, air.height(position.y))
+            });
             if let Some(index) = cx.add_view(desc) {
                 // With its size.
                 if let Some(view) = cx.views().get(index.0 as usize) {
@@ -1576,6 +1766,7 @@ impl Scene3d {
                     shadows: None,
                     first_row: 0,
                     motion: None,
+                    stars: 0,
                     late_ids: false,
                 });
             }
@@ -2075,6 +2266,7 @@ impl RenderFeature for Scene3d {
         self.shadows.reset();
         self.surroundings.reset();
         self.sky_tables.reset();
+        self.night.reset();
         self.surrounding = None;
         self.receivers = None;
         self.shadow_work = ShadowWork::default();
@@ -2129,6 +2321,9 @@ impl RenderFeature for Scene3d {
             cx.warn(format!(
                 "{untyped} materials had a material type that was removed: they are drawn as built in"
             ));
+        }
+        for StarsCommand(stars) in cx.commands::<StarsCommand>() {
+            self.stars = stars;
         }
         for command in cx.commands::<Command3d>() {
             match command {
@@ -2329,8 +2524,14 @@ impl RenderFeature for Scene3d {
                 depth_prepass(graph, entry.index, view, normals && self.has_normals)
             }
             BuildStage::Opaque => self.opaque(graph, entry, view),
-            BuildStage::Transparent if entry.blends && debug_index(entry.mode).is_none() => {
-                self.transparent(graph, entry)
+            BuildStage::Transparent if debug_index(entry.mode).is_none() => {
+                if entry.stars > 0 {
+                    stars(graph, entry)?;
+                }
+                if entry.blends {
+                    self.transparent(graph, entry)?;
+                }
+                Ok(())
             }
             BuildStage::AfterScene => {
                 if graph.asked::<SceneMotion>() {
@@ -2384,6 +2585,34 @@ impl RenderFeature for Scene3d {
         }
         Ok(())
     }
+}
+
+/// The stars of a view, before what lets light through.
+fn stars(graph: &mut RenderGraphBuilder, entry: &ViewEntry) -> Result<(), RenderError> {
+    let (index, count) = (entry.index, entry.stars.saturating_mul(6));
+    let color = graph.slot::<SceneColor>()?;
+    let depth = graph.slot::<SceneDepth>()?;
+    let mut pass = graph.raster_pass("stars");
+    let color = pass.write_color(color, ColorLoad::Load);
+    pass.read_depth(depth);
+    pass.record(move |ctx, rp| {
+        let scene = ctx.data::<SceneData>()?;
+        let view = scene.require(index)?;
+        let Some(points) = scene.gathering.stars else {
+            return Ok(());
+        };
+        let mut state = DrawState::new(ctx);
+        state.pipeline(rp, points.pipeline);
+        let (group, offset) = ctx.view_bind_group();
+        state.bind_group(rp, 0, group, &[offset]);
+        let (group, offset) = view.bind_group();
+        state.bind_group(rp, 1, group, &[offset]);
+        state.bind_group(rp, 2, points.group, &[]);
+        rp.draw(0..count, 0..1);
+        Ok(())
+    });
+    graph.set_slot::<SceneColor>(color);
+    Ok(())
 }
 
 impl Scene3d {
@@ -2935,6 +3164,7 @@ fn shader_structs_match_the_uploads() {
         first_row: 0,
         motion: None,
         late_ids: false,
+        stars: 0,
     };
     write_scene(&mut bytes, Some(&light), &environment, &view, &clusters);
     let sky_spirv = crate::SHADERS

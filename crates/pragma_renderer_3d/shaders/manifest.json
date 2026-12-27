@@ -98,6 +98,16 @@
       "sha256": "dfc0f9b973dd39069203839037d5effbd870dda5ea3caaa4fcb238b93d2e4042"
     },
     {
+      "name": "pragma::night",
+      "path": "pragma/night.slang",
+      "sha256": "fdf8bde3c5a8f53a0d842de656a8824b49b1a6d2f684abcf27d3ace70c1b8017"
+    },
+    {
+      "name": "pragma::night_maps",
+      "path": "pragma/night_maps.slang",
+      "sha256": "156a7a80cdec1032c7d0e2f1f527f98c7611842a1ae121343fb5bdac709053c2"
+    },
+    {
       "name": "pragma::normals",
       "sha256": "bd6af1cfe71c2ca1afd74f41d4d8edd43b0019860ec3cb0bce2a71992203f89f"
     },
@@ -161,9 +171,19 @@
       "sha256": "cfd8dc8d6b7923f5e1bd430a02011fccb7ea027eda6f754abecbb3f2550b0592"
     },
     {
+      "name": "pragma::sky_night",
+      "path": "pragma/sky_night.slang",
+      "sha256": "a5dcff7a5833dafe6c38f8548d039d11298359d2f0d43732b8a1438d7cea772d"
+    },
+    {
       "name": "pragma::sky_tables",
       "path": "pragma/sky_tables.slang",
       "sha256": "f58e966d8c978b7725346eb82851f9a55c6f52c573cc86ebcbe6de9b8a54d73f"
+    },
+    {
+      "name": "pragma::stars",
+      "path": "pragma/stars.slang",
+      "sha256": "f6fa3f02a6302c7791ebdfb80e5b8feeea605f72784e717c0c3747ead7e9d641"
     },
     {
       "name": "pragma::surroundings",
@@ -352,6 +372,19 @@
       "sha256": "e1478044b2598e65b36ed996cf526c8296441dcf1970ebde930990ddcc365854"
     },
     {
+      "root": "pragma::night_maps",
+      "defs": {},
+      "modules": [
+        "pragma::air",
+        "pragma::night_maps"
+      ],
+      "entry_points": [
+        "compute make_whole"
+      ],
+      "file": "compiled/pragma.night_maps.spv",
+      "sha256": "1c7827f61d000a340b458e49cf978654b10d3bf0f00f6c8f4aa7df3785cb1848"
+    },
+    {
       "root": "pragma::object_id_view",
       "defs": {},
       "modules": [
@@ -480,6 +513,25 @@
       "sha256": "f7fcd681492e2fe1bbe322d19cfa00abe0f3d2300c54a32d40e3350bbaeb5a21"
     },
     {
+      "root": "pragma::sky_night",
+      "defs": {},
+      "modules": [
+        "pragma::air",
+        "pragma::fullscreen",
+        "pragma::night",
+        "pragma::scene3d",
+        "pragma::sky_night",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_ids"
+      ],
+      "file": "compiled/pragma.sky_night.spv",
+      "sha256": "e05636d240c25f253cbe48c14dd2aa0c4ffd1153c73211d62dcfe82e81f514d4"
+    },
+    {
       "root": "pragma::sky_tables",
       "defs": {},
       "modules": [
@@ -493,6 +545,23 @@
       ],
       "file": "compiled/pragma.sky_tables.spv",
       "sha256": "3a8bb9b396b73850c35f2f8856281839d8c272fe55cacaf28f45a206b6835be0"
+    },
+    {
+      "root": "pragma::stars",
+      "defs": {},
+      "modules": [
+        "pragma::air",
+        "pragma::night",
+        "pragma::scene3d",
+        "pragma::stars",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.stars.spv",
+      "sha256": "c4b311091dd0985cafdf573fc192e585c58c49d3f97571750a1aa2027ec83993"
     },
     {
       "root": "pragma::wire",

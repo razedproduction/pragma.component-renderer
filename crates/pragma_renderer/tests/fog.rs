@@ -41,6 +41,7 @@ const DARK: Environment = Environment {
     fog: None,
     ground: None,
     surroundings: pragma_renderer::d3::Surroundings::None,
+    night: None,
 };
 
 fn adapters() -> Vec<Adapter> {

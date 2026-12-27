@@ -24,6 +24,7 @@ use pragma_renderer_core::{
 
 use crate::data::{SceneData, SceneLayouts};
 use crate::inputs::{ShadowBindings, SurroundingsBindings};
+use crate::night_sky::Points;
 use crate::pipelines::depth_state;
 use crate::scene::{DirectionalLight, Environment, Surroundings};
 use crate::sky_tables::SkyTable;
@@ -165,6 +166,8 @@ struct Params {
     image: Option<[f32; 3]>,
     /// Towards the sun and the angle of the horizon, for the table of an atmosphere in place of the image.
     air: Option<[f32; 4]>,
+    /// That table is an image of the whole sky.
+    whole: bool,
     /// The side that is made, with the parameters of one alone.
     side: u8,
 }
@@ -174,7 +177,8 @@ impl Params {
         let mut w = ByteWriter::new(out);
         let color =
             |w: &mut ByteWriter<'_>, c: LinearRgba, last: f32| w.f32s(&[c.r, c.g, c.b, last]);
-        match self.air {
+        let table = self.air.filter(|_| !self.whole);
+        match table {
             Some(air) => w.f32s(&air),
             None => color(&mut w, self.zenith, 0.0),
         }
@@ -186,7 +190,8 @@ impl Params {
         );
         color(&mut w, self.albedo, f32::from(self.side));
         match self.image {
-            _ if self.air.is_some() => w.f32s(&[1.0, 0.0, 1.0, 2.0]),
+            _ if table.is_some() => w.f32s(&[1.0, 0.0, 1.0, 2.0]),
+            _ if self.whole => w.f32s(&[1.0, 0.0, 1.0, 1.0]),
             Some([cosine, sine, nits]) => w.f32s(&[cosine, sine, nits, 1.0]),
             None => w.f32s(&[1.0, 0.0, 0.0, 0.0]),
         }
@@ -474,6 +479,8 @@ pub(crate) struct Gathering {
     pub behind: Option<BindGroup>,
     pub air: bool,
     pub background: [[Option<RenderPipeline>; 2]; 2],
+    /// The stars of a night.
+    pub stars: Option<Points>,
 }
 
 impl Gathering {
@@ -483,6 +490,7 @@ impl Gathering {
         self.behind = None;
         self.air = false;
         self.background = Default::default();
+        self.stars = None;
     }
 
     fn record(&self, pass: &mut ComputePass<'_>) {
@@ -629,6 +637,7 @@ impl SurroundingsMaps {
                         let [x, y, z] = table.to_sun.to_array();
                         [x, y, z, table.horizon]
                     }),
+                    whole: table.is_some_and(|table| table.whole),
                     side: 0,
                 },
                 seen: table.map_or(Seen::Nothing, |table| Seen::Sky(table.view)),
@@ -664,6 +673,7 @@ impl SurroundingsMaps {
                         albedo: albedo.unwrap_or(black),
                         image: Some([cosine, sine, image.intensity]),
                         air: None,
+                        whole: false,
                         side: 0,
                     },
                     seen: Seen::Image(image.texture, revision),

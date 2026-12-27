@@ -24,7 +24,8 @@ const ROOT: &str = "pragma::sky_tables";
 const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const ENTRIES: [&str; 3] = ["make_through", "make_around", "make_sky"];
 /// `THROUGH`, `AROUND` and `SKY` in `air.slang`.
-const SIZES: [(u32, u32); 3] = [(256, 64), (32, 32), (192, 108)];
+const SIZES: [(u32, u32); 3] = [(256, 64), (32, 32), SKY_SIZE];
+pub(crate) const SKY_SIZE: (u32, u32) = (192, 108);
 /// `AirParams` in `air.slang`.
 pub(crate) const AIR_BYTES: usize = 144;
 /// The steps along a way to the sun, along one of the camera, and the directions around a point.
@@ -81,6 +82,28 @@ impl AirParams {
         }
     }
 
+    /// The same air with another light alone in it, for a table that is added to this one: without what is there
+    /// at night, and what is below the horizon.
+    pub(crate) fn lit_by(&self, light: &DirectionalLight) -> Self {
+        let [rayleigh, mie, ozone, planet, _, _, color, below, night] = self.rows;
+        let [x, y, z] = (-light.direction.normalize_or(Vec3::NEG_Y)).to_array();
+        let LinearRgba { r, g, b, .. } = light.color.scaled(light.illuminance);
+        let nothing = |[_, _, _, last]: [f32; 4]| [0.0, 0.0, 0.0, last];
+        Self {
+            rows: [
+                rayleigh,
+                mie,
+                ozone,
+                planet,
+                [x, y, z, 0.0],
+                [r, g, b, 0.0],
+                color,
+                nothing(below),
+                nothing(night),
+            ],
+        }
+    }
+
     /// Whether the first two tables are the same: those that know nothing of the sun and the camera.
     fn same_air(&self, other: &Self) -> bool {
         let [r, m, [ox, oy, oz, _], [p, t, _, s], _, _, g, _, _] = self.rows;
@@ -88,7 +111,7 @@ impl AirParams {
         (r, m, [ox, oy, oz], [p, t, s], g) == (r2, m2, [ox2, oy2, oz2], [p2, t2, s2], g2)
     }
 
-    fn bytes(&self) -> [u8; AIR_BYTES] {
+    pub(crate) fn bytes(&self) -> [u8; AIR_BYTES] {
         let mut bytes = [0; AIR_BYTES];
         let mut w = ByteWriter::new(&mut bytes);
         for row in &self.rows {
@@ -107,6 +130,20 @@ pub(crate) struct SkyTable {
     pub to_sun: Vec3,
     /// The angle from the zenith to the horizon.
     pub horizon: f32,
+    /// It is an image of the whole sky, as that of [`Surroundings::Image`](crate::Surroundings::Image).
+    pub whole: bool,
+}
+
+/// What another light needs to make a table of its own in the same air.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AirKit {
+    pub params: Buffer,
+    pub sky: TextureView,
+    pub through: TextureView,
+    pub around: TextureView,
+    pub sampler: Sampler,
+    pub layout: BindGroupLayout,
+    pub make_sky: ComputePipeline,
 }
 
 /// What stays while the device does.
@@ -119,6 +156,10 @@ struct Kit {
     params: Buffer,
     groups: [BindGroup; 3],
     sky: TextureView,
+    through: TextureView,
+    around: TextureView,
+    sampler: Sampler,
+    compute: BindGroupLayout,
     /// Group 2 of the sky behind the scene, and its pipeline layout.
     behind: BindGroup,
     behind_layout: PipelineLayout,
@@ -246,6 +287,22 @@ impl SkyTables {
             revision: self.made,
             to_sun: Vec3::new(x, y, z),
             horizon,
+            whole: false,
+        })
+    }
+
+    /// For another light, in a frame that has the tables.
+    pub(crate) fn kit(&self) -> Option<AirKit> {
+        let (kit, _) = self.kit.as_ref()?;
+        let [_, _, make_sky] = kit.pipelines;
+        Some(AirKit {
+            params: kit.params,
+            sky: kit.sky,
+            through: kit.through,
+            around: kit.around,
+            sampler: kit.sampler,
+            layout: kit.compute,
+            make_sky,
         })
     }
 
@@ -406,6 +463,10 @@ impl Kit {
             params,
             groups,
             sky,
+            through,
+            around,
+            sampler,
+            compute,
             behind,
             behind_layout,
         })

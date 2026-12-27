@@ -1,8 +1,12 @@
 //! The 3D scene's objects and the commands that change them (DECISIONS.md #11, #29).
 
+use std::sync::Arc;
+
 use crate::atmosphere::Atmosphere;
 use crate::material_type::{MaterialProgram, MaterialShading, MaterialTypeId};
+use crate::night::NightSky;
 use crate::quality::PbrTier;
+use crate::stars::StarCatalogue;
 use pragma_math::{Affine3, DAabb, DVec3, Mat4, Quat, Rect, Vec3, scalar};
 use pragma_renderer_core::{
     AntiAliasing, AssetError, AutoExposure, GpuMesh, LargeTransform, LinearRgba, MaterialId,
@@ -702,6 +706,9 @@ pub struct Environment {
     /// directional light its own, which then is that of the sun above the air, and what is far away its haze.
     /// None by default.
     pub atmosphere: Option<Atmosphere>,
+    /// Stars, a Milky Way and a moon (DECISIONS.md #194), for cameras that show the sky and not an image. None by
+    /// default, and it costs nothing then.
+    pub night: Option<NightSky>,
 }
 
 /// What is around the scene, as light (DECISIONS.md #172): surfaces mirror it, by their roughness, and get
@@ -808,6 +815,11 @@ pub enum MaterialTypeCommand {
     Remove(MaterialTypeId),
 }
 
+/// Other stars for the [`NightSky`](crate::NightSky), or with `None` the generated ones again. Of several in a frame the
+/// last one counts.
+#[derive(Debug, Clone)]
+pub struct StarsCommand(pub Option<Arc<StarCatalogue>>);
+
 // Keep matrix data in a contiguous queue. Ordinary scene commands stay small.
 pub(crate) enum PaletteCommand {
     Begin(MeshInstanceId, usize),
@@ -883,6 +895,9 @@ pub trait Scene3dCommands {
     fn despawn_light(&mut self, id: LightId);
     /// Sets the scene's environment.
     fn set_environment(&mut self, environment: Environment);
+    /// Gives the [`NightSky`](crate::NightSky) of the environment its stars, for this frame and all later ones. With `None`, as
+    /// at first, it has those of [`StarCatalogue::generated`] with the seed 0.
+    fn set_stars(&mut self, stars: Option<Arc<StarCatalogue>>);
     /// Draws `material` with a [`MaterialType`](crate::MaterialType) and its parameters, or with
     /// `None` as built in again. In the same frame as `add_material` or any later one; it stays until
     /// the material is removed. For a material that is not there after the frame's commands it does
@@ -971,6 +986,10 @@ impl Scene3dCommands for SceneCommands {
 
     fn set_environment(&mut self, environment: Environment) {
         self.push(Command3d::Environment(environment));
+    }
+
+    fn set_stars(&mut self, stars: Option<Arc<StarCatalogue>>) {
+        self.push(StarsCommand(stars));
     }
 
     fn set_material_shading(&mut self, material: MaterialId, shading: Option<MaterialShading>) {
