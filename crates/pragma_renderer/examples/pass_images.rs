@@ -2278,6 +2278,8 @@ fn run(options: &Options) -> Res<()> {
             limits.max_storage_buffer_binding_size = 1 << 20;
             // And the HDR image that is read back into a buffer.
             limits.max_buffer_size = 16 << 20;
+            // Every device has 4, and what smooths over time needs 3.
+            limits.max_color_attachments = 3;
             limits
         }),
         size: SIZE,
