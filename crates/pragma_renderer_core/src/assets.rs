@@ -963,6 +963,73 @@ pub struct MaterialDesc {
     /// [`AntiAliasing::Temporal`](crate::AntiAliasing::Temporal) takes the pattern away in both. The shadow has
     /// no color, and it falls on the surface itself as on any other.
     pub pattern_shadow: bool,
+    /// A coat, sheen or grooves on top of the rest: none by default.
+    pub layers: MaterialLayers,
+}
+
+/// What some materials have on top of the usual ones (DECISIONS.md #198), as in the extensions of glTF 2.0:
+/// `KHR_materials_clearcoat`, `KHR_materials_anisotropy` and `KHR_materials_sheen`.
+///
+/// Only the highest tier shades them, and only under the light of surroundings; elsewhere the material is drawn as
+/// without. A material with a type of its own, or an unlit one, has none. Those with one of them pay for all
+/// three, the others for none. Numbers outside of their range count as the nearer end, and one that is not a
+/// number as 0.
+///
+/// ```
+/// use pragma_renderer_core::{LinearRgba, MaterialDesc, MaterialLayers};
+///
+/// let car_paint = MaterialDesc {
+///     base_color: LinearRgba::rgb(0.5, 0.01, 0.01),
+///     metallic: 0.7,
+///     layers: MaterialLayers {
+///         clearcoat: 1.0,
+///         ..MaterialLayers::default()
+///     },
+///     ..MaterialDesc::default()
+/// };
+/// assert!(!car_paint.layers.is_empty());
+/// assert!(MaterialDesc::default().layers.is_empty());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MaterialLayers {
+    /// How much of the surface a clear coat covers, 0 to 1. It reflects as glass does, and follows the shape of
+    /// the mesh, not the normal map below it.
+    pub clearcoat: f32,
+    /// The perceptual roughness of the coat, 0 to 1.
+    pub clearcoat_roughness: f32,
+    /// How much longer highlights are in one direction than across, 0 to 1: brushed metal, hair, records.
+    pub anisotropy: f32,
+    /// The angle from the tangent of the mesh to that direction, in radians, counter-clockwise in the image of the
+    /// textures. A mesh without tangents has those of its texture coordinates; without coordinates there is no
+    /// direction, and highlights are round.
+    pub anisotropy_rotation: f32,
+    /// The color of the light that the fibres of a cloth send back at grazing angles; black without.
+    pub sheen_color: LinearRgba,
+    /// Its perceptual roughness, 0 to 1: the smaller, the narrower the rim. Below 0.07 it stays as there.
+    pub sheen_roughness: f32,
+}
+
+impl Default for MaterialLayers {
+    fn default() -> Self {
+        Self {
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.03,
+            anisotropy: 0.0,
+            anisotropy_rotation: 0.0,
+            sheen_color: LinearRgba::BLACK,
+            sheen_roughness: 0.5,
+        }
+    }
+}
+
+impl MaterialLayers {
+    /// Whether there are none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        let LinearRgba { r, g, b, .. } = self.sheen_color;
+        let any = [self.clearcoat, self.anisotropy, r, g, b];
+        !any.iter().any(|some| *some > 0.0)
+    }
 }
 
 /// What the alpha of a material does (DECISIONS.md #169), as in glTF 2.0. It is that of
@@ -1130,6 +1197,7 @@ impl Default for MaterialDesc {
             sampler: TextureSampler::default(),
             alpha: AlphaMode::Opaque,
             pattern_shadow: false,
+            layers: MaterialLayers::default(),
         }
     }
 }
@@ -1174,6 +1242,17 @@ impl MaterialDesc {
             AlphaMode::Opaque => {}
             AlphaMode::Mask { cutoff } => hash.f32s(&[cutoff]),
             AlphaMode::Blend => hash.u32(if self.pattern_shadow { 2 } else { 1 }),
+        }
+        if self.layers != MaterialLayers::default() {
+            let layers = &self.layers;
+            hash.f32s(&[
+                layers.clearcoat,
+                layers.clearcoat_roughness,
+                layers.anisotropy,
+                layers.anisotropy_rotation,
+                layers.sheen_roughness,
+            ]);
+            hash.f32s(&layers.sheen_color.to_array());
         }
         hash.finish()
     }

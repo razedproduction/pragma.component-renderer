@@ -114,6 +114,34 @@ public float4 sample_map(Texture2D<float4> map, float2 uv)
     return map.SampleBias(base_color_sampler, uv, view.texture_bias);
 }
 
+/// The layers of a material (`MaterialDesc::clearcoat` and those after it).
+public struct MaterialLayers
+{
+    public float coat;
+    public float coat_roughness;
+    public float anisotropy;
+    /// The cosine and the sine of the angle from the tangent to where highlights are long.
+    public float2 along;
+    public float3 sheen;
+    public float sheen_roughness;
+};
+
+/// The layers of the material of `o`. Only in shaders with LAYERS: other materials have none, and it reads some
+/// other object there.
+public MaterialLayers material_layers(ObjectRef o)
+{
+    // `layer_bytes` in `material.rs` is the Rust side.
+    SlotRows p = slot_rows(asuint(materials[object_material(o)].params.w));
+    MaterialLayers m;
+    m.coat = p.rows[0].x;
+    m.coat_roughness = p.rows[0].y;
+    m.anisotropy = p.rows[0].z;
+    m.sheen = p.rows[1].rgb;
+    m.sheen_roughness = p.rows[1].w;
+    m.along = p.rows[2].xy;
+    return m;
+}
+
 /// The parameters of a material with a type of its own (`MaterialShading::parameters`).
 public struct MaterialParameters
 {

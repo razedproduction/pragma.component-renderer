@@ -74,6 +74,12 @@ public float2 surroundings_reflectance(float cosine, float roughness)
     return reflectance_table.SampleLevel(surroundings_sampler, float2(cosine, roughness), 0.0).rg;
 }
 
+/// How much of light from everywhere a white sheen sends back.
+public float sheen_reflectance(float cosine, float roughness)
+{
+    return reflectance_table.SampleLevel(surroundings_sampler, float2(cosine, roughness), 0.0).b;
+}
+
 /// Where the image of the surroundings has a normalized direction: its middle is at -z, where a camera looks
 /// that is not turned.
 public float2 image_place(float3 d)

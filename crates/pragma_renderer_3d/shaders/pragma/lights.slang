@@ -15,6 +15,15 @@ import pragma.view;
 #define TIER_LOW 0
 #endif
 
+// The tier `High` (DECISIONS.md #198), which comes with SURROUNDINGS. LAYERS comes with it, for materials with
+// a coat, sheen or grooves: the others do not have them in their shader.
+#ifndef TIER_HIGH
+#define TIER_HIGH 0
+#endif
+#ifndef LAYERS
+#define LAYERS 0
+#endif
+
 // Shadows (DECISIONS.md #170): another definition for the whole root.
 #ifndef SHADOWS
 #define SHADOWS 0
@@ -52,7 +61,53 @@ public struct Surface
     /// The normal of the geometry, not of a normal map: shadows go by it. `lit_surface` takes `normal`.
     public float3 shadow_normal;
 #endif
+#if TIER_HIGH
+    /// What it mirrors of light from everywhere (`surroundings_reflectance`), and how much more it does as the
+    /// light that its bumps catch comes out again.
+    public float2 share;
+    public float3 energy;
+#endif
+#if LAYERS
+    /// What lies on it.
+    public SurfaceLayers layers;
+#endif
 };
+
+#if LAYERS
+/// What lies on a surface or changes the shape of its highlights.
+public struct SurfaceLayers
+{
+    /// How much of the surface the coat covers, and its perceptual roughness.
+    public float coat;
+    public float coat_roughness;
+    /// The color of the sheen, black without, and its roughness.
+    public float3 sheen;
+    public float sheen_roughness;
+    /// How long highlights are, 0 to 1, along the normalized `tangent`; `bitangent` is across.
+    public float anisotropy;
+    public float3 tangent;
+    public float3 bitangent;
+    /// For `with_layers`: the part of the light that the coat keeps from the surface, that of the sheen from
+    /// everywhere, and what is left for the surface below both.
+    public float coat_share;
+    public float sheen_share;
+    public float below;
+};
+
+/// Puts layers on a surface.
+public Surface with_layers(Surface s, SurfaceLayers layers)
+{
+    // The coat is smooth where the surface has the bumps of a map.
+    float coat_ndv = saturate(dot(s.shadow_normal, s.view));
+    float2 coat = surroundings_reflectance(coat_ndv, layers.coat_roughness);
+    layers.coat_share = layers.coat * (0.04 * coat.x + coat.y);
+    layers.sheen_share = sheen_reflectance(saturate(dot(s.normal, s.view)), layers.sheen_roughness);
+    float covered = max(max(layers.sheen.r, layers.sheen.g), layers.sheen.b) * layers.sheen_share;
+    layers.below = (1.0 - layers.coat_share) * (1.0 - covered);
+    s.layers = layers;
+    return s;
+}
+#endif
 
 /// The surface at the camera-relative `position` with the normalized `normal` and a material.
 public Surface lit_surface(float3 position, float3 normal, Material m)
@@ -67,8 +122,60 @@ public Surface lit_surface(float3 position, float3 normal, Material m)
 #if SHADOWS
     s.shadow_normal = normal;
 #endif
+#if TIER_HIGH
+    s.share = surroundings_reflectance(saturate(dot(normal, s.view)), s.roughness);
+    s.energy = 1.0 + s.f0 * (1.0 / max(s.share.x + s.share.y, 1e-3) - 1.0);
+#endif
+#if LAYERS
+    SurfaceLayers none;
+    none.coat = 0.0;
+    none.coat_roughness = 1.0;
+    none.sheen = float3(0.0);
+    none.sheen_roughness = 1.0;
+    none.anisotropy = 0.0;
+    none.tangent = float3(0.0);
+    none.bitangent = float3(0.0);
+    none.coat_share = 0.0;
+    none.sheen_share = 0.0;
+    none.below = 1.0;
+    s.layers = none;
+#endif
     return s;
 }
+
+#if LAYERS
+// The height-correlated visibility of Smith, for a highlight that is as long as it is wide.
+float smith(float ndl, float ndv, float a2)
+{
+    return 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-7);
+}
+
+// Of a light of 1 lux that comes from `l`: what the coat sends to the camera, and the sheen.
+float3 layer_light(Surface s, float3 l, float3 h, float vdh, float ndl, float ndv, float ndh)
+{
+    float3 light = float3(0.0);
+    if (s.layers.coat > 0.0)
+    {
+        float cndl = max(dot(s.shadow_normal, l), 0.0);
+        float cndv = max(dot(s.shadow_normal, s.view), 1e-4);
+        float cndh = max(dot(s.shadow_normal, h), 0.0);
+        float a = s.layers.coat_roughness * s.layers.coat_roughness;
+        float a2 = a * a;
+        float denom = cndh * cndh * (a2 - 1.0) + 1.0;
+        float f = 0.04 + 0.96 * pow(max(1.0 - vdh, 0.0), 5.0);
+        light = float3(s.layers.coat * f * cndl * a2 / (PI * denom * denom) * smith(cndl, cndv, a2));
+    }
+    if (s.layers.sheen_share > 0.0)
+    {
+        // Fibres (Estevez and Kulla 2017), with the visibility of Neubelt and Pettineo.
+        float power = 1.0 / (s.layers.sheen_roughness * s.layers.sheen_roughness);
+        float d = (2.0 + power) * pow(max(1.0 - ndh * ndh, 1e-6), 0.5 * power) / (2.0 * PI);
+        float vis = 0.25 / max(ndl + ndv - ndl * ndv, 1e-4);
+        light += s.layers.sheen * (d * vis * ndl * (1.0 - s.layers.coat_share));
+    }
+    return light;
+}
+#endif
 
 /// What the surface sends to the camera, in scene units, of a light in the direction `l` that would give
 /// `illuminance` lux to a surface that faces it.
@@ -95,7 +202,27 @@ public float3 direct_light(Surface s, float3 l, float3 illuminance)
     float a2 = a * a;
     float denom = ndh * ndh * (a2 - 1.0) + 1.0;
     float d = a2 / (PI * denom * denom);
-#if SURROUNDINGS
+#if LAYERS
+    float vis;
+    if (s.layers.anisotropy > 0.0)
+    {
+        // Longer along the grooves (Burley 2012), as glTF's KHR_materials_anisotropy.
+        float3 t = s.layers.tangent;
+        float3 b = s.layers.bitangent;
+        float along = lerp(a, 1.0, s.layers.anisotropy * s.layers.anisotropy);
+        float both = along * a;
+        float3 stretched = float3(a * dot(t, h), along * dot(b, h), both * ndh);
+        float w = both / max(dot(stretched, stretched), 1e-12);
+        d = both * w * w / PI;
+        float to_view = ndl * length(float3(along * dot(t, s.view), a * dot(b, s.view), ndv));
+        float to_light = ndv * length(float3(along * dot(t, l), a * dot(b, l), ndl));
+        vis = 0.5 / max(to_view + to_light, 1e-7);
+    }
+    else
+    {
+        vis = smith(ndl, ndv, a2);
+    }
+#elif SURROUNDINGS
     // Shadowing and masking by the same bumps (Heitz 2014), as in the table for the surroundings.
     float vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2)
         + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-7);
@@ -105,7 +232,14 @@ public float3 direct_light(Surface s, float3 l, float3 illuminance)
 #endif
     // Rounding makes the cosine a little larger than 1 where the light comes from the camera.
     float3 f = s.f0 + (1.0 - s.f0) * pow(max(1.0 - vdh, 0.0), 5.0);
+#if LAYERS
+    float3 below = (s.diffuse / PI + d * vis * f * s.energy) * (ndl * s.layers.below);
+    return (below + layer_light(s, l, h, vdh, ndl, ndv, ndh)) * illuminance;
+#elif TIER_HIGH
+    return (s.diffuse / PI + d * vis * f * s.energy) * illuminance * ndl;
+#else
     return (s.diffuse / PI + d * vis * f) * illuminance * ndl;
+#endif
 #endif
 }
 

@@ -10,6 +10,10 @@ import pragma.draw3d;
 import pragma.material;
 import pragma.materials;
 
+#ifndef LAYERS
+#define LAYERS 0
+#endif
+
 // `material_layout_entries` in `pipelines.rs` is the Rust side. 3 and 4 are those of `pragma.vertices`.
 [[vk::binding(5, 2)]] Texture2D<float4> normal_map;
 [[vk::binding(6, 2)]] Texture2D<float4> metallic_roughness_map;
@@ -149,6 +153,17 @@ public ShadingPoint mapped_point(ObjectRef object, float3 position, float3 norma
     }
     float square = m.roughness * m.roughness;
     m.roughness = sqrt(sqrt(min(square * square + spread, 1.0)));
+#if LAYERS
+    ShadingPoint p = shading_point_with(m, 1.0 + maps.occlusion_strength * (occlusion - 1.0), mapped * side,
+        object, position, normal * side, uv, pixel);
+    MaterialLayers layers = material_layers(object);
+    if (layers.anisotropy > 0.0)
+    {
+        p.along = world_normal(frame, normal, uv, float3(layers.along, 0.0));
+    }
+    return p;
+#else
     return shading_point_with(m, 1.0 + maps.occlusion_strength * (occlusion - 1.0), mapped * side,
         object, position, normal * side, uv, pixel);
+#endif
 }

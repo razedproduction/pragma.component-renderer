@@ -265,7 +265,8 @@ void prefilter(uint3 at : SV_DispatchThreadID)
 }
 
 // The second half of the split sum: how much of light from everywhere a surface mirrors, by the cosine to
-// the camera and the roughness, with the height-correlated visibility of Smith.
+// the camera and the roughness, with the height-correlated visibility of Smith. In the third channel the same
+// of a white sheen.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void reflectance(uint3 id : SV_DispatchThreadID)
@@ -283,10 +284,18 @@ void reflectance(uint3 id : SV_DispatchThreadID)
     float a2 = a * a;
     float3 v = float3(sqrt(1.0 - ndv * ndv), 0.0, ndv);
     float2 sum = float2(0.0);
+    // And of a sheen (`layer_light` in `lights.slang`): directions that are spread evenly over the half above.
+    float sheen = 0.0;
+    float sheen_power = 1.0 / max(a2, 2.4e-5);
+    sheen_power = sqrt(sheen_power);
     for (uint i = 0u; i < count; ++i)
     {
         float part = (float(i) + 0.5) / float(count);
         float angle = 2.0 * PI * radical_inverse(i);
+        float flat = sqrt(1.0 - part * part);
+        float3 from = normalize(float3(flat * cos(angle), flat * sin(angle), part) + v);
+        sheen += (2.0 + sheen_power) * pow(max(1.0 - from.z * from.z, 1e-6), 0.5 * sheen_power) * 0.25 * part
+            / max(part + ndv - part * ndv, 1e-4);
         float ndh2 = (1.0 - part) / (1.0 + (a2 - 1.0) * part);
         float ndh = sqrt(ndh2);
         float out = sqrt(max(1.0 - ndh2, 0.0));
@@ -302,7 +311,7 @@ void reflectance(uint3 id : SV_DispatchThreadID)
             sum += float2(1.0 - grazing, grazing) * mirrored;
         }
     }
-    table.Store(id.xy, float4(sum / float(count), 0.0, 1.0));
+    table.Store(id.xy, float4(sum / float(count), min(sheen / float(count), 1.0), 1.0));
 }
 
 // Between two maps, one level.

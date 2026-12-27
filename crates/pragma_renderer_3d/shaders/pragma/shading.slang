@@ -35,6 +35,12 @@ import pragma.surroundings;
 #ifndef TIER_LOW
 #define TIER_LOW 0
 #endif
+#ifndef TIER_HIGH
+#define TIER_HIGH 0
+#endif
+#ifndef LAYERS
+#define LAYERS 0
+#endif
 
 #if INPUTS || SHADOWS
 // `LightingInput` in `inputs.rs` is the Rust side. What nobody set is one texel that changes nothing.
@@ -129,10 +135,41 @@ public float3 reflected_radiance(float3 direction, float roughness)
 /// does: a smooth surface looks through a gap that a rough one does not (Lagarde and de Rousiers 2014).
 public float reflection_occlusion(Surface s, float occlusion)
 {
+#if TIER_HIGH
+    return mirror_occlusion(s, reflect(-s.view, s.normal), s.roughness, occlusion);
+#else
     float cosine = saturate(dot(s.normal, s.view));
     float smooth = exp2(-16.0 * s.roughness - 1.0);
     return saturate(pow(max(cosine + occlusion, 1e-4), smooth) - 1.0 + occlusion);
+#endif
 }
+
+#if TIER_HIGH
+// How much two cones share, as a part of the whole turn times 2: their angles and the one between them (Oat and
+// Sander 2007).
+float shared_cone(float a, float b, float between)
+{
+    float inner = min(a, b);
+    float apart = abs(a - b);
+    float part = 1.0 - saturate((between - apart) / max(a + b - apart, 1e-4));
+    return part * part * (3.0 - 2.0 * part) * (1.0 - cos(inner));
+}
+
+// How much of what a surface mirrors from the direction `mirrored` arrives: the cone of the highlight against
+// the one that `occlusion` leaves open around the normal (Jimenez et al. 2016), as a part of what an open
+// surface sees; and nothing from below the surface itself, where the normal of a map would look.
+float mirror_occlusion(Surface s, float3 mirrored, float roughness, float occlusion)
+{
+    float a = roughness * roughness;
+    float highlight = acos(exp2(-3.32193 * a * a));
+    float open = acos(sqrt(saturate(1.0 - occlusion)));
+    float between = acos(clamp(dot(s.normal, mirrored), -1.0, 1.0));
+    float seen = shared_cone(open, highlight, between)
+        / max(shared_cone(1.57079633, highlight, between), 1e-6);
+    float above = saturate(1.0 + dot(mirrored, s.shadow_normal));
+    return min(seen, 1.0) * above * above;
+}
+#endif
 
 /// The mean radiance around a normal, in scene units, weighted by the cosine: a white diffuse surface shows
 /// it as it is. From the lighting input where that knows it, else from the built-in sky.
@@ -164,8 +201,26 @@ public float3 ambient_radiance(float3 normal, float2 pixel)
 float3 surrounding_light(Surface s, float2 pixel, float occlusion)
 {
     float3 around = hemisphere(s.normal);
-    float3 mirror = reflected_radiance(reflect(-s.view, s.normal), s.roughness);
+#if LAYERS
+    float3 facing = s.normal;
+    if (s.layers.anisotropy > 0.0)
+    {
+        // The mean normal of the grooves that the camera sees, less so where the surface is rough anyway.
+        float3 seen = cross(cross(s.layers.bitangent, s.view), s.layers.bitangent);
+        float rough = 1.0 - s.layers.anisotropy * (1.0 - s.roughness);
+        rough *= rough;
+        facing = normalize(lerp(normalize(seen + s.normal * 1e-4), s.normal, rough * rough));
+    }
+    float3 mirrored_from = reflect(-s.view, facing);
+#else
+    float3 mirrored_from = reflect(-s.view, s.normal);
+#endif
+    float3 mirror = reflected_radiance(mirrored_from, s.roughness);
+#if TIER_HIGH
+    float2 share = s.share;
+#else
     float2 share = surroundings_reflectance(saturate(dot(s.normal, s.view)), s.roughness);
+#endif
     if ((input_flags.x & 1u) != 0u)
     {
         float4 indirect = input_at(indirect_diffuse, pixel);
@@ -180,8 +235,31 @@ float3 surrounding_light(Surface s, float2 pixel, float occlusion)
     {
         occlusion *= input_at(ambient_occlusion, pixel).r;
     }
+#if TIER_HIGH
+    float3 light = around * s.diffuse * occlusion + mirror * (s.f0 * share.x + share.y) * s.energy
+        * mirror_occlusion(s, mirrored_from, s.roughness, occlusion);
+#if LAYERS
+    light *= s.layers.below;
+    if (s.layers.sheen_share > 0.0)
+    {
+        // Light from the side, of which a cloth sends the most back, comes from about there.
+        light += reflected_radiance(reflect(-s.view, s.normal), s.layers.sheen_roughness)
+            * s.layers.sheen * (s.layers.sheen_share * (1.0 - s.layers.coat_share) * occlusion);
+    }
+    if (s.layers.coat > 0.0)
+    {
+        float3 off = reflect(-s.view, s.shadow_normal);
+        Surface coat = s;
+        coat.normal = s.shadow_normal;
+        light += reflected_radiance(off, s.layers.coat_roughness)
+            * (s.layers.coat_share * mirror_occlusion(coat, off, s.layers.coat_roughness, occlusion));
+    }
+#endif
+    return light;
+#else
     return around * s.diffuse * occlusion
         + mirror * (s.f0 * share.x + share.y) * reflection_occlusion(s, occlusion);
+#endif
 }
 #endif
 
@@ -219,6 +297,10 @@ public float3 ambient_light(Surface s, float2 pixel)
 /// light and of its own.
 public float3 far_light(Surface s, Material m, float2 pixel)
 {
+#if LAYERS
+    // Its own light comes through the coat.
+    m.emissive *= 1.0 - s.layers.coat_share;
+#endif
     float3 color = float3(0.0);
     if (has_sun())
     {
@@ -231,6 +313,10 @@ public float3 far_light(Surface s, Material m, float2 pixel)
 /// The same for a surface that only the part `occlusion` of the ambient light reaches.
 public float3 far_light(Surface s, Material m, float2 pixel, float occlusion)
 {
+#if LAYERS
+    // Its own light comes through the coat.
+    m.emissive *= 1.0 - s.layers.coat_share;
+#endif
     float3 color = float3(0.0);
     if (has_sun())
     {

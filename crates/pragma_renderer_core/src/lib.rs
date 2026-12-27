@@ -99,7 +99,7 @@ mod view;
 
 pub use assets::{
     AlphaMode, AssetChanges, AssetError, AssetState, Assets, GpuMesh, GpuMeshLod, GpuTexture,
-    ImageData, ImageFormat, MaterialDesc, MaterialEntry, MeshData, MeshLod, RENDER_TEXTURE_FORMAT,
+    ImageData, ImageFormat, MaterialDesc, MaterialEntry, MaterialLayers, MeshData, MeshLod, RENDER_TEXTURE_FORMAT,
     ReloadAsset, RenderTextureDesc, Retention, TextureFilter, TextureSampler, TextureWrap,
 };
 pub use color::LinearRgba;

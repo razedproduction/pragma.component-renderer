@@ -202,6 +202,43 @@ defs = { ALPHA = true, SHADOWS = true, SURROUNDINGS = true }
 root = "pragma::lit_maps"
 defs = { ALPHA = true, SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }
 
+# The quality tier `High` (DECISIONS.md #198), and with it the materials that have a coat, sheen or grooves.
+[[variant]]
+root = "pragma::lit"
+defs = { SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { FADE = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { ALPHA = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { FADE = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { ALPHA = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { LAYERS = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { FADE = true, LAYERS = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { ALPHA = true, LAYERS = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
 # The depth prepass with normals (DECISIONS.md #174).
 [[variant]]
 root = "pragma::depth"

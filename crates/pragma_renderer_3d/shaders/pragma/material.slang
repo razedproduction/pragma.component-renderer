@@ -27,6 +27,9 @@ __exported import pragma.view;
 #ifndef SHADOWS
 #define SHADOWS 0
 #endif
+#ifndef LAYERS
+#define LAYERS 0
+#endif
 
 /// A point of an object that is to get a color.
 public struct ShadingPoint
@@ -47,6 +50,10 @@ public struct ShadingPoint
     // On the side that is seen: with the normal map, and as it was interpolated.
     internal float3 facing;
     internal float3 mesh_facing;
+#if LAYERS
+    /// Where highlights are long, if they are: not normalized.
+    public float3 along;
+#endif
 
     /// The normal, normalized, with the normal map of a root that defines MATERIAL_MAPS; of a two-sided
     /// type on the side that is seen.
@@ -67,6 +74,9 @@ public struct ShadingPoint
         Surface s = lit_surface(position, normal(), material);
 #if SHADOWS
         s.shadow_normal = mesh_normal();
+#endif
+#if LAYERS
+        s = with_layers(s, layers_of(object, s, along));
 #endif
         return s;
     }
@@ -93,8 +103,34 @@ public ShadingPoint shading_point_with(Material material, float occlusion, float
     p.occlusion = occlusion;
     p.facing = mapped;
     p.mesh_facing = facing;
+#if LAYERS
+    p.along = float3(0.0);
+#endif
     return p;
 }
+
+#if LAYERS
+// The layers of the material of an object, for a surface with the direction `along` in the world.
+SurfaceLayers layers_of(ObjectRef object, Surface s, float3 along)
+{
+    MaterialLayers m = material_layers(object);
+    SurfaceLayers layers;
+    layers.coat = m.coat;
+    layers.coat_roughness = m.coat_roughness;
+    layers.sheen = m.sheen;
+    layers.sheen_roughness = m.sheen_roughness;
+    layers.coat_share = 0.0;
+    layers.sheen_share = 0.0;
+    layers.below = 1.0;
+    float3 t = along - s.normal * dot(along, s.normal);
+    float square = dot(t, t);
+    // Without coordinates there is no direction.
+    layers.anisotropy = square > 1e-12 ? m.anisotropy : 0.0;
+    layers.tangent = t * rsqrt(max(square, 1e-12));
+    layers.bitangent = cross(s.normal, layers.tangent);
+    return layers;
+}
+#endif
 
 /// A material type's shader.
 public interface IMaterialShader

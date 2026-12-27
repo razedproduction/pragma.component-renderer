@@ -7,8 +7,9 @@ use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
     BufferBinding, Device, Sampler, TextureFormat, TextureView,
 };
+use pragma_renderer_core::pragma_math::scalar::sin_cos;
 use pragma_renderer_core::{
-    AlphaMode, AssetState, Assets, ByteWriter, GpuTexture, MaterialDesc, MaterialId, ObjectId,
+    AlphaMode, AssetState, Assets, ByteWriter, GpuTexture, MaterialDesc, MaterialId, MaterialLayers, ObjectId,
     PrepareContext, RenderError, ResidentBuffer, TextureId, TextureSampler,
 };
 
@@ -16,6 +17,8 @@ use crate::material_type::MaterialShading;
 
 /// The size of a material's values.
 pub(crate) const MATERIAL_SIZE: u64 = 48;
+/// The size of a slot among the objects, for parameters.
+const PARAMETERS: usize = 128;
 
 /// The textures of a material: the base color, then the maps in the order of their bindings.
 const TEXTURES: usize = 7;
@@ -46,6 +49,8 @@ const SHARES_OCCLUSION: u32 = 1 << 28;
 pub(crate) struct TextureSet {
     /// Whether it is drawn by a shader with maps. Without, there is only the base color.
     maps: bool,
+    /// Whether it has layers, and their slot. Then it has the shader with maps, which knows tangents.
+    layers: bool,
     textures: [Option<TextureId>; TEXTURES],
     sampler: TextureSampler,
 }
@@ -58,13 +63,19 @@ impl std::hash::Hash for TextureSet {
 }
 
 impl TextureSet {
-    /// `typed` is the shading of a material with a type of its own, and whether that has maps.
-    fn of(desc: &MaterialDesc, typed: Option<(&MaterialShading, bool)>) -> Self {
+    /// `typed` is the shading of a material with a type of its own, and whether that has maps. `parameters`:
+    /// it has a slot for them, or for its layers.
+    fn of(
+        desc: &MaterialDesc,
+        typed: Option<(&MaterialShading, bool)>,
+        parameters: bool,
+    ) -> Self {
         let bits = map_bits(desc);
+        let layers = parameters && typed.is_none() && has_layers(desc);
         let maps = match typed {
             Some((_, maps)) => maps,
             // Unlit shows the base color only.
-            None => bits >> 24 != 0 && !desc.unlit,
+            None => layers || bits >> 24 != 0 && !desc.unlit,
         };
         let has = |bit, texture: Option<TextureId>| texture.filter(|_| maps && bits & bit != 0);
         let [first, second] = typed
@@ -72,6 +83,7 @@ impl TextureSet {
             .map_or([None; 2], |(shading, _)| shading.textures);
         Self {
             maps,
+            layers,
             textures: [
                 desc.base_color_texture,
                 has(HAS_NORMAL, desc.normal_texture),
@@ -83,6 +95,10 @@ impl TextureSet {
             ],
             sampler: desc.sampler.canonical(),
         }
+    }
+
+    pub(crate) const fn layers(&self) -> bool {
+        self.layers
     }
 
     const fn base(&self) -> Option<TextureId> {
@@ -106,12 +122,48 @@ impl TextureSet {
             .iter()
             .map(|&id| raw(id))
             .chain([u32::from_le_bytes(sampler).into()])
+            .chain(self.layers.then_some(1))
             .fold(0xcbf2_9ce4_8422_2325, |hash: u64, word| {
                 (hash ^ word)
                     .wrapping_mul(0x0000_0100_0000_01b3)
                     .rotate_left(29)
             })
     }
+}
+
+/// Whether a material without a type of its own has layers.
+fn has_layers(desc: &MaterialDesc) -> bool {
+    !desc.unlit && !desc.layers.is_empty()
+}
+
+/// What the slot of a material has: the parameters of its type, or its layers.
+fn parameters(desc: &MaterialDesc, shading: Option<&Shaded>) -> Option<[u8; PARAMETERS]> {
+    match shading {
+        Some(shaded) => Some(shaded.shading.bytes()),
+        None => has_layers(desc).then(|| layer_bytes(&desc.layers)),
+    }
+}
+
+/// `material_layers` in `materials.slang` is the shader side.
+fn layer_bytes(layers: &MaterialLayers) -> [u8; PARAMETERS] {
+    // The nearer end, and 0 for what is not a number.
+    let part = |n: f32| if n > 0.0 { n.min(1.0) } else { 0.0 };
+    let color = layers.sheen_color;
+    let turn = layers.anisotropy_rotation;
+    let (sin, cos) = sin_cos(if turn.is_finite() { turn } else { 0.0 });
+    let mut bytes = [0; PARAMETERS];
+    let mut w = ByteWriter::new(&mut bytes);
+    w.f32s(&[
+        part(layers.clearcoat),
+        // As the roughness of a material: a smaller one has no numbers left for its highlight.
+        part(layers.clearcoat_roughness).max(0.045),
+        part(layers.anisotropy),
+        0.0,
+    ]);
+    w.f32s(&[part(color.r), part(color.g), part(color.b)]);
+    w.f32s(&[part(layers.sheen_roughness).max(0.07)]);
+    w.f32s(&[cos, sin]);
+    bytes
 }
 
 /// Which maps a material has, how much its occlusion counts and how strong its normals are: the bits of
@@ -369,14 +421,13 @@ impl Materials {
         };
         let limits = *cx.device().limits();
         let shading = self.shadings.get(&material);
-        let set = TextureSet::of(&asset.desc, typed(&self.kinds, shading));
-        let (kind, parameters) = match shading {
-            Some(Shaded { order, shading }) => {
-                let slot = cx.objects().insert(&shading.bytes(), &limits)?;
-                (*order, Some(slot))
-            }
-            None => (0, None),
+        let kind = shading.map_or(0, |shaded| shaded.order);
+        let parameters = match parameters(&asset.desc, shading) {
+            Some(bytes) => Some(cx.objects().insert(&bytes, &limits)?),
+            None => None,
         };
+        let typed = typed(&self.kinds, shading);
+        let set = TextureSet::of(&asset.desc, typed, parameters.is_some());
         let slot = match values.insert(&material_bytes(&asset.desc, parameters, set.maps), &limits)
         {
             Ok(slot) => slot,
@@ -519,14 +570,19 @@ impl Materials {
                 };
                 let shading = shadings.get(material);
                 let had = entry.parameters;
-                match (shading, had) {
-                    (Some(Shaded { shading, .. }), Some(slot)) => {
-                        cx.objects().write(slot, 0, &shading.bytes())
-                    }
+                let desc = cx.assets().material(*material).map(|asset| asset.desc);
+                let wanted = match (&desc, shading) {
+                    (Some(desc), shading) => parameters(desc, shading),
+                    // It is about to go.
+                    (None, Some(shaded)) => Some(shaded.shading.bytes()),
+                    (None, None) => None,
+                };
+                match (wanted, had) {
+                    (Some(bytes), Some(slot)) => cx.objects().write(slot, 0, &bytes),
                     (Some(_), None) if !insert => return true,
-                    (Some(Shaded { shading, .. }), None) => {
+                    (Some(bytes), None) => {
                         let limits = *cx.device().limits();
-                        match cx.objects().insert(&shading.bytes(), &limits) {
+                        match cx.objects().insert(&bytes, &limits) {
                             Ok(slot) => entry.parameters = Some(slot),
                             Err(error) => {
                                 refusal.get_or_insert(error);
@@ -541,12 +597,13 @@ impl Materials {
                     (None, None) => {}
                 }
                 let mut set = entry.set;
-                if let Some(asset) = cx.assets().material(*material) {
-                    set = TextureSet::of(&asset.desc, typed(kinds, shading));
+                if let Some(desc) = &desc {
+                    let typed = typed(kinds, shading);
+                    set = TextureSet::of(desc, typed, entry.parameters.is_some());
                     if (entry.parameters, entry.set.maps) != (had, set.maps)
                         && let Some(values) = values
                     {
-                        let bytes = material_bytes(&asset.desc, entry.parameters, set.maps);
+                        let bytes = material_bytes(desc, entry.parameters, set.maps);
                         values.write(entry.slot, 0, &bytes);
                     }
                 }
@@ -600,6 +657,22 @@ impl Materials {
         }
     }
 
+    /// Finds the changed materials whose layers may be others now: they go the way of those with another type.
+    fn find_layers(&mut self, assets: &Assets) -> Result<(), RenderError> {
+        for (&id, entry) in &self.entries {
+            let changed = assets
+                .material(id)
+                .filter(|asset| asset.revision != entry.revision);
+            if changed.is_some_and(|asset| has_layers(&asset.desc) || entry.set.layers) {
+                self.reshaded
+                    .try_reserve(1)
+                    .map_err(|_| RenderError::out_of_memory(size_of::<MaterialId>()))?;
+                self.reshaded.push(id);
+            }
+        }
+        Ok(())
+    }
+
     /// Takes over changed materials. `moved` gets those whose objects must be looked at again: the
     /// material is gone or has other textures.
     ///
@@ -611,8 +684,11 @@ impl Materials {
         cx: &mut PrepareContext<'_>,
         moved: &mut Vec<MaterialId>,
     ) -> Result<(), RenderError> {
-        self.reshade(cx, moved)?;
         let changes = cx.assets().changes();
+        if self.seen.0 != changes.materials {
+            self.find_layers(cx.assets())?;
+        }
+        self.reshade(cx, moved)?;
         let (materials, textures) =
             std::mem::replace(&mut self.seen, (changes.materials, changes.textures));
         self.pending |= textures != changes.textures;
@@ -633,7 +709,8 @@ impl Materials {
                 continue;
             }
             entry.revision = asset.revision;
-            let set = TextureSet::of(&asset.desc, typed(&self.kinds, self.shadings.get(&id)));
+            let typed = typed(&self.kinds, self.shadings.get(&id));
+            let set = TextureSet::of(&asset.desc, typed, entry.parameters.is_some());
             if let Some(values) = &mut self.values {
                 let bytes = material_bytes(&asset.desc, entry.parameters, set.maps);
                 values.write(entry.slot, 0, &bytes);
