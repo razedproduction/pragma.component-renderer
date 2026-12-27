@@ -1527,6 +1527,8 @@ impl Scene3d {
         frame: &mut SceneData,
     ) -> Result<(), RenderError> {
         let asked = std::mem::take(self.asked_motion.get_mut());
+        let turn = self.night().map(|night| night.turn);
+        self.motion.turns(turn);
         let instances = &self.instances;
         self.motion.begin_views(&mut frame.late, |id| {
             instances.get(id).and_then(|entry| entry.draw.slot())

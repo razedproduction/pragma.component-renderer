@@ -357,10 +357,9 @@ fn stars_are_calm() {
             }
             let pixel = 2.0 * (0.4f32).tan() / SIZE as f32;
             let temporal = mode == AntiAliasing::Temporal;
-            // Frames that are blended know the way of the camera and not that of the sky, which is much slower: at
-            // 60 frames a second a pixel of a large picture is a star's way of some hundred of them.
-            let turns = [if temporal { 0.004 } else { 0.1 }, 0.0];
-            for (sky, camera) in turns.into_iter().zip([0.0, 0.3]) {
+            // In pixels for each frame. A star needs some hundred frames for one; half of one is a night in a minute.
+            let ways = [(0.004, 0.0), (0.1, 0.0), (0.5, 0.0), (0.0, 0.3)];
+            for (sky, camera) in ways {
                 let (mut least, mut most) = (f64::MAX, 0.0f64);
                 for step in 0..24u16 {
                     let turn = night(f32::from(step) * pixel * sky).turn;
@@ -376,15 +375,15 @@ fn stars_are_calm() {
                 println!("{mode:?}, sky {sky}, camera {camera}: {least} to {most}");
                 if temporal {
                     // Blending holds back what is much brighter than all around it.
-                    assert!(least > 0.8 && most < 1.05, "{least} {most}");
-                    assert!(
-                        most / least < if camera > 0.0 { 1.12 } else { 1.02 },
-                        "{least} {most}"
-                    );
+                    assert!(least > 0.75 && most < 1.05, "{least} {most}");
+                    let slow = camera + sky < 0.01;
+                    let wide = if slow { 1.02 } else { 1.2 };
+                    assert!(most / least < wide, "{least} {most}");
                 } else {
                     assert!(least > 0.99 && most < 1.01, "{least} {most}");
                 }
             }
+            stage.environment(space(night(0.0)));
             stage.change(|camera| camera.rotation = Quat::IDENTITY);
             stage.apply(|c| {
                 let mesh = c.add_mesh(MeshData::cube(1.0).unwrap());

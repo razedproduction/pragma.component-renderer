@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU64;
 
-use pragma_math::{Affine3, DIsometry3, DMat4, DVec3, LargeTransform, Vec3};
+use pragma_math::{Affine3, DIsometry3, DMat4, DVec3, LargeTransform, Quat, Vec3};
 use pragma_renderer_core::pragma_rhi::{
     BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlendComponent,
     BlendFactor, BlendOperation, BlendState, Buffer, BufferBinding, BufferBindingType,
@@ -157,6 +157,9 @@ pub(crate) struct Motion {
     /// Whether this frame's commands are watched, and whether the next frame's will be.
     watches: bool,
     watch: bool,
+    /// How the stars were turned in the last frame that had a night, and the way back to there from this one.
+    stars: Option<Quat>,
+    turned: Option<DMat4>,
     /// What they changed. By the instances, and by their slots: the place here plus one.
     before: Vec<Before>,
     joints: Vec<Affine3>,
@@ -184,6 +187,18 @@ impl Motion {
         self.before.clear();
         self.joints.clear();
         self.by_id.clear();
+    }
+
+    /// How the stars of this frame are turned, if it has a night: what is behind the scene goes with them.
+    pub(crate) fn turns(&mut self, stars: Option<Quat>) {
+        let stars = stars.map(|turn| turn.normalize_or(Quat::IDENTITY));
+        let before = std::mem::replace(&mut self.stars, stars);
+        self.turned = match (before, stars) {
+            (Some(before), Some(now)) if before != now => Some(DMat4::from_quat(
+                before.as_dquat() * now.as_dquat().conjugate(),
+            )),
+            _ => None,
+        };
     }
 
     pub(crate) const fn watches(&self) -> bool {
@@ -400,7 +415,7 @@ impl Motion {
             .resize(start.saturating_add(PARAMS_STRIDE as usize), 0);
         let mut w = ByteWriter::new(self.bytes.get_mut(start..).unwrap_or_default());
         w.mat4((to_clip * step * still).as_mat4());
-        w.mat4((to_clip * still).as_mat4());
+        w.mat4((to_clip * self.turned.unwrap_or(DMat4::IDENTITY) * still).as_mat4());
         w.f32s(&[view.jitter().x, view.jitter().y]);
         w.u32(found.list);
         w.u32(records);

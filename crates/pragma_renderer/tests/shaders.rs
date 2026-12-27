@@ -39,7 +39,8 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
     // one (#180), beside the upscaler's (#131).
     // Where everything was in the frame before has one (#184), as have the gathering of frames (#185), ids that do
     // not shake (#186), smooth edges in one picture (#187), and a window that is copied (#189).
-    assert_eq!(variants.len(), 34, "{variants:?}");
+    // A night has three: the sky behind the scene, all of it as one image (#194), and the stars (#195).
+    assert_eq!(variants.len(), 37, "{variants:?}");
     // What draws the scene has one with `discard`, for objects between two levels of detail (#95). The
     // lit shader has both again with lighting inputs, for scenes that ask for them (#98), and there is a
     // second one for materials with maps (#116). Both
