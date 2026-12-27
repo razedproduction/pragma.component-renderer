@@ -714,12 +714,12 @@ fn jitter(frame: u64, view: u32, scene: u32) -> Vec2 {
     let ratio = f64::from(view) / f64::from(scene.max(1));
     // From 8 to 128; `as` saturates.
     let count = ((8.0 * ratio * ratio).ceil() as u64).clamp(8, 128);
-    let at = (frame % count).saturating_add(1) as u32;
+    let at = frame.checked_rem(count).unwrap_or(0).saturating_add(1) as u32;
     let halton = |base: u32| {
         let (mut left, mut part, mut sum) = (at, 1.0f64, 0.0f64);
         while left > 0 {
             part /= f64::from(base);
-            sum += part * f64::from(left % base);
+            sum += part * f64::from(left.checked_rem(base).unwrap_or(0));
             left = left.checked_div(base).unwrap_or(0);
         }
         (sum - 0.5) as f32

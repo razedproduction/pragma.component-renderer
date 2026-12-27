@@ -24,6 +24,8 @@ const PARAMS_STRIDE: u64 = 256;
 const FORGET: u32 = 4;
 /// How much each pixel of the picture so far counts.
 const KNOWN_FORMAT: TextureFormat = TextureFormat::Rg8Unorm;
+/// The pictures that a pass of [`GATHER`] writes.
+const TARGETS: u32 = 3;
 
 /// How [`Smooth`] gathers the frames of views with
 /// [`AntiAliasing::Temporal`](pragma_renderer_core::AntiAliasing::Temporal), in the renderer's settings.
@@ -89,7 +91,8 @@ impl TemporalSettings {
 /// frame, after a cut ([`Camera::cuts`] of `pragma_renderer_3d`), with another size and after a lost device.
 /// Its picture has the size of the view, whatever the
 /// [resolution](pragma_renderer_core::RenderResolution) of the scene: [`Upscale`](crate::Upscale) has nothing
-/// to do there. It keeps two pictures for each camera, 40 MiB at 1920 by 1080.
+/// to do there. It keeps two pictures for each camera, 40 MiB at 1920 by 1080, and needs a device with three color
+/// attachments, as every one of Vulkan and WebGPU has; on others such views get `Fxaa`.
 ///
 /// [`Camera::cuts`]: https://docs.rs/pragma_renderer_3d
 ///
@@ -113,6 +116,8 @@ impl TemporalSettings {
 #[derive(Debug, Default)]
 pub struct Smooth {
     fixed: Option<Fixed>,
+    /// The device has not enough targets to gather frames.
+    narrow: bool,
     params: Option<(Buffer, u64)>,
     old: Vec<Buffer>,
     memories: Vec<Memory>,
@@ -388,11 +393,16 @@ impl RenderFeature for Smooth {
     }
 
     fn smooths(&self, mode: AntiAliasing) -> bool {
-        matches!(mode, AntiAliasing::Fxaa | AntiAliasing::Temporal)
+        match mode {
+            AntiAliasing::Fxaa => true,
+            AntiAliasing::Temporal => !self.narrow,
+            _ => false,
+        }
     }
 
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
         *self = Self::default();
+        self.narrow = cx.device().limits().max_color_attachments < TARGETS;
         cx.shaders().add_package(&crate::SHADERS)?;
         let (module, view) = (cx.any_module(), cx.layouts().view);
         let (device, cache) = cx.pipeline_parts();

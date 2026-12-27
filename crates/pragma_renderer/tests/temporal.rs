@@ -15,7 +15,6 @@
 #[path = "../../pragma_renderer_core/tests/support/gpu.rs"]
 mod gpu;
 #[path = "../examples/support/models/mod.rs"]
-#[allow(dead_code)]
 mod models;
 
 use pragma_renderer::core::{
@@ -34,7 +33,9 @@ use pragma_renderer::post::{BloomSettings, Develop, Smooth, Upscale};
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
-use pragma_renderer::pragma_rhi::{self as rhi, Adapter};
+use pragma_renderer::pragma_rhi::{
+    self as rhi, Adapter, Instance, InstanceDescriptor, Limits, NullConfig,
+};
 
 const SIZE: (u32, u32) = (160, 120);
 /// Far from the origin of the world, where 32 bits have steps of half a metre.
@@ -266,9 +267,7 @@ impl Eye {
 type Place = Box<dyn Fn(DVec3) -> DVec3>;
 
 fn placed(at: LargeTransform) -> Place {
-    Box::new(move |p| {
-        at.translation + at.rotation.as_dquat() * (p * DVec3::from(at.scale.as_dvec3()))
-    })
+    Box::new(move |p| at.translation + at.rotation.as_dquat() * (p * at.scale.as_dvec3()))
 }
 
 /// Half the thickness of a plate, which is 1.6 by 1.2 otherwise.
@@ -1051,5 +1050,36 @@ fn a_screenshot_is_the_picture() {
         let shot = shot.unwrap().unwrap();
         assert_eq!((shot.width, shot.height, shot.frame), (SIZE.0, SIZE.1, 5));
         assert!(shot.pixels == usual[5]);
+    }
+}
+
+/// A device with fewer color attachments than gathering takes: its views have the next lower mode, and no frame
+/// is worse for it.
+#[test]
+fn a_device_that_cannot_gather() {
+    for (targets, drawn) in [(3, AntiAliasing::Temporal), (2, AntiAliasing::Fxaa)] {
+        let mut limits = Limits::default();
+        limits.max_color_attachments = targets;
+        let desc = InstanceDescriptor {
+            null: NullConfig {
+                limits,
+                ..NullConfig::default()
+            },
+            ..InstanceDescriptor::null()
+        };
+        let adapter = Instance::new(&desc).adapters().remove(0);
+        let mode = AntiAliasing::Temporal;
+        let mut stage = Stage::new(&adapter, 1, mode, RenderResolution::Native, SIZE, None);
+        let _ = models(&mut stage);
+        for frame in 0..3 {
+            let report = stage.renderer.render(&stage.pool, &stage.input).unwrap();
+            stage.input = stage.input.next(1.0 / 60.0);
+            assert!(report.presented() && report.quarantined.is_empty());
+            // The first report says what the device has not.
+            assert!(frame == 0 || report.warnings.is_empty());
+        }
+        let states = stage.renderer.frame_data::<QualityStates>().unwrap();
+        let (_, state) = states.cameras().next().unwrap();
+        assert_eq!(state.mode.anti_aliasing, drawn);
     }
 }

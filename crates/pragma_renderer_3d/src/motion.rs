@@ -52,16 +52,20 @@ pub(crate) enum IdCut {
 const PIPELINES: usize = 1 + 8 * LAYOUTS.len();
 
 fn place(of: Late, layout: (bool, bool)) -> usize {
-    let row = match of {
+    // A row of all layouts for each, one side and both sides.
+    let (row, sides) = match of {
         Late::Screen => return 0,
-        Late::Moving => 0,
-        Late::Cover => 1,
-        Late::Ids(IdCut::None, sides) => 2 + usize::from(sides),
-        Late::Ids(IdCut::Mask, sides) => 4 + usize::from(sides),
-        Late::Ids(IdCut::Blend, sides) => 6 + usize::from(sides),
+        Late::Moving => (0usize, false),
+        Late::Cover => (1, false),
+        Late::Ids(IdCut::None, sides) => (2, sides),
+        Late::Ids(IdCut::Mask, sides) => (4, sides),
+        Late::Ids(IdCut::Blend, sides) => (6, sides),
     };
     let at = LAYOUTS.iter().position(|of| *of == layout).unwrap_or(0);
-    row * LAYOUTS.len() + at + 1
+    let row = row.saturating_add(usize::from(sides));
+    row.saturating_mul(LAYOUTS.len())
+        .saturating_add(at)
+        .saturating_add(1)
 }
 
 /// What the passes of a frame draw.
