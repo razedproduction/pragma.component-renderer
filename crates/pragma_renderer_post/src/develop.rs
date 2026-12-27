@@ -126,6 +126,8 @@ impl Slot for NextExposure {
 #[derive(Debug)]
 struct Memory {
     camera: u64,
+    /// Of the camera, when it was last seen.
+    cuts: u32,
     textures: [Texture; 2],
     images: [ImportedTexture; 2],
     unseen: u32,
@@ -140,6 +142,8 @@ struct Wanted {
     meter: Option<(u32, u32)>,
     auto: bool,
     memory: Option<[ImportedTexture; 2]>,
+    /// Whether the exposure of the frame before is one of this place.
+    goes_on: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -224,15 +228,18 @@ impl Develop {
         Self::default()
     }
 
-    /// The textures of the camera, which are made when it is first seen.
+    /// The textures of the camera, which are made when it is first seen, and whether it goes on without a cut.
     fn remember(
         &mut self,
         device: &mut Device,
         camera: u64,
-    ) -> Result<[ImportedTexture; 2], RenderError> {
+        cuts: u32,
+    ) -> Result<([ImportedTexture; 2], bool), RenderError> {
         if let Some(memory) = self.memories.iter_mut().find(|m| m.camera == camera) {
             memory.unseen = 0;
-            return Ok(memory.images);
+            let goes_on = memory.cuts == cuts;
+            memory.cuts = cuts;
+            return Ok((memory.images, goes_on));
         }
         let usage = TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
         let mut make = || -> Result<_, RenderError> {
@@ -265,11 +272,12 @@ impl Develop {
         let images = [a.1, b.1];
         self.memories.push(Memory {
             camera,
+            cuts,
             textures: [a.0, b.0],
             images,
             unseen: 0,
         });
-        Ok(images)
+        Ok((images, false))
     }
 
     /// The buffer with room for the parameters of `views` views.
@@ -534,9 +542,12 @@ impl RenderFeature for Develop {
                 view.with_auto_exposure(None)
             };
             let meter = meter_size(view.extent());
-            let memory = match view.identity().filter(|_| auto) {
-                Some((camera, _)) => Some(self.remember(cx.device(), camera)?),
-                None => None,
+            let (memory, goes_on) = match view.identity().filter(|_| auto) {
+                Some((camera, cuts)) => {
+                    let (images, goes_on) = self.remember(cx.device(), camera, cuts)?;
+                    (Some(images), goes_on)
+                }
+                None => (None, false),
             };
             let offset = self.bytes.len() as u64;
             self.write_params(&view, meter, delta);
@@ -546,6 +557,7 @@ impl RenderFeature for Develop {
                 meter: (auto || local).then_some(meter),
                 auto,
                 memory,
+                goes_on,
             });
         }
         for memory in self.memories.extract_if(.., |m| m.unseen > FORGET) {
@@ -602,7 +614,8 @@ impl RenderFeature for Develop {
             && let (Some(memory), true) = (wanted.memory, self.pipelines.is_some())
         {
             let (before, to) = graph.history_texture("exposure", memory)?;
-            if let Some(before) = before {
+            // After a cut the light of another place says nothing about this one.
+            if let Some(before) = before.filter(|_| wanted.goes_on) {
                 graph.set_slot::<LastExposure>(before);
             }
             graph.set_slot::<NextExposure>(to);

@@ -745,6 +745,22 @@ fn places_nearer_to_each_other() {
     }
 }
 
+/// Frames until the scene has three quarters of the size.
+fn scaled(stage: &mut Stage) {
+    let drawn = |stage: &Stage| {
+        let states = stage.renderer.frame_data::<QualityStates>();
+        states.and_then(|states| Some(states.drawn(stage.camera.0)?.scene_size))
+    };
+    for _ in 0..200 {
+        stage.frame();
+        if drawn(stage) == Some((96, 96)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(drawn(stage), Some((96, 96)));
+}
+
 /// A smaller scene is brought to full size in the light that is shown, not in that of the middle of the range:
 /// at noon an edge has nothing that is darker or brighter than both of its sides.
 #[test]
@@ -779,18 +795,7 @@ fn edges_of_a_smaller_scene() {
             camera.exposure_compensation = 1.0;
             camera.resolution = Some(RenderResolution::Scale(0.75));
         });
-        let drawn = |stage: &Stage| {
-            let states = stage.renderer.frame_data::<QualityStates>();
-            states.and_then(|states| Some(states.drawn(stage.camera.0)?.scene_size))
-        };
-        for _ in 0..200 {
-            stage.frame();
-            if drawn(&stage) == Some((96, 96)) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert_eq!(drawn(&stage), Some((96, 96)));
+        scaled(&mut stage);
         for _ in 0..4 {
             stage.frame();
         }
@@ -803,6 +808,35 @@ fn edges_of_a_smaller_scene() {
                 (value / green - 1.0).abs() < 0.2,
                 "{i}: {value}, not {green}"
             );
+        }
+    }
+}
+
+/// After a cut nothing is left of the light before it, not even in how a smaller scene is brought to full size:
+/// the exposure is measured in that picture, and would keep it for seconds.
+#[test]
+fn a_cut_forgets_the_light() {
+    for adapter in gpu::gpu_adapters() {
+        let pictures = [0.01, 60_000.0].map(|before| {
+            let mut stage = Stage::new(&adapter, 1, true);
+            stage.look(|camera| {
+                camera.exposure = Exposure::Auto(AutoExposure::default());
+                camera.resolution = Some(RenderResolution::Scale(0.75));
+            });
+            stage.light(before);
+            scaled(&mut stage);
+            stage.light(1.0);
+            for i in 0..8 {
+                let x = 16.0 * i as f32;
+                stage.shine([x, 8.0 + x * 0.5], [x + 5.0, 40.0 + x], 5_000.0);
+            }
+            stage.look(|camera| camera.cuts += 1);
+            [(); 5].map(|()| stage.picture())
+        });
+        let [dark, bright] = &pictures;
+        for (frame, (a, b)) in dark.iter().zip(bright).enumerate() {
+            let differ = a.iter().zip(b).filter(|(a, b)| a != b).count();
+            assert_eq!(differ, 0, "values of frame {frame} after the cut");
         }
     }
 }
