@@ -141,6 +141,8 @@ impl Stage {
         self.renderer.capture(ViewIndex(0)).unwrap();
         for _ in 0..8 {
             let _ = self.frame();
+            // Else it takes more frames on a busy machine, and the stars twinkle by the time of the frame.
+            self.renderer.wait_idle().unwrap();
             if let Some(image) = self.renderer.poll_capture() {
                 let pixels = image.unwrap().pixels;
                 if !self.draws {

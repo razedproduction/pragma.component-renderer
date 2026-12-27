@@ -530,6 +530,19 @@ on the CPU: the sun as it arrives, two colors of the sky, the air around the cam
   30 frames ends as if made at once. It counts frames, so a replay shows the same.
 - An image stays the alternative for indoor levels and painted skies. Clouds (C5) come between the table and those that read it.
 
+**The night (M5d2, DECISIONS #192 to #196):** `Environment::night`, off by default. Without it nothing here is there.
+
+```text
+place and time ── Heavens ─┬─ Sun ── tables as above ──────────────┬─ background: both tables, Milky Way, discs
+                           ├─ Moon, by its phase ── a second sky ──┴─ one image of the whole sky ── surroundings
+                           └─ turn of the stars ── points in the pass "stars"
+on the CPU: what arrives of Sun and Moon; the brighter one is the directional light
+```
+
+- A program may leave out `Heavens` and set directions by hand: other planets, or a moon that stands where it looks best.
+- Stars are added in a pass of their own, before what is transparent; how many is found from the light of the sky, so none by day.
+- The generated stars and Milky Way are there for whoever has no data. Real data is a file that a program gives.
+
 **Limit until GI (§13):** indirect light comes from the environment only. In the base, local
 reflection probes with their own ambient (§6.9), SSAO (§6.10) and specular occlusion (the `High`
 tier) keep interiors from looking lit by the open sky; probe-based GI is what closes the gap.

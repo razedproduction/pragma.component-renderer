@@ -26,7 +26,7 @@ cargo run --release
 | `V` | a picture of the window, as `window-1.bmp` and so on; also in the run without a hand with `--pictures` |
 | `S` | scale: 1, 0.75, 0.5, dynamic |
 | `H` | shadows of every light in the 3D scenes: none, on |
-| `E` | what surfaces mirror in the 3D scenes: nothing, the sky, an image, the sky of an atmosphere with a day of a minute, 15 seconds of it night; all but the first with ambient occlusion |
+| `E` | what surfaces mirror in the 3D scenes: nothing, the sky, an image, the sky of an atmosphere with a day of a minute, 15 seconds of it night, and a night of a minute with stars, a Milky Way and a full moon; all but the first with ambient occlusion |
 | `B` | the eye: an exposure that follows the light, dark places nearer to bright ones, and bloom |
 | `Space` | the camera stops or moves |
 | `U` | the memory in use, in the lower left corner: shown, as at the start, or not |
@@ -41,6 +41,7 @@ The title says what is on, the size of the 3D scene in pixels, the frame rate, a
 | `--frames N` | without a hand on the keyboard: goes through all of the above in about `N` frames, prints a line for each step, and exits with an error if one fails or takes over 30 seconds |
 | `--target-ms T` | the dynamic scale aims at `T` milliseconds, without waiting for the display. With `--frames` the scale has to come to rest, and has to be lower if the GPU is too slow |
 | `--quality NAME` | the quality at the start: `low`, `medium`, `high` or `ultra`; `medium` without it. Not together with `--frames`, which goes through all four |
+| `--stars FILE` | the stars of that night: a catalogue that `tools/stars.py` made. Without it they are generated |
 | `--no-vsync` | does not wait for the display |
 | `--size WxH` | the size at the start, 1280x720 |
 

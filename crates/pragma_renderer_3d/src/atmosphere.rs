@@ -393,7 +393,7 @@ impl Atmosphere {
 
     /// Adds the light of the Moon in the air to that of the Sun; the brighter one of the two as they arrive is the
     /// directional light. Where the Sun is brighter it has gone down to a third of a lux, below a sky of
-    /// hundreds, so nobody sees them change places (DECISIONS.md #193).
+    /// hundreds, so nobody sees them change places (DECISIONS.md #196).
     pub(crate) fn with_moon(
         &self,
         day: &mut Daylight,

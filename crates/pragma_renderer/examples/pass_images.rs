@@ -1995,7 +1995,7 @@ fn day_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res
     Ok(())
 }
 
-/// The [`famous`] models under the sky of a night (DECISIONS.md #192 to #197): by a full moon, by the stars alone, with a
+/// The [`famous`] models under the sky of a night (DECISIONS.md #192 to #196): by a full moon, by the stars alone, with a
 /// young moon after sunset, on a planet of another star without air, and the sky alone as with a longer
 /// exposure. The stars and the Milky Way are generated ones.
 fn night_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {

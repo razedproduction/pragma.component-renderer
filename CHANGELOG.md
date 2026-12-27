@@ -6,6 +6,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **The night sky** (decisions #192 to #196): `Environment::night` with a `NightSky`: stars with their true light and color, a Milky Way, and a moon with phases, whose light is in the air and on the scene and casts shadows when the Sun is gone. None by default; a program without it keeps its pictures and picks byte for byte and its GPU times.
+  - `Heavens::at(SkyPlace, SkyTime)`: where the Sun, the Moon and the stars are, by latitude, longitude, date and time. The time comes from the program, never from the system.
+  - `StarCatalogue`, a small file of stars that a program gives with `Scene3dCommands::set_stars`; `tools/stars.py` makes one from the Bright Star Catalogue. Without one there are 9,000 generated stars. `generated_milky_way` makes a map for `MilkyWay`. The repository has no data of others.
+  - `E` in the window has a night of a minute, and `--stars` takes a catalogue; `frame_budget --scene moonlight` measures it.
 - **Smooth and calm edges** (decisions #184 to #187): the feature `post::Smooth`, listed after `Upscale`. A program that sets none of this and of the next two keeps its pictures and picks byte for byte.
   - `AntiAliasing::Temporal` gathers the frames of a camera, also from a scene with a smaller resolution, and follows what moves and what joints move. `Camera::cuts` begins anew. `TemporalSettings` says how calm and how quick.
   - `AntiAliasing::Fxaa` smooths the edges of one picture, for less. Both are a setting for all cameras or `Camera::anti_aliasing` for one.
