@@ -109,9 +109,11 @@ jobs:
           $BIN/pass_images --adapter lavapipe --minimum-limits --workers 1 --skip reference --out target/passes/minimum
           wait $prepass
           wait $no_prepass
-          for other in prepass no_prepass minimum; do
+          for other in prepass no_prepass; do
             python tools/compare_passes.py target/passes/native "target/passes/$other" --tolerance 0
           done
+          # A shadow map of 8192 texels is more than those limits have.
+          python tools/compare_passes.py target/passes/native target/passes/minimum --tolerance 0 --without quality_sun_ultra --without quality_lamps_ultra
       # The chart and the places with known light: the same passes as above, so without the layer.
       - run: $BIN/pass_images --adapter lavapipe --only reference --out target/passes/native
       - name: custom_shader
