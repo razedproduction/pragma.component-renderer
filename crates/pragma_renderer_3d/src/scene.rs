@@ -66,7 +66,8 @@ pub struct MeshInstance {
     /// Drawn however small it is on the screen: a light in the distance, a marker. See
     /// [`CullSettings::min_screen_size`](crate::CullSettings::min_screen_size).
     pub always_draw: bool,
-    /// Whether it casts shadows, where a light has some. Transparent materials never do.
+    /// Whether it casts shadows, where a light has some. Transparent materials do
+    /// with [`MaterialDesc::pattern_shadow`](pragma_renderer_core::MaterialDesc::pattern_shadow).
     pub cast_shadows: bool,
     /// Whether shadows fall on it.
     pub receive_shadows: bool,

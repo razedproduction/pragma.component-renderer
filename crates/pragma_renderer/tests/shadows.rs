@@ -1425,3 +1425,122 @@ fn settings_that_make_no_sense_are_refused() {
     }
     let _ = stage.frame();
 }
+
+/// Under something that lets a part of the light through there is that part, from the sun and from a lamp: exactly
+/// where the filter covers the pattern, and nearly for the parts between. Who does not ask for it has no shadow.
+#[test]
+fn a_pattern_as_dense_as_the_surface() {
+    for adapter in gpu::gpu_adapters() {
+        let from = DVec3::new(0.0, 2.0, 5.0);
+        let turn = looking(from, DVec3::ZERO);
+        for light in [
+            sun(Vec3::NEG_Y, true),
+            Light::Spot(beam(DVec3::new(0.0, 7.0, 0.0), DVec3::ZERO, 0.6)),
+        ] {
+            let mut stage = Stage::new(&adapter, 1, at_once());
+            let camera = stage.camera(from, turn);
+            let floor = block([0.0, -0.5, 0.0], [60.0, 1.0, 60.0]);
+            let _ = stage.spawn(&floor);
+            let glass = |alpha: f32, pattern_shadow| MaterialDesc {
+                base_color: LinearRgba::new(0.5, 0.5, 0.5, alpha),
+                alpha: AlphaMode::Blend,
+                pattern_shadow,
+                ..MaterialDesc::default()
+            };
+            let mut plate = stage.instance(&block([0.0, 3.0, 0.0], [4.0, 0.05, 4.0]));
+            let material = stage.apply(|c| {
+                let _ = c.spawn_camera(camera);
+                let _ = c.spawn_light(light);
+                let material = c.add_material(glass(0.5, false));
+                plate.material = material;
+                let _ = c.spawn_mesh(plate);
+                material
+            });
+            let mut show = |desc| {
+                stage.apply(|c| c.replace_material(material, desc));
+                stage.image()
+            };
+            let lit = show(glass(0.5, false));
+            let dark = show(MaterialDesc::default());
+            // Nothing of it is there, all of it hides everything.
+            assert!(show(glass(0.0, true)) == lit && show(glass(1.0, true)) == dark);
+            for (alpha, most) in [
+                (0.25, 0.01),
+                (0.5, 0.01),
+                (0.75, 0.01),
+                (0.1, 0.16),
+                (0.4, 0.16),
+                (0.65, 0.16),
+            ] {
+                let image = show(glass(alpha, true));
+                let (mut count, mut sum, mut worst) = (0, 0.0, 0.0f32);
+                for y in 0..SIZE {
+                    for x in 0..SIZE {
+                        let at = (y * SIZE + x) as usize;
+                        let place = |i: u32| (f64::from(i) + 0.5) / f64::from(SIZE) * 2.0 - 1.0;
+                        let scale = f64::from((FOV * 0.5).tan());
+                        let along = DVec3::new(place(x) * scale, -place(y) * scale, -1.0);
+                        let along = turn.as_dquat() * along;
+                        let point = from + along * (-from.y / along.y);
+                        // In the full shadow of the plate, whose edge is not all.
+                        if along.y > -0.05 || point.x.abs() > 1.6 || point.z.abs() > 1.6 {
+                            continue;
+                        }
+                        assert!(dark[at] < lit[at] * 0.02);
+                        let through = image[at] / lit[at];
+                        count += 1;
+                        sum += through;
+                        worst = worst.max((through - (1.0 - alpha)).abs());
+                    }
+                }
+                let mean = sum / count as f32;
+                println!(
+                    "{alpha}: {mean:.4} of the light, at most {worst:.3} away, {count} pixels"
+                );
+                assert!(count > 1000 && (mean - (1.0 - alpha)).abs() < 0.012);
+                assert!(worst < most, "{worst}");
+            }
+        }
+    }
+}
+
+/// Who asks for the pattern is drawn as before, with light or without.
+#[test]
+fn a_pattern_leaves_the_surface_alone() {
+    for adapter in gpu::gpu_adapters() {
+        let mut stage = Stage::new(
+            &adapter,
+            1,
+            ShadowSettings {
+                enabled: false,
+                ..at_once()
+            },
+        );
+        let camera = stage.camera(DVec3::new(0.0, 1.0, 5.0), Quat::IDENTITY);
+        let floor = block([0.0, -0.5, 0.0], [60.0, 1.0, 60.0]);
+        let _ = stage.spawn(&floor);
+        let mut plate = stage.instance(&block([0.0, 1.0, 0.0], [2.0, 2.0, 0.1]));
+        plate.material = stage.apply(|c| {
+            let _ = c.spawn_camera(camera);
+            let _ = c.spawn_light(sun(Vec3::new(0.0, -0.7, -0.7), true));
+            c.add_material(MaterialDesc::default())
+        });
+        stage.apply(|c| c.spawn_mesh(plate));
+        for unlit in [false, true] {
+            let mut show = |alpha, pattern_shadow| {
+                let desc = MaterialDesc {
+                    base_color: LinearRgba::new(0.9, 0.5, 0.5, alpha),
+                    alpha: AlphaMode::Blend,
+                    unlit,
+                    pattern_shadow,
+                    ..MaterialDesc::default()
+                };
+                stage.apply(|c| c.replace_material(plate.material, desc));
+                stage.image()
+            };
+            let usual = show(0.4, false);
+            assert!(usual != show(0.0, false));
+            assert!(usual == show(0.4, true), "unlit: {unlit}");
+        }
+    }
+}

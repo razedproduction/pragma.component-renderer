@@ -8,7 +8,7 @@ ShaderPackage::new(
             "sdf::shape",
             &[],
             &[
-                ("pragma::draw3d", 0xbe02_a517_c0b9_380b),
+                ("pragma::draw3d", 0xddcd_c0cf_a938_83f6),
                 ("pragma::lights", 0x18b3_ad40_511d_f085),
                 ("pragma::scene3d", 0xb683_5cef_3ff5_868c),
                 ("pragma::screen", 0xf5b3_8f63_221c_aea6),
@@ -22,7 +22,7 @@ ShaderPackage::new(
             "sdf::shape",
             &[("INPUTS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0xbe02_a517_c0b9_380b),
+                ("pragma::draw3d", 0xddcd_c0cf_a938_83f6),
                 ("pragma::lights", 0x18b3_ad40_511d_f085),
                 ("pragma::scene3d", 0xb683_5cef_3ff5_868c),
                 ("pragma::screen", 0xf5b3_8f63_221c_aea6),
@@ -36,7 +36,7 @@ ShaderPackage::new(
             "sdf::shape",
             &[("SHADOWS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0xbe02_a517_c0b9_380b),
+                ("pragma::draw3d", 0xddcd_c0cf_a938_83f6),
                 ("pragma::lights", 0x18b3_ad40_511d_f085),
                 ("pragma::scene3d", 0xb683_5cef_3ff5_868c),
                 ("pragma::screen", 0xf5b3_8f63_221c_aea6),

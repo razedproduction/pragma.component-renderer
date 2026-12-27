@@ -66,6 +66,13 @@ public float alpha_cutoff(ObjectRef o)
     return frac(materials[object_material(o)].params.z) * 4.0;
 }
 
+/// Whether it lets light through and has a shadow of points (DECISIONS.md #188): then it has no cutoff.
+public bool pattern_shadow(ObjectRef o)
+{
+    float bits = materials[object_material(o)].params.z;
+    return bits < 0.0 || bits > 2.0;
+}
+
 /// Which maps a material has, and their numbers: for `pragma.maps`.
 public struct MaterialMaps
 {

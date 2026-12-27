@@ -21,6 +21,7 @@ use pragma_renderer_core::{
     TextureDesc, ViewDesc, ViewIndex,
 };
 
+use crate::QualityMode;
 use crate::ambient_occlusion::AmbientOcclusionSettings;
 use crate::atmosphere::{Aerial, Atmosphere, Daylight};
 use crate::batch::{Batch, BatchTable, Casting, Key};
@@ -646,7 +647,9 @@ impl Scene3d {
             visible.renew(listed.slot);
         }
         let put = visible.put(cx, id, listed.cell, &item);
-        let holed = (key.cut == Cut::Mask)
+        let holed = key
+            .cut
+            .holed()
             .then_some(entry.material)
             .flatten()
             .and_then(|material| self.materials.slot(material));
@@ -1054,12 +1057,6 @@ impl Scene3d {
             if view.drawn.samples() != samples {
                 cx.use_one_sample(view.index);
             }
-            let drawn_quality = DrawnQuality {
-                mode: QualityMode {
-                    anti_aliasing: smooths.unwrap_or(view.drawn.public().anti_aliasing),
-                    ..view.drawn.public()
-                },
-                scene_size,
             // Those that take no samples are of the view, and there from the first frame on.
             let of = cx.views().get(view.index.0 as usize);
             let smooths = of
@@ -1067,6 +1064,12 @@ impl Scene3d {
                 .map(ViewDesc::anti_aliasing)
                 // Not one with samples that has none yet.
                 .filter(|mode| mode.samples() == 1);
+            let drawn_quality = DrawnQuality {
+                mode: QualityMode {
+                    anti_aliasing: smooths.unwrap_or(view.drawn.public().anti_aliasing),
+                    ..view.drawn.public()
+                },
+                scene_size,
             };
             states.cameras.push((view.camera, drawn_quality));
             if view.drawn != Mode::DEFAULT {
@@ -1304,7 +1307,7 @@ impl Scene3d {
                                 need(mode, Extra::Masked { lighting, ids }, soon)?;
                             }
                         }
-                        Cut::Blend { unlit } => {
+                        Cut::Blend { unlit, .. } => {
                             let mode = mode.single();
                             let without = Extra::Blended {
                                 shadows: false,
@@ -1653,12 +1656,21 @@ impl Scene3d {
                 &mut frame.shadows,
             )?;
             self.shadow_tables.clear();
+            let pattern = |batch: &Batch| {
+                matches!(batch.key.cut, Cut::Blend { shadow: true, .. }) && batch.casts().is_some()
+            };
+            let patterns = frame.batches.iter().flatten().any(pattern);
+            let number = cx.input().frame();
             for (view, (_, query)) in self.views.iter_mut().zip(&self.queries) {
                 let origin = query.view.origin();
                 let from = self.shadow_tables.len();
-                let has = self
-                    .shadows
-                    .write_table(&mut self.shadow_tables, view.camera, origin);
+                let step = if patterns && query.view.is_temporal() {
+                    pattern_step(number, view.wanted.public().tier)
+                } else {
+                    [0.0; 2]
+                };
+                let table = &mut self.shadow_tables;
+                let has = self.shadows.write_table(table, view.camera, origin, step);
                 view.shadows = has.then_some((from, self.shadow_tables.len()));
             }
             self.shadow_work = ShadowWork::of(&frame.shadows);
@@ -1791,7 +1803,12 @@ impl Scene3d {
                 match batch.key.cut {
                     Cut::None => {}
                     Cut::Mask => cx.capture(&[1]),
-                    Cut::Blend { unlit } => cx.capture(&[2, u8::from(unlit)]),
+                    Cut::Blend { unlit, shadow } => {
+                        cx.capture(&[2, u8::from(unlit)]);
+                        if shadow {
+                            cx.capture(&[3]);
+                        }
+                    }
                 }
                 if batch.key.kind != 0 {
                     cx.capture(&batch.key.kind.to_le_bytes());
@@ -1898,6 +1915,21 @@ impl Quality {
         let tier = camera.tier.unwrap_or(self.tier);
         let mode = Mode::new(tier, state.mode.samples());
         Ok((mode, state.samples(), state.mode))
+    }
+}
+
+/// How far a view that is smoothed over time looks beside the place in the shadow maps in a frame, in texels: over
+/// the frames it sees every point of the pattern of what is transparent (DECISIONS.md #188). The filter of `Low`
+/// sees fewer of them at once.
+fn pattern_step(frame: u64, tier: PbrTier) -> [f32; 2] {
+    let bit = |at: u32| f32::from(u8::from(frame >> at & 1 == 1));
+    let (a, b) = (bit(0), bit(1));
+    // Two frames after another are at opposite corners.
+    let x = a * 2.0 - 1.0;
+    let y = if a == b { 1.0 } else { -1.0 };
+    match tier {
+        PbrTier::Low => [x + bit(2) - 0.5, y + bit(3) - 0.5],
+        PbrTier::Medium => [x, y],
     }
 }
 
@@ -2554,7 +2586,7 @@ impl Scene3d {
             };
             state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
             for draw in scene.blended(&view.draws) {
-                let Cut::Blend { unlit } = draw.batch.key.cut else {
+                let Cut::Blend { unlit, .. } = draw.batch.key.cut else {
                     continue;
                 };
                 if let Some([taking, other]) = surrounded.filter(|_| !unlit) {

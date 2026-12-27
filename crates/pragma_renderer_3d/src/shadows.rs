@@ -22,7 +22,7 @@ use crate::data::{SceneData, SceneLayouts};
 use crate::inputs::{ShadowAtlas, ShadowBindings};
 use crate::lights::{Lamp, Lights};
 use crate::lod::LodSettings;
-use crate::material::{Cut, Materials};
+use crate::material::Materials;
 use crate::pipelines::{LAYOUTS, Pipelines, depth_state};
 use crate::scene::{CameraId, DirectionalLight, LightId};
 use crate::shadow_fit::{Fit, MIN_TILE, Place, Squares, sphere, splits};
@@ -1249,7 +1249,7 @@ impl Shadows {
             for run in runs {
                 let batch = batches.get(run.batch as usize).and_then(Option::as_ref);
                 if let Some(batch) = batch.filter(|batch| tile.casters.has(batch)) {
-                    let masked = batch.key.cut == Cut::Mask;
+                    let masked = batch.key.cut.holed();
                     want(pipeline_of(masked, (batch.gpu.compact, batch.skinned())));
                     draws = draws.saturating_add(1);
                     instances = instances.saturating_add(run.count);
@@ -1358,11 +1358,13 @@ impl Shadows {
     }
 
     /// Adds the table of a view to `bytes`, or nothing if nothing in it has a shadow; whether it did.
+    /// It looks `step` texels beside the place.
     pub(crate) fn write_table(
         &mut self,
         bytes: &mut Vec<u8>,
         camera: CameraId,
         origin: DVec3,
+        step: [f32; 2],
     ) -> bool {
         let Some(on_device) = self.on_device.filter(|_| self.active) else {
             return false;
@@ -1372,7 +1374,8 @@ impl Shadows {
             let place = tile.place.filter(|_| !tile.drawn.is_empty());
             place.map_or([0.0, 0.0, 0.0, last], |place| {
                 let [x, y, size] = [place.x, place.y, place.size].map(|n| n as f32 * across);
-                [x, y, size, last]
+                let [right, down] = step.map(|n| n * across);
+                [x + right, y + down, size, last]
             })
         };
         self.rows.clear();
@@ -1676,7 +1679,7 @@ fn content(
             let changed = visible.changed(slot);
             // The holes are in the material.
             let holes = match visible.holed(slot) {
-                Some(material) if batch.key.cut == Cut::Mask => materials.holes_of(material),
+                Some(material) if batch.key.cut.holed() => materials.holes_of(material),
                 _ => 0,
             };
             let own = mix(u64::from(*word).wrapping_add(0x9e37_79b9_7f4a_7c15));
@@ -1766,7 +1769,7 @@ fn draw_tiles(
             if !tile.casters.has(draw.batch) {
                 continue;
             }
-            let masked = draw.batch.key.cut == Cut::Mask;
+            let masked = draw.batch.key.cut.holed();
             let Some(pipeline) = ready(pipeline_of(masked, draw.layout())) else {
                 continue;
             };

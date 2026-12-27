@@ -193,6 +193,8 @@ pub(crate) enum Cut {
     Mask,
     Blend {
         unlit: bool,
+        /// With a shadow of points.
+        shadow: bool,
     },
 }
 
@@ -200,9 +202,17 @@ impl Cut {
     pub(crate) const fn of(desc: &MaterialDesc) -> Self {
         match desc.alpha {
             AlphaMode::Mask { .. } => Self::Mask,
-            AlphaMode::Blend => Self::Blend { unlit: desc.unlit },
+            AlphaMode::Blend => Self::Blend {
+                unlit: desc.unlit,
+                shadow: desc.pattern_shadow,
+            },
             _ => Self::None,
         }
+    }
+
+    /// Whether its shadow has holes where its alpha says so.
+    pub(crate) const fn holed(self) -> bool {
+        matches!(self, Self::Mask | Self::Blend { shadow: true, .. })
     }
 }
 
@@ -630,7 +640,7 @@ impl Materials {
             }
             let cut = Cut::of(&asset.desc);
             let other = std::mem::replace(&mut entry.cut, cut) != cut;
-            if cut == Cut::Mask {
+            if cut.holed() {
                 renew(holes, holes_of, entry.slot)?;
             }
             if set != entry.set {
@@ -678,7 +688,7 @@ impl Materials {
                 }
                 // The holes are in this texture.
                 let holed = self.entries.values();
-                for entry in holed.filter(|entry| entry.cut == Cut::Mask && entry.set == *key) {
+                for entry in holed.filter(|entry| entry.cut.holed() && entry.set == *key) {
                     renew(&mut self.holes, &mut self.holes_of, entry.slot)?;
                 }
                 regrouped = true;
@@ -848,7 +858,13 @@ pub(crate) fn material_bytes(
     w.f32s(&[
         desc.metallic,
         desc.roughness,
-        if desc.unlit { 1.0 } else { 0.0 } + cutoff,
+        match (desc.unlit, Cut::of(desc)) {
+            // Who asks for a cutoff finds none, and who asks for unlit ones finds them (`pattern_shadow`).
+            (false, Cut::Blend { shadow: true, .. }) => -2.0,
+            (true, Cut::Blend { shadow: true, .. }) => 3.0,
+            (true, _) => 1.0 + cutoff,
+            (false, _) => cutoff,
+        },
     ]);
     w.u32(parameters.unwrap_or(0));
     bytes

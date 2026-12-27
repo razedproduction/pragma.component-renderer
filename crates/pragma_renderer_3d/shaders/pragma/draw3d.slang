@@ -92,16 +92,22 @@ public uint object_detail(uint instance)
     return (item.y >> 28u) << 7u | item.x >> 25u;
 }
 
+/// A Bayer matrix of 8 by 8: 0 to 63, each once, and as even as can be up to any number.
+public uint pattern(uint2 pixel)
+{
+    // The bits of x ^ y and y, the lowest first.
+    uint2 p = pixel & 7u;
+    uint q = p.x ^ p.y;
+    return (q & 1u) << 5u | (p.y & 1u) << 4u | (q & 2u) << 2u | (p.y & 2u) << 1u | (q & 4u) >> 1u
+        | (p.y & 4u) >> 2u;
+}
+
 /// Whether the pixel belongs to the other one of the two levels that an object is drawn with while
 /// it changes from one to the other (DECISIONS.md #95): `discard` it. Every pixel belongs to exactly
 /// one of the two, so all passes that draw an object have to ask.
 public bool faded_out(uint detail, float2 pixel)
 {
-    // A Bayer matrix of 8 by 8: the bits of x ^ y and y, the lowest first.
-    uint2 p = uint2(pixel) & 7u;
-    uint q = p.x ^ p.y;
-    uint order = (q & 1u) << 5u | (p.y & 1u) << 4u | (q & 2u) << 2u | (p.y & 2u) << 1u
-        | (q & 4u) >> 1u | (p.y & 4u) >> 2u;
+    uint order = pattern(uint2(pixel));
     // The new level has the pixels below the step, the old one the rest.
     uint step = detail & 63u;
     bool old = (detail & 64u) != 0u;

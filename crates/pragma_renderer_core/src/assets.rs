@@ -955,6 +955,14 @@ pub struct MaterialDesc {
     pub sampler: TextureSampler,
     /// What the alpha of [`base_color`](Self::base_color) times that of its texture means.
     pub alpha: AlphaMode,
+    /// Whether a surface with [`AlphaMode::Blend`] casts a shadow, as a pattern of points that is as dense as
+    /// the surface is opaque (DECISIONS.md #188). Off by default: then it casts none. For others it does nothing.
+    ///
+    /// The filter of the shadows makes an even gray of it, in steps of a quarter exactly and with a weak pattern
+    /// of eight texels between those; [`AntiAliasing::Temporal`](crate::AntiAliasing::Temporal) takes away more
+    /// of it, and the lowest tier filters less, so that the points show. The shadow has no color, and it falls
+    /// on the surface itself as on any other.
+    pub pattern_shadow: bool,
 }
 
 /// What the alpha of a material does (DECISIONS.md #169), as in glTF 2.0. It is that of
@@ -1121,6 +1129,7 @@ impl Default for MaterialDesc {
             emissive_texture: None,
             sampler: TextureSampler::default(),
             alpha: AlphaMode::Opaque,
+            pattern_shadow: false,
         }
     }
 }
@@ -1164,7 +1173,7 @@ impl MaterialDesc {
         match self.alpha {
             AlphaMode::Opaque => {}
             AlphaMode::Mask { cutoff } => hash.f32s(&[cutoff]),
-            AlphaMode::Blend => hash.u32(1),
+            AlphaMode::Blend => hash.u32(if self.pattern_shadow { 2 } else { 1 }),
         }
         hash.finish()
     }

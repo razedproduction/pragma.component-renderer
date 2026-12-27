@@ -47,7 +47,7 @@ impl Key {
     /// As [`Batch::casts`].
     pub(crate) const fn casts(&self) -> Option<bool> {
         match self.cut {
-            Cut::Blend { .. } => None,
+            Cut::Blend { shadow: false, .. } => None,
             _ if self.shadows.casts => Some(self.shadows.still),
             _ => None,
         }

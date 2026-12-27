@@ -9,7 +9,7 @@ ShaderPackage::new(
             &[],
             &[
                 ("bounce::gather", 0x1d06_7165_98df_3c0b),
-                ("pragma::draw3d", 0xbe02_a517_c0b9_380b),
+                ("pragma::draw3d", 0xddcd_c0cf_a938_83f6),
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
                 ("pragma::lights", 0x18b3_ad40_511d_f085),
                 ("pragma::scene3d", 0xb683_5cef_3ff5_868c),

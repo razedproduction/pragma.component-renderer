@@ -144,7 +144,11 @@ float4 fs(DepthOut i, bool front : SV_IsFrontFace) : SV_Target0
 void fs(DepthOut i)
 {
 #if ALPHA
-    if (material_alpha(i.object, i.uv) < alpha_cutoff(i.object))
+    // As dense as the surface is opaque (DECISIONS.md #188), and for others in other places.
+    uint shift = object_id(i.object) * 3u + object_material(i.object);
+    float order = float(pattern(uint2(i.clip.xy) + uint2(shift, shift >> 3u))) + 0.5;
+    float cutoff = pattern_shadow(i.object) ? order / 64.0 : alpha_cutoff(i.object);
+    if (material_alpha(i.object, i.uv) < cutoff)
     {
         discard;
     }

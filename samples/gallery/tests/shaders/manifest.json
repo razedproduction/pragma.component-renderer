@@ -15,7 +15,7 @@
   "modules": [
     {
       "name": "pragma::draw3d",
-      "sha256": "0762a48daa47301b6c1c1ca8bb2c0f3bbf8789a045de95cf125360df52b0f217"
+      "sha256": "bbcc3b3f97e2454471da9bc25882cb16d45d6a0ed32dc70c18bc45eb017fe56e"
     },
     {
       "name": "pragma::lights",
