@@ -201,10 +201,11 @@ impl Budget {
         let start = Instant::now();
         let report = renderer.render(pool, input)?;
         let end = Instant::now();
-        // A recording knows the passes in their order.
-        if self.each_pass && self.frames == 1 {
+        // A recording knows the passes in their order. Its first frame has none before it, so not the last ones
+        // of a view that is smoothed over time.
+        if self.each_pass && self.frames + 5 == WARMUP {
             renderer.start_recording();
-        } else if self.each_pass && self.frames == 2 {
+        } else if self.each_pass && self.frames + 2 == WARMUP {
             let recording = renderer.finish_recording();
             let frame = recording.as_ref().and_then(|r| r.frames().last());
             self.names = frame.map_or_else(Vec::new, |frame| {

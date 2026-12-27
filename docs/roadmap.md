@@ -15,7 +15,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | S8a | — | Shaders in Slang and SPIR-V, first stage of the native Vulkan provider | 🚧 (in review) |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 🚧 (R1) |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 🚧 (R2) |
-| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, FXAA, bloom | 🚧 (M5c) |
+| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, FXAA, bloom | 🚧 (M5d) |
 | M6 | 0.6.0 | Effects and occlusion: GPU particles, trails, decals, distortion, screen effects, GPU occlusion culling | 📋 |
 | M7 | 0.7.0 | `pragma_renderer_ecs`: the pragma_ecs bridge | 📋 |
 | M8 | 0.8.0 | Hardening: golden suite, fuzz, benches and gate, GPU timings, render bundles, semver | 📋 |
@@ -4442,11 +4442,178 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ### M5d — Steady pictures
 
-- [ ] Motion vectors from the depth prepass (`SceneMotion`); TAA and TAAU with jitter, reactive
-      mask and history reset; the anti-aliasing mode setting (DECISIONS #49)
-- [ ] Shadows of transparent surfaces by a pattern of points, a setting of a material (decided 2026-12-26, below)
-- [ ] FXAA
-- [ ] Screenshots of the finished picture, with UI, of windows too and without a stall, from M3 (DECISIONS #36, #143)
+- [x] Motion vectors (`SceneMotion`), made after the scene and not in the prepass; TAA and TAAU with jitter, reactive
+      mask and history reset; the anti-aliasing mode setting (DECISIONS #49, #184 to #186)
+- [x] Shadows of transparent surfaces by a pattern of points, a setting of a material (decided 2026-12-26, below; DECISIONS #188)
+- [x] FXAA (DECISIONS #187)
+- [x] Screenshots of the finished picture, with UI, of windows too and without a stall, from M3 (DECISIONS #36, #143, #189)
+
+#### M5d implementation review — 2026-12-27
+
+**What was built.** Decisions #183 to #189. First the two repairs from the review of M5c: no shader before a view needs it, and a cheaper `Develop`. Then `Smooth`, a feature with two ways to smooth edges, over time (`Temporal`, also from a smaller scene) and in one
+picture (`Fxaa`); the motion that it needs; object ids that do not shake; shadows of glass as a pattern; screenshots of windows. All of the new is off until a program asks. No new thing of M5e is begun.
+
+**The questions of the coordinator.**
+- *The longer start:* yes, `OutputPipelines::new` made the DEVELOPED module for everyone. It, the upscaler of the core and the window's copy are made for the first view that needs one now. On lavapipe 2D alone is 4 to 7 ms sooner, 27 to 32 ms instead of 31 to 35. With 3D the difference is lost in the spread.
+- *The fixed price of `Develop`:* likely the histogram, not `surrounding`. On lavapipe it took 6.6 ms and `surrounding` 1.5. A graphics processor cannot spread it: 64 pixels, each with a chain of 5,184 reads one after the other. Now there are two passes with chains of 96 and 54. The output pass read the
+  exposure for each pixel and reads it once now. Each is a commit of its own, `f9907c6` and `328d43d`, and `--passes` says what each pass takes, so if I am wrong it shows which one it is.
+- *Lights in a uniform buffer:* not done. The gain is likely but not proven, and 16 KiB, which is what every device has for a uniform buffer, hold 341 lights and scenes may have more, so it needs two paths. It stays the next candidate.
+- *`Develop::remember`* gives its first texture back when the second is refused.
+
+**What works without `Temporal`.** `Fxaa`, screenshots and the pattern shadows. Those are an even gray at 25, 50 and 75 % and have a weak weave between, at most 0.15 of the light from one texel to the next; in the tier `Low` one sees points. With `Temporal` both are gone.
+
+**Evidence.**
+- `tests/temporal.rs`, against values that do not come from the shaders. *Motion:* known points of still, moving, turning, carried and skinned things, projected in `f64` with both cameras: at most 0.0081 pixels off. *A still camera* against a picture with 64 samples in each pixel, as the root of
+  the mean square of the light: without smoothing 0.0191, `Fxaa` 0.0156, `Temporal` 0.0092; with half the width and height 0.0247 without and 0.0118 with `Temporal`, which is better than all pixels without it. From one frame to the next it changes by 0.0016 and 0.0020.
+- *Ghosts:* behind a Suzanne that goes nearly four pixels in each frame, 16 % of her is left where she was one frame ago, then 7, 5, 2 and 2 %; with half the resolution 28, then 10, 7, 4 and 3 %.
+- *Beginning anew:* after a cut, a new size and a lost device the picture is that of a new camera, byte for byte. When the origin of the world moves, nothing begins anew, and nothing needs to: the picture is that without the move, to one step of 8 bits.
+- *Exposure and bloom:* a jump of three stops in the last of 12 frames leaves at most 7 steps of 255 in single pixels against a picture that always had that exposure. With automatic exposure and bloom the mean of the picture is that without smoothing within 1 %, within 15 % in the first five frames after a lamp comes on, and within 6 % in the next 25.
+- *The pattern:* the mean of what passes is 1 less the alpha within 0.01, for the sun and a lamp. Under `Temporal` what is left of the pattern is 0.018 of the light instead of 0.085, in `Low` 0.043 instead of 0.238. Glass itself is drawn as before, byte for byte.
+- Two runs, 1 and 4 workers, and a replay give the same bytes. Picks and ids of a still camera are the same in all frames. A screenshot is the picture that `read_surface` gives of that frame, and the frames after it do not change; it is not in the hash of a capture. A frame allocates as often with 500 moving
+  things as with 60 (`tests/temporal_alloc.rs`).
+- Without the new features: 374 of the 378 files of `pass_images` of M5c are the same byte for byte on lavapipe, with all picks. The other four are the 8-bit pictures of `develop_all`, `develop_evening`, `develop_local` and `develop_night`, by one step at most, since the histogram is summed in another order.
+- Nine new pictures: `steady_*`, each the last of 24 frames after a cut, and `develop_day_brighter`. They are the same with and without a depth prepass and with the least limits. At 1920 by 1080 they were looked at one by one.
+- `window`: `M` goes through the ways to smooth, `V` saves a picture. All steps done, 7 devices lost, 3 pictures taken, and synchronization validation says nothing.
+- 595 tests passed, 0 failed, 7 ignored, and 28 of the samples. CI: @CI@
+
+**Times** on lavapipe with four cores, medians in ms at 1920 by 1080, two runs each. A software renderer: they compare, they do not predict a GPU. It is slow at reading textures, which is most of what `Temporal` does.
+
+With nothing new on, and `Develop` with all three, in turns with `d15a8d1`:
+
+| Scene | `GPU passes` before | now | CPU `render()` before | now | `Develop` before | now |
+|---|---|---|---|---|---|---|
+| `still` | 36.3, 43.5 | 41.8, 42.7 | 0.36, 0.37 | 0.37, 0.38 | 76.3, 80.5 | 71.9, 78.2 |
+| `lamps` | 87.7, 85.7 | 85.9, 84.3 | 0.57, 0.57 | 0.57, 0.57 | 120.0, 132.3 | 118.4, 132.8 |
+| `relief` | 206.4, 200.0 | 205.0, 207.0 | 0.43, 0.46 | 0.47, 0.55 | 265.3, 262.5 | 249.9, 249.8 |
+| `court` | 259.2, 268.0 | 259.5, 271.3 | 0.65, 0.64 | 0.64, 0.66 | | |
+
+The new ways, GPU:
+
+| Scene | off | `fxaa` | `temporal` | 4 samples | two thirds, `Upscale` | two thirds, `temporal` | half, `temporal` |
+|---|---|---|---|---|---|---|---|
+| `still` | 41.8, 42.7 | 75.0, 92.9 | 114.2, 130.4 | 89.3, 106.4 | 74.3, 88.2 | 100.3, 121.5 | 97.0, 111.9 |
+| `relief` | 205.0, 207.0 | 257.0, 253.1 | 303.1, 318.0 | 341.4, 377.4 | 177.6, 188.8 | 223.5, 247.3 | 175.3, 192.8 |
+| `court` | 259.5, 271.3 | 275.7, 303.8 | 336.7, 347.0 | 670.4, 693.0 | 243.2, 259.3 | 289.2, 287.1 | 274.8, 287.8 |
+
+- `Temporal` alone in `court`: motion of the camera 7.9, of the 40 that walk 14, gathering 66 to 70. The CPU takes some 0.1 ms more.
+- `Fxaa`: 22 to 38, by how many edges there are.
+
+**Found on the way.**
+- Reading textures with a bias of zero took a fourth more time in `relief`, for everyone. A branch that is the same for the whole picture took it away (`545dc60`). Whether the GTX 650 had noticed is not known; with one build before and one after it you could see.
+- The mode in `QualityStates` said four samples before the pipelines for them were there, for some hours of this part. The full comparison of old pictures found it.
+- Gathering writes three pictures at once, more than the two that the renderer asks of a device. On such a device a view gets `Fxaa` now. Every device of Vulkan has four.
+- `frame_budget --passes` took the names of the passes from the first frame, in which nothing has a motion yet.
+
+**Gaps.**
+- What it costs on the GTX 650 is not known. If gathering is too dear, the first to go is the cubic filter of the history: five reads become one, for a softer picture while the camera moves.
+- Lights and shadows that move over what stands still are followed 3 to 4 frames later, and things thinner than a pixel may fade a little. Both are one number, `TemporalSettings::hold`.
+- What is transparent has no motion of its own: glass that moves is a little softer or leaves a short trail. The motion is stored in half floats, so a thing that crosses the whole picture in a frame is off by a part of a pixel.
+- An object in a spatial frame that moves is drawn again for its motion. A large ship with thousands of parts costs one more pass over all of them, only in such views.
+- Geometry of an extension that moves gets only the motion of the camera, unless it writes its own. Lines and the grid test against depth that shakes by less than a pixel, so where they pass through a surface the edge trembles a little.
+- No `SceneMotion` in views with several samples. No sharpening after gathering.
+- Pattern shadows have no color, and fall on the glass itself. While such a material casts in a view with `Temporal`, the edges of all shadows are softer by about a texel.
+- `Temporal` keeps 40 MiB for a camera at 1920 by 1080.
+- The first screenshot of a window makes its pipeline and waits for that. That it shows the window byte for byte was looked at but not measured, since a window cannot be read back on every device; for offscreen surfaces a test holds it.
+- `pragma_rhi`, nice to have and not worked around silently: `Rg16Float` for the motion, which takes twice the memory now.
+
+**Questions for the owner.** The conservative answer was taken for each.
+- A day under automatic exposure looks dark: the mean of `develop_day` is 0.11 of white, that of `air_noon`, set by hand, 0.17. A meter aims at 0.10, what one calls middle gray is 0.18, and that is 0.8 stops. Proposal: **+0.75 stops** as the default of a camera with automatic exposure. `develop_day_brighter` is `develop_day` with it, with a mean
+  of 0.17; look at both beside `air_noon`. Nothing is changed. Until then `Camera::exposure_compensation` does it.
+- #49 wants `Temporal` by default from `Medium` up. It is off. Proposal: decide with the presets of M5g, when its price on the GTX 650 is known; `Fxaa` for that card if it is too dear.
+- Should glass cast pattern shadows by default? Proposal: no, as decided; the import of glTF may turn it on.
+- Should a smaller scene with `Temporal` be sharpened? Proposal: no; look at `steady_half` first.
+
+#### M5d acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. The commands were not run on Windows. The base is the code of M5c.
+
+```powershell
+git fetch origin codex/renderer-m5c-sky codex/renderer-m5d-temporal
+$env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+$steps = [ordered]@{ base = "d15a8d1"; start = "fa9c308"; histogram = "f9907c6"; output = "328d43d"; bias = "82bc708"; end = "origin/codex/renderer-m5d-temporal" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\m5d\bin.$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\m5d\bin.$s
+}
+cargo build --release --locked --manifest-path examples/Cargo.toml
+```
+
+```powershell
+# 1. The start: base against start and end.
+foreach ($run in 1..5) { foreach ($s in "base", "start", "end") {
+  $out = & target\m5d\bin.$s\frame_budget.exe --adapter any --scene start
+  $out | Select-String "first picture" | ForEach-Object { "$s $run $($_.Line)" } | Tee-Object -Append target\m5d\start.txt
+} }
+```
+
+```powershell
+# 2. Develop, step by step; then which pass takes what is left.
+foreach ($run in 1, 2, 3) { foreach ($scene in "still", "relief") { foreach ($develop in "exposure", "local", "bloom", "exposure,bloom,local") { foreach ($s in "base", "start", "histogram", "output", "end") {
+  $out = & target\m5d\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene --develop $develop
+  $out | Select-String "GPU passes" | ForEach-Object { "$s $run $develop $($_.Line)" } | Tee-Object -Append target\m5d\develop.txt
+} } } }
+& target\m5d\bin.start\frame_budget.exe --adapter any --size 1920x1080 --scene still --develop "exposure,bloom,local" --passes | Tee-Object target\m5d\passes_before.txt
+& target\m5d\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene still --develop "exposure,bloom,local" --passes | Tee-Object target\m5d\passes_after.txt
+```
+
+```powershell
+# 3. Pictures against M5c at 1920 by 1080. Only develop_*.rgba8 may differ, by one step; 0 picks.
+#    The new pictures steady_* and develop_day_brighter in target\m5d\end are to look at.
+foreach ($s in "base", "end") { & target\m5d\bin.$s\pass_images.exe --adapter any --size 1920x1080 --out target/m5d/$s | Out-Null }
+$root = (Resolve-Path "target\m5d\base").Path; $other = (Resolve-Path "target\m5d\end").Path
+$files = @(Get-ChildItem -File $root | Where-Object { $_.Extension -in ".rgba8", ".rgba16f" -and (Test-Path $_.FullName.Replace($root, $other)) })
+$bad = @($files | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $_.FullName.Replace($root, $other)).Hash })
+"$($files.Count) pictures, $($bad.Count) differ"; $bad.Name
+foreach ($picks in "picks.txt", "sprite_picks.txt", "kind_picks.txt", "lit_picks.txt") {
+  $new = Get-Content target\m5d\end\$picks
+  "$picks that differ: $(@(Get-Content target\m5d\base\$picks | Where-Object { $_ -notin $new }).Count)"
+}
+```
+
+```powershell
+# 4. In turns with M5c, with nothing new on: equal within the spread. "bias" is the end without its last repair: relief is the question.
+foreach ($run in 1, 2, 3) { foreach ($scene in "still", "world", "lamps", "statues", "relief", "court", "parade", "sprites10k") { foreach ($s in "base", "bias", "end") {
+  $out = & target\m5d\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene
+  $out | Select-String "CPU render", "GPU passes" | ForEach-Object { "$s $run $scene $($_.Line)" } | Tee-Object -Append target\m5d\times.txt
+} } }
+```
+
+```powershell
+# 5. What smooth edges cost.
+$with = [ordered]@{
+  none = @(); fxaa = "--smooth", "fxaa"; temporal = "--smooth", "temporal"; samples = "--samples", "4"
+  two_thirds = "--scale", "0.67"; temporal_two_thirds = "--scale", "0.67", "--smooth", "temporal"; temporal_half = "--scale", "0.5", "--smooth", "temporal"
+  all = "--smooth", "temporal", "--scale", "0.67", "--develop", "exposure,bloom,local", "--shadows", "still"
+}
+foreach ($run in 1, 2, 3) { foreach ($scene in "still", "lamps", "relief", "court") { foreach ($w in $with.Keys) {
+  $more = $with[$w]
+  $out = & target\m5d\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene $scene @more
+  $out | Select-String "CPU render", "GPU passes", "rror" | ForEach-Object { "$run $w $scene $($_.Line)" } | Tee-Object -Append target\m5d\smooth.txt
+} } }
+& target\m5d\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene court --smooth temporal --passes | Tee-Object target\m5d\passes_temporal.txt
+```
+
+```powershell
+# 6. The window without a hand: must say "all steps done, 7 device lost, 3 pictures" and 0.
+examples\target\release\window.exe --frames 1000 --size 1920x1080; $LASTEXITCODE
+```
+
+```powershell
+# 7. With the Vulkan SDK's layer: each must end with "no message".
+python tools/validated.py -- examples\target\release\window.exe --frames 200
+foreach ($only in "steady_", "develop_", "shadows") { python tools/validated.py -- target\m5d\bin.end\pass_images.exe --adapter any --only $only --size 1920x1080 --out target/m5d/validated }
+$env:PRAGMA_RENDERER_GPU = "required"
+foreach ($test in "temporal", "develop", "shadows") { python tools/validated.py -- cargo test --release -p pragma_renderer --all-features --test $test -- --nocapture --test-threads 1 }
+```
+
+```powershell
+# 8. By hand, two minutes: 5 for noon, M until the title says that edges are smoothed over time, fly around, H for shadows, L for lost devices, V for a picture (window-1.bmp here). M once more to compare.
+#    To look for: trails behind what moves, a picture that trembles while the camera stands, posts and wires that fade, texts that are soft.
+examples\target\release\window.exe --size 1920x1080
+Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
 
 ### M5e — Finer materials and places
 
