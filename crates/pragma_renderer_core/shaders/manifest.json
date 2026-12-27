@@ -36,7 +36,7 @@
     {
       "name": "pragma::output",
       "path": "pragma/output.slang",
-      "sha256": "94af2d5149d9725fc46df83dc5efa870cfb6bd92aa466b15bc25454fc5f0eba4"
+      "sha256": "cbf15eb0d1eee38f82c9339affca281bfdd67aa0cfdb38cb105959e7627e1446"
     },
     {
       "name": "pragma::rescale",
@@ -98,7 +98,7 @@
         "fragment fs_agx_encode"
       ],
       "file": "compiled/pragma.output.spv",
-      "sha256": "eef10b418ca2736c3c43de0f017467fc6f049cfdfd91f6b0173e6183976b91e4"
+      "sha256": "30ab84dd1fd2e1394dcfec952333587ed36ad0a48ef6d0ceeb58da885b78d915"
     },
     {
       "root": "pragma::rescale",
@@ -155,7 +155,7 @@
         "fragment fs_agx_encode"
       ],
       "file": "compiled/pragma.output-DEVELOPED_1.spv",
-      "sha256": "0a354d00009a9808190e8aff945779eaaa0a965653e34492de5d9114957bb6ae"
+      "sha256": "dfa2026790cd39bbaebc8e721a184ff84ac741bd1fc1f4bc4aa5b60b058583ed"
     }
   ]
 }

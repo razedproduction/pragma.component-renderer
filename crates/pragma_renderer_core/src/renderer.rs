@@ -287,7 +287,10 @@ impl OutputShader {
         };
         let entries = [
             entry(0, texture(false)),
-            entry(1, texture(false)),
+            BindGroupLayoutEntry {
+                visibility: ShaderStages::VERTEX,
+                ..entry(1, texture(false))
+            },
             entry(2, texture(true)),
             entry(3, texture(true)),
             entry(4, BindingType::Sampler(SamplerBindingType::Filtering)),

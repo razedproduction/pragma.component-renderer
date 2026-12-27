@@ -46,12 +46,23 @@ float local_stops(float3 light, float2 uv, float4 amounts, float4 middle)
 }
 #endif
 
+struct Place
+{
+    float4 position : SV_Position;
+#if DEVELOPED
+    // The first two texels of `ViewExposure`, which are the same for all pixels.
+    nointerpolation float4 amounts : AMOUNTS;
+    nointerpolation float4 middle : MIDDLE;
+#endif
+};
+
 // The light of a texel as the tone curve gets it.
-float3 exposed(float3 color, float4 position)
+float3 exposed(float3 color, Place place)
 {
 #if DEVELOPED
-    float4 amounts = exposure.Load(int3(0, 0, 0));
-    float4 middle = exposure.Load(int3(1, 0, 0));
+    float4 position = place.position;
+    float4 amounts = place.amounts;
+    float4 middle = place.middle;
     float2 uv = (position.xy - view.viewport.xy) / view.viewport.zw;
     if (amounts.z + amounts.w > 0.0)
     {
@@ -68,9 +79,15 @@ float3 exposed(float3 color, float4 position)
 }
 
 [shader("vertex")]
-float4 vs(uint vertex : SV_VulkanVertexID) : SV_Position
+Place vs(uint vertex : SV_VulkanVertexID)
 {
-    return fullscreen_position(vertex);
+    Place place;
+    place.position = fullscreen_position(vertex);
+#if DEVELOPED
+    place.amounts = exposure.Load(int3(0, 0, 0));
+    place.middle = exposure.Load(int3(1, 0, 0));
+#endif
+    return place;
 }
 
 // A curve takes light from 0 on, 1 being the display's white without one, and gives linear light in 0..1.
@@ -139,13 +156,14 @@ float4 scene_texel(float4 position)
     return scene.Load(int3(pixel, 0));
 }
 
-float4 toned<Curve : ICurve>(float4 position)
+float4 toned<Curve : ICurve>(Place place)
 {
+    float4 position = place.position;
     float4 texel = scene_texel(position);
     float3 color = texel.rgb * view.exposure;
     float lit = saturate(texel.a);
     // Far above what the target can hold; an infinite number would come out as none.
-    float3 light = Curve.apply(clamp(exposed(texel.rgb, position), 0.0, 1e6));
+    float3 light = Curve.apply(clamp(exposed(texel.rgb, place), 0.0, 1e6));
     // Half a step of 8 bits either way, in linear light: the slope of the sRGB curve is about 2 sqrt(c).
     // Interleaved gradient noise, the same in every frame.
     float noise = frac(52.9829189 * frac(dot(floor(position.xy), float2(0.06711056, 0.00583715)))) - 0.5;
@@ -158,11 +176,11 @@ float4 encoded(float4 color)
     return float4(linear_to_srgb(color.rgb), color.a);
 }
 
-float4 plain(float4 position)
+float4 plain(Place place)
 {
-    float4 texel = scene_texel(position);
+    float4 texel = scene_texel(place.position);
 #if DEVELOPED
-    float3 light = clamp(exposed(texel.rgb, position), 0.0, 1.0);
+    float3 light = clamp(exposed(texel.rgb, place), 0.0, 1.0);
     return float4(lerp(clamp(texel.rgb * view.exposure, 0.0, 1.0), light, saturate(texel.a)), 1.0);
 #else
     return float4(clamp(texel.rgb * view.exposure, 0.0, 1.0), 1.0);
@@ -170,49 +188,49 @@ float4 plain(float4 position)
 }
 
 [shader("fragment")]
-float4 fs(float4 position : SV_Position) : SV_Target0
+float4 fs(Place place) : SV_Target0
 {
-    return plain(position);
+    return plain(place);
 }
 
 [shader("fragment")]
-float4 fs_reinhard(float4 position : SV_Position) : SV_Target0
+float4 fs_reinhard(Place place) : SV_Target0
 {
-    return toned<Reinhard>(position);
+    return toned<Reinhard>(place);
 }
 
 [shader("fragment")]
-float4 fs_aces(float4 position : SV_Position) : SV_Target0
+float4 fs_aces(Place place) : SV_Target0
 {
-    return toned<Aces>(position);
+    return toned<Aces>(place);
 }
 
 [shader("fragment")]
-float4 fs_agx(float4 position : SV_Position) : SV_Target0
+float4 fs_agx(Place place) : SV_Target0
 {
-    return toned<AgX>(position);
+    return toned<AgX>(place);
 }
 
 [shader("fragment")]
-float4 fs_encode(float4 position : SV_Position) : SV_Target0
+float4 fs_encode(Place place) : SV_Target0
 {
-    return encoded(plain(position));
+    return encoded(plain(place));
 }
 
 [shader("fragment")]
-float4 fs_reinhard_encode(float4 position : SV_Position) : SV_Target0
+float4 fs_reinhard_encode(Place place) : SV_Target0
 {
-    return encoded(toned<Reinhard>(position));
+    return encoded(toned<Reinhard>(place));
 }
 
 [shader("fragment")]
-float4 fs_aces_encode(float4 position : SV_Position) : SV_Target0
+float4 fs_aces_encode(Place place) : SV_Target0
 {
-    return encoded(toned<Aces>(position));
+    return encoded(toned<Aces>(place));
 }
 
 [shader("fragment")]
-float4 fs_agx_encode(float4 position : SV_Position) : SV_Target0
+float4 fs_agx_encode(Place place) : SV_Target0
 {
-    return encoded(toned<AgX>(position));
+    return encoded(toned<AgX>(place));
 }
