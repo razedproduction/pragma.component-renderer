@@ -11,6 +11,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   - `AntiAliasing::Fxaa` smooths the edges of one picture, for less. Both are a setting for all cameras or `Camera::anti_aliasing` for one.
   - Picks, outlines and object ids do not shake.
 - **Shadows of glass** (decision #188): `MaterialDesc::pattern_shadow` for `AlphaMode::Blend`, off by default: as dense as the surface is opaque.
+- **Four qualities in the examples** (decision #191): `Q` and `--quality` in the window, `--quality` in `frame_budget`, from the settings that the library has. The window shows the memory in use, and its day has a night.
 - **Screenshots** of windows and offscreen surfaces with tone curve and UI (decision #189): `Renderer::screenshot`, `poll_screenshot`, `Screenshot`. No frame waits.
 - For extensions: the slots `SceneMotion`, with `SCENE_MOTION_FORMAT`, and `LastExposure`; `BuildStage::{AfterScene, ObjectIds}`; `RenderFeature::smooths`; `PrepareContext::{last_view, keep_frame_poses, last_frame_pose, frame_poses_moved}`;
   `ViewDesc::{with_anti_aliasing, anti_aliasing, is_temporal, jitter, clip_from_relative}`; in shaders `view.texture_bias`. [How](docs/extensions.md#quality-samples-and-resolution).
@@ -206,6 +207,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Fixed
 
+- After a cut (`Camera::cuts`) `Fxaa`, `Temporal` and `Upscale` used the automatic exposure of the place before for one frame. The new exposure was measured in that picture and kept a trace of it for seconds.
 - `Upscale` drew dark dots along edges between two colors when the exposure followed the light and there was more or less of it than in the middle of the range. It works with the measured exposure now. Pictures with a fixed exposure stay as they are.
 - After a lost device sprites were not drawn any more if a tile map, a 9-slice, a text or a shape had been there before and was gone.
 - Surfaces whose format does not encode sRGB showed 3D views too dark: the output pass encodes for them now, as the UI did.

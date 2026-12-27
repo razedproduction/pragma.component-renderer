@@ -4654,7 +4654,8 @@ Wished for by the owner on 2026-12-27, with BeamNG.drive ([its documentation of 
 
 - [ ] 2D shadows (DECISIONS #25, room for them: #168): occluders from polygons or sprite alpha, a jump-flood distance
       field rebuilt on change, soft shadows by ray marching, a budget of shadowed 2D lights
-- [ ] Quality presets `Low` … `Ultra` and `apply_settings` without a stall (DECISIONS #34)
+- [ ] Quality presets `Low` … `Ultra` and `apply_settings` without a stall (DECISIONS #34). They start from the four steps of `examples/window` (`crates/pragma_renderer/examples/support/quality.rs`, #191); from then on the
+      window, `frame_budget` and `pass_images` use the presets of the library, and that file goes
 - [x] `pragma_rhi`: stencil reference and blend constant. Version 2.0.0 has both, in Null and native; the first
       feature that uses them (outlines by stencil, M6) tests them here
 
