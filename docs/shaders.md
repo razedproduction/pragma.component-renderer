@@ -118,7 +118,8 @@ more fields.
 **Definitions** that these modules know: `INPUTS` for lighting inputs, `SHADOWS` for views with shadows (and lighting inputs), `SURROUNDINGS`, always with `SHADOWS`, for scenes with `Environment::surroundings`, and `TIER_LOW` for the cheaper light of `PbrTier::Low`. What they give keeps
 its meaning, so a shader is the same text with and without them.
 
-**Textures** are read with `view.texture_bias`, as `SampleBias(sampler, uv, view.texture_bias)`: zero but in views that are smoothed over time with a smaller scene, which can show finer texels than one frame has. A material type that does not, is a little softer there.
+**Textures** of a material are read with `view.texture_bias`: zero but in views that are smoothed over time with a smaller scene, which can show finer texels than one frame has. `load_material` does it. For a texture of your own write
+`if (view.texture_bias == 0.0) { … Sample … } else { … SampleBias … }`: a bias of zero may cost as much as any other. Without it your material is a little softer in those views.
 
 **What a pass writes into scene color goes through `sample_color`** if the pass can have four samples. `surface_color` and `display_color` do it. In a view
 with one sample it changes nothing.

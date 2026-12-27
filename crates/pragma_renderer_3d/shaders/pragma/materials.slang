@@ -28,7 +28,7 @@ public Material load_material(ObjectRef o, float2 uv)
 {
     MaterialData d = materials[object_material(o)];
     Material m;
-    m.base_color = d.base_color * base_color_texture.SampleBias(base_color_sampler, uv, view.texture_bias);
+    m.base_color = d.base_color * sample_map(base_color_texture, uv);
     m.emissive = d.emissive.rgb * view.pre_exposure;
     m.metallic = clamp(d.params.x, 0.0, 1.0);
     m.roughness = clamp(d.params.y, 0.045, 1.0);
@@ -41,7 +41,7 @@ public Material load_material(ObjectRef o, float2 uv)
 public float material_alpha(ObjectRef o, float2 uv)
 {
     float alpha = materials[object_material(o)].base_color.a;
-    return saturate(alpha * base_color_texture.SampleBias(base_color_sampler, uv, view.texture_bias).a);
+    return saturate(alpha * sample_map(base_color_texture, uv).a);
 }
 
 /// The level of the color texture that fits the pixel at `uv`, or -1 for a texture with one level. A sampler
@@ -106,6 +106,11 @@ public MaterialMaps material_maps(ObjectRef o)
 /// Samples a texture of the material with the material's sampler. Fragment stage only.
 public float4 sample_map(Texture2D<float4> map, float2 uv)
 {
+    // The same for the whole picture. Without the branch a bias of 0 costs as much as any other.
+    if (view.texture_bias == 0.0)
+    {
+        return map.Sample(base_color_sampler, uv);
+    }
     return map.SampleBias(base_color_sampler, uv, view.texture_bias);
 }
 
