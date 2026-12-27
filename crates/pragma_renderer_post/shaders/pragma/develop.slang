@@ -11,7 +11,7 @@ struct Params
     // The nits for each 1 of the scene color; what an exposure value of 0 gives of the scene color, with the
     // compensation; the factor of the view without a meter; and 1 if there is one.
     float4 light;
-    // The seconds since the last frame; the cuts so far; how much the middle counts; how dark a night is.
+    // The seconds since the last frame; the cuts so far; how much the middle counts; unused.
     float4 time;
     // The least and the most exposure value, and the two parts between which the mean is.
     float4 range;
@@ -22,6 +22,9 @@ struct Params
     // How much is taken from places that are brighter than the middle, and given to darker ones. The texels of
     // a part of the grid across, and down.
     float4 around;
+    // Four exposure values, and how many stops brighter than the meter says the picture is at each.
+    float4 curve_ev;
+    float4 curve_stops;
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<Params> params;
@@ -151,7 +154,9 @@ float2 measured()
         }
     }
     float ev = sum / (high - low) + METER;
-    ev += params.time.w * saturate((2.0 - ev) * 0.1);
+    // Less light looks like less: `ExposureCurve::at`.
+    float3 passed_points = saturate((ev - params.curve_ev.xyz) / (params.curve_ev.yzw - params.curve_ev.xyz));
+    ev -= params.curve_stops.x + dot(passed_points, params.curve_stops.yzw - params.curve_stops.xyz);
     // Not darker than so many stops, whatever is lost.
     ev = max(ev, min(brightest + METER - HEADROOM, ev + params.bloom.x));
     // A number that is none, from a broken pixel, does not stay.

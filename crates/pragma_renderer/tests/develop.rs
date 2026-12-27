@@ -16,16 +16,16 @@
 mod gpu;
 
 use pragma_renderer::core::{
-    AutoExposure, FrameInput, FrameReport, LargeTransform, LinearRgba, MaterialDesc, MaterialId,
-    MeshData, RenderFeature, RenderSettings, RenderTarget, RenderWarning, Renderer,
+    AutoExposure, ExposureCurve, FrameInput, FrameReport, LargeTransform, LinearRgba, MaterialDesc,
+    MaterialId, MeshData, RenderFeature, RenderSettings, RenderTarget, RenderWarning, Renderer,
     RendererDescriptor, SceneCommands, SurfaceDesc, SurfaceId, Tonemapping,
 };
 use pragma_renderer::d3::{
-    Background, Camera, CameraId, Environment, Exposure, MeshInstance, Projection, Scene3d,
-    Scene3dCommands, Sky,
+    Atmosphere, Background, Camera, CameraId, DirectionalLight, Environment, Exposure, Light,
+    MeshInstance, Projection, Scene3d, Scene3dCommands, Sky, Surroundings,
 };
 use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Upscale};
-use pragma_renderer::pragma_math::{DVec3, Quat, Vec3};
+use pragma_renderer::pragma_math::{DVec3, Quat, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::{self as rhi, Adapter, Backend, Instance, InstanceDescriptor};
 
@@ -42,7 +42,7 @@ const PLAIN: AutoExposure = AutoExposure {
     quick: 0.1,
     quick_range: 0.0,
     protect_highlights: 0.0,
-    night: 0.0,
+    curve: ExposureCurve::FULL,
 };
 const STEP: f32 = 1.0 / 20.0;
 
@@ -244,18 +244,132 @@ fn even_light() {
             });
         });
         assert!((stage.ev([9, 9], 100.0) - 10.0).abs() < 0.03);
-        // Of a night only a part is made up for: 2 stops less at -8, by degrees from 2 on.
+        // Of a night only a part is made up for: 4 stops less at -8, by degrees from 2 on.
         stage.light(0.03125);
         stage.look(|camera| {
             camera.cuts = 11;
             camera.exposure = Exposure::Auto(AutoExposure {
-                night: 4.0,
+                curve: ExposureCurve {
+                    ev: [-8.0, 2.0, 5.0, 9.0],
+                    stops: [-4.0, 0.0, 0.0, 0.0],
+                },
                 ..PLAIN
             });
         });
         let expected = -2.0 + 4.0 * 0.4;
         let found = stage.ev([9, 9], 0.03125);
         assert!((found - expected).abs() < 0.04, "{found} {expected}");
+    }
+}
+
+/// A day under the sky of air, on a plain with a card of gray: the exposure value that the meter alone gives,
+/// and by how many stops the picture is brighter than that with `curve`.
+fn day(adapter: &Adapter, degrees: f32, curve: ExposureCurve) -> (f64, f64) {
+    let mut stage = Stage::new(adapter, 1, true);
+    stage.apply(|c| {
+        c.set_environment(Environment {
+            atmosphere: Some(Atmosphere::default()),
+            surroundings: Surroundings::Sky,
+            ..Environment::default()
+        });
+        let up = degrees.to_radians();
+        let _ = c.spawn_light(Light::Directional(DirectionalLight {
+            direction: -Vec3::new(0.6 * up.cos(), up.sin(), 0.8 * up.cos()),
+            illuminance: Atmosphere::SUN,
+            ..DirectionalLight::default()
+        }));
+        let plain = c.add_mesh(MeshData::plane(Vec2::splat(4_000.0)).unwrap());
+        let card = c.add_material(MaterialDesc {
+            base_color: gray(0.18),
+            roughness: 1.0,
+            ..MaterialDesc::default()
+        });
+        let _ = c.spawn_mesh(MeshInstance::new(plain, card, LargeTransform::IDENTITY));
+    });
+    let auto = |curve| {
+        Exposure::Auto(AutoExposure {
+            min_ev: -14.0,
+            max_ev: 18.0,
+            curve,
+            ..PLAIN
+        })
+    };
+    stage.look(|camera| {
+        camera.position = DVec3::new(0.0, 1.7, 0.0);
+        camera.projection = Projection::default();
+        camera.exposure = auto(ExposureCurve::FULL);
+        camera.exposure_compensation = 1.0;
+    });
+    // The light of the card, from a picture with an exposure that is known.
+    let pixel = at([64, 10]);
+    let first = stage.shown()[pixel];
+    let mut known = 0.0;
+    for ev in -14..18 {
+        stage.look(|camera| {
+            camera.exposure = Exposure::Ev100(ev as f32);
+            camera.cuts += 1;
+        });
+        let shown = stage.shown()[pixel];
+        if (0.2..0.6).contains(&shown) {
+            known = f64::from(ev) + (shown / first).log2();
+            break;
+        }
+    }
+    stage.look(|camera| {
+        camera.exposure = auto(curve);
+        camera.cuts += 1;
+    });
+    (known, (stage.shown()[pixel] / first).log2())
+}
+
+/// Noon, sunset, dusk and night: each is darker than the one before, by the stops of the default curve, and with
+/// the full compensation they are all the same.
+#[test]
+fn a_day_gets_darker() {
+    let default = AutoExposure::default().curve;
+    for adapter in gpu::gpu_adapters() {
+        let mut before = f64::INFINITY;
+        // The height of the sun, and about what a meter shows: `docs/light-reference.md`.
+        for (sun, light) in [(50.0, 15.2), (0.0, 10.7), (-6.0, 2.8), (-30.0, -8.9)] {
+            let (ev, full) = day(&adapter, sun, ExposureCurve::FULL);
+            assert!(
+                (ev - light).abs() < 0.3 && full.abs() < 0.02,
+                "{sun}: {ev}, {full}"
+            );
+            let (_, brighter) = day(&adapter, sun, default);
+            let expected = f64::from(default.at(ev as f32));
+            println!(
+                "sun at {sun}: exposure value {ev:.2}, {brighter:.2} stops, {expected:.2} by the curve"
+            );
+            assert!(
+                (brighter - expected).abs() < 0.06,
+                "{sun}: {brighter}, not {expected}"
+            );
+            assert!(brighter < before - 0.7, "{sun}: {brighter} after {before}");
+            before = brighter;
+        }
+    }
+}
+
+/// What a camera takes for a curve.
+#[test]
+fn curves() {
+    let with = |ev, stops| AutoExposure {
+        curve: ExposureCurve { ev, stops },
+        ..AutoExposure::default()
+    };
+    let stops = [-2.0, -1.0, 0.0, 0.5];
+    assert!(with([-8.0, 0.0, 8.0, 14.0], stops).validate().is_ok());
+    for (ev, stops) in [
+        ([-8.0, 0.0, 0.0, 14.0], stops),
+        ([-8.0, 0.0, 14.0, 8.0], stops),
+        ([-8.0, 0.0, 8.0, 31.0], stops),
+        ([-8.0, 0.0, f32::NAN, 14.0], stops),
+        ([-8.0, 0.0, 8.0, 14.0], [-2.0, f32::NAN, 0.0, 0.5]),
+        // A little more light would give a darker picture.
+        ([-8.0, 0.0, 1.0, 14.0], [-2.0, -2.0, 0.0, 0.5]),
+    ] {
+        assert!(with(ev, stops).validate().is_err(), "{ev:?} {stops:?}");
     }
 }
 

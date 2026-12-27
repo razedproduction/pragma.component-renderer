@@ -5,6 +5,68 @@ use pragma_math::scalar;
 
 use crate::RenderError;
 
+/// How bright a picture is by how much light there is, for [`AutoExposure::curve`]: straight lines between four
+/// points, and level beyond them. An exposure that makes up for all of the light shows midnight as noon.
+///
+/// ```
+/// use pragma_renderer_core::ExposureCurve;
+///
+/// let curve = ExposureCurve {
+///     ev: [-8.0, 0.0, 8.0, 14.0],
+///     stops: [-4.0, -2.0, 0.0, 0.0],
+/// };
+/// assert_eq!(curve.at(-4.0), -3.0);
+/// assert_eq!(curve.at(20.0), 0.0);
+/// assert_eq!(ExposureCurve::FULL.at(-4.0), 0.0);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExposureCurve {
+    /// Four exposure values as a meter shows them, each more than the one before.
+    pub ev: [f32; 4],
+    /// How many stops brighter the picture is at each of them than the meter says; darker below 0. Between two
+    /// points it changes by at most one stop for each exposure value.
+    pub stops: [f32; 4],
+}
+
+impl ExposureCurve {
+    /// Makes up for all of the light: every scene is as bright as every other.
+    pub const FULL: Self = Self {
+        ev: [0.0, 1.0, 2.0, 3.0],
+        stops: [0.0; 4],
+    };
+
+    /// The stops at an exposure value.
+    #[must_use]
+    pub fn at(&self, ev: f32) -> f32 {
+        let [mut stops, ..] = self.stops;
+        let points = || self.ev.into_iter().zip(self.stops);
+        for ((from, low), (to, high)) in points().zip(points().skip(1)) {
+            stops += (high - low) * ((ev - from) / (to - from)).clamp(0.0, 1.0);
+        }
+        stops
+    }
+
+    fn is_valid(&self) -> bool {
+        let points = || self.ev.into_iter().zip(self.stops);
+        points().all(|(ev, stops)| (-20.0..=30.0).contains(&ev) && (-16.0..=16.0).contains(&stops))
+            && points()
+                .zip(points().skip(1))
+                .all(|((from, low), (to, high))| to > from && (high - low).abs() <= to - from)
+    }
+}
+
+impl Default for ExposureCurve {
+    /// A noon in the sun as bright as a photographer makes it, a sunset a little less than a stop darker, dusk
+    /// and a street with lamps up to two, and a night without a moon three and a half. A room by day stays
+    /// between sunset and dusk.
+    fn default() -> Self {
+        Self {
+            ev: [-8.0, 5.0, 10.0, 15.0],
+            stops: [-2.75, -0.5, -0.25, 0.75],
+        }
+    }
+}
+
 /// How the exposure of a view follows its light, for [`ViewDesc::with_auto_exposure`]. Exposure values are those
 /// at ISO 100: about 15 for daylight, 7 indoors, 0 by a full moon and street lights.
 ///
@@ -44,15 +106,15 @@ pub struct AutoExposure {
     pub quick_range: f32,
     /// Where the brightest parts of the picture would be lost, it is shown darker by up to this many stops.
     pub protect_highlights: f32,
-    /// How many stops darker than the measured light says a night is shown, by degrees from an exposure value of
-    /// 2 down to -8. Without it a night looks like a dull day.
-    pub night: f32,
+    /// How much brighter or darker than a meter says the picture is, by the light that was measured: an
+    /// evening is to look darker than a noon.
+    pub curve: ExposureCurve,
 }
 
 impl Default for AutoExposure {
     fn default() -> Self {
         Self {
-            min_ev: -2.0,
+            min_ev: -6.0,
             max_ev: 16.0,
             low: 0.3,
             high: 0.9,
@@ -62,7 +124,7 @@ impl Default for AutoExposure {
             quick: 0.15,
             quick_range: 1.5,
             protect_highlights: 1.0,
-            night: 2.0,
+            curve: ExposureCurve::default(),
         }
     }
 }
@@ -101,11 +163,13 @@ impl AutoExposure {
             .all(seconds)
         {
             "a time is not in 0..=3600 seconds"
-        } else if ![self.quick_range, self.protect_highlights, self.night]
+        } else if ![self.quick_range, self.protect_highlights]
             .into_iter()
             .all(stops)
         {
             "a number of stops is not in 0..=16"
+        } else if !self.curve.is_valid() {
+            "the curve is not in order, out of its ranges or too steep"
         } else {
             return Ok(());
         };

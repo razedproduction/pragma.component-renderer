@@ -16,7 +16,7 @@
     {
       "name": "pragma::develop",
       "path": "pragma/develop.slang",
-      "sha256": "f9caed03dbfd0c61f56ebfb7678753577d864cc0e020aed2510f90dda6a3c718"
+      "sha256": "3dd8220022d666315c7196b0b33717a75b854b7a0f8a9cb0a2ec83887fabfe0b"
     },
     {
       "name": "pragma::fullscreen",
@@ -62,7 +62,7 @@
         "fragment bloom_up"
       ],
       "file": "compiled/pragma.develop.spv",
-      "sha256": "2bb45a17903bd5dd878307c29ffd660707a53c9de4428d09677af4303bcfcb21"
+      "sha256": "d7922bda1a99f52539bcfaa968a170c2be275a74b60ac30fc68921a3f0a4d0a3"
     },
     {
       "root": "pragma::fxaa",

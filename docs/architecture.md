@@ -764,7 +764,8 @@ application: it feeds it with times and hands the scale on with `FrameInput::wit
   EV100; plus exposure compensation.
 - **Automatic exposure** (M5c, DECISIONS #180; not the default): `Exposure::Auto`, measured by `Develop` (§8): the mean of the
   middle of a histogram that counts the middle of the picture more, in `[min_ev, max_ev]`. A slow layer adapts like an eye, a quick one answers small
-  changes, highlights are protected by up to a stop, and nights stay dark. `Camera::cuts` starts it anew. The exposure stays on the GPU in
+  changes, highlights are protected by up to a stop. How bright the picture is falls with the light, by an `ExposureCurve` of four points
+  (DECISIONS #190), so that an evening looks like one. `Camera::cuts` starts it anew. The exposure stays on the GPU in
   a history texture: no readback, no stall, and the same bytes in every replay.
 - **Pre-exposure** (M3e, DECISIONS #111): scene color is not in nits but in **scene units**, nits times a power of two next to
   the view's exposure (`ViewDesc::pre_exposure`, `view.pre_exposure` in shaders). White is stored as 0.5 to 1 at any EV, so

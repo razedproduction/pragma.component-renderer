@@ -1867,15 +1867,6 @@ fn develop_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) ->
             false,
             Tonemapping::AgX,
         ),
-        // For the question how bright a day should be.
-        (
-            "develop_day_brighter",
-            Some(50.0),
-            auto,
-            false,
-            false,
-            Tonemapping::AgX,
-        ),
         (
             "develop_evening",
             Some(4.0),
@@ -1929,13 +1920,67 @@ fn develop_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) ->
             }
             let _ = c.spawn_camera(Camera {
                 exposure,
-                exposure_compensation: if name.ends_with("brighter") {
-                    0.75
-                } else {
-                    0.0
-                },
                 tonemapping,
                 ..famous_camera(target)
+            });
+            Ok(())
+        };
+        scene(adapter, pool, out, name, false, setup, |_| {})?;
+    }
+    out.develop = None;
+    day_scenes(adapter, pool, out)
+}
+
+/// The [`famous`] models from noon to night with an exposure that follows the light, and with that of the noon
+/// (DECISIONS.md #190); then places with lamps, whose light is known from `docs/light-reference.md`.
+fn day_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let auto = Exposure::Auto(AutoExposure::default());
+    out.develop = Some(<_>::default());
+    for (name, fixed, height) in [
+        ("hours_1_noon", "hours_1_noon_fixed", 50.0f32),
+        ("hours_2_low_sun", "hours_2_low_sun_fixed", 8.0),
+        ("hours_3_sunset", "hours_3_sunset_fixed", 0.0),
+        ("hours_4_dusk", "hours_4_dusk_fixed", -6.0),
+        ("hours_5_night", "hours_5_night_fixed", -30.0),
+    ] {
+        for (name, exposure) in [(name, auto), (fixed, Exposure::Ev100(14.5))] {
+            let setup = |c: &mut SceneCommands, target| {
+                famous(c)?;
+                c.set_environment(Environment {
+                    atmosphere: Some(Atmosphere::default()),
+                    surroundings: Surroundings::Sky,
+                    ground: Some(LinearRgba::rgb(0.16, 0.15, 0.1)),
+                    ..Environment::default()
+                });
+                let up = height.to_radians();
+                // From the left, and a little from the front.
+                let _ = c.spawn_light(Light::Directional(DirectionalLight {
+                    direction: -Vec3::new(-0.8 * up.cos(), up.sin(), 0.6 * up.cos()),
+                    illuminance: Atmosphere::SUN,
+                    shadows: true,
+                    ..DirectionalLight::default()
+                }));
+                let _ = c.spawn_camera(Camera {
+                    exposure,
+                    tonemapping: Tonemapping::AgX,
+                    ..famous_camera(target)
+                });
+                Ok(())
+            };
+            scene(adapter, pool, out, name, false, setup, |_| {})?;
+        }
+    }
+    for (name, place) in [
+        ("eye_room", Place::Room),
+        ("eye_street", Place::Street),
+        ("eye_candle", Place::Candle),
+    ] {
+        let setup = |c: &mut SceneCommands, target| {
+            let known = place.scene();
+            let _ = known.spawn(c)?;
+            let _ = c.spawn_camera(Camera {
+                exposure: auto,
+                ..known.camera(target)
             });
             Ok(())
         };

@@ -110,7 +110,7 @@ pub use cull::{
 };
 pub use draw_state::DrawState;
 pub use error::RenderError;
-pub use exposure::AutoExposure;
+pub use exposure::{AutoExposure, ExposureCurve};
 pub use feature::{
     BuildStage, Criticality, ExtractContext, InitContext, OffscreenView, OverlayTarget,
     PrepareContext, RenderFeature,

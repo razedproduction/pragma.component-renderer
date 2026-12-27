@@ -20,7 +20,7 @@ use pragma_renderer_core::{
 
 const ROOT: &str = "pragma::develop";
 /// `Params` in `develop.slang`.
-const PARAMS_BYTES: u64 = 112;
+const PARAMS_BYTES: u64 = 144;
 const PARAMS_STRIDE: u64 = 256;
 /// The most texels of the meter, the bins of the histogram, and the grid of the light around.
 const METER: (u32, u32) = (96, 54);
@@ -318,13 +318,15 @@ impl Develop {
         w.f32s(&[1.0 / pre, zero / pre, view.exposure() / pre, has]);
         // Every number that a float tells apart.
         let cuts = (cuts & 0xff_ffff) as f32;
-        w.f32s(&[delta.max(0.0), cuts, with.center, with.night]);
+        w.f32s(&[delta.max(0.0), cuts, with.center, 0.0]);
         w.f32s(&[with.min_ev, with.max_ev, with.low, with.high]);
         let (light, dark) = (speed(with.to_light), speed(with.to_dark));
         w.f32s(&[light, dark, speed(with.quick), with.quick_range]);
         let limit = self.bloom.limit;
         w.f32s(&[with.protect_highlights, bloom, limit, self.bloom.width]);
         w.f32s(&[shadows, highlights, CELLS.0 as f32, BINS as f32]);
+        w.f32s(&with.curve.ev);
+        w.f32s(&with.curve.stops);
     }
 
     /// A pass that fills `to`.
