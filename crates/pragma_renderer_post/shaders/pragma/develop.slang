@@ -77,37 +77,52 @@ float4 meter(float4 position : SV_Position) : SV_Target0
     return float4(sum / 16.0, 0.0, 1.0);
 }
 
-// How much of the picture is in each bin, shared between the two nearest.
+// How much of a row of the meter is in each bin, shared between the two nearest: four bins in a texel, a row of
+// texels for each row of the meter. In two steps, as a graphics processor waits for the texels that one pixel
+// reads after another, and many pixels wait together.
+[shader("fragment")]
+float4 histogram_rows(float4 position : SV_Position) : SV_Target0
+{
+    float4 bins = floor(position.x) * 4.0 + float4(0.0, 1.0, 2.0, 3.0);
+    int width = int(params.sizes.x);
+    int y = int(position.y);
+    float down = position.y / params.sizes.y * 2.0 - 1.0;
+    float4 sum = float4(0.0);
+    for (int x = 0; x < width; x++)
+    {
+        float2 texel = scene.Load(int3(x, y, 0)).rg;
+        float place = clamp((texel.r / max(texel.g, 1e-6) - LEAST) * EACH, 0.0, float(BINS - 1));
+        float2 away = float2((float(x) + 0.5) / params.sizes.x * 2.0 - 1.0, down);
+        float counts = lerp(1.0, exp(-2.0 * dot(away, away)), params.time.z);
+        sum += max(1.0 - abs(place - bins), 0.0) * (texel.g * counts);
+    }
+    return sum;
+}
+
+// The rows together.
 [shader("fragment")]
 float4 histogram(float4 position : SV_Position) : SV_Target0
 {
-    float bin = floor(position.x);
-    int width = int(params.sizes.x);
+    int x = int(position.x);
     int height = int(params.sizes.y);
-    float sum = 0.0;
+    float4 sum = float4(0.0);
     for (int y = 0; y < height; y++)
     {
-        for (int x = 0; x < width; x++)
-        {
-            float2 texel = scene.Load(int3(x, y, 0)).rg;
-            float place = clamp((texel.r / max(texel.g, 1e-6) - LEAST) * EACH, 0.0, float(BINS - 1));
-            float2 away = (float2(float(x), float(y)) + 0.5) / params.sizes.xy * 2.0 - 1.0;
-            float counts = lerp(1.0, exp(-2.0 * dot(away, away)), params.time.z);
-            sum += max(1.0 - abs(place - bin), 0.0) * texel.g * counts;
-        }
+        sum += state.Load(int3(x, y, 0));
     }
-    return float4(sum, 0.0, 0.0, 1.0);
+    return sum;
 }
 
 // The exposure value for the light in the histogram; none if there is no light in it.
 float2 measured()
 {
-    float whole = 0.0;
-    int bins = int(params.around.w);
-    for (int i = 0; i < bins; i++)
+    float4 four = float4(0.0);
+    int texels = int(params.around.w) / 4;
+    for (int i = 0; i < texels; i++)
     {
-        whole += state.Load(int3(i, 0, 0)).r;
+        four += state.Load(int3(i, 0, 0));
     }
+    float whole = dot(four, float4(1.0));
     if (whole <= 0.0)
     {
         return float2(0.0);
@@ -118,17 +133,22 @@ float2 measured()
     float passed = 0.0;
     float sum = 0.0;
     float brightest = LEAST;
-    for (int i = 0; i < bins; i++)
+    for (int i = 0; i < texels; i++)
     {
-        float here = state.Load(int3(i, 0, 0)).r;
-        float light = LEAST + float(i) / EACH;
-        sum += max(min(passed + here, high) - max(passed, low), 0.0) * light;
-        if (passed < top)
+        float4 bins = state.Load(int3(i, 0, 0));
+        [ForceUnroll]
+        for (int j = 0; j < 4; j++)
         {
-            // Not from bin to bin: that would be a step.
-            brightest = light - (1.0 - saturate((top - passed) / max(here, 1e-6))) / EACH;
+            float here = bins[j];
+            float light = LEAST + float(i * 4 + j) / EACH;
+            sum += max(min(passed + here, high) - max(passed, low), 0.0) * light;
+            if (passed < top)
+            {
+                // Not from bin to bin: that would be a step.
+                brightest = light - (1.0 - saturate((top - passed) / max(here, 1e-6))) / EACH;
+            }
+            passed += here;
         }
-        passed += here;
     }
     float ev = sum / (high - low) + METER;
     ev += params.time.w * saturate((2.0 - ev) * 0.1);

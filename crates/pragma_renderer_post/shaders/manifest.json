@@ -16,7 +16,7 @@
     {
       "name": "pragma::develop",
       "path": "pragma/develop.slang",
-      "sha256": "8a75480627572778762298e9111c17a221b1bfaa6f7c0583b26759ca0fc9f90c"
+      "sha256": "f9caed03dbfd0c61f56ebfb7678753577d864cc0e020aed2510f90dda6a3c718"
     },
     {
       "name": "pragma::fullscreen",
@@ -43,6 +43,7 @@
       "entry_points": [
         "vertex vs",
         "fragment meter",
+        "fragment histogram_rows",
         "fragment histogram",
         "fragment expose",
         "fragment surrounding",
@@ -51,7 +52,7 @@
         "fragment bloom_up"
       ],
       "file": "compiled/pragma.develop.spv",
-      "sha256": "6253f80aafdfd18ceb8a918459ead64bce1be8e2288648c91f01601cc3cc3d88"
+      "sha256": "2bb45a17903bd5dd878307c29ffd660707a53c9de4428d09677af4303bcfcb21"
     },
     {
       "root": "pragma::upscale",

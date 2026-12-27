@@ -140,6 +140,7 @@ struct Wanted {
 #[derive(Debug, Clone, Copy)]
 struct Kit<T> {
     meter: T,
+    rows: T,
     histogram: T,
     expose: T,
     surrounding: T,
@@ -152,6 +153,7 @@ impl<T: Copy> Kit<T> {
     fn map<U>(&self, mut f: impl FnMut(T) -> U) -> Kit<U> {
         Kit {
             meter: f(self.meter),
+            rows: f(self.rows),
             histogram: f(self.histogram),
             expose: f(self.expose),
             surrounding: f(self.surrounding),
@@ -449,7 +451,8 @@ impl RenderFeature for Develop {
         };
         let keys = Kit {
             meter: make("meter", SCENE_COLOR_FORMAT)?,
-            histogram: make("histogram", TextureFormat::R32Float)?,
+            rows: make("histogram_rows", STATE.format)?,
+            histogram: make("histogram", STATE.format)?,
             expose: make("expose", STATE.format)?,
             surrounding: make("surrounding", SCENE_COLOR_FORMAT)?,
             first: make("bloom_first", SCENE_COLOR_FORMAT)?,
@@ -577,6 +580,7 @@ impl RenderFeature for Develop {
         let all = [
             keys.expose,
             keys.meter,
+            keys.rows,
             keys.histogram,
             keys.surrounding,
             keys.first,
@@ -588,6 +592,7 @@ impl RenderFeature for Develop {
         self.pipelines = (|| {
             Some(Kit {
                 meter: found.meter?,
+                rows: found.rows?,
                 histogram: found.histogram?,
                 expose: found.expose?,
                 surrounding: found.surrounding?,
@@ -615,13 +620,19 @@ impl RenderFeature for Develop {
             let from = [Some(scene), None];
             meter = Some(self.pass(graph, "light meter", kit.meter, at, from, none, to)?);
         }
-        let histogram = if wanted.auto {
-            let desc = TextureDesc::new(BINS, 1, TextureFormat::R32Float);
-            let to = graph.create_texture("histogram", desc);
-            let from = [meter, None];
-            Some(self.pass(graph, "histogram", kit.histogram, at, from, none, to)?)
-        } else {
-            None
+        let histogram = match wanted.meter.filter(|_| wanted.auto) {
+            Some((_, height)) => {
+                // Four bins in a texel.
+                let desc = TextureDesc::new(BINS / 4, height, STATE.format);
+                let to = graph.create_texture("histogram of rows", desc);
+                let from = [meter, None];
+                let rows = self.pass(graph, "histogram of rows", kit.rows, at, from, none, to)?;
+                let desc = TextureDesc::new(BINS / 4, 1, STATE.format);
+                let to = graph.create_texture("histogram", desc);
+                let from = [Some(rows), None];
+                Some(self.pass(graph, "histogram", kit.histogram, at, none, from, to)?)
+            }
+            None => None,
         };
         let (before, to) = match wanted.memory {
             Some(memory) => graph.history_texture("exposure", memory)?,
