@@ -574,6 +574,7 @@ dependencies = [
  "pragma_renderer_core",
  "pragma_renderer_post",
  "pragma_renderer_vfx",
+ "stats_alloc",
 ]
 
 [[package]]

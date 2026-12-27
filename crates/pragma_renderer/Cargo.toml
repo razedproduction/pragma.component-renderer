@@ -34,5 +34,8 @@ pragma_renderer_2d = { workspace = true, optional = true }
 pragma_renderer_post = { workspace = true, optional = true }
 pragma_renderer_vfx = { workspace = true, optional = true }
 
+[dev-dependencies]
+stats_alloc = { workspace = true }
+
 [lints]
 workspace = true
