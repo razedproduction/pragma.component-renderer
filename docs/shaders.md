@@ -111,12 +111,14 @@ more fields.
 | `pragma.shading` | 3d | `surface_color`, `shade_surface`, `far_light`, `has_sun`, `sun_light`, `ambient_light`, `ambient_radiance` |
 | `pragma.material` | 3d | `IMaterialShader`, `ShadingPoint`; with it all modules a material type needs |
 | `pragma.maps` | 3d | `type_texture_0`, `type_texture_1`; for roots with `MATERIAL_MAPS` as 1 |
-| `pragma.materials` | 3d | `load_material`, `material_alpha`, `alpha_cutoff`, `MaterialParameters`, `material_parameters` |
+| `pragma.materials` | 3d | `load_material`, `material_alpha`, `alpha_cutoff`, `pattern_shadow`, `MaterialParameters`, `material_parameters` |
 | `pragma.vertices` | 3d | `pull_position` |
-| `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `ObjectBox`, `object_box`, `MeshLayout`, `mesh_layout`, `table_row`, `object_detail`, `faded_out`, `detail_level` |
+| `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `ObjectBox`, `object_box`, `MeshLayout`, `mesh_layout`, `table_row`, `object_detail`, `faded_out`, `pattern`, `detail_level`, `skin_matrix_at` |
 
 **Definitions** that these modules know: `INPUTS` for lighting inputs, `SHADOWS` for views with shadows (and lighting inputs), `SURROUNDINGS`, always with `SHADOWS`, for scenes with `Environment::surroundings`, and `TIER_LOW` for the cheaper light of `PbrTier::Low`. What they give keeps
 its meaning, so a shader is the same text with and without them.
+
+**Textures** are read with `view.texture_bias`, as `SampleBias(sampler, uv, view.texture_bias)`: zero but in views that are smoothed over time with a smaller scene, which can show finer texels than one frame has. A material type that does not, is a little softer there.
 
 **What a pass writes into scene color goes through `sample_color`** if the pass can have four samples. `surface_color` and `display_color` do it. In a view
 with one sample it changes nothing.

@@ -959,9 +959,9 @@ pub struct MaterialDesc {
     /// the surface is opaque (DECISIONS.md #188). Off by default: then it casts none. For others it does nothing.
     ///
     /// The filter of the shadows makes an even gray of it, in steps of a quarter exactly and with a weak pattern
-    /// of eight texels between those; [`AntiAliasing::Temporal`](crate::AntiAliasing::Temporal) takes away more
-    /// of it, and the lowest tier filters less, so that the points show. The shadow has no color, and it falls
-    /// on the surface itself as on any other.
+    /// of eight texels between those. The lowest tier filters less, so that the points show.
+    /// [`AntiAliasing::Temporal`](crate::AntiAliasing::Temporal) takes the pattern away in both. The shadow has
+    /// no color, and it falls on the surface itself as on any other.
     pub pattern_shadow: bool,
 }
 

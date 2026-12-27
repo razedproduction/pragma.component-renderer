@@ -25,7 +25,7 @@
     {
       "name": "pragma::fxaa",
       "path": "pragma/fxaa.slang",
-      "sha256": "064f9527973dfd1af13d98df5c618fc1bfd88bd5f51881c72b4eb11603d48f59"
+      "sha256": "a88568e450677b71d0401f804d58f5f566bb3a009f65126a475a359a1265c1aa"
     },
     {
       "name": "pragma::temporal",

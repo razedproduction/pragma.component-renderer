@@ -63,7 +63,7 @@ float luma_at(int2 at, float factor)
 /// How much the brightness must differ to be an edge, and as a part of the brightest.
 static const float LEAST = 1.0 / 24.0;
 static const float PART = 1.0 / 8.0;
-/// The most steps along an edge, and how long each is in the end.
+/// How many pixels an edge is followed to each side.
 static const int STEPS = 10;
 
 [shader("fragment")]

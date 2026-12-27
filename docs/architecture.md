@@ -321,8 +321,8 @@ Culling, lists, fades, picks, debug views and recovery stay with `Scene3d` and w
 1. **Depth prepass** (opaque and alpha-tested): early-z for the expensive shading pass. Today it
    runs in views that point or spot lights reach, or by a setting in all or none, and writes depth
    alone (DECISIONS #89, #90). When a feature asks for `SceneNormals`, a second target gets the
-   normals of the meshes (SSAO #40, later SSR and contact shadows; DECISIONS #174). It will also write motion
-   vectors into `SceneMotion` when TAA is on (#49). Object ids stay in the opaque pass (#89). With
+   normals of the meshes (SSAO #40, later SSR and contact shadows; DECISIONS #174). The motion
+   of `SceneMotion` is made after the scene (#184). Object ids stay in the opaque pass (#89), but for views smoothed over time (#186). With
    MSAA there is a prepass with one sample for whoever reads it before the light (#133), so normals and
    depth need no resolve; ids are from sample 0 (DECISIONS #36).
 2. **Cluster build** (CPU, DECISIONS #87): the view frustum is split into froxels (16 × 9 × 24 by
@@ -725,15 +725,19 @@ them into textures with one before anything else sees them:
 
 ### Anti-aliasing and temporal upscaling (M5, DECISIONS #49)
 
-- **One mode per 3D view**: off, FXAA, MSAA 4× (§6.3) or TAA; MSAA and TAA never combine. Presets
-  choose TAA from `Medium` up. 2D views and overlays never use TAA.
-- **TAA**: projection jitter from a Halton sequence indexed by the frame index; reprojection by
-  `SceneMotion` with neighbourhood clamping; a **reactive mask** written by transparent passes and
-  particles lowers the history weight where motion vectors cannot describe the change; a teleport
-  flag on an object and a cut flag on a view reset history. Textures sample with a negative LOD
-  bias by the scale (`textureSampleBias` with a view uniform: WebGPU samplers have no LOD bias).
-- **TAAU**: with an internal resolution below the output, TAA resolves directly to the output and
+Built in M5d (DECISIONS #184 to #187) as the feature `Smooth` of the post crate.
+
+- **One mode per 3D view**: off, `Fxaa`, MSAA 4× (§6.3) or `Temporal`; the last two never combine. Off is the default;
+  presets that choose come with M5g. 2D views and overlays never use `Temporal`.
+- **Motion** (`SceneMotion`): after the scene, one pass has the motion of the camera from the depth, what moved is drawn over
+  it with its place and joints of the frame before, and what is transparent says how much it covers (the reactive mask). Only
+  in views that need it. Particles (M6) write that cover too.
+- **Temporal**: projection jitter from a Halton sequence indexed by the frame index; reprojection by
+  `SceneMotion` with clamping to the mean and deviation around; a cut, another size and a lost device begin anew. Textures sample with
+  a negative LOD bias by the scale (`View::texture_bias`: WebGPU samplers have no LOD bias).
+- **With an internal resolution below the output** the same pass writes the size of the output and
   replaces the spatial upscaler — about 67 % scale shades about half the pixels with little loss.
+- **Object ids** are drawn apart at the size of the view, without jitter, while someone wants them.
 
 ### Resolution scaling (M3, DECISIONS #32)
 
@@ -1008,7 +1012,9 @@ live session ── FrameRecorder ──► capture (versioned: inputs + recorde
   bindings using a non-indexed draw. Each corner receives a distinct barycentric basis
   vector, with perspective interpolation and derivative smoothing across clipped triangles.
   ID and depth writes stay in the original opaque pass. Debug shapes and outlines follow.
-- **Screenshots**: `capture(view)` → an asynchronous readback of the output or the HDR scene.
+- **Screenshots** of the finished picture of a window or an offscreen surface, with UI: `Renderer::screenshot` and
+  `poll_screenshot`, some frames later and without a stall. For the one frame a window is drawn into a texture (DECISIONS #189).
+- **Captures**: `capture(view)` → an asynchronous readback of the HDR scene.
   E4 selects the HDR scene. A graph transfer marks the final scene texture as a copy
   source. After submission the renderer starts an RHI readback and retains one pending
   handle until polled. It never uses the blocking surface reader on this path.

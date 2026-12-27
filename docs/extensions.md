@@ -57,7 +57,10 @@ the passes are declared in stages. Every feature is called for a stage before th
 | `Depth` | `Scene3d`, scene geometry | `SceneDepth`, if the view has a prepass |
 | `Lighting` | your light | what `LightingInput::set` was given |
 | `Opaque` | `Scene3d`, scene geometry | `SceneColor`, `SceneDepth`, `SceneObjectIds` if the view has ids |
-| `Upscale` | `Upscale` of the post crate, or yours | `SceneColor` in the size of the view; only in views with another [resolution](#quality-samples-and-resolution) |
+| `Transparent` | `Scene3d` | what lets light through, in `SceneColor` |
+| `AfterScene` | `Scene3d`, `Smooth`, yours | `SceneMotion`, if somebody needs it; `SceneColor` with smooth edges by `Fxaa` |
+| `Upscale` | `Smooth`, `Upscale` of the post crate, or yours | `SceneColor` in the size of the view; only in views with another [resolution](#quality-samples-and-resolution), and in those that are smoothed over time |
+| `ObjectIds` | `Scene3d`, scene geometry | `SceneObjectIds`, only in views that are smoothed over time and only while somebody wants ids |
 | `build` | outlines, debug lines, post, your effects | `Output` |
 
 List `Scene3d` first and your features after it.
@@ -162,6 +165,14 @@ to `shaders.toml`, each with and without `FADE` and `INPUTS`, as `samples/toon_m
 **Smooth edges for scene geometry.** Say `const MULTISAMPLED: bool = true`, and make a second set of pipelines whose `MultisampleState` has a count of 4; `pass.samples()` says
 which one a pass needs. The depth pass comes with both. End the color with `sample_color`: `surface_color` and `display_color` do that already,
 a color of your own does not. A feature that draws in `BuildStage::Opaque` itself does the same with `RenderFeature::multisampled` and `ViewDesc::samples`.
+
+**Views that are smoothed over time** (`AntiAliasing::Temporal`, `ViewDesc::is_temporal`). In the stages of the scene `pragma.view` has all matrices moved by a part of a pixel (`ViewDesc::jitter`), so a pass there has nothing to do. After
+`Upscale` nothing is moved: a pass in `build` that tests `SceneDepth` against lines of its own sees depth that shakes by less than a pixel of the scene. Three things are for you:
+
+- *Something of yours that moves* gets the motion of the camera alone and leaves a short trail. Draw it once more in `AfterScene` into the slot `SceneMotion`, with the depth test at equal: how far each point came since the last frame, as parts of the picture. `PrepareContext::last_view` is the view of the
+  frame before, and `last_frame_pose` a spatial frame's place then, once you asked with `keep_frame_poses`.
+- *Object ids*: there is no target for them in `Opaque`. Scene geometry is drawn once more for them by itself. A feature that draws in `Opaque` without it draws them in `ObjectIds`, where nothing is moved and everything has the size of the view.
+- *A smoothing of your own*: answer `RenderFeature::smooths` and write `SceneColor` in the stage. `cx.ask::<SceneMotion>(view)` gives you the motion in any view with one sample that has a frame before it.
 
 **A part of the targets.** With `RenderResolution::Dynamic` a frame uses the upper left part of its textures. The renderer sets the viewport of each raster pass in `Depth`, `Lighting` and
 `Opaque` to that part; a pass that draws no picture of the view, as a table or a shadow map, says `RasterPass::full_size`. `view.viewport` is the used part in pixels and

@@ -21,7 +21,7 @@ ShaderPackage::new(
             &[],
             &[
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
-                ("pragma::fxaa", 0xdf64_3ed0_18b9_5a41),
+                ("pragma::fxaa", 0x4824_7d63_c702_79ed),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
             include_bytes!("compiled/pragma.fxaa.spv"),

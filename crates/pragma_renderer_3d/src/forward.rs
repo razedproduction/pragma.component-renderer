@@ -2762,7 +2762,7 @@ fn show_values(
 /// Draws the depth of what the opaque pass draws, from the same list and batches.
 ///
 /// What the picture needs before it is lit is drawn here as well: the normals (#174) are a color target of
-/// this pass, and motion (#49) will be one, with fragment entries that write them. Occlusion
+/// this pass, with fragment entries that write them. The motion is made after the scene (#184). Occlusion
 /// culling on the GPU builds its pyramid from this depth, and draws what it then finds in a second
 /// pass of this kind.
 fn depth_prepass(
