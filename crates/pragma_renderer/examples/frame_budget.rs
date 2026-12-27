@@ -77,6 +77,7 @@
 //! `--air none|still|moving` puts the sky of an atmosphere over the scenes by day, with its haze and the color of
 //! its sun; in `relief` the sun can move in every frame. The scenes at night have none.
 //! `--develop exposure,bloom,local` turns on what `Develop` does, one or more of them, for every view.
+//! `--passes` prints what every pass takes of the GPU too.
 //! `--no-lights` leaves the lamps at night dark: what the lights cost is the difference.
 //! `--tonemap reinhard|aces|agx` puts a tone curve on every view and `--fog` a fog with a visibility of
 //! 2 km into every scene; without them the views have neither.
@@ -172,6 +173,8 @@ struct Setup {
     /// Whether there is an atmosphere, and whether the sun moves.
     air: (bool, bool),
     develop: Developed,
+    /// Whether the time of each pass is printed.
+    passes: bool,
     /// Of the picture, in pixels.
     size: (u32, u32),
     /// Of every view.
@@ -274,6 +277,7 @@ impl Setup {
             });
         }
         let (mut budget, mut renderer) = Budget::start(name, &self.adapter, settings, features)?;
+        budget.each_pass = self.passes;
         budget.mode = mode;
         let mut commands = renderer.commands();
         let surroundings = match self.around {
@@ -659,6 +663,7 @@ fn run() -> Res<()> {
     let mut shadows = (false, false);
     let (mut around, mut occlusion) = (Around::Nothing, AmbientOcclusionQuality::Off);
     let (mut air, mut develop) = ((false, false), Developed::default());
+    let mut passes = false;
     let (mut tonemapping, mut fog) = (Tonemapping::None, None);
     let (mut maps, mut tangents) = (relief::Maps::All, false);
     let (mut tier, mut samples) = (PbrTier::Medium, AntiAliasing::Off);
@@ -674,6 +679,7 @@ fn run() -> Res<()> {
             "--workers" => workers = args.next().ok_or("--workers needs a number")?.parse()?,
             "--out" => out = Some(PathBuf::from(args.next().ok_or("--out needs a directory")?)),
             "--no-lights" => lights = false,
+            "--passes" => passes = true,
             "--shadows" => {
                 shadows = match args.next().as_deref() {
                     Some("none") => (false, false),
@@ -796,6 +802,7 @@ fn run() -> Res<()> {
         occlusion,
         air,
         develop,
+        passes,
         size,
         tonemapping,
         fog,

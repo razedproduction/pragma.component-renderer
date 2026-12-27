@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{
     BindingBudget, DeviceRequirements, FrameInput, FrameReport, ProfileSink, RenderFeature,
-    RenderSettings, Renderer, RendererDescriptor,
+    RenderSettings, Renderer, RendererDescriptor, ReplayEvent,
 };
 use pragma_renderer::d3::{QualityMode, QualityStates};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::ThreadPool;
@@ -125,6 +125,10 @@ pub struct Budget {
     record: Series,
     queue: Series,
     gpu: Series,
+    /// What the passes take, by their place in the frame; printed if `each_pass`.
+    passes: Vec<Series>,
+    names: Vec<String>,
+    pub each_pass: bool,
     interval: Series,
     last: Option<Instant>,
     counters: Option<pragma_renderer::core::FrameCounters>,
@@ -166,6 +170,9 @@ impl Budget {
             record: Series::default(),
             queue: Series::default(),
             gpu: Series::default(),
+            passes: Vec::new(),
+            names: Vec::new(),
+            each_pass: false,
             interval: Series::default(),
             last: None,
             counters: None,
@@ -194,6 +201,20 @@ impl Budget {
         let start = Instant::now();
         let report = renderer.render(pool, input)?;
         let end = Instant::now();
+        // A recording knows the passes in their order.
+        if self.each_pass && self.frames == 1 {
+            renderer.start_recording();
+        } else if self.each_pass && self.frames == 2 {
+            let recording = renderer.finish_recording();
+            let frame = recording.as_ref().and_then(|r| r.frames().last());
+            self.names = frame.map_or_else(Vec::new, |frame| {
+                let passes = frame.events.iter().filter_map(|event| match event {
+                    ReplayEvent::Pass(name) => Some(name.clone()),
+                    _ => None,
+                });
+                passes.collect()
+            });
+        }
         // The first frames say what the mode has to have; then they wait for it.
         if self.frames + 8 == WARMUP && self.mode != QualityMode::default() {
             self.settle(renderer, pool, input)?;
@@ -268,9 +289,26 @@ impl Budget {
             });
             if complete && self.times.untimed_passes() == 0 {
                 self.gpu.push(sum);
+                if self.each_pass {
+                    self.collect_passes();
+                }
             }
         }
         Ok(())
+    }
+
+    fn collect_passes(&mut self) {
+        let passes = self.times.passes();
+        if passes.len() != self.passes.len() {
+            // Another frame than the last one.
+            self.passes.clear();
+            self.passes.resize_with(passes.len(), Series::default);
+        }
+        for (series, pass) in self.passes.iter_mut().zip(passes) {
+            if let PassTime::Measured(time) = pass.time {
+                series.push(time);
+            }
+        }
     }
 
     /// Prints the lines to compare. The GPU time is the sum of the passes: copies between them
@@ -335,6 +373,10 @@ impl Budget {
         self.record.line(name, "    of it record");
         self.queue.line(name, "    of it queue");
         self.gpu.line(name, "GPU passes");
+        for (at, series) in self.passes.iter_mut().enumerate() {
+            let pass = self.names.get(at).map_or("?", String::as_str);
+            series.line(name, &format!("  {pass}"));
+        }
         self.interval.line(name, "frame to frame");
     }
 }
