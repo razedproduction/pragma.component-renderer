@@ -1867,6 +1867,15 @@ fn develop_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) ->
             false,
             Tonemapping::AgX,
         ),
+        // For the question how bright a day should be.
+        (
+            "develop_day_brighter",
+            Some(50.0),
+            auto,
+            false,
+            false,
+            Tonemapping::AgX,
+        ),
         (
             "develop_evening",
             Some(4.0),
@@ -1920,6 +1929,11 @@ fn develop_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) ->
             }
             let _ = c.spawn_camera(Camera {
                 exposure,
+                exposure_compensation: if name.ends_with("brighter") {
+                    0.75
+                } else {
+                    0.0
+                },
                 tonemapping,
                 ..famous_camera(target)
             });

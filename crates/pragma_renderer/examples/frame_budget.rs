@@ -85,6 +85,8 @@
 //! Quality: `--tier low|medium`, `--samples 1|4` and `--scale 0.5` to `1` of every view; the frames before
 //! the measurement wait for the pipelines of that mode. `--upscaler filter|edges|sharp` says how a smaller scene gets
 //! to full size: by the renderer's own filter, by `Upscale`, or by that with its sharpening, as without the option.
+//! `--smooth fxaa|temporal` smooths the edges in one picture or over time; over time it also brings a smaller scene
+//! to full size.
 //!
 //! `--scene NAME` measures only that one, `--scene pipelines` only the pipelines. `--workers N` sets
 //! the threads of the pool. `--no-culling` draws everything in every view, `--every-size` what is
@@ -142,7 +144,7 @@ use pragma_renderer::d3::{
     PbrTier, QualityMode, Scene3d, Scene3dCommands, Surroundings, SurroundingsImage,
 };
 use pragma_renderer::post::{
-    BloomSettings, Develop, LocalExposureSettings, Upscale, UpscaleSettings,
+    BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale, UpscaleSettings,
 };
 use pragma_renderer::pragma_math::{DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::Adapter;
@@ -250,6 +252,9 @@ impl Setup {
             if let Some(sharpness) = self.upscaler {
                 features.push(Box::new(Upscale::new()));
                 settings.set(UpscaleSettings { sharpness });
+            }
+            if self.samples.samples() == 1 && self.samples != AntiAliasing::Off {
+                features.push(Box::new(Smooth::new()));
             }
             settings.set(PbrSettings {
                 tier: self.tier,
@@ -747,6 +752,13 @@ fn run() -> Res<()> {
                     Some("1") => AntiAliasing::Off,
                     Some("4") => AntiAliasing::Msaa4,
                     _ => return Err("--samples needs 1 or 4".into()),
+                };
+            }
+            "--smooth" => {
+                samples = match args.next().as_deref() {
+                    Some("fxaa") => AntiAliasing::Fxaa,
+                    Some("temporal") => AntiAliasing::Temporal,
+                    _ => return Err("--smooth needs fxaa or temporal".into()),
                 };
             }
             "--scale" => {
