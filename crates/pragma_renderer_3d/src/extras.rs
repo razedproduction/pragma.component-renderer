@@ -560,6 +560,13 @@ impl Extras {
                     Extra::Blended { shadows, unlit } => !(shadows && unlit),
                     _ => true,
                 };
+                // The pipelines have to fit the device.
+                let there = match extra.lighting() {
+                    Lighting::Plain => true,
+                    Lighting::Inputs => pipelines.scene.scene_with_inputs.is_some(),
+                    Lighting::Shadows => pipelines.scene.scene_with_shadows.is_some(),
+                    Lighting::Surroundings => pipelines.scene.scene_with_surroundings.is_some(),
+                };
                 // A picture is drawn as something with holes.
                 let holes = matches!(
                     extra,
@@ -569,7 +576,7 @@ impl Extras {
                             cut: NormalsCut::Mask
                         }
                 );
-                if !wanted || from == PICTURES && !holes {
+                if !(wanted && there) || from == PICTURES && !holes {
                     continue;
                 }
                 let of = ExtraOf {
