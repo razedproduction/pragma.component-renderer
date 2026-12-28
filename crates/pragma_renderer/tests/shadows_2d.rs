@@ -19,8 +19,8 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
 use pragma_renderer::core::{
-    ImageData, ImageFormat, LinearRgba, RenderFeature, RenderLayers, RenderSettings, RenderWarning,
-    ShadowCounts, SpatialFrame,
+    ImageData, ImageFormat, LinearRgba, QualityLevel, RenderFeature, RenderLayers, RenderSettings,
+    RenderWarning, ShadowCounts, SpatialFrame,
 };
 use pragma_renderer::d2::{
     Camera2d, CameraSize, DirectionalLight2d, Drawable, GlobalLight2d, Layer, LayerDesc,
@@ -130,9 +130,14 @@ fn a_shadow_is_where_the_lamp_is_hidden() {
     let (low, high) = (Vec2::new(-8.0, 4.0), Vec2::new(8.0, 8.0));
     for adapter in adapters() {
         // The mask at the size of the view, and at a half: there edges are as wide as two of its texels.
-        for (kind, mask_pixels, blur) in
-            [(0, 1, 0.4), (1, 1, 0.4), (2, 1, 0.4), (3, 1, 0.4), (0, 2, 1.6), (1, 2, 1.6)]
-        {
+        for (kind, mask_pixels, blur) in [
+            (0, 1, 0.4),
+            (1, 1, 0.4),
+            (2, 1, 0.4),
+            (3, 1, 0.4),
+            (0, 2, 1.6),
+            (1, 2, 1.6),
+        ] {
             let mut stage = Stage::flat(&adapter);
             let mut settings = RenderSettings::default();
             settings.set(Shadow2dSettings {
@@ -419,10 +424,12 @@ fn only_what_changed_is_made_again() {
             });
             (view, [ids[0], ids[1], plain], map, far, walls, frames)
         });
-        assert_eq!(counts(&mut stage).drawn, 1);
+        let counted = counts(&mut stage);
+        assert_eq!((counted.drawn, counted.masks), (1, 1));
         let quiet = |stage: &mut Stage, what: &str| {
             let counted = counts(stage);
-            assert_eq!((counted.drawn, counted.views), (0, 1), "{what}");
+            let made = (counted.drawn, counted.masks, counted.views);
+            assert_eq!(made, (0, 0, 1), "{what}");
         };
         let changed = |stage: &mut Stage, what: &str| {
             assert_eq!(counts(stage).drawn, 1, "{what}");
@@ -434,7 +441,10 @@ fn only_what_changed_is_made_again() {
         // The view may go a little before it needs another part of the world.
         let near = camera(&stage, 3.0);
         stage.apply(|c| c.update_camera_2d(view, near));
-        quiet(&mut stage, "the camera moves");
+        // Only where the shadows are in the view is another.
+        let counted = counts(&mut stage);
+        assert_eq!((counted.drawn, counted.masks), (0, 1));
+        quiet(&mut stage, "the camera moved");
         stage.apply(|c| c.set_sprite_transform(ids[2], SpriteTransform::at(2.0, 2.0)));
         quiet(&mut stage, "another sprite moves");
         stage.apply(|c| c.set_sprite_transform(far, SpriteTransform::at(5001.0, 2.0)));
@@ -445,7 +455,9 @@ fn only_what_changed_is_made_again() {
         stage.apply(|c| c.update_spatial_frame(frames[1], pose(7001.0)));
         quiet(&mut stage, "a frame far away moves");
         stage.apply(|c| c.spawn_light_2d(Light2d::Point(lamp(5.0, 0.0, soft(1.0)))));
-        quiet(&mut stage, "a lamp comes");
+        let counted = counts(&mut stage);
+        assert_eq!((counted.drawn, counted.masks, counted.lights), (0, 1, 2));
+        quiet(&mut stage, "a lamp came");
 
         stage.apply(|c| c.set_sprite_transform(ids[0], SpriteTransform::at(-8.0, 5.0)));
         changed(&mut stage, "a sprite moves");
@@ -741,14 +753,47 @@ fn the_default_is_fine_enough() {
         let pixels = [4, 3, 2].map(|pixels| (pixels, off(&of(1024, pixels).unwrap())));
         let default = Shadow2dSettings::default();
         println!("rays, pixels of a texel, and how far off, in bytes: {rays:?} {pixels:?}");
-        assert_eq!((default.rays, default.mask_pixels), (rays[2].0, pixels[2].0));
+        assert_eq!(
+            (default.rays, default.mask_pixels),
+            (rays[2].0, pixels[2].0)
+        );
         assert!(rays[2].1 < 5.0, "{rays:?}");
         assert!(rays.is_sorted_by(|a, b| a.1 > b.1), "{rays:?}");
         assert!(pixels.is_sorted_by(|a, b| a.1 > b.1), "{pixels:?}");
     }
 }
 
-/// A view whose picture of distances would be larger than the device allows has light without shadows and says so, and a
+/// Each level of quality is another one for 2D: how many lamps have shadows, and how fine they are.
+#[test]
+fn levels_of_quality_change_the_shadows() {
+    for adapter in adapters() {
+        let mut stage = Stage::flat(&adapter);
+        plane(&mut stage);
+        stage.apply(|c| {
+            for i in 0..40 {
+                let at = f32::from(i as u8) - 20.0;
+                c.spawn_light_2d(Light2d::Point(lamp(at, 24.0, soft(1.0))));
+            }
+            c.spawn_occluder_2d(wall(Vec2::new(8.0, 4.0), 0.0, 6.0));
+        });
+        let mut pictures = Vec::new();
+        // What stops light is as fine with `High` as with `Medium`.
+        let expected = [(4, 1), (8, 1), (16, 0), (32, 1)];
+        for (level, (lights, drawn)) in QualityLevel::ALL.into_iter().zip(expected) {
+            let settings = stage.renderer.quality_settings(level);
+            stage.renderer.apply_settings(settings).unwrap();
+            let counted = counts(&mut stage);
+            let made = (counted.lights, counted.masks, counted.drawn);
+            assert_eq!(made, (lights, lights, drawn), "{level:?}");
+            pictures.extend(stage.picture().map(|picture| picture.0));
+        }
+        for (i, picture) in pictures.iter().enumerate() {
+            assert!(!pictures[..i].contains(picture), "{i}");
+        }
+    }
+}
+
+/// A view whose picture of what stops light would be larger than the device allows has light without shadows and says so, and a
 /// global light has none.
 #[test]
 fn global_light_has_no_shadow_and_layers_count() {

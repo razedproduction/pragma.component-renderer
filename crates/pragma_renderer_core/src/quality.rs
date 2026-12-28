@@ -68,24 +68,25 @@ impl QualityLevel {
     }
 }
 
-/// How the edges of a [`QualityLevel`] are smoothed: `High` and `Ultra` do it over time.
+/// How the edges of a [`QualityLevel`] are smoothed: over time, but for `Low`.
 impl From<QualityLevel> for crate::AntiAliasing {
     fn from(level: QualityLevel) -> Self {
         match level {
             // Four samples take memory, and `Temporal` 5 ms on a GTX 650 at 1920 by 1080.
-            QualityLevel::Low | QualityLevel::Medium => Self::Off,
-            QualityLevel::High | QualityLevel::Ultra => Self::Temporal,
+            QualityLevel::Low => Self::Off,
+            QualityLevel::Medium | QualityLevel::High | QualityLevel::Ultra => Self::Temporal,
         }
     }
 }
 
-/// The pixels that a [`QualityLevel`] shades: 56, 72 and twice 100 of a hundred.
+/// The pixels that a [`QualityLevel`] shades: 56, 44 and twice 100 of a hundred. Those of `Medium` cost more, and what is
+/// smoothed over time makes all of them out of several frames.
 impl From<QualityLevel> for crate::RenderResolution {
     fn from(level: QualityLevel) -> Self {
         match level {
             QualityLevel::Low => Self::Scale(0.75),
-            // With all of them it would take twice the time of `Low` (DECISIONS.md #207).
-            QualityLevel::Medium => Self::Scale(0.85),
+            // With all of them it would take twice the time of `Low` (DECISIONS.md #207, #210).
+            QualityLevel::Medium => Self::Scale(2.0 / 3.0),
             QualityLevel::High | QualityLevel::Ultra => Self::Native,
         }
     }

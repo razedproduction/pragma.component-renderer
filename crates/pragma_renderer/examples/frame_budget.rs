@@ -69,7 +69,8 @@
 //! - `shapes1k`, `shapes10k`: as many shapes of every form with a border.
 //! - `walls8`: ground and walls of tiles and 200 sprites in the light of 8 lamps that each reach a third of the
 //!   picture; `walls8shade`: the walls and sprites throw shadows; `walls8walk`, `walls8shadewalk`: the sprites walk, so
-//!   that the picture of distances is made in every frame; `walls32`, `walls32shade`: 32 lamps, 8 of them with shadows.
+//!   that what stops light and the shadows of all lamps are made in every frame; `walls8pan`, `walls8shadepan`: the
+//!   camera moves instead; `walls32`, `walls32shade`: 32 lamps, 8 of them with shadows.
 //! - `moonlight`, only when it is asked for: teapots under half a picture of night, three times: the air alone
 //!   (`moonlight_off`), with stars, a Milky Way and a full moon (`moonlight_still`), and with all of them moving
 //!   (`moonlight_moving`).
@@ -105,8 +106,11 @@
 //! `--smooth temporal` smooths the edges over time, and also brings a smaller scene
 //! to full size.
 //!
+//! `--shade-field 128` to `2048`, `--shade-rays 256` to `4096` and `--shade-mask 1` to `8` change what the shadows of 2D
+//! lamps are made of: `field_size`, `rays` and `mask_pixels` of `Shadow2dSettings`.
+//!
 //! `--quality low|medium|high|ultra` is a level of the library: tier, samples, scale, maps for
-//! shadows, ambient occlusion and mirrors. Options after it change single ones. What it takes of the GPU's memory is
+//! shadows, ambient occlusion and mirrors; of the scenes of sprites it changes the shadows of lamps. Options after it change single ones. What it takes of the GPU's memory is
 //! in the line `GPU memory`.
 //!
 //! `--scene NAME` measures only that one, `--scene pipelines` only the pipelines. `--workers N` sets
@@ -227,10 +231,19 @@ struct Setup {
     resolution: RenderResolution,
     /// Sizes of maps, if not the default ones.
     quality: Option<QualityLevel>,
+    shade: Shade,
     /// How much `Upscale` sharpens; without it the renderer filters.
     upscaler: Option<f32>,
     /// Makes the pipelines of modes other than the default one.
     executor: Executor,
+}
+
+/// Of the options for the shadows of 2D lamps.
+#[derive(Default)]
+struct Shade {
+    field: Option<u32>,
+    rays: Option<u32>,
+    pixels: Option<u32>,
 }
 
 /// Of `--around`.
@@ -713,7 +726,7 @@ fn run() -> Res<()> {
     let (mut maps, mut tangents) = (relief::Maps::All, false);
     let (mut tier, mut samples) = (PbrTier::Medium, AntiAliasing::Off);
     let mut resolution = RenderResolution::Native;
-    let mut quality = None;
+    let (mut quality, mut shade) = (None, Shade::default());
     let mut upscaler = Some(UpscaleSettings::default().sharpness);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -787,6 +800,15 @@ fn run() -> Res<()> {
                 (tier, samples) = (one.into(), one.into());
                 (resolution, occlusion) = (one.into(), one.into());
                 quality = Some(one);
+            }
+            "--shade-field" | "--shade-rays" | "--shade-mask" => {
+                let value = args.next().ok_or("the options for shades need a number")?;
+                let value = Some(value.parse()?);
+                match arg.as_str() {
+                    "--shade-field" => shade.field = value,
+                    "--shade-rays" => shade.rays = value,
+                    _ => shade.pixels = value,
+                }
             }
             "--tier" => {
                 tier = match args.next().as_deref() {
@@ -888,6 +910,7 @@ fn run() -> Res<()> {
         samples,
         resolution,
         quality,
+        shade,
         upscaler,
         executor: Executor::new(&background, AsyncConfig::default())?,
     };

@@ -8,7 +8,9 @@ use std::time::Instant;
 use pragma_renderer::core::{
     FrameInput, RenderFeature, RenderTarget, Renderer, RendererDescriptor, SceneCommands,
 };
-use pragma_renderer::d2::{Scene2d, Scene2dCommands, Tile, TileRegion, UiRenderer};
+use pragma_renderer::d2::{
+    Scene2d, Scene2dCommands, Shadow2dSettings, Tile, TileRegion, UiRenderer,
+};
 use pragma_renderer::d3::Scene3d;
 use pragma_renderer::post::Upscale;
 use pragma_renderer::pragma_math::DVec2;
@@ -152,46 +154,82 @@ pub struct Yard {
     pub name: &'static str,
     lamps: u32,
     shadows: bool,
-    /// The figures walk: what stops light is another in every frame.
-    walks: bool,
+    moves: Moves,
 }
 
-const fn yard(name: &'static str, lamps: u32, shadows: bool, walks: bool) -> Yard {
+#[derive(Clone, Copy, PartialEq)]
+enum Moves {
+    Nothing,
+    /// What stops light is another in every frame.
+    Figures,
+    /// What stops light and the lamps stay; where they are in the view is another in every frame.
+    Camera,
+}
+
+const fn yard(name: &'static str, lamps: u32, shadows: bool, moves: Moves) -> Yard {
     Yard {
         name,
         lamps,
         shadows,
-        walks,
+        moves,
     }
 }
 
-pub const YARDS: [Yard; 6] = [
-    yard("walls8", 8, false, false),
-    yard("walls8shade", 8, true, false),
-    yard("walls8walk", 8, false, true),
-    yard("walls8shadewalk", 8, true, true),
-    yard("walls32", 32, false, false),
-    // Eight of them have shadows.
-    yard("walls32shade", 32, true, false),
+pub const YARDS: [Yard; 8] = [
+    yard("walls8", 8, false, Moves::Nothing),
+    yard("walls8shade", 8, true, Moves::Nothing),
+    yard("walls8walk", 8, false, Moves::Figures),
+    yard("walls8shadewalk", 8, true, Moves::Figures),
+    yard("walls8pan", 8, false, Moves::Camera),
+    yard("walls8shadepan", 8, true, Moves::Camera),
+    yard("walls32", 32, false, Moves::Nothing),
+    // As many of them have shadows as the quality lets: eight without `--quality`.
+    yard("walls32shade", 32, true, Moves::Nothing),
 ];
+
+/// A program with sprites alone, in the quality of `--quality`, and how many lights may have shadows.
+fn start_flat(setup: &Setup, name: &'static str) -> Res<(Budget, Renderer, u32)> {
+    let scene = Scene2d::new()?;
+    let mut settings = setup.settings.settings();
+    if let Some(quality) = setup.quality {
+        scene.quality(quality, setup.adapter.limits(), &mut settings);
+    }
+    let shade = &setup.shade;
+    let mut shadows = settings
+        .get::<Shadow2dSettings>()
+        .copied()
+        .unwrap_or_default();
+    shadows.field_size = shade.field.unwrap_or(shadows.field_size);
+    shadows.rays = shade.rays.unwrap_or(shadows.rays);
+    shadows.mask_pixels = shade.pixels.unwrap_or(shadows.mask_pixels);
+    settings.set(shadows);
+    let (mut budget, renderer) =
+        Budget::start(name, &setup.adapter, settings, vec![Box::new(scene)])?;
+    budget.each_pass = setup.passes;
+    Ok((budget, renderer, shadows.max_lights))
+}
 
 impl Yard {
     pub fn measure(&self, setup: &Setup) -> Res<()> {
-        let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene2d::new()?)];
-        let settings = setup.settings.settings();
-        let (mut budget, mut renderer) =
-            Budget::start(self.name, &setup.adapter, settings, features)?;
+        let (mut budget, mut renderer, most) = start_flat(setup, self.name)?;
         let surface = renderer.add_offscreen_surface(&setup.surface())?;
         let target = RenderTarget::Surface(surface);
         let mut commands = renderer.commands();
         let figures = setup.objects.unwrap_or(200);
-        let ids = lit::yard(&mut commands, target, (self.lamps, figures), self.shadows)?;
+        let (view, camera, ids) =
+            lit::yard(&mut commands, target, (self.lamps, figures), self.shadows)?;
         renderer.apply(commands)?;
         let pool = setup.pool()?;
         let mut input = FrameInput::fixed(0, 1.0 / 60.0);
         for frame in 0..Budget::total(&setup.adapter) {
             let mut commands: SceneCommands = renderer.commands();
-            if self.walks {
+            if self.moves == Moves::Camera {
+                let t = frame as f64 * 0.02;
+                let mut camera = camera;
+                camera.position = DVec2::new(t.sin(), t.cos()) * 8.0;
+                commands.update_camera_2d(view, camera);
+            }
+            if self.moves == Moves::Figures {
                 for (i, (id, place)) in ids.iter().enumerate() {
                     let mut place = *place;
                     let t = frame as f64 * 0.05 + i as f64;
@@ -205,8 +243,20 @@ impl Yard {
                 return Err(format!("{:?} {:?}", report.outcome, report.warnings).into());
             }
             let shadows = report.counters.shadows;
-            let right = (shadows.lights > 0) == self.shadows
-                && (shadows.drawn > 0) == (self.shadows && (self.walks || frame == 0));
+            let lights = if self.shadows {
+                self.lamps.min(most)
+            } else {
+                0
+            };
+            let drawn = match self.moves {
+                Moves::Nothing => shadows.drawn == u32::from(self.shadows && frame == 0),
+                Moves::Figures => shadows.drawn == u32::from(self.shadows),
+                // A new one when the view gets to the edge of the picture.
+                Moves::Camera => shadows.drawn <= u32::from(self.shadows),
+            };
+            let still = self.moves == Moves::Nothing && frame > 0;
+            let masks = if still { 0 } else { lights };
+            let right = shadows.lights == lights && shadows.masks == masks && drawn;
             if !right {
                 return Err(format!("{shadows:?} in frame {frame}").into());
             }
@@ -220,10 +270,7 @@ impl Yard {
 
 impl Mix {
     pub fn measure(&self, setup: &Setup) -> Res<()> {
-        let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene2d::new()?)];
-        let settings = setup.settings.settings();
-        let (mut budget, mut renderer) =
-            Budget::start(self.name, &setup.adapter, settings, features)?;
+        let (mut budget, mut renderer, _) = start_flat(setup, self.name)?;
         let surface = renderer.add_offscreen_surface(&setup.surface())?;
         let target = RenderTarget::Surface(surface);
         let mut commands = renderer.commands();
@@ -286,10 +333,7 @@ impl Mix {
 
 impl Flat {
     pub fn measure(&self, setup: &Setup) -> Res<()> {
-        let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene2d::new()?)];
-        let settings = setup.settings.settings();
-        let (mut budget, mut renderer) =
-            Budget::start(self.name, &setup.adapter, settings, features)?;
+        let (mut budget, mut renderer, _) = start_flat(setup, self.name)?;
         let surface = renderer.add_offscreen_surface(&setup.surface())?;
         let target = RenderTarget::Surface(surface);
         let mut commands = renderer.commands();

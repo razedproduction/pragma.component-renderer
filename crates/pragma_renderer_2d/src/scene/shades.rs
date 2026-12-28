@@ -10,8 +10,8 @@ use pragma_renderer_core::pragma_rhi::{
 };
 use pragma_renderer_core::{
     ByteWriter, ColorLoad, DrawState, FrameVolume, GraphBinding, GraphTexture, IdTable,
-    ImportedTexture, LinearRgba, OffscreenView, PrepareContext, RenderError,
-    RenderGraphBuilder, RenderLayers, RingUse, SpatialFrameId, TextureDesc, ViewDesc, ViewIndex,
+    ImportedTexture, LinearRgba, OffscreenView, PrepareContext, RenderError, RenderGraphBuilder,
+    RenderLayers, RingUse, SpatialFrameId, TextureDesc, ViewDesc, ViewIndex,
 };
 
 use super::kinds::Family;

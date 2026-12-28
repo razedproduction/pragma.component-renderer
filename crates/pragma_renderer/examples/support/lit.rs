@@ -8,10 +8,10 @@ use pragma_renderer::core::{
     TextureId,
 };
 use pragma_renderer::d2::{
-    Camera2d, CameraSize, DirectionalLight2d, GlobalLight2d, Layer, LayerDesc, LayerSpace, Light2d,
-    Occluder2d, PixelFit, PixelPerfect, PointLight2d, Polygon2d, Scene2dCommands, Shadow2d, Shape,
-    ShapeBorder, ShapeForm, SpotLight2d, Sprite, SpriteBlend, SpriteFilter, SpriteId, SpriteOrder,
-    SpriteTransform, TileMap,
+    Camera2d, Camera2dId, CameraSize, DirectionalLight2d, GlobalLight2d, Layer, LayerDesc,
+    LayerSpace, Light2d, Occluder2d, PixelFit, PixelPerfect, PointLight2d, Polygon2d,
+    Scene2dCommands, Shadow2d, Shape, ShapeBorder, ShapeForm, SpotLight2d, Sprite, SpriteBlend,
+    SpriteFilter, SpriteId, SpriteOrder, SpriteTransform, TileMap,
 };
 use pragma_renderer::pragma_math::{DQuat, DVec2, DVec3, Vec2, Vec3};
 
@@ -432,8 +432,9 @@ pub fn yard(
     target: RenderTarget,
     (count, figures): (u32, u32),
     shadows: bool,
-) -> Res<Vec<(SpriteId, SpriteTransform)>> {
-    let _ = c.spawn_camera_2d(view(target, 54.0));
+) -> Res<(Camera2dId, Camera2d, Vec<(SpriteId, SpriteTransform)>)> {
+    let camera = view(target, 54.0);
+    let id = c.spawn_camera_2d(camera);
     let sheet = c.add_texture(kinds::tiles()?);
     let normals = Some(c.add_texture(tile_relief()?));
     let maps = [(-1, kinds::ground(128, 80)?), (0, kinds::walls(128, 80)?)];
@@ -471,7 +472,7 @@ pub fn yard(
             ..lamp(place(41) * 90.0, place(29) * 48.0, color, 1.0, 18.0)
         }));
     }
-    Ok(all)
+    Ok((id, camera, all))
 }
 
 /// Relief for all sprites of [`sprites::crowd`].
