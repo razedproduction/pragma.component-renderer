@@ -4899,6 +4899,7 @@ materials 1 ms more. For the sky that moves (`moonlight`) 0.5 ms, as in M5d2. No
 - 1 and 4 workers, a lost device and a replay give the same bytes for each of these. Synchronization validation says nothing about the tests `probes` and `shaders` and about `pass_images`.
 - `window` without a hand: all steps done, 11 devices lost, 10 pictures; synchronization validation says nothing about it.
 - *Without FXAA* (DECISIONS #201, decision of the owner, handed on by the coordinator): 455 of the 456 files are the same byte for byte; the one that is gone is `steady_fxaa`. A view without an identity, and a device with two color attachments, end at `Off` and say so: a test for each.
+- 664 tests passed, 0 failed, 7 ignored. [CI](https://github.com/razedproduction/pragma.component-renderer/actions/runs/52232682972) on `633a017`, all 13 jobs; after it only this text changed and the temporary trigger went.
 - Teapot, Suzanne and a mirror ball at 1920 by 1080: `fine_*` and `rooms*` of `pass_images`, looked at one by one.
 
 **Times** on lavapipe with four cores, medians in ms at 1920 by 1080, two runs. A software renderer: they compare, they do not predict a GPU.
@@ -4931,9 +4932,11 @@ alone; the rest passes and filters. Each is there so that another does not pay f
 | Compute passes of M5c, M5d, M5d2 and M5e | compute pipelines have no place in the renderer's pipeline cache, which is the core of the renderer and not the RHI | made on the thread of the frame when first needed: one longer frame each, four more in M5e |
 | Meter, local exposure, motion (M5c, M5d) | no `Rg16Float` | `Rgba16Float`: twice the memory of those textures |
 | Shadow cache (M5a) | no copy of a part of a depth texture | a quad is drawn: a pass with one draw |
-| Shadows (M5a) | no depth clamp | casters in front of the near plane are flattened in the vertex shader |
+| Shadows (M5a) | no depth clamp | the depth of a cascade reaches from the farthest caster towards the sun (`ShadowSettings` limits it), so its steps are coarser |
 | Depth that a shader reads while it is tested (M5b) | no attachment that is only read | store after each such pass; matters for tiled GPUs alone |
 | Depth with four samples (M4, #133) | shaders do not read single samples | a pass of its own for the depth when something reads it |
+| Four samples (M4, #130) | no way to ask whether a format has them | a small texture is made once, to try |
+| The line about memory in the window (M5d) | no size of the device's memory | it says what is used, not of how much |
 
 **Gaps.**
 - A probe does not see other probes, so a mirror in a mirror is dark, and light from walls does not light other walls: corners of a room are darker in a mirror than they are. Nor does it see the disks of Sun and Moon, stars, or sprites. Things that move are where they were, and a lamp that is switched is seen by a probe `Once` only after `capture_probe`.
