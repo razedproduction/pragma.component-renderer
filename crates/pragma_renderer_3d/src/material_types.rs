@@ -258,7 +258,7 @@ impl Version {
         let code = match &program.source {
             Source::Spirv(code) => (**code).clone(),
             #[cfg(feature = "hot-reload")]
-            Source::Slang(_) => Default::default(),
+            Source::Slang(_) => std::array::from_fn(|_| None),
         };
         Self {
             program,

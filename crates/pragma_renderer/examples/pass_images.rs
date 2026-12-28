@@ -1824,7 +1824,7 @@ fn layered(commands: &mut SceneCommands) -> Res<()> {
     let paint = material([0.55, 0.02, 0.03], 0.75, 0.45, coat, None);
     let carbon = material([0.05, 0.05, 0.055], 0.2, 0.55, coat, bumps);
     let around = material([0.9, 0.88, 0.85], 1.0, 0.35, brushed(0.0), None);
-    let along = material([0.95, 0.7, 0.45], 1.0, 0.35, brushed(FRAC_PI_2), None);
+    let along = material([0.95, 0.7, 0.45], 1.0, 0.35, brushed(std::f32::consts::FRAC_PI_2), None);
     let velvet = material(
         [0.12, 0.01, 0.06],
         0.0,
