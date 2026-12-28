@@ -5074,7 +5074,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 - *No allocations by number:* a frame allocates as often with 1,024 objects as with 8,192, with 1 and 4 workers (`alloc_groups`, `alloc_impostors`); new weights allocate nothing (`alloc_morphs`).
 - *What a device cannot do is a typed error:* with fewer than four color attachments impostors stay meshes and the report says so. The least limits in `pass_images` found that, and a workgroup of morph targets that was larger than the renderer asks for.
 - `window` without a hand: all steps done, 13 devices lost, 12 pictures. Synchronization validation says nothing about it, `pass_images` and the three new tests.
-- 709 tests passed, 0 failed, 7 ignored (707 before the measurement below). [CI](https://github.com/razedproduction/pragma.component-renderer/actions/runs/52282364027) on `af4d4a6`, all 13 jobs; after it only this text changed and the temporary trigger went. Its longest job takes 25 minutes on a slow runner and some 19 on a usual one, 16 in M5e: the nine new pictures are drawn in four ways there.
+- 709 tests passed, 0 failed, 7 ignored (707 before the measurement below). [CI](https://github.com/razedproduction/pragma.component-renderer/actions/runs/52316158624) on `04b9af3`, all 13 jobs; after it only this text changed and the temporary trigger went. Its longest job takes some 18 minutes, 25 on a slow runner, 16 in M5e: the nine new pictures are drawn in four ways there.
 - The new pictures at 1920 by 1080, with teapots and Suzannes, looked at one by one.
 
 **Times.** CPU on the null device, 1920 by 1080, four workers, no shadows, medians in ms.
