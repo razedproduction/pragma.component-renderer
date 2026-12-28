@@ -58,6 +58,8 @@ float4 impostor_color(Placed i, out float depth)
         Surface s = lit_surface(position, facing, m);
 #if SHADOWS
         s.shadow_normal = facing;
+        // What casts the shadow has been seen from the light: the two are not in the same place to a texel or two.
+        s.position += facing * (length(i.ray.along) * impostor_step(i.ray));
 #endif
         color = min(far_light(s, m, i.clip.xy, m.base_color.a) + local_lights(s, i.clip.xy), 65504.0);
     }

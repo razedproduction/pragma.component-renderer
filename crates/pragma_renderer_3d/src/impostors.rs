@@ -67,7 +67,38 @@ const SETTLED: u64 = 8;
 /// Frames until something that could not be made is tried again.
 const TRY_AGAIN: u64 = 60;
 /// The most meshes whose pictures are taken in one frame.
-const JOBS: usize = 8;
+const JOBS: usize = 4;
+/// The passes for each of them: the pictures, then their smaller levels.
+const PASSES: [[&str; MOST_LEVELS]; JOBS] = [
+    [
+        "impostor pictures 1",
+        "impostor levels 1.1",
+        "impostor levels 1.2",
+        "impostor levels 1.3",
+        "impostor levels 1.4",
+    ],
+    [
+        "impostor pictures 2",
+        "impostor levels 2.1",
+        "impostor levels 2.2",
+        "impostor levels 2.3",
+        "impostor levels 2.4",
+    ],
+    [
+        "impostor pictures 3",
+        "impostor levels 3.1",
+        "impostor levels 3.2",
+        "impostor levels 3.3",
+        "impostor levels 3.4",
+    ],
+    [
+        "impostor pictures 4",
+        "impostor levels 4.1",
+        "impostor levels 4.2",
+        "impostor levels 4.3",
+        "impostor levels 4.4",
+    ],
+];
 
 /// How the pictures of meshes [with an impostor](pragma_renderer_core::MeshData::with_impostor) are taken, in the
 /// renderer's settings. Without such meshes nothing of it is made.
@@ -663,8 +694,8 @@ impl Impostors {
 
     /// Adds the passes of this frame.
     pub(crate) fn build(&self, graph: &mut RenderGraphBuilder) {
-        for job in &self.jobs {
-            job.build(graph);
+        for (job, names) in self.jobs.iter().zip(PASSES) {
+            job.build(graph, names);
         }
     }
 }
@@ -870,7 +901,11 @@ impl Kit {
 }
 
 impl Job {
-    fn build(&self, graph: &mut RenderGraphBuilder) {
+    fn build(
+        &self,
+        graph: &mut RenderGraphBuilder,
+        [name, names @ ..]: [&'static str; MOST_LEVELS],
+    ) {
         let job = *self;
         let edge = job.tile.saturating_mul(GRID);
         let [first, smaller @ ..] = job.levels;
@@ -879,7 +914,7 @@ impl Job {
         };
         let depth = TextureDesc::new(edge, edge, SCENE_DEPTH_FORMAT);
         let depth = graph.create_texture("impostor depth", depth);
-        let mut pass = graph.raster_pass("impostor pictures");
+        let mut pass = graph.raster_pass(name);
         let load = if job.first == 0 {
             ColorLoad::Clear(LinearRgba::TRANSPARENT)
         } else {
@@ -903,12 +938,13 @@ impl Job {
         let Some((pipeline, layout)) = job.shrink else {
             return;
         };
-        for (level, views) in (1u32..levels_of(job.tile)).zip(smaller) {
+        let levels = (1u32..levels_of(job.tile)).zip(smaller);
+        for ((level, views), name) in levels.zip(names) {
             let edge = edge.checked_shr(level).unwrap_or(1);
             let Some(targets) = import(graph, views, edge) else {
                 return;
             };
-            let mut pass = graph.raster_pass("impostor levels");
+            let mut pass = graph.raster_pass(name);
             let [a, b, c, d] = larger.map(GraphBinding::Texture);
             let group = pass.bind_group(layout, &[(0, a), (1, b), (2, c), (3, d)]);
             let load = ColorLoad::Clear(LinearRgba::TRANSPARENT);

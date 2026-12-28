@@ -129,20 +129,34 @@ float2 picture_uv(uint picture, float2 place, float border)
     return (float2(uint2(picture % GRID, picture / GRID)) + inside) / float(GRID);
 }
 
+float2 sample_height(uint picture, float2 place, float level, float border)
+{
+    return height_map.SampleLevel(impostor_sampler, picture_uv(picture, place, border), level).rg;
+}
+
+// From -1 to 1; the middle where there is nothing.
+float height_at(float2 texel)
+{
+    return texel.g > 0.02 ? 2.0 * texel.r / texel.g - 1.0 : 0.0;
+}
+
 Met meet(uint picture, float3 at, float3 ray, float level, float border)
 {
     float down = -1.0 / min(ray.z, -1e-3);
-    // First with the plane through the middle, then as high as the picture is there.
-    float2 texel = height_map.SampleLevel(impostor_sampler, picture_uv(picture, at.xy + ray.xy * (at.z * down), border), level).rg;
-    float height = texel.g > 0.02 ? 2.0 * texel.r / texel.g - 1.0 : 0.0;
-    float2 place = at.xy + ray.xy * ((at.z - height) * down);
+    // First with the plane through the middle, then as high as the picture is where that led.
+    float2 place = at.xy + ray.xy * (at.z * down);
+    [unroll]
+    for (uint step = 0u; step < 2u; step++)
+    {
+        float height = height_at(sample_height(picture, place, level, border));
+        place = at.xy + ray.xy * ((at.z - height) * down);
+    }
     Met m;
     m.uv = picture_uv(picture, place, border);
-    texel = height_map.SampleLevel(impostor_sampler, m.uv, level).rg;
+    float2 texel = height_map.SampleLevel(impostor_sampler, m.uv, level).rg;
     bool inside = max(abs(place.x), abs(place.y)) * FILLED <= 1.0;
     m.coverage = inside ? texel.g : 0.0;
-    height = texel.g > 0.02 ? 2.0 * texel.r / texel.g - 1.0 : 0.0;
-    m.way = (at.z - height) * down * m.coverage;
+    m.way = (at.z - height_at(texel)) * down * m.coverage;
     return m;
 }
 

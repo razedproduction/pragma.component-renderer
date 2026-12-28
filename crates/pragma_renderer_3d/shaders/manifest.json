@@ -55,7 +55,7 @@
     {
       "name": "pragma::impostor",
       "path": "pragma/impostor.slang",
-      "sha256": "81d3f5d7647d4f7211929080d5e0ea2a748f76e6d59090bd3d3d62033195f8e7"
+      "sha256": "98b3a26847225a598e644556c55bc6a52ab723afc053d60e85af8b72b152dd19"
     },
     {
       "name": "pragma::impostor_capture",
@@ -80,7 +80,7 @@
     {
       "name": "pragma::impostors",
       "path": "pragma/impostors.slang",
-      "sha256": "fe3ff497d9cc4ba1aed486f30d3bcbb7b0d2f54653888708e99bb4c9bf711106"
+      "sha256": "d4967f982f41365eec261b47f006e1bdfbd696b6a9a127470f38ba8a7e7413e3"
     },
     {
       "name": "pragma::lights",
@@ -355,7 +355,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor.spv",
-      "sha256": "e351c2732f08561814451e332a20ec368fcf8b4d5f72dfa6c400b948789b1960"
+      "sha256": "2a1720902d384019faa0ccbaddd233daf015d04661b5cdbe0b76c3ea9f163cfb"
     },
     {
       "root": "pragma::impostor_capture",
@@ -399,7 +399,7 @@
         "fragment fs_ids"
       ],
       "file": "compiled/pragma.impostor_depth.spv",
-      "sha256": "af628d13136a02de809d5c3161e3baf1ab53ac2e2c85f0ab84d21987c5f90851"
+      "sha256": "e2f4ed9c3ace9571358cf9a576ba45985b1c78b27a2f92986a4d64034ce069e2"
     },
     {
       "root": "pragma::impostor_levels",
@@ -3566,7 +3566,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-TIER_LOW_1.spv",
-      "sha256": "aba472550c9d9ac7f5a608111ae8dd2928b1341375877bdbbae8fd2fd0742858"
+      "sha256": "0d5e350cdae9a13b16f73e08214ed00dfd164f24a58c7977fb3448a6ab1a6bbe"
     },
     {
       "root": "pragma::impostor",
@@ -3589,7 +3589,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-INPUTS_1.spv",
-      "sha256": "ee4af323b98804af00eef28a69ffa863a878f872ac7289be9c6aa4ea2f800f22"
+      "sha256": "11c23383b39a81940cd63ea256fb12d80e53b0f0e6dddac217d70caedf3826c4"
     },
     {
       "root": "pragma::impostor",
@@ -3613,7 +3613,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-INPUTS_1-TIER_LOW_1.spv",
-      "sha256": "3c84ef04cf3f5a7a05150a37e6f0454b5d7cabe9684dc7741d2aa0cc16380a48"
+      "sha256": "7d7eea172d8d852ff06faa4ee022f6e538ff4b2c93c6fd91bf8f1daa617216fd"
     },
     {
       "root": "pragma::impostor",
@@ -3637,7 +3637,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-SHADOWS_1.spv",
-      "sha256": "acae2913313219af4066384c0b6002c6b0020ef5f547e539a2ed8a4a093a6356"
+      "sha256": "78f48b21c30335a1d1131b1500b25c9217b54e3dfe1e83b483716f240f06e18e"
     },
     {
       "root": "pragma::impostor",
@@ -3662,7 +3662,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "a2381cd313fa078c452e7c97ae05dbcfb62642cf3079d61fce3373f086e0eb8d"
+      "sha256": "ec16a665e4dfd0c66bb4ee1d2f4857263d2cdfdd644bedf0629ea5ff8c03936b"
     },
     {
       "root": "pragma::impostor",
@@ -3688,7 +3688,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "bfea6e608ed522f3b0791e3fe594155fb8780a921c311e41acf91bd1cbee4e97"
+      "sha256": "742477bdcebc91a76d6a0ca12f74421598da4321ef51bbc6a31d95cfc8b1ad96"
     },
     {
       "root": "pragma::impostor",
@@ -3715,7 +3715,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "eb224a64785a7f8896f7d4a21176b84bc4a529a3fd9378dd4d4db04f6b6e6116"
+      "sha256": "b074a5103a2f7e8bc2d932f443ef3d5fe898042309cf5eef898aeae5140f90da"
     },
     {
       "root": "pragma::impostor",
@@ -3743,7 +3743,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-PATTERNS_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "3c80dfd1b17f95b3342d2e861a3875d7da860d0af9141478f716e36dc72367a7"
+      "sha256": "69b1a77023553aba5315865724b5ea6754436d02a14659b2ef8ac477cfed0b76"
     },
     {
       "root": "pragma::impostor",
@@ -3771,7 +3771,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-PROBES_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "2109d90ffb520c068d0e0c8c3b2ed448153cda31dd794333beef691cc18e3a4e"
+      "sha256": "77d1e5a87975a6c41c9253eacfdc9bf1bbed7894f46a7625342de1f02a504681"
     },
     {
       "root": "pragma::impostor",
@@ -3799,7 +3799,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "593bc01e2a5f5bef04024e89b6167e42060ee56d3f3b91b1f485bd0976f72c55"
+      "sha256": "d3aea2adef5e54ab6e511b3cc05dff68d097be0742f88c2007b00742d9119646"
     },
     {
       "root": "pragma::impostor",
@@ -3828,7 +3828,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-PROBES_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "272e45bb1309af17a5baec81f4a79263d4eaef9bd26b541bcab0f7bb0c601f3e"
+      "sha256": "ac85b4c6d48dcf14f50a3ab276931a4f997bfacfa3da972a48dd28f1d2870f4e"
     },
     {
       "root": "pragma::motion",
@@ -3848,7 +3848,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.motion-IMPOSTOR_1.spv",
-      "sha256": "22f6b9a1fd0c9389e8d631e7d69507bf53348af61d67c09cf14e6dff74e9aa27"
+      "sha256": "bcd308d9ceda5d57e4911f9a2e5765eb44fd6ce23e982c5cb0b0526dd43934aa"
     },
     {
       "root": "pragma::impostor_capture",
