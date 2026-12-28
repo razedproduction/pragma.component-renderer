@@ -223,6 +223,11 @@ jobs:
     name: Sample extensions on lavapipe
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The tests of all extensions together take the longest, so they are in two halves.
+        half: [first, second]
     defaults:
       run:
         working-directory: samples
@@ -247,7 +252,14 @@ jobs:
       - run: |
           sudo sysctl -q -w "kernel.core_pattern=$RUNNER_TEMP/core.%E"
           ulimit -c unlimited
-          cargo test --locked --release
+          first=(an_idle_extension_costs_nothing debug_views_work_with_extensions each_extension_shows_and_is_picked
+            each_lighting_input_does_what_it_says every_view_gets_the_extensions)
+          if [ "${{ matrix.half }}" = first ]; then
+            cargo test --locked --release -p gallery --test extensions -- --exact "${first[@]}"
+          else
+            skip=(); for name in "${first[@]}"; do skip+=(--skip "$name"); done
+            cargo test --locked --release -- "${skip[@]}"
+          fi
       - name: backtrace of a crash
         if: failure()
         run: |

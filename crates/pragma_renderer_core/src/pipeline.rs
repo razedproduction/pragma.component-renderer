@@ -540,6 +540,11 @@ impl PipelineCache {
         })
     }
 
+    /// How many are being compiled in the background.
+    pub(crate) fn compiling(&self) -> usize {
+        self.entries.iter().filter(|e| e.pending.is_some()).count()
+    }
+
     pub(crate) fn progress(&self, keys: &[PipelineKey]) -> PrewarmProgress {
         let mut status = PrewarmProgress::default();
         for key in keys {

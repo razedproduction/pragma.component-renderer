@@ -702,6 +702,13 @@ impl Renderer {
         self.pipelines.progress(keys)
     }
 
+    /// How many pipelines are being compiled in the background: 0 when the next frames get no other ones than this
+    /// one had, for as long as nothing in the scene or the settings asks for more.
+    #[must_use]
+    pub fn compiling_pipelines(&self) -> usize {
+        self.pipelines.compiling()
+    }
+
     /// Replaces the source of a shader module while the application runs (cargo feature
     /// `hot-reload`): `compiler` compiles every variant that depends on it on a blocking thread
     /// of `executor`, then their registered pipelines are built, and all of them are installed

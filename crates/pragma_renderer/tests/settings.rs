@@ -133,7 +133,8 @@ impl Stage {
         let start = Instant::now();
         while quiet < 25 {
             let report = self.frame();
-            let busy = report.counters.pipeline_compiles > 0;
+            let busy =
+                report.counters.pipeline_compiles > 0 || self.renderer.compiling_pipelines() > 0;
             quiet = if busy { 0 } else { quiet + 1 };
             assert!(start.elapsed() < Duration::from_secs(60), "it never rests");
             std::thread::sleep(Duration::from_millis(1));
