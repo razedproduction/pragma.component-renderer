@@ -5298,7 +5298,7 @@ Range from `59715ab` on `codex/renderer-m5g-presets`. Decisions #206 to #208. No
 - `tests/quality_steps.rs`: each level against the one below, now with the levels of the library.
 - Against `59715ab` on lavapipe at 960 by 540, 471 of 474 files of `pass_images` are the same byte for byte, with all lines of picks. The three others are meant: `quality_sun_medium` and `quality_lamps_medium` have fewer pixels, `quality_sun_ultra` has the tier `High`. New: `lit_2d_{figures,mixed,pixels}_shadows`. The same with a depth prepass, without one, and with the least limits and one worker, 0 differ.
 - 734 tests passed, 0 failed, 7 ignored, and those of the samples. Of the validated programs in CI none had a message, with `shadows_2d` and `settings` among them.
-- `window --frames 1200`: all steps, 13 devices lost, 12 pictures, through all four levels with the settings that wait.
+- `window --frames 1200`: all steps, 13 devices lost, 12 pictures, through all four levels with the settings that wait. With `--frames 200` synchronization validation has no message.
 
 **How often a pixel reads the picture of distances** (1920 by 1080, counted in the shader; at most 32 for a lamp):
 
@@ -5424,8 +5424,9 @@ foreach ($run in 1, 2, 3) { foreach ($scene in "still", "lamps", "relief", "cour
 ```
 
 ```powershell
-# 4b. How long the driver takes for the pipelines that a loading screen makes. There are more now, see the gaps.
-foreach ($s in "base", "end") { & target\m5g\bin.$s\frame_budget.exe --adapter any --scene pipelines | ForEach-Object { "$s $_" } | Tee-Object -Append target\m5g\pipelines.txt }
+# 4b. How long the driver takes for everything that a loading screen can make: three times 482 pipelines, the first without the driver's cache. Then nothing may stall.
+$env:PRAGMA_RENDERER_GPU = "required"
+cargo test --release -p pragma_renderer --all-features --test settings prewarmed -- --nocapture | Select-String "pipelines", "test result" | Tee-Object target\m5g\pipelines.txt
 ```
 
 ```powershell
