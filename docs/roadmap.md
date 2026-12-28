@@ -5132,7 +5132,7 @@ These numbers of `impostors` are those of the first form of them, below 50 pixel
 - *Impostors:* not for skinned or morphed meshes, transparent materials and material types of a program: those keep their last mesh. Coat and sheen of `High` are not in them, nor the `variation` of an instance. 128 texels are the most, so above some 110 pixels they get soft. Debug views of the mesh show the mesh.
 - The pipelines that take pictures and write shapes are registered when they are first needed and made on the thread of that frame: one longer frame each. `Renderer::prewarm` can only make what is registered, so it does not help here before the first use; the same holds for the passes that compute from M5c to M5e.
 - Pictures lie on the depth of the mesh with a margin of a hundred-thousandth between the prepass and the shading. It holds on lavapipe to the pixel.
-- **Not proven:** the time of the second form of impostors and of morph targets on a GPU; another driver than lavapipe, above all that margin; the look of trees and other things full of holes, since there are none in the repository; more than two kinds of mesh with impostors in one large scene.
+- **Not proven:** another GPU than the GTX 650 (measured below), above all that margin; the look of trees and other things full of holes, since there are none in the repository; more than two kinds of mesh with impostors in one large scene.
 
 **Questions for the owner, each with a proposal.**
 1. *Which size for impostors by default?* Now a program says it for each mesh. Proposal: keep that, and recommend 24 pixels, by the measurement below; the presets of M5g choose the memory: 16, 64, 64, 128 MiB.
@@ -5182,7 +5182,27 @@ So it is the number of texels that a fragment reads that decides, and then the s
 - *Morph targets are written only for the levels that a view or a shadow draws.* Of the 916,740 vertices in `faces180` 211,559 are left, of the 91,674 in `faces18` 66,780. A level that is new in a frame is also written as it was in the frame before, so motion stays right (`a_new_level_knows_where_it_was`). Targets with the weight 0 are not read.
 - `frame_budget` fails when a pipeline or an asset failed in any frame, also before the measurement: until now a scene whose pipeline was missing looked seven times faster. `--passes` finds the names for each frame and says how many frames had a pass.
 
-On lavapipe `pictures100k` now takes 39 ms where `levels100k` takes 559, and `pictures10k` 19 where `levels10k` takes 60 (640 by 360). That says nothing about a GPU, as we have seen: **the goals are open until they are measured again.**
+On lavapipe `pictures100k` now takes 39 ms where `levels100k` takes 559, and `pictures10k` 19 where `levels10k` takes 60 (640 by 360). That says nothing about a GPU, as we have seen: they were measured again, see the second results.
+
+#### Second results on the GTX 650 — 2026-12-28
+
+Windows, 1920 by 1080; run by the coordinator on `ddb1feb`, whose shaders and library are those of the end of the range. Medians of the GPU in ms, the same in two runs.
+
+| | Meshes | Pictures | Goal |
+|---|---|---|---|
+| 100,000 | 19.3 | 12.1: 0.63 (28.7 before) | 0.6, **missed by little** |
+| 10,000 | 5.59 | 5.96: 1.07 (12.2 before) | 1.05, **missed by little** |
+| 100,000 with shadows | 27.2 | 24.4: 0.90 (45.6 before) | not slower, met |
+| 10,000 with shadows | 13.1 | 13.8: 1.06 (21.4 before) | not slower, **missed by little** |
+| `taking10k`, 0.95 of the frames over `pictures10k` | | 0.3 | 3, met |
+
+`faces18` takes 0.60 over `plain` (goal 1, met), `faces180` 2.9 (7.4 before; goal 5, met).
+
+- 735 pictures of M5e, those of the UI and of views among them, are the same byte for byte; no pick is lost; old scenes cost the same. `impostors` and `impostors_high` were looked at: nothing to see where a mesh becomes a picture.
+- 707 tests and 24 of the samples passed on `f71c67d`, 0 failed, 7 ignored; the tests of impostors once more on `3622f4d`.
+- `window` twice: all steps, 13 devices lost, 12 pictures. Synchronization validation has no message for it, `groups`, `faces`, `impostors` and their three tests.
+- **So** impostors now win where there are very many things, and cost some hundredths at 10,000. The box stays open: the owner accepts these times or not.
+- Not checked: the window by hand; another GPU; things full of holes.
 
 #### M5f acceptance on the GTX 650: commands
 
