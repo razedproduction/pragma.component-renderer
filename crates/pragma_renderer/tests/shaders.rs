@@ -45,7 +45,8 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
     // What makes the maps of reflection probes and of the patterns of lights has one (#199, #200).
     // Shapes that a mesh changes to have one (#204). Impostors have four (#205): what takes them, what makes them
     // smaller, what lights them, and what draws only where they are.
-    assert_eq!(variants.len(), 42, "{variants:?}");
+    // Shadows in 2D have two: the picture of distances, and what is in it without being drawn (#206).
+    assert_eq!(variants.len(), 44, "{variants:?}");
     // What draws the scene has one with `discard`, for objects between two levels of detail (#95). The
     // lit shader has both again with lighting inputs, for scenes that ask for them (#98), and there is a
     // second one for materials with maps (#116). Both
@@ -63,9 +64,9 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
             "pragma::lit" => 37,
             "pragma::lit_maps" => 43,
             "pragma::depth" => 6,
-            // Without light, in that of 2D and in that of the 3D scene (#167).
+            // Without light, in that of 2D without and with shadows (#206), and in that of the 3D scene (#167).
             "pragma::sprite" | "pragma::slices" | "pragma::tiles" | "pragma::glyphs"
-            | "pragma::shapes" => 3,
+            | "pragma::shapes" => 4,
             // As it is, and with what was found for the view (#180).
             "pragma::output" => 2,
             // For opaque surfaces, and for those with an alpha; the first also for impostors.

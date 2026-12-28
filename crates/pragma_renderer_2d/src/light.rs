@@ -12,6 +12,43 @@ define_id!(
     "2D light"
 );
 
+/// The shadows that a lamp throws in 2D (DECISIONS.md #206): of sprites, tile maps and all else with
+/// [`casts_shadow`](crate::Sprite::casts_shadow), and of [`Occluder2d`](crate::Occluder2d)s.
+///
+/// ```
+/// use pragma_renderer_2d::{PointLight2d, Shadow2d};
+///
+/// // A lamp as large as a head: its shadows get soft with the distance from what throws them.
+/// let lamp = PointLight2d {
+///     shadows: Some(Shadow2d { radius: 0.3, ..Shadow2d::default() }),
+///     ..PointLight2d::default()
+/// };
+/// # let _ = lamp;
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow2d {
+    /// How much this one matters when more lights want shadows than there may be
+    /// ([`Shadow2dSettings::max_lights`]): 1 by default, twice as much with 2. None with 0.
+    pub matters: f32,
+    /// How large the lamp is, in units: the larger, the softer its shadows. Nothing so near to its middle stops its
+    /// light. For a [`DirectionalLight2d`] by how much a shadow gets softer for each unit of its length. 0 for hard
+    /// ones, 0.1 by default.
+    pub radius: f32,
+    /// How far a shadow reaches from what throws it, in units; it ends softly. Infinite by default: to where the
+    /// light ends. Low things seen from above have short ones.
+    pub length: f32,
+}
+
+impl Default for Shadow2d {
+    fn default() -> Self {
+        Self {
+            matters: 1.0,
+            radius: 0.1,
+            length: f32::INFINITY,
+        }
+    }
+}
+
 /// A light for the world layers in views of 2D cameras (DECISIONS.md #163).
 ///
 /// Intensities have no unit: in a light of 1 a surface shows its color as it is. A layer is lit as soon as
@@ -111,6 +148,8 @@ pub struct DirectionalLight2d {
     pub color: LinearRgba,
     /// What a surface that faces it gets. Less than 0 is no light.
     pub intensity: f32,
+    /// Its shadows, in the plane, away from it; none by default, and for light straight onto the plane.
+    pub shadows: Option<Shadow2d>,
     /// As [`GlobalLight2d::layers`].
     pub layers: RenderLayers,
     /// As [`GlobalLight2d::light_layers`].
@@ -124,6 +163,7 @@ impl Default for DirectionalLight2d {
             frame: None,
             color: LinearRgba::WHITE,
             intensity: 1.0,
+            shadows: None,
             layers: RenderLayers::ALL,
             light_layers: RenderLayers::ALL,
         }
@@ -165,6 +205,8 @@ pub struct PointLight2d {
     pub intensity: f32,
     /// It lights nothing farther away than this, measured in the plane. Infinite by default.
     pub range: f32,
+    /// Its shadows; none by default.
+    pub shadows: Option<Shadow2d>,
     /// As [`GlobalLight2d::layers`].
     pub layers: RenderLayers,
     /// As [`GlobalLight2d::light_layers`].
@@ -180,6 +222,7 @@ impl Default for PointLight2d {
             color: LinearRgba::WHITE,
             intensity: 1.0,
             range: f32::INFINITY,
+            shadows: None,
             layers: RenderLayers::ALL,
             light_layers: RenderLayers::ALL,
         }
@@ -279,5 +322,82 @@ impl Light2dSettings {
             return Ok(());
         };
         Err(RenderError::invalid("2D light settings", reason))
+    }
+}
+
+/// How the shadows of 2D lights are drawn (DECISIONS.md #206). Set it with
+/// [`Renderer::apply_settings`](pragma_renderer_core::Renderer::apply_settings). While no light has
+/// [`shadows`](PointLight2d::shadows), or nothing stops it, they cost nothing.
+///
+/// A view has one picture that says how far each place is from the next thing that stops light, whatever their
+/// number. It is made again only when one of them, or what the view shows of them, changed. A pixel in the light of a
+/// lamp with shadows goes through it towards the lamp.
+///
+/// ```
+/// use pragma_renderer_2d::Shadow2dSettings;
+/// use pragma_renderer_core::RenderSettings;
+///
+/// let mut settings = RenderSettings::default();
+/// // For weak hardware.
+/// settings.set(Shadow2dSettings { max_lights: 2, field_size: 512, steps: 12, ..Shadow2dSettings::default() });
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow2dSettings {
+    /// Off: no light has shadows, and the pictures are given back.
+    pub enabled: bool,
+    /// The most lights with shadows in a view, 1 to 32. Those that matter the most have them; the others shine
+    /// through everything. They change places with a fade.
+    pub max_lights: u32,
+    /// The longer side of the picture of distances in texels, 128 to 2048: the more, the finer the edges of shadows,
+    /// and the more a change costs. 1024 takes some 1.2 MB in a view of 16 by 9.
+    pub field_size: u32,
+    /// The most steps of a pixel towards a lamp, 4 to 64: each reads one texel. Most need 3 to 8; those that go along
+    /// a wall need more, and with too few of them it lets some light through.
+    pub steps: u32,
+    /// How much more than the view the picture shows, on each side, as a part of the longer side of the view: 0 to 1.
+    /// Things outside of the view throw shadows into it from there, from at least half of it. The more, the coarser
+    /// the picture and the less often it is made while the camera moves.
+    pub margin: f32,
+    /// How long a shadow takes to come or go when lights change their places, in seconds, 0 to 60.
+    pub fade: f32,
+}
+
+impl Default for Shadow2dSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_lights: 8,
+            field_size: 1024,
+            steps: 32,
+            margin: 0.25,
+            fade: 0.25,
+        }
+    }
+}
+
+/// The most of [`Shadow2dSettings::max_lights`].
+pub(crate) const MAX_SHADOWS: u32 = 32;
+
+impl Shadow2dSettings {
+    pub(crate) fn of(settings: &RenderSettings) -> Self {
+        settings.get::<Self>().copied().unwrap_or_default()
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), RenderError> {
+        // A NaN is in no range.
+        let reason = if !(1..=MAX_SHADOWS).contains(&self.max_lights) {
+            "max_lights is not in 1 to 32"
+        } else if !(128..=2048).contains(&self.field_size) {
+            "field_size is not in 128 to 2048"
+        } else if !(4..=64).contains(&self.steps) {
+            "steps is not in 4 to 64"
+        } else if !(0.0..=1.0).contains(&self.margin) {
+            "margin is not in 0 to 1"
+        } else if !(0.0..=60.0).contains(&self.fade) {
+            "fade is not in 0 to 60 seconds"
+        } else {
+            return Ok(());
+        };
+        Err(RenderError::invalid("2D shadow settings", reason))
     }
 }

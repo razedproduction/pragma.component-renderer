@@ -41,3 +41,24 @@ defs = { LIT = 1 }
 [[variant]]
 root = "pragma::tiles"
 defs = { LIT = 2 }
+
+# Lamps with shadows (DECISIONS.md #206).
+[[variant]]
+root = "pragma::glyphs"
+defs = { LIT = 1, SHADOWS = 1 }
+
+[[variant]]
+root = "pragma::shapes"
+defs = { LIT = 1, SHADOWS = 1 }
+
+[[variant]]
+root = "pragma::slices"
+defs = { LIT = 1, SHADOWS = 1 }
+
+[[variant]]
+root = "pragma::sprite"
+defs = { LIT = 1, SHADOWS = 1 }
+
+[[variant]]
+root = "pragma::tiles"
+defs = { LIT = 1, SHADOWS = 1 }

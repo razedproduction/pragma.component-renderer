@@ -18,6 +18,11 @@
       "sha256": "e18d38eff351da7222865379971a2f75a6fb81a6a58a759bc1ab83927484494b"
     },
     {
+      "name": "pragma::field2d",
+      "path": "pragma/field2d.slang",
+      "sha256": "79dfd70f257a1e2734d72b694d808921058fded543d74e69d82466d3d31b15c0"
+    },
+    {
       "name": "pragma::flat",
       "path": "pragma/flat.slang",
       "sha256": "7752af37250026aa3332a6c99358a2e5e702761350b6d34ccf07157f6bbfec11"
@@ -34,7 +39,12 @@
     {
       "name": "pragma::light2d",
       "path": "pragma/light2d.slang",
-      "sha256": "b50083556753caedf5e149db0c475ad8b408eb36a23ef17c2bac990983d6b527"
+      "sha256": "d696ff578513bdc1656b96c2045b3d27c045912e1eef437de93eb28c8e8fd26b"
+    },
+    {
+      "name": "pragma::occluder2d",
+      "path": "pragma/occluder2d.slang",
+      "sha256": "22e28c207e5738eb95f8a3ce9baa4efef1602d72be2e719f45bfc25d5fbf5d5f"
     },
     {
       "name": "pragma::pixels",
@@ -73,6 +83,22 @@
   ],
   "variants": [
     {
+      "root": "pragma::field2d",
+      "defs": {},
+      "modules": [
+        "pragma::field2d",
+        "pragma::fullscreen"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs_edges",
+        "fragment fs_flood",
+        "fragment fs_distance"
+      ],
+      "file": "compiled/pragma.field2d.spv",
+      "sha256": "50c9792cd5bd8502f971640b81c1d961f002c0a06b590a402559a01c2ed2db51"
+    },
+    {
       "root": "pragma::glyphs",
       "defs": {},
       "modules": [
@@ -90,6 +116,19 @@
       ],
       "file": "compiled/pragma.glyphs.spv",
       "sha256": "9a049a167e4e249c0ce1c904fbf8befca445d9f2a64e9f6e7e951560f06eeb93"
+    },
+    {
+      "root": "pragma::occluder2d",
+      "defs": {},
+      "modules": [
+        "pragma::occluder2d"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.occluder2d.spv",
+      "sha256": "6b7ee1080d18754ee2318eeb4a81902ce879b4d0020e180aea0b5eee05637fd0"
     },
     {
       "root": "pragma::pixels",
@@ -402,6 +441,111 @@
       ],
       "file": "compiled/pragma.tiles-LIT_2.spv",
       "sha256": "96d631fdfc313630403c102588200ce67ea628ab47981291e1551739453483a3"
+    },
+    {
+      "root": "pragma::glyphs",
+      "defs": {
+        "LIT": 1,
+        "SHADOWS": 1
+      },
+      "modules": [
+        "pragma::color",
+        "pragma::flat",
+        "pragma::glyphs",
+        "pragma::light2d",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_encode"
+      ],
+      "file": "compiled/pragma.glyphs-LIT_1-SHADOWS_1.spv",
+      "sha256": "ce5bc8ad16eadf63420d5e04e166704635e2592223d8dd135a66609802643689"
+    },
+    {
+      "root": "pragma::shapes",
+      "defs": {
+        "LIT": 1,
+        "SHADOWS": 1
+      },
+      "modules": [
+        "pragma::color",
+        "pragma::flat",
+        "pragma::light2d",
+        "pragma::shapes",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_encode"
+      ],
+      "file": "compiled/pragma.shapes-LIT_1-SHADOWS_1.spv",
+      "sha256": "1c0ca3078ef5782524db1361323c9d4bca4c38ea2ad830dc35b8c4e1d5b2712e"
+    },
+    {
+      "root": "pragma::slices",
+      "defs": {
+        "LIT": 1,
+        "SHADOWS": 1
+      },
+      "modules": [
+        "pragma::color",
+        "pragma::flat",
+        "pragma::light2d",
+        "pragma::slices",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_encode"
+      ],
+      "file": "compiled/pragma.slices-LIT_1-SHADOWS_1.spv",
+      "sha256": "443ca375d7700d62a675207dd609fd74fa38c1edbd93b1e4cb55d13897d93c87"
+    },
+    {
+      "root": "pragma::sprite",
+      "defs": {
+        "LIT": 1,
+        "SHADOWS": 1
+      },
+      "modules": [
+        "pragma::color",
+        "pragma::flat",
+        "pragma::light2d",
+        "pragma::sprite",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_encode"
+      ],
+      "file": "compiled/pragma.sprite-LIT_1-SHADOWS_1.spv",
+      "sha256": "7e01c1898a37477e646884483b721fe491d67b15fb24fa3108342e91b8b4f765"
+    },
+    {
+      "root": "pragma::tiles",
+      "defs": {
+        "LIT": 1,
+        "SHADOWS": 1
+      },
+      "modules": [
+        "pragma::color",
+        "pragma::flat",
+        "pragma::light2d",
+        "pragma::tiles",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_encode"
+      ],
+      "file": "compiled/pragma.tiles-LIT_1-SHADOWS_1.spv",
+      "sha256": "83bee7d0ceb50a79518a4f29c396d78ff3293a369417bbffa42d22010b6fa2a8"
     }
   ]
 }

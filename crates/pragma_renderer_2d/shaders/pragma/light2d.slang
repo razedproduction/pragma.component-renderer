@@ -9,7 +9,16 @@ import pragma.view;
 #define LIT 0
 #endif
 
+// With LIT 1: some lamps have shadows (DECISIONS.md #206).
+#ifndef SHADOWS
+#define SHADOWS 0
+#endif
+
 #if LIT
+#if SHADOWS
+// How far each place is from the next edge of what stops light, in its texels; less than 0 within that.
+[[vk::binding(2, 1)]] Texture2D<float> field;
+#endif
 [[vk::binding(4, 2)]] Texture2D<float4> normal_map;
 [[vk::binding(5, 2)]] Texture2D<float4> emission_map;
 
@@ -137,12 +146,98 @@ float3 normal_of(Lit i, uint flags, Spot spot)
     return n / max(length(n), 1e-6);
 }
 
-/// How much of a light reaches a place. Shadows come here (DECISIONS.md #25); `shadow` is the light's place
-/// among those that have one, 0 for none.
+#if SHADOWS
+/// Where a pixel is in `field`.
+struct Ground
+{
+    float2 at;
+    // 1 / its size.
+    float2 inverse;
+    // Its texels for a unit, and the most steps.
+    float texels;
+    float steps;
+    // From the axes of the view to those of the field.
+    float4 turn;
+};
+
+static Ground ground;
+
+void stand(uint head, float2 place)
+{
+    // `Shaded` in `scene/lamps.rs`.
+    float4 turn = asfloat(rows[head + 6u]);
+    float4 rest = asfloat(rows[head + 7u]);
+    float4 how = asfloat(rows[head + 8u]);
+    ground.turn = turn;
+    ground.at = float2(dot(turn.xy, place), dot(turn.zw, place)) + rest.xy;
+    ground.inverse = rest.zw;
+    ground.texels = how.x;
+    ground.steps = how.y;
+}
+
+/// How much of a light reaches a pixel: `shadow` is the row with how its shadow is, 0 for none. `to` goes to the lamp,
+/// which is so `far`, in units; for light from everywhere in one direction it has a length of 1.
+///
+/// Each step reads one texel, and is as long as nothing can be in the way. The nearest that the way comes to an edge,
+/// against how wide the lamp is seen from there, is how much of the lamp is seen: half of it for a way along the edge
+/// (DECISIONS.md #206).
+float reaches(uint shadow, float2 to, float far)
+{
+    if (shadow == 0u)
+    {
+        return 1.0;
+    }
+    // How large the lamp is or how much softer a shadow gets, its length, how much of it is there, for a sun 1.
+    float4 how = asfloat(rows[shadow]);
+    bool sun = how.w > 0.5;
+    float2 way = float2(dot(ground.turn.xy, to), dot(ground.turn.zw, to));
+    way /= max(length(way), 1e-12);
+    float slope = sun ? how.x : how.x / max(far, 1e-6);
+    float long = min(how.y * ground.texels, 1e6);
+    // Nothing within a lamp is in its way.
+    float end = sun ? long : min(long, (far - how.x) * ground.texels);
+    float seen = 1.0;
+    float t = 0.0;
+    // Where the way comes out of what it starts in, less than 0 before: nothing darkens itself.
+    float start = -1.0;
+    for (float n = 0.0; n < ground.steps; n += 1.0)
+    {
+        float2 at = (ground.at + way * t) * ground.inverse;
+        if (t >= end || seen <= 0.0 || any(at < 0.0) || any(at > 1.0))
+        {
+            break;
+        }
+        float room = field.SampleLevel(image_sampler, at, 0.0);
+        if (start < 0.0 && room > 0.0)
+        {
+            start = t;
+        }
+        if (start < 0.0)
+        {
+            t += max(-room, 0.5) + 0.25;
+        }
+        else
+        {
+            // Hard ones are not harder than a texel.
+            float wide = max(slope * (t - start), 0.5);
+            float free = saturate(0.5 + 0.5 * room / wide);
+            // Close to where it starts, only what it goes through is in the way, not what it goes away from.
+            free = t - start < 1.0 ? 1.0 : free;
+            // The last quarter of its length.
+            seen = min(seen, max(free, saturate(4.0 * t / long - 3.0)));
+            t += max(max(abs(room), 1.0), 0.5 * wide);
+        }
+    }
+    seen = seen * seen * (3.0 - 2.0 * seen);
+    return 1.0 - how.z * (1.0 - seen);
+}
+#else
+/// Nothing is in the way of a light.
 float reaches(uint shadow, float3 place)
 {
     return 1.0;
 }
+#endif
 
 /// What a lamp gives to a surface at `place`: `Lamp` in `scene/lamps.rs`.
 float3 of_lamp(uint at, uint mask, float3 place, float3 normal)
@@ -172,7 +267,15 @@ float3 of_lamp(uint at, uint mask, float3 place, float3 normal)
     float part = flat * position.w;
     float window = saturate(1.0 - part * part);
     float much = window * window * cone * cone / max(square, 1e-8) * max(dot(normal, l), 0.0);
+#if SHADOWS
+    if (much <= 0.0)
+    {
+        return 0.0;
+    }
+    return color.rgb * (much * reaches(shadow, to.xy, sqrt(flat)));
+#else
     return color.rgb * (much * reaches(shadow, place));
+#endif
 }
 
 /// The light on a surface: 1 shows its color as it is with LIT 1; with LIT 2 it is what a white one sends
@@ -187,6 +290,9 @@ float3 light_at(float2 pixel, float3 place, float3 normal)
     uint4 lists = rows[head + 5u];
 #if LIT == 1
     place = float3(how.xy + how.zw * pixel, 0.0);
+#if SHADOWS
+    stand(head, place.xy);
+#endif
     float3 light = layer[0].everywhere.rgb;
     for (uint n = 0u; n < grid.w; n++)
     {
@@ -194,6 +300,12 @@ float3 light_at(float2 pixel, float3 place, float3 normal)
         if ((rows[at + 1u].w & mask) != 0u)
         {
             float much = max(dot(normal, asfloat(rows[at]).xyz), 0.0);
+#if SHADOWS
+            if (much > 0.0)
+            {
+                much *= reaches(rows[at + 2u].z, asfloat(rows[at + 2u]).xy, 1.0);
+            }
+#endif
             light += asfloat(rows[at + 1u]).rgb * much;
         }
     }

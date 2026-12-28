@@ -7,6 +7,7 @@ use pragma_math::Vec3;
 use pragma_renderer_core::pragma_rhi::{Buffer, Device};
 use pragma_renderer_core::{LocalVolume, PrepareContext, RenderError, ResidentBuffer};
 
+use crate::occluder::Hash;
 use crate::tiles::CHUNK;
 use crate::{Sprite, TexelRect, Tile, TileAnimation, TileMap, TileRegion, Tiles};
 
@@ -22,6 +23,8 @@ pub(super) struct MapState {
     /// The parts one after the other, each with its rows. Without slots until the first sync.
     table: ResidentBuffer,
     shown: ResidentBuffer,
+    /// Another number for other pictures of what is animated.
+    pub(super) shows: u64,
 }
 
 /// Brings `region` to a table that has all of its rows.
@@ -96,6 +99,7 @@ impl MapState {
             animations: map.set.animations,
             table: ResidentBuffer::new("tiles", CHUNK.saturating_mul(2))?,
             shown: ResidentBuffer::new("tiles shown", 256)?,
+            shows: 0,
         };
         Ok((sprite, style, state))
     }
@@ -211,14 +215,17 @@ impl MapState {
             self.shown = shown;
         }
         let time = cx.input().time();
+        let mut shows = Hash::new();
         for animation in self.animations.iter() {
             let number = Tile::new(animation.tile).0;
             if let Some(tile) = animation.at(time).filter(|_| number != Tile::EMPTY.0) {
                 let offset = usize::from(number % 128).saturating_mul(2);
                 let bytes = Tile::new(tile).0.to_le_bytes();
                 self.shown.write(u32::from(number / 128), offset, &bytes);
+                shows.add(u64::from(tile));
             }
         }
+        self.shows = shows.0;
         for table in [&mut self.table, &mut self.shown] {
             let done = cx.sync_resident(table)?;
             if let Some(old) = done.replaced {

@@ -1,6 +1,6 @@
 //! The 2D scene as a render feature: sprites, layers and 2D cameras (DECISIONS.md #144 to #153).
 
-use pragma_math::{DQuat, DVec3, Quat, Vec3};
+use pragma_math::{DQuat, DVec2, DVec3, Quat, Vec3};
 use pragma_renderer_core::clusters::SceneLights;
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{Grain, ThreadPool};
 use pragma_renderer_core::pragma_rhi::{BindGroup, Buffer, RenderPass, RenderPipeline};
@@ -8,14 +8,15 @@ use pragma_renderer_core::{
     ByteWriter, ColorLoad, Criticality, DrawState, ExtractContext, GraphBinding, GraphTexture,
     IdTable, InitContext, LinearRgba, OBJECT_ID_FORMAT, ObjectId, Output, PassContext,
     PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RingUse,
-    SCENE_COLOR_FORMAT, SceneColor, SceneCommands, SceneDepth, SceneObjectIds, TextureDesc,
-    ViewDesc, ViewIndex, pragma_rhi::TextureFormat,
+    SCENE_COLOR_FORMAT, SceneColor, SceneCommands, SceneDepth, SceneObjectIds, SpatialFrameId,
+    TextureDesc, ViewDesc, ViewIndex, pragma_rhi::TextureFormat,
 };
 
 use crate::camera::Picture;
 use crate::{
     Camera2d, Camera2dId, Drawable, Layer, LayerDesc, LayerSpace, Light2d, Light2dId,
-    Light2dSettings, Sprite, SpriteId, SpriteTransform, Tile, TileRegion,
+    Light2dSettings, Occluder2d, Occluder2dId, Shadow2dSettings, Sprite, SpriteId, SpriteTransform,
+    Tile, TileRegion,
 };
 
 mod kinds;
@@ -23,6 +24,7 @@ mod lamps;
 mod maps;
 mod pipelines;
 mod record;
+mod shades;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -32,6 +34,7 @@ use kinds::Family;
 use lamps::Lamps;
 use pipelines::{Depth, Lit, Pipelines};
 use record::{LIT_PARAMS, PARAMS, PIXELS};
+use shades::{ShadeDraws, ShadePlan, Shades};
 use store::Store;
 use visible::{Common, Eye, Light, Scratch, ViewList};
 
@@ -49,6 +52,9 @@ enum Command2d {
     Layer(Layer, LayerDesc),
     Light(Light2dId, Light2d),
     DespawnLight(Light2dId),
+    Occluder(Occluder2dId, Occluder2d),
+    OccluderTransform(Occluder2dId, SpriteTransform),
+    DespawnOccluder(Occluder2dId),
 }
 
 /// The commands of the 2D scene, on [`SceneCommands`].
@@ -99,6 +105,14 @@ pub trait Scene2dCommands {
     fn update_light_2d(&mut self, id: Light2dId, light: Light2d);
     /// Removes a light.
     fn despawn_light_2d(&mut self, id: Light2dId);
+    /// Adds something that is not drawn and stops the light of lamps with shadows.
+    fn spawn_occluder_2d(&mut self, occluder: Occluder2d) -> Occluder2dId;
+    /// Replaces an occluder.
+    fn update_occluder_2d(&mut self, id: Occluder2dId, occluder: Occluder2d);
+    /// Moves an occluder.
+    fn set_occluder_2d_transform(&mut self, id: Occluder2dId, transform: SpriteTransform);
+    /// Removes an occluder.
+    fn despawn_occluder_2d(&mut self, id: Occluder2dId);
 }
 
 impl Scene2dCommands for SceneCommands {
@@ -165,6 +179,24 @@ impl Scene2dCommands for SceneCommands {
     fn despawn_light_2d(&mut self, id: Light2dId) {
         self.push(Command2d::DespawnLight(id));
     }
+
+    fn spawn_occluder_2d(&mut self, occluder: Occluder2d) -> Occluder2dId {
+        let id = self.reserve();
+        self.push(Command2d::Occluder(id, occluder));
+        id
+    }
+
+    fn update_occluder_2d(&mut self, id: Occluder2dId, occluder: Occluder2d) {
+        self.push(Command2d::Occluder(id, occluder));
+    }
+
+    fn set_occluder_2d_transform(&mut self, id: Occluder2dId, transform: SpriteTransform) {
+        self.push(Command2d::OccluderTransform(id, transform));
+    }
+
+    fn despawn_occluder_2d(&mut self, id: Occluder2dId) {
+        self.push(Command2d::DespawnOccluder(id));
+    }
 }
 
 /// A draw of a view, ready to be recorded.
@@ -172,8 +204,9 @@ impl Scene2dCommands for SceneCommands {
 struct Draw {
     pipeline: RenderPipeline,
     ids: Option<RenderPipeline>,
-    /// Whether group 1 has the details too.
+    /// Whether group 1 has the details too, and the distances for shadows.
     details: bool,
+    shaded: bool,
     image: BindGroup,
     /// For the ids: without the maps for the light.
     ids_image: BindGroup,
@@ -204,6 +237,9 @@ struct ViewDraws {
     empty: Option<BindGroup>,
     pixels: Option<PixelDraw>,
     pixel_ids: Option<PixelDraw>,
+    /// Group 1 with the distances for shadows: over the records, and over the details too.
+    shaded: [Option<BindGroup>; 2],
+    shade: ShadeDraws,
 }
 
 #[derive(Debug, Default)]
@@ -250,6 +286,8 @@ struct Plan {
     any: bool,
     /// Whether one of them may be hidden by the scene.
     depth: bool,
+    /// The distances for shadows.
+    shade: Option<ShadePlan>,
 }
 
 /// A view of a 2D camera.
@@ -259,6 +297,10 @@ struct CameraView {
     picture: Option<Picture>,
     /// Units that a sprite may be moved by to stand on a pixel.
     slack: f32,
+    /// Where it looks, in its frame.
+    place: DVec2,
+    rotation: f32,
+    frame: Option<SpatialFrameId>,
 }
 
 /// The 2D scene (`"2d"`, optional): sprites, layers and 2D cameras, from [`Scene2dCommands`].
@@ -297,6 +339,7 @@ pub struct Scene2d {
     /// By the index of the view.
     lists: Vec<ViewList>,
     lamps: Lamps,
+    shades: Shades,
     /// Whether the pipelines for lit layers are registered at the start.
     prewarmed_lights: bool,
     scratch: Scratch,
@@ -336,6 +379,7 @@ impl Scene2d {
             pipelines: None,
             lists: Vec::new(),
             lamps: Lamps::default(),
+            shades: Shades::default(),
             prewarmed_lights: false,
             scratch: Scratch::default(),
             flats: Vec::new(),
@@ -420,6 +464,9 @@ impl Scene2d {
                         view,
                         picture: shot.picture,
                         slack,
+                        place: shot.centre,
+                        rotation: camera.rotation,
+                        frame: camera.frame,
                     });
                 }
                 Ok::<_, RenderError>(())
@@ -486,6 +533,7 @@ impl Scene2d {
             flat,
             slack: camera.map_or(0.0, |camera| camera.slack),
             scene_lights: !flat && lights.of(index).is_some(),
+            casters: false,
         };
         let all = (&self.store, &self.lamps);
         list.update(cx, all, &mut self.scratch, index, eye, &limits)?;
@@ -516,6 +564,8 @@ impl Scene2d {
         out.empty = Some(pipelines.empty);
         out.pixels = None;
         out.pixel_ids = None;
+        out.shaded = [None; 2];
+        let mut shade = None;
         out.list = None;
         if any {
             let first_row = cx.add_cells(index, &list.cells)?;
@@ -533,7 +583,36 @@ impl Scene2d {
             let settings = Light2dSettings::of(cx.settings());
             let lit_from = match (lit, lights.of(index)) {
                 (Some(Light::Plane(used)), _) => {
-                    self.lamps.write(cx, &settings, view, picture, used)?
+                    let wants = self.lamps.collect(cx, view, picture, used)?;
+                    let shadows = Shadow2dSettings::of(cx.settings());
+                    let ground = match camera {
+                        Some(camera)
+                            if wants && shadows.enabled && self.shades.any(&self.store) =>
+                        {
+                            let all = (&self.store, &self.lamps, &mut *pipelines);
+                            let of = (view, &camera);
+                            let scratch = &mut self.scratch;
+                            let shade = &mut out.shade;
+                            match self.shades.update(cx, all, scratch, &shadows, of, shade) {
+                                Err(
+                                    error @ (RenderError::OutOfMemory { .. }
+                                    | RenderError::LimitExceeded { .. }),
+                                ) => {
+                                    cx.skipped("shadows of 2D lights in a view", 1, error);
+                                    None
+                                }
+                                ground => ground?,
+                            }
+                        }
+                        _ => None,
+                    };
+                    let of = ground.as_ref().map(|ground| (ground, &shadows));
+                    let first = self.lamps.write(cx, &settings, view, of)?;
+                    if let Some(ground) = ground {
+                        out.shaded = ground.groups;
+                        shade = Some(ground.plan);
+                    }
+                    first
                 }
                 (Some(Light::Scene), Some(lights)) => {
                     lamps::write_scene(cx, self.lamps.rows(), view, lights)?
@@ -601,6 +680,7 @@ impl Scene2d {
                 };
                 let lit = match common.light {
                     Light::None => Lit::No,
+                    Light::Plane(_) if shade.is_some() => Lit::Shadowed,
                     Light::Plane(_) => Lit::Plane,
                     Light::Scene => Lit::Scene,
                 };
@@ -631,6 +711,7 @@ impl Scene2d {
                     pipeline,
                     ids,
                     details: look.family != Family::Sprite,
+                    shaded: lit == Lit::Shadowed,
                     image: image_of,
                     ids_image,
                     params,
@@ -680,6 +761,7 @@ impl Scene2d {
             format,
             any,
             depth,
+            shade,
         });
         Ok(())
     }
@@ -711,6 +793,8 @@ impl Scene2d {
                 let _ = cx.device().destroy_buffer(buffer);
             }
         }
+        let shadows = Shadow2dSettings::of(cx.settings()).enabled;
+        self.shades.begin(cx.device(), views, shadows);
         if !self.store.records.is_empty() {
             let done = cx.sync_resident(&mut self.store.records)?;
             if let Some(old) = done.replaced {
@@ -803,17 +887,19 @@ impl RenderFeature for Scene2d {
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
         // After a lost device everything here is new; the sprites and the lists go up again by
         // themselves.
+        self.shades.forget();
         self.pipelines = Some(Pipelines::new(cx, self.prewarmed_lights)?);
         Ok(())
     }
 
     fn validate_settings(&self, settings: &RenderSettings) -> Result<(), RenderError> {
-        Light2dSettings::of(settings).validate()
+        Light2dSettings::of(settings).validate()?;
+        Shadow2dSettings::of(settings).validate()
     }
 
     fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
         let (mut sprites, mut cameras, mut misfits) = (0u32, 0u32, 0u32);
-        let mut lights = 0u32;
+        let (mut lights, mut occluders) = (0u32, 0u32);
         let ids = cx.ids().clone();
         let store = &mut self.store;
         store.begin_frame();
@@ -859,6 +945,19 @@ impl RenderFeature for Scene2d {
                         lights = lights.saturating_add(1);
                     }
                 }
+                Command2d::Occluder(id, occluder) => self.shades.set(id, occluder)?,
+                Command2d::OccluderTransform(id, transform) => {
+                    if !self.shades.set_transform(id, transform) {
+                        occluders = occluders.saturating_add(1);
+                    }
+                }
+                Command2d::DespawnOccluder(id) => {
+                    if self.shades.remove(id) {
+                        ids.release(id);
+                    } else {
+                        occluders = occluders.saturating_add(1);
+                    }
+                }
             }
         }
         store.end_frame();
@@ -870,6 +969,7 @@ impl RenderFeature for Scene2d {
         cx.stale_ids(SpriteId::KIND, sprites);
         cx.stale_ids(Camera2dId::KIND, cameras);
         cx.stale_ids(Light2dId::KIND, lights);
+        cx.stale_ids(Occluder2dId::KIND, occluders);
         if self.store.wants_scene_lights() {
             let mut lights = cx.table().take::<SceneLights>();
             lights.ask();
@@ -910,6 +1010,7 @@ impl RenderFeature for Scene2d {
             .as_ref()
             .ok_or_else(RenderError::missing_frame_data::<Pipelines>)?
             .picture_layouts;
+        let shade = plan.shade.map(|shade| shades::build(graph, index, &shade));
         let depth = plan.depth.then(|| graph.slot::<SceneDepth>()).transpose()?;
         let drawn = match plan.picture {
             None => {
@@ -917,6 +1018,9 @@ impl RenderFeature for Scene2d {
                 let drawn = pass.write_color(target, load);
                 if let Some(depth) = depth {
                     pass.read_depth(depth);
+                }
+                if let Some(shade) = shade {
+                    pass.sample(shade);
                 }
                 pass.record(move |ctx, rp| record(ctx, rp, index, false));
                 drawn
@@ -928,6 +1032,9 @@ impl RenderFeature for Scene2d {
                 let mut pass = graph.raster_pass("sprites");
                 let clear = plan.clear.unwrap_or(LinearRgba::TRANSPARENT);
                 let own = pass.write_color(own, ColorLoad::Clear(clear));
+                if let Some(shade) = shade {
+                    pass.sample(shade);
+                }
                 pass.record(move |ctx, rp| record(ctx, rp, index, false));
                 pixel_pass(
                     graph,
@@ -1051,6 +1158,12 @@ fn record(
             (view.details, ctx.draw_data_bind_group())
         } else {
             (Some(records), ctx.draw_bind_group())
+        };
+        let [plain, with_details] = view.shaded;
+        let group = match (draw.shaded && !ids, draw.details) {
+            (false, _) => group,
+            (true, false) => plain,
+            (true, true) => with_details,
         };
         let Some(group) = group else {
             continue;

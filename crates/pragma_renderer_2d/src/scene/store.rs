@@ -28,6 +28,8 @@ const MANY: usize = 2048;
 /// The most tasks for that, and the fewest slots of one.
 const PARTS: usize = 64;
 const PART: usize = 256;
+/// More changed ones that stop light than this are not looked at one by one.
+const FEW_CASTERS: usize = 256;
 /// The first turn of the sprites of one frame: after all others.
 const FRAME_TURNS: u64 = 1 << 47;
 
@@ -156,6 +158,15 @@ pub(super) struct Store {
     /// Sprites that a limit left out, and the counter of vacancies then.
     waiting: Vec<u32>,
     vacancies: u64,
+    /// Whether a sprite has ever stopped light.
+    pub(super) may_cast: bool,
+    /// Counts the frames in which something changed about one that does.
+    pub(super) casts: u64,
+    /// Those of the last one, before and after; all of them unless there are too many.
+    pub(super) cast_moves: Vec<(u32, Bounds)>,
+    pub(super) cast_many: bool,
+    /// Counts changes of which views see a layer.
+    pub(super) layers_revision: u64,
 }
 
 impl Store {
@@ -194,12 +205,18 @@ impl Store {
             frames: (0, 0),
             waiting: Vec::new(),
             vacancies: 0,
+            may_cast: false,
+            casts: 0,
+            cast_moves: Vec::new(),
+            cast_many: false,
+            layers_revision: 0,
         })
     }
 
     /// Room for a sprite.
     fn add(&mut self, drawable: Drawable, turn: u64) -> Result<u32, RenderError> {
         let (sprite, kind) = Kind::of(drawable)?;
+        self.may_cast |= sprite.casts_shadow;
         let (family, extra) = match kind {
             None => (Family::Sprite, 0),
             Some(kind) => (kind.family, self.add_extra(kind)?),
@@ -352,6 +369,7 @@ impl Store {
             return Ok(());
         };
         let mut changed = entry.sprite != sprite;
+        self.may_cast |= sprite.casts_shadow;
         entry.sprite = sprite;
         let family = kind.as_ref().map_or(Family::Sprite, |kind| kind.family);
         let (before, index) = (entry.family, entry.extra);
@@ -472,6 +490,12 @@ impl Store {
             }
         }
         self.revision = self.revision.wrapping_add(1);
+        if old.layers != desc.layers
+            || old.space != desc.space
+            || old.has_light() != desc.has_light()
+        {
+            self.layers_revision = self.layers_revision.wrapping_add(1);
+        }
         if old.order != desc.order {
             self.touch_all(|entry| entry.sprite.layer == layer);
         }
@@ -584,6 +608,7 @@ impl Store {
         if self.dirty.is_empty() {
             return Ok(());
         }
+        self.note_casters();
         let revision = self.revision;
         // Slots of a part, and a bit for each part that has something left to do.
         let (mut size, mut left) = (usize::MAX, u64::MAX);
@@ -628,6 +653,32 @@ impl Store {
             self.moves = self.moves.wrapping_add(1);
         }
         Ok(())
+    }
+
+    /// Finds out whether what is about to be worked out stops light, or did.
+    fn note_casters(&mut self) {
+        if !self.may_cast {
+            return;
+        }
+        self.cast_moves.clear();
+        self.cast_many = false;
+        let mut any = false;
+        for &slot in &self.dirty {
+            let entry = self.entries.get(slot as usize).and_then(Option::as_ref);
+            let now = entry.is_some_and(|entry| entry.sprite.casts_shadow);
+            let before = self.bounds.get(slot as usize).copied().unwrap_or_default();
+            if !now && !before.casts {
+                continue;
+            }
+            any = true;
+            // Without memory for it, all of it is looked at again.
+            if self.cast_moves.len() >= FEW_CASTERS || self.cast_moves.try_reserve(1).is_err() {
+                self.cast_many = true;
+                break;
+            }
+            self.cast_moves.push((slot, before));
+        }
+        self.casts = self.casts.wrapping_add(u64::from(any));
     }
 
     /// Shows the tiles of this time and brings those that changed to the device.
