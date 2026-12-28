@@ -5111,7 +5111,7 @@ All passes on lavapipe with four cores, 960 by 540, no shadows, medians in ms. A
 
 | Where | What is missing | What it costs |
 |---|---|---|
-| Compute passes of M5c to M5e | compute pipelines in the renderer's pipeline cache | **Closed** in the core: #202 |
+| Compute passes of M5c to M5e | compute pipelines in the renderer's pipeline cache | **Closed** in the core: #202. Those passes are in the cache now, but still register at first use, see the gaps |
 | Octahedral maps of probes | arrays of cube maps in shaders | **Closed** in `pragma_rhi` (M5e) |
 | Compute shaders (M5f) | `naga` does not take `UnpackHalf2x16`, so a shader cannot unpack half floats | morph targets are kept in full floats: 28 or 40 bytes for a vertex that moves. `pragma.flat` decodes the texture coordinates of compact vertices by hand |
 | Surroundings, probes, patterns | `naga` does not tell a shader the size of an array of textures | the size is in a uniform: 4 bytes |
@@ -5127,7 +5127,7 @@ All passes on lavapipe with four cores, 960 by 540, no shadows, medians in ms. A
 - *Groups:* no skinned meshes; morphed ones are drawn without weights. The color has no alpha. To move a whole group its spatial frame has to move; another transform of the group writes all instances again. The acceleration structures of the samples do not see groups.
 - *Morph targets:* all levels of a mesh are written, not only the one that is drawn. A mesh with targets has wide vertices always. At most 256 targets.
 - *Impostors:* not for skinned or morphed meshes, transparent materials and material types of a program: those keep their last mesh. Coat and sheen of `High` are not in them, nor the `variation` of an instance. 128 texels are the most, so above some 110 pixels they get soft. Debug views of the mesh show the mesh.
-- The pipelines that take pictures and write shapes are made on the thread of the frame when they are first needed, unless `Renderer::prewarm` ran: one longer frame each.
+- The pipelines that take pictures and write shapes are registered when they are first needed and made on the thread of that frame: one longer frame each. `Renderer::prewarm` can only make what is registered, so it does not help here before the first use; the same holds for the passes that compute from M5c to M5e.
 - Pictures lie on the depth of the mesh with a margin of a hundred-thousandth between the prepass and the shading. It holds on lavapipe to the pixel.
 - **Not proven:** any time on a GPU; another driver than lavapipe, above all that margin; the look of trees and other things full of holes, since there are none in the repository; more than two kinds of mesh with impostors in one large scene.
 
@@ -5137,7 +5137,8 @@ All passes on lavapipe with four cores, 960 by 540, no shadows, medians in ms. A
 3. *Skinned things in groups, for crowds?* Proposal: a part of its own after M6, with poses in a texture; not in the base now.
 4. *A group of sprites for 2D?* Proposal: when a program draws more than some 10,000 that stand still beside its tile map.
 5. *The number of shaders:* 12 more. Proposal: decide with those of M5e and the presets in M5g; impostors without the light of probes and patterns would save 3 modules and 0.4 MB, and change their light where they meet the mesh.
-6. Open from before: stars, Milky Way, bluish moonlight, a map of the Moon; IES, light between probes, diffuse light under `High`, soft shadows of `High`, textures for layers.
+6. *Pipelines that compute without a longer frame?* Proposal: in M5g, where presets have to change without a stall: features register theirs at the start, so that a loading screen can prewarm them.
+7. Open from before: stars, Milky Way, bluish moonlight, a map of the Moon; IES, light between probes, diffuse light under `High`, soft shadows of `High`, textures for layers.
 
 #### M5f acceptance on the GTX 650: commands
 
