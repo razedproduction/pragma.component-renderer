@@ -10,11 +10,10 @@ use pragma_renderer_core::pragma_rhi::{
     AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, Buffer,
     BufferBinding, BufferBindingType, BufferDescriptor, BufferUsages, CompareFunction, ComputePass,
-    ComputePipeline, ComputePipelineDescriptor, Device, Extent3d, FilterMode, FragmentState,
-    MultisampleState, PipelineLayout, PipelineLayoutDescriptor, PrimitiveState, RenderPipeline,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderModule,
-    ShaderModuleDescriptor, ShaderSource, ShaderStages, StorageTextureAccess, Texture,
-    TextureDescriptor, TextureFormat, TextureSampleType, TextureUsages, TextureView,
+    ComputePipeline, Device, Extent3d, FilterMode, FragmentState, MultisampleState, PipelineLayout,
+    PipelineLayoutDescriptor, PrimitiveState, RenderPipeline, RenderPipelineDescriptor, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderModule, ShaderStages, StorageTextureAccess,
+    Texture, TextureDescriptor, TextureFormat, TextureSampleType, TextureUsages, TextureView,
     TextureViewDescriptor, TextureViewDimension, VertexState,
 };
 use pragma_renderer_core::{
@@ -424,8 +423,10 @@ struct Steps<T> {
 struct Kit {
     /// For each step.
     layouts: Steps<BindGroupLayout>,
+    keys: Steps<PipelineKey>,
+    /// Those of this frame.
     pipelines: Steps<ComputePipeline>,
-    /// Hot reloads that the pipelines have.
+    /// Hot reloads that what they made has.
     revision: u64,
     sampler: Sampler,
     /// Around the image.
@@ -758,15 +759,12 @@ impl SurroundingsMaps {
             Some(kit) => kit,
             None => *self.kit.insert(Kit::new(cx, layouts, layout)?),
         };
+        kit.pipelines = Steps::of(cx.require_compute_pipelines(kit.keys.each())?);
         if kit.revision != revision {
-            let before = std::mem::replace(&mut kit.pipelines, Kit::pipelines(cx, kit.layouts)?);
-            for pipeline in before.each() {
-                let _ = cx.device().destroy_compute_pipeline(pipeline);
-            }
             kit.revision = revision;
-            self.kit = Some(kit);
             self.forget();
         }
+        self.kit = Some(kit);
         if self.maps.as_ref().is_none_or(|maps| maps.size != size) {
             self.retire();
             self.maps = Some(Maps::new(cx.device(), &kit, size)?);
@@ -943,6 +941,29 @@ impl<T: Copy> Steps<T> {
         ]
     }
 
+    const fn of(all: [T; 8]) -> Self {
+        let [
+            ground,
+            capture,
+            shrink,
+            gather,
+            prefilter,
+            reflectance,
+            mix,
+            mix_light,
+        ] = all;
+        Self {
+            ground,
+            capture,
+            shrink,
+            gather,
+            prefilter,
+            reflectance,
+            mix,
+            mix_light,
+        }
+    }
+
     fn map<U>(
         &self,
         mut f: impl FnMut(&'static str, T) -> Result<U, RenderError>,
@@ -1064,9 +1085,11 @@ impl Kit {
             smooth(AddressMode::Repeat)?,
         );
         let shadows = ShadowBindings::new(device, layout)?;
+        let keys = Self::register(cx, layouts)?;
         Ok(Self {
             layouts,
-            pipelines: Self::pipelines(cx, layouts)?,
+            pipelines: Steps::of(cx.require_compute_pipelines(keys.each())?),
+            keys,
             revision: cx.shader_revision(),
             sampler,
             wrap,
@@ -1076,30 +1099,19 @@ impl Kit {
         })
     }
 
-    fn pipelines(
+    fn register(
         cx: &mut PrepareContext<'_>,
         layouts: Steps<BindGroupLayout>,
-    ) -> Result<Steps<ComputePipeline>, RenderError> {
-        let code = cx.shader_code(ROOT, &[])?;
-        let device = cx.device();
-        let module = device.create_shader_module(&ShaderModuleDescriptor {
-            label: Some(ROOT),
-            source: ShaderSource::SpirV(code.words()),
-        })?;
-        let made = layouts.map(|entry, group| {
-            let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-                label: Some("3d surroundings"),
-                bind_group_layouts: &[group],
-            })?;
-            Ok(device.create_compute_pipeline(&ComputePipelineDescriptor {
-                label: Some("3d surroundings"),
-                layout,
-                module,
-                entry_point: Some(entry),
-            })?)
-        });
-        device.destroy_shader_module(module)?;
-        made
+    ) -> Result<Steps<PipelineKey>, RenderError> {
+        layouts.map(|entry, group| {
+            let layout = cx
+                .device()
+                .create_pipeline_layout(&PipelineLayoutDescriptor {
+                    label: Some("3d surroundings"),
+                    bind_group_layouts: &[group],
+                })?;
+            cx.register_compute_pipeline(ROOT, &[], layout, Some(entry))
+        })
     }
 }
 

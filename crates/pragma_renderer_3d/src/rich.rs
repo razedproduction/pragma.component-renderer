@@ -5,12 +5,11 @@ use std::num::NonZeroU64;
 
 use pragma_renderer_core::pragma_rhi::{
     AddressMode, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
-    Buffer, BufferBindingType, BufferUsages, ComputePipeline, ComputePipelineDescriptor,
-    FilterMode, PipelineLayout, PipelineLayoutDescriptor, Sampler, SamplerBindingType,
-    SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages, StorageTextureAccess,
+    Buffer, BufferBindingType, BufferUsages, ComputePipeline, FilterMode, PipelineLayoutDescriptor,
+    Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, StorageTextureAccess,
     TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDimension,
 };
-use pragma_renderer_core::{ByteWriter, PrepareContext, RenderError};
+use pragma_renderer_core::{ByteWriter, PipelineKey, PrepareContext, RenderError};
 
 use crate::data::SceneLayouts;
 use crate::inputs::{PROBE_LIGHT_SIZE, PROBE_TABLE_STRIDE, RichBindings, SurroundingsBindings};
@@ -58,12 +57,8 @@ pub(crate) struct Kit {
     pub pattern: Made,
     pub halve: Made,
     pub sampler: Sampler,
-    layouts: [PipelineLayout; 4],
-    /// Hot reloads that the pipelines have.
-    revision: u64,
+    keys: [PipelineKey; 4],
 }
-
-const ENTRIES: [&str; 4] = ["side", "blur", "pattern", "halve"];
 
 impl Kit {
     fn new(cx: &mut PrepareContext<'_>) -> Result<Self, RenderError> {
@@ -128,64 +123,29 @@ impl Kit {
             mipmap_filter: FilterMode::Linear,
             ..SamplerDescriptor::default()
         })?;
-        let layouts = [side.1, blur.1, pattern.1, halve.1];
-        let made = Self::pipelines(cx, layouts)?;
+        let mut key = |layout, entry| cx.register_compute_pipeline(ROOT, &[], layout, Some(entry));
+        let keys = [
+            key(side.1, "side")?,
+            key(blur.1, "blur")?,
+            key(pattern.1, "pattern")?,
+            key(halve.1, "halve")?,
+        ];
+        let made = cx.require_compute_pipelines(keys)?;
         Ok(Self {
             side: (side.0, made[0]),
             blur: (blur.0, made[1]),
             pattern: (pattern.0, made[2]),
             halve: (halve.0, made[3]),
             sampler,
-            layouts,
-            revision: cx.shader_revision(),
+            keys,
         })
     }
 
-    fn pipelines(
-        cx: &mut PrepareContext<'_>,
-        layouts: [PipelineLayout; 4],
-    ) -> Result<[ComputePipeline; 4], RenderError> {
-        let code = cx.shader_code(ROOT, &[])?;
-        let device = cx.device();
-        let module = device.create_shader_module(&ShaderModuleDescriptor {
-            label: Some(ROOT),
-            source: ShaderSource::SpirV(code.words()),
-        })?;
-        let mut make = |at: usize| {
-            let entry = ENTRIES.get(at).copied();
-            let layout = layouts.get(at).copied();
-            let layout = layout.ok_or(RenderError::invalid("probe maps", "no such step"))?;
-            let made = device.create_compute_pipeline(&ComputePipelineDescriptor {
-                label: Some("3d probe maps"),
-                layout,
-                module,
-                entry_point: entry,
-            })?;
-            Ok::<_, RenderError>(made)
-        };
-        let made = (|| Ok([make(0)?, make(1)?, make(2)?, make(3)?]))();
-        device.destroy_shader_module(module)?;
-        made
-    }
-
+    /// Takes the pipelines of this frame.
     fn refresh(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        let revision = cx.shader_revision();
-        if self.revision == revision {
-            return Ok(());
-        }
-        let made = Self::pipelines(cx, self.layouts)?;
-        let places = [
-            &mut self.side,
-            &mut self.blur,
-            &mut self.pattern,
-            &mut self.halve,
-        ];
-        for (place, made) in places.into_iter().zip(made) {
-            let _ = cx
-                .device()
-                .destroy_compute_pipeline(std::mem::replace(&mut place.1, made));
-        }
-        self.revision = revision;
+        let [side, blur, pattern, halve] = cx.require_compute_pipelines(self.keys)?;
+        (self.side.1, self.blur.1) = (side, blur);
+        (self.pattern.1, self.halve.1) = (pattern, halve);
         Ok(())
     }
 }

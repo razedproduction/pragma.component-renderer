@@ -10,7 +10,7 @@ use pragma_rhi::{
     Device, PendingRenderPipeline, RenderPipeline, RenderPipelineDescriptor, RhiError, ShaderModule,
 };
 
-use crate::pipeline::Recipe;
+use crate::pipeline::RenderRecipe;
 use crate::shader::{Compiled, SPIRV_MAGIC};
 use crate::{FrameReport, RenderError, ReplayEvent, ShaderError};
 #[cfg(feature = "hot-reload")]
@@ -137,7 +137,7 @@ enum State {
 
 #[derive(Debug)]
 struct Entry {
-    recipe: Recipe,
+    recipe: RenderRecipe,
     code: ShaderCode,
     users: u32,
     state: State,
@@ -208,7 +208,7 @@ impl RuntimePipelines {
         executor: &Executor,
     ) -> Result<RuntimePipeline, RenderError> {
         let oom = |_| RenderError::out_of_memory(1);
-        let recipe = Recipe::new(&code.name, &[], desc)?;
+        let recipe = RenderRecipe::new(&code.name, desc)?;
         for (index, slot) in (0u32..).zip(&mut self.slots) {
             if let Some(entry) = &mut slot.entry
                 && entry.recipe == recipe

@@ -9,11 +9,10 @@ use pragma_renderer_core::pragma_math::{DQuat, DVec3, Vec3};
 use pragma_renderer_core::pragma_rhi::{
     AddressMode, BindGroup, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry,
     BindingResource, BindingType, BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer,
-    BufferBinding, BufferBindingType, BufferUsages, ColorTargetState, CompareFunction,
-    ComputePipeline, ComputePipelineDescriptor, Device, FilterMode, FragmentState,
-    MultisampleState, PipelineLayout, PipelineLayoutDescriptor, PrimitiveState, RenderPipeline,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderModule,
-    ShaderModuleDescriptor, ShaderSource, ShaderStages, StorageTextureAccess, TextureFormat,
+    BufferBinding, BufferBindingType, BufferUsages, ColorTargetState, CompareFunction, Device,
+    FilterMode, FragmentState, MultisampleState, PipelineLayout, PipelineLayoutDescriptor,
+    PrimitiveState, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType,
+    SamplerDescriptor, ShaderModule, ShaderStages, StorageTextureAccess, TextureFormat,
     TextureSampleType, TextureUsages, TextureView, TextureViewDimension, VertexState,
 };
 use pragma_renderer_core::{
@@ -148,9 +147,8 @@ struct Whole {
 #[derive(Debug, Clone, Copy)]
 struct Maker {
     layout: BindGroupLayout,
-    pipeline_layout: PipelineLayout,
-    pipeline: ComputePipeline,
-    /// Hot reloads that it has.
+    key: PipelineKey,
+    /// Hot reloads that what it made has.
     revision: u64,
 }
 
@@ -324,18 +322,13 @@ impl NightDrawer {
         }
         let mut table = sun;
         if wants_whole {
-            let maker = match self.maker {
-                Some(maker) if maker.revision == revision => maker,
-                old => {
-                    let maker = Maker::new(cx, old)?;
-                    self.maker = Some(maker);
-                    if let Some(old) = old {
-                        let _ = cx.device().destroy_compute_pipeline(old.pipeline);
-                    }
-                    changed = true;
-                    maker
-                }
+            let maker = match &mut self.maker {
+                Some(maker) => maker,
+                none => none.insert(Maker::new(cx)?),
             };
+            changed |= std::mem::replace(&mut maker.revision, revision) != revision;
+            let maker = *maker;
+            let [pipeline] = cx.require_compute_pipelines([maker.key])?;
             if moon.whole.is_none() {
                 let mut owned = Owned::default();
                 match Whole::new(cx, &air, (moon, maker.layout), &mut owned) {
@@ -357,7 +350,7 @@ impl NightDrawer {
                     let (width, height) = WHOLE;
                     let size = [width.div_ceil(8), height.div_ceil(8), 1];
                     out.whole = Some(out.steps.len());
-                    out.steps.push((maker.pipeline, whole.group, size));
+                    out.steps.push((pipeline, whole.group, size));
                 }
                 table = SkyTable {
                     view: whole.view,
@@ -717,55 +710,37 @@ impl MoonAir {
 }
 
 impl Maker {
-    fn new(cx: &mut PrepareContext<'_>, old: Option<Self>) -> Result<Self, RenderError> {
-        let revision = cx.shader_revision();
-        let code = cx.shader_code("pragma::night_maps", &[])?;
+    fn new(cx: &mut PrepareContext<'_>) -> Result<Self, RenderError> {
         let device = cx.device();
         let compute = ShaderStages::COMPUTE;
-        let (layout, pipeline_layout) = if let Some(old) = old {
-            (old.layout, old.pipeline_layout)
-        } else {
-            let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-                label: Some("3d whole sky"),
-                entries: &[
-                    of(0, compute, uniform(AIR_BYTES)),
-                    of(1, compute, uniform(AIR_BYTES)),
-                    of(2, compute, TEXTURE),
-                    of(3, compute, TEXTURE),
-                    of(4, compute, SAMPLER),
-                    of(
-                        5,
-                        compute,
-                        BindingType::StorageTexture {
-                            access: StorageTextureAccess::WriteOnly,
-                            format: FORMAT,
-                            view_dimension: TextureViewDimension::D2,
-                        },
-                    ),
-                ],
-            })?;
-            let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-                label: Some("3d whole sky"),
-                bind_group_layouts: &[layout],
-            })?;
-            (layout, pipeline_layout)
-        };
-        let module = device.create_shader_module(&ShaderModuleDescriptor {
-            label: Some("pragma::night_maps"),
-            source: ShaderSource::SpirV(code.words()),
-        })?;
-        let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("3d whole sky"),
-            layout: pipeline_layout,
-            module,
-            entry_point: Some("make_whole"),
-        });
-        device.destroy_shader_module(module)?;
+            entries: &[
+                of(0, compute, uniform(AIR_BYTES)),
+                of(1, compute, uniform(AIR_BYTES)),
+                of(2, compute, TEXTURE),
+                of(3, compute, TEXTURE),
+                of(4, compute, SAMPLER),
+                of(
+                    5,
+                    compute,
+                    BindingType::StorageTexture {
+                        access: StorageTextureAccess::WriteOnly,
+                        format: FORMAT,
+                        view_dimension: TextureViewDimension::D2,
+                    },
+                ),
+            ],
+        })?;
+        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("3d whole sky"),
+            bind_group_layouts: &[layout],
+        })?;
+        let entry = Some("make_whole");
         Ok(Self {
             layout,
-            pipeline_layout,
-            pipeline: pipeline?,
-            revision,
+            key: cx.register_compute_pipeline("pragma::night_maps", &[], pipeline_layout, entry)?,
+            revision: cx.shader_revision(),
         })
     }
 }

@@ -3,6 +3,7 @@ ShaderPackage::new(
     &[
         ("test::color", include_str!("test/color.slang")),
         ("test::ids", include_str!("test/ids.slang")),
+        ("test::steps", include_str!("test/steps.slang")),
         ("test::surface", include_str!("test/surface.slang")),
     ],
     &[
@@ -13,6 +14,15 @@ ShaderPackage::new(
                 ("test::ids", 0xfa7b_e199_999e_897e),
             ],
             include_bytes!("compiled/test.ids.spv"),
+        ),
+        ShaderPackage::variant(
+            "test::steps",
+            &[],
+            &[
+                ("test::color", 0x5f4a_2de5_63f0_3f30),
+                ("test::steps", 0x6734_c425_6766_7600),
+            ],
+            include_bytes!("compiled/test.steps.spv"),
         ),
         ShaderPackage::variant(
             "test::surface",

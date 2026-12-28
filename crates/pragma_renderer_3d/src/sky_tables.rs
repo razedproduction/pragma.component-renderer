@@ -9,10 +9,9 @@ use pragma_renderer_core::pragma_math::{Vec3, scalar};
 use pragma_renderer_core::pragma_rhi::{
     AddressMode, BindGroup, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry,
     BindingResource, BindingType, Buffer, BufferBinding, BufferBindingType, BufferUsages,
-    ComputePipeline, ComputePipelineDescriptor, Device, FilterMode, PipelineLayout,
-    PipelineLayoutDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderModule,
-    ShaderModuleDescriptor, ShaderSource, ShaderStages, StorageTextureAccess, TextureFormat,
-    TextureSampleType, TextureUsages, TextureView, TextureViewDimension,
+    ComputePipeline, Device, FilterMode, PipelineLayout, PipelineLayoutDescriptor, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderModule, ShaderStages, StorageTextureAccess,
+    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDimension,
 };
 use pragma_renderer_core::{ByteWriter, LinearRgba, PipelineKey, PrepareContext, RenderError};
 
@@ -175,9 +174,10 @@ pub(crate) struct AirKit {
 /// What stays while the device does.
 #[derive(Debug)]
 struct Kit {
+    keys: [PipelineKey; 3],
+    /// Those of this frame.
     pipelines: [ComputePipeline; 3],
-    pipeline_layout: PipelineLayout,
-    /// Hot reloads that the pipelines have.
+    /// Hot reloads that what they made has.
     revision: u64,
     params: Buffer,
     groups: [BindGroup; 3],
@@ -279,11 +279,8 @@ impl SkyTables {
         let Some((kit, _)) = &mut self.kit else {
             return Err(RenderError::invalid("atmosphere", "no tables"));
         };
+        kit.pipelines = cx.require_compute_pipelines(kit.keys)?;
         if kit.revision != revision {
-            let made = pipelines(cx, kit.pipeline_layout)?;
-            for pipeline in std::mem::replace(&mut kit.pipelines, made) {
-                let _ = cx.device().destroy_compute_pipeline(pipeline);
-            }
             kit.revision = revision;
             self.made_of = None;
         }
@@ -357,31 +354,6 @@ impl SkyTables {
         let of = ("pragma::sky_air", kit.behind_layout, module);
         backgrounds(cx, of, &mut self.background, shown, out)
     }
-}
-
-fn pipelines(
-    cx: &mut PrepareContext<'_>,
-    layout: PipelineLayout,
-) -> Result<[ComputePipeline; 3], RenderError> {
-    let code = cx.shader_code(ROOT, &[])?;
-    let device = cx.device();
-    let module = device.create_shader_module(&ShaderModuleDescriptor {
-        label: Some(ROOT),
-        source: ShaderSource::SpirV(code.words()),
-    })?;
-    let mut make = |entry| {
-        device.create_compute_pipeline(&ComputePipelineDescriptor {
-            label: Some("3d sky tables"),
-            layout,
-            module,
-            entry_point: Some(entry),
-        })
-    };
-    let [a, b, c] = ENTRIES;
-    let made = [make(a), make(b), make(c)];
-    device.destroy_shader_module(module)?;
-    let [a, b, c] = made;
-    Ok([a?, b?, c?])
 }
 
 /// Bindings with the same stages.
@@ -493,9 +465,12 @@ impl Kit {
             group(device, compute, through, around, Some(sky))?,
         ];
         let behind = group(device, fragment, sky, through, None)?;
+        let mut key = |entry| cx.register_compute_pipeline(ROOT, &[], pipeline_layout, Some(entry));
+        let [a, b, c] = ENTRIES;
+        let keys = [key(a)?, key(b)?, key(c)?];
         Ok(Self {
-            pipelines: pipelines(cx, pipeline_layout)?,
-            pipeline_layout,
+            pipelines: cx.require_compute_pipelines(keys)?,
+            keys,
             revision: cx.shader_revision(),
             params,
             groups,

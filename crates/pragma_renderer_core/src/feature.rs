@@ -575,18 +575,22 @@ impl PrepareContext<'_> {
         self.pipelines.current(handle)
     }
 
-    /// Selects a prewarmed pipeline, a supplied fallback, or a skipped draw.
-    pub fn pipeline(
-        &mut self,
-        key: crate::PipelineKey,
-        fallback: Option<pragma_rhi::RenderPipeline>,
-    ) -> Option<pragma_rhi::RenderPipeline> {
+    fn note_request(&mut self, key: crate::PipelineKey) {
         if let Some(r) = self.recording.as_mut() {
             let event = crate::ReplayEvent::Requested(key.0 as u32);
             if !r.events.contains(&event) {
                 r.events.push(event);
             }
         }
+    }
+
+    /// Selects a prewarmed pipeline, a supplied fallback, or a skipped draw.
+    pub fn pipeline(
+        &mut self,
+        key: crate::PipelineKey,
+        fallback: Option<pragma_rhi::RenderPipeline>,
+    ) -> Option<pragma_rhi::RenderPipeline> {
+        self.note_request(key);
         if let Some(handle) = self.pipelines.ready(key) {
             return Some(handle);
         }
@@ -613,6 +617,68 @@ impl PrepareContext<'_> {
         desc: &pragma_rhi::RenderPipelineDescriptor<'_>,
     ) -> Result<crate::PipelineKey, RenderError> {
         self.pipelines.register(root, defs, desc)
+    }
+
+    /// Registers a compute pipeline as [`PipelineCache::register_compute`](crate::PipelineCache::register_compute)
+    /// does in `init`.
+    ///
+    /// # Errors
+    ///
+    /// As there.
+    pub fn register_compute_pipeline(
+        &mut self,
+        root: &str,
+        defs: &[(&str, crate::ShaderDef)],
+        layout: pragma_rhi::PipelineLayout,
+        entry: Option<&str>,
+    ) -> Result<crate::PipelineKey, RenderError> {
+        self.pipelines.register_compute(root, defs, layout, entry)
+    }
+
+    /// The compute pipeline of `key` as the latest successful reload has it, if it is compiled. Take it anew
+    /// in every frame: a reload destroys the one before.
+    pub fn compute_pipeline(
+        &mut self,
+        key: crate::PipelineKey,
+    ) -> Option<pragma_rhi::ComputePipeline> {
+        self.note_request(key);
+        let found = self.pipelines.ready_compute(key);
+        if found.is_none() {
+            let skips = &mut self.report.counters.pipeline_skips;
+            *skips = skips.saturating_add(1);
+        }
+        found
+    }
+
+    /// The compute pipelines of `keys`, for work that this frame cannot do without: those that nobody
+    /// prewarmed compile here and now, and the frame waits for those that a prewarm is at work on.
+    ///
+    /// ```
+    /// use pragma_renderer_core::pragma_rhi::ComputePipeline;
+    /// use pragma_renderer_core::{PipelineKey, PrepareContext, RenderError};
+    ///
+    /// fn blur(
+    ///     cx: &mut PrepareContext<'_>,
+    ///     keys: [PipelineKey; 2],
+    /// ) -> Result<[ComputePipeline; 2], RenderError> {
+    ///     cx.require_compute_pipelines(keys)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// A lost device. [`RenderError::Invalid`] when one does not compile, which the report says once as
+    /// [`RenderWarning::PipelineFailed`](crate::RenderWarning::PipelineFailed), and while a hot reload is at
+    /// work before the first use.
+    pub fn require_compute_pipelines<const N: usize>(
+        &mut self,
+        keys: [crate::PipelineKey; N],
+    ) -> Result<[pragma_rhi::ComputePipeline; N], RenderError> {
+        for key in keys {
+            self.note_request(key);
+        }
+        self.pipelines
+            .require_compute(self.device, self.shaders, keys, self.report)
     }
 
     /// Compiles those of `keys` that nobody prewarmed, here and now: the frame waits for it. For what
