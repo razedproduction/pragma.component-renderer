@@ -24,8 +24,8 @@ use pragma_renderer::core::{
 };
 use pragma_renderer::d3::{
     Background, Camera, Environment, Exposure, Light, LightPattern, MeshInstance, PatternSettings,
-    PbrSettings, PbrTier, ProbeId, ProbeRefresh, ProbeSettings, Projection, QualityStates,
-    ReflectionProbe, Scene3d, Scene3dCommands, Sky, SpotLight, Surroundings,
+    PbrSettings, PbrTier, PointLight, ProbeId, ProbeRefresh, ProbeSettings, Projection,
+    QualityStates, ReflectionProbe, Scene3d, Scene3dCommands, Sky, SpotLight, Surroundings,
 };
 use pragma_renderer::pragma_math::{DQuat, DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -623,6 +623,58 @@ fn it_looks_again() {
         stage.frames(200);
         let blue = mean(&stage.image());
         assert!(!stage.draws || green.y > green.z * 2.0 && blue.z > blue.y * 2.0);
+    }
+}
+
+/// Lamps and probes share the clusters: each adds its light as if the other were not there.
+#[test]
+fn lamps_and_probes_in_the_same_clusters() {
+    for adapter in adapters() {
+        let light = |lamps: bool, probe: bool| {
+            let mut stage = Stage::new(&adapter, 2);
+            ball(&mut stage, metal(0.7), FROM);
+            stage.apply(|c| {
+                STRAIGHT.build(c, WALLS);
+                if probe {
+                    for x in [-0.2, 0.0, 0.3] {
+                        let _ = c.spawn_probe(ReflectionProbe {
+                            position: DVec3::new(x, 0.0, 0.0),
+                            ..STRAIGHT.probe()
+                        });
+                    }
+                }
+                for i in 0..if lamps { 40u8 } else { 0 } {
+                    let i = f64::from(i);
+                    let _ = c.spawn_light(Light::Point(PointLight {
+                        position: DVec3::new((i * 2.4).cos(), i / 20.0 - 1.0, (i * 2.4).sin())
+                            * 1.6,
+                        lumens: 60.0 + 4.0 * i as f32,
+                        range: 1.0 + 0.03 * i as f32,
+                        // No probe sees their light.
+                        layers: BALL,
+                        ..PointLight::default()
+                    }));
+                }
+            });
+            stage.frames(130);
+            stage.image()
+        };
+        let (none, lamps) = (light(false, false), light(true, false));
+        let (probe, both) = (light(false, true), light(true, true));
+        let mut lit = 0;
+        for (at, both) in both.iter().enumerate() {
+            let expected = lamps[at] + probe[at] - none[at];
+            let apart = (*both - expected).abs().max_element();
+            assert!(
+                apart < 0.3 + 0.002 * expected.max_element(),
+                "{at}: {both:?} for {expected:?}: {:?} {:?} {:?}",
+                none[at],
+                lamps[at],
+                probe[at]
+            );
+            lit += usize::from((lamps[at] - none[at]).length() > 5.0);
+        }
+        assert!(both.is_empty() || lit > 1000, "{lit}");
     }
 }
 

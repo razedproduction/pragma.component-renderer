@@ -46,6 +46,8 @@ mod models;
 mod quality;
 #[path = "support/reference.rs"]
 mod reference;
+#[path = "support/rooms.rs"]
+mod rooms;
 #[path = "support/sprites.rs"]
 mod sprites;
 #[path = "support/surfaces.rs"]
@@ -75,9 +77,9 @@ use pragma_renderer::d3::{
     AmbientOcclusion, AmbientOcclusionSettings, Atmosphere, Background, Camera, DebugCommands,
     DebugDraw, DebugLines, DebugShape, DebugView, DirectionalLight, Environment, Exposure, Fog,
     Grid, Light, LodSettings, MeshInstance, MeshInstanceId, MilkyWay, Moon, NightSky, Outline,
-    OutlineCommands, PbrSettings, PbrTier, PhysicalCamera, PointLight, QualityMode, QualityStates,
-    Scene3d, Scene3dCommands, SelectionOutline, ShadowSettings, Sky, SpotLight, Surroundings,
-    SurroundingsImage, generated_milky_way,
+    OutlineCommands, PbrSettings, PbrTier, PhysicalCamera, PointLight, ProbeRefresh, Projection,
+    QualityMode, QualityStates, Scene3d, Scene3dCommands, SelectionOutline, ShadowSettings, Sky,
+    SpotLight, Surroundings, SurroundingsImage, generated_milky_way,
 };
 use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale};
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
@@ -687,6 +689,8 @@ struct Output<'a> {
     occlusion: Option<AmbientOcclusionSettings>,
     /// The same.
     develop: Option<(BloomSettings, LocalExposureSettings)>,
+    /// The scene has reflection probes: frames until they are ready.
+    probes: bool,
 }
 
 impl Output<'_> {
@@ -794,6 +798,9 @@ fn shown_scene(
     if let Some(occlusion) = out.occlusion {
         settings.set(occlusion);
     }
+    if out.probes {
+        settings.set(rooms::settings());
+    }
     renderer.apply_settings(settings)?;
     let size = out.size;
     let surface = renderer.add_offscreen_surface(&SurfaceDesc {
@@ -837,6 +844,13 @@ fn shown_scene(
                 return Err(format!("{name}: {states:?}").into());
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    // Until every probe has seen the rooms and faded in.
+    if out.probes {
+        for _ in 0..60 {
+            renderer.render(pool, &input)?;
+            input = input.next(0.05);
         }
     }
     let mut picks = Vec::new();
@@ -1923,6 +1937,54 @@ fn fine_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Re
     Ok(())
 }
 
+/// Two rooms without and with reflection probes (DECISIONS.md #199), and a pattern in front of a lamp (#200).
+fn room_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    // The least with which there are probes, patterns and the tier `High`.
+    if let Some(limits) = &mut out.limits {
+        limits.max_sampled_textures_per_shader_stage = 16;
+        limits.max_uniform_buffers_per_shader_stage = 6;
+        limits.max_storage_buffers_per_shader_stage = 8;
+        limits.max_bindings_per_bind_group = limits.max_bindings_per_bind_group.max(18);
+    }
+    let of = |tier, samples| Some((tier, samples, RenderResolution::Native));
+    let (one, four) = (AntiAliasing::Off, AntiAliasing::Msaa4);
+    let (low, high) = (of(PbrTier::Low, one), of(PbrTier::High, one));
+    let smooth = of(PbrTier::High, four);
+    for (name, probes, pattern, quality) in [
+        ("rooms", false, false, None),
+        ("rooms_pattern", false, true, None),
+        ("rooms_probes", true, true, None),
+        ("rooms_low", true, true, low),
+        ("rooms_high", true, true, high),
+        ("rooms_msaa4", true, true, smooth),
+    ] {
+        (out.quality, out.probes) = (quality, probes);
+        let setup = |c: &mut SceneCommands, target| {
+            let rooms = rooms::Rooms {
+                probes: probes.then_some(ProbeRefresh::Once),
+                pattern,
+                layers: quality == high || quality == smooth,
+                shadows: true,
+                still: false,
+            };
+            rooms::build(c, rooms)?;
+            let (position, rotation, fov_y) = rooms::view();
+            let _ = c.spawn_camera(Camera {
+                position,
+                rotation,
+                projection: Projection::Perspective { fov_y, near: 0.1 },
+                exposure: Exposure::Ev100(5.5),
+                tonemapping: Tonemapping::AgX,
+                ..Camera::new(target)
+            });
+            Ok(())
+        };
+        scene(adapter, pool, out, name, false, setup, |_| {})?;
+    }
+    (out.quality, out.probes) = (None, false);
+    Ok(())
+}
+
 /// The [`famous`] models under the sky of an atmosphere (DECISIONS.md #177, #178), with Suzannes as large as
 /// mountains up to 60 km away.
 fn sky_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
@@ -2708,6 +2770,7 @@ fn run(options: &Options) -> Res<()> {
         shadows: None,
         occlusion: None,
         develop: None,
+        probes: false,
     };
     let nothing = |_: &mut SceneCommands| {};
 
@@ -3059,6 +3122,7 @@ fn run(options: &Options) -> Res<()> {
     shadow_scenes(&adapter, &pool, &mut out)?;
     surrounding_scenes(&adapter, &pool, &mut out)?;
     fine_scenes(&adapter, &pool, &mut out)?;
+    room_scenes(&adapter, &pool, &mut out)?;
     sky_scenes(&adapter, &pool, &mut out)?;
     develop_scenes(&adapter, &pool, &mut out)?;
     steady_scenes(&adapter, &pool, &mut out)?;

@@ -55,7 +55,7 @@
     {
       "name": "pragma::lights",
       "path": "pragma/lights.slang",
-      "sha256": "cece6f4ef58b83ee993d15cb08137e87b3a306a1dd4ecc7d316ff37950955952"
+      "sha256": "848c3bb3d624f8ac805ae98dcb250df378ffe13618710bd46987396a66019bd3"
     },
     {
       "name": "pragma::lit",
@@ -2501,7 +2501,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-RICH_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "31e1eec73b1af2d6238dcdf2ef2efa3bc1a0e4deafa7de01e48e01cdcd18a106"
+      "sha256": "ec00d15fe47e8bf60097f64a343a6b6dcececb077575b91b826cfd8f72c0afd7"
     },
     {
       "root": "pragma::lit",
@@ -2536,7 +2536,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-FADE_1-RICH_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "a63d7bf7aa9b49d52d157a87eb66517621a73a880a0146e8df91dbb626d5a898"
+      "sha256": "3e02fca464da3027ae186adad32c5b1f470070cb70cf5fef53c6d773a8b83a23"
     },
     {
       "root": "pragma::lit",
@@ -2573,7 +2573,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit-ALPHA_1-RICH_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "486db0d101341f3c3781f61d8c1e86096e456d769ff1b890ce52a1c88b0a958b"
+      "sha256": "881d3dd2783c9fa9db49d3f22c347b8a7f9f039ed301c4fba4f2a450b751d439"
     },
     {
       "root": "pragma::lit_maps",
@@ -2609,7 +2609,7 @@
         "fragment normals"
       ],
       "file": "compiled/pragma.lit_maps-RICH_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "96196cea57834461246d83b7a9f10863c164a1d2a0886ffe157a2260016d24fc"
+      "sha256": "6cec9300163e4b4ee90eb90f8a3c4babee5c658a0c305c7c5f8c95d99b963e9f"
     },
     {
       "root": "pragma::lit_maps",
@@ -2645,7 +2645,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1-RICH_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "d776c4de7e6e1ec4e4cfc78a8e0caa4333715fdb400122b5baceb968fdc433aa"
+      "sha256": "9d2bd059f17b98e9f42baba6e676524003885cae8c4e00575f431985831a2828"
     },
     {
       "root": "pragma::lit_maps",
@@ -2683,7 +2683,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit_maps-ALPHA_1-RICH_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "388111d6a748670ddbd0ce1b6c40d6a805ce4466af66b9de3e202823d42aa5db"
+      "sha256": "7ffe55377afe10c06ac44a5c8ea50566f3d4d154291271360431394d9515d705"
     },
     {
       "root": "pragma::depth",

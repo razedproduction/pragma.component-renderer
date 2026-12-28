@@ -970,7 +970,7 @@ pub struct MaterialDesc {
 /// What some materials have on top of the usual ones (DECISIONS.md #198), as in the extensions of glTF 2.0:
 /// `KHR_materials_clearcoat`, `KHR_materials_anisotropy` and `KHR_materials_sheen`.
 ///
-/// Only the highest tier shades them, and only under the light of surroundings; elsewhere the material is drawn as
+/// Only the highest tier shades them, and only where there are surroundings or reflection probes; elsewhere the material is drawn as
 /// without. A material with a type of its own, or an unlit one, has none. Those with one of them pay for all
 /// three, the others for none. Numbers outside of their range count as the nearer end, and one that is not a
 /// number as 0.

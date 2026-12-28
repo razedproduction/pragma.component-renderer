@@ -235,6 +235,14 @@ public float3 direct_light(Surface s, float3 l, float3 illuminance)
     // Shadowing and masking by the same bumps (Heitz 2014), as in the table for the surroundings.
     float vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2)
         + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-7);
+#if RICH && !TIER_HIGH
+    // Without surroundings as without this shader: a probe or a pattern changes no other light.
+    if (!has_surroundings())
+    {
+        float k = a * 0.5;
+        vis = 0.25 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k));
+    }
+#endif
 #else
     float k = a * 0.5;
     float vis = 0.25 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k));

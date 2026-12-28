@@ -1252,9 +1252,11 @@ impl Scene3d {
     ) -> Result<(), RenderError> {
         self.enriching = None;
         let real = made.is_some_and(|(_, real)| real);
+        // Something to mirror.
+        let fine = real || made.is_some() && self.probes.is_wanted();
         let mut any = false;
         for view in &mut self.views {
-            view.high &= real && !view.drawn.is_low();
+            view.high &= fine && !view.drawn.is_low();
             let shows = lit && view.mode == DebugView::None && !view.drawn.is_low();
             view.rich = view.high || shows && made.is_some();
             any |= view.rich;

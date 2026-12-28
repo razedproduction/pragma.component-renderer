@@ -715,7 +715,8 @@ impl Lights {
                 let lights = view.lists.items.get(part(&view.lists, lights));
                 let probes = view.probes.items.get(part(&view.probes, probes));
                 let numbers = lights.into_iter().chain(probes).flatten();
-                for (out, number) in places.by_ref().zip(numbers) {
+                // The numbers first: at their end no place is taken.
+                for (number, out) in numbers.zip(places.by_ref()) {
                     *out = number.to_le_bytes();
                 }
             }

@@ -25,12 +25,13 @@ pub enum PbrTier {
     /// All of the usual materials.
     #[default]
     Medium,
-    /// `Medium`, and in the light of [`Surroundings`](crate::Surroundings) what costs more (DECISIONS.md #198):
+    /// `Medium`, and in the light of [`Surroundings`](crate::Surroundings) or in a scene with a
+    /// [`ReflectionProbe`](crate::ReflectionProbe) what costs more (DECISIONS.md #198):
     /// rough metal keeps the light that its bumps send to each other, the mirror image in a surface knows which
     /// part of its surroundings [`AmbientOcclusionSettings`](crate::AmbientOcclusionSettings) and the bumps of
     /// its normal map hide, and materials show their [layers](pragma_renderer_core::MaterialLayers).
     ///
-    /// A view without surroundings is drawn as with `Medium`. So is each object until its pipeline is there:
+    /// A view without both is drawn as with `Medium`. So is each object until its pipeline is there:
     /// that is made when the object is seen first, one in a frame, so that no frame waits.
     /// [`PbrSettings::prepare`] prepares only the pipelines of `Medium` for it.
     High,
