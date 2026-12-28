@@ -208,9 +208,11 @@ impl Stage {
 fn differ(a: &[u8], b: &[u8], ground: &[u8]) -> (f64, usize) {
     let (mut sum, mut count) = (0.0, 0);
     for ((a, b), ground) in a
-        .chunks_exact(4)
-        .zip(b.chunks_exact(4))
-        .zip(ground.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .zip(ground.as_chunks::<4>().0)
     {
         if a != ground || b != ground {
             count += 1;
@@ -567,8 +569,10 @@ fn pictures_fade_in() {
             continue;
         }
         let count = |a: &[u8], b: &[u8]| {
-            a.chunks_exact(4)
-                .zip(b.chunks_exact(4))
+            a.as_chunks::<4>()
+                .0
+                .iter()
+                .zip(b.as_chunks::<4>().0)
                 .filter(|(a, b)| a != b)
                 .count()
         };

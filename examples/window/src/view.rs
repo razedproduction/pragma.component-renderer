@@ -25,6 +25,7 @@ use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{Adapter, RhiError, Surface};
 
 use crate::flat::{Flat, Textures};
+use crate::many::Many;
 use crate::memory::Memory;
 use crate::quality::{self, Quality};
 use crate::reference::{Place, Spawned};
@@ -48,6 +49,10 @@ pub enum Kind {
     Lit,
     /// Two rooms, through whose door the camera goes.
     Rooms,
+    /// A field of many things, the far ones as impostors.
+    Field,
+    /// Things that change their shape.
+    Faces,
 }
 
 impl Kind {
@@ -55,7 +60,9 @@ impl Kind {
     fn place(self) -> Option<Place> {
         match self {
             Self::Place(place) => Some(place),
-            Self::Flat | Self::Level | Self::Night | Self::Rooms => None,
+            Self::Flat | Self::Level | Self::Night | Self::Rooms | Self::Field | Self::Faces => {
+                None
+            }
             Self::Both => Some(Place::Noon),
             Self::Lit => Some(Place::Street),
         }
@@ -63,13 +70,20 @@ impl Kind {
 
     /// Whether there is anything in 3D.
     fn is_deep(self) -> bool {
-        self == Self::Rooms || self.place().is_some()
+        self == Self::Rooms || self.is_many() || self.place().is_some()
+    }
+
+    /// Whether it is one of [`Many`].
+    pub fn is_many(self) -> bool {
+        matches!(self, Self::Field | Self::Faces)
     }
 
     /// For the title.
     pub fn name(self) -> &'static str {
         match self {
             Self::Rooms => "two rooms",
+            Self::Field => "a field",
+            Self::Faces => "faces",
             Self::Place(place) => place.name(),
             Self::Flat => "sprites",
             Self::Level => "tile map",
@@ -304,6 +318,7 @@ pub struct View {
     textures: Textures,
     flat: Option<Flat>,
     rooms: Option<Built>,
+    many: Option<Many>,
     /// Seconds in which things moved.
     time: f64,
     dynamic: DynamicResolution,
@@ -381,6 +396,7 @@ impl View {
             textures,
             flat: None,
             rooms: None,
+            many: None,
             time: 0.0,
             dynamic: DynamicResolution::new(DynamicResolutionSettings {
                 target,
@@ -415,6 +431,7 @@ impl View {
         let rooms = |look: Look| (look.finer, look.shadows);
         if look.kind != self.look.kind
             || (look.kind == Kind::Rooms && rooms(look) != rooms(self.look))
+            || (look.kind.is_many() && look.shadows != self.look.shadows)
         {
             self.clear()?;
         }
@@ -439,6 +456,11 @@ impl View {
         if let Some(rooms) = self.rooms.take() {
             let mut commands = self.renderer.commands();
             rooms.remove(&mut commands);
+            self.renderer.apply(commands)?;
+        }
+        if let Some(many) = self.many.take() {
+            let mut commands = self.renderer.commands();
+            many.remove(&mut commands);
             self.renderer.apply(commands)?;
         }
         if let Some(flat) = self.flat.take() {
@@ -647,6 +669,10 @@ impl View {
             self.renderer.apply(commands)?;
             return self.walk(target);
         }
+        if self.look.kind.is_many() {
+            self.renderer.apply(commands)?;
+            return self.pass(target);
+        }
         let Some(scene) = self.look.kind.place().map(Place::scene) else {
             let flat = match &mut self.flat {
                 Some(flat) => flat,
@@ -821,6 +847,39 @@ impl View {
                 anti_aliasing: Some(self.look.samples),
                 resolution: Some(self.look.resolution),
                 ..Camera::new(target)
+            },
+        );
+        self.renderer.apply(commands)?;
+        Ok(())
+    }
+
+    /// The things of [`Many`].
+    fn pass(&mut self, target: RenderTarget) -> Result<(), Box<dyn Error>> {
+        let mut commands = self.renderer.commands();
+        let look = self.look;
+        let many = match &mut self.many {
+            Some(many) => many,
+            none => none.insert(Many::new(&mut commands, look.kind, look.shadows)?),
+        };
+        let camera = many.step(&mut commands, self.time, target)?;
+        if self.set != Some((look.eye, look.quality)) {
+            self.settle()?;
+        }
+        commands.update_camera(
+            self.camera,
+            Camera {
+                rotation: Quat::from_rotation_y(self.swing.sin() * 0.25) * camera.rotation,
+                exposure: if look.eye {
+                    Exposure::Auto(AutoExposure::default())
+                } else {
+                    camera.exposure
+                },
+                exposure_compensation: look.brighter,
+                tonemapping: look.curve,
+                tier: Some(look.tier()),
+                anti_aliasing: Some(look.samples),
+                resolution: Some(look.resolution),
+                ..camera
             },
         );
         self.renderer.apply(commands)?;

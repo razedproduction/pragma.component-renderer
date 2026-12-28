@@ -11,6 +11,12 @@
 //!
 //! `README.md` beside the workspace has the keys.
 
+#[path = "../../../crates/pragma_renderer/examples/support/faces.rs"]
+#[allow(missing_docs, missing_debug_implementations)]
+mod faces;
+#[path = "../../../crates/pragma_renderer/examples/support/field.rs"]
+#[allow(missing_docs, missing_debug_implementations)]
+mod field;
 mod flat;
 #[path = "../../../crates/pragma_renderer/examples/support/kinds.rs"]
 #[allow(missing_docs)]
@@ -18,6 +24,7 @@ mod kinds;
 #[path = "../../../crates/pragma_renderer/examples/support/lit.rs"]
 #[allow(missing_docs)]
 mod lit;
+mod many;
 mod memory;
 #[path = "../../../crates/pragma_renderer/examples/support/models/mod.rs"]
 #[allow(missing_docs)]
@@ -71,6 +78,7 @@ const KEYS: &str = "\
 0       sprites in the light of the street at night
 R       two rooms, as they are; again: with a picture in front of a lamp, with reflection probes too, and
         with finer light, lacquer and velvet
+F       a field of 10,000 teapots and Suzannes, the far ones as impostors; again: some that change their shape
 P       pixel art: whole pixels with bars, whole pixels cut, smooth
 T       tone curve: AgX, ACES, Reinhard, none
 + -     exposure, half a stop (also up and down)
@@ -321,6 +329,8 @@ impl App {
             KeyCode::Digit8 => look.kind = Kind::Level,
             KeyCode::Digit9 => look.kind = Kind::Night,
             KeyCode::Digit0 => look.kind = Kind::Lit,
+            KeyCode::KeyF if look.kind == Kind::Field => look.kind = Kind::Faces,
+            KeyCode::KeyF => look.kind = Kind::Field,
             KeyCode::KeyR if look.kind == Kind::Rooms => look.finer = look.finer.next(),
             KeyCode::KeyR => look.kind = Kind::Rooms,
             KeyCode::KeyP => {
@@ -434,6 +444,8 @@ fn title(view: &View, rate: f64, cpu: Duration) -> String {
         if look.shadows { ", shadows" } else { "" },
         if look.kind == Kind::Rooms {
             look.finer.name()
+        } else if look.kind.is_many() {
+            ""
         } else {
             look.around.name()
         },

@@ -257,6 +257,30 @@ impl Script {
             }),
             Step::Picture,
             Step::LoseDevice,
+            // Groups with impostors, and morph targets, which another device has to have again.
+            Step::Look(Look {
+                kind: Kind::Field,
+                ..shaded
+            }),
+            Step::Picture,
+            Step::LoseDevice,
+            Step::Look(Look {
+                kind: Kind::Field,
+                samples: AntiAliasing::Temporal,
+                ..plain
+            }),
+            Step::Look(Look {
+                kind: Kind::Faces,
+                samples: AntiAliasing::Temporal,
+                ..shaded
+            }),
+            Step::Picture,
+            Step::LoseDevice,
+            Step::Look(Look {
+                kind: Kind::Faces,
+                quality: Quality::Low,
+                ..plain
+            }),
             // The qualities, up and down again, also on another device.
             Step::Look(day.with_quality(Quality::Low)),
             Step::Picture,

@@ -10,8 +10,8 @@ use std::error::Error;
 
 use crate::models;
 use pragma_renderer::core::{
-    LargeTransform, LinearRgba, MaterialDesc, MeshData, MorphTarget, RenderTarget, SceneCommands,
-    Tonemapping,
+    LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId, MorphTarget,
+    RenderTarget, SceneCommands, Tonemapping,
 };
 use pragma_renderer::d3::{
     Atmosphere, Background, Camera, DirectionalLight, Environment, Exposure, Light, MeshInstance,
@@ -97,6 +97,9 @@ struct Face {
 
 pub struct Faces {
     all: Vec<Face>,
+    floor: MeshInstanceId,
+    meshes: Vec<MeshId>,
+    materials: Vec<MaterialId>,
 }
 
 /// How far into its shapes the thing `i` is.
@@ -109,18 +112,28 @@ fn weights(i: usize, time: f32) -> [f32; 3] {
 }
 
 pub fn light(c: &mut SceneCommands) {
+    sky(c);
+    let _ = c.spawn_light(sun(true));
+}
+
+/// The sky alone.
+pub fn sky(c: &mut SceneCommands) {
     c.set_environment(Environment {
         atmosphere: Some(Atmosphere::default()),
         surroundings: Surroundings::Sky,
         ground: Some(LinearRgba::rgb(0.3, 0.28, 0.24)),
         ..Environment::default()
     });
-    let _ = c.spawn_light(Light::Directional(DirectionalLight {
+}
+
+/// The sun of that sky.
+pub fn sun(shadows: bool) -> Light {
+    Light::Directional(DirectionalLight {
         direction: Vec3::new(0.5, -0.8, -0.6),
         illuminance: Atmosphere::SUN,
-        shadows: true,
+        shadows,
         ..DirectionalLight::default()
-    }));
+    })
 }
 
 /// In front of the first rows.
@@ -141,7 +154,7 @@ impl Faces {
     pub fn new(c: &mut SceneCommands, count: u32) -> Res<Self> {
         let ground = c.add_mesh(MeshData::plane(Vec2::splat(400.0))?);
         let earth = c.add_material(MaterialDesc::lit(LinearRgba::rgb(0.3, 0.28, 0.24)));
-        let _ = c.spawn_mesh(MeshInstance {
+        let floor = c.spawn_mesh(MeshInstance {
             is_static: true,
             ..MeshInstance::new(ground, earth, LargeTransform::IDENTITY)
         });
@@ -187,7 +200,14 @@ impl Faces {
                 .spawn_mesh(MeshInstance::new(mesh, material, place).with_object(u64::from(i) + 1));
             all.push(Face { id, joints });
         }
-        let faces = Self { all };
+        let mut used = vec![ground];
+        used.extend(meshes.iter().flatten().map(|(mesh, ..)| *mesh));
+        let faces = Self {
+            all,
+            floor,
+            meshes: used,
+            materials: [&materials[..], &[earth]].concat(),
+        };
         faces.pose(c, 0.0)?;
         Ok(faces)
     }
@@ -203,6 +223,20 @@ impl Faces {
             }
         }
         Ok(())
+    }
+
+    /// Takes all of it away again, but for the light.
+    pub fn remove(self, c: &mut SceneCommands) {
+        c.despawn_mesh(self.floor);
+        for face in self.all {
+            c.despawn_mesh(face.id);
+        }
+        for mesh in self.meshes {
+            c.remove_mesh(mesh);
+        }
+        for material in self.materials {
+            c.remove_material(material);
+        }
     }
 
     /// No shapes any more.

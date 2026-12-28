@@ -57,6 +57,7 @@ struct Bed {
 pub struct Field {
     beds: Vec<Bed>,
     material: (MaterialId, MaterialDesc),
+    ground: (MeshInstanceId, MeshId, MaterialId),
 }
 
 /// Always the same from 0 to 1.
@@ -74,18 +75,28 @@ pub fn width(count: u32) -> f32 {
 
 /// A low sun behind the camera, with its sky.
 pub fn light(c: &mut SceneCommands) {
+    sky(c);
+    let _ = c.spawn_light(sun(true));
+}
+
+/// The sky alone.
+pub fn sky(c: &mut SceneCommands) {
     c.set_environment(Environment {
         atmosphere: Some(Atmosphere::default()),
         surroundings: Surroundings::Sky,
         ground: Some(LinearRgba::rgb(0.24, 0.27, 0.16)),
         ..Environment::default()
     });
-    let _ = c.spawn_light(Light::Directional(DirectionalLight {
+}
+
+/// The sun of that sky.
+pub fn sun(shadows: bool) -> Light {
+    Light::Directional(DirectionalLight {
         direction: Vec3::new(0.5, -0.55, -0.7),
         illuminance: Atmosphere::SUN,
-        shadows: true,
+        shadows,
         ..DirectionalLight::default()
-    }));
+    })
 }
 
 /// Over the heads at the front edge.
@@ -113,7 +124,7 @@ impl Field {
     ) -> Res<Self> {
         let ground = c.add_mesh(MeshData::plane(Vec2::splat(width(count) + 400.0))?);
         let earth = c.add_material(MaterialDesc::lit(LinearRgba::rgb(0.24, 0.27, 0.16)));
-        let _ = c.spawn_mesh(MeshInstance {
+        let floor = c.spawn_mesh(MeshInstance {
             is_static: true,
             ..MeshInstance::new(ground, earth, LargeTransform::IDENTITY)
         });
@@ -186,6 +197,7 @@ impl Field {
         Ok(Self {
             beds,
             material: (material, clay),
+            ground: (floor, ground, earth),
         })
     }
 
@@ -213,6 +225,24 @@ impl Field {
     pub fn polish(&self, c: &mut SceneCommands, roughness: f32) {
         let (material, clay) = self.material;
         c.replace_material(material, MaterialDesc { roughness, ..clay });
+    }
+
+    /// Takes all of it away again, but for the light.
+    pub fn remove(self, c: &mut SceneCommands) {
+        let (floor, ground, earth) = self.ground;
+        c.despawn_mesh(floor);
+        for bed in self.beds {
+            if let Some(id) = bed.made {
+                c.despawn_group(id);
+            }
+            for id in bed.singles {
+                c.despawn_mesh(id);
+            }
+            c.remove_mesh(bed.group.mesh);
+        }
+        c.remove_mesh(ground);
+        c.remove_material(earth);
+        c.remove_material(self.material.0);
     }
 
     /// Changes what the things of a kind have in common.
