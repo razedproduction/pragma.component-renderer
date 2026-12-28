@@ -8,7 +8,7 @@ use pragma_renderer::d2::PixelFit;
 
 use crate::quality::Quality;
 use crate::reference::Place;
-use crate::view::{Around, DYNAMIC, Kind, Look, Shown, Times, View};
+use crate::view::{Around, DYNAMIC, Finer, Kind, Look, Shown, Times, View};
 
 /// What happens to the window or to what it shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -71,6 +71,7 @@ impl Script {
             shadows: false,
             around: Around::Nothing,
             eye: false,
+            finer: Finer::Nothing,
         };
         let shaded = Look {
             shadows: true,
@@ -228,6 +229,31 @@ impl Script {
             Step::Look(Look {
                 around: Around::Night,
                 ..day
+            }),
+            Step::Picture,
+            Step::LoseDevice,
+            // Two rooms with probes and patterns that another device has to make anew.
+            Step::Look(Look {
+                kind: Kind::Rooms,
+                ..shaded
+            }),
+            Step::Look(Look {
+                kind: Kind::Rooms,
+                finer: Finer::Pattern,
+                ..plain
+            }),
+            Step::Look(Look {
+                kind: Kind::Rooms,
+                finer: Finer::Probes,
+                ..shaded
+            }),
+            Step::Picture,
+            Step::LoseDevice,
+            Step::Look(Look {
+                kind: Kind::Rooms,
+                finer: Finer::High,
+                samples: AntiAliasing::Temporal,
+                ..shaded
             }),
             Step::Picture,
             Step::LoseDevice,

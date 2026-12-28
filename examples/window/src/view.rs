@@ -14,11 +14,12 @@ use pragma_renderer::core::{
 use pragma_renderer::d2::{PixelFit, Scene2d};
 use pragma_renderer::d3::{
     AmbientOcclusion, Atmosphere, Camera, CameraId, DirectionalLight, Environment, Exposure,
-    Heavens, MilkyWay, NightSky, QualityMode, QualityStates, Scene3d, Scene3dCommands, SkyPlace,
-    SkyTime, StarCatalogue, Surroundings, SurroundingsImage, generated_milky_way,
+    Heavens, MilkyWay, NightSky, PbrTier, ProbeRefresh, QualityMode, QualityStates, Scene3d,
+    Scene3dCommands, SkyPlace, SkyTime, StarCatalogue, Surroundings, SurroundingsImage,
+    generated_milky_way,
 };
 use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale};
-use pragma_renderer::pragma_math::Quat;
+use pragma_renderer::pragma_math::{DVec3, Quat};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{Adapter, RhiError, Surface};
@@ -27,6 +28,7 @@ use crate::flat::{Flat, Textures};
 use crate::memory::Memory;
 use crate::quality::{self, Quality};
 use crate::reference::{Place, Spawned};
+use crate::rooms::{self, Built, Rooms};
 use crate::surround;
 
 /// What the window shows.
@@ -44,6 +46,8 @@ pub enum Kind {
     Night,
     /// Sprites in the light of the street at night.
     Lit,
+    /// Two rooms, through whose door the camera goes.
+    Rooms,
 }
 
 impl Kind {
@@ -51,15 +55,21 @@ impl Kind {
     fn place(self) -> Option<Place> {
         match self {
             Self::Place(place) => Some(place),
-            Self::Flat | Self::Level | Self::Night => None,
+            Self::Flat | Self::Level | Self::Night | Self::Rooms => None,
             Self::Both => Some(Place::Noon),
             Self::Lit => Some(Place::Street),
         }
     }
 
+    /// Whether there is anything in 3D.
+    fn is_deep(self) -> bool {
+        self == Self::Rooms || self.place().is_some()
+    }
+
     /// For the title.
     pub fn name(self) -> &'static str {
         match self {
+            Self::Rooms => "two rooms",
             Self::Place(place) => place.name(),
             Self::Flat => "sprites",
             Self::Level => "tile map",
@@ -94,6 +104,8 @@ pub struct Look {
     pub around: Around,
     /// Whether the exposure follows the light, dark places are brought nearer to bright ones, and there is bloom.
     pub eye: bool,
+    /// What the rooms have.
+    pub finer: Finer,
 }
 
 impl Look {
@@ -104,6 +116,50 @@ impl Look {
             samples: quality.samples(),
             resolution: quality.resolution(),
             ..self
+        }
+    }
+
+    /// The tier of the shading.
+    fn tier(self) -> PbrTier {
+        if self.kind == Kind::Rooms && self.finer == Finer::High {
+            PbrTier::High
+        } else {
+            self.quality.tier()
+        }
+    }
+}
+
+/// What the rooms have besides walls and lamps, each with all before it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Finer {
+    /// Nothing.
+    Nothing,
+    /// A picture in front of a lamp.
+    Pattern,
+    /// A reflection probe in each room.
+    Probes,
+    /// The highest tier, with lacquer and velvet.
+    High,
+}
+
+impl Finer {
+    /// The one after it.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Nothing => Self::Pattern,
+            Self::Pattern => Self::Probes,
+            Self::Probes => Self::High,
+            Self::High => Self::Nothing,
+        }
+    }
+
+    /// For the title.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Nothing => "",
+            Self::Pattern => ", a picture of light",
+            Self::Probes => ", with probes",
+            Self::High => ", with probes and finer materials",
         }
     }
 }
@@ -247,6 +303,7 @@ pub struct View {
     dusk: f64,
     textures: Textures,
     flat: Option<Flat>,
+    rooms: Option<Built>,
     /// Seconds in which things moved.
     time: f64,
     dynamic: DynamicResolution,
@@ -323,6 +380,7 @@ impl View {
             dusk: 0.0,
             textures,
             flat: None,
+            rooms: None,
             time: 0.0,
             dynamic: DynamicResolution::new(DynamicResolutionSettings {
                 target,
@@ -354,11 +412,14 @@ impl View {
             look = look.with_quality(within);
             self.best = within;
         }
-        if look.kind != self.look.kind {
+        let rooms = |look: Look| (look.finer, look.shadows);
+        if look.kind != self.look.kind
+            || (look.kind == Kind::Rooms && rooms(look) != rooms(self.look))
+        {
             self.clear()?;
         }
         if let Some(flat) = &mut self.flat
-            && look.kind.place().is_none()
+            && !look.kind.is_deep()
             && look.fit != self.look.fit
         {
             let mut commands = self.renderer.commands();
@@ -373,6 +434,11 @@ impl View {
         if let Some(spawned) = self.spawned.take() {
             let mut commands = self.renderer.commands();
             spawned.remove(&mut commands);
+            self.renderer.apply(commands)?;
+        }
+        if let Some(rooms) = self.rooms.take() {
+            let mut commands = self.renderer.commands();
+            rooms.remove(&mut commands);
             self.renderer.apply(commands)?;
         }
         if let Some(flat) = self.flat.take() {
@@ -434,20 +500,20 @@ impl View {
     /// Whether the last frame had the tier and samples that were asked for: their pipelines take a
     /// moment the first time.
     pub fn settled(&self) -> bool {
-        if self.look.kind.place().is_none() {
+        if !self.look.kind.is_deep() {
             return true;
         }
         self.renderer
             .frame_data::<QualityStates>()
             .and_then(|states| states.drawn(self.camera))
             .is_some_and(|drawn| {
-                drawn.mode == QualityMode::new(self.look.quality.tier(), self.look.samples)
+                drawn.mode == QualityMode::new(self.look.tier(), self.look.samples)
             })
     }
 
     /// The pixels of the 3D scene in the last frame.
     pub fn scene_size(&self) -> (u32, u32) {
-        if self.look.kind.place().is_none() {
+        if !self.look.kind.is_deep() {
             return self.size();
         }
         self.renderer
@@ -577,6 +643,10 @@ impl View {
         let device = self.renderer.device();
         let used = device.memory_report().map(|report| report.allocated);
         self.memory.step(&mut commands, self.counts, size, used);
+        if self.look.kind == Kind::Rooms {
+            self.renderer.apply(commands)?;
+            return self.walk(target);
+        }
         let Some(scene) = self.look.kind.place().map(Place::scene) else {
             let flat = match &mut self.flat {
                 Some(flat) => flat,
@@ -704,6 +774,53 @@ impl View {
                 anti_aliasing: Some(self.look.samples),
                 resolution: Some(self.look.resolution),
                 ..camera
+            },
+        );
+        self.renderer.apply(commands)?;
+        Ok(())
+    }
+
+    /// The rooms, with a camera that goes from the first to the second and back in 25 seconds.
+    fn walk(&mut self, target: RenderTarget) -> Result<(), Box<dyn Error>> {
+        let mut commands = self.renderer.commands();
+        let Look {
+            finer,
+            shadows,
+            eye,
+            ..
+        } = self.look;
+        if self.rooms.is_none() {
+            let rooms = Rooms {
+                probes: matches!(finer, Finer::Probes | Finer::High).then_some(ProbeRefresh::Once),
+                pattern: finer != Finer::Nothing,
+                layers: finer == Finer::High,
+                shadows,
+                ball: false,
+                still: true,
+            };
+            self.rooms = Some(rooms::build(&mut commands, rooms)?);
+        }
+        if self.set != Some((eye, self.look.quality)) {
+            self.settle()?;
+        }
+        let far = 4.3 * (1.0 - f64::cos(self.time * 0.25));
+        commands.update_camera(
+            self.camera,
+            Camera {
+                position: DVec3::new(0.9 - far * 0.08, 2.1, 3.6 - far),
+                rotation: Quat::from_rotation_y(0.12 + self.swing.sin() * 0.25)
+                    * Quat::from_rotation_x(-0.16),
+                exposure: if eye {
+                    Exposure::Auto(AutoExposure::default())
+                } else {
+                    Exposure::Ev100(5.5)
+                },
+                exposure_compensation: self.look.brighter,
+                tonemapping: self.look.curve,
+                tier: Some(self.look.tier()),
+                anti_aliasing: Some(self.look.samples),
+                resolution: Some(self.look.resolution),
+                ..Camera::new(target)
             },
         );
         self.renderer.apply(commands)?;

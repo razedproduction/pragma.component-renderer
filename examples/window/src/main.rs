@@ -28,6 +28,9 @@ mod quality;
 #[path = "../../../crates/pragma_renderer/examples/support/reference.rs"]
 #[allow(missing_docs, missing_debug_implementations)]
 mod reference;
+#[path = "../../../crates/pragma_renderer/examples/support/rooms.rs"]
+#[allow(missing_docs)]
+mod rooms;
 mod script;
 #[path = "../../../crates/pragma_renderer/examples/support/sprites.rs"]
 #[allow(missing_docs)]
@@ -49,7 +52,7 @@ use pragma_renderer::pragma_rhi::{Backends, Instance, InstanceDescriptor, Presen
 use quality::Quality;
 use reference::Place;
 use script::{Script, Step};
-use view::{Around, DYNAMIC, Kind, Look, Shown, View};
+use view::{Around, DYNAMIC, Finer, Kind, Look, Shown, View};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
@@ -66,6 +69,8 @@ const KEYS: &str = "\
 8       a large tile map with a panel, text and shapes over it
 9       the world in pixel art at night, with lamps and relief
 0       sprites in the light of the street at night
+R       two rooms, as they are; again: with a picture in front of a lamp, with reflection probes too, and
+        with finer light, lacquer and velvet
 P       pixel art: whole pixels with bars, whole pixels cut, smooth
 T       tone curve: AgX, ACES, Reinhard, none
 + -     exposure, half a stop (also up and down)
@@ -204,6 +209,7 @@ impl App {
             shadows: false,
             around: Around::Nothing,
             eye: false,
+            finer: Finer::Nothing,
         }
         .with_quality(self.options.quality);
         let target = self.options.target;
@@ -315,6 +321,8 @@ impl App {
             KeyCode::Digit8 => look.kind = Kind::Level,
             KeyCode::Digit9 => look.kind = Kind::Night,
             KeyCode::Digit0 => look.kind = Kind::Lit,
+            KeyCode::KeyR if look.kind == Kind::Rooms => look.finer = look.finer.next(),
+            KeyCode::KeyR => look.kind = Kind::Rooms,
             KeyCode::KeyP => {
                 look.fit = match look.fit {
                     Some(PixelFit::Letterbox) => Some(PixelFit::Cut),
@@ -426,7 +434,11 @@ fn title(view: &View, rate: f64, cpu: Duration) -> String {
         look.quality.name(),
         if view.settled() { "" } else { " (on its way)" },
         if look.shadows { ", shadows" } else { "" },
-        look.around.name(),
+        if look.kind == Kind::Rooms {
+            look.finer.name()
+        } else {
+            look.around.name()
+        },
         if look.eye { ", eye" } else { "" },
         cpu.as_secs_f64() * 1e3,
     )

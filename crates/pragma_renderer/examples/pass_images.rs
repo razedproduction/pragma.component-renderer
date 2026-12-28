@@ -1954,6 +1954,7 @@ fn room_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Re
         ("rooms", false, false, None),
         ("rooms_pattern", false, true, None),
         ("rooms_probes", true, true, None),
+        ("rooms_ball", true, false, None),
         ("rooms_low", true, true, low),
         ("rooms_high", true, true, high),
         ("rooms_msaa4", true, true, smooth),
@@ -1965,6 +1966,7 @@ fn room_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Re
                 pattern,
                 layers: quality == high || quality == smooth,
                 shadows: true,
+                ball: name == "rooms_ball",
                 still: false,
             };
             rooms::build(c, rooms)?;

@@ -70,6 +70,10 @@
 //! - `moonlight`, only when it is asked for: teapots under half a picture of night, three times: the air alone
 //!   (`moonlight_off`), with stars, a Milky Way and a full moon (`moonlight_still`), and with all of them moving
 //!   (`moonlight_moving`).
+//! - `rooms`, only when it is asked for: two rooms with teapots and Suzannes and three lamps: as they are
+//!   (`rooms_off`), with a picture in front of a lamp (`rooms_pattern`), with two reflection probes that are ready
+//!   (`rooms_probes`) and that are caught again all the time (`rooms_catching`), in the tier `High` with the probes
+//!   (`rooms_high`), and with lacquer and velvet on two things (`rooms_layers`). The last two need `--tier high`.
 //! - `start`: from an adapter to the first picture, in time and memory, with sprites and UI alone and with
 //!   everything.
 //!
@@ -85,7 +89,7 @@
 //! `--tonemap reinhard|aces|agx` puts a tone curve on every view and `--fog` a fog with a visibility of
 //! 2 km into every scene; without them the views have neither.
 //!
-//! Quality: `--tier low|medium`, `--samples 1|4` and `--scale 0.5` to `1` of every view; the frames before
+//! Quality: `--tier low|medium|high`, `--samples 1|4` and `--scale 0.5` to `1` of every view; the frames before
 //! the measurement wait for the pipelines of that mode. `--upscaler filter|edges|sharp` says how a smaller scene gets
 //! to full size: by the renderer's own filter, by `Upscale`, or by that with its sharpening, as without the option.
 //! `--smooth fxaa|temporal` smooths the edges in one picture or over time; over time it also brings a smaller scene
@@ -127,6 +131,10 @@ mod pipelines;
 mod quality;
 #[path = "support/relief.rs"]
 mod relief;
+#[path = "support/room_budget.rs"]
+mod room_budget;
+#[path = "support/rooms.rs"]
+mod rooms;
 #[path = "support/sprites.rs"]
 mod sprites;
 #[path = "support/surfaces.rs"]
@@ -770,7 +778,8 @@ fn run() -> Res<()> {
                 tier = match args.next().as_deref() {
                     Some("low") => PbrTier::Low,
                     Some("medium") => PbrTier::Medium,
-                    _ => return Err("--tier needs low or medium".into()),
+                    Some("high") => PbrTier::High,
+                    _ => return Err("--tier needs low, medium or high".into()),
                 };
             }
             "--samples" => {
@@ -822,6 +831,7 @@ fn run() -> Res<()> {
             "parade",
             "relief",
             "moonlight",
+            "rooms",
             "start",
             "flats",
         ]
@@ -885,6 +895,9 @@ fn run() -> Res<()> {
     }
     if scene.as_deref() == Some("moonlight") {
         moonlight::measure(&setup)?;
+    }
+    if scene.as_deref() == Some("rooms") {
+        room_budget::measure(&setup)?;
     }
     if wanted("start") {
         flats::start(&setup)?;
