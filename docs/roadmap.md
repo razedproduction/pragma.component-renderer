@@ -4873,10 +4873,151 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ### M5e — Finer materials and places
 
-- [ ] PBR tier `High`: multiple-scattering energy compensation, specular occlusion, clearcoat,
-      anisotropy and sheen extensions (DECISIONS #19)
-- [ ] Local reflection probes captured at run time, clustered, with local SH ambient (DECISIONS #39)
-- [ ] Light patterns: a small texture projected along the cone of a spot light, later measured (IES) profiles
+- [x] PBR tier `High`: multiple-scattering energy compensation, specular occlusion, clearcoat,
+      anisotropy and sheen extensions (DECISIONS #19, #198)
+- [x] Local reflection probes captured at run time, clustered, with local SH ambient (DECISIONS #39, #199)
+- [x] Light patterns: a small texture projected along the cone of a spot light (DECISIONS #200)
+- [ ] Later: measured (IES) profiles
+
+#### M5e implementation review — 2026-12-28
+
+**What was built.** Decisions #197 to #200: a cheaper sky that moves; the tier `High` with clear coat, anisotropy and sheen; reflection probes made while the program runs, in one array of cube maps; pictures in front of spot lights. All of it is off until a program asks. In `window`, `R` has two rooms with it.
+
+**Goals for the time** at 1920 by 1080 on the GTX 650, in `frame_budget --scene rooms`: a pattern 0.5 ms over the scene without; probes in both rooms 4 ms over it, since every pixel looks into a cube map and at most into two; a probe that is caught without a pause 3 ms over that; `High` 1.5 ms over `Medium`, and layers on all
+materials 1 ms more. For the sky that moves (`moonlight`) 0.5 ms, as in M5d2. Not measured there; the commands are below.
+
+**Evidence.**
+- *Off:* all 430 files of `pass_images` of M5d2 are the same byte for byte, also with a depth prepass and without one, and with the least limits. The 26 new files are the same in those ways too.
+- *No light is lost or made* (`tests/surroundings.rs`): under a white sky, white metal sends back all of it within 1 % at a roughness of 0.1 to 1, gold its color within 3 %. No mix of layers sends more than comes.
+- *A mirror shows the room* (`tests/probes.rs`): in a box with six colors at least 99 % of the places on a mirror ball have the color of the wall that stands there, also with a turned probe.
+- *No seams:* across all edges and corners of a cube neighboring pixels differ by 0.06 to 1.22 nits where the light is some 60 to 100, at low and at high roughness, no more than elsewhere on the ball.
+- *A rough ball* gets the light of its room within 3 nits.
+- *Nothing jumps:* when a probe is ready, is caught again, is moved or goes, and when the camera goes from one to another, no frame has over 10 % of the change.
+- *Bounded:* at most one view and one compute pass more in a frame. A round with sides of 128 and 32 samples takes 16 frames.
+- *A device without arrays of cube maps:* typed error in each frame, no probe, and the picture is that without probes. No shader without `PROBES` has such an array: a test reads the SPIR-V of all of them.
+- *Patterns* are where they belong on the floor, with their light within 2 %. When there are more than there is room for, the others shine without.
+- 1 and 4 workers, a lost device and a replay give the same bytes for each of these. Synchronization validation says nothing about the tests `probes` and `shaders` and about `pass_images`.
+- Teapot, Suzanne and a mirror ball at 1920 by 1080: `fine_*` and `rooms*` of `pass_images`, looked at one by one.
+
+**Times** on lavapipe with four cores, medians in ms at 1920 by 1080, two runs. A software renderer: they compare, they do not predict a GPU.
+
+| `rooms` | nothing | pattern | probes | a probe caught without a pause | `High` | `High`, all with layers |
+|---|---|---|---|---|---|---|
+| all GPU passes | 77.6, 76.2 | 80.5, 82.4 | 116.5, 115.3 | 129.4, 132.9 | 118.3, 124.4 | 124.7, 133.7 |
+| CPU `render()` | 0.35, 0.36 | 0.36, 0.38 | 0.42, 0.41 | 0.50, 0.48 | 0.40, 0.42 | 0.43, 0.45 |
+| memory on the device, MiB | 99.5 | 108.3 | 119.6 | 111.8 | 119.6 | 119.6 |
+
+| Three runs in turns | M5d2 | M5e |
+|---|---|---|
+| `moonlight_moving` less `moonlight_still` | 11.1, 11.3, 10.5 | 4.4, 1.7, 5.7 |
+| start with 3D, first picture | 341, 350, 331 | 336, 343, 349 |
+
+`still`, `lamps` and `relief` cost the same within the spread of two runs.
+
+**What a probe costs in memory:** 64 bytes for each texel of a side with its levels, so 1.05 MB with sides of 128, 4.2 MB with 256, 16.8 MB with 512, and one cube more than there are probes. The default, eight with 128, takes 10.5 MB with what it is caught into. 128 stays the default: on the floor of 1 GB it is
+enough for walls in a mirror to be recognized; what is to be a clean mirror takes 256.
+
+**Shaders.** The package of the 3D path went from 76 modules with 7.0 MB (2.2 MB compressed) to 107 with 13.8 MB (4.4 MB compressed); `frame_budget` from 15.4 to 22.4 MB. The start is not slower, as modules are loaded when they are used; the process takes 13 MB more memory. Of the 31 new ones 18 are for `High`, half of them with probes; 6 for probes alone; 6 for patterns
+alone; the rest passes and filters. Each is there so that another does not pay for it, or works on a device without arrays of cube maps: `PROBES` for the device, `LAYERS` and `TIER_HIGH` for the time, `PATTERNS` so that the shaders of all scenes from before stay the same bytes.
+
+**Ways around the RHI and the core.** Asked for by the coordinator; none of them hidden in a library of its own.
+
+| Where | What is missing | What it costs |
+|---|---|---|
+| Octahedral maps of probes (first version of this part) | arrays of cube maps in shaders | **Closed**: `pragma_rhi` has them ([its PR 16](https://github.com/razedproduction/pragma.component-rhi/pull/16)), the maps are gone (#199) |
+| Surroundings (M5c), probes, patterns | `naga` does not tell a shader the size of an array of textures | the size is in a uniform: 4 bytes |
+| Compute passes of M5c, M5d, M5d2 and M5e | compute pipelines have no place in the renderer's pipeline cache, which is the core of the renderer and not the RHI | made on the thread of the frame when first needed: one longer frame each, four more in M5e |
+| Meter, local exposure, motion (M5c, M5d) | no `Rg16Float` | `Rgba16Float`: twice the memory of those textures |
+| Shadow cache (M5a) | no copy of a part of a depth texture | a quad is drawn: a pass with one draw |
+| Shadows (M5a) | no depth clamp | casters in front of the near plane are flattened in the vertex shader |
+| Depth that a shader reads while it is tested (M5b) | no attachment that is only read | store after each such pass; matters for tiled GPUs alone |
+| Depth with four samples (M4, #133) | shaders do not read single samples | a pass of its own for the depth when something reads it |
+
+**Gaps.**
+- A probe does not see other probes, so a mirror in a mirror is dark, and light from walls does not light other walls: corners of a room are darker in a mirror than they are. Nor does it see the disks of Sun and Moon, stars, or sprites. Things that move are where they were, and a lamp that is switched is seen by a probe `Once` only after `capture_probe`.
+- After the last probe is gone its shaders stay in use until probes are switched off, so that nothing pops: about the time of probes without their light.
+- In `High` plastic keeps all of its diffuse light, as in `Medium`: a little too bright at grazing angles.
+- Layers have no textures. They are seen in `High` only, with surroundings or a probe. Anisotropy on a mesh without tangents shows its triangles.
+- A material type without the new variants is drawn as in `Medium` in `High`, and has the light of the surroundings in a probe's box.
+- `Low` and 2D have neither probes nor patterns. Point lights have no patterns.
+- No profiles of measured lights (IES): the roadmap has them for later.
+- `pragma_rhi` is pinned to a commit that is not merged.
+- **Not proven:** any time on a GPU; another driver than lavapipe; the look of a scene that is not made for the test.
+
+**Questions for the owner, each with a proposal.**
+1. *IES profiles: when?* Proposal: after M5, as a reader that makes a `LightPattern`; then point lights too. No profile of others in the repository.
+2. *Is light to go round between probes?* Proposal: not in the base, as decided for global illumination; `outside` and a lamp more do it by hand.
+3. *Less diffuse under the highlight in `High`?* Proposal: no, so that a change of tier does not change the color of plastic.
+4. *Soft shadows of `High` alone (#170)?* Proposal: decide with the presets in M5g, after times on the GTX 650.
+5. *Textures for layers?* Proposal: when a model needs them; they take bindings that are few.
+6. *The number of shaders.* Proposal: decide with the presets in M5g; to fold `PATTERNS` into all lit shaders would save 6 modules and 1.1 MB and change the shaders of old scenes.
+7. Open from M5d2: stars, Milky Way, bluish moonlight, a map of the Moon.
+
+#### M5e acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. The commands were not run on Windows. The base is the code of M5d2.
+
+```powershell
+git fetch origin codex/renderer-m5d2-night codex/renderer-m5e-materials
+$env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+$steps = [ordered]@{ base = "555db9b"; end = "origin/codex/renderer-m5e-materials" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\m5e\bin.$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\m5e\bin.$s
+}
+cargo build --release --locked --manifest-path examples/Cargo.toml
+```
+
+```powershell
+# 1. What the new things cost. Goals over "rooms_off": pattern 0.5 ms, probes 4. Over "rooms_probes": catching 3, high 1.5. "rooms_layers" 1 over "rooms_high".
+foreach ($run in 1, 2, 3) { foreach ($tier in "medium", "high") {
+  & target\m5e\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene rooms --shadows still --tier $tier --passes | Select-String "rooms_" | ForEach-Object { "$run $($_.Line)" } | Tee-Object -Append target\m5e\rooms.txt
+} }
+# The sky that moves: "moonlight_moving" less "moonlight_still" is to be under 0.5. And the start.
+foreach ($run in 1, 2, 3) { foreach ($scene in "moonlight", "start") { foreach ($s in "base", "end") {
+  & target\m5e\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene | Select-String "CPU render", "GPU passes", "first picture" | ForEach-Object { "$s $run $($_.Line)" } | Tee-Object -Append target\m5e\night.txt
+} } }
+```
+
+```powershell
+# 2. Pictures against M5d2 at 1920 by 1080: 0 may differ. New and to look at in target\m5e\end: fine_*, rooms*.
+foreach ($s in "base", "end") { & target\m5e\bin.$s\pass_images.exe --adapter any --size 1920x1080 --out target/m5e/$s | Out-Null }
+$root = (Resolve-Path "target\m5e\base").Path; $other = (Resolve-Path "target\m5e\end").Path
+$files = @(Get-ChildItem -File $root | Where-Object { $_.Extension -in ".rgba8", ".rgba16f", ".txt" -and $_.Name -notlike "*fxaa*" })
+$bad = @($files | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $_.FullName.Replace($root, $other)).Hash })
+"$($files.Count) files, $($bad.Count) differ"; $bad.Name
+```
+
+```powershell
+# 3. In turns with M5d2, with nothing new in use: equal within the spread.
+foreach ($run in 1, 2, 3) { foreach ($scene in "still", "lamps", "relief", "court", "sprites10k") { foreach ($s in "base", "end") {
+  $out = & target\m5e\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene
+  $out | Select-String "CPU render", "GPU passes" | ForEach-Object { "$s $run $scene $($_.Line)" } | Tee-Object -Append target\m5e\times.txt
+} } }
+```
+
+```powershell
+# 4. The window without a hand: must say "all steps done, WINDOW_COUNTS" and 0.
+examples\target\release\window.exe --frames 1000 --size 1920x1080; $LASTEXITCODE
+```
+
+```powershell
+# 5. With the Vulkan SDK's layer: each must end with "no message".
+python tools/validated.py -- examples\target\release\window.exe --frames 200
+python tools/validated.py -- target\m5e\bin.end\pass_images.exe --adapter any --only rooms --size 1920x1080 --out target/m5e/validated
+python tools/validated.py -- target\m5e\bin.end\pass_images.exe --adapter any --only fine_ --size 1920x1080 --out target/m5e/validated
+$env:PRAGMA_RENDERER_GPU = "required"
+python tools/validated.py -- cargo test --release -p pragma_renderer --all-features --test probes --test surroundings --test temporal -- --nocapture --test-threads 1
+```
+
+```powershell
+# 6. By hand, a minute each: R, and R again up to three times. The camera goes through the door in 25 seconds.
+#    To look for: a jump of light at the door or when a probe is ready, seams on the mirror ball, a picture on the floor that swims, a frame that hangs. M for smooth edges over time, L for a lost device.
+examples\target\release\window.exe --size 1920x1080
+Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
 
 ### M5f — Many and moving things
 
