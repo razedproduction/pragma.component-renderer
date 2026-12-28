@@ -325,13 +325,14 @@ impl Light2dSettings {
     }
 }
 
-/// How the shadows of 2D lights are drawn (DECISIONS.md #206). Set it with
+/// How the shadows of 2D lights are drawn (DECISIONS.md #206, #209). Set it with
 /// [`Renderer::apply_settings`](pragma_renderer_core::Renderer::apply_settings). While no light has
 /// [`shadows`](PointLight2d::shadows), or nothing stops it, they cost nothing.
 ///
-/// A view has one picture that says how far each place is from the next thing that stops light, whatever their
-/// number. It is made again only when one of them, or what the view shows of them, changed. A pixel in the light of a
-/// lamp with shadows goes through it towards the lamp.
+/// A view has one picture of what stops light. Rays go through it from each lamp with shadows, and what they meet makes the
+/// part that the lamp has of a mask. All of this is made again only when it changed: the picture when something that stops
+/// light did, the rays of a lamp when it moved, and the mask when the view did. A pixel in the light of a lamp reads the
+/// mask once.
 ///
 /// ```
 /// use pragma_renderer_2d::Shadow2dSettings;
@@ -339,7 +340,7 @@ impl Light2dSettings {
 ///
 /// let mut settings = RenderSettings::default();
 /// // For weak hardware.
-/// settings.set(Shadow2dSettings { max_lights: 2, field_size: 512, steps: 12, ..Shadow2dSettings::default() });
+/// settings.set(Shadow2dSettings { max_lights: 2, rays: 512, mask_pixels: 4, ..Shadow2dSettings::default() });
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shadow2dSettings {
@@ -348,13 +349,19 @@ pub struct Shadow2dSettings {
     /// The most lights with shadows in a view, 1 to 32. Those that matter the most have them; the others shine
     /// through everything. They change places with a fade.
     pub max_lights: u32,
-    /// The longer side of the picture of distances in texels, 128 to 2048: the more, the finer the edges of shadows,
-    /// and the more a change costs. 1024 takes some 1.2 MB in a view of 16 by 9.
+    /// The longer side of the picture of what stops light in texels, 128 to 2048: the more, the finer the edges of
+    /// shadows, and the more a change costs. 1024 takes some 0.6 MB in a view of 16 by 9.
     pub field_size: u32,
-    /// The most steps of a pixel towards a lamp, 4 to 64: each reads the picture of distances once.
-    /// On average a pixel needs 5 in an open scene and 12 to 15 among many things; those that go along a wall need the
-    /// most, and with too few of them it lets some light through.
-    pub steps: u32,
+    /// How many rays a lamp has, 256 to 4096: the more, the finer the edges of shadows that are far from it. A sun has
+    /// them side by side over the whole picture. 1024 for each of 8 lights take 0.5 MB.
+    pub rays: u32,
+    /// The most texels of the mask to each side, 256 to 8192, a byte each. All lamps share it; it is only as high as
+    /// they need. Where they need more than there is, all of their parts are coarser.
+    pub mask_size: u32,
+    /// Pixels of the view for a texel of the mask, 1 to 8. The more, the softer the edges of hard shadows, and the
+    /// less it costs when something moves. The picture of a pixel-perfect camera always has a texel for each of its
+    /// pixels.
+    pub mask_pixels: u32,
     /// How much more than the view the picture shows, on each side, as a part of the longer side of the view: 0 to 1.
     /// Things outside of the view throw shadows into it from there, from at least half of it. The more, the coarser
     /// the picture and the less often it is made while the camera moves.
@@ -369,7 +376,9 @@ impl Default for Shadow2dSettings {
             enabled: true,
             max_lights: 8,
             field_size: 1024,
-            steps: 32,
+            rays: 1024,
+            mask_size: 2048,
+            mask_pixels: 2,
             margin: 0.25,
             fade: 0.25,
         }
@@ -390,8 +399,12 @@ impl Shadow2dSettings {
             "max_lights is not in 1 to 32"
         } else if !(128..=2048).contains(&self.field_size) {
             "field_size is not in 128 to 2048"
-        } else if !(4..=64).contains(&self.steps) {
-            "steps is not in 4 to 64"
+        } else if !(256..=4096).contains(&self.rays) {
+            "rays is not in 256 to 4096"
+        } else if !(256..=8192).contains(&self.mask_size) {
+            "mask_size is not in 256 to 8192"
+        } else if !(1..=8).contains(&self.mask_pixels) {
+            "mask_pixels is not in 1 to 8"
         } else if !(0.0..=1.0).contains(&self.margin) {
             "margin is not in 0 to 1"
         } else if !(0.0..=60.0).contains(&self.fade) {

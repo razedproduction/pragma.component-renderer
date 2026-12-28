@@ -22,6 +22,7 @@ use crate::{
 mod kinds;
 mod lamps;
 mod maps;
+mod masks;
 mod pipelines;
 mod record;
 mod shades;
@@ -32,6 +33,7 @@ mod visible;
 
 use kinds::Family;
 use lamps::Lamps;
+use masks::{MaskDraws, MaskPlan, Masks};
 use pipelines::{Depth, Lit, Pipelines};
 use record::{LIT_PARAMS, PARAMS, PIXELS};
 use shades::{ShadeDraws, ShadePlan, Shades};
@@ -204,7 +206,7 @@ impl Scene2dCommands for SceneCommands {
 struct Draw {
     pipeline: RenderPipeline,
     ids: Option<RenderPipeline>,
-    /// Whether group 1 has the details too, and the distances for shadows.
+    /// Whether group 1 has the details too, and the mask for shadows.
     details: bool,
     shaded: bool,
     image: BindGroup,
@@ -237,9 +239,10 @@ struct ViewDraws {
     empty: Option<BindGroup>,
     pixels: Option<PixelDraw>,
     pixel_ids: Option<PixelDraw>,
-    /// Group 1 with the distances for shadows: over the records, and over the details too.
+    /// Group 1 with the mask for shadows: over the records, and over the details too.
     shaded: [Option<BindGroup>; 2],
     shade: ShadeDraws,
+    masks: MaskDraws,
 }
 
 #[derive(Debug, Default)]
@@ -286,8 +289,8 @@ struct Plan {
     any: bool,
     /// Whether one of them may be hidden by the scene.
     depth: bool,
-    /// The distances for shadows.
-    shade: Option<ShadePlan>,
+    /// What stops light, and the mask for shadows.
+    shade: Option<(ShadePlan, MaskPlan)>,
 }
 
 /// A view of a 2D camera.
@@ -340,6 +343,7 @@ pub struct Scene2d {
     lists: Vec<ViewList>,
     lamps: Lamps,
     shades: Shades,
+    masks: Masks,
     /// Whether the pipelines for lit layers are registered at the start.
     prewarmed_lights: bool,
     scratch: Scratch,
@@ -380,6 +384,7 @@ impl Scene2d {
             lists: Vec::new(),
             lamps: Lamps::default(),
             shades: Shades::default(),
+            masks: Masks::default(),
             prewarmed_lights: false,
             scratch: Scratch::default(),
             flats: Vec::new(),
@@ -592,15 +597,16 @@ impl Scene2d {
                         && !shadows.enabled
                         && (wants && camera.is_some())
                         && self.shades.any(&self.store);
-                    let ground = match camera {
+                    let masked = match camera {
                         Some(camera)
                             if wants && shadows.enabled && self.shades.any(&self.store) =>
                         {
-                            let all = (&self.store, &self.lamps, &mut *pipelines);
+                            let all = (&self.store, &mut self.lamps, &mut *pipelines);
                             let of = (view, &camera);
                             let scratch = &mut self.scratch;
-                            let shade = &mut out.shade;
-                            match self.shades.update(cx, all, scratch, &shadows, of, shade) {
+                            let made = (&mut out.shade, &mut out.masks);
+                            let of_view = (&mut self.shades, &mut self.masks);
+                            match shadows_of(cx, of_view, all, scratch, &shadows, of, made) {
                                 Err(
                                     error @ (RenderError::OutOfMemory { .. }
                                     | RenderError::LimitExceeded { .. }),
@@ -608,16 +614,16 @@ impl Scene2d {
                                     cx.skipped("shadows of 2D lights in a view", 1, error);
                                     None
                                 }
-                                ground => ground?,
+                                masked => masked?,
                             }
                         }
                         _ => None,
                     };
-                    let of = ground.as_ref().map(|ground| (ground, &shadows));
-                    let first = self.lamps.write(cx, &settings, view, of)?;
-                    if let Some(ground) = ground {
-                        out.shaded = ground.groups;
-                        shade = Some(ground.plan);
+                    let row = masked.as_ref().map(|(_, masked)| masked.row);
+                    let first = self.lamps.write(cx, &settings, view, row)?;
+                    if let Some((ground, masked)) = masked {
+                        out.shaded = masked.groups;
+                        shade = Some((ground, masked.plan));
                     }
                     first
                 }
@@ -672,7 +678,7 @@ impl Scene2d {
                 None => None,
             };
             if shaded_later {
-                pipelines.prepare_fields(cx, self.store.looks())?;
+                pipelines.prepare_masks(cx, self.store.looks())?;
             }
             out.draws.try_reserve(list.runs.len()).map_err(oom)?;
             for run in &list.runs {
@@ -808,6 +814,8 @@ impl Scene2d {
         }
         let shadows = Shadow2dSettings::of(cx.settings()).enabled;
         self.shades.begin(cx.device(), views, shadows);
+        self.masks
+            .begin(cx.device(), if shadows { views } else { 0 });
         if !self.store.records.is_empty() {
             let done = cx.sync_resident(&mut self.store.records)?;
             if let Some(old) = done.replaced {
@@ -832,6 +840,31 @@ impl Scene2d {
         }
         Ok(())
     }
+}
+
+/// What stops light in a view, and the mask of the lamps that have shadows in it. `None` where nothing does, or where
+/// something of it could not be made.
+fn shadows_of(
+    cx: &mut PrepareContext<'_>,
+    (shades, masks): (&mut Shades, &mut Masks),
+    (store, lamps, pipelines): (&Store, &mut Lamps, &mut Pipelines),
+    scratch: &mut visible::Scratch,
+    settings: &Shadow2dSettings,
+    of: (&ViewDesc, &CameraView),
+    (shade, mask): (&mut ShadeDraws, &mut MaskDraws),
+) -> Result<Option<(ShadePlan, masks::Masked)>, RenderError> {
+    let all = (store, &*lamps, &mut *pipelines);
+    let Some(ground) = shades.update(cx, all, scratch, settings, of, shade)? else {
+        return Ok(None);
+    };
+    let (view, _) = of;
+    let Some((asks, paper)) = lamps.choose(cx, settings, view)? else {
+        return Ok(None);
+    };
+    let of = (&ground, &paper);
+    let all = (store, pipelines);
+    let masked = masks.update(cx, all, settings, view.index(), of, asks, mask)?;
+    Ok(masked.map(|masked| (ground.plan, masked)))
 }
 
 /// From the pixels of a view to those of its picture, and the size of that: `Layer` in the shader.
@@ -901,6 +934,7 @@ impl RenderFeature for Scene2d {
         // After a lost device everything here is new; the sprites and the lists go up again by
         // themselves.
         self.shades.forget();
+        self.masks.forget();
         self.pipelines = Some(Pipelines::new(cx, self.prewarmed_lights)?);
         Ok(())
     }
@@ -912,16 +946,24 @@ impl RenderFeature for Scene2d {
 
     fn quality(&self, level: QualityLevel, _: &Limits, settings: &mut RenderSettings) {
         let medium = Shadow2dSettings::default();
-        let (max_lights, field_size, steps) = match level {
-            QualityLevel::Low => (4, 512, 16),
-            QualityLevel::Medium => (medium.max_lights, medium.field_size, medium.steps),
-            QualityLevel::High => (16, 1024, 32),
-            QualityLevel::Ultra => (32, 2048, 48),
+        let (max_lights, field_size, rays, mask_size, mask_pixels) = match level {
+            QualityLevel::Low => (4, 512, 512, 1024, 3),
+            QualityLevel::Medium => (
+                medium.max_lights,
+                medium.field_size,
+                medium.rays,
+                medium.mask_size,
+                medium.mask_pixels,
+            ),
+            QualityLevel::High => (16, 1024, 2048, 4096, 2),
+            QualityLevel::Ultra => (32, 2048, 4096, 4096, 1),
         };
         settings.set(Shadow2dSettings {
             max_lights,
             field_size,
-            steps,
+            rays,
+            mask_size,
+            mask_pixels,
             ..medium
         });
     }
@@ -1039,7 +1081,10 @@ impl RenderFeature for Scene2d {
             .as_ref()
             .ok_or_else(RenderError::missing_frame_data::<Pipelines>)?
             .picture_layouts;
-        let shade = plan.shade.map(|shade| shades::build(graph, index, &shade));
+        let shade = plan.shade.map(|(shade, mask)| {
+            let stops = shades::build(graph, index, &shade);
+            masks::build(graph, index, &mask, stops)
+        });
         let depth = plan.depth.then(|| graph.slot::<SceneDepth>()).transpose()?;
         let drawn = match plan.picture {
             None => {

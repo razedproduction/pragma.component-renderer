@@ -128,8 +128,8 @@ pub struct LightCounts {
 }
 
 /// The shadows of a frame (DECISIONS.md #170, #171). A shadow view is a tile of the atlas: a cascade of the
-/// sun, a spot light, or one of the six sides of a point light. With 2D lights it is the picture of distances of a
-/// view (DECISIONS.md #206), and a sun counts as a light. The draws of shadows are only here.
+/// sun, a spot light, or one of the six sides of a point light. With 2D lights it is the picture of what stops
+/// light in a view (DECISIONS.md #209), and a sun counts as a light. The draws of shadows are only here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[non_exhaustive]
 pub struct ShadowCounts {
@@ -151,6 +151,8 @@ pub struct ShadowCounts {
     pub draws: u32,
     /// Instances in them.
     pub instances: u32,
+    /// Lamps of 2D, in each view, whose part of the mask was made again (DECISIONS.md #209).
+    pub masks: u32,
 }
 
 /// The impostors of a frame (DECISIONS.md #205).

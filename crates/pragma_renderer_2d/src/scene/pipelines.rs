@@ -11,8 +11,9 @@ use pragma_renderer_core::{
 };
 
 use super::kinds::Family;
+use super::masks::{MASK, ROWS};
 use super::oom;
-use super::shades::{COVER, EDGES, FIELD};
+use super::shades::{COVER, STOPS};
 use super::store::{Look, Mix, Store};
 use super::visible::ENTRY;
 
@@ -73,32 +74,37 @@ pub(super) enum Depth {
     Test,
 }
 
-/// The passes that make a picture of the distance to what stops light.
+/// The passes that make the masks of lamps with shadows, in their order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FieldPass {
+pub(super) enum MaskPass {
     Occluders,
-    Edges,
-    Flood,
-    Distance,
+    Stops,
+    Hits,
+    Soft,
+    Mask,
 }
 
-impl FieldPass {
-    const ALL: [Self; 4] = [Self::Occluders, Self::Edges, Self::Flood, Self::Distance];
+impl MaskPass {
+    const ALL: [Self; 5] = [
+        Self::Occluders,
+        Self::Stops,
+        Self::Hits,
+        Self::Soft,
+        Self::Mask,
+    ];
 
     const fn root(self) -> &'static str {
         match self {
             Self::Occluders => "pragma::occluder2d",
-            _ => "pragma::field2d",
+            _ => "pragma::mask2d",
         }
     }
 }
 
-/// Group 1 of these passes.
+/// Group 1 of all of them but the first: what the one before made.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct FieldLayouts {
-    pub(super) cover: BindGroupLayout,
-    pub(super) edges: BindGroupLayout,
-    pub(super) both: BindGroupLayout,
+pub(super) struct MaskLayout {
+    pub(super) layout: BindGroupLayout,
     pub(super) sampler: Sampler,
 }
 
@@ -119,7 +125,7 @@ fn made(
 struct Shader {
     root: &'static str,
     layout: PipelineLayout,
-    /// With the maps for the light, and with the distances for shadows too.
+    /// With the maps for the light, and with the masks for shadows too.
     lit: PipelineLayout,
     shaded: PipelineLayout,
 }
@@ -137,15 +143,15 @@ pub(super) struct Pipelines {
     pub(super) picture_layouts: [BindGroupLayout; 2],
     pixels_made: Vec<(PixelsKey, PipelineKey)>,
     ids_layout: PipelineLayout,
-    /// By [`FieldPass`].
-    field_layouts: [PipelineLayout; 4],
-    fields_made: Vec<(FieldPass, PipelineKey)>,
-    pub(super) fields: FieldLayouts,
+    /// Of the first [`MaskPass`], and of the others.
+    mask_layouts: [PipelineLayout; 2],
+    masks_made: Vec<(MaskPass, PipelineKey)>,
+    pub(super) masks: MaskLayout,
     /// For unused groups.
     pub(super) empty: BindGroup,
     records_layout: BindGroupLayout,
     details_layout: BindGroupLayout,
-    /// As both, with the distances.
+    /// As both, with the masks.
     shaded_layouts: [BindGroupLayout; 2],
     /// Without and with the maps for the light.
     image_layouts: [BindGroupLayout; 2],
@@ -226,15 +232,15 @@ impl Pipelines {
         let records_layout = group_layout("sprite records (group 1)", &[buffer(0)])?;
         let details_layout = group_layout("sprite details (group 1)", &[buffer(0), buffer(1)])?;
         let float = TextureSampleType::Float { filterable: true };
-        let distances = BindGroupLayoutEntry {
+        let masks = BindGroupLayoutEntry {
             visibility: ShaderStages::FRAGMENT,
             ..texture_entry(2, float)
         };
         let shaded_layouts = [
-            group_layout("shaded sprite records (group 1)", &[buffer(0), distances])?,
+            group_layout("shaded sprite records (group 1)", &[buffer(0), masks])?,
             group_layout(
                 "shaded sprite details (group 1)",
-                &[buffer(0), buffer(1), distances],
+                &[buffer(0), buffer(1), masks],
             )?,
         ];
         let sampled = BindGroupLayoutEntry {
@@ -273,19 +279,11 @@ impl Pipelines {
                 &[texture_entry(1, TextureSampleType::Uint)],
             )?,
         ];
-        let (cover, edges, of_cover) = (
-            texture_entry(0, float),
-            texture_entry(1, TextureSampleType::Uint),
-            BindGroupLayoutEntry {
-                binding: 2,
-                ..sampled
-            },
-        );
-        let field_groups = [
-            group_layout("2d cover (group 1)", &[cover, of_cover])?,
-            group_layout("2d edges (group 1)", &[edges])?,
-            group_layout("2d cover and edges (group 1)", &[cover, edges, of_cover])?,
-        ];
+        let made = BindGroupLayoutEntry {
+            visibility: ShaderStages::FRAGMENT,
+            ..texture_entry(0, float)
+        };
+        let mask_layout = group_layout("2d masks (group 1)", &[made, sampled])?;
         let empty = device.create_bind_group(
             empty_layout,
             &BindGroupDescriptor {
@@ -325,15 +323,9 @@ impl Pipelines {
             "sprite pixels ids",
             &[layouts.view, ids, empty_layout, layouts.draw],
         )?;
-        let [of_edges, of_flood, of_distance] = field_groups;
-        let mut field_layout =
-            |own| pipeline_layout("2d field", &[layouts.view, own, empty_layout, layouts.draw]);
-        let field_layouts = [
-            field_layout(empty_layout)?,
-            field_layout(of_edges)?,
-            field_layout(of_flood)?,
-            field_layout(of_distance)?,
-        ];
+        let mut on_masks =
+            |own| pipeline_layout("2d masks", &[layouts.view, own, empty_layout, layouts.draw]);
+        let mask_layouts = [on_masks(empty_layout)?, on_masks(mask_layout)?];
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("sprites"),
             address_mode_u: AddressMode::ClampToEdge,
@@ -358,7 +350,6 @@ impl Pipelines {
             lit,
             shaded,
         });
-        let [cover, edges, both] = field_groups;
         let mut new = Self {
             shaders,
             made: Vec::new(),
@@ -367,12 +358,10 @@ impl Pipelines {
             picture_layouts,
             pixels_made: Vec::new(),
             ids_layout,
-            field_layouts,
-            fields_made: Vec::new(),
-            fields: FieldLayouts {
-                cover,
-                edges,
-                both,
+            mask_layouts,
+            masks_made: Vec::new(),
+            masks: MaskLayout {
+                layout: mask_layout,
                 sampler,
             },
             empty,
@@ -391,7 +380,7 @@ impl Pipelines {
             new.register(cx, Lit::Plane)?;
             new.register(cx, Lit::Shadowed)?;
             new.register(cx, Lit::Scene)?;
-            new.register_fields(cx)?;
+            new.register_masks(cx)?;
         }
         new.register_pixels(cx)?;
         Ok(new)
@@ -437,12 +426,12 @@ impl Pipelines {
         Ok(())
     }
 
-    /// Those that make the pictures of distances.
-    fn register_fields(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+    /// Those that make the masks.
+    fn register_masks(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
         let (_, cache) = cx.pipeline_parts();
-        for pass in FieldPass::ALL {
-            let made = self.describe_field(pass, |desc| cache.register(pass.root(), &[], desc))?;
-            self.fields_made.push((pass, made));
+        for pass in MaskPass::ALL {
+            let made = self.describe_mask(pass, |desc| cache.register(pass.root(), &[], desc))?;
+            self.masks_made.push((pass, made));
         }
         for family in Family::ALL {
             for mix in [Mix::Over, Mix::Opaque] {
@@ -464,52 +453,61 @@ impl Pipelines {
         Ok(())
     }
 
-    /// One of the pipelines that make a picture of distances. `None` when it could not be made.
-    pub(super) fn field(
+    /// One of the pipelines that make the masks. `None` when it could not be made.
+    pub(super) fn mask(
         &mut self,
         cx: &mut PrepareContext<'_>,
-        pass: FieldPass,
+        pass: MaskPass,
     ) -> Result<Option<RenderPipeline>, RenderError> {
-        let key = self.field_key(cx, pass)?;
+        let key = self.mask_key(cx, pass)?;
         made(cx, key)
     }
 
-    fn field_key(
+    fn mask_key(
         &mut self,
         cx: &mut PrepareContext<'_>,
-        pass: FieldPass,
+        pass: MaskPass,
     ) -> Result<PipelineKey, RenderError> {
-        if let Some((_, known)) = self.fields_made.iter().find(|(other, _)| *other == pass) {
+        if let Some((_, known)) = self.masks_made.iter().find(|(other, _)| *other == pass) {
             return Ok(*known);
         }
-        self.fields_made.try_reserve(1).map_err(oom)?;
-        let new = self.describe_field(pass, |desc| cx.register_pipeline(pass.root(), &[], desc))?;
-        self.fields_made.push((pass, new));
+        self.masks_made.try_reserve(1).map_err(oom)?;
+        let new = self.describe_mask(pass, |desc| cx.register_pipeline(pass.root(), &[], desc))?;
+        self.masks_made.push((pass, new));
         Ok(new)
     }
 
-    fn describe_field<T>(
+    fn describe_mask<T>(
         &self,
-        pass: FieldPass,
+        pass: MaskPass,
         make: impl FnOnce(&RenderPipelineDescriptor<'_>) -> Result<T, RenderError>,
     ) -> Result<T, RenderError> {
         let module = self.pixels;
-        let [occluders, edges, flood, distance] = self.field_layouts;
-        let (layout, entry, format) = match pass {
-            FieldPass::Occluders => (occluders, "fs", COVER),
-            FieldPass::Edges => (edges, "fs_edges", EDGES),
-            FieldPass::Flood => (flood, "fs_flood", EDGES),
-            FieldPass::Distance => (distance, "fs_distance", FIELD),
+        let [occluders, masks] = self.mask_layouts;
+        let (layout, vertex, entry, format) = match pass {
+            MaskPass::Occluders => (occluders, "vs", "fs", COVER),
+            MaskPass::Stops => (masks, "vs", "fs_stops", STOPS),
+            MaskPass::Hits => (masks, "vs_hits", "fs_hits", ROWS),
+            MaskPass::Soft => (masks, "vs_soft", "fs_soft", ROWS),
+            MaskPass::Mask => (masks, "vs_mask", "fs_mask", MASK),
         };
+        let quads = !matches!(pass, MaskPass::Occluders | MaskPass::Stops);
         make(&RenderPipelineDescriptor {
-            label: Some("2d field"),
+            label: Some("2d masks"),
             layout,
             vertex: VertexState {
                 module,
-                entry_point: Some("vs"),
+                entry_point: Some(vertex),
                 buffers: &[],
             },
-            primitive: PrimitiveState::default(),
+            primitive: PrimitiveState {
+                topology: if quads {
+                    PrimitiveTopology::TriangleStrip
+                } else {
+                    PrimitiveTopology::TriangleList
+                },
+                ..PrimitiveState::default()
+            },
             depth_stencil: None,
             multisample: MultisampleState::default(),
             fragment: Some(FragmentState {
@@ -606,14 +604,14 @@ impl Pipelines {
         cx.prepare_settings([key])
     }
 
-    /// The same for the pictures of distances, with whatever of `looks` stops light.
-    pub(super) fn prepare_fields(
+    /// The same for the masks, with whatever of `looks` stops light.
+    pub(super) fn prepare_masks(
         &mut self,
         cx: &mut PrepareContext<'_>,
         looks: impl Iterator<Item = Look>,
     ) -> Result<(), RenderError> {
-        for pass in FieldPass::ALL {
-            let key = self.field_key(cx, pass)?;
+        for pass in MaskPass::ALL {
+            let key = self.mask_key(cx, pass)?;
             cx.prepare_settings([key])?;
         }
         for look in looks.filter(|look| look.mix != Mix::Multiply) {
@@ -804,11 +802,11 @@ impl Pipelines {
         Ok(group)
     }
 
-    /// Group 1 over the records, the details if there are any, and the distances of a view; the caller's to keep.
+    /// Group 1 over the records, the details if there are any, and the masks of a view; the caller's to keep.
     pub(super) fn shaded(
         &self,
         device: &mut Device,
-        (records, details, distances): (Buffer, Option<Buffer>, TextureView),
+        (records, details, masks): (Buffer, Option<Buffer>, TextureView),
     ) -> Result<BindGroup, RenderError> {
         let buffer = |binding, buffer| BindGroupEntry {
             binding,
@@ -819,9 +817,9 @@ impl Pipelines {
             }),
         };
         let records = buffer(0, records);
-        let distances = BindGroupEntry {
+        let masks = BindGroupEntry {
             binding: 2,
-            resource: BindingResource::TextureView(distances),
+            resource: BindingResource::TextureView(masks),
         };
         let [plain, with_details] = self.shaded_layouts;
         let mut make = |layout, entries: &[BindGroupEntry]| {
@@ -829,8 +827,8 @@ impl Pipelines {
             device.create_bind_group(layout, &BindGroupDescriptor { label, entries })
         };
         Ok(match details {
-            None => make(plain, &[records, distances])?,
-            Some(details) => make(with_details, &[records, buffer(1, details), distances])?,
+            None => make(plain, &[records, masks])?,
+            Some(details) => make(with_details, &[records, buffer(1, details), masks])?,
         })
     }
 

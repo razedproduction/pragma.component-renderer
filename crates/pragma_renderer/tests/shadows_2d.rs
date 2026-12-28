@@ -129,8 +129,17 @@ fn wall(size: Vec2, x: f64, y: f64) -> Occluder2d {
 fn a_shadow_is_where_the_lamp_is_hidden() {
     let (low, high) = (Vec2::new(-8.0, 4.0), Vec2::new(8.0, 8.0));
     for adapter in adapters() {
-        for kind in 0..4 {
+        // The mask at the size of the view, and at a half: there edges are as wide as two of its texels.
+        for (kind, mask_pixels, blur) in
+            [(0, 1, 0.4), (1, 1, 0.4), (2, 1, 0.4), (3, 1, 0.4), (0, 2, 1.6), (1, 2, 1.6)]
+        {
             let mut stage = Stage::flat(&adapter);
+            let mut settings = RenderSettings::default();
+            settings.set(Shadow2dSettings {
+                mask_pixels,
+                ..Shadow2dSettings::default()
+            });
+            stage.renderer.apply_settings(settings).unwrap();
             plane(&mut stage);
             let place = SpriteTransform::at(0.0, 6.0);
             let texels = ImageData::new(ImageFormat::Rgba8Unorm, 8, 8, vec![255; 256]).unwrap();
@@ -199,9 +208,10 @@ fn a_shadow_is_where_the_lamp_is_hidden() {
                         let by = Vec2::splat(by);
                         crosses(from, to, low - by, high + by)
                     };
-                    let on_it = (low.x - 1.0..high.x + 1.0).contains(&from.x)
-                        && (low.y - 1.0..high.y + 1.0).contains(&from.y);
-                    if grown(0.4) != grown(-0.4) || on_it {
+                    let near = mask_pixels as f32;
+                    let on_it = (low.x - near..high.x + near).contains(&from.x)
+                        && (low.y - near..high.y + near).contains(&from.y);
+                    if grown(blur) != grown(-blur) || on_it {
                         continue;
                     }
                     let seen = light(&picture, x, y);
@@ -697,14 +707,15 @@ fn the_budget_is_kept() {
     }
 }
 
-/// Where the way to a lamp goes along sixty edges, the steps of the default are nearly as good as twice as many. Fewer
-/// let some light through.
+/// Among sixty small things the number of rays and the size of the mask of the default are nearly as good as the best
+/// there is, and more is never worse.
 #[test]
-fn the_default_steps_are_enough() {
+fn the_default_is_fine_enough() {
     for adapter in adapters() {
-        let of = |steps| {
+        let of = |rays, mask_pixels| {
             let settings = Shadow2dSettings {
-                steps,
+                rays,
+                mask_pixels,
                 ..Shadow2dSettings::default()
             };
             let scene = |stage: &mut Stage| {
@@ -720,18 +731,20 @@ fn the_default_steps_are_enough() {
             };
             shot(&adapter, 2, settings, scene).1
         };
-        let Some(all) = of(64) else { continue };
+        let Some(all) = of(4096, 1) else { continue };
         let off = |picture: &Picture| {
             let pairs = picture.0.iter().zip(&all.0);
             let sum: u64 = pairs.map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
             sum as f64 / (SIDE * SIDE * 3) as f64
         };
-        let offs = [8, 12, 16, 24, 32].map(|steps| (steps, off(&of(steps).unwrap())));
-        let count = Shadow2dSettings::default().steps;
-        println!("steps and how far off, in bytes: {offs:?}");
-        assert_eq!(count, offs[4].0);
-        assert!(offs[4].1 < 4.0, "{offs:?}");
-        assert!(offs.is_sorted_by(|a, b| a.1 > b.1), "{offs:?}");
+        let rays = [256, 512, 1024, 2048].map(|rays| (rays, off(&of(rays, 1).unwrap())));
+        let pixels = [4, 3, 2].map(|pixels| (pixels, off(&of(1024, pixels).unwrap())));
+        let default = Shadow2dSettings::default();
+        println!("rays, pixels of a texel, and how far off, in bytes: {rays:?} {pixels:?}");
+        assert_eq!((default.rays, default.mask_pixels), (rays[2].0, pixels[2].0));
+        assert!(rays[2].1 < 5.0, "{rays:?}");
+        assert!(rays.is_sorted_by(|a, b| a.1 > b.1), "{rays:?}");
+        assert!(pixels.is_sorted_by(|a, b| a.1 > b.1), "{pixels:?}");
     }
 }
 

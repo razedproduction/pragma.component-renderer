@@ -42,7 +42,7 @@ defs = { LIT = 1 }
 root = "pragma::tiles"
 defs = { LIT = 2 }
 
-# Lamps with shadows (DECISIONS.md #206).
+# Lamps with shadows (DECISIONS.md #209).
 [[variant]]
 root = "pragma::glyphs"
 defs = { LIT = 1, SHADOWS = 1 }

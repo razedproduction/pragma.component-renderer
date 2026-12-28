@@ -1,4 +1,4 @@
-//! What stops light in 2D, and for each view a picture of the distance to it (DECISIONS.md #206).
+//! What stops light in 2D, and for each view a picture of it (DECISIONS.md #206, #209).
 //!
 //! The picture lies in the plane of the camera's spatial frame, along its axes, and shows more than the view. It is
 //! made again when something in it changed, or when the view comes near to its border.
@@ -10,14 +10,15 @@ use pragma_renderer_core::pragma_rhi::{
 };
 use pragma_renderer_core::{
     ByteWriter, ColorLoad, DrawState, FrameVolume, GraphBinding, GraphTexture, IdTable,
-    ImportedTexture, LinearRgba, OffscreenView, PassContext, PrepareContext, RenderError,
+    ImportedTexture, LinearRgba, OffscreenView, PrepareContext, RenderError,
     RenderGraphBuilder, RenderLayers, RingUse, SpatialFrameId, TextureDesc, ViewDesc, ViewIndex,
 };
 
 use super::kinds::Family;
 use super::lamps::Lamps;
+use super::masks;
 use super::oom;
-use super::pipelines::{Depth, FieldLayouts, FieldPass, Lit, Pipelines};
+use super::pipelines::{Depth, Lit, MaskLayout, MaskPass, Pipelines};
 use super::record::PARAMS;
 use super::store::Store;
 use super::visible::{Scratch, ViewList, sees_casters};
@@ -25,15 +26,12 @@ use super::{CameraView, Draw, SpriteFrame};
 use crate::occluder::Hash;
 use crate::{Occluder2d, Occluder2dId, Shadow2dSettings, SpriteTransform};
 
-/// Of the alpha of what stops light, of the points of its edges, and of the distances.
+/// What stops light as it is drawn, and as the rays of the lamps read it.
 pub(super) const COVER: TextureFormat = TextureFormat::Rgba8Unorm;
-pub(super) const EDGES: TextureFormat = TextureFormat::R32Uint;
-pub(super) const FIELD: TextureFormat = TextureFormat::R16Float;
+pub(super) const STOPS: TextureFormat = TextureFormat::R8Unorm;
 const USAGE: TextureUsages = TextureUsages::RENDER_ATTACHMENT.union(TextureUsages::TEXTURE_BINDING);
-/// `COVER` has so many texels for one of the field, to each side.
+/// `COVER` has so many texels for one of `STOPS`, to each side.
 const FINER: u32 = 2;
-/// The most jumps: 2048 is 2^11.
-const JUMPS: usize = 11;
 /// Units of a texel are powers of 2^(1/4): a slow zoom does not make the field again in each frame, and where the
 /// camera moves the texels stay where they were.
 const ZOOMS: f64 = 4.0;
@@ -41,21 +39,6 @@ const ZOOMS: f64 = 4.0;
 const TILE: u32 = 32;
 /// Bytes of a triangle in the ring: two rows of `pragma/occluder2d.slang`.
 const TRIANGLE: u32 = 32;
-
-/// The names of the passes: each has its own.
-const FLOODS: [&str; JUMPS] = [
-    "2d flood 1",
-    "2d flood 2",
-    "2d flood 3",
-    "2d flood 4",
-    "2d flood 5",
-    "2d flood 6",
-    "2d flood 7",
-    "2d flood 8",
-    "2d flood 9",
-    "2d flood 10",
-    "2d flood 11",
-];
 
 /// The occluders of the program, and the fields of all views.
 #[derive(Debug, Default)]
@@ -71,11 +54,12 @@ pub(super) struct Shades {
     old: Vec<(Texture, TextureView)>,
 }
 
+/// A texture that stays from frame to frame.
 #[derive(Debug, Clone, Copy)]
-struct OnDevice {
+pub(super) struct OnDevice {
     texture: Texture,
-    view: TextureView,
-    size: (u32, u32),
+    pub(super) view: TextureView,
+    pub(super) size: (u32, u32),
 }
 
 /// Where a field lies: in the plane of a spatial frame.
@@ -117,21 +101,19 @@ struct Field {
     empty: bool,
     list: Option<ViewList>,
     on_device: Option<OnDevice>,
-    groups: Option<Groups>,
 }
 
-/// Group 1 of the shaders with shadows: over the records, and over the details too.
-#[derive(Debug, Clone, Copy)]
-struct Groups {
-    of: (Buffer, Option<Buffer>, TextureView),
-    groups: [Option<BindGroup>; 2],
-}
-
-/// What the lit shaders need of a field: `Shaded` in `pragma/light2d.slang`.
+/// The picture of a view, and where it lies.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Ground {
-    pub(super) rows: [[f32; 4]; 3],
-    pub(super) groups: [Option<BindGroup>; 2],
+    /// From the axes of the view to texels, down in the texture; and where the middle of the view is.
+    turn: [f32; 4],
+    off: Vec2,
+    /// Texels of a unit.
+    pub(super) texels: f32,
+    pub(super) size: (u32, u32),
+    /// Whether it is made in this frame.
+    pub(super) made: bool,
     pub(super) plan: ShadePlan,
 }
 
@@ -140,12 +122,11 @@ pub(super) struct Ground {
 pub(super) struct ShadePlan {
     view: TextureView,
     size: (u32, u32),
-    /// How many jumps make it again; 0: it is as it was.
-    jumps: usize,
-    layouts: FieldLayouts,
+    made: bool,
+    layout: MaskLayout,
 }
 
-/// The data of the passes that make a field.
+/// The data of the passes that make a picture of what stops light.
 #[derive(Debug, Default)]
 pub(super) struct ShadeDraws {
     view: Option<OffscreenView>,
@@ -156,9 +137,69 @@ pub(super) struct ShadeDraws {
     empty: Option<BindGroup>,
     /// The parameters and how many corners.
     triangles: Option<(RenderPipeline, u32, u32)>,
-    pipelines: [Option<RenderPipeline>; 3],
-    /// Of each jump.
-    floods: [u32; JUMPS],
+    /// What makes it smaller, and its parameters.
+    stops: Option<(RenderPipeline, u32)>,
+}
+
+impl Ground {
+    /// A direction in the view, in texels.
+    pub(super) fn turned(&self, way: Vec2) -> Vec2 {
+        let [a, b, c, d] = self.turn;
+        Vec2::new(a * way.x + b * way.y, c * way.x + d * way.y)
+    }
+
+    /// The same of a place.
+    pub(super) fn placed(&self, at: Vec2) -> Vec2 {
+        self.turned(at) + self.off
+    }
+}
+
+impl OnDevice {
+    pub(super) fn new(
+        device: &mut Device,
+        label: &str,
+        format: TextureFormat,
+        size: (u32, u32),
+    ) -> Result<Self, RenderError> {
+        let texture = device.create_texture(&TextureDescriptor {
+            label: Some(label),
+            size: Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            format,
+            usage: USAGE,
+            ..TextureDescriptor::default()
+        })?;
+        match device.create_texture_view(texture, &TextureViewDescriptor::default()) {
+            Ok(view) => Ok(Self {
+                texture,
+                view,
+                size,
+            }),
+            Err(error) => {
+                let _ = device.destroy_texture(texture);
+                Err(error.into())
+            }
+        }
+    }
+
+    pub(super) const fn parts(self) -> (Texture, TextureView) {
+        (self.texture, self.view)
+    }
+}
+
+/// One of these textures in a graph.
+pub(super) const fn imported(
+    (view, (width, height)): (TextureView, (u32, u32)),
+    format: TextureFormat,
+) -> ImportedTexture {
+    ImportedTexture {
+        view,
+        desc: TextureDesc::new(width, height, format),
+        usage: USAGE,
+    }
 }
 
 fn rotated(v: DVec2, radians: f32) -> DVec2 {
@@ -236,28 +277,33 @@ impl Area {
         }
     }
 
-    /// From the axes of a view to texels.
-    fn rows(&self, at: DVec2, rotation: f32, settings: &Shadow2dSettings) -> [[f32; 4]; 3] {
+    /// Where the picture lies for a view that looks at `at`.
+    fn ground(
+        &self,
+        at: DVec2,
+        rotation: f32,
+        view: TextureView,
+        made: bool,
+        layout: MaskLayout,
+    ) -> Ground {
         let right = rotated(DVec2::X, rotation) / self.unit;
         let up = rotated(DVec2::Y, rotation) / self.unit;
         let off = (at - self.centre) / self.unit;
         let (width, height) = (f64::from(self.size.0), f64::from(self.size.1));
-        // Down in the texture.
-        [
-            [right.x as f32, up.x as f32, -right.y as f32, -up.y as f32],
-            [
-                (off.x + width * 0.5) as f32,
-                (height * 0.5 - off.y) as f32,
-                (1.0 / width) as f32,
-                (1.0 / height) as f32,
-            ],
-            [(1.0 / self.unit) as f32, settings.steps as f32, 0.0, 0.0],
-        ]
-    }
-
-    fn jumps(&self) -> usize {
-        let long = self.size.0.max(self.size.1);
-        (long.next_power_of_two().trailing_zeros() as usize).clamp(1, JUMPS)
+        Ground {
+            // Down in the texture.
+            turn: [right.x, up.x, -right.y, -up.y].map(|v| v as f32),
+            off: Vec2::new((off.x + width * 0.5) as f32, (height * 0.5 - off.y) as f32),
+            texels: (1.0 / self.unit) as f32,
+            size: self.size,
+            made,
+            plan: ShadePlan {
+                view,
+                size: self.size,
+                made,
+                layout,
+            },
+        }
     }
 }
 
@@ -298,7 +344,6 @@ impl Shades {
         self.old.clear();
         for field in &mut self.views {
             field.on_device = None;
-            field.groups = None;
             field.key = None;
         }
     }
@@ -308,7 +353,7 @@ impl Shades {
         let keep = if enabled { views } else { 0 };
         while self.views.len() > keep {
             if let Some(mut field) = self.views.pop() {
-                field.release(device, &mut self.old);
+                field.release(&mut self.old);
                 if let Some(buffer) = field.list.as_ref().and_then(ViewList::buffer) {
                     let _ = device.destroy_buffer(buffer);
                 }
@@ -325,7 +370,7 @@ impl Shades {
         store.may_cast || !self.occluders.is_empty()
     }
 
-    /// The field of a view, and what is to be drawn for it in this frame. `None` when nothing stops light.
+    /// The picture of a view, and what is to be drawn for it in this frame. `None` when nothing stops light.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn update(
         &mut self,
@@ -430,27 +475,18 @@ impl Shades {
         };
         let counts = &mut cx.counters().shadows;
         counts.views = counts.views.saturating_add(1);
-        let groups = field.groups(cx.device(), store, pipelines, on_device.view)?;
-        Ok(Some(Ground {
-            rows: area.rows(at, camera.rotation, settings),
-            groups,
-            plan: ShadePlan {
-                view: on_device.view,
-                size: area.size,
-                jumps: if same { 0 } else { area.jumps() },
-                layouts: pipelines.fields,
-            },
-        }))
+        Ok(Some(area.ground(
+            at,
+            camera.rotation,
+            on_device.view,
+            !same,
+            pipelines.masks,
+        )))
     }
 }
 
 impl Field {
-    fn release(&mut self, device: &mut Device, old: &mut Vec<(Texture, TextureView)>) {
-        if let Some(groups) = self.groups.take() {
-            for group in groups.groups.into_iter().flatten() {
-                let _ = device.destroy_bind_group(group);
-            }
-        }
+    fn release(&mut self, old: &mut Vec<(Texture, TextureView)>) {
         if let Some(on_device) = self.on_device.take() {
             old.push((on_device.texture, on_device.view));
         }
@@ -468,7 +504,7 @@ impl Field {
             return Ok(());
         }
         old.try_reserve(1).map_err(oom)?;
-        self.release(device, old);
+        self.release(old);
         let most = device.limits().max_texture_dimension_2d;
         let long = size.0.max(size.1).saturating_mul(FINER);
         if long > most {
@@ -478,64 +514,8 @@ impl Field {
                 u64::from(most),
             ));
         }
-        let texture = device.create_texture(&TextureDescriptor {
-            label: Some("2d distances"),
-            size: Extent3d {
-                width: size.0,
-                height: size.1,
-                depth_or_array_layers: 1,
-            },
-            format: FIELD,
-            usage: USAGE,
-            ..TextureDescriptor::default()
-        })?;
-        match device.create_texture_view(texture, &TextureViewDescriptor::default()) {
-            Ok(view) => {
-                self.on_device = Some(OnDevice {
-                    texture,
-                    view,
-                    size,
-                });
-                Ok(())
-            }
-            Err(error) => {
-                let _ = device.destroy_texture(texture);
-                Err(error.into())
-            }
-        }
-    }
-
-    fn groups(
-        &mut self,
-        device: &mut Device,
-        store: &Store,
-        pipelines: &Pipelines,
-        view: TextureView,
-    ) -> Result<[Option<BindGroup>; 2], RenderError> {
-        let Some(records) = store.records.buffer() else {
-            return Ok([None; 2]);
-        };
-        let details = &store.details;
-        let details = details.buffer().filter(|_| !details.is_empty());
-        let of = (records, details, view);
-        if let Some(groups) = &self.groups
-            && groups.of == of
-        {
-            return Ok(groups.groups);
-        }
-        if let Some(old) = self.groups.take() {
-            for group in old.groups.into_iter().flatten() {
-                let _ = device.destroy_bind_group(group);
-            }
-        }
-        let first = pipelines.shaded(device, (records, None, view))?;
-        let second = match details {
-            Some(_) => Some(pipelines.shaded(device, of)?),
-            None => None,
-        };
-        let groups = [Some(first), second];
-        self.groups = Some(Groups { of, groups });
-        Ok(groups)
+        self.on_device = Some(OnDevice::new(device, "2d stops", STOPS, size)?);
+        Ok(())
     }
 }
 
@@ -703,18 +683,14 @@ fn draw(
     out.view = Some(cx.write_view(view, &list.cells)?);
     out.empty = Some(pipelines.empty);
     out.triangles = None;
-    for (to, pass) in
-        out.pipelines
-            .iter_mut()
-            .zip([FieldPass::Edges, FieldPass::Flood, FieldPass::Distance])
-    {
-        *to = pipelines.field(cx, pass)?;
-        if to.is_none() {
-            return Ok(false);
-        }
-    }
+    out.stops = None;
+    let Some(stops) = pipelines.mask(cx, MaskPass::Stops)? else {
+        return Ok(false);
+    };
+    // One picture on the other: only 1 / the size of what is drawn to counts.
+    out.stops = Some((stops, masks::params(cx, 0, 0, area.size, area.size)?));
     if let Some((first, count)) = triangles {
-        let Some(pipeline) = pipelines.field(cx, FieldPass::Occluders)? else {
+        let Some(pipeline) = pipelines.mask(cx, MaskPass::Occluders)? else {
             return Ok(false);
         };
         let mut bytes = [0u8; 16];
@@ -725,17 +701,6 @@ fn draw(
         w.f32s(&[projection.x_axis.x, projection.y_axis.y]);
         let params = cx.ring().write(&bytes, RingUse::Draw)?.offset;
         out.triangles = Some((pipeline, params, count.saturating_mul(3)));
-    }
-    let (width, height) = area.size;
-    let jumps = area.jumps();
-    for (jump, to) in out.floods.iter_mut().take(jumps).enumerate() {
-        let left = u32::try_from(jumps.saturating_sub(jump).saturating_sub(1)).unwrap_or(0);
-        let mut bytes = [0u8; 16];
-        let mut w = ByteWriter::new(&mut bytes);
-        for word in [1u32.wrapping_shl(left), 0, width, height] {
-            w.u32(word);
-        }
-        *to = cx.ring().write(&bytes, RingUse::Draw)?.offset;
     }
     if list.count > 0 {
         let done = list.sync(cx)?;
@@ -798,31 +763,19 @@ fn draw(
     Ok(true)
 }
 
-/// The passes that make the field of a view, if it is to be made: returns it, to be read.
+/// The passes that make the picture of a view, if it is to be made: returns it, to be read.
 pub(super) fn build(
     graph: &mut RenderGraphBuilder,
     index: ViewIndex,
     plan: &ShadePlan,
 ) -> GraphTexture {
     let (width, height) = plan.size;
-    let field = graph.import_texture(
-        "2d distances",
-        ImportedTexture {
-            view: plan.view,
-            desc: TextureDesc::new(width, height, FIELD),
-            usage: USAGE,
-        },
-    );
-    if plan.jumps == 0 {
-        return field;
+    let stops = graph.import_texture("2d stops", imported((plan.view, plan.size), STOPS));
+    if !plan.made {
+        return stops;
     }
     let clear = ColorLoad::Clear(LinearRgba::TRANSPARENT);
-    let FieldLayouts {
-        cover: cover_layout,
-        edges: edges_layout,
-        both,
-        sampler,
-    } = plan.layouts;
+    let MaskLayout { layout, sampler } = plan.layout;
     let cover = TextureDesc::new(
         width.saturating_mul(FINER),
         height.saturating_mul(FINER),
@@ -864,61 +817,29 @@ pub(super) fn build(
         }
         Ok(())
     });
-    let desc = TextureDesc::new(width, height, EDGES);
-    let mut edges = graph.create_texture("2d edges", desc);
-    let mut pass = graph.raster_pass("2d edges");
+    let mut pass = graph.raster_pass("2d stops");
     let group = pass.bind_group(
-        cover_layout,
+        layout,
         &[
             (0, GraphBinding::Texture(cover)),
-            (2, GraphBinding::Sampler(sampler)),
+            (1, GraphBinding::Sampler(sampler)),
         ],
     );
-    edges = pass.write_color(edges, clear);
-    pass.record(move |ctx, rp| fill(ctx, rp, (index, 0, 0), ctx.bind_group(group)?));
-    for (jump, name) in FLOODS.into_iter().enumerate().take(plan.jumps) {
-        let next = graph.create_texture(name, desc);
-        let mut pass = graph.raster_pass(name);
-        let group = pass.bind_group(edges_layout, &[(1, GraphBinding::Texture(edges))]);
-        edges = pass.write_color(next, clear);
-        pass.record(move |ctx, rp| fill(ctx, rp, (index, 1, jump), ctx.bind_group(group)?));
-    }
-    let mut pass = graph.raster_pass("2d distances");
-    let group = pass.bind_group(
-        both,
-        &[
-            (0, GraphBinding::Texture(cover)),
-            (1, GraphBinding::Texture(edges)),
-            (2, GraphBinding::Sampler(sampler)),
-        ],
-    );
-    let field = pass.write_color(field, clear);
-    pass.record(move |ctx, rp| fill(ctx, rp, (index, 2, 0), ctx.bind_group(group)?));
-    field
-}
-
-/// Fills a target with one of the three steps.
-fn fill(
-    ctx: &PassContext<'_>,
-    rp: &mut pragma_renderer_core::pragma_rhi::RenderPass<'_>,
-    (index, step, jump): (ViewIndex, usize, usize),
-    group: BindGroup,
-) -> Result<(), RenderError> {
-    let shade = &ctx.data::<SpriteFrame>()?.view(index)?.shade;
-    let (Some(pipeline), Some(empty), Some(params)) = (
-        shade.pipelines.get(step).copied().flatten(),
-        shade.empty,
-        shade.floods.get(jump),
-    ) else {
-        return Ok(());
-    };
-    let (view_group, offset) = ctx.view_bind_group();
-    let mut state = DrawState::new(ctx);
-    state.pipeline(rp, pipeline);
-    state.bind_group(rp, 0, view_group, &[offset]);
-    state.bind_group(rp, 1, group, &[]);
-    state.bind_group(rp, 2, empty, &[]);
-    state.bind_group(rp, 3, ctx.draw_bind_group(), &[*params]);
-    rp.draw(0..3, 0..1);
-    Ok(())
+    let stops = pass.write_color(stops, clear);
+    pass.record(move |ctx, rp| {
+        let shade = &ctx.data::<SpriteFrame>()?.view(index)?.shade;
+        let (Some((pipeline, params)), Some(empty)) = (shade.stops, shade.empty) else {
+            return Ok(());
+        };
+        let (view_group, offset) = ctx.view_bind_group();
+        let mut state = DrawState::new(ctx);
+        state.pipeline(rp, pipeline);
+        state.bind_group(rp, 0, view_group, &[offset]);
+        state.bind_group(rp, 1, ctx.bind_group(group)?, &[]);
+        state.bind_group(rp, 2, empty, &[]);
+        state.bind_group(rp, 3, ctx.draw_bind_group(), &[params]);
+        rp.draw(0..3, 0..1);
+        Ok(())
+    });
+    stops
 }

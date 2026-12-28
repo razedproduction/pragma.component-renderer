@@ -8,7 +8,6 @@ use pragma_renderer_core::{
 };
 
 use super::oom;
-use super::shades::Ground;
 use crate::camera::Picture;
 use crate::light::MAX_SHADOWS;
 use crate::{Light2d, Light2dId, Light2dSettings, PointLight2d, Shadow2d, Shadow2dSettings};
@@ -184,15 +183,37 @@ struct Shadow {
 
 /// A light that a view sees and that wants shadows.
 #[derive(Debug, Clone, Copy)]
-struct Ask {
-    id: Light2dId,
+pub(super) struct Ask {
+    pub(super) id: Light2dId,
     /// How much it matters.
     score: f32,
     /// Whether it is one of the suns, and which.
-    sun: bool,
+    pub(super) sun: bool,
     at: usize,
-    /// Radius or slope, length, how much is there, 1 for a sun: as in the shader.
-    row: [f32; 4],
+    /// In the axes of the view: where it is, or the direction towards a sun.
+    pub(super) place: Vec2,
+    pub(super) reach: f32,
+    /// A circle around what it lights.
+    pub(super) centre: Vec2,
+    pub(super) around: f32,
+    /// How large it is, or how much softer its shadow gets for a unit; how long that is; how much of it is there.
+    pub(super) radius: f32,
+    pub(super) length: f32,
+    pub(super) strength: f32,
+    /// Where its part of the mask is, as the shader reads it; 0: none.
+    pub(super) mask: u32,
+}
+
+/// What a view draws to.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Paper {
+    /// The upper left corner in units, and the steps from pixel to pixel.
+    pub(super) corner: Vec2,
+    pub(super) step: Vec2,
+    /// In pixels.
+    pub(super) size: Vec2,
+    /// Whether it is the picture of a pixel-perfect camera.
+    pub(super) pixels: bool,
 }
 
 /// What a view of a 2D camera sees of the lights.
@@ -429,14 +450,17 @@ impl Lamps {
                             score: shadows.matters * shine.color.max_element(),
                             sun: true,
                             at: self.suns.len(),
-                            row: [shadows.radius, shadows.length, 0.0, 1.0],
+                            place: across,
+                            reach: 0.0,
+                            centre: Vec2::ZERO,
+                            around: 0.0,
+                            radius: shadows.radius,
+                            length: shadows.length,
+                            strength: 0.0,
+                            mask: 0,
                         });
                     }
-                    self.suns.push([
-                        row(l, 0.0),
-                        color(1.0),
-                        [l.x.to_bits(), l.y.to_bits(), 0, 0],
-                    ]);
+                    self.suns.push([row(l, 0.0), color(1.0), [0; 4]]);
                 }
                 Shape::Lamp {
                     position,
@@ -491,10 +515,17 @@ impl Lamps {
                             score: shadows.matters * shine.color.max_element() * covers,
                             sun: false,
                             at: self.rows.len(),
-                            row: [shadows.radius, shadows.length, 0.0, 0.0],
+                            place: at,
+                            reach,
+                            centre: Vec2::new(centre.x, centre.y),
+                            around: radius,
+                            radius: shadows.radius,
+                            length: shadows.length,
+                            strength: 0.0,
+                            mask: 0,
                         });
                     }
-                    // Towards the light. Its z is free: where its shadow is, 0 for none (#168, #206).
+                    // Towards the light. Its z is free: where its mask is, 0 for none (#168, #209).
                     let axis = cone.map_or(Vec3::ZERO, |cone| cone.direction * -fade.0);
                     self.rows.push([
                         row(place, 1.0 / (reach * reach)),
@@ -513,10 +544,17 @@ impl Lamps {
         Ok(!self.asks.is_empty())
     }
 
-    /// Chooses the lights that have shadows in a view, and how much of them is there.
-    fn choose(&mut self, cx: &mut PrepareContext<'_>, settings: &Shadow2dSettings, index: usize) {
+    /// Chooses among the lights that [`collect`](Self::collect) found those that have shadows, and how much of them is
+    /// there. Returns them, and what the view draws to, if any.
+    pub(super) fn choose(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        settings: &Shadow2dSettings,
+        view: &ViewDesc,
+    ) -> Result<Option<(&mut [Ask], Paper)>, RenderError> {
+        let index = self.room(view)?;
         let Some(own) = self.views.get_mut(index) else {
-            return;
+            return Ok(None);
         };
         let held = |shadows: &[Shadow], id| {
             let shadow = shadows.iter().find(|shadow| shadow.id == id);
@@ -586,48 +624,64 @@ impl Lamps {
                     strength
                 }
             };
-            ask.row[2] = strength;
+            ask.strength = strength;
             lights = lights.saturating_add(u32::from(strength > 0.0));
         }
         let all = u32::try_from(self.asks.len()).unwrap_or(u32::MAX);
         let counts = &mut cx.counters().shadows;
         counts.lights = counts.lights.saturating_add(lights);
         counts.starved = counts.starved.saturating_add(all.saturating_sub(lights));
+        self.asks.retain(|ask| ask.strength > 0.0);
+        let Some(plane) = &self.collected.plane else {
+            return Ok(None);
+        };
+        let (corner, step) = plane.pixels();
+        let paper = Paper {
+            corner,
+            step,
+            size: plane.picture.map_or(plane.size, |picture| {
+                let (width, height) = picture.size;
+                Vec2::new(width as f32, height as f32)
+            }),
+            pixels: plane.picture.is_some(),
+        };
+        Ok(Some((&mut self.asks, paper)))
     }
 
-    /// Writes the lights that [`collect`](Self::collect) found. Returns where, for `Layer::lights` in the shader.
-    /// Without `ground` none of them has shadows.
-    pub(super) fn write(
-        &mut self,
-        cx: &mut PrepareContext<'_>,
-        settings: &Light2dSettings,
-        view: &ViewDesc,
-        ground: Option<(&Ground, &Shadow2dSettings)>,
-    ) -> Result<u32, RenderError> {
+    /// The number of a view, with memory for it.
+    fn room(&mut self, view: &ViewDesc) -> Result<usize, RenderError> {
         let index = view.index().0 as usize;
         while self.views.len() <= index {
             self.views.try_reserve(1).map_err(oom)?;
             self.views.push(View::default());
         }
-        match ground {
-            Some((_, settings)) => self.choose(cx, settings, index),
-            None => {
-                self.asks.clear();
-                if let Some(own) = self.views.get_mut(index) {
-                    own.shadows.clear();
-                }
+        Ok(index)
+    }
+
+    /// Writes the lights that [`collect`](Self::collect) found. Returns where, for `Layer::lights` in the shader.
+    /// `masked`: the row that says how the mask of the view is read; without one none of them has shadows.
+    pub(super) fn write(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        settings: &Light2dSettings,
+        view: &ViewDesc,
+        masked: Option<[f32; 4]>,
+    ) -> Result<u32, RenderError> {
+        let index = self.room(view)?;
+        if masked.is_none() {
+            self.asks.clear();
+            if let Some(own) = self.views.get_mut(index) {
+                own.shadows.clear();
             }
         }
-        // Where the row of each is, from 1 on; the rows of what it has are after all lamps.
-        self.asks.retain(|ask| ask.row[2] > 0.0);
-        for (number, ask) in (1u32..).zip(&self.asks) {
+        for ask in &self.asks {
             let rows = if ask.sun {
                 self.suns.get_mut(ask.at)
             } else {
                 self.rows.get_mut(ask.at)
             };
-            if let Some([.., [_, _, place, _]]) = rows {
-                *place = number;
+            if let Some([.., [_, _, mask, _]]) = rows {
+                *mask = ask.mask;
             }
         }
         let Collected {
@@ -704,10 +758,9 @@ impl Lamps {
             how: [corner.x, corner.y, step.x, step.y],
             grid: [columns, lines, 1],
             lists,
-            more: ground.map_or(&[], |(ground, _)| &ground.rows),
-            shadows: &self.asks,
+            more: masked.as_slice(),
         };
-        head.write(cx, &mut self.suns, &mut self.rows)
+        head.write(cx, &self.suns, &self.rows)
     }
 }
 
@@ -720,33 +773,22 @@ struct Head<'a> {
     grid: [u32; 3],
     lists: Option<[u32; 2]>,
     more: &'a [[f32; 4]],
-    /// What the third row of a light has the number of, from 1 on.
-    shadows: &'a [Ask],
 }
 
 impl Head<'_> {
     fn write(
         &self,
         cx: &mut PrepareContext<'_>,
-        suns: &mut [Rows],
-        lamps: &mut [Rows],
+        suns: &[Rows],
+        lamps: &[Rows],
     ) -> Result<u32, RenderError> {
         let count = |list: &[Rows]| u32::try_from(list.len()).unwrap_or(u32::MAX);
         let more = u32::try_from(self.more.len()).unwrap_or(u32::MAX);
         let suns_at = HEADER.saturating_add(more);
         let lamps_at = suns_at.saturating_add(count(suns).saturating_mul(LAMP));
-        let shadows_at = lamps_at.saturating_add(count(lamps).saturating_mul(LAMP));
-        let shadows = u32::try_from(self.shadows.len()).unwrap_or(u32::MAX);
-        let rows = shadows_at.saturating_add(shadows);
+        let rows = lamps_at.saturating_add(count(lamps).saturating_mul(LAMP));
         let (at, bytes) = cx.ring().alloc(rows.saturating_mul(ROW), RingUse::Table)?;
         let first = at.offset / ROW;
-        for ask in self.shadows {
-            let rows = if ask.sun { &mut *suns } else { &mut *lamps };
-            if let Some([.., [_, _, place, _]]) = rows.get_mut(ask.at) {
-                let before = place.saturating_sub(1);
-                *place = first.saturating_add(shadows_at).saturating_add(before);
-            }
-        }
         let mut w = ByteWriter::new(bytes);
         // The rows of the matrix: what x, y and z of the view are in the world.
         let back = self.turn.conjugate();
@@ -779,9 +821,6 @@ impl Head<'_> {
         }
         for word in suns.iter().chain(lamps.iter()).flatten().flatten() {
             w.u32(*word);
-        }
-        for ask in self.shadows {
-            w.f32s(&ask.row);
         }
         Ok(first)
     }
@@ -826,9 +865,8 @@ pub(super) fn write_scene(
         lists: lights.lists.map(|lists| lists.map(|at| at / 2)),
         more: &[towards, sun * pre, lights.up, zenith * pre, ground * pre]
             .map(|v| [v.x, v.y, v.z, 0.0]),
-        shadows: &[],
     };
-    head.write(cx, &mut [], rows)
+    head.write(cx, &[], rows)
 }
 
 impl Lamps {
