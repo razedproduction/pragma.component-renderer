@@ -845,12 +845,16 @@ fn pictures_do_not_flicker() {
                 last = Some([a, b]);
             }
             let n = f64::from(frames);
+            let [off, pictures, meshes] = [off, steps[0], steps[1]].map(|sum| sum / n);
             println!(
-                "suzanne steady {across}: off {:.2}, from frame to frame {:.2} and {:.2}, at most {most:.2} times as much",
-                off / n,
-                steps[0] / n,
-                steps[1] / n
+                "= steady {across}: off {off:.2}, from frame to frame {pictures:.2} and {meshes:.2}, at most {most:.2} times as much"
             );
+            assert!(off < 8.5, "{across}: {off}");
+            assert!(
+                pictures < meshes * 1.05,
+                "{across}: {pictures} and {meshes}"
+            );
+            assert!(most < 1.15, "{across}: {most}");
         }
     }
 }

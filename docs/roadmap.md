@@ -4947,7 +4947,7 @@ alone; the rest passes and filters. Each is there so that another does not pay f
 - `Low` and 2D have neither probes nor patterns. Point lights have no patterns.
 - No profiles of measured lights (IES): the roadmap has them for later.
 - `pragma_rhi` is pinned to a commit that is not merged.
-- **Not proven:** the time of the second form of impostors and of morph targets on a GPU; another driver than lavapipe; the look of a scene that is not made for the test.
+- **Not proven:** any time on a GPU; another driver than lavapipe; the look of a scene that is not made for the test.
 
 **Questions for the owner, each with a proposal.**
 1. *IES profiles: when?* Proposal: after M5, as a reader that makes a `LightPattern`; then point lights too. No profile of others in the repository.
@@ -5074,7 +5074,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 - *No allocations by number:* a frame allocates as often with 1,024 objects as with 8,192, with 1 and 4 workers (`alloc_groups`, `alloc_impostors`); new weights allocate nothing (`alloc_morphs`).
 - *What a device cannot do is a typed error:* with fewer than four color attachments impostors stay meshes and the report says so. The least limits in `pass_images` found that, and a workgroup of morph targets that was larger than the renderer asks for.
 - `window` without a hand: all steps done, 13 devices lost, 12 pictures. Synchronization validation says nothing about it, `pass_images` and the three new tests.
-- 707 tests passed, 0 failed, 7 ignored. [CI](https://github.com/razedproduction/pragma.component-renderer/actions/runs/52282364027) on `af4d4a6`, all 13 jobs; after it only this text changed and the temporary trigger went. Its longest job takes 25 minutes on a slow runner and some 19 on a usual one, 16 in M5e: the nine new pictures are drawn in four ways there.
+- 709 tests passed, 0 failed, 7 ignored (707 before the measurement below). [CI](https://github.com/razedproduction/pragma.component-renderer/actions/runs/52282364027) on `af4d4a6`, all 13 jobs; after it only this text changed and the temporary trigger went. Its longest job takes 25 minutes on a slow runner and some 19 on a usual one, 16 in M5e: the nine new pictures are drawn in four ways there.
 - The new pictures at 1920 by 1080, with teapots and Suzannes, looked at one by one.
 
 **Times.** CPU on the null device, 1920 by 1080, four workers, no shadows, medians in ms.
@@ -5132,7 +5132,7 @@ These numbers of `impostors` are those of the first form of them, below 50 pixel
 - *Impostors:* not for skinned or morphed meshes, transparent materials and material types of a program: those keep their last mesh. Coat and sheen of `High` are not in them, nor the `variation` of an instance. 128 texels are the most, so above some 110 pixels they get soft. Debug views of the mesh show the mesh.
 - The pipelines that take pictures and write shapes are registered when they are first needed and made on the thread of that frame: one longer frame each. `Renderer::prewarm` can only make what is registered, so it does not help here before the first use; the same holds for the passes that compute from M5c to M5e.
 - Pictures lie on the depth of the mesh with a margin of a hundred-thousandth between the prepass and the shading. It holds on lavapipe to the pixel.
-- **Not proven:** any time on a GPU; another driver than lavapipe, above all that margin; the look of trees and other things full of holes, since there are none in the repository; more than two kinds of mesh with impostors in one large scene.
+- **Not proven:** the time of the second form of impostors and of morph targets on a GPU; another driver than lavapipe, above all that margin; the look of trees and other things full of holes, since there are none in the repository; more than two kinds of mesh with impostors in one large scene.
 
 **Questions for the owner, each with a proposal.**
 1. *Which size for impostors by default?* Now a program says it for each mesh. Proposal: keep that, and recommend 24 pixels, by the measurement below; the presets of M5g choose the memory: 16, 64, 64, 128 MiB.
