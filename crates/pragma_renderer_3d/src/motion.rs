@@ -42,6 +42,9 @@ pub(crate) enum Late {
     Shaped,
     /// And whether both sides are drawn.
     Ids(IdCut, bool),
+    /// What is drawn as a picture (DECISIONS.md #205): its motion, and its ids.
+    Pictures,
+    PictureIds,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,12 +54,14 @@ pub(crate) enum IdCut {
     Blend,
 }
 
-const PIPELINES: usize = 1 + 9 * LAYOUTS.len();
+const PIPELINES: usize = 1 + 9 * LAYOUTS.len() + 2;
 
 fn place(of: Late, layout: (bool, bool)) -> usize {
     // A row of all layouts for each, one side and both sides.
     let (row, sides) = match of {
         Late::Screen => return 0,
+        Late::Pictures => return PIPELINES - 2,
+        Late::PictureIds => return PIPELINES - 1,
         Late::Moving => (0usize, false),
         Late::Cover => (1, false),
         Late::Ids(IdCut::None, sides) => (2, sides),
@@ -97,6 +102,9 @@ impl LateDraws {
     }
 
     fn id_of(&self, draw: &crate::data::Draw<'_>) -> Late {
+        if draw.is_impostor() {
+            return Late::PictureIds;
+        }
         let cut = match draw.batch.key.cut {
             Cut::None => IdCut::None,
             Cut::Mask => IdCut::Mask,
@@ -139,6 +147,7 @@ struct OnDevice {
     screen: PipelineLayout,
     group: BindGroupLayout,
     moving: PipelineLayout,
+    pictures: PipelineLayout,
 }
 
 /// What an instance is now.
@@ -535,6 +544,7 @@ impl Motion {
                 if let (None, Some((of, layout))) = (&key, wanted) {
                     let group = match of {
                         Late::Screen => on_device.screen,
+                        Late::Pictures => on_device.pictures,
                         _ => on_device.moving,
                     };
                     let made = pipelines.late(of, layout, group, &mut |root, defs, desc| {
@@ -641,7 +651,7 @@ impl Motion {
                 for (of, draw) in moving.chain(covers.map(|draw| (Late::Cover, draw))) {
                     if let Some(pipeline) = scene.late.pipeline(of, draw.layout()) {
                         state.pipeline(rp, pipeline);
-                        state.bind_group(rp, 2, draw.batch.group, &[]);
+                        state.bind_group(rp, 2, draw.group(), &[]);
                         match draw.batch.before.filter(|_| of == Late::Shaped) {
                             Some(before) => {
                                 let instances = draw.instances;
@@ -682,7 +692,7 @@ impl Motion {
                 let of = scene.late.id_of(&draw);
                 if let Some(pipeline) = scene.late.pipeline(of, draw.layout()) {
                     state.pipeline(rp, pipeline);
-                    state.bind_group(rp, 2, draw.batch.group, &[]);
+                    state.bind_group(rp, 2, draw.group(), &[]);
                     draw.draw(rp, &mut state);
                 }
             }
@@ -697,6 +707,7 @@ impl Motion {
 /// How a moving object is drawn.
 fn moving(draw: &crate::data::Draw<'_>) -> Late {
     match draw.batch.before {
+        _ if draw.is_impostor() => Late::Pictures,
         Some(_) => Late::Shaped,
         None => Late::Moving,
     }
@@ -761,20 +772,25 @@ impl OnDevice {
             label: Some("motion"),
             bind_group_layouts: &[pipelines.scene.view, screen_group],
         })?;
-        let moving = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("motion of objects"),
-            bind_group_layouts: &[
-                pipelines.scene.view,
-                group,
-                pipelines.materials.plain,
-                pipelines.scene.objects,
-            ],
-        })?;
+        let mut layout = |materials| {
+            device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("motion of objects"),
+                bind_group_layouts: &[
+                    pipelines.scene.view,
+                    group,
+                    materials,
+                    pipelines.scene.objects,
+                ],
+            })
+        };
+        let moving = layout(pipelines.materials.plain)?;
+        let pictures = layout(pipelines.materials.maps)?;
         Ok(Self {
             screen_group,
             screen,
             group,
             moving,
+            pictures,
         })
     }
 }

@@ -908,6 +908,8 @@ pub(crate) struct Query {
     pub min_size: f32,
     pub enabled: bool,
     pub lod: LodSettings,
+    /// Whether meshes may be drawn as pictures of them.
+    pub pictures: bool,
 }
 
 impl PartialEq for Query {
@@ -918,6 +920,7 @@ impl PartialEq for Query {
             && self.min_size == other.min_size
             && self.enabled == other.enabled
             && self.lod == other.lod
+            && self.pictures == other.pictures
     }
 }
 
@@ -1039,7 +1042,7 @@ pub(crate) struct ViewState {
     query: Option<Query>,
     error: Option<RenderError>,
     /// What the result was made from.
-    of: Option<(Query, u64, u64)>,
+    of: Option<(Query, u64, u64, u64)>,
     candidates: Vec<Candidate>,
     survivors: Vec<Survivor>,
     old_survivors: Vec<Survivor>,
@@ -1054,6 +1057,8 @@ pub(crate) struct ViewState {
     marked: Vec<Marked>,
     /// By object slot, once there are levels of detail.
     looks: Vec<Look>,
+    /// By batch, a bit for each: whether an object wants a picture that is not there.
+    wants: Vec<u64>,
     /// Counts the passes over the objects: see [`Clock::pass`].
     pass: u32,
     /// The view was not in the last frame.
@@ -1109,6 +1114,7 @@ impl ViewState {
             small: Vec::new(),
             marked: Vec::new(),
             looks: Vec::new(),
+            wants: Vec::new(),
             // Not one after what a look has when it is new.
             pass: 1,
             away: false,
@@ -1268,7 +1274,7 @@ impl ViewState {
         query: &Query,
         pool: Option<&ThreadPool>,
     ) -> Result<(), RenderError> {
-        let of = (*query, set.revision, cx.poses_revision());
+        let of = (*query, set.revision, cx.poses_revision(), lods.revision());
         // A view that was away has no past, and new settings are seen at once.
         let anew = std::mem::take(&mut self.away)
             || self.of.is_none_or(|(before, ..)| before.lod != query.lod);
@@ -1276,6 +1282,7 @@ impl ViewState {
             now: ticks(cx.input().time()),
             duration: query.lod.duration(),
             forced: query.lod.forced,
+            pictures: query.pictures,
             pass: self.pass.wrapping_add(if anew { 2 } else { 1 }),
         };
         if self.of == Some(of) && !(anew && set.leveled > 0) {
@@ -1300,7 +1307,7 @@ impl ViewState {
         }
         let content = self
             .of
-            .is_none_or(|(_, revision, _)| revision != set.revision);
+            .is_none_or(|(_, revision, ..)| revision != set.revision);
         // An error on the way leaves nothing to use again.
         self.of = None;
         self.counts = CullCounts::default();
@@ -1562,6 +1569,7 @@ impl ViewState {
         clock: &Clock,
     ) -> Result<bool, RenderError> {
         self.lod_counts = LodCounts::default();
+        self.wants.clear();
         if set.leveled == 0 {
             // Those that faded are gone.
             return Ok(!self.fading.is_empty());
@@ -1569,6 +1577,10 @@ impl ViewState {
         grow(&mut self.looks, set.places.len(), Look::default())?;
         self.pass = clock.pass;
         let mut changed = false;
+        let wanting = lods.wanting();
+        if wanting {
+            grow(&mut self.wants, lods.batches().div_ceil(64), 0)?;
+        }
         for visit in self.visits.iter().filter(|visit| visit.drawn != 0) {
             let Some((survivor, group)) = self
                 .survivors
@@ -1601,6 +1613,12 @@ impl ViewState {
                     continue;
                 };
                 changed |= look.choose(lods, batch, size, clock);
+                if wanting
+                    && lods.wants(batch, size, clock)
+                    && let Some(word) = self.wants.get_mut(batch as usize / 64)
+                {
+                    *word |= 1u64.wrapping_shl(batch);
+                }
                 let counts = &mut self.lod_counts;
                 if let Some(count) = counts.levels.get_mut(usize::from(look.level())) {
                     *count = count.saturating_add(1);
@@ -2094,10 +2112,10 @@ impl Shared {
         order: &[u32],
     ) -> Result<(), RenderError> {
         let (set, lods) = (&self.set, &self.lods);
-        let poses = cx.poses_revision();
+        let (poses, revision) = (cx.poses_revision(), lods.revision());
         let changed = |view: &&ViewState| {
             view.query
-                .is_some_and(|query| view.of != Some((query, set.revision, poses)))
+                .is_some_and(|query| view.of != Some((query, set.revision, poses, revision)))
         };
         let asked = self.views.iter().filter(changed).count();
         let together = asked > 1 && asked.saturating_mul(set.places.len()) >= VIEWS_TOGETHER;
@@ -2127,6 +2145,25 @@ impl Shared {
         match self.views.get_mut(at) {
             Some(view) => view.sort_over(&self.set, blends),
             None => Ok(()),
+        }
+    }
+
+    /// Calls `note` with each batch that a view of this frame draws as a picture, and with those that it wants to: then
+    /// with true.
+    pub(crate) fn pictures(&self, mut note: impl FnMut(u32, bool)) {
+        for view in self.views.iter().filter(|view| view.asked) {
+            for run in &view.runs {
+                if self.lods.is_picture(run.batch, run.level) {
+                    note(run.batch, false);
+                }
+            }
+            for (first, &word) in (0u32..).step_by(64).zip(&view.wants) {
+                let mut left = word;
+                while left != 0 {
+                    note(first.saturating_add(left.trailing_zeros()), true);
+                    left &= left.wrapping_sub(1);
+                }
+            }
         }
     }
 

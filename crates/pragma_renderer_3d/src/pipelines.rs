@@ -20,6 +20,7 @@ use pragma_renderer_core::{
 
 use crate::data::SceneLayouts;
 use crate::extras::{Extra, ExtraOf, Form, Lighting, NormalsCut};
+use crate::impostors::FORMATS;
 use crate::material::{MATERIAL_SIZE, MaterialLayouts, TEXTURE_BINDINGS};
 use crate::material_type::MaterialType;
 use crate::motion::{COVER, IdCut, Late};
@@ -36,6 +37,8 @@ const ON_FADE: Def = ("FADE", ShaderDef::Bool(true));
 const ON_INPUTS: Def = ("INPUTS", ShaderDef::Bool(true));
 const ON_LOW: Def = ("TIER_LOW", ShaderDef::Bool(true));
 const ON_ALPHA: Def = ("ALPHA", ShaderDef::Bool(true));
+const ON_IMPOSTOR: Def = ("IMPOSTOR", ShaderDef::Bool(true));
+const ON_CAPTURE: Def = ("CAPTURE", ShaderDef::Bool(true));
 const ON_SHADOWS: Def = ("SHADOWS", ShaderDef::Bool(true));
 const ON_SURROUNDINGS: Def = ("SURROUNDINGS", ShaderDef::Bool(true));
 const ON_HIGH: Def = ("TIER_HIGH", ShaderDef::Bool(true));
@@ -393,6 +396,20 @@ pub(crate) const VARIANTS: [&Defs; 43] = [
 ];
 
 /// The place of the same variant without `TIER_LOW`.
+/// The shader of impostors (DECISIONS.md #205), and the one where they are not lit.
+pub(crate) const IMPOSTOR_ROOT: &str = "pragma::impostor";
+const IMPOSTOR_DEPTH: &str = "pragma::impostor_depth";
+
+/// What `root` is compiled with for the variant `at` of [`VARIANTS`]: impostors, which are always drawn as something with
+/// holes, do not have that in the names of theirs.
+pub(crate) fn defs_of(root: &str, at: usize) -> Vec<Def> {
+    let defs = VARIANTS.get(at).copied().unwrap_or_default().iter();
+    let shapes = root == IMPOSTOR_ROOT;
+    defs.filter(|def| !shapes || **def != ON_ALPHA)
+        .copied()
+        .collect()
+}
+
 pub(crate) const fn medium_variant(at: usize) -> usize {
     match at {
         0..8 => at & 3,
@@ -540,7 +557,7 @@ type Make<'a, T> =
 #[derive(Clone, Copy)]
 struct Shader<'a> {
     root: &'a str,
-    defs: &'static Defs,
+    defs: &'a Defs,
     module: ShaderModule,
     /// Whether it reads tangents, as those with maps do.
     tangents: bool,
@@ -625,6 +642,38 @@ fn lit<T>(
             },
         )
     })
+}
+
+/// The quads of impostors, which have no vertices of their own and are turned to who looks.
+fn impostor<T>(
+    (root, defs): (&str, &Defs),
+    vertex: &str,
+    module: ShaderModule,
+    layout: PipelineLayout,
+    surface: Surface<'_>,
+    make: &mut Make<'_, T>,
+) -> Result<T, RenderError> {
+    make(
+        root,
+        defs,
+        &RenderPipelineDescriptor {
+            label: Some("3d impostors"),
+            layout,
+            vertex: VertexState {
+                module,
+                entry_point: Some(vertex),
+                buffers: &[],
+            },
+            primitive: cull(true),
+            depth_stencil: Some(surface.depth),
+            multisample: MultisampleState::default(),
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some(surface.entry),
+                targets: surface.targets,
+            }),
+        },
+    )
 }
 
 /// Calls `f` with the vertex entry and the buffers of a vertex layout.
@@ -1405,6 +1454,8 @@ impl Pipelines {
         (two_sided, maps): (bool, bool),
         make: &mut Make<'_, T>,
     ) -> Result<T, RenderError> {
+        let variant = of.extra.variant(of.mode);
+        let defs = variant.map_or(Vec::new(), |at| defs_of(root, at));
         let (compact, skinned) = of.layout;
         let place = (skinned, compact);
         let samples = of.mode.samples();
@@ -1412,17 +1463,37 @@ impl Pipelines {
             make(root, defs, &with_samples(desc, samples))
         };
         let module = self.no_module;
+        let shapes = root == IMPOSTOR_ROOT;
+        if shapes && variant.is_none() {
+            let layout = self.layouts.maps;
+            let targets = [Some(target(SCENE_NORMALS_FORMAT))];
+            let normals = matches!(of.extra, Extra::Normals { .. });
+            let surface = Surface {
+                entry: if normals { "fs_normals" } else { "fs" },
+                targets: if normals { &targets } else { &[] },
+                depth: depth_state(true, CompareFunction::Greater),
+            };
+            let vertex = if normals { "vs_normals" } else { "vs" };
+            return impostor(
+                (IMPOSTOR_DEPTH, NONE),
+                vertex,
+                module,
+                layout,
+                surface,
+                &mut make,
+            );
+        }
         if let Extra::Normals { cut } = of.extra {
             let layout = self.layouts.lit;
             return normals(module, cut, layout, two_sided, place, &mut make);
         }
-        let Some(variant) = of.extra.variant(of.mode) else {
+        if variant.is_none() {
             let layout = self.layouts.lit;
             return depth(module, DepthCut::Alpha, layout, two_sided, place, &mut make);
         };
         let shader = Shader {
             root,
-            defs: VARIANTS.get(variant).copied().unwrap_or_default(),
+            defs: &defs,
             module,
             tangents: maps,
         };
@@ -1485,7 +1556,90 @@ impl Pipelines {
             },
         };
         let two_sided = two_sided || matches!(of.extra, Extra::ShadowLight | Extra::Value(_));
+        if shapes {
+            return impostor((root, &defs), "vs", module, layout, surface, &mut make);
+        }
         lit(shader, layout, two_sided, place, surface, &mut make)
+    }
+
+    /// Makes the pipeline that draws impostors into shadow maps.
+    pub(crate) fn impostor_shadow<T>(&self, make: &mut Make<'_, T>) -> Result<T, RenderError> {
+        let surface = Surface {
+            entry: "fs_shadow",
+            targets: &[],
+            depth: depth_state(true, CompareFunction::Greater),
+        };
+        let (module, layout) = (self.no_module, self.layouts.maps);
+        impostor((IMPOSTOR_DEPTH, NONE), "vs", module, layout, surface, make)
+    }
+
+    /// Makes the pipeline that takes the pictures of an impostor, for vertices that are compact or not and a material
+    /// with maps or without.
+    pub(crate) fn impostor_capture<T>(
+        &self,
+        (compact, maps): (bool, bool),
+        layout: PipelineLayout,
+        make: &mut Make<'_, T>,
+    ) -> Result<T, RenderError> {
+        let module = self.no_module;
+        let targets = FORMATS.map(|format| Some(target(format)));
+        with_vertices(false, compact, |name, buffers| {
+            let mut attributes = attributes_of(buffers);
+            if maps {
+                attributes.push(GpuMesh::tangent_attribute(compact));
+            }
+            make(
+                "pragma::impostor_capture",
+                if maps { &[ON_CAPTURE] } else { NONE },
+                &RenderPipelineDescriptor {
+                    label: Some("impostor pictures"),
+                    layout,
+                    vertex: VertexState {
+                        module,
+                        entry_point: Some(name),
+                        buffers: &with_attributes(buffers, &attributes),
+                    },
+                    primitive: cull(false),
+                    depth_stencil: Some(depth_state(true, CompareFunction::GreaterEqual)),
+                    multisample: MultisampleState::default(),
+                    fragment: Some(FragmentState {
+                        module,
+                        entry_point: Some("fs"),
+                        targets: &targets,
+                    }),
+                },
+            )
+        })
+    }
+
+    /// Makes the pipeline for the smaller levels of those pictures.
+    pub(crate) fn impostor_levels<T>(
+        &self,
+        layout: PipelineLayout,
+        make: &mut Make<'_, T>,
+    ) -> Result<T, RenderError> {
+        let module = self.no_module;
+        make(
+            "pragma::impostor_levels",
+            NONE,
+            &RenderPipelineDescriptor {
+                label: Some("impostor levels"),
+                layout,
+                vertex: VertexState {
+                    module,
+                    entry_point: Some("vs"),
+                    buffers: &[],
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                fragment: Some(FragmentState {
+                    module,
+                    entry_point: Some("fs"),
+                    targets: &FORMATS.map(|format| Some(target(format))),
+                }),
+            },
+        )
     }
 
     /// What recipes name as their module, which is that of their root.
@@ -1549,6 +1703,8 @@ impl Pipelines {
             Late::Ids(IdCut::None, _) => ("pragma::object_ids", "fs", false),
             Late::Ids(IdCut::Mask, _) => ("pragma::object_ids", "fs_mask", true),
             Late::Ids(IdCut::Blend, _) => ("pragma::object_ids", "fs_blend", true),
+            Late::Pictures => ("pragma::motion", "fs", false),
+            Late::PictureIds => (IMPOSTOR_DEPTH, "fs_ids", false),
         };
         let (layout, sides, depth, targets) = match of {
             Late::Screen => (motion, true, None, &plain),
@@ -1558,6 +1714,19 @@ impl Pipelines {
                 true,
                 Some(depth_state(false, CompareFunction::Equal)),
                 &plain,
+            ),
+            // It finds its own depth, a little nearer.
+            Late::Pictures => (
+                motion,
+                true,
+                Some(depth_state(false, CompareFunction::GreaterEqual)),
+                &plain,
+            ),
+            Late::PictureIds => (
+                self.layouts.maps,
+                true,
+                Some(depth_state(true, CompareFunction::Greater)),
+                &IDS,
             ),
             Late::Cover => (
                 motion,
@@ -1581,7 +1750,11 @@ impl Pipelines {
         let mut make = |vertex: &str, buffers: &[VertexBufferLayout<'_>]| {
             make(
                 root,
-                if alpha { ALPHA } else { NONE },
+                match of {
+                    Late::Pictures => &[ON_IMPOSTOR],
+                    _ if alpha => ALPHA,
+                    _ => NONE,
+                },
                 &RenderPipelineDescriptor {
                     label: Some("3d motion and ids"),
                     layout,
@@ -1603,6 +1776,9 @@ impl Pipelines {
         };
         if of == Late::Screen {
             return make("vs_screen", &[]);
+        }
+        if matches!(of, Late::Pictures | Late::PictureIds) {
+            return make("vs", &[]);
         }
         with_vertices(skinned, compact, |name, buffers| {
             let mut attributes = attributes_of(buffers);

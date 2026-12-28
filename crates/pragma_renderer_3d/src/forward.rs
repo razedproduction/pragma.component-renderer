@@ -30,6 +30,7 @@ use crate::data::{SCENE_SIZE, SCENE_STRIDE, SceneData, SceneLayouts, SceneSlot, 
 use crate::extras::{Extra, ExtraOf, Extras, Lighting, MaterialValue, NormalsCut};
 use crate::geometry::{GeometryPassKind, Meshes, PassShape, draw_geometry};
 use crate::groups::{GroupCommand, Groups, InstanceGroupId, Lost, Parts};
+use crate::impostors::Impostors;
 use crate::inputs::{
     InputBindings, Rich, RichBindings, ShadowAtlas, ShadowBindings, SurroundingsBindings,
     ViewInputs,
@@ -129,6 +130,9 @@ pub struct Scene3d {
     instances: IdTable<MeshInstanceId, Entry>,
     groups: Groups,
     morphs: Morphs,
+    /// The pictures of meshes that are far away, and whether the batches were filled again.
+    impostors: Impostors,
+    refilled: bool,
     /// Whether this frame writes vertices of shapes.
     morphing: bool,
     cameras: IdTable<CameraId, Camera>,
@@ -656,6 +660,7 @@ impl Scene3d {
             textures,
             mesh: entry.instance.mesh,
             morph,
+            impostor: Key::pictured(&mesh, material, kind, cut),
             shadows: Casting {
                 casts: entry.instance.cast_shadows,
                 receives: entry.instance.receive_shadows,
@@ -723,7 +728,8 @@ impl Scene3d {
             layers: instance.layers,
             slot: listed.slot,
             batch,
-            sphere: (!mesh.lods().is_empty()).then(|| sphere(&instance.transform, bounds)),
+            sphere: (key.impostor.is_some() || !mesh.lods().is_empty())
+                .then(|| sphere(&instance.transform, bounds)),
         };
         if std::mem::replace(&mut entry.mesh, mesh.revision) != mesh.revision {
             visible.renew(listed.slot);
@@ -891,12 +897,20 @@ impl Scene3d {
         self.materials.report(cx);
         if std::mem::take(&mut self.draws.stale) || regrouped {
             self.batches.fill(cx, &self.materials, batches);
-            let meshes = batches.iter().map(|b| b.as_ref().map(|b| &b.gpu));
-            visible.lods.fill(meshes);
+            let meshes = batches.iter().map(Option::as_ref);
+            visible.lods.fill(meshes.map(|b| {
+                b.map(|b| {
+                    (
+                        b.gpu.lods(),
+                        b.gpu.impostor.filter(|_| b.key.impostor.is_some()),
+                    )
+                })
+            }));
+            self.refilled = true;
             let mapped = batches.iter().flatten();
             let mapped = mapped.filter(|b| b.key.kind == 0 && b.maps.is_some());
             self.modes.use_for(batches.iter().flatten().map(|b| {
-                let fades = !b.gpu.lods().is_empty();
+                let fades = b.leveled();
                 (b.gpu.compact, b.skinned(), fades, b.maps.is_some())
             }));
             self.maps
@@ -904,7 +918,7 @@ impl Scene3d {
             if !self.types.is_empty() {
                 let used = batches.iter().flatten();
                 self.types.use_for(used.map(|b| {
-                    let fades = !b.gpu.lods().is_empty();
+                    let fades = b.leveled();
                     (b.key.kind, b.gpu.compact, b.skinned(), fades)
                 }));
             }
@@ -1627,6 +1641,7 @@ impl Scene3d {
             min_size: settings.min_screen_size,
             enabled: settings.enabled,
             lod,
+            pictures: true,
         };
         self.queries.push((eye(), query));
         let fog = fog.map(|(fog, pose)| {
@@ -1706,7 +1721,7 @@ impl Scene3d {
             .batches
             .iter()
             .flatten()
-            .all(|batch| batch.key.cut == Cut::None)
+            .all(|batch| batch.key.cut == Cut::None && batch.impostor.is_none())
             && frame.views.iter().all(|view| !view.shadows)
             && !surrounded
             && frame.rich.is_none()
@@ -1741,8 +1756,8 @@ impl Scene3d {
                     };
                     self.extras.need((0, look.1), of, false)?;
                 }
-                if normals && !matches!(draw.batch.key.cut, Cut::Blend { .. }) {
-                    let cut = match draw.batch.key.cut {
+                if normals && !matches!(draw.cut(), Cut::Blend { .. }) {
+                    let cut = match draw.cut() {
                         Cut::Mask => NormalsCut::Mask,
                         _ if draw.fading => NormalsCut::Fade,
                         _ => NormalsCut::None,
@@ -1792,7 +1807,7 @@ impl Scene3d {
                     if bare {
                         let fade = draw.fading;
                         let lighting = Lighting::Surroundings;
-                        match draw.batch.key.cut {
+                        match draw.cut() {
                             Cut::None => need(mode, Extra::Surrounded { fade, ids }, soon)?,
                             Cut::Mask => need(mode, Extra::Masked { lighting, ids }, soon)?,
                             Cut::Blend { unlit: false, .. } => {
@@ -1801,7 +1816,7 @@ impl Scene3d {
                             Cut::Blend { .. } => {}
                         }
                     }
-                    match draw.batch.key.cut {
+                    match draw.cut() {
                         Cut::None if surrounded => {
                             let fade = draw.fading;
                             need(mode, Extra::Surrounded { fade, ids }, soon)?;
@@ -2090,6 +2105,11 @@ impl Scene3d {
                             min_size: settings.min_screen_size,
                             enabled: settings.enabled,
                             lod,
+                            // The other views draw over the depth of the meshes.
+                            pictures: matches!(
+                                camera.debug_view,
+                                DebugView::None | DebugView::ObjectIds
+                            ),
                         },
                     ));
                 }
@@ -2155,6 +2175,9 @@ impl Scene3d {
                 .advance(cx, &pipelines, &mut self.materials, &passes)?;
         }
         self.sync_objects(cx, visible, pipelines.materials, &mut frame.batches)?;
+        let refilled = std::mem::take(&mut self.refilled);
+        self.impostors
+            .sync(cx, &mut frame.batches, &mut visible.lods, refilled)?;
         self.modes
             .advance(cx, &pipelines, &self.types, &passes, quality.prepared)?;
         self.choose_modes(cx, &passes, with_inputs, &mut frame);
@@ -2189,6 +2212,8 @@ impl Scene3d {
                 .plan(cx, &mut self.lights, &pipelines.scene, visible, &views)?;
             visible.update(cx, self.batches.order())?;
         }
+        let made_of = (&frame.batches[..], &self.materials);
+        self.impostors.plan(cx, visible, made_of, &pipelines)?;
         self.write_shapes(cx, visible, &mut frame)?;
         {
             let _scope = cx.profile("shadows");
@@ -2354,7 +2379,7 @@ impl Scene3d {
                 w.u32(instances.start);
                 w.u32(count);
                 cx.capture(&key);
-                if !batch.gpu.lods().is_empty() {
+                if batch.leveled() {
                     cx.capture(&[draw.level, u8::from(draw.fading)]);
                 }
                 match batch.key.cut {
@@ -2636,6 +2661,7 @@ impl RenderFeature for Scene3d {
         self.shadow_work = ShadowWork::default();
         self.motion.reset();
         self.morphs.reset();
+        self.impostors.reset();
         self.morphing = false;
         self.pipelines = Some(pipelines);
         self.scene = None;
@@ -2894,6 +2920,7 @@ impl RenderFeature for Scene3d {
         if self.gathers {
             SurroundingsMaps::build(graph);
         }
+        self.impostors.build(graph);
         self.shadows.build(graph, &self.shadow_work);
         Ok(())
     }

@@ -12,7 +12,7 @@ use pragma_renderer_core::pragma_rhi::{
 use pragma_renderer_core::{DrawState, InitContext, RenderError, ViewIndex};
 
 use crate::batch::Batch;
-use crate::extras::{Extra, ExtraPipelines, Fine};
+use crate::extras::{Extra, ExtraPipelines, Fine, IMPOSTOR, IMPOSTOR_LAYOUT};
 use crate::inputs::{
     ATLAS_BINDING, COMPARE_BINDING, FLAGS_BINDING, FLAGS_SIZE, InputBindings, LIGHT_BINDING,
     LIGHT_SIZE, MAP_BINDING, MAP_SAMPLER_BINDING, PATTERNS_BINDING, PROBE_LIGHT_BINDING,
@@ -320,13 +320,43 @@ pub(crate) struct Draw<'a> {
 
 impl Draw<'_> {
     /// Whether compact, whether skinned.
-    pub(crate) const fn layout(&self) -> (bool, bool) {
+    pub(crate) fn layout(&self) -> (bool, bool) {
+        if self.is_impostor() {
+            return IMPOSTOR_LAYOUT;
+        }
         (self.batch.gpu.compact, self.batch.skinned())
     }
 
+    /// Whether it is a picture of the mesh (DECISIONS.md #205). That is drawn as one with holes.
+    pub(crate) fn is_impostor(&self) -> bool {
+        self.batch.is_impostor(self.level)
+    }
+
+    pub(crate) fn cut(&self) -> Cut {
+        if self.is_impostor() {
+            Cut::Mask
+        } else {
+            self.batch.key.cut
+        }
+    }
+
+    /// The bind group for shaders without maps.
+    pub(crate) fn group(&self) -> BindGroup {
+        self.pictures().unwrap_or(self.batch.group)
+    }
+
+    /// The one for those with maps, if it has some.
+    pub(crate) fn maps(&self) -> Option<BindGroup> {
+        self.pictures().or(self.batch.maps)
+    }
+
+    fn pictures(&self) -> Option<BindGroup> {
+        self.batch.impostor.filter(|_| self.is_impostor())
+    }
+
     /// The finer shader that it wants in `view`.
-    pub(crate) const fn fine(&self, view: &ViewDraws) -> Option<Fine> {
-        let layers = self.batch.key.textures.layers();
+    pub(crate) fn fine(&self, view: &ViewDraws) -> Option<Fine> {
+        let layers = self.batch.key.textures.layers() && !self.is_impostor();
         Some(match (view.high, view.probes) {
             (true, true) if layers => Fine::LayersProbes,
             (true, true) => Fine::HighProbes,
@@ -338,7 +368,10 @@ impl Draw<'_> {
         })
     }
 
-    pub(crate) const fn look(&self) -> (u32, bool) {
+    pub(crate) fn look(&self) -> (u32, bool) {
+        if self.is_impostor() {
+            return (IMPOSTOR, true);
+        }
         (self.batch.key.kind, self.batch.maps.is_some())
     }
 
@@ -499,7 +532,9 @@ impl SceneData {
         runs.iter().filter_map(move |run| {
             let batch = self.batches.get(run.batch as usize)?.as_ref()?;
             let first = list.saturating_add(run.first);
-            (self.posed || !batch.skinned()).then(|| Draw {
+            // Nothing is there for a picture that was taken away.
+            let there = batch.impostor.is_some() || !batch.is_impostor(run.level);
+            (there && (self.posed || !batch.skinned())).then(|| Draw {
                 batch,
                 level: run.level,
                 fading: run.fading,

@@ -357,8 +357,9 @@ impl ShadowDraws {
     }
 }
 
-/// Whether alpha counts, then the place in [`LAYOUTS`]; the other three after them.
-const PIPELINES: usize = 2 * LAYOUTS.len() + 3;
+/// Whether alpha counts, then the place in [`LAYOUTS`]; that of pictures (DECISIONS.md #205) and the other three after them.
+const PIPELINES: usize = 2 * LAYOUTS.len() + 4;
+const PICTURES: usize = PIPELINES - 4;
 const CLEAR: usize = PIPELINES - 3;
 const COPY: usize = PIPELINES - 2;
 const SHOW: usize = PIPELINES - 1;
@@ -607,6 +608,7 @@ impl Shadows {
                         fade: 0.0,
                         ..frame.lod
                     },
+                    pictures: true,
                 };
                 let number = number
                     .saturating_mul(TILES as u32)
@@ -1298,8 +1300,12 @@ impl Shadows {
             for run in runs {
                 let batch = batches.get(run.batch as usize).and_then(Option::as_ref);
                 if let Some(batch) = batch.filter(|batch| tile.casters.has(batch)) {
-                    let masked = batch.key.cut.holed();
-                    want(pipeline_of(masked, (batch.gpu.compact, batch.skinned())));
+                    let layout = (batch.gpu.compact, batch.skinned());
+                    want(if batch.is_impostor(run.level) {
+                        PICTURES
+                    } else {
+                        pipeline_of(batch.key.cut.holed(), layout)
+                    });
                     draws = draws.saturating_add(1);
                     instances = instances.saturating_add(run.count);
                 }
@@ -1390,6 +1396,9 @@ impl Shadows {
                             },
                         )
                     }
+                    PICTURES => pipelines.impostor_shadow(&mut |root, defs, desc| {
+                        cx.register_pipeline(root, defs, desc)
+                    }),
                     _ => {
                         let masked = at >= LAYOUTS.len();
                         let layout = LAYOUTS.get(at.rem_euclid(LAYOUTS.len())).copied();
@@ -1830,14 +1839,21 @@ fn draw_tiles(
             if !tile.casters.has(draw.batch) {
                 continue;
             }
-            let masked = draw.batch.key.cut.holed();
-            let Some(pipeline) = ready(pipeline_of(masked, draw.layout())) else {
+            let picture = draw.is_impostor();
+            let masked = draw.cut().holed();
+            let of = if picture {
+                PICTURES
+            } else {
+                pipeline_of(masked, draw.layout())
+            };
+            let Some(pipeline) = ready(of) else {
                 continue;
             };
             state.pipeline(rp, pipeline);
             if masked || !bound {
-                bound = true;
-                state.bind_group(rp, 2, draw.batch.group, &[]);
+                // That of a picture has another layout.
+                bound = !picture;
+                state.bind_group(rp, 2, draw.group(), &[]);
             }
             draw.draw(rp, &mut state);
         }

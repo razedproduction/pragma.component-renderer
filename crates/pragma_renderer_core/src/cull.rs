@@ -152,6 +152,22 @@ pub struct ShadowCounts {
     pub instances: u32,
 }
 
+/// The impostors of a frame (DECISIONS.md #205).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[non_exhaustive]
+pub struct ImpostorCounts {
+    /// Meshes, each with one of its materials, whose pictures can be drawn.
+    pub ready: u32,
+    /// Those that a view would draw so, but whose pictures are not there yet.
+    pub waiting: u32,
+    /// Pictures that the frame takes, and the triangles drawn for them, which are only here.
+    pub pictures: u32,
+    /// See [`pictures`](Self::pictures).
+    pub triangles: u64,
+    /// Bytes of all pictures on the device.
+    pub bytes: u64,
+}
+
 /// The volume that a view sees, from
 /// [`PrepareContext::view_volume`](crate::PrepareContext::view_volume). It is a value: it may be
 /// kept and used after the camera moved on.

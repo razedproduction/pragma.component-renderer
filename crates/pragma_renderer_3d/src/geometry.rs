@@ -318,7 +318,7 @@ impl SceneGeometry for Meshes {
         let mode = scene.mode(of);
         // The built-in shading of another mode for a draw.
         let other = |draw: &Draw<'_>| {
-            let layout = (draw.batch.gpu.compact, draw.batch.skinned());
+            let layout = draw.layout();
             mode?.lit.pick_ref(layout.0, layout.1).as_ref()
         };
         match pass.kind {
@@ -326,7 +326,7 @@ impl SceneGeometry for Meshes {
                 let mut bound = false;
                 for draw in scene.draws(&view) {
                     if pass.normals {
-                        let cut = match draw.batch.key.cut {
+                        let cut = match draw.cut() {
                             Cut::Mask => NormalsCut::Mask,
                             _ if draw.fading => NormalsCut::Fade,
                             _ => NormalsCut::None,
@@ -336,17 +336,19 @@ impl SceneGeometry for Meshes {
                         let own = scene.extras.pick(look, Mode::DEFAULT, layout, extra);
                         if let Some((pipeline, _)) = own {
                             state.pipeline(rp, pipeline);
-                            state.bind_group(rp, 2, draw.batch.group, &[]);
+                            state.bind_group(rp, 2, draw.group(), &[]);
                             draw.draw(rp, state);
                         }
                         continue;
                     }
-                    if draw.batch.key.cut == Cut::Mask {
+                    if draw.cut() == Cut::Mask {
                         let (look, layout) = (draw.look(), draw.layout());
                         let own = scene.extras.pick(look, of, layout, Extra::MaskedDepth);
                         if let Some((pipeline, _)) = own {
                             state.pipeline(rp, pipeline);
-                            state.bind_group(rp, 2, draw.batch.group, &[]);
+                            state.bind_group(rp, 2, draw.group(), &[]);
+                            // That of a picture has another layout.
+                            bound &= !draw.is_impostor();
                             draw.draw(rp, state);
                         }
                         continue;
@@ -354,7 +356,7 @@ impl SceneGeometry for Meshes {
                     if !bound {
                         bound = true;
                         // The layout has materials, which nothing here reads: any will do.
-                        state.bind_group(rp, 2, draw.batch.group, &[]);
+                        state.bind_group(rp, 2, draw.group(), &[]);
                     }
                     let own = scene.passes(&draw, of).and_then(|own| own.sided.as_ref());
                     let own = own.or_else(|| other(&draw)?.sided.as_ref());
@@ -377,10 +379,10 @@ impl SceneGeometry for Meshes {
                 let whole = built_in.whole.pick(pass.object_ids, lights);
                 let fading = built_in.fading.pick(pass.object_ids, lights);
                 for draw in scene.draws(&view) {
-                    let mut group = draw.batch.group;
+                    let mut group = draw.group();
                     if pass.surrounded.is_some() || pass.rich.is_some() {
                         let ids = pass.object_ids;
-                        let extra = if draw.batch.key.cut == Cut::Mask {
+                        let extra = if draw.cut() == Cut::Mask {
                             let lighting = Lighting::Surroundings;
                             Extra::Masked { lighting, ids }
                         } else {
@@ -390,7 +392,7 @@ impl SceneGeometry for Meshes {
                         let groups = (pass.surrounded, pass.rich);
                         let own = scene.surrounded(&draw, (&view, of), extra, groups);
                         if let Some((pipeline, maps, [taking, other])) = own {
-                            let own = draw.batch.maps.filter(|_| maps);
+                            let own = draw.maps().filter(|_| maps);
                             let takes = draw.batch.key.shadows.receives;
                             state.pipeline(rp, pipeline);
                             state.bind_group(rp, 1, if takes { taking } else { other }, &offset);
@@ -403,7 +405,7 @@ impl SceneGeometry for Meshes {
                     let receives = shadowed.filter(|_| draw.batch.key.shadows.receives);
                     if let Some(shadowed) = receives {
                         let ids = pass.object_ids;
-                        let extra = if draw.batch.key.cut == Cut::Mask {
+                        let extra = if draw.cut() == Cut::Mask {
                             let lighting = Lighting::Shadows;
                             Extra::Masked { lighting, ids }
                         } else {
@@ -412,7 +414,7 @@ impl SceneGeometry for Meshes {
                         };
                         let own = scene.extras.own(draw.look(), of, draw.layout(), extra);
                         if let Some((pipeline, maps)) = own {
-                            let own = draw.batch.maps.filter(|_| maps);
+                            let own = draw.maps().filter(|_| maps);
                             state.pipeline(rp, pipeline);
                             state.bind_group(rp, 1, shadowed, &offset);
                             state.bind_group(rp, 2, own.unwrap_or(group), &[]);
@@ -421,7 +423,7 @@ impl SceneGeometry for Meshes {
                         }
                     }
                     state.bind_group(rp, 1, lit, &offset);
-                    if draw.batch.key.cut == Cut::Mask {
+                    if draw.cut() == Cut::Mask {
                         let extra = Extra::Masked {
                             lighting: if pass.inputs {
                                 Lighting::Inputs
@@ -432,7 +434,7 @@ impl SceneGeometry for Meshes {
                         };
                         let own = scene.extras.pick(draw.look(), of, draw.layout(), extra);
                         if let Some((pipeline, maps)) = own {
-                            let own = draw.batch.maps.filter(|_| maps);
+                            let own = draw.maps().filter(|_| maps);
                             state.pipeline(rp, pipeline);
                             state.bind_group(rp, 2, own.unwrap_or(group), &[]);
                             draw.draw(rp, state);
@@ -455,7 +457,7 @@ impl SceneGeometry for Meshes {
                     let pipeline = match own {
                         Some((pipeline, maps)) => {
                             if maps {
-                                group = draw.batch.maps.unwrap_or(group);
+                                group = draw.maps().unwrap_or(group);
                             }
                             pipeline
                         }

@@ -7,7 +7,7 @@ use pragma_renderer_core::{PipelineKey, PrepareContext, RenderError};
 
 use crate::material_type::MaterialType;
 use crate::material_types::{MaterialTypes, TypeSource};
-use crate::pipelines::{LAYOUTS, Pipelines, VARIANTS, medium_variant};
+use crate::pipelines::{IMPOSTOR_ROOT, LAYOUTS, Pipelines, defs_of, medium_variant};
 use crate::quality::{MODES, Mode};
 use crate::scene::DebugView;
 
@@ -339,17 +339,25 @@ pub(crate) struct ExtraOf {
     pub extra: Extra,
 }
 
-/// Whose shader it is: 0 is the built-in material, 1 the one with maps, then the types.
+/// Whose shader it is: 0 is the built-in material, 1 the one with maps, 2 that of impostors, then the types.
 pub(crate) type Source = usize;
 const BUILT_IN: Source = 0;
 const WITH_MAPS: Source = 1;
+const PICTURES: Source = 2;
+/// The first of the types.
+pub(crate) const TYPES: Source = 3;
+
+/// The place of the number of a material type for what is drawn as a picture of its mesh (DECISIONS.md #205), and
+/// that of the vertex layout, which it has none of.
+pub(crate) const IMPOSTOR: u32 = u32::MAX;
+pub(crate) const IMPOSTOR_LAYOUT: (bool, bool) = (true, false);
 
 /// The source of a batch, by the number of its material type and whether it has maps.
 pub(crate) const fn source(kind: u32, maps: bool) -> Source {
-    if kind == 0 {
-        maps as usize
-    } else {
-        (kind as usize).saturating_add(1)
+    match kind {
+        0 => maps as usize,
+        IMPOSTOR => PICTURES,
+        _ => (kind as usize).saturating_add(TYPES - 1),
     }
 }
 
@@ -411,8 +419,10 @@ impl ExtraPipelines {
         extra: Extra,
     ) -> Option<(RenderPipeline, bool)> {
         let own = self.row(source(kind, maps), mode, layout);
-        let row = match own.filter(|row| kind == 0 || row.complete) {
+        // Nothing else draws an impostor.
+        let row = match own.filter(|row| matches!(kind, 0 | IMPOSTOR) || row.complete) {
             Some(row) => row,
+            None if kind == IMPOSTOR => return None,
             None => self.row(maps as usize, mode, layout)?,
         };
         Some((row.pipelines.get(extra.at()).copied().flatten()?, row.maps))
@@ -606,6 +616,9 @@ impl Extras {
                 WITH_MAPS => TypeSource::Package(
                     MaterialType::new(&crate::SHADERS, "pragma::lit_maps").with_maps(),
                 ),
+                PICTURES => TypeSource::Package(
+                    MaterialType::new(&crate::SHADERS, IMPOSTOR_ROOT).with_maps(),
+                ),
                 _ => types.source(source),
             };
             let mut row = Row {
@@ -671,7 +684,7 @@ impl Extras {
                                 }
                             }
                             _ => {
-                                if source > WITH_MAPS && now & bit != 0 && !extra.can_wait() {
+                                if source >= TYPES && now & bit != 0 && !extra.can_wait() {
                                     let what = "no variant with ALPHA: drawn as built in";
                                     cx.skipped(
                                         "material type",
@@ -739,7 +752,7 @@ impl Extras {
             if let Some(place) = out.rows.get_mut(at) {
                 *place = Some(row);
             }
-            if row.complete || source <= WITH_MAPS {
+            if row.complete || source < TYPES {
                 continue;
             }
             for extra in Extra::all() {
@@ -773,8 +786,7 @@ fn register(
     let mut of = of;
     if let Some(at) = of.extra.variant(of.mode) {
         let has = |cx: &PrepareContext<'_>, at: usize| {
-            let defs = VARIANTS.get(at).copied().unwrap_or_default();
-            cx.shader_code(kind.root, defs).is_ok()
+            cx.shader_code(kind.root, &defs_of(kind.root, at)).is_ok()
         };
         if !has(cx, at) {
             if medium_variant(at) == at || !has(cx, medium_variant(at)) {
@@ -800,6 +812,7 @@ fn register(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pipelines::VARIANTS;
 
     #[test]
     fn every_extra_has_its_own_place_and_its_variant_says_what_it_is() {

@@ -12,7 +12,7 @@ use pragma_renderer_core::{
 #[cfg(feature = "hot-reload")]
 use pragma_renderer_core::{ShaderJob, SlangCompiler};
 
-use crate::extras::ExtraOf;
+use crate::extras::{ExtraOf, TYPES};
 use crate::material::Materials;
 use crate::material_type::{
     MaterialProgram, MaterialType, MaterialTypeError, MaterialTypeId, MaterialTypeState,
@@ -1147,7 +1147,7 @@ impl MaterialTypes {
 
     /// Where the type at `source` of the extra pipelines has its shader.
     pub(crate) fn source(&self, source: usize) -> TypeSource {
-        let slot = source.checked_sub(2).and_then(|at| self.slots.get(at));
+        let slot = source.checked_sub(TYPES).and_then(|at| self.slots.get(at));
         match slot.map(|slot| (&slot.active, &slot.packaged, slot.id)) {
             Some((Some(version), _, Some(_))) => TypeSource::Program {
                 maps: version.program.maps,
@@ -1167,7 +1167,9 @@ impl MaterialTypes {
         source: usize,
         of: ExtraOf,
     ) -> Result<Option<RenderPipeline>, RenderError> {
-        let slot = source.checked_sub(2).and_then(|at| self.slots.get_mut(at));
+        let slot = source
+            .checked_sub(TYPES)
+            .and_then(|at| self.slots.get_mut(at));
         let (Some(slot), Some(executor)) = (slot, &self.executor) else {
             return Ok(None);
         };

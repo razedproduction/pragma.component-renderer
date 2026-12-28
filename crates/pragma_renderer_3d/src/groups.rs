@@ -521,6 +521,7 @@ impl Entry {
             textures,
             mesh: group.mesh,
             morph: None,
+            impostor: Key::pictured(&mesh, group.material, kind, cut),
             shadows: Casting {
                 casts: group.cast_shadows,
                 receives: group.receive_shadows,
@@ -558,7 +559,7 @@ impl Entry {
             skinned: false,
         };
         let batch = self.batch.map_or(0, |(_, batch)| batch);
-        let leveled = !mesh.lods().is_empty();
+        let leveled = key.impostor.is_some() || !mesh.lods().is_empty();
         let mut done = 0;
         let ranges = std::mem::take(&mut self.ranges);
         let mut result = Ok(());
