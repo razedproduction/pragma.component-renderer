@@ -411,3 +411,15 @@ defs = { IMPOSTOR = true }
 [[variant]]
 root = "pragma::impostor_capture"
 defs = { CAPTURE = true }
+
+[[variant]]
+root = "pragma::impostor_capture"
+defs = { LIGHT = true }
+
+[[variant]]
+root = "pragma::impostor_capture"
+defs = { CAPTURE = true, LIGHT = true }
+
+[[variant]]
+root = "pragma::impostor_levels"
+defs = { LIGHT = true }

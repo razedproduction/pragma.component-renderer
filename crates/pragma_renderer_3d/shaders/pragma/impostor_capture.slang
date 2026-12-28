@@ -1,5 +1,8 @@
 // The pictures of an impostor (DECISIONS.md #205): the mesh from the side of each instance, all of them into one
-// texture of the grid. CAPTURE is for materials with maps.
+// texture of the grid. CAPTURE is for materials with maps, LIGHT for those with light of their own.
+#ifndef LIGHT
+#define LIGHT 0
+#endif
 #ifndef CAPTURE
 #define CAPTURE 0
 #endif
@@ -87,7 +90,9 @@ struct Pictures
     float4 height : SV_Target0;
     float4 base : SV_Target1;
     float4 normal : SV_Target2;
+#if LIGHT
     float4 light : SV_Target3;
+#endif
 };
 
 [shader("fragment")]
@@ -111,6 +116,8 @@ Pictures fs(Placed i)
     o.height = float4(i.height, 1.0, m.roughness, m.metallic);
     o.base = float4(m.base_color.rgb, occlusion);
     o.normal = float4(p.normal() * 0.5 + 0.5, 1.0);
+#if LIGHT
     o.light = float4(m.emissive * capture.light, 1.0);
+#endif
     return o;
 }

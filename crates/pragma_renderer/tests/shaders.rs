@@ -74,7 +74,8 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
             // As `lit_maps`, always with `discard`, and without alpha, layers and views of the material (#205).
             "pragma::impostor" => 12,
             // Without maps and with.
-            "pragma::impostor_capture" => 2,
+            "pragma::impostor_capture" => 4,
+            "pragma::impostor_levels" => 2,
             _ => 1,
         };
         assert_eq!(*count, expected, "{variants:?}");

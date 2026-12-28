@@ -60,7 +60,7 @@
     {
       "name": "pragma::impostor_capture",
       "path": "pragma/impostor_capture.slang",
-      "sha256": "37ecab6be6c8d5c3aefad3735b11b9d4acb18374e521fb7b9236c27164e6820f"
+      "sha256": "7c6d79506b3f111f5061ad8511c44388f16b143152b780501752f8dd0f3511c6"
     },
     {
       "name": "pragma::impostor_depth",
@@ -75,7 +75,7 @@
     {
       "name": "pragma::impostor_levels",
       "path": "pragma/impostor_levels.slang",
-      "sha256": "a98a57fbdb8979daada29488c3bfe5dcbf38aeefda1ffbe644ec4638b7f96e41"
+      "sha256": "05840e86a8b4f7de8329405149192e6b7af9898195c60b39c6d9c2ba761a7555"
     },
     {
       "name": "pragma::impostors",
@@ -377,7 +377,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.impostor_capture.spv",
-      "sha256": "ecbca14d2e1b5aab5294c5b9d4550ddea473d438652279475be69c4ac030004d"
+      "sha256": "e103426a1ac55966017425c54afe94a907adc48a0be1ceff71f26d71c6a62093"
     },
     {
       "root": "pragma::impostor_depth",
@@ -412,7 +412,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.impostor_levels.spv",
-      "sha256": "c6e5e62bffbd1662adfbed2a5e9363a725c30eb44b7e1ad4af5afd5532b01a29"
+      "sha256": "b66548ae1fe4bafcfed202d336d930b85815905568e51b29e0e1001b0ef4ff81"
     },
     {
       "root": "pragma::lit",
@@ -3873,7 +3873,72 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.impostor_capture-CAPTURE_1.spv",
+      "sha256": "fcfe24372120c0de54c0d321c67a5f2c516bbf7eb9b4e159469b5cce82ef8fb3"
+    },
+    {
+      "root": "pragma::impostor_capture",
+      "defs": {
+        "LIGHT": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::impostor_capture",
+        "pragma::impostor_grid",
+        "pragma::lights",
+        "pragma::material",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.impostor_capture-LIGHT_1.spv",
+      "sha256": "ecbca14d2e1b5aab5294c5b9d4550ddea473d438652279475be69c4ac030004d"
+    },
+    {
+      "root": "pragma::impostor_capture",
+      "defs": {
+        "CAPTURE": true,
+        "LIGHT": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::impostor_capture",
+        "pragma::impostor_grid",
+        "pragma::lights",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::materials",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.impostor_capture-CAPTURE_1-LIGHT_1.spv",
       "sha256": "a844d5b37ce7b60f81abd6a6e3b522657f777fd54c4655fe9b0eaeb786af7777"
+    },
+    {
+      "root": "pragma::impostor_levels",
+      "defs": {
+        "LIGHT": true
+      },
+      "modules": [
+        "pragma::impostor_levels"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.impostor_levels-LIGHT_1.spv",
+      "sha256": "c6e5e62bffbd1662adfbed2a5e9363a725c30eb44b7e1ad4af5afd5532b01a29"
     }
   ]
 }

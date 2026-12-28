@@ -1001,7 +1001,7 @@ impl Job {
                 return;
             };
             let mut pass = graph.raster_pass(name);
-            // Without light what is in its place is read and not written.
+            // Without light something has to be in its place in the layout.
             let [Some(a), b, c, d] = larger else {
                 return;
             };

@@ -39,6 +39,8 @@ const ON_LOW: Def = ("TIER_LOW", ShaderDef::Bool(true));
 const ON_ALPHA: Def = ("ALPHA", ShaderDef::Bool(true));
 const ON_IMPOSTOR: Def = ("IMPOSTOR", ShaderDef::Bool(true));
 const ON_CAPTURE: Def = ("CAPTURE", ShaderDef::Bool(true));
+/// Impostors of a material with light of its own, which has a target.
+const ON_LIGHT: Def = ("LIGHT", ShaderDef::Bool(true));
 const ON_SHADOWS: Def = ("SHADOWS", ShaderDef::Bool(true));
 const ON_SURROUNDINGS: Def = ("SURROUNDINGS", ShaderDef::Bool(true));
 const ON_HIGH: Def = ("TIER_HIGH", ShaderDef::Bool(true));
@@ -1596,7 +1598,12 @@ impl Pipelines {
             }
             make(
                 "pragma::impostor_capture",
-                if maps { &[ON_CAPTURE] } else { NONE },
+                match (maps, light) {
+                    (false, false) => NONE,
+                    (true, false) => &[ON_CAPTURE],
+                    (false, true) => &[ON_LIGHT],
+                    (true, true) => &[ON_CAPTURE, ON_LIGHT],
+                },
                 &RenderPipelineDescriptor {
                     label: Some("impostor pictures"),
                     layout,
@@ -1629,7 +1636,7 @@ impl Pipelines {
         let targets = FORMATS.map(|format| Some(target(format)));
         make(
             "pragma::impostor_levels",
-            NONE,
+            if light { &[ON_LIGHT] } else { NONE },
             &RenderPipelineDescriptor {
                 label: Some("impostor levels"),
                 layout,

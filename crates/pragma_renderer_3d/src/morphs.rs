@@ -265,8 +265,9 @@ impl Morphs {
 
     /// After the views are found: gives the instances that are drawn their vertices, and says what has to be
     /// written: only the levels that something draws. `find` is how one is drawn, `None` for one without a shape.
-    /// With `watch` the vertices of the frame before are kept, and `moved` hears of those that have some. One without room is left out of this frame and
-    /// is one of those that this returns: they are to be written again, without a shape.
+    /// With `watch` the vertices of the frame before are kept, and `moved` hears of those that have some. One without
+    /// room is left out of this frame and is one of those that this returns: they are to be written again, without a
+    /// shape.
     pub(crate) fn plan(
         &mut self,
         cx: &mut PrepareContext<'_>,
