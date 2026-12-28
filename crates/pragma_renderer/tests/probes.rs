@@ -676,15 +676,8 @@ fn nothing_jumps() {
         moves_softly(&mut stage, come, 160, 10.0);
         let id = id.unwrap();
         // It sees another light.
-        let turned = |stage: &mut Stage| {
+        let brighter = |stage: &mut Stage| {
             stage.apply(|c| {
-                let probe = ReflectionProbe {
-                    rotation: Quat::from_rotation_y(PI as f32),
-                    ..STRAIGHT.probe()
-                };
-                // The same box with another picture in it: what it caught before is turned with it at once, so
-                // the light is asked for anew only.
-                let _ = probe;
                 c.capture_probe(id);
                 let mesh = c.add_mesh(MeshData::cuboid(Vec3::new(7.0, 5.0, 0.1)).unwrap());
                 let material = c.add_material(MaterialDesc {
@@ -696,7 +689,7 @@ fn nothing_jumps() {
                 let _ = c.spawn_mesh(MeshInstance::new(mesh, material, place));
             });
         };
-        moves_softly(&mut stage, turned, 160, 5.0);
+        moves_softly(&mut stage, brighter, 160, 5.0);
         // The camera is in the box of another one, and there is one map.
         let other = |stage: &mut Stage| {
             stage.apply(|c| {

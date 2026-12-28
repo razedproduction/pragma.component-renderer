@@ -1878,6 +1878,8 @@ fn layered(commands: &mut SceneCommands) -> Res<()> {
 
 /// What the tier `High` adds to `Medium` in the light of the surroundings (DECISIONS.md #198).
 fn fine_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let limits = out.limits;
+    enough_for_high(out);
     let of = |tier, samples| Some((tier, samples, RenderResolution::Native));
     let (one, four) = (AntiAliasing::Off, AntiAliasing::Msaa4);
     let (medium, high) = (PbrTier::Medium, PbrTier::High);
@@ -1933,19 +1935,26 @@ fn fine_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Re
         };
         scene(adapter, pool, out, name, false, setup, |_| {})?;
     }
-    (out.quality, out.occlusion) = (None, None);
+    (out.quality, out.occlusion, out.limits) = (None, None, limits);
     Ok(())
 }
 
-/// Two rooms without and with reflection probes (DECISIONS.md #199), and a pattern in front of a lamp (#200).
-fn room_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
-    // The least with which there are probes, patterns and the tier `High`.
+/// The least with which there are probes, patterns and the tier `High`.
+fn enough_for_high(out: &mut Output<'_>) {
     if let Some(limits) = &mut out.limits {
         limits.max_sampled_textures_per_shader_stage = 16;
         limits.max_uniform_buffers_per_shader_stage = 6;
         limits.max_storage_buffers_per_shader_stage = 8;
+        // Three cubes; a pattern in each of eight layers.
+        limits.max_texture_array_layers = 18;
         limits.max_bindings_per_bind_group = limits.max_bindings_per_bind_group.max(18);
     }
+}
+
+/// Two rooms without and with reflection probes (DECISIONS.md #199), and a pattern in front of a lamp (#200).
+fn room_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let limits = out.limits;
+    enough_for_high(out);
     let of = |tier, samples| Some((tier, samples, RenderResolution::Native));
     let (one, four) = (AntiAliasing::Off, AntiAliasing::Msaa4);
     let (low, high) = (of(PbrTier::Low, one), of(PbrTier::High, one));
@@ -1983,7 +1992,7 @@ fn room_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Re
         };
         scene(adapter, pool, out, name, false, setup, |_| {})?;
     }
-    (out.quality, out.probes) = (None, false);
+    (out.quality, out.probes, out.limits) = (None, false, limits);
     Ok(())
 }
 
