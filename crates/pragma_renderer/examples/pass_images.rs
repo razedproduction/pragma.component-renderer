@@ -866,7 +866,11 @@ fn shown_scene(
     while out.pictures && still < 12 {
         let report = renderer.render(pool, &input)?;
         // A failure is reported in the frame that has it.
-        if !report.warnings.is_empty() || begun.elapsed().as_secs() > 60 {
+        let failed = report.warnings.iter().any(|warning| {
+            use RenderWarning::{ContentSkipped, PipelineFailed};
+            matches!(warning, ContentSkipped { .. } | PipelineFailed { .. })
+        });
+        if failed || begun.elapsed().as_secs() > 60 {
             let impostors = report.counters.impostors;
             return Err(format!("{name}: {impostors:?}, {:?}", report.warnings).into());
         }

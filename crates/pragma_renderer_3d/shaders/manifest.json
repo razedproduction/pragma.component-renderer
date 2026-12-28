@@ -125,7 +125,7 @@
     {
       "name": "pragma::morph",
       "path": "pragma/morph.slang",
-      "sha256": "34832f03c5697250032d2f122d094aedb678240d0a3319fd88c5a55372fb20c7"
+      "sha256": "d7fb20f73fd3c1dba0cbc3428a503619d708bdab0679c2fb2dc0cbdab79be65d"
     },
     {
       "name": "pragma::motion",
@@ -483,7 +483,7 @@
         "compute morph"
       ],
       "file": "compiled/pragma.morph.spv",
-      "sha256": "3b68bb58ad69bfe9504ce3b67efb8458a15a119f5db75beb42ca99ecfbe18491"
+      "sha256": "afcae3742d5769754b8710bdd9ec40fd26b74e4fd810974682e4d6a7568136d6"
     },
     {
       "root": "pragma::motion",

@@ -41,7 +41,8 @@ float3 direction_or(float3 value, float3 other)
 }
 
 [shader("compute")]
-[numthreads(64, 1, 1)]
+// 64 vertices. A device has to take no more than 8 along an axis.
+[numthreads(8, 8, 1)]
 void morph(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
     uint entry = step.first + 2u * group.x;
