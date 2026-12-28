@@ -115,7 +115,8 @@ more fields.
 | `pragma.vertices` | 3d | `pull_position` |
 | `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `ObjectBox`, `object_box`, `MeshLayout`, `mesh_layout`, `table_row`, `object_detail`, `faded_out`, `pattern`, `detail_level`, `skin_matrix_at` |
 
-**Definitions** that these modules know: `INPUTS` for lighting inputs, `SHADOWS` for views with shadows (and lighting inputs), `SURROUNDINGS`, always with `SHADOWS`, for scenes with `Environment::surroundings`, and `TIER_LOW` for the cheaper light of `PbrTier::Low`. What they give keeps
+**Definitions** that these modules know: `INPUTS` for lighting inputs, `SHADOWS` for views with shadows (and lighting inputs), `SURROUNDINGS`, always with `SHADOWS`, for scenes with `Environment::surroundings`, and `TIER_LOW` for the cheaper light of `PbrTier::Low`. With `SURROUNDINGS` there are three more: `TIER_HIGH` for `PbrTier::High`, `PATTERNS` for patterns of spot lights (it is in `TIER_HIGH` and in `PROBES`),
+and `PROBES` for reflection probes, which have an array of cube maps: a device without `DeviceFeatures::CUBE_ARRAY_TEXTURES` refuses such a shader. `surface_color`, `shade_surface`, `far_light`, `ambient_radiance` and `lights_at` do what each of them asks. What they give keeps
 its meaning, so a shader is the same text with and without them.
 
 **Textures** of a material are read with `view.texture_bias`: zero but in views that are smoothed over time with a smaller scene, which can show finer texels than one frame has. `load_material` does it. For a texture of your own write
@@ -140,7 +141,7 @@ What each module binds, so that a shader of yours knows what is free:
 | Group | Bound by | Free for you |
 |---|---|---|
 | 0 | `pragma.view` | no |
-| 1 | `pragma.scene3d`; with `INPUTS` or `SHADOWS`, `pragma.shading`; with `SHADOWS`, 6 to 9 too, and with `SURROUNDINGS`, 10 to 13 | if you import neither |
+| 1 | `pragma.scene3d`; with `INPUTS` or `SHADOWS`, `pragma.shading`; with `SHADOWS`, 6 to 9 too, with `SURROUNDINGS`, 10 to 13, with `PATTERNS`, 15 and 16, and with `PROBES`, 14 and 17 | if you import neither |
 | 2 | `pragma.materials` (0 to 2), `pragma.vertices` (3, 4), `pragma.maps` (5 to 10) | if you import neither |
 | 3 | `pragma.draw3d` | if you do not import it |
 

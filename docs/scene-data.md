@@ -80,15 +80,17 @@ of a list tells that a slot is an object.
 
 ## A light's slot
 
-The second half of a slot; the first half is free.
+The second half of a slot. The first half is there for a spot light with a pattern only.
 
 | Offset | Content |
 |---|---|
+| 0, 16, 32 | To the right and up in its pattern, so long that its edges are at 1 where it is as far ahead, and where the light shines: the first three columns, in the space of the cell |
 | 64 | Its place in its cell; `w`: 1 over the square of its reach |
 | 80 | Its color times its intensity in candela, without the pre-exposure |
 | 96 | Against the direction of a spot light, scaled; `w`: the summand. (0, 0, 0, 1) for a point light |
 | 112 | 1 for a spot light, 0 for a point light |
 | 116 | The number of its shadow, from 1; 0 without one. The renderer's own: it changes when lights change places |
+| 120 | The number of its pattern, from 1; 0 without one. The renderer's own as well |
 
 ## The scene uniform
 
@@ -116,7 +118,7 @@ The last three places count pairs of `uint` at binding 0:
 
 - **Lights:** an entry is the light's slot and the row of its cell.
 - **Clusters:** one entry for each, first along x, then y, then the slices: where its numbers start, and
-  how many in the low 8 bits.
+  how many in the low 8 bits. In the next 8 bits: how many reflection probes stand behind the lights; their numbers are places in a table that is the renderer's own.
 - **Numbers:** 16 bits each, four in an entry: indices of the list of lights.
 
 The slice of a view depth `d` is `floor(l * factor + summand)`, with `l = log2(d)` for a perspective and

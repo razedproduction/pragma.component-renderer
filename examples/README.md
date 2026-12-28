@@ -18,6 +18,7 @@ cargo run --release
 | `8` | a map of 1024 by 1024 tiles, animated and changing, with a panel, text and shapes over it |
 | `9` | the world of `6` at night: fires, the Moon and a torch, with normal maps |
 | `0` | sprites in the light of the lamps in the street at night |
+| `R` | two rooms with teapots and Suzannes, through whose door the camera goes; again: with a picture in front of a lamp, then with a reflection probe in each room, then with the tier `High`, lacquer and velvet |
 | `P` | pixel art: whole pixels with bars, whole pixels cut, smooth with a camera that turns |
 | `T` | tone curve: AgX, ACES, Reinhard, none |
 | `+` `-`, up and down | exposure, half a stop |

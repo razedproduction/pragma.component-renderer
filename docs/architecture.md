@@ -400,7 +400,7 @@ selected by shader defs (§10), never by different material data:
 |---|---|---|---|---|
 | `Low` | GGX distribution times a line of the roughness, no visibility or Fresnel term (DECISIONS #136); a lower per-cluster light cap | two colors, from the sky or from the surroundings (#172); no cube map | ignored (the base layer is shaded) | M3 |
 | `Medium` (default) | GGX, height-correlated Smith visibility, Schlick Fresnel | harmonics and split-sum reflections of the surroundings where the program sets them (#172, §6.6a); else two colors of the sky | ignored | M3, M5 |
-| `High` | as `Medium`, plus multiple-scattering energy compensation (from the same DFG table) and specular occlusion | split-sum IBL | clearcoat, anisotropy, sheen — compiled only into materials that use them | M5 |
+| `High` (#198) | as `Medium`, plus the light that goes from bump to bump, from the table of the split sum | as `Medium`, plus specular occlusion; only with surroundings or probes, else it is `Medium` | clearcoat, anisotropy, sheen — compiled only into materials that use them | M5 |
 
 - **The tier changes shading, never data.** A material instance has the same parameters and
   textures on every tier; extensions a tier does not evaluate fall back to the base layer. One
@@ -422,6 +422,9 @@ with the ambient light of before, until the program sets `Environment::surroundi
 samples is a **mode**, four in all. The default mode has registered pipelines. The others get theirs while the program runs,
 only for what is drawn, on the threads of `Scene3d::with_executor`; until they are there the view is drawn in the nearest mode that is.
 `PbrSettings::prepare` has them made on a loading screen, `QualityStates` says how far they are.
+
+**`High` since M5e** (DECISIONS #198) has no mode of its own: it draws the passes of `Medium` with other shaders in the opaque and the transparent pass. Those are made when an object is first seen with
+them, one in a frame, and until then the object is drawn as in `Medium`.
 
 ### 6.5 Shadows (M5a, DECISIONS #20, #21, #47, #170, #171)
 
@@ -562,13 +565,29 @@ branch when it is off. Debug views, lines, the grid and outlines have none.
 sun, with the light around the camera. Volumetric
 fog with light shafts is a growth path on the cluster grid.
 
-### 6.9 Local reflection probes (M5, DECISIONS #39)
+### 6.9 Local reflection probes (M5e, DECISIONS #39, #199)
 
-Box probes placed by the game, sampled with parallax correction and blended at their borders;
-**captured at run time** (six views into a cubemap, prefiltered like the sky's environment),
-amortized over frames under a budget, on placement, on request or periodically. Each probe also
-keeps spherical harmonics for local ambient. Probes are assigned to the clusters like lights and
-decals; outside every probe the global environment applies. No offline baking.
+A `ReflectionProbe` is a box that the game places. Surfaces in it mirror what the probe caught, with parallax correction, and get their ambient light from its harmonics; at the border of the
+box, and between two of them, the light goes over smoothly. Outside of every probe the light is that of the surroundings.
+
+```text
+frame 1 … 6      frame 7                     from frame 8                          then
+a side each ──── levels, nine harmonics ──── blur of each roughness, in rows ────  fades in (0.5 s)
+one view more    one compute pass            one compute pass                      nothing until it is caught again
+```
+
+- **One probe at a time**, the nearest without a map first, then those that changed, then those whose time has come. The spare cube takes the new picture, so the old one is seen until the new one is whole.
+- **Kept** in one array of cube maps, `Rgba16Float`, with levels down to 4², and one uniform buffer of harmonics. `ProbeSettings` has the side, the number and the memory.
+- **Found** through the clusters (§6.3): the numbers of the probes stand behind those of the lights of a cluster. A view without lights and probes skips both.
+- **It sees** meshes, opaque and transparent, in all lights with shadows, the sky, air and fog. **It does not see** the disks of Sun and Moon and the stars, other probes, sprites and what features of others draw at the end, nor what is not loaded after 120 frames. What moves
+  is where it was; a light that changes is followed only by a probe with `Every`.
+- **`Low`** has none. A material type without the variants for probes has the light of the surroundings.
+- **The device** needs arrays of cube maps and more bindings than WebGPU guarantees (§9). Without, probes are off with a warning and all else is drawn as before.
+
+### 6.9a Patterns of spot lights (M5e, DECISIONS #200)
+
+`SpotLight::pattern` is a texture along the cone. A compute pass brings it into a layer of one array, one texture in a frame and again when it changes; the shader multiplies the light with it. Nothing of it is there without a
+light that has one.
 
 ### 6.10 Ambient occlusion (M5, DECISIONS #40)
 
@@ -856,7 +875,7 @@ Physical units only help if their values are at hand:
 - **Binding budget** (DECISIONS #17): at `Low` and `Medium` the base fits WebGPU's default limits
   (16 sampled textures and 8 storage buffers per stage). Lights, decals and probes share one
   clustered-items buffer; decals one texture array, impostors another; the global environment is
-  layer 0 of the probe cubemap array (≤ array layers / 6 probes per view). Settings that need more
+  a cube of its own beside the array of the probes (#199; at most 32 of them). Settings that need more
   (the `High` tier's material extensions, many probes) make the renderer request raised limits from
   the adapter; without them the setting degrades with a warning, the renderer still starts.
 - **Per-frame ring**: one `PerFrame` uniform/storage buffer per frame slot, bump-allocated with

@@ -216,6 +216,8 @@ Rules that make it work everywhere:
 - For shadows on your surface compile it with `SHADOWS` too, make pipelines against `SceneLayouts::scene_with_shadows`, say `const SHADOWS: bool = true`, and use them
   where `pass.shadows()`. Your surface casts none yet.
 - For the light of `Environment::surroundings` the same with `SHADOWS` and `SURROUNDINGS`, `SceneLayouts::scene_with_surroundings`, `const SURROUNDINGS: bool = true` and `pass.surroundings()`. Without, it has the light of the `Sky` there.
+- **Mirrors show it:** reflection probes draw the scene from their place, as views of their own that `ViewDesc::is_capture` tells apart, and call your geometry for them. A feature that is not a
+  `SceneGeometry` says `fn in_captures(&self) -> bool { true }` if what it draws belongs into them; else its stages are not called there. They have no ids, no exposure of their own and no edges to smooth.
 - Write `object_id(...)` into the second target when the pass has ids: that is all picks and outlines need.
 - Say in `is_empty` when a view shows nothing of yours. It then gets no passes; an empty pass costs time too.
 - Leave out what a view cannot see: `cx.sees(view, frame, &bounds)`.
@@ -302,6 +304,9 @@ Each needs variants of the root:
 | `SHADOWS = true`, and with `FADE = true` | shadows on objects of the type, in views that have some | the type is drawn as ever, no shadow falls on it |
 | `ALPHA = true, SHADOWS = true` | both | no shadow falls on them |
 | `SHADOWS = true, SURROUNDINGS = true`, and with `FADE = true` or `ALPHA = true` | scenes with `Environment::surroundings` | the type has the light of the `Sky` there |
+| the same three with `TIER_HIGH = true` | `PbrTier::High` | the type is drawn as in `Medium` |
+| the same three with `PATTERNS = true` | scenes with a pattern in front of a spot light | the lamp shines on the type without it |
+| the same three with `PROBES = true`, and with both `PROBES` and `TIER_HIGH` | scenes with reflection probes | the type has the light of the surroundings, or of the `Sky`, in their boxes too |
 
 `SHADOWS` has the lighting inputs in it, so there is no variant with both. For the sun and the lamps the shader has to say where the surface is:
 
@@ -474,5 +479,6 @@ Vulkan guarantees 16 sampled images and 4 storage buffers for a shader stage, an
 all four groups. In a lit fragment shader it takes 3 storage buffers in group 3 and one in group 2, and with lighting
 inputs 5 textures, or 11 with the maps of a material (7 without lighting inputs): a provider with a shader of its own has one storage buffer left for itself, in group 2. A shader without resident objects takes
 `BindLayouts::draw_data` and `PassContext::draw_data_bind_group` for group 3, and has two left (decision #156). Of the 12 uniform buffers that
-are guaranteed for a stage the lit shaders take 5 at most. Do not rely on
+are guaranteed for a stage the lit shaders take 5 at most. Patterns of lights and `High` take one more of them and 15 textures; reflection probes 16 textures, 6 uniform and 8 storage
+buffers and `CUBE_ARRAY_TEXTURES`. `SceneLayouts::scene_with_patterns` and `scene_with_probes` are the layouts, `None` where the device has less. Do not rely on
 descriptor indexing or multi-draw indirect.

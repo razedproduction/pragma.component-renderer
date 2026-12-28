@@ -6,6 +6,15 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Finer materials and places** (decisions #198 to #200). A program that sets none of this keeps its pictures and picks byte for byte.
+  - `PbrTier::High`: rough metal keeps the light that goes from bump to bump, and mirrored light is hidden where occlusion and normal maps hide it. In the light of surroundings or of a probe; elsewhere it is `Medium`.
+  - `MaterialDesc::layers` with `MaterialLayers`: clear coat, anisotropy and sheen, as in the extensions of glTF 2.0. Shown by `High`; the other tiers draw the material without.
+  - `Scene3dCommands::{spawn_probe, update_probe, despawn_probe, capture_probe}` with a `ReflectionProbe`: a box in which surfaces mirror and are lit by what is around them there. It is made while the program runs, a part in each frame, once or again and again (`ProbeRefresh`), and comes and goes softly.
+    `ProbeSettings` has the size, the number and the time of a fade. It needs a device with `DeviceFeatures::CUBE_ARRAY_TEXTURES`, which `DeviceRequirements::renderer` asks for where there is one; without, the scene has the light around it and each frame says so.
+  - `SpotLight::pattern` with a `LightPattern`: a texture along the cone, as a slide, stained glass or blinds. `PatternSettings` has the size and the number.
+  - `R` in the window has two rooms with all of it; `frame_budget --scene rooms` measures it, also with `--tier high`. [Numbers](docs/roadmap.md#m5e--finer-materials-and-places).
+- For extensions: `PrepareContext::add_capture`, `ViewDesc::is_capture` and `RenderFeature::in_captures`, for views that a feature draws for itself; `SceneLayouts::{scene_with_patterns, scene_with_probes}`; twelve `MaterialVariant`s and the definitions `TIER_HIGH`, `PATTERNS` and `PROBES`.
+  [How](docs/extensions.md#holes-transparency-shadows-and-surroundings-of-a-type).
 - **The night sky** (decisions #192 to #196): `Environment::night` with a `NightSky`: stars with their true light and color, a Milky Way, and a moon with phases, whose light is in the air and on the scene and casts shadows when the Sun is gone. None by default; a program without it keeps its pictures and picks byte for byte and its GPU times.
   - `Heavens::at(SkyPlace, SkyTime)`: where the Sun, the Moon and the stars are, by latitude, longitude, date and time. The time comes from the program, never from the system.
   - `StarCatalogue`, a small file of stars that a program gives with `Scene3dCommands::set_stars`; `tools/stars.py` makes one from the Bright Star Catalogue. Without one there are 9,000 generated stars. `generated_milky_way` makes a map for `MilkyWay`. The repository has no data of others.
@@ -108,6 +117,15 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- **A night in which the sky moves takes less time** (decision #197): what is made of the light of the Sun and the Moon is made anew only when it is seen.
+- `pragma_rhi` is pinned to `4a9f477` of its branch with arrays of cube maps, which is not merged yet (decision #199).
+- Small textures of the graph that are not in use wait for 240 frames and not for 8 before they are freed, at most eight of them.
+- **Finer materials and places, for those who do not use them yet.** To move:
+  - New fields: `MaterialDesc::layers`, `SpotLight::pattern`. End literals with `..Default::default()`.
+  - Modules of the 3D path have changed: build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are. `SCENE_DATA_VERSION` stays 4.
+  - Who makes the device for the renderer itself and wants reflection probes: ask for `CUBE_ARRAY_TEXTURES`, 16 sampled textures, 6 uniform and 8 storage buffers for a stage and 18 bindings in a group.
+  - `pragma.engine`: components for `ReflectionProbe` and for the pattern of a spot light; a probe for each room, `outside: 0.0` where there are no windows, `capture_probe` when a door opens or a lamp is switched.
+  - `pragma.component-assets`: `KHR_materials_clearcoat`, `KHR_materials_anisotropy` and `KHR_materials_sheen` become `MaterialDesc::layers`, without their textures.
 - **Automatic exposure, local exposure and bloom take less time, and a program that uses none of them starts sooner** (decision #183). Pictures with them differ by at most one step of 8 bits.
 - **Smooth edges, for those who do not use them yet.** To move:
   - `MaterialDesc` has the field `pattern_shadow`; end literals with `..Default::default()`.
