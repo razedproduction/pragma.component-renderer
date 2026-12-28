@@ -11,10 +11,13 @@ use std::error::Error;
 
 use crate::models;
 use pragma_renderer::core::{
-    LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId, SceneCommands,
+    LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId, RenderTarget,
+    SceneCommands, Tonemapping,
 };
 use pragma_renderer::d3::{
-    GroupInstance, InstanceGroup, InstanceGroupId, MeshInstance, MeshInstanceId, Scene3dCommands,
+    Atmosphere, Background, Camera, DirectionalLight, Environment, Exposure, GroupInstance,
+    InstanceGroup, InstanceGroupId, Light, MeshInstance, MeshInstanceId, Scene3dCommands,
+    Surroundings,
 };
 use pragma_renderer::pragma_math::{DVec3, Quat, Transform, Vec2, Vec3};
 
@@ -54,6 +57,35 @@ fn dice(i: u32, salt: u32) -> f32 {
 /// How wide a field of `count` things is.
 pub fn width(count: u32) -> f32 {
     (count as f32).sqrt().ceil() * APART
+}
+
+/// A low sun behind the camera, with its sky.
+pub fn light(c: &mut SceneCommands) {
+    c.set_environment(Environment {
+        atmosphere: Some(Atmosphere::default()),
+        surroundings: Surroundings::Sky,
+        ground: Some(LinearRgba::rgb(0.24, 0.27, 0.16)),
+        ..Environment::default()
+    });
+    let _ = c.spawn_light(Light::Directional(DirectionalLight {
+        direction: Vec3::new(0.5, -0.55, -0.7),
+        illuminance: Atmosphere::SUN,
+        shadows: true,
+        ..DirectionalLight::default()
+    }));
+}
+
+/// Over the heads at the front edge.
+pub fn camera(target: RenderTarget) -> Camera {
+    Camera {
+        position: DVec3::new(0.0, 4.2, 3.5),
+        rotation: Quat::from_rotation_x(-0.2),
+        background: Background::Sky,
+        exposure: Exposure::Ev100(14.0),
+        tonemapping: Tonemapping::AgX,
+        object_ids: true,
+        ..Camera::new(target)
+    }
 }
 
 impl Field {

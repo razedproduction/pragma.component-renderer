@@ -36,6 +36,8 @@
 
 #[path = "support/adapter.rs"]
 mod adapter;
+#[path = "support/field.rs"]
+mod field;
 #[path = "support/kinds.rs"]
 mod kinds;
 #[path = "support/lit.rs"]
@@ -61,6 +63,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
 use adapter::Choice;
+use field::{Field, Made};
 use pragma_renderer::core::FrameInput;
 use pragma_renderer::core::{
     AlphaMode, AntiAliasing, AutoExposure, Criticality, DeviceRequirements, ImageData, ImageFormat,
@@ -1996,6 +1999,24 @@ fn room_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Re
     Ok(())
 }
 
+/// Fields of teapots and Suzannes in instance groups, each in a color of its own (DECISIONS.md #203).
+fn field_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let native = RenderResolution::Native;
+    let smooth = Some((PbrTier::Low, AntiAliasing::Msaa4, native));
+    for (name, quality) in [("groups", None), ("groups_low_msaa4", smooth)] {
+        out.quality = quality;
+        let setup = |c: &mut SceneCommands, target| {
+            let _ = Field::plant(c, 3_000, Made::Groups, true)?;
+            field::light(c);
+            let _ = c.spawn_camera(field::camera(target));
+            Ok(())
+        };
+        scene(adapter, pool, out, name, name == "groups", setup, |_| {})?;
+    }
+    out.quality = None;
+    Ok(())
+}
+
 /// The [`famous`] models under the sky of an atmosphere (DECISIONS.md #177, #178), with Suzannes as large as
 /// mountains up to 60 km away.
 fn sky_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
@@ -3129,6 +3150,7 @@ fn run(options: &Options) -> Res<()> {
     surrounding_scenes(&adapter, &pool, &mut out)?;
     fine_scenes(&adapter, &pool, &mut out)?;
     room_scenes(&adapter, &pool, &mut out)?;
+    field_scenes(&adapter, &pool, &mut out)?;
     sky_scenes(&adapter, &pool, &mut out)?;
     develop_scenes(&adapter, &pool, &mut out)?;
     steady_scenes(&adapter, &pool, &mut out)?;
