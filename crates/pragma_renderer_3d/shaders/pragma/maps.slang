@@ -13,6 +13,19 @@ import pragma.materials;
 #ifndef LAYERS
 #define LAYERS 0
 #endif
+// CAPTURE is for pictures of a mesh in its own space (DECISIONS.md #205): there is no object then.
+#ifndef CAPTURE
+#define CAPTURE 0
+#endif
+
+float3 turn_normal(uint instance, float3 normal)
+{
+#if CAPTURE
+    return normal;
+#else
+    return object_normal(instance, normal);
+#endif
+}
 
 // `material_layout_entries` in `pipelines.rs` is the Rust side. 3 and 4 are those of `pragma.vertices`.
 [[vk::binding(5, 2)]] Texture2D<float4> normal_map;
@@ -69,8 +82,8 @@ MapFrame map_frame_with(uint instance, float3 position, float3 normal, float3 t,
     f.instance = instance;
     // Through the matrix for normals, as the normal itself, and none of the three normalized: their sum
     // is the normal of the bumpy surface in the mesh, so it is right for any scale.
-    f.a = tangents ? object_normal(instance, t) : position;
-    f.b = tangents ? float4(object_normal(instance, b), 1.0) : float4(normal, 0.0);
+    f.a = tangents ? turn_normal(instance, t) : position;
+    f.b = tangents ? float4(turn_normal(instance, b), 1.0) : float4(normal, 0.0);
     return f;
 }
 
@@ -126,7 +139,7 @@ float3 world_normal(MapFrame f, float3 normal, float2 uv, float3 m)
         return normal;
     }
     t = towards < 0.0 ? -t : t;
-    return object_normal(f.instance, t * m.x + b * m.y + n * m.z);
+    return turn_normal(f.instance, t * m.x + b * m.y + n * m.z);
 }
 
 /// The point of a fragment with the maps of its material. `normal` is the interpolated one; `side` is -1

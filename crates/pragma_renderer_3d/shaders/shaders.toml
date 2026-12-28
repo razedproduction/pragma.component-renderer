@@ -357,3 +357,57 @@ defs = { ALPHA = true }
 [[variant]]
 root = "pragma::object_ids"
 defs = { ALPHA = true }
+
+# Impostors (DECISIONS.md #205): lit as whole objects are, their motion, and the pictures of materials with maps.
+
+[[variant]]
+root = "pragma::impostor"
+defs = { TIER_LOW = true }
+
+[[variant]]
+root = "pragma::impostor"
+defs = { INPUTS = true }
+
+[[variant]]
+root = "pragma::impostor"
+defs = { INPUTS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::impostor"
+defs = { SHADOWS = true }
+
+[[variant]]
+root = "pragma::impostor"
+defs = { SHADOWS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::impostor"
+defs = { SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::impostor"
+defs = { SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }
+
+[[variant]]
+root = "pragma::impostor"
+defs = { PATTERNS = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::impostor"
+defs = { PROBES = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::impostor"
+defs = { SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::impostor"
+defs = { PROBES = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::motion"
+defs = { IMPOSTOR = true }
+
+[[variant]]
+root = "pragma::impostor_capture"
+defs = { CAPTURE = true }

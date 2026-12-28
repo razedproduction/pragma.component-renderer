@@ -15,7 +15,6 @@ use pragma_math::Vec3;
 /// assert_eq!(coarse.below(30.0).pixels(), 30.0);
 /// # Ok::<(), pragma_renderer_core::AssetError>(())
 /// ```
-// A level that is no mesh, such as an impostor (DECISIONS.md #48), becomes another constructor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshLod {
     pub(super) mesh: MeshData,
@@ -55,6 +54,7 @@ impl MeshLod {
 }
 
 pub(super) const OTHER_MORPHS: &str = "another number of morph targets than level 0";
+const MOVED: &str = "a mesh with a skin or morph targets has no impostor";
 
 impl MeshData {
     /// The most levels of detail that a mesh has, the finest included.
@@ -104,7 +104,7 @@ impl MeshData {
         let (mut min, mut max) = bounds_of(&self.positions);
         for (i, lod) in lods.iter().enumerate() {
             let level = i.saturating_add(1);
-            if !lod.mesh.lods.is_empty() {
+            if !lod.mesh.lods.is_empty() || lod.mesh.impostor.is_some() {
                 return error(level, "it has levels of its own");
             }
             if lod.mesh.skin.is_some() != self.skin.is_some() {
@@ -134,6 +134,7 @@ impl MeshData {
         if u32::try_from(indices).is_err() {
             return error(lods.len(), "more than u32::MAX indices in all levels");
         }
+        self.check_impostor(lods.len(), size)?;
         // Compact positions are fractions of the bounds, which the objects have once.
         (self.min, self.max) = (min, max);
         for lod in &mut lods {
@@ -147,6 +148,71 @@ impl MeshData {
     #[must_use]
     pub fn lods(&self) -> &[MeshLod] {
         &self.lods
+    }
+
+    /// The mesh with a last level that is a picture (DECISIONS.md #205): below `pixels` across, the renderer
+    /// draws one quad with what it once saw of the coarsest mesh from many sides, lit as the mesh is and with
+    /// its shadow. Where `Scene3d` draws the mesh it takes those pictures itself, once for each material.
+    ///
+    /// It is for things far away that are many: a picture has at most 128 texels across, so choose at most 100
+    /// pixels or so. Until the pictures are there the coarsest mesh is drawn. That also stays for what a
+    /// picture cannot show: transparent materials and material types of a program.
+    ///
+    /// # Errors
+    ///
+    /// [`AssetError::Lod`] if `pixels` is not finite and positive or not below the size of the last
+    /// [level](Self::with_lods), if there are [`Self::MAX_LODS`] levels already, and for a mesh that joints or
+    /// morph targets move.
+    ///
+    /// ```
+    /// use pragma_renderer_core::{MeshData, MeshLod};
+    ///
+    /// let ball = MeshData::sphere(1.0, 64, 32)?
+    ///     .with_lods(vec![MeshLod::new(MeshData::sphere(1.0, 16, 8)?).below(200.0)])?
+    ///     .with_impostor(48.0)?;
+    /// assert_eq!(ball.impostor(), Some(48.0));
+    /// # Ok::<(), pragma_renderer_core::AssetError>(())
+    /// ```
+    pub fn with_impostor(mut self, pixels: f32) -> Result<Self, AssetError> {
+        self.impostor = Some(pixels);
+        let size = self.lods.last().map_or(f32::INFINITY, |lod| lod.below);
+        self.check_impostor(self.lods.len(), size)?;
+        Ok(self)
+    }
+
+    /// Below how many pixels across it is drawn as a picture, if it ever is.
+    #[must_use]
+    pub const fn impostor(&self) -> Option<f32> {
+        self.impostor
+    }
+
+    /// Whether the impostor fits behind `lods` levels, of which the last is drawn below `size`.
+    fn check_impostor(&self, lods: usize, size: f32) -> Result<(), AssetError> {
+        let Some(pixels) = self.impostor else {
+            return Ok(());
+        };
+        let level = lods.saturating_add(1);
+        let error = |reason| Err(AssetError::Lod { level, reason });
+        if level >= Self::MAX_LODS {
+            return error("more than 8 levels");
+        }
+        if !(pixels.is_finite() && pixels > 0.0) {
+            return error("its size is not finite and positive");
+        }
+        if pixels >= size {
+            return error("its size is not below that of the level before");
+        }
+        self.check_still()
+    }
+
+    /// That nothing moves the vertices of a mesh with an impostor.
+    pub(super) fn check_still(&self) -> Result<(), AssetError> {
+        if self.impostor.is_some() && (self.skin.is_some() || !self.morphs.is_empty()) {
+            let level = self.lods.len().saturating_add(1);
+            let reason = MOVED;
+            return Err(AssetError::Lod { level, reason });
+        }
+        Ok(())
     }
 
     /// Every level, the finest first.
@@ -274,6 +340,36 @@ mod tests {
         let len = mesh.positions.len();
         let late = mesh.with_skin(vec![[0; 4]; len], vec![[0.25; 4]; len]);
         assert!(matches!(late, Err(AssetError::Lod { level: 1, .. })));
+    }
+
+    #[test]
+    fn an_impostor_is_the_last_level() {
+        let reason = |mesh: Result<MeshData, AssetError>| match mesh {
+            Err(AssetError::Lod { level, reason }) => (level, reason),
+            other => panic!("{other:?}"),
+        };
+        let with = |lods| ball(32).with_lods(lods).unwrap();
+        let lod = |sectors, pixels| MeshLod::new(ball(sectors)).below(pixels);
+        for pixels in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(reason(ball(16).with_impostor(pixels)).0, 1);
+        }
+        let two = with(vec![lod(16, 50.0)]);
+        assert_eq!(reason(two.clone().with_impostor(50.0)).0, 2);
+        let two = two.with_impostor(40.0).unwrap();
+        assert_eq!(two.impostor(), Some(40.0));
+        // In the other order as well.
+        assert_eq!(reason(two.clone().with_lods(vec![lod(16, 30.0)])).0, 2);
+        assert!(reason(with(vec![]).with_lods(vec![MeshLod::new(two.clone())])).0 == 1);
+        let most = (0..7).map(|i| lod(24 - i * 2, 99.0 - i as f32)).collect();
+        assert_eq!(reason(with(most).with_impostor(1.0)).0, 8);
+        assert_eq!(reason(skinned(ball(8), 0).with_impostor(9.0)).1, MOVED);
+        let len = two.positions.len();
+        let one = ball(16).with_impostor(9.0).unwrap();
+        let of_one = one.positions.len();
+        let late = one.with_skin(vec![[0; 4]; of_one], vec![[0.25; 4]; of_one]);
+        assert_eq!(reason(late).1, MOVED);
+        assert_ne!(len, 0);
+        assert_ne!(two.content_hash(), with(vec![lod(16, 50.0)]).content_hash());
     }
 
     #[test]

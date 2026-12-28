@@ -192,6 +192,8 @@ pub struct MeshData {
     max: Vec3,
     /// The levels after this one; all have the same bounds.
     lods: Vec<MeshLod>,
+    /// Below which size it is drawn as a picture.
+    impostor: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -264,6 +266,7 @@ impl MeshData {
             });
         }
         self.skin = Some(Skin { joints, weights });
+        self.check_still()?;
         Ok(self)
     }
 
@@ -314,6 +317,7 @@ impl MeshData {
             min,
             max,
             lods: Vec::new(),
+            impostor: None,
         })
     }
 
@@ -651,6 +655,9 @@ impl MeshData {
         for lod in &self.lods {
             hash.f32s(&[lod.below]);
             hash.u64(lod.mesh.content_hash());
+        }
+        if let Some(pixels) = self.impostor {
+            hash.f32s(&[pixels]);
         }
         hash.finish()
     }
@@ -1334,6 +1341,8 @@ pub struct GpuMesh {
     pub revision: u64,
     /// Its morph targets, if it has some ([`MeshData::with_morphs`]).
     pub morphs: Option<GpuMorphs>,
+    /// Below how many pixels across it is drawn as a picture ([`MeshData::with_impostor`]).
+    pub impostor: Option<f32>,
     lods: lod::GpuLods,
 }
 
@@ -2405,6 +2414,7 @@ fn upload_mesh(
             bounds: data.bounds(),
             revision,
             morphs,
+            impostor: data.impostor(),
             lods: lod::GpuLods::new(data, first_index),
         },
         bytes,

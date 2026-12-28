@@ -1,9 +1,16 @@
 // Where each pixel of the scene was in the frame before (DECISIONS.md #184): first what the camera did, for
 // all of the depth, then again what moved by itself, where the depth has it.
 //
-// ALPHA draws what lets light through instead: how much of a pixel it is, and nothing of its way.
+// ALPHA draws what lets light through instead: how much of a pixel it is, and nothing of its way. IMPOSTOR is for
+// objects that are pictures (DECISIONS.md #205).
 #ifndef ALPHA
 #define ALPHA 0
+#endif
+#ifndef IMPOSTOR
+#define IMPOSTOR 0
+#endif
+#if IMPOSTOR
+import pragma.impostors;
 #endif
 import pragma.draw3d;
 import pragma.fullscreen;
@@ -51,7 +58,7 @@ float4 motion(float2 now, float2 before)
     return float4(clamp(now - before, -8.0, 8.0), 0.0, 0.0);
 }
 
-#if !ALPHA
+#if !ALPHA && !IMPOSTOR
 
 [[vk::binding(1, 1)]] Texture2D<float> depth;
 
@@ -73,6 +80,66 @@ float4 fs_screen(float4 pixel : SV_Position) : SV_Target0
 
 #endif
 
+uint record_of(uint instance)
+{
+    return params.records + 5u * (instance - params.list);
+}
+
+#if IMPOSTOR
+
+struct Placed
+{
+    float4 clip : SV_Position;
+    ImpostorRay ray : PICTURES;
+    // The clip position in the frame before, of the point on the quad and of the way of the ray.
+    float4 before : BEFORE;
+    float4 change : CHANGE;
+    nointerpolation uint detail : DETAIL;
+};
+
+float4 row_times(uint row, float3 v)
+{
+    return table_row(row) * v.x + table_row(row + 1u) * v.y + table_row(row + 2u) * v.z;
+}
+
+[shader("vertex")]
+Placed vs(uint instance : SV_VulkanInstanceID, uint vertex : SV_VulkanVertexID)
+{
+    ObjectAxes axes = object_axes(instance);
+    ImpostorCorner corner = impostor_corner(axes, vertex);
+    uint row = record_of(instance);
+    Placed o;
+    o.clip = corner.clip;
+    o.ray = corner.ray;
+    o.before = row_times(row, axes.vertex(corner.point)) + table_row(row + 3u);
+    o.change = row_times(row, axes.vertex_direction(corner.way));
+    o.detail = object_detail(instance);
+    return o;
+}
+
+struct MotionOut
+{
+    float4 motion : SV_Target0;
+    float depth : SV_Depth;
+};
+
+[shader("fragment")]
+MotionOut fs(Placed i)
+{
+    ImpostorHit hit = impostor_hit(i.ray);
+    if (hit.coverage < 0.5 || faded_out(i.detail, i.clip.xy))
+    {
+        discard;
+    }
+    MotionOut o;
+    o.motion = motion(place_now(i.clip.xy), place_of(i.before + i.change * hit.way));
+    // A little nearer than what it finds there: itself.
+    o.depth = impostor_depth(i.ray.at + i.ray.along * hit.way) * 1.00001;
+    return o;
+}
+
+#else
+
 struct Moved
 {
     // As in `pragma.depth`: it is drawn where the depth is the same.
@@ -84,11 +151,6 @@ struct Moved
     float4 before : BEFORE;
 #endif
 };
-
-uint record_of(uint instance)
-{
-    return params.records + 5u * (instance - params.list);
-}
 
 Moved move(uint instance, float3 position, float3 before UV_PARAMETER)
 {
@@ -186,3 +248,5 @@ float4 fs(Moved i) : SV_Target0
     return motion(place_now(i.clip.xy), place_of(i.before));
 #endif
 }
+
+#endif

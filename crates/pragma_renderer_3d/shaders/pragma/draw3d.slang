@@ -217,6 +217,82 @@ public ObjectBox object_box(uint instance)
     return b;
 }
 
+/// How an object without joints is placed, for shaders that draw something else in the place of its mesh.
+/// Points are given from the middle of the mesh's bounds, in its units.
+public struct ObjectAxes
+{
+    /// The middle, camera-relative.
+    public float3 centre;
+    /// Where one unit along each axis of the mesh goes, in the world's orientation.
+    public float3 x;
+    public float3 y;
+    public float3 z;
+    /// From the middle to the high corner.
+    public float3 half;
+    // From there to what the vertex input has.
+    internal float3 per_unit;
+    internal float3 first;
+
+    public float3 direction(float3 v)
+    {
+        return x * v.x + y * v.y + z * v.z;
+    }
+
+    /// A direction of the world in the mesh.
+    public float3 inverse_direction(float3 v)
+    {
+        float3 cx = cross(y, z);
+        return float3(dot(cx, v), dot(cross(z, x), v), dot(cross(x, y), v)) / dot(x, cx);
+    }
+
+    /// The point as the vertex input of the mesh has it, and a direction there.
+    public float3 vertex(float3 p)
+    {
+        return (p + half) * per_unit + first;
+    }
+
+    public float3 vertex_direction(float3 v)
+    {
+        return v * per_unit;
+    }
+};
+
+public ObjectAxes object_axes(uint instance)
+{
+    ObjectData o = object_data(instance);
+    uint row = cell_row(instance);
+    float3 lo = o.model[3].xyz;
+    float3 size = float3(o.normal_x.w, o.normal_y.w, o.normal_z.w) - lo;
+    bool compact = o.model[3][3] == 1.0;
+    float3 per_unit = select(size > 0.0, 1.0 / max(size, 1e-30), float3(0.0));
+    ObjectAxes a;
+    a.half = size * 0.5;
+    a.per_unit = compact ? per_unit : float3(1.0);
+    a.first = compact ? float3(0.0) : lo;
+    a.centre = object_position(instance, a.vertex(float3(0.0)));
+    float4x4 columns = transpose(o.model);
+    a.x = cell_direction(row, columns[0].xyz * a.per_unit.x);
+    a.y = cell_direction(row, columns[1].xyz * a.per_unit.y);
+    a.z = cell_direction(row, columns[2].xyz * a.per_unit.z);
+    if (compact)
+    {
+        // A flat mesh says nothing of the scale across it: that of the others.
+        float mean = (length(a.x) + length(a.y) + length(a.z)) * 0.5;
+        a.x = size.x > 0.0 ? a.x : normalize(cell_direction(row, o.normal_x.xyz)) * mean;
+        a.y = size.y > 0.0 ? a.y : normalize(cell_direction(row, o.normal_y.xyz)) * mean;
+        a.z = size.z > 0.0 ? a.z : normalize(cell_direction(row, o.normal_z.xyz)) * mean;
+    }
+    return a;
+}
+
+/// A reference to a material without an object, for `load_material`.
+public ObjectRef only_material(uint material)
+{
+    ObjectRef o;
+    o.refs = uint3(0u, material, 0u);
+    return o;
+}
+
 /// Decodes the octahedral normal of a vertex.
 public float3 vertex_normal(float2 encoded)
 {

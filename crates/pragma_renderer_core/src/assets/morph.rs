@@ -211,6 +211,7 @@ impl MeshData {
             }
         }
         self.morphs = morphs;
+        self.check_still()?;
         Ok(self)
     }
 
