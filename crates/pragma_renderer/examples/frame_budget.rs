@@ -105,7 +105,7 @@
 //! `--smooth temporal` smooths the edges over time, and also brings a smaller scene
 //! to full size.
 //!
-//! `--quality low|medium|high|ultra` sets all of it as `examples/window` does: tier, samples, scale, maps for
+//! `--quality low|medium|high|ultra` is a level of the library: tier, samples, scale, maps for
 //! shadows, ambient occlusion and mirrors. Options after it change single ones. What it takes of the GPU's memory is
 //! in the line `GPU memory`.
 //!
@@ -145,8 +145,6 @@ mod moonlight;
 mod parade;
 #[path = "support/pipelines.rs"]
 mod pipelines;
-#[path = "support/quality.rs"]
-mod quality;
 #[path = "support/relief.rs"]
 mod relief;
 #[path = "support/room_budget.rs"]
@@ -172,8 +170,8 @@ use flats::{FLATS, MIXES, YARDS};
 use lamps::NIGHTS;
 use pragma_renderer::core::{
     AntiAliasing, AutoExposure, FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba,
-    MaterialDesc, MaterialId, MeshData, MeshId, RenderFeature, RenderResolution, RenderTarget,
-    Renderer, SceneCommands, SurfaceDesc, SurfaceId, Tonemapping,
+    MaterialDesc, MaterialId, MeshData, MeshId, QualityLevel, RenderFeature, RenderResolution,
+    RenderTarget, Renderer, SceneCommands, SurfaceDesc, SurfaceId, Tonemapping,
 };
 use pragma_renderer::d3::{
     AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Atmosphere, Camera,
@@ -187,7 +185,6 @@ use pragma_renderer::pragma_math::{DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::Adapter;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
-use quality::Quality;
 use worlds::WORLDS;
 
 type Res<T> = Result<T, Box<dyn Error>>;
@@ -229,7 +226,7 @@ struct Setup {
     samples: AntiAliasing,
     resolution: RenderResolution,
     /// Sizes of maps, if not the default ones.
-    quality: Option<Quality>,
+    quality: Option<QualityLevel>,
     /// How much `Upscale` sharpens; without it the renderer filters.
     upscaler: Option<f32>,
     /// Makes the pipelines of modes other than the default one.
@@ -280,12 +277,11 @@ impl Setup {
         let mut settings = self.settings.settings();
         let mode = QualityMode::new(self.tier, self.samples);
         let native = self.resolution == RenderResolution::Native;
-        if let Some(quality) = self.quality {
-            settings.set(quality.shadows());
-            settings.set(quality.surroundings());
-        }
         let mut features: Vec<Box<dyn RenderFeature>> = Vec::new();
         let mut scene = Scene3d::new();
+        if let Some(quality) = self.quality {
+            scene.quality(quality, self.adapter.limits(), &mut settings);
+        }
         if self.occlusion != AmbientOcclusionQuality::Off {
             scene = scene.with_lighting_inputs();
         }
@@ -786,10 +782,10 @@ fn run() -> Res<()> {
                 };
             }
             "--quality" => {
-                let one = args.next().and_then(|name| Quality::named(&name));
+                let one = args.next().and_then(|name| QualityLevel::named(&name));
                 let one = one.ok_or("--quality needs low, medium, high or ultra")?;
-                (tier, samples) = (one.tier(), one.samples());
-                (resolution, occlusion) = (one.resolution(), one.occlusion());
+                (tier, samples) = (one.into(), one.into());
+                (resolution, occlusion) = (one.into(), one.into());
                 quality = Some(one);
             }
             "--tier" => {
@@ -815,9 +811,11 @@ fn run() -> Res<()> {
             }
             "--scale" => {
                 let scale: f32 = args.next().ok_or("--scale needs a number")?.parse()?;
-                if scale < 1.0 {
-                    resolution = RenderResolution::Scale(scale);
-                }
+                resolution = if scale < 1.0 {
+                    RenderResolution::Scale(scale)
+                } else {
+                    RenderResolution::Native
+                };
             }
             "--upscaler" => {
                 upscaler = match args.next().as_deref() {

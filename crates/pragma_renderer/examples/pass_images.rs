@@ -46,8 +46,6 @@ mod kinds;
 mod lit;
 #[path = "support/models/mod.rs"]
 mod models;
-#[path = "support/quality.rs"]
-mod quality;
 #[path = "support/reference.rs"]
 mod reference;
 #[path = "support/rooms.rs"]
@@ -71,9 +69,9 @@ use pragma_renderer::core::FrameInput;
 use pragma_renderer::core::{
     AlphaMode, AntiAliasing, AutoExposure, Criticality, DeviceRequirements, ImageData, ImageFormat,
     InitContext, LargeTransform, LinearRgba, MaterialDesc, MaterialLayers, MeshData, MeshLod,
-    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderResolution, RenderTarget,
-    RenderWarning, Renderer, RendererDescriptor, SceneCommands, Screenshot, SpatialFrame,
-    SurfaceDesc, SurfaceId, Tonemapping, ViewDesc, ViewIndex,
+    PrepareContext, QualityLevel, RenderError, RenderFeature, RenderGraphBuilder, RenderResolution,
+    RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands, Screenshot,
+    SpatialFrame, SurfaceDesc, SurfaceId, Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d2::{
     PixelFit, Scene2d, UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc,
@@ -101,7 +99,6 @@ use pragma_renderer::pragma_rhi::{
     TextureSampleType, TextureUsages, TextureViewDescriptor, TextureViewDimension,
     VertexBufferLayout, VertexState, VertexStepMode,
 };
-use quality::Quality;
 use reference::Place;
 
 type Res<T> = Result<T, Box<dyn Error>>;
@@ -2585,7 +2582,8 @@ fn steady_picture(
             break;
         }
         if start.elapsed().as_secs() > 60 {
-            return Err("the mode never came".into());
+            let states = renderer.frame_data::<QualityStates>();
+            return Err(format!("{mode:?} never came: {states:?}, {shadows:?}").into());
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
@@ -2603,15 +2601,16 @@ fn steady_picture(
     Ok(renderer.poll_screenshot().ok_or("no screenshot")??)
 }
 
-/// The four qualities of `examples/window`: the [`famous`] models with a teapot of chrome and a row of posts
+/// The four levels of quality: the [`famous`] models with a teapot of chrome and a row of posts
 /// that goes 180 m away, in the light of a low sun and of lamps.
 fn quality_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
     for (day, light) in [(true, "sun"), (false, "lamps")] {
-        for quality in Quality::ALL {
+        for quality in QualityLevel::ALL {
             let name = format!("quality_{light}_{}", quality.name());
             let named = |part: Option<&str>| part.is_some_and(|part| name.contains(part));
-            // What an atlas of 8192 texels needs is not in the least limits.
-            let fits = out.limits.is_none_or(|l| quality.within(&l) == quality);
+            // An atlas of 8192 texels is not in the least limits, and the level has a smaller one.
+            let most = out.limits.map_or(u32::MAX, |l| l.max_texture_dimension_2d);
+            let fits = quality < QualityLevel::Ultra || most >= 8192;
             if (out.only.is_some() && !named(out.only)) || named(out.skip) || !fits {
                 continue;
             }
@@ -2627,7 +2626,7 @@ fn quality_scene(
     adapter: &Adapter,
     pool: &ThreadPool,
     out: &Output<'_>,
-    quality: Quality,
+    quality: QualityLevel,
     day: bool,
 ) -> Res<((u32, u32), Vec<u8>)> {
     let executor = Executor::new(pool, AsyncConfig::default())?;
@@ -2646,8 +2645,8 @@ fn quality_scene(
         Box::new(Smooth::new()),
     ];
     let mut renderer = Renderer::new(adapter, &desc, features)?;
-    let mut settings = out.gpu.settings();
-    quality.apply(&mut settings, true);
+    let mut settings = renderer.quality_settings(quality);
+    out.gpu.put(&mut settings);
     renderer.apply_settings(settings)?;
     let surface = renderer.add_offscreen_surface(&SurfaceDesc {
         width: out.size.0,
@@ -2696,15 +2695,18 @@ fn quality_scene(
     let mut camera = Camera {
         exposure: Exposure::Auto(AutoExposure::default()),
         tonemapping: Tonemapping::AgX,
-        tier: Some(quality.tier()),
-        anti_aliasing: Some(quality.samples()),
-        resolution: Some(quality.resolution()),
         ..famous_camera(RenderTarget::Surface(surface))
     };
     let id = c.spawn_camera(camera);
     renderer.apply(commands)?;
-    let mode = QualityMode::new(quality.tier(), quality.samples());
-    let native = quality.resolution() == RenderResolution::Native;
+    // Without surroundings there is nothing that `High` would do better.
+    let tier = if day {
+        quality.into()
+    } else {
+        PbrTier::from(quality).min(PbrTier::Medium)
+    };
+    let mode = QualityMode::new(tier, quality.into());
+    let native = RenderResolution::from(quality) == RenderResolution::Native;
     let picture = steady_picture(&mut renderer, pool, surface, (mode, native), |c, _| {
         camera.cuts = 1;
         c.update_camera(id, camera);

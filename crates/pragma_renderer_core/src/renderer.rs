@@ -784,19 +784,9 @@ impl Renderer {
     /// ```
     #[must_use]
     pub fn quality_settings(&self, level: crate::QualityLevel) -> crate::RenderSettings {
-        use crate::{AntiAliasing, QualityLevel, RenderResolution};
         let mut settings = crate::RenderSettings::default();
-        let (resolution, smooth) = match level {
-            QualityLevel::Low => (RenderResolution::Scale(0.75), AntiAliasing::Off),
-            // Four samples take memory, and `Temporal` 5 ms on a GTX 650 at 1920 by 1080. All pixels would be
-            // twice the time of `Low` there.
-            QualityLevel::Medium => (RenderResolution::Scale(0.85), AntiAliasing::Off),
-            QualityLevel::High | QualityLevel::Ultra => {
-                (RenderResolution::Native, AntiAliasing::Temporal)
-            }
-        };
-        settings.set(resolution);
-        settings.set(smooth);
+        settings.set(crate::RenderResolution::from(level));
+        settings.set(crate::AntiAliasing::from(level));
         for slot in &self.features {
             slot.feature
                 .quality(level, self.device.limits(), &mut settings);

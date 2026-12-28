@@ -7,16 +7,16 @@ use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{
     AntiAliasing, AutoExposure, DynamicResolution, DynamicResolutionSettings, FrameInput,
-    FrameOutcome, FrameReport, ProfileSink, RenderError, RenderResolution, RenderSettings,
+    FrameOutcome, FrameReport, ProfileSink, QualityLevel as Quality, RenderError, RenderResolution,
     RenderTarget, Renderer, RendererDescriptor, Screenshot, SkipReason, SurfaceDesc, SurfaceId,
     TextureId, Tonemapping,
 };
 use pragma_renderer::d2::{PixelFit, Scene2d};
 use pragma_renderer::d3::{
-    AmbientOcclusion, Atmosphere, Camera, CameraId, DirectionalLight, Environment, Exposure,
-    Heavens, MilkyWay, NightSky, PbrTier, ProbeRefresh, QualityMode, QualityStates, Scene3d,
-    Scene3dCommands, SkyPlace, SkyTime, StarCatalogue, Surroundings, SurroundingsImage,
-    generated_milky_way,
+    AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Atmosphere, Camera,
+    CameraId, DirectionalLight, Environment, Exposure, Heavens, MilkyWay, NightSky, PbrSettings,
+    PbrTier, ProbeRefresh, QualityMode, QualityStates, Scene3d, Scene3dCommands, SkyPlace, SkyTime,
+    StarCatalogue, Surroundings, SurroundingsImage, generated_milky_way,
 };
 use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale};
 use pragma_renderer::pragma_math::{DVec3, Quat};
@@ -27,7 +27,6 @@ use pragma_renderer::pragma_rhi::{Adapter, RhiError, Surface};
 use crate::flat::{Flat, Textures};
 use crate::many::Many;
 use crate::memory::Memory;
-use crate::quality::{self, Quality};
 use crate::reference::{Place, Spawned};
 use crate::rooms::{self, Built, Rooms};
 use crate::surround;
@@ -127,8 +126,8 @@ impl Look {
     pub fn with_quality(self, quality: Quality) -> Self {
         Self {
             quality,
-            samples: quality.samples(),
-            resolution: quality.resolution(),
+            samples: quality.into(),
+            resolution: quality.into(),
             ..self
         }
     }
@@ -138,7 +137,7 @@ impl Look {
         if self.kind == Kind::Rooms && self.finer == Finer::High {
             PbrTier::High
         } else {
-            self.quality.tier()
+            self.quality.into()
         }
     }
 }
@@ -290,7 +289,7 @@ pub struct View {
     surface: SurfaceId,
     pool: ThreadPool,
     // Pipelines of other tiers and sample counts are made beside the frames.
-    _executor: Executor,
+    executor: Executor,
     waits: Arc<Waits>,
     report: FrameReport,
     input: FrameInput,
@@ -301,8 +300,8 @@ pub struct View {
     shadows: bool,
     /// What is around it.
     around: Around,
-    /// The [`Look::eye`] and [`Look::quality`] that are in the settings.
-    set: Option<(bool, Quality)>,
+    /// What of the [`Look`] is in the settings.
+    set: Option<Look>,
     /// The best quality that the device has not refused.
     best: Quality,
     /// Frames one after the other in which the device had no memory for something.
@@ -363,6 +362,8 @@ impl View {
             ],
         )?;
         let waits = Arc::new(Waits::default());
+        // Other settings come when all that they need is there.
+        renderer.set_executor(Some(executor.clone()));
         renderer.set_profile_sink(Some(waits.clone()));
         let surface = renderer.add_surface(surface, desc)?;
         let input = FrameInput::fixed(0, 1.0 / 60.0);
@@ -377,7 +378,7 @@ impl View {
             adapter,
             surface,
             pool,
-            _executor: executor,
+            executor,
             waits,
             input,
             look,
@@ -418,16 +419,7 @@ impl View {
     }
 
     /// Shows something else from the next frame on.
-    pub fn show(&mut self, mut look: Look) -> Result<(), Box<dyn Error>> {
-        let within = look.quality.within(self.renderer.device().limits());
-        if within != look.quality {
-            let (asked, had) = (look.quality.name(), within.name());
-            eprintln!(
-                "warning: this device has no textures as large as `{asked}` needs; `{had}` it is"
-            );
-            look = look.with_quality(within);
-            self.best = within;
-        }
+    pub fn show(&mut self, look: Look) -> Result<(), Box<dyn Error>> {
         let rooms = |look: Look| (look.finer, look.shadows);
         if look.kind != self.look.kind
             || (look.kind == Kind::Rooms && rooms(look) != rooms(self.look))
@@ -519,9 +511,12 @@ impl View {
         shadows.views > 0 && shadows.starved == 0
     }
 
-    /// Whether the last frame had the tier and samples that were asked for: their pipelines take a
+    /// Whether the last frame had the settings, tier and samples that were asked for: their pipelines take a
     /// moment the first time.
     pub fn settled(&self) -> bool {
+        if self.renderer.coming_settings().is_some() {
+            return false;
+        }
         if !self.look.kind.is_deep() {
             return true;
         }
@@ -563,7 +558,7 @@ impl View {
                 self.recover()?;
                 return Ok(Shown::Recovered);
             }
-            Err(err) if quality::is_memory(&err) && self.look.quality != Quality::Low => {
+            Err(err) if err.is_out_of_memory() && self.look.quality != Quality::Low => {
                 self.lower()?;
                 return Ok(Shown::Skipped(SkipReason::Occluded));
             }
@@ -573,7 +568,7 @@ impl View {
             eprintln!("warning: {warning:?}");
         }
         // While the maps of the quality before are still on their way out this passes by itself.
-        self.poor = if quality::is_too_much(&self.report.warnings) {
+        self.poor = if self.report.is_out_of_memory() {
             self.poor + 1
         } else {
             0
@@ -615,7 +610,10 @@ impl View {
         self.poor = 0;
         self.best = lower;
         self.show(self.look.with_quality(lower))?;
+        // At once: what is there now does not fit.
+        self.renderer.set_executor(None);
         self.settle()?;
+        self.renderer.set_executor(Some(self.executor.clone()));
         for name in self.report.quarantined.clone() {
             self.renderer.retry_feature(name)?;
         }
@@ -631,26 +629,40 @@ impl View {
 
     /// The quality that the key goes to: after the best one that the device has room for, the cheapest.
     pub fn next_quality(&self) -> Quality {
-        let next = self.look.quality.next();
-        if next > self.best { Quality::Low } else { next }
+        let next = self.look.quality.higher();
+        next.filter(|next| *next <= self.best)
+            .unwrap_or(Quality::Low)
     }
 
     /// Brings the settings of the renderer to what is to be seen.
     fn settle(&mut self) -> Result<(), RenderError> {
-        let (eye, quality) = (self.look.eye, self.look.quality);
-        let mut settings = RenderSettings::default();
-        settings.set(BloomSettings {
-            enabled: eye,
-            ..BloomSettings::default()
-        });
-        settings.set(LocalExposureSettings {
-            enabled: eye,
-            ..LocalExposureSettings::default()
-        });
-        quality.apply(&mut settings, self.around != Around::Nothing);
+        let look = self.look;
+        let mut settings = self.renderer.quality_settings(look.quality);
+        settings.change::<PbrSettings>(|pbr| pbr.tier = look.tier());
+        settings.set(look.samples);
+        settings.set(look.resolution);
+        settings.change::<BloomSettings>(|bloom| bloom.enabled = look.eye);
+        settings.change::<LocalExposureSettings>(|local| local.enabled = look.eye);
+        if look.around == Around::Nothing {
+            settings.change::<AmbientOcclusionSettings>(|occlusion| {
+                occlusion.quality = AmbientOcclusionQuality::Off;
+            });
+        }
         self.renderer.apply_settings(settings)?;
-        self.set = Some((eye, quality));
+        self.set = Some(look);
         Ok(())
+    }
+
+    /// Whether the settings are those of the look, as far as they know of it.
+    fn is_set(&self) -> bool {
+        let of = |look: Look| {
+            (
+                (look.eye, look.quality, look.tier()),
+                (look.samples, look.resolution),
+                look.around != Around::Nothing,
+            )
+        };
+        self.set.is_some_and(|set| of(set) == of(self.look))
     }
 
     /// The scene and its camera.
@@ -771,7 +783,7 @@ impl View {
                 ..scene.environment()
             });
         }
-        if changed || self.set != Some((self.look.eye, self.look.quality)) {
+        if !self.is_set() {
             self.settle()?;
         }
         let turn = Quat::from_rotation_y(self.swing.sin() * 0.25);
@@ -796,9 +808,6 @@ impl View {
                 },
                 exposure_compensation: self.look.brighter,
                 tonemapping: self.look.curve,
-                tier: Some(self.look.quality.tier()),
-                anti_aliasing: Some(self.look.samples),
-                resolution: Some(self.look.resolution),
                 ..camera
             },
         );
@@ -826,7 +835,7 @@ impl View {
             };
             self.rooms = Some(rooms::build(&mut commands, rooms)?);
         }
-        if self.set != Some((eye, self.look.quality)) {
+        if !self.is_set() {
             self.settle()?;
         }
         let far = 4.3 * (1.0 - f64::cos(self.time * 0.25));
@@ -843,9 +852,6 @@ impl View {
                 },
                 exposure_compensation: self.look.brighter,
                 tonemapping: self.look.curve,
-                tier: Some(self.look.tier()),
-                anti_aliasing: Some(self.look.samples),
-                resolution: Some(self.look.resolution),
                 ..Camera::new(target)
             },
         );
@@ -862,7 +868,7 @@ impl View {
             none => none.insert(Many::new(&mut commands, look.kind, look.shadows)?),
         };
         let camera = many.step(&mut commands, self.time, target)?;
-        if self.set != Some((look.eye, look.quality)) {
+        if !self.is_set() {
             self.settle()?;
         }
         commands.update_camera(
@@ -876,9 +882,6 @@ impl View {
                 },
                 exposure_compensation: look.brighter,
                 tonemapping: look.curve,
-                tier: Some(look.tier()),
-                anti_aliasing: Some(look.samples),
-                resolution: Some(look.resolution),
                 ..camera
             },
         );

@@ -43,6 +43,17 @@ pub enum AmbientOcclusionQuality {
     High,
 }
 
+/// None in [`Low`](QualityLevel::Low).
+impl From<QualityLevel> for AmbientOcclusionQuality {
+    fn from(level: QualityLevel) -> Self {
+        match level {
+            QualityLevel::Low => Self::Off,
+            QualityLevel::Medium => Self::Low,
+            QualityLevel::High | QualityLevel::Ultra => Self::High,
+        }
+    }
+}
+
 /// How [`AmbientOcclusion`] works, in the renderer's settings. Without these settings it is off.
 ///
 /// ```
@@ -251,11 +262,7 @@ impl RenderFeature for AmbientOcclusion {
 
     fn quality(&self, level: QualityLevel, _: &Limits, settings: &mut RenderSettings) {
         settings.set(AmbientOcclusionSettings {
-            quality: match level {
-                QualityLevel::Low => AmbientOcclusionQuality::Off,
-                QualityLevel::Medium => AmbientOcclusionQuality::Low,
-                QualityLevel::High | QualityLevel::Ultra => AmbientOcclusionQuality::High,
-            },
+            quality: level.into(),
             ..AmbientOcclusionSettings::default()
         });
     }

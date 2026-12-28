@@ -29,9 +29,6 @@ mod memory;
 #[path = "../../../crates/pragma_renderer/examples/support/models/mod.rs"]
 #[allow(missing_docs)]
 mod models;
-#[path = "../../../crates/pragma_renderer/examples/support/quality.rs"]
-#[allow(missing_docs)]
-mod quality;
 #[path = "../../../crates/pragma_renderer/examples/support/reference.rs"]
 #[allow(missing_docs, missing_debug_implementations)]
 mod reference;
@@ -52,11 +49,12 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pragma_renderer::core::{AntiAliasing, RenderResolution, Screenshot, SurfaceDesc, Tonemapping};
+use pragma_renderer::core::{
+    AntiAliasing, QualityLevel as Quality, RenderResolution, Screenshot, SurfaceDesc, Tonemapping,
+};
 use pragma_renderer::d2::PixelFit;
 use pragma_renderer::d3::StarCatalogue;
 use pragma_renderer::pragma_rhi::{Backends, Instance, InstanceDescriptor, PresentMode};
-use quality::Quality;
 use reference::Place;
 use script::{Script, Step};
 use view::{Around, DYNAMIC, Finer, Kind, Look, Shown, View};

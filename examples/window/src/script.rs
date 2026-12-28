@@ -3,10 +3,11 @@
 use std::error::Error;
 use std::time::{Duration, Instant};
 
-use pragma_renderer::core::{AntiAliasing, RenderResolution, Screenshot, SkipReason, Tonemapping};
+use pragma_renderer::core::{
+    AntiAliasing, QualityLevel as Quality, RenderResolution, Screenshot, SkipReason, Tonemapping,
+};
 use pragma_renderer::d2::PixelFit;
 
-use crate::quality::Quality;
 use crate::reference::Place;
 use crate::view::{Around, DYNAMIC, Finer, Kind, Look, Shown, Times, View};
 

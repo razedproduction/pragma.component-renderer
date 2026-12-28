@@ -44,16 +44,23 @@ pub enum PbrTier {
     High,
 }
 
+/// `High` is only for [`Ultra`](QualityLevel::Ultra), and `Low` for [`Low`](QualityLevel::Low).
+impl From<QualityLevel> for PbrTier {
+    fn from(level: QualityLevel) -> Self {
+        match level {
+            QualityLevel::Low => Self::Low,
+            QualityLevel::Medium | QualityLevel::High => Self::Medium,
+            QualityLevel::Ultra => Self::High,
+        }
+    }
+}
+
 /// What a level is for the scene (DECISIONS.md #207). What costs memory or fragments differs; triangles hardly
 /// cost anything on the weakest GPU that this was measured on, so levels of detail are the same in all.
 pub(crate) fn set_level(level: QualityLevel, limits: &Limits, settings: &mut RenderSettings) {
     use QualityLevel::{High, Low, Medium, Ultra};
     settings.set(PbrSettings {
-        tier: match level {
-            Low => PbrTier::Low,
-            Medium | High => PbrTier::Medium,
-            Ultra => PbrTier::High,
-        },
+        tier: level.into(),
         ..PbrSettings::default()
     });
     // The best of those from `level` down for whose map the device has textures.

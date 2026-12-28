@@ -41,6 +41,12 @@ impl Choice {
     /// The settings of a renderer.
     pub fn settings(&self) -> RenderSettings {
         let mut settings = RenderSettings::default();
+        self.put(&mut settings);
+        settings
+    }
+
+    /// Adds them to `settings`.
+    pub fn put(&self, settings: &mut RenderSettings) {
         let mut culling = CullSettings::default();
         culling.enabled = self.culling;
         if self.every_size {
@@ -52,7 +58,6 @@ impl Choice {
             forced: (!self.lod).then_some(0),
             ..LodSettings::default()
         });
-        settings
     }
 
     /// Takes `flag`, with its value if it has one, when it is one of those above.
