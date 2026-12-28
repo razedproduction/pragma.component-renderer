@@ -11,15 +11,16 @@ use pragma_renderer_core::clusters::SceneLights;
 use pragma_renderer_core::pragma_rhi::pragma_core::tasks::Executor;
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
-    BufferBinding, BufferDescriptor, BufferUsages, Device, DeviceFeatures, RenderPass, RhiError,
+    BufferBinding, BufferDescriptor, BufferUsages, Device, DeviceFeatures, Limits, RenderPass,
+    RhiError,
 };
 use pragma_renderer_core::{
     AntiAliasing, BuildStage, ByteWriter, ColorLoad, Criticality, DepthLoad, DrawState,
     ExtractContext, GpuMesh, GraphBindGroup, GraphBinding, GraphTexture, IdTable, InitContext,
-    LinearRgba, MaterialId, MeshId, ObjectId, PassContext, PrepareContext, RasterPass, RenderError,
-    RenderFeature, RenderGraphBuilder, RenderResolution, RenderSettings, RingUse,
-    SCENE_NORMALS_FORMAT, SceneColor, SceneDepth, SceneMotion, SceneNormals, SceneObjectIds,
-    TextureDesc, ViewDesc, ViewIndex,
+    LinearRgba, MaterialId, MeshId, ObjectId, PassContext, PrepareContext, QualityLevel,
+    RasterPass, RenderError, RenderFeature, RenderGraphBuilder, RenderResolution, RenderSettings,
+    RingUse, SCENE_NORMALS_FORMAT, SceneColor, SceneDepth, SceneMotion, SceneNormals,
+    SceneObjectIds, TextureDesc, ViewDesc, ViewIndex,
 };
 
 use crate::QualityMode;
@@ -2871,7 +2872,7 @@ impl RenderFeature for Scene3d {
         self.types.init(cx, &pipelines);
         self.maps.init(cx, &pipelines)?;
         self.modes.reset();
-        self.extras.reset();
+        self.extras.init(cx, &pipelines, self.inputs.is_some())?;
         self.shadows.init(cx, &pipelines)?;
         let module = pipelines.no_module();
         self.surroundings.init(cx, &pipelines.scene, module)?;
@@ -2923,6 +2924,10 @@ impl RenderFeature for Scene3d {
             }
             _ => Ok(()),
         }
+    }
+
+    fn quality(&self, level: QualityLevel, limits: &Limits, settings: &mut RenderSettings) {
+        crate::quality::set_level(level, limits, settings);
     }
 
     fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {

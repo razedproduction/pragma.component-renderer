@@ -1,14 +1,17 @@
 //! Pipelines that most scenes never need (DECISIONS.md #169, #170): for materials whose alpha counts, for
 //! transparent ones, and for shadows. They are made when something is drawn with them, so that a program
-//! without does not wait for them at the start.
+//! without does not wait for them at the start. Those that a frame cannot do without are registered there, for a
+//! program that makes them ahead (#208).
 
 use pragma_renderer_core::pragma_rhi::RenderPipeline;
-use pragma_renderer_core::{PipelineKey, PrepareContext, RenderError};
+use pragma_renderer_core::{InitContext, PipelineKey, PrepareContext, RenderError};
 
+use crate::impostors::enough_targets;
 use crate::material_type::MaterialType;
 use crate::material_types::{MaterialTypes, TypeSource};
 use crate::pipelines::{IMPOSTOR_ROOT, LAYOUTS, Pipelines, defs_of, medium_variant};
 use crate::quality::{MODES, Mode};
+use crate::registry::{Registry, optional};
 use crate::scene::DebugView;
 
 /// Where the light of a lit pipeline comes from.
@@ -372,6 +375,16 @@ pub(crate) const fn source(kind: u32, maps: bool) -> Source {
     }
 }
 
+/// The materials of the renderer, and what draws the pictures of far meshes.
+const fn built_in(source: Source) -> Option<MaterialType> {
+    Some(match source {
+        BUILT_IN => MaterialType::new(&crate::SHADERS, "pragma::lit"),
+        WITH_MAPS => MaterialType::new(&crate::SHADERS, "pragma::lit_maps").with_maps(),
+        PICTURES => MaterialType::new(&crate::SHADERS, IMPOSTOR_ROOT).with_maps(),
+        _ => return None,
+    })
+}
+
 /// Places for each source.
 const PLACES: usize = MODES.saturating_mul(LAYOUTS.len());
 
@@ -513,6 +526,83 @@ impl Extras {
         *self = Self::default();
     }
 
+    /// At the start: registers what frames wait for in a scene with the built-in material and one sample: things
+    /// with holes or that one sees through, shadows, and the light of surroundings.
+    pub(crate) fn init(
+        &mut self,
+        cx: &mut InitContext<'_>,
+        pipelines: &Pipelines,
+        inputs: bool,
+    ) -> Result<(), RenderError> {
+        self.reset();
+        let mode = Mode::DEFAULT;
+        let meshes = [BUILT_IN, WITH_MAPS]
+            .into_iter()
+            .flat_map(|of| LAYOUTS.map(|layout| (of, layout)));
+        let pictures = enough_targets(cx.device()).is_ok();
+        let pictures = pictures.then_some((PICTURES, IMPOSTOR_LAYOUT));
+        for (from, layout) in meshes.chain(pictures) {
+            let Some(kind) = built_in(from) else {
+                continue;
+            };
+            let at = self.reserve(place(from, mode, layout_at(layout)))?;
+            for extra in Extra::all() {
+                let wanted = match extra {
+                    Extra::Masked {
+                        lighting: Lighting::Inputs,
+                        ..
+                    }
+                    | Extra::Normals { .. } => inputs,
+                    // The finer ones an object does without until they are there; the others are for looking
+                    // into a scene.
+                    Extra::Fine { .. } | Extra::ShadowLight | Extra::Value(_) => false,
+                    // One without light has no shadows on it.
+                    Extra::Blended { shadows, unlit } => !(shadows && unlit),
+                    _ => true,
+                };
+                // A picture is drawn as something with holes.
+                let holes = matches!(
+                    extra,
+                    Extra::Masked { .. }
+                        | Extra::MaskedDepth
+                        | Extra::Normals {
+                            cut: NormalsCut::Mask
+                        }
+                );
+                if !wanted || from == PICTURES && !holes {
+                    continue;
+                }
+                let of = ExtraOf {
+                    mode,
+                    layout,
+                    extra,
+                };
+                let sides = (kind.two_sided, kind.maps);
+                let made = pipelines.extra(of, kind.root, sides, &mut |root, defs, desc| {
+                    cx.register_pipeline(root, defs, desc)
+                });
+                let slot = self.known.get_mut(at);
+                let slot = slot.and_then(|known| known.slots.get_mut(extra.at()));
+                if let (Some(slot), Some(key)) = (slot, optional(made)?) {
+                    *slot = Slot::Registered(key, false);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes room for the place `at`, and says it again.
+    fn reserve(&mut self, at: usize) -> Result<usize, RenderError> {
+        if self.known.len() <= at {
+            let end = at.saturating_add(1).next_multiple_of(PLACES);
+            self.known
+                .try_reserve(end.saturating_sub(self.known.len()))
+                .map_err(|_| RenderError::out_of_memory(end))?;
+            self.known.resize(end, Known::default());
+        }
+        Ok(at)
+    }
+
     /// Whether a view that wants `mode` should stay as it is for now.
     pub(crate) fn waits_for(&self, mode: Mode) -> bool {
         self.waiting.get(mode.index()).copied().unwrap_or(false)
@@ -536,14 +626,7 @@ impl Extras {
         of: ExtraOf,
         when: When,
     ) -> Result<(), RenderError> {
-        let at = place(source(kind, maps), of.mode, layout_at(of.layout));
-        if self.known.len() <= at {
-            let end = at.saturating_add(1).next_multiple_of(PLACES);
-            self.known
-                .try_reserve(end.saturating_sub(self.known.len()))
-                .map_err(|_| RenderError::out_of_memory(end))?;
-            self.known.resize(end, Known::default());
-        }
+        let at = self.reserve(place(source(kind, maps), of.mode, layout_at(of.layout)))?;
         self.asked
             .try_reserve(1)
             .map_err(|_| RenderError::out_of_memory(1))?;
@@ -635,15 +718,9 @@ impl Extras {
             let mut later = std::mem::take(&mut known.later);
             let mut shadowed = std::mem::take(&mut known.shadowed);
             let mut bare = std::mem::take(&mut known.bare);
-            let of = match source {
-                BUILT_IN => TypeSource::Package(MaterialType::new(&crate::SHADERS, "pragma::lit")),
-                WITH_MAPS => TypeSource::Package(
-                    MaterialType::new(&crate::SHADERS, "pragma::lit_maps").with_maps(),
-                ),
-                PICTURES => TypeSource::Package(
-                    MaterialType::new(&crate::SHADERS, IMPOSTOR_ROOT).with_maps(),
-                ),
-                _ => types.source(source),
+            let of = match built_in(source) {
+                Some(kind) => TypeSource::Package(kind),
+                None => types.source(source),
             };
             let mut row = Row {
                 maps: match &of {

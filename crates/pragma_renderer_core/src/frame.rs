@@ -354,6 +354,18 @@ pub enum SettingsState {
 }
 
 impl FrameReport {
+    /// Whether something is not drawn because the device or the program has no memory for it: then a lower
+    /// [`QualityLevel`](crate::QualityLevel) helps. What only takes longer without its cache does not count.
+    #[must_use]
+    pub fn is_out_of_memory(&self) -> bool {
+        self.warnings.iter().any(|warning| match warning {
+            RenderWarning::ContentSkipped { kind, .. } if kind.ends_with("cache") => false,
+            RenderWarning::ContentSkipped { error, .. }
+            | RenderWarning::FeatureQuarantined { error, .. } => error.is_out_of_memory(),
+            _ => false,
+        })
+    }
+
     pub(crate) fn new(frame: u64) -> Self {
         Self {
             frame,

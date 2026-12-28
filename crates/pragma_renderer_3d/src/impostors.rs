@@ -159,7 +159,7 @@ impl ImpostorSettings {
 }
 
 /// Whether the device draws into all textures of the pictures at once. The least that the renderer runs on does not.
-fn enough_targets(device: &Device) -> Result<(), RenderError> {
+pub(crate) fn enough_targets(device: &Device) -> Result<(), RenderError> {
     let (needs, most) = (FORMATS.len(), device.limits().max_color_attachments);
     if (most as usize) < needs {
         let limit = "max_color_attachments";

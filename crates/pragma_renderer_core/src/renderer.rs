@@ -788,8 +788,9 @@ impl Renderer {
         let mut settings = crate::RenderSettings::default();
         let (resolution, smooth) = match level {
             QualityLevel::Low => (RenderResolution::Scale(0.75), AntiAliasing::Off),
-            // Four samples take memory, and `Temporal` 5 ms on a GTX 650 at 1920 by 1080.
-            QualityLevel::Medium => (RenderResolution::Native, AntiAliasing::Off),
+            // Four samples take memory, and `Temporal` 5 ms on a GTX 650 at 1920 by 1080. All pixels would be
+            // twice the time of `Low` there.
+            QualityLevel::Medium => (RenderResolution::Scale(0.85), AntiAliasing::Off),
             QualityLevel::High | QualityLevel::Ultra => {
                 (RenderResolution::Native, AntiAliasing::Temporal)
             }

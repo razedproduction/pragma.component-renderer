@@ -1,21 +1,20 @@
-//! The four qualities of the examples: going from one to another while running, and devices that have no room
+//! The four levels of quality (DECISIONS.md #34, #207): going from one to another while running, and devices that have no room
 //! for one.
 #![cfg(feature = "3d")]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 #[path = "../../pragma_renderer_core/tests/support/gpu.rs"]
 mod gpu;
-#[path = "../examples/support/quality.rs"]
-mod quality;
 
 use pragma_renderer::core::{
     AntiAliasing, FrameInput, FrameReport, LargeTransform, LinearRgba, MaterialDesc, MeshData,
-    RenderFeature, RenderSettings, RenderTarget, Renderer, RendererDescriptor, SurfaceDesc,
-    SurfaceId,
+    QualityLevel as Quality, RenderFeature, RenderSettings, RenderTarget, Renderer,
+    RendererDescriptor, SurfaceDesc, SurfaceId,
 };
 use pragma_renderer::d3::{
     Background, Camera, CameraId, DirectionalLight, Environment, Exposure, Light, MeshInstance,
-    QualityStates, Scene3d, Scene3dCommands, Surroundings,
+    PbrSettings, QualityStates, Scene3d, Scene3dCommands, ShadowSettings, Surroundings,
+    SurroundingsSettings,
 };
 use pragma_renderer::post::{Develop, Smooth, Upscale};
 use pragma_renderer::pragma_math::{DVec3, Quat, Vec3};
@@ -24,7 +23,6 @@ use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{
     self as rhi, Adapter, Instance, InstanceDescriptor, Limits, NullConfig,
 };
-use quality::{Quality, is_too_much};
 
 const SIZE: u32 = 96;
 
@@ -108,15 +106,8 @@ impl Stage {
     /// What the window does for its key.
     fn set(&mut self, quality: Quality) {
         self.quality = quality;
-        let mut settings = RenderSettings::default();
-        quality.apply(&mut settings, true);
+        let settings = self.renderer.quality_settings(quality);
         self.renderer.apply_settings(settings).unwrap();
-        self.camera.1.tier = Some(quality.tier());
-        self.camera.1.anti_aliasing = Some(quality.samples());
-        self.camera.1.resolution = Some(quality.resolution());
-        let mut c = self.renderer.commands();
-        c.update_camera(self.camera.0, self.camera.1);
-        self.renderer.apply(c).unwrap();
     }
 
     fn frame(&mut self) -> FrameReport {
@@ -130,10 +121,11 @@ impl Stage {
     fn arrived(&self) -> bool {
         let states = self.renderer.frame_data::<QualityStates>();
         let drawn = states.and_then(|states| states.drawn(self.camera.0));
-        let full = self.quality != Quality::Low;
+        let full = self.quality >= Quality::High;
+        let settings = self.renderer.quality_settings(self.quality);
         drawn.is_some_and(|drawn| {
-            drawn.mode.tier == self.quality.tier()
-                && drawn.mode.anti_aliasing == self.quality.samples()
+            Some(&drawn.mode.anti_aliasing) == settings.get()
+                && Some(drawn.mode.tier) == settings.get::<PbrSettings>().map(|pbr| pbr.tier)
                 && (drawn.scene_size == (SIZE, SIZE)) == full
         })
     }
@@ -180,8 +172,8 @@ fn nothing_stays_of_the_quality_before() {
             let most = differences.clone().max().unwrap();
             let mean = differences.map(f64::from).sum::<f64>() / picture.len() as f64;
             // Frames that are gathered over time are not the same ones.
-            let (most_allowed, mean_allowed) = match quality.samples() {
-                AntiAliasing::Temporal => (24, 0.3),
+            let (most_allowed, mean_allowed) = match stage.renderer.settings().get() {
+                Some(AntiAliasing::Temporal) => (24, 0.3),
                 _ => (1, 0.05),
             };
             assert!(
@@ -192,20 +184,22 @@ fn nothing_stays_of_the_quality_before() {
     }
 }
 
-/// A device without textures of the size gets the next lower quality.
+/// A device without textures of the size gets the shadows of a lower level, and all else.
 #[test]
 fn small_devices() {
-    let with = |size| {
+    let with = |level, size| {
         let mut limits = Limits::default();
         limits.max_texture_dimension_2d = size;
-        limits
+        let mut settings = RenderSettings::default();
+        Scene3d::new().quality(level, &limits, &mut settings);
+        let shadows = *settings.get::<ShadowSettings>().unwrap();
+        assert_eq!(settings.get::<SurroundingsSettings>().unwrap().size, 512);
+        (shadows.atlas_size, shadows.cascade_size, shadows.cascades)
     };
-    assert_eq!(Quality::Ultra.within(&with(16384)), Quality::Ultra);
-    assert_eq!(Quality::Ultra.within(&with(8192)), Quality::Ultra);
-    assert_eq!(Quality::Ultra.within(&with(4096)), Quality::High);
-    assert_eq!(Quality::Medium.within(&with(4096)), Quality::Medium);
-    assert_eq!(Quality::Ultra.within(&with(2048)), Quality::Low);
-    assert_eq!(Quality::Low.within(&with(1024)), Quality::Low);
+    assert_eq!(with(Quality::Ultra, 16384), (8192, 2048, 4));
+    assert_eq!(with(Quality::Ultra, 8192), (8192, 2048, 4));
+    assert_eq!(with(Quality::Ultra, 4096), (4096, 2048, 3));
+    assert_eq!(with(Quality::Ultra, 2048), (2048, 1024, 2));
 }
 
 /// Without the memory for the best the frames go on, their warnings say so, and the one below works.
@@ -223,9 +217,9 @@ fn too_little_memory() {
     let some = |stage: &mut Stage| {
         let mut poor = 0;
         for _ in 0..30 {
-            poor += u32::from(is_too_much(&stage.frame().warnings));
+            poor += u32::from(stage.frame().is_out_of_memory());
         }
-        (poor, is_too_much(&stage.frame().warnings))
+        (poor, stage.frame().is_out_of_memory())
     };
     assert_eq!(some(&mut stage), (0, false));
     stage.set(Quality::Ultra);

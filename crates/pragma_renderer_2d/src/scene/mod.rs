@@ -3,13 +3,13 @@
 use pragma_math::{DQuat, DVec2, DVec3, Quat, Vec3};
 use pragma_renderer_core::clusters::SceneLights;
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{Grain, ThreadPool};
-use pragma_renderer_core::pragma_rhi::{BindGroup, Buffer, RenderPass, RenderPipeline};
+use pragma_renderer_core::pragma_rhi::{BindGroup, Buffer, Limits, RenderPass, RenderPipeline};
 use pragma_renderer_core::{
     ByteWriter, ColorLoad, Criticality, DrawState, ExtractContext, GraphBinding, GraphTexture,
     IdTable, InitContext, LinearRgba, OBJECT_ID_FORMAT, ObjectId, Output, PassContext,
-    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RingUse,
-    SCENE_COLOR_FORMAT, SceneColor, SceneCommands, SceneDepth, SceneObjectIds, SpatialFrameId,
-    TextureDesc, ViewDesc, ViewIndex, pragma_rhi::TextureFormat,
+    PrepareContext, QualityLevel, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings,
+    RingUse, SCENE_COLOR_FORMAT, SceneColor, SceneCommands, SceneDepth, SceneObjectIds,
+    SpatialFrameId, TextureDesc, ViewDesc, ViewIndex, pragma_rhi::TextureFormat,
 };
 
 use crate::camera::Picture;
@@ -908,6 +908,22 @@ impl RenderFeature for Scene2d {
     fn validate_settings(&self, settings: &RenderSettings) -> Result<(), RenderError> {
         Light2dSettings::of(settings).validate()?;
         Shadow2dSettings::of(settings).validate()
+    }
+
+    fn quality(&self, level: QualityLevel, _: &Limits, settings: &mut RenderSettings) {
+        let medium = Shadow2dSettings::default();
+        let (max_lights, field_size, steps) = match level {
+            QualityLevel::Low => (4, 512, 16),
+            QualityLevel::Medium => (medium.max_lights, medium.field_size, medium.steps),
+            QualityLevel::High => (16, 1024, 32),
+            QualityLevel::Ultra => (32, 2048, 48),
+        };
+        settings.set(Shadow2dSettings {
+            max_lights,
+            field_size,
+            steps,
+            ..medium
+        });
     }
 
     fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {

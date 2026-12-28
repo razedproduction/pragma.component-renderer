@@ -253,7 +253,7 @@ impl RenderFeature for AmbientOcclusion {
         settings.set(AmbientOcclusionSettings {
             quality: match level {
                 QualityLevel::Low => AmbientOcclusionQuality::Off,
-                QualityLevel::Medium => AmbientOcclusionQuality::Medium,
+                QualityLevel::Medium => AmbientOcclusionQuality::Low,
                 QualityLevel::High | QualityLevel::Ultra => AmbientOcclusionQuality::High,
             },
             ..AmbientOcclusionSettings::default()

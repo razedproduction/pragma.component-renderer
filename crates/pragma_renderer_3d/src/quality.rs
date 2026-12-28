@@ -2,14 +2,21 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use pragma_renderer_core::pragma_rhi::RenderPipeline;
 use pragma_renderer_core::pragma_rhi::pragma_core::tasks::Executor;
-use pragma_renderer_core::{AntiAliasing, PrepareContext, RenderError, RuntimePipeline};
+use pragma_renderer_core::pragma_rhi::{Limits, RenderPipeline};
+use pragma_renderer_core::{
+    AntiAliasing, PrepareContext, QualityLevel, RenderError, RenderSettings, RuntimePipeline,
+};
 
+use crate::impostors::ImpostorSettings;
 use crate::material_type::{MaterialProgram, MaterialType};
 use crate::material_types::{MaterialTypes, Needs, Passes, Used, Version, Work, basic_only};
+use crate::patterns::PatternSettings;
 use crate::pipelines::{DEPTH_BIT, Pipelines, TypePipelines, pass_bit};
+use crate::probes::ProbeSettings;
 use crate::scene::CameraId;
+use crate::shadows::ShadowSettings;
+use crate::surroundings::SurroundingsSettings;
 
 /// How well surfaces are shaded, and what that costs (DECISIONS.md #128): for a camera with
 /// [`Camera::tier`](crate::Camera::tier), or for all of them with [`PbrSettings`].
@@ -35,6 +42,104 @@ pub enum PbrTier {
     /// that is made when the object is seen first, one in a frame, so that no frame waits.
     /// [`PbrSettings::prepare`] prepares only the pipelines of `Medium` for it.
     High,
+}
+
+/// What a level is for the scene (DECISIONS.md #207). What costs memory or fragments differs; triangles hardly
+/// cost anything on the weakest GPU that this was measured on, so levels of detail are the same in all.
+pub(crate) fn set_level(level: QualityLevel, limits: &Limits, settings: &mut RenderSettings) {
+    use QualityLevel::{High, Low, Medium, Ultra};
+    settings.set(PbrSettings {
+        tier: match level {
+            Low => PbrTier::Low,
+            Medium | High => PbrTier::Medium,
+            Ultra => PbrTier::High,
+        },
+        ..PbrSettings::default()
+    });
+    // The best of those from `level` down for whose map the device has textures.
+    let mut of = level;
+    let mut shadows = shadows_of(of);
+    while shadows.atlas_size > limits.max_texture_dimension_2d {
+        match of.lower() {
+            Some(lower) => of = lower,
+            None => break,
+        }
+        shadows = shadows_of(of);
+    }
+    settings.set(shadows);
+    let (size, samples) = match level {
+        // The tier takes two colors of them.
+        Low => (32, 32),
+        Medium => (128, 64),
+        High => (256, 64),
+        Ultra => (512, 128),
+    };
+    settings.set(SurroundingsSettings {
+        size,
+        samples,
+        ..SurroundingsSettings::default()
+    });
+    // How many there are at once is of the scene, and the same in all.
+    let (size, samples) = match level {
+        Low => (64, 32),
+        Medium | High => (128, 64),
+        Ultra => (256, 64),
+    };
+    settings.set(ProbeSettings {
+        size,
+        samples,
+        ..ProbeSettings::default()
+    });
+    settings.set(PatternSettings {
+        size: match level {
+            Low => 128,
+            Medium | High => 256,
+            Ultra => 512,
+        },
+        ..PatternSettings::default()
+    });
+    settings.set(ImpostorSettings {
+        memory: match level {
+            Low => 16 << 20,
+            Medium | High => 64 << 20,
+            Ultra => 128 << 20,
+        },
+        ..ImpostorSettings::default()
+    });
+}
+
+fn shadows_of(level: QualityLevel) -> ShadowSettings {
+    let medium = ShadowSettings::default();
+    match level {
+        // 16 MB for each map.
+        QualityLevel::Low => ShadowSettings {
+            atlas_size: 2048,
+            cascades: 2,
+            cascade_size: 1024,
+            sun_distance: 50.0,
+            lamp_size: 512,
+            max_views_per_frame: 8,
+            ..medium
+        },
+        // 64 MB.
+        QualityLevel::Medium => medium,
+        // As much: three cascades of 2048 leave a fourth of the map to the lamps.
+        QualityLevel::High => ShadowSettings {
+            cascades: 3,
+            cascade_size: 2048,
+            ..medium
+        },
+        // 256 MB.
+        QualityLevel::Ultra => ShadowSettings {
+            atlas_size: 8192,
+            cascades: 4,
+            cascade_size: 2048,
+            sun_distance: 200.0,
+            lamp_size: 2048,
+            max_views_per_frame: 32,
+            ..medium
+        },
+    }
 }
 
 /// A tier with a number of samples: what the pipelines of a view depend on.
