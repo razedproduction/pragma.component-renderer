@@ -126,7 +126,7 @@ struct MotionOut
 [shader("fragment")]
 MotionOut fs(Placed i)
 {
-    ImpostorHit hit = impostor_hit(i.ray);
+    ImpostorHit hit = impostor_hit(i.ray, i.clip.xy);
     if (hit.coverage < 0.5 || faded_out(i.detail, i.clip.xy))
     {
         discard;

@@ -309,6 +309,7 @@ pub fn start(setup: &Setup) -> Res<()> {
             }
             renderer.apply(commands)?;
             let report = renderer.render(&pool, &FrameInput::fixed(0, 1.0 / 60.0))?;
+            crate::budget::check(&report)?;
             renderer.wait_idle()?;
             if run > 0 {
                 times.push((

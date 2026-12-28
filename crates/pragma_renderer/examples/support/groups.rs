@@ -6,7 +6,7 @@ use std::error::Error;
 use std::time::Instant;
 
 use crate::Setup;
-use crate::budget::Budget;
+use crate::budget::{self, Budget};
 use crate::field::{self, Field, Made};
 use pragma_renderer::core::{FrameInput, RenderTarget};
 use pragma_renderer::d3::{Background, Camera, Light, Scene3dCommands};
@@ -62,7 +62,7 @@ pub fn measure_far(setup: &Setup) -> Result<(), Box<dyn Error>> {
 }
 
 fn scene(setup: &Setup, (name, count, made, moving): One, far: Far) -> Result<(), Box<dyn Error>> {
-    let (mut budget, mut renderer) = setup.start(name)?;
+    let (mut measured, mut renderer) = setup.start(name)?;
     let surface = renderer.add_offscreen_surface(&setup.surface())?;
     let mut commands = renderer.commands();
     let mut field = Field::plant(&mut commands, count, made, false, far != Far::Meshes)?;
@@ -84,7 +84,7 @@ fn scene(setup: &Setup, (name, count, made, moving): One, far: Far) -> Result<()
     let mut input = FrameInput::fixed(0, 1.0 / 60.0);
     let start = Instant::now();
     renderer.apply(commands)?;
-    renderer.render(&pool, &input)?;
+    budget::check(&renderer.render(&pool, &input)?)?;
     println!(
         "{name:12} the first frame took {:.1} ms",
         start.elapsed().as_secs_f64() * 1e3
@@ -94,6 +94,7 @@ fn scene(setup: &Setup, (name, count, made, moving): One, far: Far) -> Result<()
     while far != Far::Meshes && still < 24 {
         input = input.next(1.0 / 60.0);
         let report = renderer.render(&pool, &input)?;
+        budget::check(&report)?;
         still += u32::from(report.counters.impostors.waiting == 0);
     }
     let mut taken = (0u32, 0);
@@ -108,7 +109,7 @@ fn scene(setup: &Setup, (name, count, made, moving): One, far: Far) -> Result<()
             field.polish(&mut commands, 0.4 + (frame % 5) as f32 * 0.02);
         }
         renderer.apply(commands)?;
-        let report = budget.render(&mut renderer, &pool, &input)?;
+        let report = measured.render(&mut renderer, &pool, &input)?;
         let of = report.counters.impostors;
         taken = (taken.0 + of.pictures, taken.1 + u32::from(of.pictures > 0));
         // The ring may grow in the first frames.
@@ -126,6 +127,6 @@ fn scene(setup: &Setup, (name, count, made, moving): One, far: Far) -> Result<()
         );
     }
     renderer.wait_idle()?;
-    budget.print();
+    measured.print();
     setup.save(name, &mut renderer, surface)
 }

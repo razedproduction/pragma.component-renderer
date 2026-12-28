@@ -1027,7 +1027,7 @@ impl Scene3d {
         let refused = self.morphs.plan(
             cx,
             &mut frame.batches,
-            motion.watches(),
+            (visible, motion.watches()),
             |cx, id| {
                 let entry = instances.get(id)?;
                 let (key, batch) = entry.batch?;

@@ -70,7 +70,7 @@ fn round(setup: &Setup, name: &'static str, rooms: Rooms) -> Res<()> {
     if rooms.probes == Some(ProbeRefresh::Once) {
         // What is measured are probes that are there.
         for _ in 0..400 {
-            let _ = renderer.render(&pool, &input)?;
+            crate::budget::check(&renderer.render(&pool, &input)?)?;
             input = input.next(1.0 / 60.0);
         }
     }

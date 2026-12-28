@@ -69,14 +69,16 @@ void morph(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     float3 turn = float3(0.0);
     float3 twist = float3(0.0);
     uint entries = table + work[job + 1u] + 1u;
-    uint end = morphs[table + vertex + 1u];
-    for (uint i = morphs[table + vertex]; i < end; i++)
+    // Without weights nothing has to be looked for.
+    uint first = targets == 0u ? 0u : morphs[table + vertex];
+    uint end = targets == 0u ? 0u : morphs[table + vertex + 1u];
+    for (uint i = first; i < end; i++)
     {
         uint at = entries + size * i;
         uint number = morphs[at + 3u];
-        if (number < targets)
+        float weight = number < targets ? asfloat(work[job + HEADER + number]) : 0.0;
+        if (weight != 0.0)
         {
-            float weight = asfloat(work[job + HEADER + number]);
             by += weight * asfloat(uint3(morphs[at], morphs[at + 1u], morphs[at + 2u]));
             turn += weight * asfloat(uint3(morphs[at + 4u], morphs[at + 5u], morphs[at + 6u]));
             if (size > 7u)

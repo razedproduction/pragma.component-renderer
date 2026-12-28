@@ -20,7 +20,7 @@ use pragma_renderer_core::{
 
 use crate::data::SceneLayouts;
 use crate::extras::{Extra, ExtraOf, Form, Lighting, NormalsCut};
-use crate::impostors::FORMATS;
+use crate::impostors::{FORMATS, textures};
 use crate::material::{MATERIAL_SIZE, MaterialLayouts, TEXTURE_BINDINGS};
 use crate::material_type::MaterialType;
 use crate::motion::{COVER, IdCut, Late};
@@ -957,8 +957,13 @@ fn material_layout_entries(maps: bool) -> Vec<BindGroupLayoutEntry> {
         multisampled: false,
     };
     let textures = if maps { TEXTURE_BINDINGS.len() } else { 1 };
+    let mut data = entry(0, buffer);
+    if maps {
+        // What an impostor knows of its pictures, which are in the places of maps: once for a corner of its quad.
+        data.visibility |= ShaderStages::VERTEX;
+    }
     [
-        entry(0, buffer),
+        data,
         entry(2, BindingType::Sampler(SamplerBindingType::Filtering)),
     ]
     .into_iter()
@@ -1577,12 +1582,13 @@ impl Pipelines {
     /// with maps or without.
     pub(crate) fn impostor_capture<T>(
         &self,
-        (compact, maps): (bool, bool),
+        (compact, maps, light): (bool, bool, bool),
         layout: PipelineLayout,
         make: &mut Make<'_, T>,
     ) -> Result<T, RenderError> {
         let module = self.no_module;
         let targets = FORMATS.map(|format| Some(target(format)));
+        let targets = targets.get(..textures(light)).unwrap_or(&targets);
         with_vertices(false, compact, |name, buffers| {
             let mut attributes = attributes_of(buffers);
             if maps {
@@ -1605,7 +1611,7 @@ impl Pipelines {
                     fragment: Some(FragmentState {
                         module,
                         entry_point: Some("fs"),
-                        targets: &targets,
+                        targets,
                     }),
                 },
             )
@@ -1615,10 +1621,12 @@ impl Pipelines {
     /// Makes the pipeline for the smaller levels of those pictures.
     pub(crate) fn impostor_levels<T>(
         &self,
+        light: bool,
         layout: PipelineLayout,
         make: &mut Make<'_, T>,
     ) -> Result<T, RenderError> {
         let module = self.no_module;
+        let targets = FORMATS.map(|format| Some(target(format)));
         make(
             "pragma::impostor_levels",
             NONE,
@@ -1636,7 +1644,7 @@ impl Pipelines {
                 fragment: Some(FragmentState {
                     module,
                     entry_point: Some("fs"),
-                    targets: &FORMATS.map(|format| Some(target(format))),
+                    targets: targets.get(..textures(light)).unwrap_or(&targets),
                 }),
             },
         )

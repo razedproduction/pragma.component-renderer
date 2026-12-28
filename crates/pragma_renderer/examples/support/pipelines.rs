@@ -178,7 +178,7 @@ pub fn measure(adapter: &Adapter) -> Result<(), Box<dyn Error>> {
                 return Err("prewarm did not finish".into());
             }
             std::thread::sleep(Duration::from_micros(200));
-            renderer.render(&pool, &input)?;
+            crate::budget::check(&renderer.render(&pool, &input)?)?;
             input = input.next(1.0 / 60.0);
         }
         ready.push(start.elapsed());
@@ -200,7 +200,7 @@ pub fn measure(adapter: &Adapter) -> Result<(), Box<dyn Error>> {
         let (start, mut most) = (Instant::now(), Duration::ZERO);
         loop {
             let frame = Instant::now();
-            renderer.render(&pool, &input)?;
+            crate::budget::check(&renderer.render(&pool, &input)?)?;
             most = most.max(frame.elapsed());
             input = input.next(1.0 / 60.0);
             let states = renderer

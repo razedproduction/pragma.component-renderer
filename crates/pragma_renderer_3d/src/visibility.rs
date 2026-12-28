@@ -2167,6 +2167,22 @@ impl Shared {
         }
     }
 
+    /// Notes in `out`, by batch, a bit for each level that a view or a shadow of this frame draws of it.
+    pub(crate) fn levels(&self, batches: usize, out: &mut Vec<u8>) -> Result<(), RenderError> {
+        out.clear();
+        out.try_reserve(batches)
+            .map_err(|_| RenderError::out_of_memory(batches))?;
+        out.resize(batches, 0);
+        for view in self.views.iter().filter(|view| view.asked) {
+            for run in &view.runs {
+                if let Some(levels) = out.get_mut(run.batch as usize) {
+                    *levels |= 1u8.wrapping_shl(run.level.into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// What the list of the view at `at` depends on. The same value again: nothing in it has changed.
     pub(crate) fn state_of(&self, at: usize) -> (u64, u64) {
         let written = self.views.get(at).map_or(0, |view| view.written);

@@ -347,6 +347,70 @@ fn a_shape_moves_as_an_object() {
     }
 }
 
+/// While a shape moves the level of detail changes: what the frame before had of the new level is where it was.
+#[test]
+fn a_new_level_knows_where_it_was() {
+    let by = Vec3::new(0.25, 0.1, 0.0);
+    for adapter in adapters() {
+        let mesh = |shaped: bool| {
+            let level = |n: u32| {
+                let ball = ball(n, round).with_tolerances(0.0, 0.0);
+                let targets = if shaped {
+                    vec![target(n, |p| p + by)]
+                } else {
+                    Vec::new()
+                };
+                ball.with_morphs(targets).unwrap()
+            };
+            let lods = vec![MeshLod::new(level(12)).below(50.0)];
+            level(16).with_lods(lods).unwrap()
+        };
+        let [mut a, mut b] =
+            [true, false].map(|shaped| Stage::new(&adapter, mesh(shaped), AntiAliasing::Temporal));
+        a.weights(&[0.0]);
+        for stage in [&mut a, &mut b] {
+            stage.at = LargeTransform::from_translation(DVec3::new(-0.5, 0.0, 0.0));
+            let (object, at) = (stage.object, stage.at);
+            stage.apply(|c| c.set_mesh_transform(object, at));
+        }
+        settle(&mut a, &mut b);
+        let fine = ball(16, round).positions().len() as u64;
+        let coarse = ball(12, round).positions().len() as u64;
+        for step in 1..7u8 {
+            a.weights(&[f32::from(step)]);
+            let (object, mut at) = (b.object, b.at);
+            at.translation += (by * f32::from(step)).as_dvec3();
+            b.apply(|c| c.set_mesh_transform(object, at));
+            // The finest level, the other one from the fourth step on, and back.
+            let bias = if step == 4 || step == 5 { 0.1 } else { 10.0 };
+            for stage in [&mut a, &mut b] {
+                let mut settings = RenderSettings::default();
+                settings.set(DepthPrepass::On);
+                settings.set(LodSettings {
+                    bias,
+                    fade: 0.0,
+                    ..LodSettings::default()
+                });
+                stage.renderer.apply_settings(settings).unwrap();
+            }
+            let written = a.frame().counters.morphed_vertices;
+            b.frame();
+            // For this frame, and once for the one before.
+            let expected = match step {
+                4 => coarse * 2,
+                5 => coarse,
+                6 => fine * 2,
+                _ => fine,
+            };
+            assert_eq!(written, expected, "step {step}");
+            let [a, b] =
+                [&mut a, &mut b].map(|stage| stage.renderer.read_surface(stage.surface).unwrap());
+            let off = differ(&a, &b, 6);
+            assert!(off < 40, "step {step}: {off}");
+        }
+    }
+}
+
 /// Only what changes and is drawn costs something, with its shadow; what is gone gives its room back.
 #[test]
 fn only_changes_are_written() {
@@ -354,7 +418,8 @@ fn only_changes_are_written() {
         let level = |n| MeshLod::new(morphed(n, KINDS[0])).below(10.0);
         let mesh = morphed(16, KINDS[0]).with_lods(vec![level(8)]).unwrap();
         let vertices = |n: u32| ball(n, round).positions().len() as u64;
-        let all = vertices(16) + vertices(8);
+        // Of the levels only the one that is drawn.
+        let all = vertices(16);
         let mut stage = Stage::new(&adapter, mesh, AntiAliasing::Off);
         let object = stage.object;
         let written = |report: FrameReport| report.counters.morphed_vertices;

@@ -33,7 +33,7 @@ pub enum Made {
 }
 
 /// Below how many pixels across the things of a pictured field are impostors.
-pub const PICTURED: f32 = 50.0;
+pub const PICTURED: f32 = 24.0;
 
 /// A model with its levels, the last ones replaced by a picture if it is to be `pictured`.
 fn leveled(mut levels: Vec<MeshData>, pictured: bool) -> Res<MeshData> {

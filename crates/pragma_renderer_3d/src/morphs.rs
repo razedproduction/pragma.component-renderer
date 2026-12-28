@@ -18,6 +18,7 @@ use pragma_renderer_core::{
 use crate::MeshInstanceId;
 use crate::batch::Batch;
 use crate::data::SceneData;
+use crate::visibility::Shared;
 
 /// The words of a job before its weights, `HEADER` in `morph.slang`.
 const HEADER: usize = 8;
@@ -40,6 +41,10 @@ struct Morph {
     /// What `now` was made with, if it was: the mesh and the weights.
     made: Option<u64>,
     shown: Vec<f32>,
+    /// The levels that `now` has of them, a bit for each: those that something drew since.
+    levels: u8,
+    /// What `before` was made with.
+    last: Vec<f32>,
     now: Option<VertexRegion>,
     /// The vertices of the frame before, while the motion of a view is wanted.
     before: Option<VertexRegion>,
@@ -80,6 +85,45 @@ struct Job {
     id: MeshInstanceId,
     mesh: GpuMesh,
     target: VertexRegion,
+    /// The levels to write, a bit for each.
+    levels: u8,
+    /// With the weights of the frame before.
+    last: bool,
+}
+
+/// The vertices of a job that follow each other.
+#[derive(Debug, Clone, Copy, Default)]
+struct Span {
+    first: u32,
+    end: u32,
+}
+
+impl Job {
+    /// The vertices of its levels.
+    fn levels(&self) -> impl Iterator<Item = Span> {
+        let lods = self.mesh.lods().iter().map(|lod| lod.first_vertex);
+        let starts = std::iter::once(0).chain(lods.clone());
+        let ends = lods.chain(std::iter::once(self.target.vertices));
+        let all = (0u32..).zip(starts.zip(ends));
+        all.filter(|(level, _)| u32::from(self.levels).wrapping_shr(*level) & 1 != 0)
+            .map(|(_, (first, end))| Span { first, end })
+    }
+
+    /// The workgroups for them, by number. A group that two levels share is there once.
+    fn groups(&self) -> impl Iterator<Item = Span> {
+        let mut done = 0;
+        self.levels().map(move |span| {
+            let first = span.first.checked_div(GROUP).unwrap_or(0).max(done);
+            done = span.end.div_ceil(GROUP).max(first);
+            Span { first, end: done }
+        })
+    }
+
+    fn count(&self) -> u32 {
+        self.groups().fold(0, |sum, span| {
+            sum.saturating_add(span.end.saturating_sub(span.first))
+        })
+    }
 }
 
 /// What drawing an instance needs to know.
@@ -116,6 +160,8 @@ pub(crate) struct Morphs {
     incoming: Vec<f32>,
     /// The frames that were submitted before the one that writes `jobs`.
     pending_since: Option<u64>,
+    /// The levels of each batch that this frame draws, a bit for each.
+    drawn: Vec<u8>,
     /// Kept for their memory.
     jobs: Vec<Job>,
     words: Vec<u32>,
@@ -218,14 +264,14 @@ impl Morphs {
     }
 
     /// After the views are found: gives the instances that are drawn their vertices, and says what has to be
-    /// written. `find` is how one is drawn, `None` for one without a shape. With `watch` the vertices of the frame
-    /// before are kept, and `moved` hears of those that have some. One without room is left out of this frame and
+    /// written: only the levels that something draws. `find` is how one is drawn, `None` for one without a shape.
+    /// With `watch` the vertices of the frame before are kept, and `moved` hears of those that have some. One without room is left out of this frame and
     /// is one of those that this returns: they are to be written again, without a shape.
     pub(crate) fn plan(
         &mut self,
         cx: &mut PrepareContext<'_>,
         batches: &mut [Option<Batch>],
-        watch: bool,
+        (visible, watch): (&Shared, bool),
         find: impl Fn(&PrepareContext<'_>, MeshInstanceId) -> Option<Drawn>,
         mut moved: impl FnMut(MeshInstanceId),
         out: &mut Morphing,
@@ -241,6 +287,9 @@ impl Morphs {
             }
         }
         self.jobs.clear();
+        if !self.states.is_empty() {
+            visible.levels(batches.len(), &mut self.drawn)?;
+        }
         let mut without = (0u32, None);
         for (id, morph) in self.states.iter_mut() {
             let drawn = find(cx, id);
@@ -271,24 +320,35 @@ impl Morphs {
             let fits = |region: &VertexRegion| {
                 (region.stride, region.vertices) == (stride, targets.vertices)
             };
+            let levels = self.drawn.get(drawn.batch as usize);
+            let levels = levels.copied().unwrap_or(0);
             let mut before = None;
-            if morph.made != Some(mesh.revision) || morph.shown != morph.weights {
-                let same = morph.made == Some(mesh.revision);
-                if !(watch && same && seen) {
-                    if let Some(region) = morph.before.take() {
-                        self.pool.release(region);
+            let fresh = morph.made != Some(mesh.revision) || morph.shown != morph.weights;
+            if fresh || levels & !morph.levels != 0 {
+                // What the frame before had of them.
+                let mut had = morph.levels;
+                if fresh {
+                    let same = morph.made == Some(mesh.revision);
+                    if !(watch && same && seen) {
+                        if let Some(region) = morph.before.take() {
+                            self.pool.release(region);
+                        }
+                    } else if morph.before.is_none() {
+                        // Without memory it counts as unmoved.
+                        morph.before = self.pool.claim(cx.device(), stride, targets.vertices).ok();
                     }
-                } else if morph.before.is_none() {
-                    // Without memory it counts as unmoved.
-                    morph.before = self.pool.claim(cx.device(), stride, targets.vertices).ok();
-                }
-                if morph.before.is_some() {
-                    std::mem::swap(&mut morph.now, &mut morph.before);
-                    before = morph.before;
-                }
-                if let Some(region) = morph.now.filter(|region| !fits(region)) {
-                    self.pool.release(region);
-                    morph.now = None;
+                    if morph.before.is_some() {
+                        std::mem::swap(&mut morph.now, &mut morph.before);
+                        std::mem::swap(&mut morph.shown, &mut morph.last);
+                        before = morph.before;
+                    }
+                    if let Some(region) = morph.now.filter(|region| !fits(region)) {
+                        self.pool.release(region);
+                        morph.now = None;
+                    }
+                    morph.levels = 0;
+                } else {
+                    had = levels;
                 }
                 let target = match morph.now {
                     Some(region) => Ok(region),
@@ -297,25 +357,39 @@ impl Morphs {
                 let made = target.and_then(|target| {
                     morph.now = Some(target);
                     let kit = Kit::of(&mut self.kit, cx)?;
-                    let pages = Pages {
-                        source: mesh.vertices,
-                        morphs: targets.buffer,
-                        target: target.buffer,
-                    };
-                    let group = group_of(&mut self.groups, cx.device(), kit, pages)?;
                     let out_of_memory = |_| RenderError::out_of_memory(size_of::<Job>());
-                    self.jobs.try_reserve(1).map_err(out_of_memory)?;
-                    morph.shown.clear();
-                    let room = morph.weights.len();
-                    morph.shown.try_reserve(room).map_err(out_of_memory)?;
-                    morph.shown.extend_from_slice(&morph.weights);
-                    self.jobs.push(Job {
-                        group,
-                        batch: drawn.batch,
-                        id,
-                        mesh: *mesh,
-                        target,
-                    });
+                    self.jobs.try_reserve(2).map_err(out_of_memory)?;
+                    if fresh {
+                        morph.shown.clear();
+                        let room = morph.weights.len();
+                        morph.shown.try_reserve(room).map_err(out_of_memory)?;
+                        morph.shown.extend_from_slice(&morph.weights);
+                    }
+                    let mut job = |target: VertexRegion, levels: u8, last: bool| {
+                        let pages = Pages {
+                            source: mesh.vertices,
+                            morphs: targets.buffer,
+                            target: target.buffer,
+                        };
+                        let group = group_of(&mut self.groups, cx.device(), kit, pages)?;
+                        Ok::<_, RenderError>(Job {
+                            group,
+                            batch: drawn.batch,
+                            id,
+                            mesh: *mesh,
+                            target,
+                            levels,
+                            last,
+                        })
+                    };
+                    let now = job(target, levels & !morph.levels, false)?;
+                    // A level that nothing drew in the frame before has moved since then as well.
+                    let missing = levels & !had;
+                    let old = before.filter(|_| missing != 0);
+                    let old = old.map(|target| job(target, missing, true)).transpose()?;
+                    self.jobs.push(now);
+                    self.jobs.extend(old);
+                    morph.levels |= levels;
                     Ok(())
                 });
                 match made {
@@ -354,11 +428,9 @@ impl Morphs {
             Err(error) if lost(&error) => return Err(error),
             Err(error) => {
                 out.steps.clear();
-                without = (
-                    without.0.saturating_add(self.jobs.len() as u32),
-                    Some(error),
-                );
-                for job in &self.jobs {
+                let lost = || self.jobs.iter().filter(|job| !job.last);
+                without = (without.0.saturating_add(lost().count() as u32), Some(error));
+                for job in lost() {
                     if let Some(morph) = self.states.get_mut(job.id) {
                         (morph.made, morph.refused) = (None, true);
                     }
@@ -389,8 +461,8 @@ impl Morphs {
             return Err(RenderError::invalid("morph targets", "no pipeline"));
         };
         // Jobs with the same pages are one dispatch. In the order of the instances otherwise.
-        self.jobs.sort_by_key(|job| job.group);
-        let count = |job: &Job| job.target.vertices.div_ceil(GROUP);
+        self.jobs
+            .sort_unstable_by_key(|job| (job.group, job.batch, job.last));
         let most = cx
             .device()
             .limits()
@@ -398,7 +470,7 @@ impl Morphs {
             .max(1);
         let (mut groups, mut weights) = (0usize, 0usize);
         for job in &self.jobs {
-            groups = groups.saturating_add(count(job) as usize);
+            groups = groups.saturating_add(job.count() as usize);
             weights = weights.saturating_add(targets_of(&self.states, job).len());
         }
         let entries = groups.saturating_mul(2);
@@ -408,7 +480,7 @@ impl Morphs {
             for of in self.jobs.chunk_by(|a, b| a.group == b.group) {
                 let groups = of
                     .iter()
-                    .fold(0u32, |sum, job| sum.saturating_add(count(job)));
+                    .fold(0u32, |sum, job| sum.saturating_add(job.count()));
                 steps = steps.saturating_add(groups.div_ceil(most) as usize);
             }
             steps
@@ -435,7 +507,7 @@ impl Morphs {
         let mut entry = start;
         for job in &self.jobs {
             let at = word(self.words.len());
-            for group in 0..count(job) {
+            for group in job.groups().flat_map(|span| span.first..span.end) {
                 if let Some([to, vertex]) = self
                     .words
                     .get_mut(entry..entry.saturating_add(2))
@@ -466,7 +538,7 @@ impl Morphs {
         for of in self.jobs.chunk_by(|a, b| a.group == b.group) {
             let mut left = of
                 .iter()
-                .fold(0u32, |sum, job| sum.saturating_add(count(job)));
+                .fold(0u32, |sum, job| sum.saturating_add(job.count()));
             let group = of.first().and_then(|job| self.groups.get(job.group));
             while let (Some(group), true) = (group, left > 0) {
                 let now = left.min(most);
@@ -495,7 +567,9 @@ impl Morphs {
         out.pipeline = Some(pipeline);
         out.work = Some(work);
         let vertices = self.jobs.iter().fold(0u64, |sum, job| {
-            sum.saturating_add(job.target.vertices.into())
+            job.levels().fold(sum, |sum, span| {
+                sum.saturating_add(span.end.saturating_sub(span.first).into())
+            })
         });
         let counters = cx.counters();
         counters.morphed_vertices = counters.morphed_vertices.saturating_add(vertices);
@@ -601,15 +675,22 @@ impl Morphing {
     }
 }
 
-/// The weights of a job that have a target.
+/// The weights of a job that have a target, up to the last that is not 0.
 fn targets_of<'a>(states: &'a IdTable<MeshInstanceId, Morph>, job: &Job) -> &'a [f32] {
-    let weights = states
-        .get(job.id)
-        .map_or(&[][..], |morph| morph.shown.as_slice());
+    let weights =
+        states.get(job.id).map_or(
+            &[][..],
+            |morph| {
+                if job.last { &morph.last } else { &morph.shown }
+            },
+        );
     let targets = job.mesh.morphs.map_or(0, |morphs| morphs.targets as usize);
-    weights
+    let weights = weights
         .get(..targets.min(weights.len()))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let used = weights.iter().rposition(|weight| *weight != 0.0);
+    let used = used.map_or(0, |last| last.saturating_add(1));
+    weights.get(..used).unwrap_or_default()
 }
 
 fn lost(error: &RenderError) -> bool {

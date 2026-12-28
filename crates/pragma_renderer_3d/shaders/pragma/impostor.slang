@@ -38,15 +38,15 @@ Placed vs(uint instance : SV_VulkanInstanceID, uint vertex : SV_VulkanVertexID)
 
 float4 impostor_color(Placed i, out float depth)
 {
-    ImpostorHit hit = impostor_hit(i.ray);
+    ImpostorHit hit = impostor_hit(i.ray, i.clip.xy);
     if (hit.coverage < 0.5 || faded_out(i.detail, i.clip.xy))
     {
         discard;
     }
     float3 position = i.ray.at + i.ray.along * hit.way;
     depth = impostor_depth(position);
-    float4 normal = impostor_normal(hit);
-    Material m = impostor_material(hit, normal.w, object_tint(i.object));
+    float3 normal = impostor_normal(hit);
+    Material m = impostor_material(hit, object_tint(i.object));
     float3 facing = normalize(i.x * normal.x + i.y * normal.y + i.z * normal.z);
     float3 color;
     if (m.unlit)

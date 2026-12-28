@@ -17,7 +17,8 @@ use pragma_renderer_core::pragma_rhi::{
 use pragma_renderer_core::{
     AssetChanges, Assets, ByteWriter, ColorLoad, DepthLoad, GpuMesh, GraphBinding, GraphTexture,
     ImportedTexture, LinearRgba, MaterialId, MeshId, OffscreenView, PipelineKey, PrepareContext,
-    RenderError, RenderGraphBuilder, RenderSettings, SCENE_DEPTH_FORMAT, TextureDesc, ViewDesc,
+    RasterPass, RenderError, RenderGraphBuilder, RenderSettings, SCENE_DEPTH_FORMAT, TextureDesc,
+    ViewDesc,
 };
 
 use crate::batch::Batch;
@@ -38,10 +39,10 @@ const MOST_TILE: u32 = 128;
 const LAST_TILE: u32 = 8;
 const MOST_LEVELS: usize = 5;
 
-/// What the textures hold, in the order of the targets: the height and the coverage; the color with the occlusion;
-/// the normal with the roughness; the light with the metal.
+/// What the textures hold, in the order of the targets: the height, the coverage, the roughness and the metal; the
+/// color with the occlusion; the normal; the light, only for a material that has some.
 pub(crate) const FORMATS: [TextureFormat; 4] = [
-    TextureFormat::Rg8Unorm,
+    TextureFormat::Rgba8Unorm,
     TextureFormat::Rgba8UnormSrgb,
     TextureFormat::Rgba8Unorm,
     TextureFormat::Rgba8UnormSrgb,
@@ -52,8 +53,13 @@ const NAMES: [&str; 4] = [
     "impostor normals",
     "impostor light",
 ];
-/// Bytes of a texel in all of them.
-const TEXEL: u64 = 14;
+/// Bytes of a texel in each of them.
+const TEXEL: u64 = 4;
+
+/// How many of them there are for a material with light of its own, or without.
+pub(crate) const fn textures(light: bool) -> usize {
+    if light { 4 } else { 3 }
+}
 const USAGE: TextureUsages = TextureUsages::RENDER_ATTACHMENT.union(TextureUsages::TEXTURE_BINDING);
 
 /// `Capture` in `impostor_capture.slang`, and its binding.
@@ -126,8 +132,8 @@ const PASSES: [[&str; MOST_LEVELS]; JOBS] = [
 pub struct ImpostorSettings {
     /// Without, the coarsest mesh is drawn instead.
     pub enabled: bool,
-    /// The most bytes of all pictures together. Those of a mesh take 1.2 MB if they are meant for less than 28 pixels
-    /// across, 4.9 MB for less than 56, and 19.6 MB above. Where there is no room, those that no view has wanted for the
+    /// The most bytes of all pictures together. Those of a mesh take 1.0 MB if they are meant for less than 28 pixels
+    /// across, 4.2 MB for less than 56, and 16.8 MB above; a third more if the material has light of its own. Where there is no room, those that no view has wanted for the
     /// longest time go; those in use stay.
     pub memory: u64,
     /// About how many triangles are drawn into pictures in one frame. There are 64 pictures of each mesh, and at least
@@ -178,10 +184,11 @@ const fn levels_of(tile: u32) -> u32 {
 }
 
 /// The bytes of all textures.
-fn bytes_of(tile: u32) -> u64 {
+fn bytes_of(tile: u32, light: bool) -> u64 {
+    let texel = TEXEL.saturating_mul(textures(light) as u64);
     (0..levels_of(tile)).fold(0u64, |all, level| {
         let edge = u64::from(tile.checked_shr(level).unwrap_or(0)).saturating_mul(GRID.into());
-        all.saturating_add(edge.saturating_mul(edge).saturating_mul(TEXEL))
+        all.saturating_add(edge.saturating_mul(edge).saturating_mul(texel))
     })
 }
 
@@ -211,6 +218,8 @@ impl Origin {
 #[derive(Debug)]
 struct Pictures {
     tile: u32,
+    /// The material had light of its own, and there is a texture for it.
+    light: bool,
     /// By level, and then as [`FORMATS`].
     levels: [[Option<TextureView>; 4]; MOST_LEVELS],
     capture: Buffer,
@@ -247,7 +256,9 @@ impl Entry {
     }
 
     fn bytes(&self) -> u64 {
-        self.pictures.as_ref().map_or(0, |of| bytes_of(of.tile))
+        self.pictures
+            .as_ref()
+            .map_or(0, |of| bytes_of(of.tile, of.light))
     }
 
     /// Gives its memory back.
@@ -295,9 +306,10 @@ struct Kit {
     levels: BindGroupLayout,
     levels_layout: PipelineLayout,
     sampler: Sampler,
-    /// By whether the vertices are compact, and whether the material has maps.
-    keys: [[Option<PipelineKey>; 2]; 2],
-    shrink: Option<PipelineKey>,
+    /// By whether the vertices are compact, and whether the material has maps and light.
+    keys: [[[Option<PipelineKey>; 2]; 2]; 2],
+    /// By whether there is light.
+    shrink: [Option<PipelineKey>; 2],
 }
 
 /// The impostors of a scene.
@@ -551,14 +563,33 @@ impl Impostors {
             if fits == 0 && !self.jobs.is_empty() {
                 break;
             }
-            if entry.pictures.is_none() {
+            let Some(desc) = cx.assets().material(entry.of.1).map(|of| of.desc) else {
+                continue;
+            };
+            let light = desc.emissive.r.max(desc.emissive.g).max(desc.emissive.b);
+            let light = if light.is_finite() {
+                light.max(0.0)
+            } else {
+                0.0
+            };
+            if entry
+                .pictures
+                .as_ref()
+                .is_some_and(|of| of.light != (light > 0.0))
+            {
+                bytes = bytes.saturating_sub(entry.bytes());
+                if let Some(entry) = self.entries.get_mut(at) {
+                    entry.drop_pictures(&mut self.old);
+                }
+            }
+            if self.entries.get(at).is_some_and(|of| of.pictures.is_none()) {
                 let tile = tile_for(batch.gpu.impostor.unwrap_or(0.0));
                 let made = enough_targets(cx)
-                    .and_then(|()| self.make_room(&mut bytes, tile))
-                    .and_then(|()| self.make(cx, pipelines, tile));
+                    .and_then(|()| self.make_room(&mut bytes, bytes_of(tile, light > 0.0)))
+                    .and_then(|()| self.make(cx, pipelines, (tile, light > 0.0)));
                 match made {
                     Ok(pictures) => {
-                        bytes = bytes.saturating_add(bytes_of(tile));
+                        bytes = bytes.saturating_add(bytes_of(pictures.tile, pictures.light));
                         if let Some(entry) = self.entries.get_mut(at) {
                             entry.pictures = Some(pictures);
                         }
@@ -588,7 +619,7 @@ impl Impostors {
                 return Ok(());
             };
             let maps = batch.maps.is_some();
-            let ready = kit.pipelines(cx, pipelines, (batch.gpu.compact, maps))?;
+            let ready = kit.pipelines(cx, pipelines, (batch.gpu.compact, maps, pictures.light))?;
             let Some((pipeline, shrink)) = ready else {
                 // The report says why.
                 if let Some(entry) = self.entries.get_mut(at) {
@@ -611,16 +642,6 @@ impl Impostors {
                     let edge = MOST_TILE.saturating_mul(GRID);
                     *view.insert(cx.write_view(&desc.with_pixels(edge, edge), &[])?)
                 }
-            };
-            let desc = cx.assets().material(entry.of.1).map(|of| of.desc);
-            let Some(desc) = desc else {
-                continue;
-            };
-            let light = desc.emissive.r.max(desc.emissive.g).max(desc.emissive.b);
-            let light = if light.is_finite() {
-                light.max(0.0)
-            } else {
-                0.0
             };
             let capture = capture_bytes(&batch.gpu, slot, light);
             cx.device().write_buffer(pictures.capture, 0, &capture)?;
@@ -669,8 +690,8 @@ impl Impostors {
     }
 
     /// Lets go of what nothing has wanted for the longest time, until there is room for pictures of this size.
-    fn make_room(&mut self, bytes: &mut u64, tile: u32) -> Result<(), RenderError> {
-        let (needs, most) = (bytes_of(tile), self.settings.memory);
+    fn make_room(&mut self, bytes: &mut u64, needs: u64) -> Result<(), RenderError> {
+        let most = self.settings.memory;
         let newest = self.entries.iter().map(|entry| entry.used).max();
         while bytes.saturating_add(needs) > most {
             let idle = self.entries.iter_mut();
@@ -696,17 +717,18 @@ impl Impostors {
         &mut self,
         cx: &mut PrepareContext<'_>,
         pipelines: &Pipelines,
-        tile: u32,
+        (tile, light): (u32, bool),
     ) -> Result<Pictures, RenderError> {
         let kit = match self.kit {
             Some(kit) => kit,
             None => *self.kit.insert(Kit::new(cx, pipelines)?),
         };
         let mut owned = Owned::default();
-        let made = make_textures(cx, &kit, pipelines, tile, &mut owned);
+        let made = make_textures(cx, &kit, pipelines, (tile, light), &mut owned);
         match made {
             Ok((levels, capture, capture_group, data, group)) => Ok(Pictures {
                 tile,
+                light,
                 levels,
                 capture,
                 capture_group,
@@ -741,7 +763,7 @@ fn make_textures(
     cx: &mut PrepareContext<'_>,
     kit: &Kit,
     pipelines: &Pipelines,
-    tile: u32,
+    (tile, light): (u32, bool),
     owned: &mut Owned,
 ) -> Result<Made, RenderError> {
     let device = cx.device();
@@ -749,7 +771,8 @@ fn make_textures(
     let count = levels_of(tile);
     let mut levels = [[None; 4]; MOST_LEVELS];
     let mut whole = [None; 4];
-    for (at, (format, name)) in FORMATS.into_iter().zip(NAMES).enumerate() {
+    let some = FORMATS.into_iter().zip(NAMES).take(textures(light));
+    for (at, (format, name)) in some.enumerate() {
         let texture = owned.texture(device, name, ((edge, edge), 1, count), format, USAGE)?;
         let flat = TextureViewDimension::D2;
         for (level, views) in (0..count).zip(&mut levels) {
@@ -761,7 +784,7 @@ fn make_textures(
             *whole = Some(owned.view(device, texture, flat, None)?);
         }
     }
-    let [Some(height), Some(base), Some(normal), Some(light)] = whole else {
+    let [Some(height), Some(base), Some(normal), light] = whole else {
         return Err(RenderError::invalid("impostor", "a texture without a view"));
     };
     let usage = BufferUsages::COPY_DST;
@@ -779,6 +802,7 @@ fn make_textures(
     let entries = [(CAPTURE_BINDING, all_of(capture))];
     let capture_group = owned.group(device, kit.capture, &entries)?;
     // The places that a material has and an impostor does not have a picture again.
+    let light = light.unwrap_or(height);
     let views = [height, base, normal, light, height, height, height];
     let mut entries = [(0, all_of(data)); 2 + TEXTURE_BINDINGS.len()];
     let textures = TEXTURE_BINDINGS
@@ -883,8 +907,8 @@ impl Kit {
             levels,
             levels_layout,
             sampler,
-            keys: [[None; 2]; 2],
-            shrink: None,
+            keys: [[[None; 2]; 2]; 2],
+            shrink: [None; 2],
         })
     }
 
@@ -894,34 +918,37 @@ impl Kit {
         &mut self,
         cx: &mut PrepareContext<'_>,
         pipelines: &Pipelines,
-        (compact, maps): (bool, bool),
+        (compact, maps, light): (bool, bool, bool),
     ) -> Result<Option<(RenderPipeline, RenderPipeline)>, RenderError> {
         let [plain, with_maps] = self.layouts;
         let layout = if maps { with_maps } else { plain };
         let key = self
             .keys
             .get_mut(usize::from(compact))
-            .and_then(|keys| keys.get_mut(usize::from(maps)));
-        let Some(key) = key else {
+            .and_then(|keys| keys.get_mut(usize::from(maps)))
+            .and_then(|keys| keys.get_mut(usize::from(light)));
+        let (Some(key), Some(shrink)) = (key, self.shrink.get_mut(usize::from(light))) else {
             return Ok(None);
         };
         let key = match *key {
             Some(key) => key,
             None => {
-                let made =
-                    pipelines.impostor_capture((compact, maps), layout, &mut |r, d, desc| {
-                        cx.register_pipeline(r, d, desc)
-                    });
+                let made = pipelines.impostor_capture(
+                    (compact, maps, light),
+                    layout,
+                    &mut |r, d, desc| cx.register_pipeline(r, d, desc),
+                );
                 *key.insert(made?)
             }
         };
-        let shrink = match self.shrink {
+        let shrink = match *shrink {
             Some(key) => key,
             None => {
-                let made = pipelines.impostor_levels(self.levels_layout, &mut |r, d, desc| {
-                    cx.register_pipeline(r, d, desc)
-                });
-                *self.shrink.insert(made?)
+                let made =
+                    pipelines.impostor_levels(light, self.levels_layout, &mut |r, d, desc| {
+                        cx.register_pipeline(r, d, desc)
+                    });
+                *shrink.insert(made?)
             }
         };
         cx.compile_now([key, shrink])?;
@@ -949,7 +976,7 @@ impl Job {
         } else {
             ColorLoad::Load
         };
-        let mut larger = targets.map(|target| pass.write_color(target, load));
+        let mut larger = write(&mut pass, targets, load);
         pass.write_depth(depth, DepthLoad::Clear(0.0));
         pass.record(move |cx, rp| {
             let of = &job.source;
@@ -974,10 +1001,15 @@ impl Job {
                 return;
             };
             let mut pass = graph.raster_pass(name);
-            let [a, b, c, d] = larger.map(GraphBinding::Texture);
-            let group = pass.bind_group(layout, &[(0, a), (1, b), (2, c), (3, d)]);
+            // Without light what is in its place is read and not written.
+            let [Some(a), b, c, d] = larger else {
+                return;
+            };
+            let [b, c, d] = [b, c, d].map(|of| GraphBinding::Texture(of.unwrap_or(a)));
+            let group = [(0, GraphBinding::Texture(a)), (1, b), (2, c), (3, d)];
+            let group = pass.bind_group(layout, &group);
             let load = ColorLoad::Clear(LinearRgba::TRANSPARENT);
-            larger = targets.map(|target| pass.write_color(target, load));
+            larger = write(&mut pass, targets, load);
             pass.record(move |cx, rp| {
                 rp.set_pipeline(pipeline);
                 rp.set_bind_group(0, cx.bind_group(group)?, &[]);
@@ -988,19 +1020,19 @@ impl Job {
     }
 }
 
-/// A level of the textures for the graph.
+/// A level of the textures for the graph, `None` before there is one.
 fn import(
     graph: &mut RenderGraphBuilder,
     views: [Option<TextureView>; 4],
     edge: u32,
-) -> Option<[GraphTexture; 4]> {
-    let [Some(a), Some(b), Some(c), Some(d)] = views else {
-        return None;
-    };
-    let [fa, fb, fc, fd] = FORMATS;
-    let [na, nb, nc, nd] = NAMES;
-    Some(
-        [(a, fa, na), (b, fb, nb), (c, fc, nc), (d, fd, nd)].map(|(view, format, name)| {
+) -> Option<[Option<GraphTexture>; 4]> {
+    let mut out = [None; 4];
+    let all = out
+        .iter_mut()
+        .zip(views)
+        .zip(FORMATS.into_iter().zip(NAMES));
+    for ((out, view), (format, name)) in all {
+        *out = view.map(|view| {
             graph.import_texture(
                 name,
                 ImportedTexture {
@@ -1009,8 +1041,17 @@ fn import(
                     usage: USAGE,
                 },
             )
-        }),
-    )
+        });
+    }
+    out.first()?.is_some().then_some(out)
+}
+
+fn write(
+    pass: &mut RasterPass<'_>,
+    targets: [Option<GraphTexture>; 4],
+    load: ColorLoad,
+) -> [Option<GraphTexture>; 4] {
+    targets.map(|target| target.map(|target| pass.write_color(target, load)))
 }
 
 #[cfg(test)]
@@ -1026,11 +1067,11 @@ mod tests {
         assert_eq!([32, 64, 128].map(levels_of), [3, 4, 5]);
         assert_eq!(levels_of(MOST_TILE) as usize, MOST_LEVELS);
         // As the settings say.
-        let megabytes = [32, 64, 128].map(|tile| bytes_of(tile) as f64 / 1e6);
+        let megabytes = [32, 64, 128].map(|tile| bytes_of(tile, false) as f64 / 1e6);
         assert!(
             megabytes
                 .iter()
-                .zip([1.2, 4.9, 19.6])
+                .zip([1.0, 4.2, 16.8])
                 .all(|(is, says)| (is - says).abs() < 0.05),
             "{megabytes:?}"
         );

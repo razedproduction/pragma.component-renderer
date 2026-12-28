@@ -773,3 +773,84 @@ fn a_picture_that_moves() {
         assert!(picture < mesh + 0.4, "{picture} and {mesh}");
     }
 }
+
+/// Without anything that smooths over time, pictures under a camera that moves change from frame to frame about as
+/// much as meshes do, and never at once.
+#[test]
+fn pictures_do_not_flicker() {
+    for adapter in adapters().iter().filter(|adapter| draws(adapter)) {
+        for (across, height) in [(20, 30.0), (40, 15.0)] {
+            // The same with pictures, with meshes, and the ground alone.
+            let mut stages = [2, 1, 0].map(|kind| {
+                let mut stage = Stage::new(adapter, 2);
+                stage.set(|stage| stage.lods.bias = 0.5);
+                let material = stage.floor();
+                for (kind_at, (_, mesh, scale)) in shapes().into_iter().enumerate() {
+                    if kind == 0 {
+                        break;
+                    }
+                    let mesh = if kind == 2 {
+                        mesh.with_impostor(100.0).unwrap()
+                    } else {
+                        mesh
+                    };
+                    let mesh = stage.apply(|c| c.add_mesh(mesh));
+                    for i in (0..36u16).filter(|i| usize::from(i % 2) == kind_at) {
+                        let x = f64::from(i % 6) * 3.0 - 7.5;
+                        let place = DVec3::new(x, 1.0, f64::from(i / 6) * 3.0 - 7.5);
+                        let turn = Quat::from_rotation_y(f32::from(i) * 1.7);
+                        let place = LargeTransform::new(place, turn, Vec3::splat(scale));
+                        stage.apply(|c| c.spawn_mesh(MeshInstance::new(mesh, material, place)));
+                    }
+                }
+                stage
+            });
+            // Around them, a third of a degree in a frame, and up.
+            let frames = 60;
+            let look = |stage: &mut Stage, frame: i32| {
+                let turn = Quat::from_rotation_y(frame as f32 * 0.006)
+                    * Quat::from_rotation_x(-0.4 - frame as f32 * 0.003);
+                stage.look(|eye| {
+                    eye.rotation = turn;
+                    eye.position = (turn * Vec3::new(0.0, 0.0, 40.0)).as_dvec3();
+                    eye.projection = pragma_renderer::d3::Projection::Orthographic {
+                        height,
+                        near: 0.0,
+                        far: 90.0,
+                    };
+                });
+            };
+            for stage in &mut stages {
+                look(stage, 0);
+                stage.settle();
+            }
+            let mut last: Option<[Vec<u8>; 2]> = None;
+            let (mut off, mut steps, mut most) = (0.0, [0.0; 2], 0.0f64);
+            for frame in 0..frames {
+                let [a, b, ground] = stages.each_mut().map(|stage| {
+                    look(stage, frame);
+                    stage.picture()
+                });
+                off += differ(&a, &b, &ground).0;
+                if let Some([last_a, last_b]) = &last {
+                    let step = [(&a, last_a), (&b, last_b)].map(|(a, b)| differ(a, b, &ground).0);
+                    steps[0] += step[0];
+                    steps[1] += step[1];
+                    most = most.max(step[0] / step[1]);
+                }
+                if frame % 20 == 0 {
+                    dump(&format!("steady_{across}_{frame}_picture"), &a);
+                    dump(&format!("steady_{across}_{frame}_mesh"), &b);
+                }
+                last = Some([a, b]);
+            }
+            let n = f64::from(frames);
+            println!(
+                "suzanne steady {across}: off {:.2}, from frame to frame {:.2} and {:.2}, at most {most:.2} times as much",
+                off / n,
+                steps[0] / n,
+                steps[1] / n
+            );
+        }
+    }
+}

@@ -44,9 +44,17 @@ TurnedOut vs_normals(uint instance : SV_VulkanInstanceID, uint vertex : SV_Vulka
     return o;
 }
 
-ImpostorHit seen(Placed i)
+ImpostorHit seen(Placed i, bool shadow = false)
 {
-    ImpostorHit hit = impostor_hit(i.ray);
+    ImpostorHit hit;
+    if (shadow)
+    {
+        hit = impostor_shadow_hit(i.ray, i.clip.xy);
+    }
+    else
+    {
+        hit = impostor_hit(i.ray, i.clip.xy);
+    }
     if (hit.coverage < 0.5 || faded_out(i.detail, i.clip.xy))
     {
         discard;
@@ -71,7 +79,7 @@ float fs(Placed i) : SV_Depth
 [shader("fragment")]
 float fs_shadow(Placed i) : SV_Depth
 {
-    ImpostorHit hit = seen(i);
+    ImpostorHit hit = seen(i, true);
     float3 position = i.ray.at + i.ray.along * (hit.way + impostor_step(i.ray));
     return impostor_depth(position);
 }
@@ -86,7 +94,7 @@ struct NormalsOut
 NormalsOut fs_normals(TurnedOut i)
 {
     ImpostorHit hit = seen(i.placed);
-    float3 n = impostor_normal(hit).xyz;
+    float3 n = impostor_normal(hit);
     NormalsOut o;
     o.normal = encode_normal(normalize(mul((float3x3)view.view, i.x * n.x + i.y * n.y + i.z * n.z)));
     o.depth = behind(i.placed, hit);

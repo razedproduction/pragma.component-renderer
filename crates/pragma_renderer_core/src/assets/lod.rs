@@ -239,6 +239,8 @@ pub struct GpuMeshLod {
     pub first_index: u32,
     /// The number of its indices.
     pub index_count: u32,
+    /// Its first vertex after the mesh's base vertex. The vertices of a level are its own, those of the next one follow.
+    pub first_vertex: u32,
     /// It is drawn when the object is less than this many pixels across.
     pub below: f32,
 }
@@ -264,13 +266,17 @@ impl GpuLods {
         let mut out = Self::default();
         let len = |mesh: &MeshData| u32::try_from(mesh.indices.len()).unwrap_or(u32::MAX);
         let mut first = first_index.saturating_add(len(data));
+        let own = |mesh: &MeshData| u32::try_from(mesh.positions.len()).unwrap_or(u32::MAX);
+        let mut first_vertex = own(data);
         for (slot, lod) in out.lods.iter_mut().zip(&data.lods) {
             *slot = GpuMeshLod {
                 first_index: first,
                 index_count: len(&lod.mesh),
+                first_vertex,
                 below: lod.below,
             };
             first = first.saturating_add(slot.index_count);
+            first_vertex = first_vertex.saturating_add(own(&lod.mesh));
             out.count = out.count.saturating_add(1);
         }
         out

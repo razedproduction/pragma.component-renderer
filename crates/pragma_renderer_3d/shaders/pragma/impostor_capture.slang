@@ -108,9 +108,9 @@ Pictures fs(Placed i)
     }
     // All of them count in full here: the smaller levels have their sums.
     Pictures o;
-    o.height = float4(i.height, 1.0, 0.0, 0.0);
+    o.height = float4(i.height, 1.0, m.roughness, m.metallic);
     o.base = float4(m.base_color.rgb, occlusion);
-    o.normal = float4(p.normal() * 0.5 + 0.5, m.roughness);
-    o.light = float4(m.emissive * capture.light, m.metallic);
+    o.normal = float4(p.normal() * 0.5 + 0.5, 1.0);
+    o.light = float4(m.emissive * capture.light, 1.0);
     return o;
 }
