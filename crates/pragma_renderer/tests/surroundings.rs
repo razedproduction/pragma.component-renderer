@@ -15,6 +15,7 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 #[path = "../../pragma_renderer_core/tests/support/gpu.rs"]
 mod gpu;
@@ -988,6 +989,21 @@ impl Stage {
         states.cameras().next().unwrap().1.mode.tier
     }
 
+    /// Draws until the view has the tier `of`, and some frames more. How many frames a pipeline takes depends on the
+    /// device: a fast one draws many before its driver has made it.
+    fn finish(&mut self, of: PbrTier) {
+        let start = Instant::now();
+        let _ = self.frame();
+        while self.drawn() != of {
+            assert!(start.elapsed() < Duration::from_secs(30), "never in {of:?}");
+            let _ = self.frame();
+        }
+        for _ in 0..8 {
+            let _ = self.frame();
+        }
+        assert_eq!(self.drawn(), of);
+    }
+
     /// Frames until everything of the tier `High` is there.
     fn finish_high(&mut self) -> u32 {
         for frames in 1..12 {
@@ -1121,16 +1137,11 @@ fn layers_need_the_high_tier() {
             });
             let plain = metal(gray(0.5), 0.4);
             let ball = stage.ball(plain, FROM);
-            for _ in 0..8 {
-                let _ = stage.frame();
-            }
+            stage.finish(of.min(PbrTier::Medium));
             let without = stage.image();
             let layers = SHEEN;
             stage.apply(|c| c.replace_material(ball, MaterialDesc { layers, ..plain }));
-            for _ in 0..8 {
-                let _ = stage.frame();
-            }
-            assert_eq!(stage.drawn(), of.min(PbrTier::Medium));
+            stage.finish(of.min(PbrTier::Medium));
             let with = stage.image();
             // The shader with maps makes a surface rougher where its normals turn fast, at the rim.
             let (a, b) = (seen(&with, FROM), seen(&without, FROM));
