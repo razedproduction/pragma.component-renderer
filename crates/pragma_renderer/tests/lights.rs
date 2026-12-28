@@ -442,7 +442,6 @@ fn lamp(dice: &mut Dice, i: u32, frames: &[SpatialFrameId; 4]) -> Light {
             range,
             layers,
             shadows: None,
-        pattern: None,
         });
     }
     let outer_angle = 0.05 + part() * 1.52;
@@ -458,6 +457,7 @@ fn lamp(dice: &mut Dice, i: u32, frames: &[SpatialFrameId; 4]) -> Light {
         outer_angle,
         layers,
         shadows: None,
+        pattern: None,
     })
 }
 

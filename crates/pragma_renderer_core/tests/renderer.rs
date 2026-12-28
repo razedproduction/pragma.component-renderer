@@ -18,8 +18,8 @@ use pragma_renderer_core::{
     AssetState, BuildStage, ColorLoad, Criticality, FrameInput, FrameOutcome, IdSpace, ImageData,
     ImageFormat, InitContext, LinearRgba, MaterialDesc, MeshData, PrepareContext, RenderError,
     RenderFeature, RenderGraphBuilder, RenderTarget, RenderWarning, Renderer, RendererDescriptor,
-    RingUse, SceneColor, SceneCommands, SceneDepth, ShaderError, ShaderPackage, SkipReason,
-    SurfaceDesc, SurfaceId, ViewDesc,
+    RingUse, SceneColor, SceneCommands, SceneDepth, SceneObjectIds, ShaderError, ShaderPackage,
+    SkipReason, SurfaceDesc, SurfaceId, ViewDesc,
 };
 
 /// What the test feature does wrong, and when.
@@ -1575,6 +1575,119 @@ fn stages_run_one_after_the_other_and_know_what_is_asked_for() {
             .flat_map(|stage| ["first", "second"].map(|name| (name, stage, asks)))
             .collect();
         assert_eq!(*calls.lock().unwrap(), expected);
+    }
+}
+
+/// Writes down the views that it is called for, and may add one of its own.
+struct Mirror {
+    name: &'static str,
+    /// The pixels of its own view.
+    own: Option<(u32, u32)>,
+    in_captures: bool,
+    calls: Arc<Mutex<Vec<MirrorCall>>>,
+}
+
+/// Who, whether for `build`, the number of the view, whether it is a capture, its pixels, and whether it has ids.
+type MirrorCall = (&'static str, bool, u32, bool, (u32, u32), bool);
+
+impl Mirror {
+    fn note(&self, stage: bool, graph: &RenderGraphBuilder, view: &ViewDesc) {
+        let ids = graph.slot::<SceneObjectIds>().is_ok();
+        let capture = view.is_capture();
+        let call = (
+            self.name,
+            stage,
+            view.index().0,
+            capture,
+            view.extent(),
+            ids,
+        );
+        self.calls.lock().unwrap().push(call);
+    }
+}
+
+impl RenderFeature for Mirror {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn criticality(&self) -> Criticality {
+        Criticality::Optional
+    }
+    fn in_captures(&self) -> bool {
+        self.in_captures
+    }
+    fn init(&mut self, _: &mut InitContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        if let Some(size) = self.own {
+            // It gets no ids, whatever it asks for.
+            let view = cx.views()[0].with_object_ids(true);
+            let index = cx.add_capture(view, size);
+            assert_eq!(index.is_some(), size.0 > 0);
+        }
+        Ok(())
+    }
+    fn build_stage(
+        &self,
+        stage: BuildStage,
+        graph: &mut RenderGraphBuilder,
+        view: &ViewDesc,
+    ) -> Result<(), RenderError> {
+        if stage == BuildStage::Opaque {
+            self.note(true, graph, view);
+        }
+        Ok(())
+    }
+    fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError> {
+        self.note(false, graph, view);
+        Ok(())
+    }
+}
+
+/// A view that a feature draws for itself is built first, by that feature and by those who are part of the scene,
+/// up to the last stage of the scene; those of the cameras know nothing of it (DECISIONS.md #199).
+#[test]
+fn captures_are_for_the_feature_and_the_scene_alone() {
+    for size in [(8, 8), (0, 8)] {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mirror = |name, own, in_captures| -> Box<dyn RenderFeature> {
+            let calls = Arc::clone(&calls);
+            Box::new(Mirror {
+                name,
+                own,
+                in_captures,
+                calls,
+            })
+        };
+        let mut world = World::new(vec![
+            Box::new(Viewer(None)),
+            mirror("scene", None, true),
+            mirror("owner", Some(size), false),
+            mirror("other", None, false),
+        ])
+        .unwrap();
+        world.surface(16, 4);
+        let report = world.frame().unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        assert!(report.quarantined.is_empty(), "{:?}", report.quarantined);
+        let calls = std::mem::take(&mut *calls.lock().unwrap());
+        let captured = size.0 > 0;
+        let (own, usual): (Vec<_>, Vec<_>) = calls.iter().copied().partition(|call| call.3);
+        if captured {
+            let of = |name| (name, true, 1, true, size, false);
+            assert_eq!(own, [of("scene"), of("owner")]);
+            assert!(calls[..2].iter().all(|call| call.3), "{calls:?}");
+        } else {
+            assert!(own.is_empty());
+        }
+        let expected: Vec<MirrorCall> = [true, false]
+            .into_iter()
+            .flat_map(|stage| {
+                ["scene", "owner", "other"].map(|name| (name, stage, 0, false, (16, 4), false))
+            })
+            .collect();
+        assert_eq!(usual, expected);
     }
 }
 
