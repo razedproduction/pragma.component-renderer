@@ -92,10 +92,8 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
 
 /// Whether a module has an array of cube maps.
 fn has_cube_arrays(bytes: &[u8]) -> bool {
-    let words = bytes.chunks_exact(4);
-    let words: Vec<_> = words
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .collect();
+    let words = bytes.as_chunks::<4>().0.iter();
+    let words: Vec<_> = words.map(|word| u32::from_le_bytes(*word)).collect();
     let mut at = 5;
     while let Some(&word) = words.get(at) {
         // OpTypeImage: what it is, of what, its dimension (3 is a cube), its depth, and whether it is an array.
