@@ -37,9 +37,9 @@ use crate::visibility::Run;
 ///
 /// ```
 /// // The layouts this program knows.
-/// assert_eq!(pragma_renderer_3d::SCENE_DATA_VERSION, 4);
+/// assert_eq!(pragma_renderer_3d::SCENE_DATA_VERSION, 5);
 /// ```
-pub const SCENE_DATA_VERSION: u32 = 4;
+pub const SCENE_DATA_VERSION: u32 = 5;
 
 /// Bytes between two views' scene uniforms (the dynamic offset alignment).
 pub(crate) const SCENE_STRIDE: u64 = 256;
@@ -662,7 +662,7 @@ fn the_documented_layouts_are_those_of_the_version() {
     });
     assert_eq!(
         (SCENE_DATA_VERSION, hash),
-        (4, 0x4702_c22f_32c6_6846),
+        (5, 0x4702_c22f_32c6_6846),
         "{hash:#x}"
     );
 }

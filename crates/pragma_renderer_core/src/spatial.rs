@@ -209,6 +209,19 @@ pub(crate) struct Spatial {
     seen: HashMap<Option<SpatialFrameId>, Option<(Mat3, DVec3)>>,
 }
 
+/// The centre of the cell that a position is in: what [`enter_cell`](crate::PrepareContext::enter_cell) returns, for
+/// tasks that prepare many objects.
+///
+/// ```
+/// use pragma_renderer_core::{cell_centre, pragma_math::DVec3};
+///
+/// assert_eq!(cell_centre(DVec3::new(500.0, -600.0, 2048.0)), DVec3::new(0.0, -1024.0, 2048.0));
+/// ```
+#[must_use]
+pub fn cell_centre(position: DVec3) -> DVec3 {
+    cell_of(position)
+}
+
 fn cell_of(position: DVec3) -> DVec3 {
     let round = |v: f64| {
         // `+ 0.0` turns a negative zero into the positive one, which has another key.

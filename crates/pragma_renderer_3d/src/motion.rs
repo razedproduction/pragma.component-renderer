@@ -17,12 +17,12 @@ use pragma_renderer_core::{
     SceneMotion, SceneObjectIds, SpatialFrameId, TextureDesc, ViewDesc, ViewIndex,
 };
 
-use crate::MeshInstanceId;
 use crate::data::SceneData;
 use crate::lod::slot_of;
 use crate::material::Cut;
 use crate::pipelines::{LAYOUTS, Pipelines};
-use crate::visibility::{Run, ViewState};
+use crate::visibility::{Owner, Run, ViewState};
+use crate::{GroupInstance, InstanceGroup, InstanceGroupId, MeshInstanceId};
 
 /// `MotionParams` in `motion.slang`.
 const PARAMS_BYTES: usize = 144;
@@ -120,7 +120,7 @@ pub(crate) struct ViewMotion {
 /// Where an instance was before this frame's commands.
 #[derive(Debug, Clone, Copy)]
 struct Before {
-    id: MeshInstanceId,
+    owner: Owner,
     transform: LargeTransform,
     frame: Option<SpatialFrameId>,
     /// Its palette in [`Motion::joints`], if it got another one, and where that is in the ring now.
@@ -157,6 +157,8 @@ pub(crate) struct Motion {
     /// Whether this frame's commands are watched, and whether the next frame's will be.
     watches: bool,
     watch: bool,
+    /// Counts the frames, from 1 on.
+    frame: u32,
     /// How the stars were turned in the last frame that had a night, and the way back to there from this one.
     stars: Option<Quat>,
     turned: Option<DMat4>,
@@ -184,6 +186,7 @@ impl Motion {
     /// Before the commands of a frame.
     pub(crate) fn begin_frame(&mut self) {
         self.watches = std::mem::take(&mut self.watch);
+        self.frame = self.frame.wrapping_add(1).max(1);
         self.before.clear();
         self.joints.clear();
         self.by_id.clear();
@@ -218,7 +221,7 @@ impl Motion {
         let at = *self.by_id.entry(id).or_insert(next);
         if at == next {
             self.before.push(Before {
-                id,
+                owner: Owner::Mesh(id),
                 transform: *transform,
                 frame,
                 palette: None,
@@ -237,6 +240,42 @@ impl Motion {
     ) {
         if self.watches {
             self.entry(id, transform, frame);
+        }
+    }
+
+    /// Drawn instances of a group are about to be other ones, from the number `first` on. `noted` has the last frame
+    /// in which that was said of each: there the first time counts as well.
+    pub(crate) fn moves_group(
+        &mut self,
+        id: InstanceGroupId,
+        group: &InstanceGroup,
+        instances: &[GroupInstance],
+        first: usize,
+        noted: &mut Vec<u32>,
+    ) {
+        let end = first.saturating_add(instances.len());
+        let room = end.saturating_sub(noted.len());
+        // Without memory they count as unmoved.
+        if !self.watches
+            || self.before.try_reserve(instances.len()).is_err()
+            || noted.try_reserve(room).is_err()
+        {
+            return;
+        }
+        if room > 0 {
+            noted.resize(end, 0);
+        }
+        let noted = noted.get_mut(first..end).unwrap_or_default();
+        for ((at, one), noted) in (first..).zip(instances).zip(noted) {
+            if std::mem::replace(noted, self.frame) != self.frame {
+                self.before.push(Before {
+                    owner: Owner::Group(id, u32::try_from(at).unwrap_or(u32::MAX)),
+                    transform: group.transform.mul_transform(one.transform),
+                    frame: group.frame,
+                    palette: None,
+                    first: None,
+                });
+            }
         }
     }
 
@@ -264,14 +303,14 @@ impl Motion {
     pub(crate) fn begin_views(
         &mut self,
         frame: &mut LateDraws,
-        slot_of: impl Fn(MeshInstanceId) -> Option<u32>,
+        slot_of: impl Fn(Owner) -> Option<u32>,
     ) -> Result<(), RenderError> {
         frame.runs.clear();
         frame.pipelines = [None; PIPELINES];
         self.bytes.clear();
         self.by_slot.clear();
         for (at, before) in (1u32..).zip(&self.before) {
-            let Some(slot) = slot_of(before.id) else {
+            let Some(slot) = slot_of(before.owner) else {
                 continue;
             };
             let slot = slot as usize;

@@ -103,6 +103,9 @@ pub enum AssetError {
     /// More vertices than 32-bit indices can name.
     #[error("{0} vertices exceed the 32-bit index range")]
     TooManyVertices(usize),
+    /// The last instance of a group would have a number beyond 32 bits.
+    #[error("{0} instances exceed the 32-bit index range")]
+    TooManyInstances(usize),
     /// A level of detail breaks a rule of [`MeshData::with_lods`]. Level 0 is the finest.
     #[error("level of detail {level}: {reason}")]
     #[non_exhaustive]

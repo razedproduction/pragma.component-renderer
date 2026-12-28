@@ -29,6 +29,7 @@ public Material load_material(ObjectRef o, float2 uv)
     MaterialData d = materials[object_material(o)];
     Material m;
     m.base_color = d.base_color * sample_map(base_color_texture, uv);
+    m.base_color.rgb *= object_tint(o);
     m.emissive = d.emissive.rgb * view.pre_exposure;
     m.metallic = clamp(d.params.x, 0.0, 1.0);
     m.roughness = clamp(d.params.y, 0.045, 1.0);

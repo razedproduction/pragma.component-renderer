@@ -74,6 +74,9 @@
 //!   (`rooms_off`), with a picture in front of a lamp (`rooms_pattern`), with two reflection probes that are ready
 //!   (`rooms_probes`) and that are caught again all the time (`rooms_catching`), in the tier `High` with the probes
 //!   (`rooms_high`), and with lacquer and velvet on two things (`rooms_layers`). The last two need `--tier high`.
+//! - `groups`, only when it is asked for: a field of 1,000, 10,000 and 100,000 teapots and Suzannes as two instance
+//!   groups (`group1k` and so on) and as single objects (`single1k`), and again with a tenth of them moving in
+//!   every frame (`hopgroup1k`, `hopsingle1k`; the last two are `hopgroup100` and `hopsingle100`).
 //! - `start`: from an adapter to the first picture, in time and memory, with sprites and UI alone and with
 //!   everything.
 //!
@@ -111,8 +114,12 @@
 mod adapter;
 #[path = "support/budget.rs"]
 mod budget;
+#[path = "support/field.rs"]
+mod field;
 #[path = "support/flats.rs"]
 mod flats;
+#[path = "support/groups.rs"]
+mod groups;
 #[path = "support/kinds.rs"]
 mod kinds;
 #[path = "support/lamps.rs"]
@@ -831,6 +838,7 @@ fn run() -> Res<()> {
             "relief",
             "moonlight",
             "rooms",
+            "groups",
             "start",
             "flats",
         ]
@@ -897,6 +905,9 @@ fn run() -> Res<()> {
     }
     if scene.as_deref() == Some("rooms") {
         room_budget::measure(&setup)?;
+    }
+    if scene.as_deref() == Some("groups") {
+        groups::measure(&setup)?;
     }
     if wanted("start") {
         flats::start(&setup)?;

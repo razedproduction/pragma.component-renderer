@@ -8,7 +8,7 @@ page is for code that reads the bytes in another way: a tool, or a shader in ano
 
 ## Version
 
-This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **4**.
+This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **5**.
 
 - The number changes whenever a layout on this page does, in any release, also a patch release.
 - Compare it in code that relies on this page, and refuse to run with another number.
@@ -71,12 +71,19 @@ good only in its own view, because each view has its own table.
 | 64 | `normal_x` | First column of the normal matrix; `w`: x of the high corner |
 | 80 | `normal_y` | Second column; `w`: y of the high corner |
 | 96 | `normal_z` | Third column; `w`: z of the high corner |
-| 112 | `refs` | The object index, the first joint (0: no skin), the material, and nothing yet |
+| 112 | `refs` | The object index, the first joint (0: no skin), the material, and the color and variation of an [instance of a group](#the-look-of-an-instance); 0 for all other objects |
 
 With compact vertices and no skin the matrix starts from 0 to 1 within the bounds; `object_box` handles that.
 
 Slots hold other things as well: lights, below, and the eight rows of a material type's parameters. Only an entry
 of a list tells that a slot is an object.
+
+### The look of an instance
+
+The last number of `refs`: in the lowest 8 bits what the square root of the red part of the color is below 1, in
+255 steps; in the next ones that of green and of blue; and in the highest 8 the variation from 0 to 1. So 0 is
+white without a variation. `object_tint` and `object_variation` of `pragma.draw3d` read it; the base color that
+`load_material` gives has the tint already.
 
 ## A light's slot
 

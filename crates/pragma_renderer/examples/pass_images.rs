@@ -1943,7 +1943,7 @@ fn fine_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Re
 fn enough_for_high(out: &mut Output<'_>) {
     if let Some(limits) = &mut out.limits {
         limits.max_sampled_textures_per_shader_stage = 16;
-        limits.max_uniform_buffers_per_shader_stage = 6;
+        limits.max_uniform_buffers_per_shader_stage = 7;
         limits.max_storage_buffers_per_shader_stage = 8;
         // Three cubes; a pattern in each of eight layers.
         limits.max_texture_array_layers = 18;

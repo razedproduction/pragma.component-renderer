@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::atmosphere::Atmosphere;
+use crate::groups::{GroupCommand, GroupInstance, InstanceGroup, InstanceGroupId, check_instances};
 use crate::material_type::{MaterialProgram, MaterialShading, MaterialTypeId};
 use crate::night::NightSky;
 use crate::patterns::LightPattern;
@@ -890,6 +891,30 @@ pub trait Scene3dCommands {
     fn set_mesh_transform(&mut self, id: MeshInstanceId, transform: LargeTransform);
     /// Removes a mesh instance.
     fn despawn_mesh(&mut self, id: MeshInstanceId);
+    /// Spawns a group of instances of one mesh, without any: they come with
+    /// [`set_group_instances`](Self::set_group_instances).
+    #[must_use = "the id is the only way to fill, change or remove the group"]
+    fn spawn_group(&mut self, group: InstanceGroup) -> InstanceGroupId;
+    /// Replaces what the instances of a group have in common. All of them are written again.
+    fn update_group(&mut self, id: InstanceGroupId, group: InstanceGroup);
+    /// Replaces the instances of a group from the number `first` on, and adds those that go beyond its end. It costs
+    /// what is in `instances`, however many others there are. A range that begins beyond the end is left out with a
+    /// warning.
+    ///
+    /// # Errors
+    ///
+    /// Too many instances and transforms that are not finite: nothing is recorded then.
+    fn set_group_instances(
+        &mut self,
+        id: InstanceGroupId,
+        first: u32,
+        instances: &[GroupInstance],
+    ) -> Result<(), AssetError>;
+    /// Removes the instances of a group from the number `len` on. To remove one in the middle, put the last one in its
+    /// place first.
+    fn truncate_group(&mut self, id: InstanceGroupId, len: u32);
+    /// Removes a group with all of its instances.
+    fn despawn_group(&mut self, id: InstanceGroupId);
     /// Spawns a camera.
     #[must_use = "the id is the only way to change or remove the camera"]
     fn spawn_camera(&mut self, camera: Camera) -> CameraId;
@@ -975,6 +1000,40 @@ impl Scene3dCommands for SceneCommands {
 
     fn despawn_mesh(&mut self, id: MeshInstanceId) {
         self.push(Command3d::DespawnMesh(id));
+    }
+
+    fn spawn_group(&mut self, group: InstanceGroup) -> InstanceGroupId {
+        let id = self.reserve();
+        self.push(GroupCommand::Set(id, group));
+        id
+    }
+
+    fn update_group(&mut self, id: InstanceGroupId, group: InstanceGroup) {
+        self.push(GroupCommand::Set(id, group));
+    }
+
+    fn set_group_instances(
+        &mut self,
+        id: InstanceGroupId,
+        first: u32,
+        instances: &[GroupInstance],
+    ) -> Result<(), AssetError> {
+        check_instances(first, instances)?;
+        let count = instances.len();
+        // Without memory the batch says that something was dropped.
+        self.extend(
+            std::iter::once(GroupCommand::Range { id, first, count })
+                .chain(instances.iter().copied().map(GroupCommand::Instance)),
+        );
+        Ok(())
+    }
+
+    fn truncate_group(&mut self, id: InstanceGroupId, len: u32) {
+        self.push(GroupCommand::Truncate(id, len));
+    }
+
+    fn despawn_group(&mut self, id: InstanceGroupId) {
+        self.push(GroupCommand::Despawn(id));
     }
 
     fn spawn_camera(&mut self, camera: Camera) -> CameraId {

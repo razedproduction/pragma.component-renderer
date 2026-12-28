@@ -23,7 +23,8 @@ struct ObjectData
     float4 normal_x;
     float4 normal_y;
     float4 normal_z;
-    // The object index, the first joint and the material; the last one is free.
+    // The object index, the first joint and the material; then the color and the variation of an instance
+    // of a group, which are 0 for all others: `GroupInstance::look` in `groups.rs`.
     uint4 refs;
 };
 
@@ -58,15 +59,15 @@ float3 cell_direction(uint row, float3 v)
 /// of the vertex output: it may grow. Read it through the functions below only.
 public struct ObjectRef
 {
-    // The object index and the material.
-    internal nointerpolation uint2 refs;
+    // The object index and the material, and what `ObjectData::refs` has last.
+    internal nointerpolation uint3 refs;
 };
 
 /// The object and material of an instance; `instance` is `SV_VulkanInstanceID` everywhere here.
 public ObjectRef object_ref(uint instance)
 {
     ObjectRef o;
-    o.refs = object_data(instance).refs.xz;
+    o.refs = object_data(instance).refs.xzw;
     return o;
 }
 
@@ -82,6 +83,22 @@ public uint object_id(ObjectRef o)
 public uint object_material(ObjectRef o)
 {
     return o.refs.y;
+}
+
+/// The color of an instance of a group; white for every other object. `load_material` has multiplied the base
+/// color by it.
+public float3 object_tint(ObjectRef o)
+{
+    // What is missing from the square root: nothing at all for white.
+    uint3 parts = uint3(o.refs.z, o.refs.z >> 8u, o.refs.z >> 16u) & 255u;
+    float3 root = 1.0 - float3(parts) / 255.0;
+    return root * root;
+}
+
+/// The number from 0 to 1 that an instance of a group was given for a shader; 0 for every other object.
+public float object_variation(ObjectRef o)
+{
+    return float(o.refs.z >> 24u) / 255.0;
 }
 
 /// Which level of detail an instance is drawn with, and how far it is faded in or out: for

@@ -29,6 +29,7 @@ use crate::batch::{Batch, BatchTable, Casting, Key};
 use crate::data::{SCENE_SIZE, SCENE_STRIDE, SceneData, SceneLayouts, SceneSlot, ViewDraws};
 use crate::extras::{Extra, ExtraOf, Extras, Lighting, MaterialValue, NormalsCut};
 use crate::geometry::{GeometryPassKind, Meshes, PassShape, draw_geometry};
+use crate::groups::{GroupCommand, Groups, InstanceGroupId, Lost, Parts};
 use crate::inputs::{
     InputBindings, Rich, RichBindings, ShadowAtlas, ShadowBindings, SurroundingsBindings,
     ViewInputs,
@@ -41,7 +42,7 @@ use crate::material_types::{MaterialTypes, Passes};
 use crate::motion::{Motion, Now, ViewMotion};
 use crate::night::{Moonlight, NightSky, brighter, matters, over_horizon};
 use crate::night_sky::{NightDrawer, NightParams, stars_seen};
-use crate::object::{DrawObject, frame_box, posed_bounds, sphere};
+use crate::object::{DrawObject, distance_limit, frame_box, posed_bounds, sphere};
 use crate::patterns::{PatternSettings, Patterns};
 use crate::pipelines::{DEPTH_BIT, Pipelines, WIRE_BINDING, WIRE_PLACE, debug_index, pass_bit};
 use crate::probes::{ProbeId, ProbeSettings, Probes, eye};
@@ -59,7 +60,7 @@ use crate::shadows::{ShadowSettings, ShadowWork, Shadows, Views};
 use crate::sky_tables::{AirParams, SkyTable, SkyTables};
 use crate::stars::StarCatalogue;
 use crate::surroundings::{SurroundingsMaps, SurroundingsSettings, ground_of};
-use crate::visibility::{CullSettings, Item, Query, Shared, VisibleObjects};
+use crate::visibility::{CullSettings, Item, Owner, Query, Shared, VisibleObjects};
 
 /// Whether opaque objects draw their depth alone first, so that only what is seen is lit. A setting:
 /// [`Renderer::apply_settings`](pragma_renderer_core::Renderer::apply_settings). The picture is the
@@ -93,6 +94,7 @@ pub enum DepthPrepass {
 #[derive(Debug, Clone, Copy)]
 enum Despawned {
     Mesh(MeshInstanceId),
+    Group(InstanceGroupId),
     Camera(CameraId),
     Light(LightId),
     Probe(ProbeId),
@@ -124,6 +126,7 @@ pub struct Scene3d {
     palettes: HashMap<MeshInstanceId, Vec<Affine3>>,
     pending_palette: Vec<Affine3>,
     instances: IdTable<MeshInstanceId, Entry>,
+    groups: Groups,
     cameras: IdTable<CameraId, Camera>,
     lights: Lights,
     environment: Environment,
@@ -423,6 +426,12 @@ impl Scene3d {
         (self.instances.len(), self.cameras.len(), self.lights.len())
     }
 
+    /// The number of instance groups and of the instances in all of them.
+    #[must_use]
+    pub fn group_counts(&self) -> (usize, usize) {
+        (self.groups.len(), self.groups.instances())
+    }
+
     /// The scene with textures for [`LightingInput`](crate::LightingInput), which other features set.
     /// The pipelines for it are twice as many for the lit pass; views in which nothing is set are
     /// drawn as without.
@@ -704,7 +713,7 @@ impl Scene3d {
         if std::mem::replace(&mut entry.mesh, mesh.revision) != mesh.revision {
             visible.renew(listed.slot);
         }
-        let put = visible.put(cx, id, listed.cell, &item);
+        let put = visible.put(cx, Owner::Mesh(id), listed.cell, None, &item);
         let holed = key
             .cut
             .holed()
@@ -739,6 +748,7 @@ impl Scene3d {
             );
         }
         self.draws.gone = gone;
+        self.with_groups(visible, |groups, parts| groups.bury(cx, parts));
         let mut moved = std::mem::take(&mut self.draws.moved);
         let refreshed = self.materials.refresh(cx, &mut moved);
         if !moved.is_empty() {
@@ -747,6 +757,7 @@ impl Scene3d {
                     self.draws.touch(id, entry);
                 }
             }
+            self.groups.renew(|group| moved.contains(&group.material));
             moved.clear();
         }
         self.draws.moved = moved;
@@ -785,6 +796,7 @@ impl Scene3d {
                         self.draws.touch(id, entry);
                     }
                 }
+                self.groups.renew(|group| other.contains(&group.mesh));
                 other.clear();
             }
             self.changed_meshes = other;
@@ -792,6 +804,7 @@ impl Scene3d {
         // Only what is in the frames that came or went (DECISIONS.md #82). What waits for a frame
         // is in `aside`, below.
         if seen.is_none_or(|seen| seen.frames != now.frames) {
+            self.groups.renew(|group| group.frame.is_some());
             match seen.and_then(|seen| cx.frames_changed(seen.frames)) {
                 Some(frames) => {
                     for id in frames.iter().flat_map(|&frame| visible.set.in_frame(frame)) {
@@ -821,6 +834,7 @@ impl Scene3d {
             }
             self.draws.aside = aside;
             self.draws.refusal = None;
+            self.groups.wake();
         }
 
         let mut dirty = std::mem::take(&mut self.draws.dirty);
@@ -857,6 +871,7 @@ impl Scene3d {
             }
         }
         self.draws.posed = posed;
+        self.with_groups(visible, |groups, parts| groups.sync(cx, parts));
         let regrouped = self.materials.sync(cx, layouts)?;
         self.materials.report(cx);
         if std::mem::take(&mut self.draws.stale) || regrouped {
@@ -889,6 +904,16 @@ impl Scene3d {
         }
         self.report_skipped(cx);
         Ok(())
+    }
+
+    fn with_groups(&mut self, visible: &mut Shared, f: impl FnOnce(&mut Groups, &mut Parts<'_>)) {
+        let mut parts = Parts {
+            materials: &mut self.materials,
+            batches: &mut self.batches,
+            visible,
+            stale: &mut self.draws.stale,
+        };
+        f(&mut self.groups, &mut parts);
     }
 
     /// Warns of visible instances that are not drawn for a reason of their own.
@@ -1596,7 +1621,7 @@ impl Scene3d {
         if let (Some(kit), Some(cube)) = (self.rich.made(), self.surroundings.cube_steps()) {
             let waits = || {
                 let mut all = self.instances.iter();
-                all.any(|(_, entry)| matches!(entry.state, State::Waiting))
+                self.groups.waits() || all.any(|(_, entry)| matches!(entry.state, State::Waiting))
             };
             let there = self.probes.shot().is_some()
                 && !self.extras.is_coarse(Mode::DEFAULT)
@@ -1784,10 +1809,12 @@ impl Scene3d {
         let asked = std::mem::take(self.asked_motion.get_mut());
         let turn = self.night().map(|night| night.turn);
         self.motion.turns(turn);
-        let instances = &self.instances;
-        self.motion.begin_views(&mut frame.late, |id| {
-            instances.get(id).and_then(|entry| entry.draw.slot())
-        })?;
+        let (instances, groups) = (&self.instances, &self.groups);
+        self.motion
+            .begin_views(&mut frame.late, |owner| match owner {
+                Owner::Mesh(id) => instances.get(id).and_then(|entry| entry.draw.slot()),
+                Owner::Group(id, at) => groups.slot(id, at),
+            })?;
         let mut any = false;
         for entry in &mut self.views {
             let Some(view) = cx.views().get(entry.index.0 as usize).copied() else {
@@ -1827,7 +1854,10 @@ impl Scene3d {
                 &mut frame.late,
                 opaque,
                 |cx, slot| {
-                    let entry = instances.get(visible.instance_in(slot)?)?;
+                    let entry = match visible.owner_of(slot)? {
+                        Owner::Mesh(id) => instances.get(id)?,
+                        Owner::Group(id, at) => return groups.now(cx, id, at),
+                    };
                     let mesh = cx.assets().mesh(entry.instance.mesh)?;
                     Some(Now {
                         transform: entry.instance.transform,
@@ -2474,15 +2504,6 @@ fn lift(
     }
 }
 
-/// The draw distance in an instance or a camera; infinite without one.
-const fn distance_limit(limit: Option<f32>) -> f32 {
-    match limit {
-        Some(limit) if limit < 0.0 => 0.0,
-        Some(limit) if !limit.is_nan() => limit,
-        _ => f32::INFINITY,
-    }
-}
-
 fn make_scene_slot(
     device: &mut Device,
     layout: BindGroupLayout,
@@ -2701,9 +2722,23 @@ impl RenderFeature for Scene3d {
                 }
             }
         }
+        let mut lost = Lost::default();
+        for command in cx.commands::<GroupCommand>() {
+            if let Some(id) = self.groups.command(command, &mut self.motion, &mut lost)? {
+                self.despawned.push(Despawned::Group(id));
+            }
+        }
+        stale = stale.saturating_add(lost.stale);
+        if lost.beyond != 0 {
+            cx.warn(format!(
+                "{} ranges of instances begin beyond the end of their group: they are left out",
+                lost.beyond
+            ));
+        }
         for id in self.despawned.drain(..) {
             match id {
                 Despawned::Mesh(id) => cx.ids().release(id),
+                Despawned::Group(id) => cx.ids().release(id),
                 Despawned::Camera(id) => cx.ids().release(id),
                 Despawned::Light(id) => cx.ids().release(id),
                 Despawned::Probe(id) => cx.ids().release(id),
