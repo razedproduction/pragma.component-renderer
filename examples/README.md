@@ -47,16 +47,21 @@ The title says what is on, the size of the 3D scene in pixels, the frame rate, a
 | `--no-vsync` | does not wait for the display |
 | `--size WxH` | the size at the start, 1280x720 |
 
-**The four qualities** are a choice of these examples, made of settings that the library has (`crates/pragma_renderer/examples/support/quality.rs`). The presets of the library come later. `medium` is what the renderer does by default.
+**The four qualities** are the levels of the library: `Renderer::quality_settings(QualityLevel::High)` gives settings, `Renderer::apply_settings` takes them, and what you change in between is yours. The numbers are a proposal. They turn nothing on that belongs to the scene: which lights have
+shadows, surroundings, automatic exposure, glow. A program that asks for no level has the defaults, which are close to `medium` but draw all pixels and have no occlusion. Here occlusion is off where the scene has no surroundings, and the glow follows `B`. With `Renderer::set_executor`, as here, the old picture stays until the new pipelines are there.
 
 | | low | medium | high | ultra |
 |---|---|---|---|---|
-| Resolution and edges | three quarters, as they are | all pixels, as they are | all pixels, smoothed over time | as high |
-| Tier of the light | `Low` | `Medium` | `Medium` | `Medium` |
+| Resolution and edges | 0.75 of each side, as they are | 0.85 of each side, as they are | all pixels, smoothed over time | as high |
+| Tier of the light | `Low` | `Medium` | `Medium` | `High` |
 | Shadow map | 2048, 16 MB | 4096, 64 MB | 4096, 64 MB | 8192, **256 MB** |
 | Shadows of the Sun | 2 cascades of 1024, to 50 m | the defaults | 3 cascades of 2048 | 4 cascades of 2048, to 200 m |
-| Ambient occlusion | none | `Medium` | `High` | `High` |
+| Ambient occlusion | none | `Low` | `High` | `High` |
 | What surfaces mirror | 32 pixels | 128 | 256 | 512 |
+| Sides of reflection probes | 64 pixels | 128 | 128 | 256 |
+| Patterns of lamps | 128 pixels | 256 | 256 | 512 |
+| Memory of impostors | 16 MB | 64 MB | 64 MB | 128 MB |
+| 2D lamps with shadows, their picture, steps | 4, 512, 16 | 8, 1024, 32 | 16, 1024, 32 | 32, 2048, 48 |
 
 **Ultra needs a card with much memory.** Its shadow map takes 256 MB, and as much again as soon as things that never move (`MeshInstance::is_static`) stand beside others that do. At 1920 by 1080 with the Sun, eight lamps, automatic exposure and bloom (`frame_budget --scene relief`) the renderer has 105, 148, 225 and 441 MB in the four qualities.
 A device that has no textures of that size, or no memory for it, gets the next lower quality and the program says so in a warning. From high to ultra the difference is small as long as nothing is far away or close to a lamp: look at the edges of shadows and at shadows beyond 50 m.

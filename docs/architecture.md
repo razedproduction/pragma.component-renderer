@@ -683,18 +683,20 @@ Still to come:
 
 ### 7.2 2D shadows (M5, DECISIONS #25)
 
-- **Occluders** are polygons or derived from a sprite's alpha (a threshold, simplified to a
-  polygon once per sprite asset).
-- **A distance field of the occluders** is built on the GPU by jump flooding (log₂ of the
-  resolution passes); a shadowed light marches rays through it. Soft shadows come naturally
-  (penumbra from the closest distance along the ray), and the cost hardly depends on the number
-  of occluders.
-- **On change only**: the field is rebuilt when occluders move, appear or disappear, or the view
-  moves beyond its margin; the field covers the view plus a margin so that off-screen occluders
-  still cast into it.
-- **Budget**: as for 3D shadows (DECISIONS #21), shadowed 2D lights are ranked by contribution
-  with hysteresis, those beyond `max_shadowed_lights_2d` render unshadowed with a fade; the ray
-  step count is a quality setting.
+Built in M5g (DECISIONS #206). Off until a light has `shadows`.
+
+- **Occluders** are what is drawn in 2D with `casts_shadow` (sprites, tile maps, texts, shapes, panels), where it covers at
+  least half, and polygons of the program (`Occluder2d`), which are not seen. Nothing darkens itself.
+- **A picture of distances** for each view, `R16Float`, by default 1024 texels long: coverage at twice the size, the points of
+  its edges, jump flooding (as many passes as the longer side has halves), the distance with a sign. It lies in the plane
+  of the camera's spatial frame, on whole texels, and its scale moves in steps, so it stands still while the camera moves.
+- **The march** (`reaches` in `pragma/light2d.slang`): from the pixel to the lamp, one read for each step, each as long as the
+  distance says. The penumbra comes from the nearest pass against the size of the lamp. With 32 steps at most a lamp takes 5
+  to 15 reads on average (roadmap, M5g).
+- **On change only**: when something that stops light in the picture came, went or changed, or the view comes to the border of
+  the margin. What moves outside of it, or stops no light, changes nothing.
+- **Budget**: as for 3D shadows (DECISIONS #21), lights are ranked with hysteresis, those beyond `Shadow2dSettings::max_lights`
+  shine through everything, with a fade.
 - **Growth path**: the same distance field is the input of 2D global illumination by radiance
   cascades (light bouncing between sprites, emissive sprites lighting the scene), a feature after
   1.0 (§13).
@@ -770,7 +772,7 @@ them into textures with one before anything else sees them:
 Built in M5d (DECISIONS #184 to #186) as the feature `Smooth` of the post crate.
 
 - **One mode per 3D view**: off, MSAA 4× (§6.3) or `Temporal`; the two never combine. Where `Temporal` cannot be, a view has none: samples take memory that nobody asked for. FXAA went (DECISIONS #201). Off is the default;
-  presets that choose come with M5g. 2D views and overlays never use `Temporal`.
+  the levels `High` and `Ultra` (#207) choose `Temporal`. 2D views and overlays never use `Temporal`.
 - **Motion** (`SceneMotion`): after the scene, one pass has the motion of the camera from the depth, what moved is drawn over
   it with its place and joints of the frame before, and what is transparent says how much it covers (the reactive mask). Only
   in views that need it. Particles (M6) write that cover too.
@@ -998,6 +1000,14 @@ scopes go to an optional profile sink (§12a), read by the profiler plugin.
 ## 12a. Settings, profiling, replay and debugging
 
 ### Settings (M1 structure, M5 presets; DECISIONS #34)
+
+**Built in M5g** (DECISIONS #207, #208): `Renderer::quality_settings(level)` asks the core and `RenderFeature::quality` of each
+feature; a program changes single settings and applies them. With `Renderer::set_executor`, `apply_settings` makes them the
+*coming* settings: in `prepare` a feature reads `PrepareContext::coming_settings`, starts the pipelines that they need for what is in the
+scene (`start_pipelines`), and calls `hold_settings` while one is on its way. When nobody holds them any more they are the
+settings of the next frame, all at once; `FrameReport::settings` says so. A feature that knows nothing of it only makes its
+pipelines when it draws, as before. `FrameCounters::pipeline_stalls` counts what a frame made on its own thread. What is likely
+to be drawn is registered in `init` (3D: `registry.rs`, for `InitContext` and `PrepareContext` alike), so that `prewarm` reaches it.
 
 One `RenderSettings` value holds every quality knob, with presets `Low`, `Medium`, `High`, `Ultra`.
 The core owns the quality level, internal and dynamic resolution, MSAA, present mode and debug view;
