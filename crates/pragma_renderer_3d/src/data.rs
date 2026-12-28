@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
-    BufferBindingType, ColorTargetState, RenderPass, RenderPipeline, SamplerBindingType,
-    ShaderStages, TextureSampleType, TextureViewDimension,
+    BufferBindingType, ColorTargetState, DeviceFeatures, RenderPass, RenderPipeline,
+    SamplerBindingType, ShaderStages, TextureSampleType, TextureViewDimension,
 };
 use pragma_renderer_core::{DrawState, InitContext, RenderError, ViewIndex};
 
@@ -16,7 +16,7 @@ use crate::extras::{Extra, ExtraPipelines, Fine};
 use crate::inputs::{
     ATLAS_BINDING, COMPARE_BINDING, FLAGS_BINDING, FLAGS_SIZE, InputBindings, LIGHT_BINDING,
     LIGHT_SIZE, MAP_BINDING, MAP_SAMPLER_BINDING, PATTERNS_BINDING, PROBE_LIGHT_BINDING,
-    PROBE_LIGHT_STRIDE, PROBE_TABLE_BINDING, PROBE_TABLE_SIZE, PROBES_BINDING, RichBindings,
+    PROBE_LIGHT_STRIDE, PROBE_TABLE_BINDING, PROBE_TABLE_SIZE, PROBES_BINDING, Rich, RichBindings,
     SAMPLER_BINDING, SHADOW_TABLE_BINDING, ShadowBindings, SurroundingsBindings, TABLE_BINDING,
 };
 use crate::material::Cut;
@@ -72,9 +72,14 @@ pub struct SceneLayouts {
     /// [`Surroundings`](crate::Surroundings): for shaders compiled with `SHADOWS` and `SURROUNDINGS`.
     /// `None` where the device has too few bindings for a shader.
     pub scene_with_surroundings: Option<BindGroupLayout>,
-    /// Group 1 with what [`scene_with_surroundings`](Self::scene_with_surroundings) has, the
-    /// [`ReflectionProbe`](crate::ReflectionProbe)s and the patterns of lights: for shaders compiled with `RICH`
-    /// or `TIER_HIGH` as well. `None` where the device has too few bindings for a shader.
+    /// Group 1 with what [`scene_with_surroundings`](Self::scene_with_surroundings) has and the
+    /// [`LightPattern`](crate::LightPattern)s: for shaders compiled with `PATTERNS` or `TIER_HIGH` as well. `None`
+    /// where the device has too few bindings for a shader.
+    pub scene_with_patterns: Option<BindGroupLayout>,
+    /// Group 1 with what [`scene_with_patterns`](Self::scene_with_patterns) has and the
+    /// [`ReflectionProbe`](crate::ReflectionProbe)s: for shaders compiled with `PROBES` as well. `None` also where the
+    /// device was made without
+    /// [`CUBE_ARRAY_TEXTURES`](pragma_renderer_core::pragma_rhi::DeviceFeatures::CUBE_ARRAY_TEXTURES).
     pub scene_with_probes: Option<BindGroupLayout>,
     /// Group 3: the lists of objects, with a dynamic offset, the objects, and the ring.
     pub objects: BindGroupLayout,
@@ -214,28 +219,42 @@ impl SceneLayouts {
         } else {
             None
         };
-        // Two textures and two buffers more: the table of the probes and their harmonics.
+        // A texture and a buffer more: the pictures, and the table of the view.
+        let fits = fits
+            && limits.max_sampled_textures_per_shader_stage >= 15
+            && limits.max_uniform_buffers_per_shader_stage >= 6
+            && limits.max_bindings_per_bind_group >= 17;
+        let mut entries = surrounded.to_vec();
+        entries.push(fragment(
+            PATTERNS_BINDING,
+            map(TextureViewDimension::D2Array),
+        ));
+        entries.push(fragment(PROBE_TABLE_BINDING, uniform_of(PROBE_TABLE_SIZE)));
+        let scene_with_patterns = if fits {
+            Some(device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("3d scene with patterns (group 1)"),
+                entries: &entries,
+            })?)
+        } else {
+            None
+        };
+        // The same again: the maps of the probes and their harmonics.
         let fits = fits
             && limits.max_sampled_textures_per_shader_stage >= 16
-            && limits.max_uniform_buffers_per_shader_stage >= 6
             && limits.max_storage_buffers_per_shader_stage >= 8
-            && limits.max_bindings_per_bind_group >= 18;
+            && limits.max_bindings_per_bind_group >= 18
+            && device
+                .features()
+                .contains(DeviceFeatures::CUBE_ARRAY_TEXTURES);
         let scene_with_probes = if fits {
-            let layers = map(TextureViewDimension::D2Array);
             let light = BindingType::Buffer {
                 ty: BufferBindingType::Storage { read_only: true },
                 has_dynamic_offset: false,
                 min_binding_size: NonZeroU64::new(PROBE_LIGHT_STRIDE),
             };
-            let entries: Vec<_> = surrounded
-                .into_iter()
-                .chain([
-                    fragment(PROBES_BINDING, layers),
-                    fragment(PATTERNS_BINDING, layers),
-                    fragment(PROBE_TABLE_BINDING, uniform_of(PROBE_TABLE_SIZE)),
-                    fragment(PROBE_LIGHT_BINDING, light),
-                ])
-                .collect();
+            let maps = map(TextureViewDimension::CubeArray);
+            entries.push(fragment(PROBES_BINDING, maps));
+            entries.push(fragment(PROBE_LIGHT_BINDING, light));
             Some(device.create_bind_group_layout(&BindGroupLayoutDescriptor {
                 label: Some("3d scene with probes (group 1)"),
                 entries: &entries,
@@ -249,6 +268,7 @@ impl SceneLayouts {
             scene_with_inputs,
             scene_with_shadows,
             scene_with_surroundings,
+            scene_with_patterns,
             scene_with_probes,
             objects: layouts.draw,
         })
@@ -287,8 +307,9 @@ pub(crate) struct ViewDraws {
     pub image: bool,
     /// Drawn with [`PbrTier::High`](crate::PbrTier::High).
     pub high: bool,
-    /// Drawn with the probes and the patterns of the scene.
+    /// Drawn with the patterns of the scene, and with its probes.
     pub rich: bool,
+    pub probes: bool,
 }
 
 /// What is drawn at once.
@@ -307,12 +328,15 @@ impl Draw<'_> {
 
     /// The finer shader that it wants in `view`.
     pub(crate) const fn fine(&self, view: &ViewDraws) -> Option<Fine> {
-        Some(if !view.high {
-            return if view.rich { Some(Fine::Rich) } else { None };
-        } else if self.batch.key.textures.layers() {
-            Fine::Layers
-        } else {
-            Fine::High
+        let layers = self.batch.key.textures.layers();
+        Some(match (view.high, view.probes) {
+            (true, true) if layers => Fine::LayersProbes,
+            (true, true) => Fine::HighProbes,
+            (true, false) if layers => Fine::Layers,
+            (true, false) => Fine::High,
+            (false, true) => Fine::Probes,
+            (false, false) if view.rich => Fine::Patterns,
+            _ => return None,
         })
     }
 
@@ -486,18 +510,27 @@ impl SceneData {
 
     /// How a draw gets the light of the surroundings: the pipeline of `extra`, or the finer one that it wants if
     /// that is there, whether it takes the group with maps, and what is bound for it.
-    pub(crate) fn surrounded<T>(
+    pub(crate) fn surrounded<T: Copy>(
         &self,
         draw: &Draw<'_>,
         (view, mode): (&ViewDraws, Mode),
         extra: Extra,
-        (usual, rich): (Option<T>, Option<T>),
+        (usual, rich): (Option<T>, Rich<T>),
     ) -> Option<(RenderPipeline, bool, T)> {
         let (look, layout) = (draw.look(), draw.layout());
-        let fine = draw.fine(view).and_then(|fine| extra.with(fine));
-        let fine = fine.zip(rich).and_then(|(fine, groups)| {
+        let own = |fine: Extra, groups: T| {
             let (pipeline, maps) = self.extras.own(look, mode, layout, fine)?;
             Some((pipeline, maps, groups))
+        };
+        let fine = draw.fine(view).and_then(|fine| extra.with(fine));
+        let fine = fine.zip(rich).and_then(|(fine, (patterns, probes))| {
+            // The one without probes until the other is there.
+            match fine.without_probes() {
+                Some(without) => probes
+                    .and_then(|probes| own(fine, probes))
+                    .or_else(|| own(without, patterns)),
+                None => own(fine, patterns),
+            }
         });
         fine.or_else(|| {
             let (groups, own) = (usual?, self.extras.own(look, mode, layout, extra)?);

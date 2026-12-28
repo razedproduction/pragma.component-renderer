@@ -1,5 +1,5 @@
 // Makes what a reflection probe shows (DECISIONS.md #199) from six views of the scene: they become the sides of a
-// cube, which is blurred for each roughness into a layer of octahedral maps. The steps between, the levels of the
+// cube, which is blurred for each roughness into one of an array of cubes. The steps between, the levels of the first
 // cube and the harmonics, are those of `environment_maps.slang`. And the patterns of spot lights (#200).
 
 static const float PI = 3.14159265;
@@ -9,7 +9,7 @@ struct Params
 {
     // The level that is made, the last one, the texels on an edge of the first one, and the samples.
     uint4 level;
-    // The layer or the side that is written, and the first row.
+    // The layer that is written, or the first one, and the first row.
     uint4 into;
     // The texels on an edge of the cube.
     float4 cube;
@@ -38,37 +38,35 @@ void side(uint3 id : SV_DispatchThreadID)
     target.Store(uint3(size - 1u - id.x, id.y, params.into.x), float4(light, 1.0));
 }
 
-// The direction of a texel, `light_from` of `probes.slang` the other way: with what lies beyond the edge.
-float3 octahedral_direction(uint2 texel, float size)
+// The direction of a texel, as in `environment_maps.slang`; not normalized.
+float3 texel_direction(uint3 texel, float size)
 {
-    float2 at = ((float2(texel) + 0.5) / size - 0.5) / 0.4375;
-    // Over an edge the picture goes on beside it, turned by a half.
-    if (abs(at.x) > 1.0)
+    float2 at = (float2(texel.xy) + 0.5) / size * 2.0 - 1.0;
+    switch (texel.z)
     {
-        at = float2(sign(at.x) * 2.0 - at.x, -at.y);
+    case 0u: return float3(1.0, -at.y, -at.x);
+    case 1u: return float3(-1.0, -at.y, at.x);
+    case 2u: return float3(at.x, 1.0, at.y);
+    case 3u: return float3(at.x, -1.0, -at.y);
+    case 4u: return float3(at.x, -at.y, 1.0);
+    default: return float3(-at.x, -at.y, -1.0);
     }
-    if (abs(at.y) > 1.0)
-    {
-        at = float2(-at.x, sign(at.y) * 2.0 - at.y);
-    }
-    float z = 1.0 - abs(at.x) - abs(at.y);
-    float2 folded = (1.0 - abs(at.yx)) * select(at >= 0.0, float2(1.0), float2(-1.0));
-    return normalize(float3(select(z < 0.0, folded, at), z));
 }
 
-// As `prefilter` of `environment_maps.slang`.
+// As `prefilter` of `environment_maps.slang`, some rows of all six sides.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void blur(uint3 at : SV_DispatchThreadID)
 {
-    uint2 id = at.xy + uint2(0u, params.into.y);
+    uint3 id = at + uint3(0u, params.into.y, 0u);
     uint size = max(params.level.z >> params.level.x, 1u);
     if (id.x >= size || id.y >= size)
     {
         return;
     }
-    uint3 place = uint3(id, params.into.x);
-    float3 n = octahedral_direction(id, float(size));
+    // The first of the six layers of its cube.
+    uint3 place = id + uint3(0u, 0u, params.into.x);
+    float3 n = normalize(texel_direction(id, float(size)));
     if (params.level.x == 0u)
     {
         target.Store(place, cube.SampleLevel(smooth, n, 0.0));

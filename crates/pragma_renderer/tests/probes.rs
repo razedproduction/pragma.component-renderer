@@ -17,10 +17,10 @@ use std::f64::consts::PI;
 mod gpu;
 
 use pragma_renderer::core::{
-    FrameInput, FrameReport, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
-    MeshData, RenderLayers, RenderSettings, RenderTarget, RenderWarning, Renderer,
-    RendererDescriptor, SceneCommands, SpatialFrame, SurfaceDesc, SurfaceId, TextureId,
-    Tonemapping, ViewIndex,
+    AlphaMode, BindingBudget, DeviceRequirements, FrameInput, FrameReport, ImageData, ImageFormat,
+    LargeTransform, LinearRgba, MaterialDesc, MeshData, RenderError, RenderLayers, RenderSettings,
+    RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands, SpatialFrame,
+    SurfaceDesc, SurfaceId, TextureId, Tonemapping, ViewIndex,
 };
 use pragma_renderer::d3::{
     Background, Camera, Environment, Exposure, Light, LightPattern, MeshInstance, PatternSettings,
@@ -31,7 +31,8 @@ use pragma_renderer::pragma_math::{DQuat, DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{
-    self as rhi, Adapter, Backend, Instance, InstanceDescriptor, NullConfig,
+    self as rhi, Adapter, Backend, DeviceFeatures, Instance, InstanceDescriptor, NullConfig,
+    RhiError,
 };
 
 const SIZE: u32 = 128;
@@ -67,14 +68,20 @@ struct Stage {
 
 impl Stage {
     fn new(adapter: &Adapter, workers: usize) -> Self {
+        Self::with(adapter, workers, DeviceFeatures::all())
+    }
+
+    /// On a device with no other features than `allowed`.
+    fn with(adapter: &Adapter, workers: usize, allowed: DeviceFeatures) -> Self {
         let pool = ThreadPool::new(PoolConfig::default().with_workers(workers)).unwrap();
         let executor = Executor::new(&pool, AsyncConfig::default()).unwrap();
-        let mut renderer = Renderer::new(
-            adapter,
-            &RendererDescriptor::default(),
-            vec![Box::new(Scene3d::new().with_executor(&executor))],
-        )
-        .unwrap();
+        let (desc, budget) = (RendererDescriptor::default(), BindingBudget::default());
+        let mut needs = DeviceRequirements::renderer(adapter, &desc, budget).unwrap();
+        needs.features &= allowed;
+        let device = needs.request(adapter, &desc).unwrap();
+        let scene = Scene3d::new().with_executor(&executor);
+        let mut renderer =
+            Renderer::from_device(device, &desc, vec![Box::new(scene)], budget).unwrap();
         let surface = renderer
             .add_offscreen_surface(&SurfaceDesc {
                 width: SIZE,
@@ -395,6 +402,172 @@ fn a_mirror_shows_the_room() {
                 }
             }
             assert!(good * 100 >= all * 99, "{good} of {all}");
+        }
+    }
+}
+
+/// The sides of the maps meet without a seam, at their edges and corners, for smooth surfaces and rough ones: turned
+/// maps, which have their edges elsewhere, give the same light.
+#[test]
+fn no_seam_shows() {
+    let turns = [
+        DQuat::IDENTITY,
+        DQuat::from_rotation_y(std::f64::consts::FRAC_PI_4),
+        DQuat::from_rotation_x(0.6) * DQuat::from_rotation_y(0.4),
+    ];
+    for adapter in adapters() {
+        for roughness in [0.0, 0.15, 0.4, 0.7, 1.0] {
+            let pictures = turns.map(|turn| {
+                let mut stage = Stage::new(&adapter, 1);
+                stage.apply(|c| {
+                    c.set_environment(Environment {
+                        sky: Sky {
+                            zenith: LinearRgba::rgb(20.0, 60.0, 100.0),
+                            horizon: LinearRgba::rgb(60.0, 60.0, 60.0),
+                            ground: LinearRgba::rgb(100.0, 60.0, 20.0),
+                        },
+                        ..even(0.0, Surroundings::None)
+                    });
+                    let _ = c.spawn_probe(ReflectionProbe {
+                        rotation: turn.normalize_or(DQuat::IDENTITY).as_quat(),
+                        half_extents: Vec3::splat(50.0),
+                        parallax: false,
+                        ..ReflectionProbe::default()
+                    });
+                });
+                ball(&mut stage, metal(roughness), FROM);
+                finish(&mut stage);
+                stage.image()
+            });
+            let [straight, others @ ..] = &pictures;
+            for other in others {
+                let both = seen(straight, FROM).into_iter().zip(seen(other, FROM));
+                let mut most = 0f64;
+                for ((normal, view, a), (_, _, b)) in both {
+                    // The sky has an edge of its own at the horizon.
+                    let up = (normal * (2.0 * normal.dot(view)) - view).y;
+                    if roughness > 0.0 || up.abs() > 0.05 {
+                        most = most.max((a - b).abs().max_element());
+                    }
+                }
+                println!("{roughness}: {most}");
+                assert!(most < 2.0, "roughness {roughness}: {most} apart");
+            }
+        }
+    }
+}
+
+/// While the shader with probes is on its way, `High` stays what it is, and patterns of lights stay.
+#[test]
+fn the_first_probe_takes_nothing_away() {
+    for adapter in adapters() {
+        let mut stage = Stage::new(&adapter, 1);
+        let light = floor(&mut stage);
+        stage.apply(|c| {
+            c.set_environment(even(20.0, Surroundings::Sky));
+            let texture = c.add_texture(slide(QUARTERS));
+            let _ = c.spawn_light(Light::Spot(SpotLight {
+                pattern: Some(LightPattern::new(texture)),
+                ..light
+            }));
+            // Each has a shader of its own, and only one is made in a frame.
+            let mesh = c.add_mesh(MeshData::cuboid(Vec3::new(1.0, 0.1, 1.0)).unwrap());
+            for (x, alpha_mode) in [
+                (-1.0, AlphaMode::Mask { cutoff: 0.5 }),
+                (1.0, AlphaMode::Blend),
+            ] {
+                for base_color_texture in [None, Some(texture)] {
+                    let z = if base_color_texture.is_some() {
+                        0.7
+                    } else {
+                        -0.7
+                    };
+                    let material = c.add_material(MaterialDesc {
+                        alpha: alpha_mode,
+                        base_color_texture,
+                        ..MaterialDesc::default()
+                    });
+                    let place = LargeTransform::from_translation(DVec3::new(x, 0.1, z));
+                    let _ = c.spawn_mesh(MeshInstance::new(mesh, material, place));
+                }
+            }
+        });
+        for tier in [PbrTier::Medium, PbrTier::High] {
+            stage.tier(tier);
+            stage.frames(20);
+            let before = stage.image();
+            let id = stage.apply(|c| {
+                c.spawn_probe(ReflectionProbe {
+                    // Far away: nothing changes.
+                    position: DVec3::new(0.0, 500.0, 0.0),
+                    ..STRAIGHT.probe()
+                })
+            });
+            for gone in [false, true] {
+                for _ in 0..12 {
+                    let image = stage.image();
+                    let pairs = image.iter().zip(&before);
+                    let most = pairs.map(|(a, b)| (*a - *b).abs().max_element() / b.max_element());
+                    let most = most.fold(0.0, f64::max);
+                    assert!(most < 0.004, "{tier:?} {gone}: {most}");
+                }
+                if !gone {
+                    stage.apply(|c| c.despawn_probe(id));
+                }
+            }
+        }
+    }
+}
+
+/// A device that was made without arrays of cube maps, as one that is shared may be: it says that there are no
+/// probes, and draws everything else as if none were there, the finer tier and patterns as well.
+#[test]
+fn a_device_without_arrays_of_cubes() {
+    let without = DeviceFeatures::all() - DeviceFeatures::CUBE_ARRAY_TEXTURES;
+    for adapter in adapters() {
+        for tier in [PbrTier::Low, PbrTier::Medium, PbrTier::High] {
+            let mut pictures = Vec::new();
+            for (features, probe) in [
+                (DeviceFeatures::all(), false),
+                (without, false),
+                (without, true),
+            ] {
+                let mut stage = Stage::with(&adapter, 1, features);
+                let light = floor(&mut stage);
+                stage.apply(|c| {
+                    c.set_environment(even(20.0, Surroundings::Sky));
+                    let texture = c.add_texture(slide(QUARTERS));
+                    let _ = c.spawn_light(Light::Spot(SpotLight {
+                        pattern: Some(LightPattern::new(texture)),
+                        ..light
+                    }));
+                });
+                stage.tier(tier);
+                if probe {
+                    let _ = stage.apply(|c| c.spawn_probe(STRAIGHT.probe()));
+                }
+                for _ in 0..20 {
+                    let warnings = stage.any_frame().warnings;
+                    let named = matches!(
+                        warnings[..],
+                        [RenderWarning::ContentSkipped {
+                            error: RenderError::Rhi(RhiError::UnsupportedFeatures(
+                                DeviceFeatures::CUBE_ARRAY_TEXTURES
+                            )),
+                            ..
+                        }]
+                    );
+                    assert!(
+                        if probe { named } else { warnings.is_empty() },
+                        "{warnings:?}"
+                    );
+                }
+                pictures.push(stage.image());
+            }
+            assert!(
+                pictures[0] == pictures[1] && pictures[1] == pictures[2],
+                "{tier:?}"
+            );
         }
     }
 }
@@ -740,8 +913,8 @@ fn limits() {
     let plain = stage.frame().counters.passes;
     let large = |s: &mut RenderSettings| {
         s.set(ProbeSettings {
-            size: 1024,
-            count: 8,
+            size: 512,
+            count: 5,
             ..ProbeSettings::default()
         });
     };
@@ -783,10 +956,10 @@ fn limits() {
     );
     for (size, count, samples, fade) in [
         (48, 8, 64, 0.5),
-        (2048, 1, 64, 0.5),
+        (1024, 1, 64, 0.5),
         (256, 0, 64, 0.5),
         (256, 33, 64, 0.5),
-        (1024, 32, 64, 0.5),
+        (512, 32, 64, 0.5),
         (256, 8, 4, 0.5),
         (256, 8, 64, f32::NAN),
     ] {

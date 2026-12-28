@@ -42,7 +42,7 @@ pub fn view() -> (DVec3, Quat, f32) {
 /// Few frames until a probe is ready.
 pub fn settings() -> ProbeSettings {
     ProbeSettings {
-        size: 128,
+        size: 64,
         count: 2,
         samples: 32,
         ..ProbeSettings::default()

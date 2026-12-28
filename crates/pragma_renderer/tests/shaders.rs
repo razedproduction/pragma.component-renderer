@@ -51,12 +51,13 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
     // scene makes pipelines only of those that it draws with. The prepass has each of its three once more with
     // normals (#174).
     // The three that receive shadows in the light of the surroundings, opaque, with `discard` and with alpha, are
-    // there once more with probes and patterns (#199) and once more in the highest tier (#198), so that nobody else
-    // pays for them; those with maps also in the highest tier with a coat, grooves and sheen.
+    // there once more with patterns (#200) and once more in the highest tier (#198), so that nobody else pays for them;
+    // those with maps also in the highest tier with a coat, grooves and sheen. And each of these again with probes
+    // (#199), as not every device takes an array of cube maps.
     for (root, count) in &variants {
         let expected = match *root {
-            "pragma::lit" => 31,
-            "pragma::lit_maps" => 34,
+            "pragma::lit" => 37,
+            "pragma::lit_maps" => 43,
             "pragma::depth" => 6,
             // Without light, in that of 2D and in that of the 3D scene (#167).
             "pragma::sprite" | "pragma::slices" | "pragma::tiles" | "pragma::glyphs"
@@ -85,6 +86,37 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
 }
 
 /// All compiled shaders of the repository: the crates, their examples, the samples and their tests.
+/// Whether a module says that it samples arrays of cube maps.
+fn has_cube_arrays(bytes: &[u8]) -> bool {
+    let words = bytes.chunks_exact(4);
+    let words: Vec<_> = words
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect();
+    let mut at = 5;
+    while let Some(&word) = words.get(at) {
+        // OpCapability SampledCubeArray.
+        if word == 2 << 16 | 17 && words[at + 1] == 45 {
+            return true;
+        }
+        at += (word >> 16).max(1) as usize;
+    }
+    false
+}
+
+/// A device may be made without them: only the shaders for scenes with reflection probes have any (#199).
+#[test]
+fn arrays_of_cubes_are_for_probes_alone() {
+    let mut found = 0;
+    for package in [&core::SHADERS, &d2::SHADERS, &d3::SHADERS, &post::SHADERS] {
+        for (root, defs, code) in package.variants() {
+            let probes = defs.iter().any(|(name, _)| *name == "PROBES");
+            assert_eq!(has_cube_arrays(code), probes, "{root} {defs:?}");
+            found += usize::from(probes);
+        }
+    }
+    assert_eq!(found, 15);
+}
+
 fn compiled(directory: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();

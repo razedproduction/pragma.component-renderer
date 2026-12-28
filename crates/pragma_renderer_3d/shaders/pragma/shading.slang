@@ -41,11 +41,15 @@ import pragma.surroundings;
 #ifndef LAYERS
 #define LAYERS 0
 #endif
-// RICH comes with SURROUNDINGS, for scenes with reflection probes (DECISIONS.md #199); `High` has it.
-#ifndef RICH
-#define RICH TIER_HIGH
+// PROBES comes with SURROUNDINGS, for scenes with reflection probes (DECISIONS.md #199). PATTERNS as well, for those
+// with patterns in front of spot lights (#200): `High` has it, and PROBES.
+#ifndef PROBES
+#define PROBES 0
 #endif
-#if RICH
+#ifndef PATTERNS
+#define PATTERNS (TIER_HIGH || PROBES)
+#endif
+#if PATTERNS
 import pragma.probes;
 #endif
 
@@ -120,7 +124,7 @@ float3 hemisphere(float3 normal)
 #if SURROUNDINGS && TIER_LOW
     return surroundings_hemisphere(normal) * view.pre_exposure;
 #elif SURROUNDINGS
-#if RICH
+#if PATTERNS
     if (!has_surroundings())
     {
         return lerp(scene.sky_ground.rgb, scene.sky_zenith.rgb, normal.y * 0.5 + 0.5);
@@ -138,7 +142,7 @@ float3 hemisphere(float3 normal)
 /// surface has them.
 public float3 reflected_radiance(float3 direction, float roughness)
 {
-#if RICH
+#if PATTERNS
     if (!has_surroundings())
     {
         return hemisphere(direction);
@@ -154,7 +158,7 @@ public float3 reflected_radiance(float3 direction, float roughness)
 /// The same at a surface that is seen at `pixel`, with the reflection probes around it.
 public float3 reflected_radiance(Surface s, float2 pixel, float3 direction, float roughness)
 {
-#if RICH
+#if PATTERNS
     float3 mirrored;
     float rest = mirrored_by_probes(probes_at(s.position, pixel), s.position, direction, roughness, mirrored);
     mirrored *= view.pre_exposure;
@@ -240,7 +244,7 @@ public float3 ambient_radiance(float3 normal, float2 pixel)
 // light from everywhere. `occlusion` is that of the material.
 float3 surrounding_light(Surface s, float2 pixel, float occlusion)
 {
-#if !RICH
+#if !PATTERNS
     float3 around = hemisphere(s.normal);
 #endif
 #if LAYERS
@@ -257,7 +261,7 @@ float3 surrounding_light(Surface s, float2 pixel, float occlusion)
 #else
     float3 mirrored_from = reflect(-s.view, s.normal);
 #endif
-#if RICH
+#if PATTERNS
     float3 around;
     float3 mirror;
     // What the built-in sky gives where the scene has no surroundings has no direction to mirror.
@@ -324,7 +328,7 @@ float3 surrounding_light(Surface s, float2 pixel, float occlusion)
     }
 #endif
     return light;
-#elif RICH
+#elif PATTERNS
     return (around * s.diffuse + dull) * occlusion
         + mirror * (s.f0 * share.x + share.y) * reflection_occlusion(s, occlusion);
 #else

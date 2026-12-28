@@ -207,7 +207,8 @@ impl DeviceRequirements {
 
     /// What [`Renderer::new_with_budget`](crate::Renderer::new_with_budget) asks of `adapter`:
     /// the descriptor's limits, or without them WebGPU's defaults as far as the adapter has
-    /// them, and what of `budget` the adapter supports.
+    /// them, what of `budget` the adapter supports, and
+    /// [`CUBE_ARRAY_TEXTURES`](DeviceFeatures::CUBE_ARRAY_TEXTURES) if it has them: reflection probes need those.
     ///
     /// # Errors
     ///
@@ -224,7 +225,9 @@ impl DeviceRequirements {
         check_minimum(&limits)?;
         let budget = budget.negotiate(adapter.limits(), adapter.features());
         budget.raise(&mut limits);
-        Ok(Self::new(limits, budget.compression))
+        // For reflection probes. Costs nothing where there are none.
+        let cubes = adapter.features() & DeviceFeatures::CUBE_ARRAY_TEXTURES;
+        Ok(Self::new(limits, budget.compression | cubes))
     }
 
     /// The requirements of both: a device made with them serves either.

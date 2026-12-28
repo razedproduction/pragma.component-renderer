@@ -193,13 +193,14 @@ impl Kit {
 /// What the shaders read where there is none of it.
 #[derive(Debug, Clone, Copy)]
 struct Nothing {
-    maps: TextureView,
-    light: Buffer,
+    patterns: TextureView,
+    /// Where a device can have probes.
+    probes: Option<(TextureView, Buffer)>,
 }
 
 /// What the views with probes, patterns or the tier `High` have.
 #[derive(Debug, Default)]
-pub(crate) struct Rich {
+pub(crate) struct RichViews {
     kit: Option<Kit>,
     nothing: Option<Nothing>,
     /// The tables of the views for each frame on the way, and how many views have room in them.
@@ -208,7 +209,7 @@ pub(crate) struct Rich {
     refused: Option<(RenderError, u32)>,
 }
 
-impl Rich {
+impl RichViews {
     /// Forgets a lost device.
     pub(crate) fn reset(&mut self) {
         *self = Self::default();
@@ -220,7 +221,7 @@ impl Rich {
         cx: &mut PrepareContext<'_>,
         layouts: &SceneLayouts,
     ) -> Result<Option<Kit>, RenderError> {
-        if layouts.scene_with_probes.is_none() {
+        if layouts.scene_with_patterns.is_none() {
             return Ok(None);
         }
         if let Some((error, frames)) = &mut self.refused {
@@ -269,35 +270,35 @@ impl Rich {
         (probes, patterns): (Option<(TextureView, Buffer)>, Option<TextureView>),
         tables: &[u8],
     ) -> Result<Option<RichBindings>, RenderError> {
-        let Some(layout) = layouts.scene_with_probes else {
+        let Some(layout) = layouts.scene_with_patterns else {
             return Ok(None);
         };
         let _ = self.old.destroy(cx.device());
-        let made = self.make(cx, tables);
+        let made = self.make(cx, layouts.scene_with_probes.is_some(), tables);
         let Some((nothing, tables)) = self.answer(cx, made)? else {
             return Ok(None);
         };
-        let (probes, light) = probes.unwrap_or((nothing.maps, nothing.light));
+        let probes = layouts.scene_with_probes.zip(probes.or(nothing.probes));
         Ok(Some(RichBindings {
             surroundings,
             layout,
-            probes,
-            patterns: patterns.unwrap_or(nothing.maps),
-            light,
+            patterns: patterns.unwrap_or(nothing.patterns),
             tables,
+            probes: probes.map(|(layout, (maps, light))| (layout, maps, light)),
         }))
     }
 
     fn make(
         &mut self,
         cx: &mut PrepareContext<'_>,
+        with_probes: bool,
         tables: &[u8],
     ) -> Result<(Nothing, Buffer), RenderError> {
         let nothing = match self.nothing {
             Some(nothing) => nothing,
             None => {
                 let mut owned = Owned::default();
-                match Self::nothing(cx, &mut owned) {
+                match Self::nothing(cx, with_probes, &mut owned) {
                     // It stays as long as the device.
                     Ok(made) => *self.nothing.insert(made),
                     Err(error) => {
@@ -334,19 +335,30 @@ impl Rich {
         Ok((nothing, place.0))
     }
 
-    fn nothing(cx: &mut PrepareContext<'_>, owned: &mut Owned) -> Result<Nothing, RenderError> {
+    fn nothing(
+        cx: &mut PrepareContext<'_>,
+        with_probes: bool,
+        owned: &mut Owned,
+    ) -> Result<Nothing, RenderError> {
+        use TextureViewDimension as D;
         let device = cx.device();
         let usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
-        let maps = owned.texture(device, "3d no probes", ((1, 1), 1, 1), FORMAT, usage)?;
-        let light = owned.buffer(
-            device,
-            "3d no light of probes",
-            PROBE_LIGHT_STRIDE,
-            BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        )?;
+        let patterns = owned.texture(device, "3d no patterns", ((1, 1), 1, 1), FORMAT, usage)?;
+        let probes = if with_probes {
+            let maps = owned.texture(device, "3d no probes", ((1, 1), 6, 1), FORMAT, usage)?;
+            let light = owned.buffer(
+                device,
+                "3d no light of probes",
+                PROBE_LIGHT_STRIDE,
+                BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            )?;
+            Some((owned.view(device, maps, D::CubeArray, None)?, light))
+        } else {
+            None
+        };
         Ok(Nothing {
-            maps: owned.view(device, maps, TextureViewDimension::D2Array, None)?,
-            light,
+            patterns: owned.view(device, patterns, D::D2Array, None)?,
+            probes,
         })
     }
 }

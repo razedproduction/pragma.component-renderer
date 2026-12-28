@@ -2,8 +2,8 @@
 //! frame, for the surfaces in a box around it.
 //!
 //! A probe draws the scene six times, a side of a cube in a frame. The sides become harmonics for rough
-//! surfaces, and an octahedral map with a level for each roughness for those that mirror, in frames of their
-//! own. Only then is it shown, and it fades in.
+//! surfaces, and a cube map with a level for each roughness for those that mirror, in frames of their own. Only then
+//! is it shown, and it fades in.
 
 use std::num::NonZeroU64;
 
@@ -29,11 +29,11 @@ define_id!(
     "reflection probe"
 );
 
-/// Texels on an edge of the last level of the maps: with less there is nothing beyond their edges.
-const LAST: u32 = 16;
+/// Texels on an edge of a side in the last level of the maps, as of the surroundings.
+const LAST: u32 = 4;
 /// The most bytes of all maps of the probes.
 const MOST_BYTES: u64 = 128 << 20;
-/// Texels times samples that a frame blurs, at the most, if that is not less than eight rows.
+/// Texels times samples that a frame blurs, at the most, if that is not less than eight rows of all sides.
 const BLURRED: u32 = 128 * 64 * 64;
 /// The frames that a capture waits in all for shadows, pipelines and meshes that are not there yet.
 const PATIENCE: u32 = 120;
@@ -170,14 +170,14 @@ impl ReflectionProbe {
 ///
 /// let mut settings = RenderSettings::default();
 /// // For little memory.
-/// settings.set(ProbeSettings { size: 128, count: 4, ..ProbeSettings::default() });
+/// settings.set(ProbeSettings { size: 64, count: 4, ..ProbeSettings::default() });
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProbeSettings {
     /// Without, scenes are drawn as if there were no probes.
     pub enabled: bool,
-    /// Texels on an edge of the map of a probe, which has all directions: a power of two from 64 to 1024. The
-    /// scene is drawn for it with half as many. A map takes about 11 bytes times the square, 0.7 MB for 256.
+    /// Texels on an edge of each of the six sides that a probe sees: a power of two from 32 to 512. Its maps take
+    /// 64 bytes times the square: 1 MB for 128, 4 MB for 256.
     pub size: u32,
     /// The most probes that are shown at a time, 1 to 32: of more, those nearest to the first camera. All
     /// maps, one more than this, may take 128 MB together.
@@ -193,7 +193,7 @@ impl Default for ProbeSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            size: 256,
+            size: 128,
             count: 8,
             samples: 64,
             fade: 0.5,
@@ -215,13 +215,13 @@ impl ProbeSettings {
         };
         let layers = u64::from(self.count).saturating_add(1);
         let maps = texels(self.size, LAST).saturating_mul(layers);
-        let cube = texels(self.size / 2, 1).saturating_mul(6);
-        maps.saturating_add(cube).saturating_mul(TEXEL)
+        let caught = texels(self.size, 1);
+        maps.saturating_add(caught).saturating_mul(6 * TEXEL)
     }
 
     pub(crate) fn validate(&self) -> Result<(), RenderError> {
-        let reason = if !self.size.is_power_of_two() || !(64..=1024).contains(&self.size) {
-            "size is no power of two from 64 to 1024"
+        let reason = if !self.size.is_power_of_two() || !(32..=512).contains(&self.size) {
+            "size is no power of two from 32 to 512"
         } else if !(1..=MAX_PROBES as u32).contains(&self.count) {
             "count is not in 1 to 32"
         } else if !(8..=256).contains(&self.samples) {
@@ -366,7 +366,7 @@ struct Maps {
 #[derive(Debug, Default)]
 pub(crate) struct Probes {
     entries: IdTable<ProbeId, Entry>,
-    /// Whether there are some.
+    /// Whether there are some, or were.
     any: bool,
     maps: Option<Maps>,
     old: Vec<Owned>,
@@ -438,7 +438,8 @@ impl Probes {
         self.shot.as_ref()
     }
 
-    /// Whether views need the shaders with probes: from the first one on, so that they are there with it.
+    /// Whether views need the shaders with probes: from the first one on, so that they are there with it, and after the
+    /// last one, so that nothing waits for others.
     pub(crate) const fn is_wanted(&self) -> bool {
         self.any
     }
@@ -450,25 +451,30 @@ impl Probes {
         self.pending = None;
         self.shown.clear();
         self.shot = None;
-        self.any = false;
     }
 
     /// Goes on with what is on its way, and says which probes are shown and what is caught in this frame.
-    /// `camera` is where the first one is.
+    /// `camera` is where the first one is; `refusal` says why the device cannot have probes.
     pub(crate) fn begin(
         &mut self,
         cx: &mut PrepareContext<'_>,
         kit: impl FnOnce(&mut PrepareContext<'_>) -> Result<Option<(Kit, CubeSteps)>, RenderError>,
-        camera: Option<DVec3>,
-        catches: bool,
+        refusal: Option<RenderError>,
+        (camera, catches): (Option<DVec3>, bool),
     ) -> Result<(), RenderError> {
         self.old.retain_mut(|old| !old.destroy(cx.device()));
         self.shot = None;
         let settings = ProbeSettings::of(cx.settings());
         if self.entries.is_empty() && self.held.is_empty() || !settings.enabled {
-            if self.any {
+            if self.maps.is_some() {
                 self.drop_all();
             }
+            self.any &= settings.enabled;
+            return Ok(());
+        }
+        if let Some(error) = refusal {
+            let count = u32::try_from(self.entries.len()).unwrap_or(u32::MAX);
+            cx.skipped("reflection probe", count, error);
             return Ok(());
         }
         self.any = true;
@@ -811,7 +817,7 @@ impl Probes {
             distance: probe.distance,
             layers: probe.layers,
             outside: probe.outside,
-            size: settings.size / 2,
+            size: settings.size,
             near: NEAR.min(probe.half_extents.min_element() * 0.5),
         })
     }
@@ -843,15 +849,15 @@ impl Probes {
                     return Ok(());
                 }
                 let step = Step {
-                    level: [0, 0, settings.size / 2, 0],
+                    level: [0, 0, settings.size, 0],
                     into: [side.into(), 0],
-                    cube: settings.size / 2,
+                    cube: settings.size,
                 };
                 cx.device().write_buffer(maps.params, 0, &step.bytes())?;
             }
             Work::Gather => {
                 there = true;
-                let edge = settings.size / 2;
+                let edge = settings.size;
                 for level in 0..=u32::try_from(maps.shrink.len()).unwrap_or(0) {
                     let place = u64::from(level).saturating_add(2);
                     let bytes = cube_params([level, 0, edge, 6]);
@@ -873,13 +879,13 @@ impl Probes {
                 };
                 let step = Step {
                     level: [level, last, settings.size, settings.samples],
-                    into: [job.layer, row],
-                    cube: settings.size / 2,
+                    into: [job.layer.saturating_mul(6), row],
+                    cube: settings.size,
                 };
                 cx.device()
                     .write_buffer(maps.params, STEP_STRIDE, &step.bytes())?;
                 let rows = rows(edge, level, settings.samples);
-                let size = [edge.div_ceil(8), rows.div_ceil(8), 1];
+                let size = [edge.div_ceil(8), rows.div_ceil(8), 6];
                 out.steps.push((kit.blur.1, group, size));
             }
         }
@@ -956,12 +962,12 @@ impl Probes {
     }
 }
 
-/// The rows of a level that a frame makes: whole workgroups.
+/// The rows of a level that a frame makes, of all six sides: whole workgroups.
 fn rows(edge: u32, level: u32, samples: u32) -> u32 {
     let samples = if level == 0 { 1 } else { samples };
-    let each = edge.saturating_mul(samples).max(1);
+    let each = edge.saturating_mul(samples).saturating_mul(6).max(1);
     let rows = BLURRED.checked_div(each).unwrap_or(1) & !7;
-    rows.clamp(8, edge.max(8))
+    rows.clamp(8, edge.max(8)).min(edge)
 }
 
 impl Maps {
@@ -974,7 +980,11 @@ impl Maps {
         let limits = *cx.device().limits();
         let layers = settings.count.saturating_add(1);
         for (what, needed, most) in [
-            ("texture layers", layers, limits.max_texture_array_layers),
+            (
+                "texture layers",
+                layers.saturating_mul(6),
+                limits.max_texture_array_layers,
+            ),
             (
                 "texture size",
                 settings.size,
@@ -1009,11 +1019,12 @@ impl Maps {
         let device = cx.device();
         let usage = TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING;
         let count = |size, last| u32::try_from(levels(size, last).count()).unwrap_or(1);
-        let (size, edge) = (settings.size, settings.size / 2);
+        let size = settings.size;
         let layers = settings.count.saturating_add(1);
-        let shape = ((size, size), layers, count(size, LAST));
+        let cubes = layers.saturating_mul(6);
+        let shape = ((size, size), cubes, count(size, LAST));
         let map = owned.texture(device, "3d reflection probes", shape, FORMAT, usage)?;
-        let shape = ((edge, edge), 6, count(edge, 1));
+        let shape = ((size, size), 6, count(size, 1));
         let around = owned.texture(device, "3d around a probe", shape, FORMAT, usage)?;
         let light = owned.buffer(
             device,
@@ -1021,7 +1032,7 @@ impl Maps {
             u64::from(layers).saturating_mul(PROBE_LIGHT_STRIDE),
             BufferUsages::STORAGE,
         )?;
-        let blocks = u64::from(count(edge, 1)).saturating_add(2);
+        let blocks = u64::from(count(size, 1)).saturating_add(2);
         let params = owned.buffer(
             device,
             "3d probe maps",
@@ -1040,7 +1051,7 @@ impl Maps {
         let first = owned.view(device, around, D::D2Array, Some(0))?;
         let (mut above, mut gathered) = (first, (first, 0));
         let mut shrink = Vec::new();
-        for (level, edge) in levels(edge, 1).skip(1) {
+        for (level, edge) in levels(size, 1).skip(1) {
             let view = owned.view(device, around, D::D2Array, Some(level))?;
             let entries = [
                 (0, level_params(level)),
@@ -1078,7 +1089,7 @@ impl Maps {
         Ok(Self {
             settings: *settings,
             owned: Owned::default(),
-            view: owned.view(device, map, D::D2Array, None)?,
+            view: owned.view(device, map, D::CubeArray, None)?,
             light,
             params,
             first,
@@ -1095,13 +1106,14 @@ mod tests {
 
     #[test]
     fn a_frame_blurs_whole_workgroups_and_no_more_than_its_share() {
-        for size in [64u32, 128, 256, 512, 1024] {
+        for size in [32u32, 64, 128, 256, 512] {
             for samples in [8, 64, 256] {
                 for (level, edge) in levels(size, LAST) {
                     let rows = rows(edge, level, samples);
-                    assert!(rows >= 8 && rows <= edge && rows.is_multiple_of(8));
-                    let work = rows * edge * if level == 0 { 1 } else { samples };
-                    assert!(work <= BLURRED.max(8 * edge * samples), "{size} {level}");
+                    assert!(rows >= 8.min(edge) && rows <= edge);
+                    assert!(rows.is_multiple_of(8) || rows == edge);
+                    let work = 6 * rows * edge * if level == 0 { 1 } else { samples };
+                    assert!(work <= BLURRED.max(48 * edge * samples), "{size} {level}");
                 }
             }
         }
@@ -1111,21 +1123,21 @@ mod tests {
     fn settings_are_checked_with_their_memory() {
         let fine = ProbeSettings::default();
         assert!(fine.validate().is_ok());
-        assert!(fine.bytes() < 8 << 20, "{}", fine.bytes());
+        assert!(fine.bytes() < 11 << 20, "{}", fine.bytes());
         let of = |change: fn(&mut ProbeSettings)| {
             let mut settings = ProbeSettings::default();
             change(&mut settings);
             settings.validate()
         };
-        assert!(of(|s| (s.size, s.count) = (1024, 8)).is_ok());
-        let error = of(|s| (s.size, s.count) = (1024, 32)).unwrap_err();
+        assert!(of(|s| (s.size, s.count) = (512, 6)).is_ok());
+        let error = of(|s| (s.size, s.count) = (512, 32)).unwrap_err();
         assert!(
             matches!(error, RenderError::LimitExceeded { .. }),
             "{error}"
         );
         for change in [
             (|s| s.size = 100) as fn(&mut ProbeSettings),
-            |s| s.size = 2048,
+            |s| s.size = 1024,
             |s| s.count = 0,
             |s| s.count = 33,
             |s| s.samples = 4,

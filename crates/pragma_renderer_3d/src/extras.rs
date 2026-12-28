@@ -73,19 +73,39 @@ pub(crate) enum Extra {
     },
 }
 
-/// What a finer shader has in it.
+/// What a finer shader has in it: those with reflection probes before the same without.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fine {
-    /// [`PbrTier::High`](crate::PbrTier::High).
-    High,
+    /// [`PbrTier::High`](crate::PbrTier::High) with patterns of lights and probes.
+    HighProbes,
     /// The same with the layers of a material: only of the built-in one with maps.
+    LayersProbes,
+    /// [`PbrTier::Medium`](crate::PbrTier::Medium) with patterns of lights and probes.
+    Probes,
+    High,
     Layers,
-    /// [`PbrTier::Medium`](crate::PbrTier::Medium) with reflection probes and patterns of lights.
-    Rich,
+    Patterns,
 }
 
 impl Fine {
-    const ALL: [Self; 3] = [Self::High, Self::Layers, Self::Rich];
+    const ALL: [Self; 6] = [
+        Self::HighProbes,
+        Self::LayersProbes,
+        Self::Probes,
+        Self::High,
+        Self::Layers,
+        Self::Patterns,
+    ];
+
+    /// The same without probes, for one with them.
+    pub(crate) const fn without_probes(self) -> Option<Self> {
+        Some(match self {
+            Self::HighProbes => Self::High,
+            Self::LayersProbes => Self::Layers,
+            Self::Probes => Self::Patterns,
+            _ => return None,
+        })
+    }
 }
 
 /// How [`Extra::Fine`] draws.
@@ -144,7 +164,7 @@ impl MaterialValue {
 }
 
 impl Extra {
-    pub(crate) const COUNT: usize = 52;
+    pub(crate) const COUNT: usize = 73;
 
     pub(crate) const fn at(self) -> usize {
         match self {
@@ -283,6 +303,17 @@ impl Extra {
         Some(Self::Fine { fine, form, ids })
     }
 
+    /// The same without probes, for a fine one with them.
+    pub(crate) const fn without_probes(self) -> Option<Self> {
+        let Self::Fine { fine, form, ids } = self else {
+            return None;
+        };
+        match fine.without_probes() {
+            Some(fine) => Some(Self::Fine { fine, form, ids }),
+            None => None,
+        }
+    }
+
     /// What is drawn in the place of a fine one that is not there.
     const fn without_fine(self) -> Option<Self> {
         let Self::Fine { form, ids, .. } = self else {
@@ -414,12 +445,12 @@ enum Slot {
 struct Known {
     slots: [Slot; Extra::COUNT],
     /// What the views of this frame draw, and what they will when they get what they want.
-    now: u64,
-    soon: u64,
+    now: u128,
+    soon: u128,
     /// Of those with the surroundings, the ones that shadows fall on.
-    shadowed: u64,
+    shadowed: u128,
     /// Of the fine ones, those where the scene has no surroundings.
-    bare: u64,
+    bare: u128,
     /// Which built-in materials stand in for the type: without maps, with.
     stand_ins: u8,
 }
@@ -491,7 +522,7 @@ impl Extras {
         if known.now | known.soon == 0 {
             self.asked.push(at);
         }
-        let bit = 1u64.wrapping_shl(of.extra.at() as u32);
+        let bit = 1u128.wrapping_shl(of.extra.at() as u32);
         known.stand_ins |= if maps { 2 } else { 1 };
         if soon {
             known.soon |= bit;
@@ -513,7 +544,7 @@ impl Extras {
         self.need(look, of, soon)?;
         let at = place(source(look.0, look.1), of.mode, layout_at(of.layout));
         if shadowed && let Some(known) = self.known.get_mut(at) {
-            known.shadowed |= 1u64.wrapping_shl(of.extra.at() as u32);
+            known.shadowed |= 1u128.wrapping_shl(of.extra.at() as u32);
         }
         Ok(())
     }
@@ -524,7 +555,7 @@ impl Extras {
         self.need(look, of, true)?;
         let at = place(source(look.0, look.1), of.mode, layout_at(of.layout));
         if let Some(known) = self.known.get_mut(at) {
-            known.bare |= 1u64.wrapping_shl(of.extra.at() as u32);
+            known.bare |= 1u128.wrapping_shl(of.extra.at() as u32);
         }
         Ok(())
     }
@@ -569,7 +600,7 @@ impl Extras {
                 std::mem::take(&mut known.soon),
             );
             let mut shadowed = std::mem::take(&mut known.shadowed);
-            let bare = std::mem::take(&mut known.bare);
+            let mut bare = std::mem::take(&mut known.bare);
             let of = match source {
                 BUILT_IN => TypeSource::Package(MaterialType::new(&crate::SHADERS, "pragma::lit")),
                 WITH_MAPS => TypeSource::Package(
@@ -594,7 +625,7 @@ impl Extras {
             };
             let ordered = (0..3).flat_map(|of| Extra::all().filter(move |extra| rank(extra) == of));
             for extra in ordered {
-                let bit = 1u64.wrapping_shl(extra.at() as u32);
+                let bit = 1u128.wrapping_shl(extra.at() as u32);
                 if (now | soon) & bit == 0 {
                     continue;
                 }
@@ -653,22 +684,46 @@ impl Extras {
                         }
                     }
                 };
+                // Until the one with probes is there, or where a type has none, the same without them.
+                let mut twin = false;
+                if found.is_none()
+                    && let Some(instead) = extra.without_probes()
+                {
+                    let has = |of: Extra| known.slots.get(of.at()).copied();
+                    let made = matches!(has(instead), Some(Slot::Registered(_, true)));
+                    let lacks = !matches!(has(extra), Some(Slot::Registered(..)));
+                    let instead = 1u128.wrapping_shl(instead.at() as u32);
+                    twin = made || lacks;
+                    if made || lacks && now & bit != 0 {
+                        now |= instead;
+                    } else if lacks {
+                        soon |= instead;
+                    }
+                    if twin && shadowed & bit != 0 {
+                        shadowed |= instead;
+                    }
+                    if twin && bare & bit != 0 {
+                        bare |= instead;
+                    }
+                }
                 // What is there now is asked for only where the fine one is not: that never holds up a frame.
                 if found.is_none()
+                    && !twin
                     && bare & bit == 0
                     && let Some(instead) = extra.without_fine()
                 {
-                    let instead = 1u64.wrapping_shl(instead.at() as u32);
+                    let instead = 1u128.wrapping_shl(instead.at() as u32);
                     now |= instead;
                     if shadowed & bit != 0 {
                         shadowed |= instead;
                     }
                 }
                 if found.is_none()
+                    && !twin
                     && shadowed & bit != 0
                     && let Some(instead) = extra.without_surroundings()
                 {
-                    let instead = 1u64.wrapping_shl(instead.at() as u32);
+                    let instead = 1u128.wrapping_shl(instead.at() as u32);
                     if now & bit != 0 {
                         now |= instead;
                     } else if !matches!(known.slots.get(extra.at()), Some(Slot::Registered(..))) {
@@ -688,7 +743,7 @@ impl Extras {
                 continue;
             }
             for extra in Extra::all() {
-                if now & 1u64.wrapping_shl(extra.at() as u32) == 0 {
+                if now & 1u128.wrapping_shl(extra.at() as u32) == 0 {
                     continue;
                 }
                 let of = ExtraOf {
@@ -771,17 +826,25 @@ mod tests {
                 if let Extra::Fine { fine, .. } = extra {
                     let coarse = coarse.unwrap();
                     assert_eq!(coarse.with(fine), Some(extra));
-                    assert_eq!(has("LAYERS"), fine == Fine::Layers);
-                    assert_eq!(has("RICH"), fine == Fine::Rich);
+                    let plain = fine.without_probes().unwrap_or(fine);
+                    assert_eq!(has("PROBES"), plain != fine);
+                    assert_eq!(has("LAYERS"), plain == Fine::Layers);
+                    assert_eq!(has("PATTERNS"), fine == Fine::Patterns);
+                    assert_eq!(has("TIER_HIGH"), plain != Fine::Patterns);
                     let of = coarse.variant(mode.medium()).unwrap();
                     let without: Vec<_> = VARIANTS[variant]
                         .iter()
-                        .filter(|(name, _)| !matches!(*name, "TIER_HIGH" | "LAYERS" | "RICH"))
+                        .filter(|(name, _)| {
+                            !matches!(*name, "TIER_HIGH" | "LAYERS" | "PATTERNS" | "PROBES")
+                        })
                         .copied()
                         .collect();
                     assert_eq!(without, VARIANTS[of]);
                 }
-                assert_eq!(has("TIER_HIGH") || has("RICH"), coarse.is_some());
+                assert_eq!(
+                    has("TIER_HIGH") || has("PATTERNS") || has("PROBES"),
+                    coarse.is_some()
+                );
                 assert!(instead.is_none_or(|of| of.lighting() == Lighting::Shadows));
                 assert_eq!(has("INPUTS"), extra.lighting() == Lighting::Inputs);
                 // The view of shadows finds the holes in the depth.

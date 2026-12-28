@@ -24,12 +24,15 @@ import pragma.view;
 #define LAYERS 0
 #endif
 
-// RICH comes with SURROUNDINGS, for scenes with reflection probes (DECISIONS.md #199) or patterns in front of spot
-// lights (#200). `High` has it.
-#ifndef RICH
-#define RICH TIER_HIGH
+// PROBES comes with SURROUNDINGS, for scenes with reflection probes (DECISIONS.md #199). PATTERNS as well, for those
+// with patterns in front of spot lights (#200): `High` has it, and PROBES.
+#ifndef PROBES
+#define PROBES 0
 #endif
-#if RICH
+#ifndef PATTERNS
+#define PATTERNS (TIER_HIGH || PROBES)
+#endif
+#if PATTERNS
 import pragma.probes;
 #endif
 
@@ -235,7 +238,7 @@ public float3 direct_light(Surface s, float3 l, float3 illuminance)
     // Shadowing and masking by the same bumps (Heitz 2014), as in the table for the surroundings.
     float vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2)
         + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-7);
-#if RICH && !TIER_HIGH
+#if PATTERNS && !TIER_HIGH
     // Without surroundings as without this shader: a probe or a pattern changes no other light.
     if (!has_surroundings())
     {
@@ -377,7 +380,7 @@ LocalLight lamp_for(inout LocalLights lights, uint i, float3 normal, float least
         + light.axis.w);
     o.illuminance = light.intensity.rgb
         * (window * window * cone * cone / max(square, 1e-4) * view.pre_exposure);
-#if RICH
+#if PATTERNS
     uint pattern = light_pattern(item.x);
     if (pattern != 0u && window * cone > 0.0)
     {

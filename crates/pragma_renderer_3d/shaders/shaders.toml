@@ -239,30 +239,92 @@ defs = { FADE = true, LAYERS = true, SHADOWS = true, SURROUNDINGS = true, TIER_H
 root = "pragma::lit_maps"
 defs = { ALPHA = true, LAYERS = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
 
-# With reflection probes or patterns of lights (DECISIONS.md #199, #200): the surroundings are in it.
+# With patterns of lights (DECISIONS.md #200): the surroundings are in it, and `High` has them.
 [[variant]]
 root = "pragma::lit"
-defs = { RICH = true, SHADOWS = true, SURROUNDINGS = true }
-
-[[variant]]
-root = "pragma::lit"
-defs = { FADE = true, RICH = true, SHADOWS = true, SURROUNDINGS = true }
+defs = { PATTERNS = true, SHADOWS = true, SURROUNDINGS = true }
 
 [[variant]]
 root = "pragma::lit"
-defs = { ALPHA = true, RICH = true, SHADOWS = true, SURROUNDINGS = true }
+defs = { FADE = true, PATTERNS = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { ALPHA = true, PATTERNS = true, SHADOWS = true, SURROUNDINGS = true }
 
 [[variant]]
 root = "pragma::lit_maps"
-defs = { RICH = true, SHADOWS = true, SURROUNDINGS = true }
+defs = { PATTERNS = true, SHADOWS = true, SURROUNDINGS = true }
 
 [[variant]]
 root = "pragma::lit_maps"
-defs = { FADE = true, RICH = true, SHADOWS = true, SURROUNDINGS = true }
+defs = { FADE = true, PATTERNS = true, SHADOWS = true, SURROUNDINGS = true }
 
 [[variant]]
 root = "pragma::lit_maps"
-defs = { ALPHA = true, RICH = true, SHADOWS = true, SURROUNDINGS = true }
+defs = { ALPHA = true, PATTERNS = true, SHADOWS = true, SURROUNDINGS = true }
+
+# With reflection probes (DECISIONS.md #199), and with patterns: the only ones with an array of cube maps, which a
+# device need not have.
+[[variant]]
+root = "pragma::lit"
+defs = { PROBES = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { FADE = true, PROBES = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { ALPHA = true, PROBES = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { PROBES = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { FADE = true, PROBES = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { ALPHA = true, PROBES = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { PROBES = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { FADE = true, PROBES = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { ALPHA = true, PROBES = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { PROBES = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { FADE = true, PROBES = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { ALPHA = true, PROBES = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { LAYERS = true, PROBES = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { FADE = true, LAYERS = true, PROBES = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { ALPHA = true, LAYERS = true, PROBES = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
 
 # The depth prepass with normals (DECISIONS.md #174).
 [[variant]]

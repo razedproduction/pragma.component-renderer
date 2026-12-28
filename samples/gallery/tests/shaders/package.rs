@@ -20,7 +20,7 @@ ShaderPackage::new(
             &[],
             &[
                 ("pragma::draw3d", 0xa5c8_b886_da0e_2e42),
-                ("pragma::lights", 0x652d_de4c_c61a_acd7),
+                ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::scene3d", 0xb683_5cef_3ff5_868c),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
                 ("probe::scene", 0x29f6_a56a_3ec9_7fbf),

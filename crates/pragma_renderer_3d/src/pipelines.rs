@@ -40,7 +40,8 @@ const ON_SHADOWS: Def = ("SHADOWS", ShaderDef::Bool(true));
 const ON_SURROUNDINGS: Def = ("SURROUNDINGS", ShaderDef::Bool(true));
 const ON_HIGH: Def = ("TIER_HIGH", ShaderDef::Bool(true));
 const ON_LAYERS: Def = ("LAYERS", ShaderDef::Bool(true));
-const ON_RICH: Def = ("RICH", ShaderDef::Bool(true));
+const ON_PATTERNS: Def = ("PATTERNS", ShaderDef::Bool(true));
+const ON_PROBES: Def = ("PROBES", ShaderDef::Bool(true));
 const ON_NORMALS: Def = ("NORMALS", ShaderDef::Bool(true));
 const NONE: &Defs = &[];
 /// The variant of a shader for objects between two levels of detail (DECISIONS.md #95).
@@ -331,7 +332,7 @@ pub(crate) fn resolve(
 
 /// The variants of a type's shader, by their definitions. The first eight are the ways that opaque objects
 /// are drawn, with `FADE`, `INPUTS` and `TIER_LOW` as the bits of the place; then those of [`Extra`].
-pub(crate) const VARIANTS: [&Defs; 34] = [
+pub(crate) const VARIANTS: [&Defs; 43] = [
     NONE,
     FADE,
     INPUTS,
@@ -357,15 +358,38 @@ pub(crate) const VARIANTS: [&Defs; 34] = [
     &[ON_FADE, ON_SHADOWS, ON_SURROUNDINGS, ON_LOW],
     &[ON_ALPHA, ON_SHADOWS, ON_SURROUNDINGS, ON_LOW],
     &[("VIEWS", ShaderDef::Bool(true))],
+    &[ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH, ON_PROBES],
+    &[ON_FADE, ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH, ON_PROBES],
+    &[ON_ALPHA, ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH, ON_PROBES],
+    &[ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH, ON_LAYERS, ON_PROBES],
+    &[
+        ON_FADE,
+        ON_SHADOWS,
+        ON_SURROUNDINGS,
+        ON_HIGH,
+        ON_LAYERS,
+        ON_PROBES,
+    ],
+    &[
+        ON_ALPHA,
+        ON_SHADOWS,
+        ON_SURROUNDINGS,
+        ON_HIGH,
+        ON_LAYERS,
+        ON_PROBES,
+    ],
+    &[ON_SHADOWS, ON_SURROUNDINGS, ON_PROBES],
+    &[ON_FADE, ON_SHADOWS, ON_SURROUNDINGS, ON_PROBES],
+    &[ON_ALPHA, ON_SHADOWS, ON_SURROUNDINGS, ON_PROBES],
     &[ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH],
     &[ON_FADE, ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH],
     &[ON_ALPHA, ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH],
     &[ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH, ON_LAYERS],
     &[ON_FADE, ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH, ON_LAYERS],
     &[ON_ALPHA, ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH, ON_LAYERS],
-    &[ON_SHADOWS, ON_SURROUNDINGS, ON_RICH],
-    &[ON_FADE, ON_SHADOWS, ON_SURROUNDINGS, ON_RICH],
-    &[ON_ALPHA, ON_SHADOWS, ON_SURROUNDINGS, ON_RICH],
+    &[ON_SHADOWS, ON_SURROUNDINGS, ON_PATTERNS],
+    &[ON_FADE, ON_SHADOWS, ON_SURROUNDINGS, ON_PATTERNS],
+    &[ON_ALPHA, ON_SHADOWS, ON_SURROUNDINGS, ON_PATTERNS],
 ];
 
 /// The place of the same variant without `TIER_LOW`.
@@ -500,9 +524,11 @@ struct Layouts {
     maps_shadows: PipelineLayout,
     surroundings: PipelineLayout,
     maps_surroundings: PipelineLayout,
-    /// With what probes and patterns of lights need: for all of [`Extra::Fine`].
+    /// With what patterns of lights need, and with probes as well: for all of [`Extra::Fine`].
     rich: PipelineLayout,
     maps_rich: PipelineLayout,
+    probes: PipelineLayout,
+    maps_probes: PipelineLayout,
     wire: PipelineLayout,
 }
 
@@ -996,18 +1022,25 @@ impl Pipelines {
                 )?,
                 None => lit,
             };
-            let rich = match scene.scene_with_probes {
+            let rich = match scene.scene_with_patterns {
+                Some(group) => layout(
+                    "3d lit with patterns",
+                    &[scene.view, group, material, scene.objects],
+                )?,
+                None => lit,
+            };
+            let probes = match scene.scene_with_probes {
                 Some(group) => layout(
                     "3d lit with probes",
                     &[scene.view, group, material, scene.objects],
                 )?,
                 None => lit,
             };
-            Ok((lit, inputs, shadows, surroundings, rich))
+            Ok((lit, inputs, shadows, surroundings, (rich, probes)))
         };
-        let (plain, plain_inputs, plain_shadows, surroundings, rich) =
+        let (plain, plain_inputs, plain_shadows, surroundings, (rich, probes)) =
             lit_layouts(materials.plain)?;
-        let (maps, maps_inputs, maps_shadows, maps_surroundings, maps_rich) =
+        let (maps, maps_inputs, maps_shadows, maps_surroundings, (maps_rich, maps_probes)) =
             lit_layouts(materials.maps)?;
         let layouts = Layouts {
             lit: plain,
@@ -1020,6 +1053,8 @@ impl Pipelines {
             maps_surroundings,
             rich,
             maps_rich,
+            probes,
+            maps_probes,
             wire: layout(
                 "wire",
                 &[scene.view, scene.scene, wire_layout, scene.objects],
@@ -1391,9 +1426,15 @@ impl Pipelines {
             module,
             tangents: maps,
         };
+        let fine = match of.extra {
+            Extra::Fine { fine, .. } => Some(fine.without_probes().is_some()),
+            _ => None,
+        };
         let layout = match (maps, of.extra.lighting()) {
-            (false, _) if matches!(of.extra, Extra::Fine { .. }) => self.layouts.rich,
-            (true, _) if matches!(of.extra, Extra::Fine { .. }) => self.layouts.maps_rich,
+            (false, _) if fine == Some(false) => self.layouts.rich,
+            (true, _) if fine == Some(false) => self.layouts.maps_rich,
+            (false, _) if fine.is_some() => self.layouts.probes,
+            (true, _) if fine.is_some() => self.layouts.maps_probes,
             (false, Lighting::Inputs) => self.layouts.inputs,
             (true, Lighting::Inputs) => self.layouts.maps_inputs,
             (false, Lighting::Shadows) => self.layouts.shadows,

@@ -1,6 +1,7 @@
 /// The light that reflection probes caught near a point (DECISIONS.md #199), and the patterns of spot lights
-/// (#200). Only in shaders that were compiled with RICH, which comes with SURROUNDINGS. For `pragma.shading` and
-/// `pragma.lights`, which do all of it.
+/// (#200). Only in shaders that were compiled with PATTERNS, which comes with SURROUNDINGS; the probes only in those
+/// with PROBES as well, as an array of cube maps is not for every device. For `pragma.shading` and `pragma.lights`,
+/// which do all of it.
 ///
 /// Everything is in nits: multiply it by `view.pre_exposure`.
 module pragma_probes;
@@ -9,6 +10,10 @@ import pragma.draw3d;
 import pragma.scene3d;
 import pragma.surroundings;
 import pragma.view;
+
+#ifndef PROBES
+#define PROBES 0
+#endif
 
 struct Probe
 {
@@ -31,12 +36,13 @@ struct ProbeTable
     Probe probes[32];
 };
 
-// All directions of a probe on an octahedron, in a layer. A sixteenth on each side is for what lies beyond the edge.
-[[vk::binding(14, 1)]] Texture2DArray<float4> probe_maps;
-[[vk::binding(15, 1)]] Texture2DArray<float4> light_patterns;
-[[vk::binding(16, 1)]] ConstantBuffer<ProbeTable> probe_table;
+#if PROBES
+[[vk::binding(14, 1)]] TextureCubeArray<float4> probe_maps;
 // `SurroundingsLight` for each layer, 16 rows apart.
 [[vk::binding(17, 1)]] StructuredBuffer<float4> probe_light;
+#endif
+[[vk::binding(15, 1)]] Texture2DArray<float4> light_patterns;
+[[vk::binding(16, 1)]] ConstantBuffer<ProbeTable> probe_table;
 
 /// Whether the scene has surroundings: without them their map is black.
 public bool has_surroundings()
@@ -57,6 +63,7 @@ public struct ProbesHere
     internal uint count;
 };
 
+#if PROBES
 /// The probes at the camera-relative `position`, which is seen at `pixel`.
 public ProbesHere probes_at(float3 position, float2 pixel)
 {
@@ -108,11 +115,7 @@ float share_of(Probe p, float3 at)
 /// that knows how the maps are kept. `Maps` in `probes.rs` makes them.
 float3 light_from(float3 d, float roughness, float layer)
 {
-    // On an octahedron.
-    d /= abs(d.x) + abs(d.y) + abs(d.z);
-    float2 folded = (1.0 - abs(d.yx)) * select(d.xy >= 0.0, float2(1.0), float2(-1.0));
-    float2 uv = (d.z >= 0.0 ? d.xy : folded) * 0.4375 + 0.5;
-    return probe_maps.SampleLevel(surroundings_sampler, float3(uv, layer), roughness * probe_table.head.z).rgb;
+    return probe_maps.SampleLevel(surroundings_sampler, float4(d, layer), roughness * probe_table.head.z).rgb;
 }
 
 float3 mirrored_in(Probe p, float3 at, float3 direction, float roughness)
@@ -206,6 +209,32 @@ public float mirrored_by_probes(ProbesHere here, float3 position, float3 directi
     }
     return rest;
 }
+
+#else
+// Without probes all the light is that around the scene.
+public ProbesHere probes_at(float3 position, float2 pixel)
+{
+    ProbesHere here;
+    here.first = 0u;
+    here.count = 0u;
+    return here;
+}
+
+public float light_of_probes(ProbesHere here, float3 position, float3 normal, float3 direction, float roughness,
+    out float3 around, out float3 mirrored)
+{
+    around = float3(0.0);
+    mirrored = float3(0.0);
+    return 1.0;
+}
+
+public float mirrored_by_probes(ProbesHere here, float3 position, float3 direction, float roughness,
+    out float3 mirrored)
+{
+    mirrored = float3(0.0);
+    return 1.0;
+}
+#endif
 
 /// How much of its light a spot light with a pattern sends to the camera-relative `position`, which is in the
 /// normalized direction `from` away from it, `distance` metres.

@@ -435,65 +435,85 @@ pub(crate) const PROBE_TABLE_STRIDE: u64 = PROBE_TABLE_SIZE.next_multiple_of(256
 /// The harmonics of a layer.
 pub(crate) const PROBE_LIGHT_STRIDE: u64 = 256;
 
-/// What group 1 has with reflection probes and patterns of lights, besides the surroundings.
+/// What a view binds to draw with patterns of lights, and with probes as well.
+pub(crate) type Rich<T> = Option<(T, Option<T>)>;
+
+/// What group 1 has with patterns of lights, and with reflection probes, besides the surroundings.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RichBindings {
     pub surroundings: SurroundingsBindings,
     pub layout: BindGroupLayout,
-    pub probes: TextureView,
     pub patterns: TextureView,
-    /// The harmonics of the probes.
-    pub light: Buffer,
     /// A table for each view, one after the other.
     pub tables: Buffer,
+    /// The layout, the maps and the harmonics of the probes.
+    pub probes: Option<(BindGroupLayout, TextureView, Buffer)>,
 }
 
 impl RichBindings {
-    /// As [`SurroundingsBindings::bind`], for the view whose scene uniform is at `offset`.
+    /// As [`SurroundingsBindings::bind`], for the view whose scene uniform is at `offset`; `shows`: with the probes as
+    /// well.
     pub(crate) fn bind(
         &self,
         pass: &mut RasterPass<'_>,
         (scene, offset): (ViewBuffer, u32),
         inputs: Option<&ViewInputs>,
         atlas: Option<GraphTexture>,
-    ) -> [GraphBindGroup; 2] {
+        shows: bool,
+    ) -> ([GraphBindGroup; 2], Option<[GraphBindGroup; 2]>) {
         let texture = self.surroundings.atlas(atlas);
         let table = BufferBinding {
             buffer: self.tables,
             offset: (u64::from(offset) / SCENE_STRIDE).saturating_mul(PROBE_TABLE_STRIDE),
             size: NonZeroU64::new(PROBE_TABLE_SIZE),
         };
-        let light = BufferBinding {
-            buffer: self.light,
-            offset: 0,
-            size: None,
-        };
-        let last = [
-            (PROBES_BINDING, GraphBinding::ExternalTexture(self.probes)),
+        let patterns = [
             (
                 PATTERNS_BINDING,
                 GraphBinding::ExternalTexture(self.patterns),
             ),
             (PROBE_TABLE_BINDING, GraphBinding::ExternalBuffer(table)),
-            (PROBE_LIGHT_BINDING, GraphBinding::ExternalBuffer(light)),
         ];
-        let mut group = |flags| {
+        let mut group = |flags, probes: Option<(BindGroupLayout, TextureView, Buffer)>| {
+            const ROOM: usize = COUNT + 14;
+            let mut entries = [(0u32, texture); ROOM];
             let first = self.surroundings.entries(scene, inputs, texture, flags);
-            let mut entries = [(0u32, texture); COUNT + 14];
-            for (entry, value) in entries.iter_mut().zip(first.into_iter().chain(last)) {
+            let probes = probes.map(|(layout, maps, buffer)| {
+                let light = BufferBinding {
+                    buffer,
+                    offset: 0,
+                    size: None,
+                };
+                let entries = [
+                    (PROBES_BINDING, GraphBinding::ExternalTexture(maps)),
+                    (PROBE_LIGHT_BINDING, GraphBinding::ExternalBuffer(light)),
+                ];
+                (layout, entries)
+            });
+            let layout = probes.map_or(self.layout, |(layout, _)| layout);
+            let last = probes.into_iter().flat_map(|(_, entries)| entries);
+            let mut count = 0usize;
+            let all = first.into_iter().chain(patterns).chain(last);
+            for (entry, value) in entries.iter_mut().zip(all) {
                 *entry = value;
+                count = count.saturating_add(1);
             }
-            pass.bind_group(self.layout, &entries)
+            pass.bind_group(layout, entries.get(..count).unwrap_or_default())
         };
-        let taking = group(0);
-        [
-            taking,
-            if atlas.is_some() {
-                group(NO_SHADOWS)
-            } else {
-                taking
-            },
-        ]
+        let mut both = |probes| {
+            let taking = group(0, probes);
+            [
+                taking,
+                if atlas.is_some() {
+                    group(NO_SHADOWS, probes)
+                } else {
+                    taking
+                },
+            ]
+        };
+        let patterns = both(None);
+        let probes = self.probes.filter(|_| shows);
+        (patterns, probes.map(|probes| both(Some(probes))))
     }
 }
 

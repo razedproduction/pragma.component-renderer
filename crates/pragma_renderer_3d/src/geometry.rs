@@ -11,7 +11,9 @@ use pragma_renderer_core::{
 
 use crate::data::{Draw, SceneData, SceneLayouts, SceneSlot, SceneView};
 use crate::extras::{Extra, Lighting, NormalsCut};
-use crate::inputs::{InputBindings, ShadowAtlas, ShadowBindings, SurroundingsBindings, ViewInputs};
+use crate::inputs::{
+    InputBindings, Rich, ShadowAtlas, ShadowBindings, SurroundingsBindings, ViewInputs,
+};
 use crate::material::Cut;
 use crate::pipelines::ReadyPasses;
 use crate::quality::Mode;
@@ -53,8 +55,8 @@ pub struct GeometryPass<'a> {
     shadowed: Option<BindGroup>,
     /// In the light of the surroundings: where shadows fall, and where they do not.
     surrounded: Option<[BindGroup; 2]>,
-    /// The same with probes and patterns of lights.
-    rich: Option<[BindGroup; 2]>,
+    /// The same with patterns of lights, and with probes.
+    rich: Rich<[BindGroup; 2]>,
     normals: bool,
     samples: u32,
 }
@@ -477,8 +479,8 @@ pub(crate) struct PassShape {
     pub inputs: Option<GraphBindGroup>,
     pub shadows: Option<GraphBindGroup>,
     pub surroundings: Option<[GraphBindGroup; 2]>,
-    /// The same with probes and patterns of lights.
-    pub rich: Option<[GraphBindGroup; 2]>,
+    /// The same with patterns of lights, and with probes.
+    pub rich: Rich<[GraphBindGroup; 2]>,
     /// Of the depth prepass.
     pub normals: bool,
     pub samples: u32,
@@ -536,7 +538,11 @@ pub(crate) fn draw_geometry<'a, G: SceneGeometry>(
         ])),
         None => Ok::<_, RenderError>(None),
     };
-    let (surrounded, rich) = (both(surroundings)?, both(rich)?);
+    let surrounded = both(surroundings)?;
+    let rich = match rich {
+        Some((patterns, probes)) => both(Some(patterns))?.zip(Some(both(probes)?)),
+        None => None,
+    };
     let first = surrounded.map(|[taking, _]| taking);
     let first = first.or(shadowed).unwrap_or(lit);
     state.bind_group(rp, 1, first, &[offset]);

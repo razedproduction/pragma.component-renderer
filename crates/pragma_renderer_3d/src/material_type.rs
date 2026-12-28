@@ -136,15 +136,28 @@ pub enum MaterialVariant {
     HighFadeSurroundings,
     /// `ALPHA=true`, `SHADOWS=true`, `SURROUNDINGS=true` and `TIER_HIGH=true`.
     HighAlphaSurroundings,
-    /// `SHADOWS=true`, `SURROUNDINGS=true` and `RICH=true`, for scenes with a
-    /// [`ReflectionProbe`](crate::ReflectionProbe) or a [`LightPattern`](crate::LightPattern). A program without
-    /// this and the next two knows nothing of those; the ones for [`PbrTier::High`](crate::PbrTier::High) have it
-    /// in them.
-    RichSurroundings,
-    /// `FADE=true`, `SHADOWS=true`, `SURROUNDINGS=true` and `RICH=true`.
-    RichFadeSurroundings,
-    /// `ALPHA=true`, `SHADOWS=true`, `SURROUNDINGS=true` and `RICH=true`.
-    RichAlphaSurroundings,
+    /// `SHADOWS=true`, `SURROUNDINGS=true` and `PATTERNS=true`, for scenes with a
+    /// [`LightPattern`](crate::LightPattern). A program without this and the next two knows nothing of those; the ones
+    /// for [`PbrTier::High`](crate::PbrTier::High) and for probes have it in them.
+    PatternSurroundings,
+    /// `FADE=true`, `SHADOWS=true`, `SURROUNDINGS=true` and `PATTERNS=true`.
+    PatternFadeSurroundings,
+    /// `ALPHA=true`, `SHADOWS=true`, `SURROUNDINGS=true` and `PATTERNS=true`.
+    PatternAlphaSurroundings,
+    /// `SHADOWS=true`, `SURROUNDINGS=true` and `PROBES=true`, for scenes with a
+    /// [`ReflectionProbe`](crate::ReflectionProbe). A program without this and the next five knows nothing of those.
+    ProbeSurroundings,
+    /// `FADE=true`, `SHADOWS=true`, `SURROUNDINGS=true` and `PROBES=true`.
+    ProbeFadeSurroundings,
+    /// `ALPHA=true`, `SHADOWS=true`, `SURROUNDINGS=true` and `PROBES=true`.
+    ProbeAlphaSurroundings,
+    /// `SHADOWS=true`, `SURROUNDINGS=true`, `PROBES=true` and `TIER_HIGH=true`, for the same with
+    /// [`PbrTier::High`](crate::PbrTier::High).
+    HighProbeSurroundings,
+    /// `FADE=true`, `SHADOWS=true`, `SURROUNDINGS=true`, `PROBES=true` and `TIER_HIGH=true`.
+    HighProbeFadeSurroundings,
+    /// `ALPHA=true`, `SHADOWS=true`, `SURROUNDINGS=true`, `PROBES=true` and `TIER_HIGH=true`.
+    HighProbeAlphaSurroundings,
 }
 
 #[derive(Debug, Clone)]
@@ -242,12 +255,18 @@ impl MaterialProgram {
                 MaterialVariant::LowSurroundings => 21,
                 MaterialVariant::LowFadeSurroundings => 22,
                 MaterialVariant::LowAlphaSurroundings => 23,
-                MaterialVariant::HighSurroundings => 25,
-                MaterialVariant::HighFadeSurroundings => 26,
-                MaterialVariant::HighAlphaSurroundings => 27,
-                MaterialVariant::RichSurroundings => 31,
-                MaterialVariant::RichFadeSurroundings => 32,
-                MaterialVariant::RichAlphaSurroundings => 33,
+                MaterialVariant::HighProbeSurroundings => 25,
+                MaterialVariant::HighProbeFadeSurroundings => 26,
+                MaterialVariant::HighProbeAlphaSurroundings => 27,
+                MaterialVariant::ProbeSurroundings => 31,
+                MaterialVariant::ProbeFadeSurroundings => 32,
+                MaterialVariant::ProbeAlphaSurroundings => 33,
+                MaterialVariant::HighSurroundings => 34,
+                MaterialVariant::HighFadeSurroundings => 35,
+                MaterialVariant::HighAlphaSurroundings => 36,
+                MaterialVariant::PatternSurroundings => 40,
+                MaterialVariant::PatternFadeSurroundings => 41,
+                MaterialVariant::PatternAlphaSurroundings => 42,
             };
             if let Some(code) = code.get_mut(at) {
                 *code = Some(ShaderCode::new(name, words)?);

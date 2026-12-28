@@ -11,7 +11,7 @@ use pragma_renderer_core::clusters::SceneLights;
 use pragma_renderer_core::pragma_rhi::pragma_core::tasks::Executor;
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
-    BufferBinding, BufferDescriptor, BufferUsages, Device, RenderPass,
+    BufferBinding, BufferDescriptor, BufferUsages, Device, DeviceFeatures, RenderPass, RhiError,
 };
 use pragma_renderer_core::{
     AntiAliasing, BuildStage, ByteWriter, ColorLoad, Criticality, DepthLoad, DrawState,
@@ -30,7 +30,8 @@ use crate::data::{SCENE_SIZE, SCENE_STRIDE, SceneData, SceneLayouts, SceneSlot, 
 use crate::extras::{Extra, ExtraOf, Extras, Lighting, MaterialValue, NormalsCut};
 use crate::geometry::{GeometryPassKind, Meshes, PassShape, draw_geometry};
 use crate::inputs::{
-    InputBindings, RichBindings, ShadowAtlas, ShadowBindings, SurroundingsBindings, ViewInputs,
+    InputBindings, Rich, RichBindings, ShadowAtlas, ShadowBindings, SurroundingsBindings,
+    ViewInputs,
 };
 use crate::lights::{Clusters, LightSettings, Lights};
 use crate::lod::LodSettings;
@@ -47,7 +48,7 @@ use crate::probes::{ProbeId, ProbeSettings, Probes, eye};
 use crate::quality::{
     BuiltPasses, DrawnQuality, MODES, Mode, Modes, PassWindow, PbrSettings, PbrTier, QualityStates,
 };
-use crate::rich::Rich;
+use crate::rich::RichViews;
 use crate::scene::PaletteCommand;
 use crate::scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
@@ -156,7 +157,7 @@ pub struct Scene3d {
     patterns: Patterns,
     /// Whether lights have some.
     patterned: bool,
-    rich: Rich,
+    rich: RichViews,
     /// This frame's tables of the probes, a view after the other, and what the views read them with.
     probe_tables: Vec<u8>,
     enriching: Option<RichBindings>,
@@ -335,8 +336,9 @@ struct ViewEntry {
     stars: u32,
     /// Whether its ids are drawn at the end.
     late_ids: bool,
-    /// Whether it shows probes and patterns of lights, or is [`PbrTier::High`].
+    /// Whether it shows patterns of lights or probes, or is [`PbrTier::High`]; and whether it shows probes.
     rich: bool,
+    probes: bool,
     /// What a probe sees.
     capture: bool,
 }
@@ -1195,10 +1197,13 @@ impl Scene3d {
         let night = self.find_night(cx, pipelines, (air, &mut table), frame)?;
         let layouts = &pipelines.scene;
         let mut lit = self.probes.is_wanted() || self.patterned;
-        if lit && layouts.scene_with_probes.is_none() {
+        if lit && layouts.scene_with_patterns.is_none() {
             let reason = "the device has too few bindings for a shader with them";
-            let error = RenderError::invalid("reflection probes and light patterns", reason);
-            cx.skipped("reflection probe or light pattern", 1, error);
+            cx.skipped(
+                "light pattern",
+                1,
+                RenderError::invalid("light patterns", reason),
+            );
             lit = false;
         }
         let made = self.surroundings.prepare(
@@ -1259,12 +1264,13 @@ impl Scene3d {
             view.high &= fine && !view.drawn.is_low();
             let shows = lit && view.mode == DebugView::None && !view.drawn.is_low();
             view.rich = view.high || shows && made.is_some();
+            view.probes = shows && made.is_some() && self.probes.is_wanted();
             any |= view.rich;
         }
         let Some((surroundings, real)) = made.filter(|_| any) else {
             return Ok(());
         };
-        if layouts.scene_with_probes.is_none() {
+        if layouts.scene_with_patterns.is_none() {
             cx.warn(
                 "PbrTier::High is drawn as Medium: the device has too few bindings for its shader",
             );
@@ -1285,7 +1291,7 @@ impl Scene3d {
         }
         if self.enriching.is_none() {
             for view in &mut self.views {
-                (view.high, view.rich) = (false, false);
+                (view.high, view.rich, view.probes) = (false, false, false);
             }
         }
         Ok(())
@@ -1508,7 +1514,16 @@ impl Scene3d {
         let camera = first.map(|view| view.origin());
         // What a frozen camera sees is not what is around a probe.
         let catches = camera.is_some() && settings.freeze.is_none();
-        self.probes.begin(cx, kit, camera, catches)?;
+        let refusal = pipelines.scene.scene_with_probes.is_none().then(|| {
+            let needed = DeviceFeatures::CUBE_ARRAY_TEXTURES;
+            if cx.device().features().contains(needed) {
+                let reason = "the device has too few bindings for a shader with them";
+                RenderError::invalid("reflection probes", reason)
+            } else {
+                RhiError::UnsupportedFeatures(needed).into()
+            }
+        });
+        self.probes.begin(cx, kit, refusal, (camera, catches))?;
         let (Some(shot), Some(first)) = (self.probes.shot().copied(), first) else {
             return Ok(());
         };
@@ -1566,6 +1581,7 @@ impl Scene3d {
             stars: 0,
             late_ids: false,
             rich: false,
+            probes: false,
             capture: true,
         });
         Ok(())
@@ -2014,6 +2030,7 @@ impl Scene3d {
                     stars: 0,
                     late_ids: false,
                     rich: false,
+                    probes: false,
                     capture: false,
                 });
             }
@@ -2063,7 +2080,9 @@ impl Scene3d {
             self.lights.sync(cx, &lighting);
             let rich = &mut self.rich;
             let kit = |cx: &mut PrepareContext<'_>| rich.kit(cx, &pipelines.scene);
-            self.patterned = self.patterns.begin(cx, kit, &mut self.lights)?;
+            // Shaders that are in use stay so: others would first have to be made.
+            self.patterned |= self.patterns.begin(cx, kit, &mut self.lights)?;
+            self.patterned &= PatternSettings::of(cx.settings()).enabled;
         }
         {
             let _scope = cx.profile("culling");
@@ -2152,6 +2171,7 @@ impl Scene3d {
                 image: false,
                 high: entry.high,
                 rich: entry.rich,
+                probes: entry.probes,
             };
             if draws.high {
                 cx.capture(b"high");
@@ -2931,7 +2951,7 @@ impl Scene3d {
         let rich = enriching.map(|(bindings, scene)| {
             let atlas = atlas.filter(|_| entry.shadows.is_some());
             let scene = (scene.of_view(entry.offset), entry.offset);
-            bindings.bind(&mut pass, scene, all_inputs.as_ref(), atlas)
+            bindings.bind(&mut pass, scene, all_inputs.as_ref(), atlas, entry.probes)
         });
         let surroundings = surrounding.map(|(bindings, scene)| {
             let atlas = atlas.filter(|_| entry.shadows.is_some());
@@ -3089,7 +3109,7 @@ impl Scene3d {
                              ids: bool,
                              shadows: Option<GraphBindGroup>,
                              surroundings: Option<[GraphBindGroup; 2]>,
-                             rich: Option<[GraphBindGroup; 2]>| {
+                             rich: Rich<[GraphBindGroup; 2]>| {
             let scene = ctx.data::<SceneData>()?;
             let view = scene.require(index)?;
             let mut state = DrawState::new(ctx);
@@ -3106,7 +3126,11 @@ impl Scene3d {
                 }
                 None => Ok::<_, RenderError>(None),
             };
-            let (surrounded, rich) = (both(surroundings)?, both(rich)?);
+            let surrounded = both(surroundings)?;
+            let rich = match rich {
+                Some((patterns, probes)) => both(Some(patterns))?.zip(Some(both(probes)?)),
+                None => None,
+            };
             state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
             for draw in scene.blended(&view.draws) {
                 let Cut::Blend { unlit, .. } = draw.batch.key.cut else {
@@ -3175,7 +3199,7 @@ impl Scene3d {
         let rich = enriching.map(|(bindings, scene)| {
             let atlas = atlas.filter(|_| entry.shadows.is_some());
             let scene = (scene.of_view(entry.offset), entry.offset);
-            bindings.bind(&mut pass, scene, None, atlas)
+            bindings.bind(&mut pass, scene, None, atlas, entry.probes)
         });
         let color = pass.write_color(color, ColorLoad::Load);
         pass.read_depth(depth);
@@ -3474,6 +3498,7 @@ fn shader_structs_match_the_uploads() {
         late_ids: false,
         stars: 0,
         rich: false,
+        probes: false,
         capture: false,
     };
     write_scene(&mut bytes, Some(&light), &environment, &view, &clusters);
