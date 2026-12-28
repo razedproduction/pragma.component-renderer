@@ -195,15 +195,16 @@ float reaches(uint shadow, float2 to, float far)
     float slope = sun ? how.x : how.x / max(far, 1e-6);
     float long = min(how.y * ground.texels, 1e6);
     // Nothing within a lamp is in its way.
-    float end = sun ? long : min(long, (far - how.x) * ground.texels);
+    float end = max(sun ? long : min(long, (far - how.x) * ground.texels), 0.0);
     float seen = 1.0;
     float t = 0.0;
     // Where the way comes out of what it starts in, less than 0 before: nothing darkens itself.
     float start = -1.0;
+    bool last = end <= 0.0;
     for (float n = 0.0; n < ground.steps; n += 1.0)
     {
         float2 at = (ground.at + way * t) * ground.inverse;
-        if (t >= end || seen <= 0.0 || any(at < 0.0) || any(at > 1.0))
+        if (seen <= 0.0 || any(at < 0.0) || any(at > 1.0))
         {
             break;
         }
@@ -227,6 +228,13 @@ float reaches(uint shadow, float2 to, float far)
             seen = min(seen, max(free, saturate(4.0 * t / long - 3.0)));
             t += max(max(abs(room), 1.0), 0.5 * wide);
         }
+        // The last step is to the end, not somewhere before it: that would show as rings.
+        if (last)
+        {
+            break;
+        }
+        last = t >= end;
+        t = min(t, end);
     }
     seen = seen * seen * (3.0 - 2.0 * seen);
     return 1.0 - how.z * (1.0 - seen);

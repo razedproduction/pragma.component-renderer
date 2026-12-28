@@ -25,6 +25,23 @@ pub(super) struct MapState {
     shown: ResidentBuffer,
     /// Another number for other pictures of what is animated.
     pub(super) shows: u64,
+    /// A bit for each number that a tile has or had, once there is a table.
+    used: Vec<u64>,
+}
+
+/// The number of a tile, however it is turned.
+const fn number(tile: Tile) -> usize {
+    (tile.0 & 0x1FFF) as usize
+}
+
+/// Marks the numbers of tiles.
+fn mark(used: &mut [u64], tiles: &[Tile]) {
+    for tile in tiles {
+        let number = number(*tile);
+        if let Some(word) = used.get_mut(number >> 6) {
+            *word |= 1u64.wrapping_shl((number & 63) as u32);
+        }
+    }
 }
 
 /// Brings `region` to a table that has all of its rows.
@@ -100,6 +117,7 @@ impl MapState {
             table: ResidentBuffer::new("tiles", CHUNK.saturating_mul(2))?,
             shown: ResidentBuffer::new("tiles shown", 256)?,
             shows: 0,
+            used: Vec::new(),
         };
         Ok((sprite, style, state))
     }
@@ -113,6 +131,7 @@ impl MapState {
     /// Changes tiles: `None` when they do not fit, else whether a part came or went.
     pub(super) fn set(&mut self, region: TileRegion, tiles: &[Tile]) -> Option<bool> {
         let parts = Arc::make_mut(&mut self.tiles).change(region, tiles)?;
+        mark(&mut self.used, tiles);
         if !self.table.is_empty() {
             write(&mut self.table, &self.tiles, region);
         }
@@ -126,6 +145,7 @@ impl MapState {
             return;
         }
         std::mem::swap(&mut self.table, &mut old.table);
+        std::mem::swap(&mut self.used, &mut old.used);
         // Numbers that are animated no more have to show themselves again: it is small, so anew.
         if Arc::ptr_eq(&self.animations, &old.animations) || self.animations == old.animations {
             std::mem::swap(&mut self.shown, &mut old.shown);
@@ -138,6 +158,17 @@ impl MapState {
                 height: size.1,
             };
             write(&mut self.table, &self.tiles, all);
+            self.find_used();
+        }
+    }
+
+    /// Which numbers there are.
+    fn find_used(&mut self) {
+        self.used.clear();
+        self.used.resize(128, 0);
+        let (width, height) = self.tiles.size();
+        for y in 0..height {
+            mark(&mut self.used, self.tiles.row(0, y, width));
         }
     }
 
@@ -187,6 +218,7 @@ impl MapState {
         };
         write(&mut table, &self.tiles, all);
         self.table = table;
+        self.find_used();
         Ok(())
     }
 
@@ -222,7 +254,11 @@ impl MapState {
                 let offset = usize::from(number % 128).saturating_mul(2);
                 let bytes = Tile::new(tile).0.to_le_bytes();
                 self.shown.write(u32::from(number / 128), offset, &bytes);
-                shows.add(u64::from(tile));
+                let number = usize::from(number);
+                let word = self.used.get(number >> 6).copied().unwrap_or(0);
+                if word & 1u64.wrapping_shl((number & 63) as u32) != 0 {
+                    shows.add(u64::from(tile));
+                }
             }
         }
         self.shows = shows.0;

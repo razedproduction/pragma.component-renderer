@@ -2743,7 +2743,7 @@ fn sprite_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> 
     type Setup = fn(&mut SceneCommands, RenderTarget) -> Res<()>;
     let nothing = |_: &mut SceneCommands| {};
     out.size = SIZE;
-    let alone: [(&str, bool, Setup); 16] = [
+    let alone: [(&str, bool, Setup); 19] = [
         ("sprites_order", true, sprites::order),
         ("sprites_blend", false, sprites::blends),
         ("sprites_turns", false, sprites::turns),
@@ -2766,6 +2766,9 @@ fn sprite_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> 
         ("lit_2d_figures", true, lit::figures),
         ("lit_2d_mixed", true, lit::mixed),
         ("lit_2d_pixels", true, lit::pixels),
+        ("lit_2d_figures_shadows", false, lit::figures_shadows),
+        ("lit_2d_mixed_shadows", false, lit::mixed_shadows),
+        ("lit_2d_pixels_shadows", false, lit::pixels_shadows),
     ];
     for (name, pick, setup) in alone {
         let shown = Shown {

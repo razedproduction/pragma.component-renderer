@@ -147,6 +147,77 @@ pub const MIXES: [Mix; 9] = [
     mix("shapes10k", What::Shapes(10_000)),
 ];
 
+/// A yard in the light of lamps, with shadows or without: see [`lit::yard`].
+pub struct Yard {
+    pub name: &'static str,
+    lamps: u32,
+    shadows: bool,
+    /// The figures walk: what stops light is another in every frame.
+    walks: bool,
+}
+
+const fn yard(name: &'static str, lamps: u32, shadows: bool, walks: bool) -> Yard {
+    Yard {
+        name,
+        lamps,
+        shadows,
+        walks,
+    }
+}
+
+pub const YARDS: [Yard; 6] = [
+    yard("walls8", 8, false, false),
+    yard("walls8shade", 8, true, false),
+    yard("walls8walk", 8, false, true),
+    yard("walls8shadewalk", 8, true, true),
+    yard("walls32", 32, false, false),
+    // Eight of them have shadows.
+    yard("walls32shade", 32, true, false),
+];
+
+impl Yard {
+    pub fn measure(&self, setup: &Setup) -> Res<()> {
+        let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene2d::new()?)];
+        let settings = setup.settings.settings();
+        let (mut budget, mut renderer) =
+            Budget::start(self.name, &setup.adapter, settings, features)?;
+        let surface = renderer.add_offscreen_surface(&setup.surface())?;
+        let target = RenderTarget::Surface(surface);
+        let mut commands = renderer.commands();
+        let figures = setup.objects.unwrap_or(200);
+        let ids = lit::yard(&mut commands, target, (self.lamps, figures), self.shadows)?;
+        renderer.apply(commands)?;
+        let pool = setup.pool()?;
+        let mut input = FrameInput::fixed(0, 1.0 / 60.0);
+        for frame in 0..Budget::total(&setup.adapter) {
+            let mut commands: SceneCommands = renderer.commands();
+            if self.walks {
+                for (i, (id, place)) in ids.iter().enumerate() {
+                    let mut place = *place;
+                    let t = frame as f64 * 0.05 + i as f64;
+                    place.position += DVec2::new(t.cos(), t.sin());
+                    commands.set_sprite_transform(*id, place);
+                }
+            }
+            renderer.apply(commands)?;
+            let report = budget.render(&mut renderer, &pool, &input)?;
+            if !report.presented() || (frame > 8 && !report.warnings.is_empty()) {
+                return Err(format!("{:?} {:?}", report.outcome, report.warnings).into());
+            }
+            let shadows = report.counters.shadows;
+            let right = (shadows.lights > 0) == self.shadows
+                && (shadows.drawn > 0) == (self.shadows && (self.walks || frame == 0));
+            if !right {
+                return Err(format!("{shadows:?} in frame {frame}").into());
+            }
+            input = input.next(1.0 / 60.0);
+        }
+        renderer.wait_idle()?;
+        budget.print();
+        setup.save(self.name, &mut renderer, surface)
+    }
+}
+
 impl Mix {
     pub fn measure(&self, setup: &Setup) -> Res<()> {
         let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene2d::new()?)];

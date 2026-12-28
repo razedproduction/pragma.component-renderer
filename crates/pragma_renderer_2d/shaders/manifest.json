@@ -39,7 +39,7 @@
     {
       "name": "pragma::light2d",
       "path": "pragma/light2d.slang",
-      "sha256": "d696ff578513bdc1656b96c2045b3d27c045912e1eef437de93eb28c8e8fd26b"
+      "sha256": "2f2e2a99e251773f789de6b7c0a427c8a7ef07cf483fd5094a33351a6b6b09a6"
     },
     {
       "name": "pragma::occluder2d",
@@ -461,7 +461,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.glyphs-LIT_1-SHADOWS_1.spv",
-      "sha256": "ce5bc8ad16eadf63420d5e04e166704635e2592223d8dd135a66609802643689"
+      "sha256": "e976b0db74137b509e8c8a2346e9602c481a9b453336fc171ed334cb2b6b1ba0"
     },
     {
       "root": "pragma::shapes",
@@ -482,7 +482,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.shapes-LIT_1-SHADOWS_1.spv",
-      "sha256": "1c0ca3078ef5782524db1361323c9d4bca4c38ea2ad830dc35b8c4e1d5b2712e"
+      "sha256": "a076cc3ac6a50bb5c6424d96c5af1940eb4edcbb5ae1f2a5e77ca2f904d44ee3"
     },
     {
       "root": "pragma::slices",
@@ -503,7 +503,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.slices-LIT_1-SHADOWS_1.spv",
-      "sha256": "443ca375d7700d62a675207dd609fd74fa38c1edbd93b1e4cb55d13897d93c87"
+      "sha256": "4ceea9b2b88c03382fa34c761858469304b87eacbabc9f615e5d442f99f9279d"
     },
     {
       "root": "pragma::sprite",
@@ -524,7 +524,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.sprite-LIT_1-SHADOWS_1.spv",
-      "sha256": "7e01c1898a37477e646884483b721fe491d67b15fb24fa3108342e91b8b4f765"
+      "sha256": "8830bf105b9fd28fe4d5f85cf860c2d1adf1bae49b6b46bd78e6e9f739e63b07"
     },
     {
       "root": "pragma::tiles",
@@ -545,7 +545,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.tiles-LIT_1-SHADOWS_1.spv",
-      "sha256": "83bee7d0ceb50a79518a4f29c396d78ff3293a369417bbffa42d22010b6fa2a8"
+      "sha256": "d9459aa7dd007131abb9ed74927187230f186ce487064c2ce44df025b04f002d"
     }
   ]
 }

@@ -351,8 +351,9 @@ pub struct Shadow2dSettings {
     /// The longer side of the picture of distances in texels, 128 to 2048: the more, the finer the edges of shadows,
     /// and the more a change costs. 1024 takes some 1.2 MB in a view of 16 by 9.
     pub field_size: u32,
-    /// The most steps of a pixel towards a lamp, 4 to 64: each reads one texel. Most need 3 to 8; those that go along
-    /// a wall need more, and with too few of them it lets some light through.
+    /// The most steps of a pixel towards a lamp, 4 to 64: each reads the picture of distances once.
+    /// On average a pixel needs 5 in an open scene and 12 to 15 among many things; those that go along a wall need the
+    /// most, and with too few of them it lets some light through.
     pub steps: u32,
     /// How much more than the view the picture shows, on each side, as a part of the longer side of the view: 0 to 1.
     /// Things outside of the view throw shadows into it from there, from at least half of it. The more, the coarser

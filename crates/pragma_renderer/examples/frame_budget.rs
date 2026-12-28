@@ -67,6 +67,9 @@
 //!   camera moves over them; `digging`: and 100 tiles change in every frame.
 //! - `text8k`, `outlined8k`: 7,680 glyphs of distances in 192 texts, without and with an outline.
 //! - `shapes1k`, `shapes10k`: as many shapes of every form with a border.
+//! - `walls8`: ground and walls of tiles and 200 sprites in the light of 8 lamps that each reach a third of the
+//!   picture; `walls8shade`: the walls and sprites throw shadows; `walls8walk`, `walls8shadewalk`: the sprites walk, so
+//!   that the picture of distances is made in every frame; `walls32`, `walls32shade`: 32 lamps, 8 of them with shadows.
 //! - `moonlight`, only when it is asked for: teapots under half a picture of night, three times: the air alone
 //!   (`moonlight_off`), with stars, a Milky Way and a full moon (`moonlight_still`), and with all of them moving
 //!   (`moonlight_moving`).
@@ -165,7 +168,7 @@ use std::process::ExitCode;
 
 use adapter::Choice;
 use budget::Budget;
-use flats::{FLATS, MIXES};
+use flats::{FLATS, MIXES, YARDS};
 use lamps::NIGHTS;
 use pragma_renderer::core::{
     AntiAliasing, AutoExposure, FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba,
@@ -858,6 +861,7 @@ fn run() -> Res<()> {
         && NIGHTS.iter().all(|night| night.name != name)
         && FLATS.iter().all(|flat| flat.name != name)
         && MIXES.iter().all(|mix| mix.name != name)
+        && YARDS.iter().all(|yard| yard.name != name)
     {
         return Err(format!("unknown scene `{name}`").into());
     }
@@ -934,6 +938,9 @@ fn run() -> Res<()> {
     }
     for mix in MIXES.iter().filter(|mix| all || wanted(mix.name)) {
         mix.measure(&setup)?;
+    }
+    for yard in YARDS.iter().filter(|yard| all || wanted(yard.name)) {
+        yard.measure(&setup)?;
     }
     Ok(())
 }

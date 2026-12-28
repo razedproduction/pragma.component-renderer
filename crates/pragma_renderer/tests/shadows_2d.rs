@@ -365,7 +365,7 @@ fn only_what_changed_is_made_again() {
             ..stage.camera()
         };
         let first = camera(&stage, 0.0);
-        let texels = ImageData::new(ImageFormat::Rgba8Unorm, 8, 8, vec![255; 256]).unwrap();
+        let texels = ImageData::new(ImageFormat::Rgba8Unorm, 16, 8, vec![255; 512]).unwrap();
         let caster = |x: f64| Sprite {
             casts_shadow: true,
             ..Sprite::new(None, Vec2::splat(4.0)).with_transform(SpriteTransform::at(x, 5.0))
@@ -382,10 +382,15 @@ fn only_what_changed_is_made_again() {
             let texture = c.add_texture(texels);
             let set = TileSet {
                 animations: Arc::from([TileAnimation {
-                    tile: 0,
-                    frames: [0, 0].map(|tile| TileFrame { tile, seconds: 1.0 }).to_vec(),
+                    tile: 1,
+                    frames: [0, 1]
+                        .map(|tile| TileFrame {
+                            tile,
+                            seconds: 0.05,
+                        })
+                        .to_vec(),
                 }]),
-                ..TileSet::new((8, 8), 1)
+                ..TileSet::new((8, 8), 2)
             };
             let tiles = Tiles::new(4, 4, vec![Tile::EMPTY; 16]).unwrap();
             let mut map = TileMap::new(texture, set, tiles, Vec2::ONE);
@@ -448,6 +453,13 @@ fn only_what_changed_is_made_again() {
         changed(&mut stage, "a sprite goes");
         stage.apply(|c| c.despawn_occluder_2d(walls[0]));
         changed(&mut stage, "a wall goes");
+        // Its picture changes all the time, which none of the others did.
+        let one = TileRegion::one(1, 1);
+        stage.apply(|c| c.set_tiles(map, one, vec![Tile::new(1)]));
+        let drawn: u32 = (0..24).map(|_| counts(&mut stage).drawn).sum();
+        assert!((3..=12).contains(&drawn), "{drawn}");
+        stage.apply(|c| c.despawn_sprite(map));
+        changed(&mut stage, "a map goes");
         let away = camera(&stage, 60.0);
         stage.apply(|c| c.update_camera_2d(view, away));
         assert_eq!(counts(&mut stage).views, 0, "nothing is there");
