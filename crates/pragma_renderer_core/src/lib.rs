@@ -80,6 +80,8 @@ mod modules;
 mod pick;
 mod pipeline;
 pub use pipeline::{PipelineCache, PipelineKey, PrewarmProgress};
+mod quality;
+pub use quality::QualityLevel;
 mod renderer;
 mod replay;
 mod runtime;
@@ -120,7 +122,7 @@ pub use feature::{
 pub use finish::AntiAliasingState;
 pub use frame::{
     FrameCounters, FrameInput, FrameOutcome, FrameReport, MAX_WARNINGS, ProfileScope, ProfileSink,
-    RenderSettings, RenderWarning, SkipReason, SurfaceOutcome,
+    RenderSettings, RenderWarning, SettingsState, SkipReason, SurfaceOutcome,
 };
 pub use gpu::{
     BindLayouts, ByteWriter, DRAW_WINDOW, FrameTable, OBJECT_SIZE, Ring, RingAlloc, RingUse,

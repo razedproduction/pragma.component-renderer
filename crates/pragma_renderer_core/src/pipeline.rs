@@ -305,6 +305,8 @@ pub struct PipelineCache {
     compiling: Option<Compiling>,
     /// A reload whose pipelines are being built.
     candidate: Option<ShaderLibrary>,
+    /// Whether [`start`](Self::start) made a module in this frame.
+    made_module: bool,
     diagnostic: Option<RenderError>,
 }
 
@@ -499,6 +501,8 @@ impl PipelineCache {
                     entry.active = Some(made);
                     let done = &mut report.counters.pipeline_compiles;
                     *done = done.saturating_add(1);
+                    let stalls = &mut report.counters.pipeline_stalls;
+                    *stalls = stalls.saturating_add(1);
                 }
                 Err(RhiError::DeviceLost) => return Err(RhiError::DeviceLost.into()),
                 Err(error) => {
@@ -595,6 +599,55 @@ impl PipelineCache {
         result.map(|()| self.progress(keys))
     }
 
+    /// Starts the cold ones of `keys` on `executor` for a frame that can do without them, and says whether all are
+    /// there; one that failed counts as there, as nothing more will come. The device checks a module on this
+    /// thread (DECISIONS.md #127), so at most one is made in a frame and the rest waits for the next ones.
+    pub(crate) fn start(
+        &mut self,
+        device: &mut Device,
+        lib: &ShaderLibrary,
+        keys: impl IntoIterator<Item = PipelineKey>,
+        executor: &Executor,
+        report: &mut FrameReport,
+    ) -> Result<bool, RenderError> {
+        if self.reloading() {
+            return Ok(false);
+        }
+        let mut there = true;
+        for key in keys {
+            let Some(e) = self.entries.get_mut(key.0) else {
+                continue;
+            };
+            if e.active.is_some() || e.failed || e.retired {
+                continue;
+            }
+            there = false;
+            if e.pending.is_some() {
+                continue;
+            }
+            let (root, defs) = (&e.recipe.root, &e.recipe.defs);
+            if !self.modules.has(lib, root, defs) {
+                if self.made_module {
+                    continue;
+                }
+                self.made_module = true;
+            }
+            let started = self
+                .modules
+                .acquire(device, lib, root, defs, None)
+                .and_then(|module| e.recipe.start(device, module, executor));
+            match started {
+                Ok(job) => e.pending = Some(job),
+                Err(error) if error.is_device_lost() => return Err(error),
+                Err(error) => {
+                    e.failed = true;
+                    report.warn(RenderWarning::PipelineFailed { error });
+                }
+            }
+        }
+        Ok(there)
+    }
+
     /// Compiles the cold ones of `keys` on this thread. What fails is reported once and stays cold.
     pub(crate) fn compile_now(
         &mut self,
@@ -627,6 +680,8 @@ impl PipelineCache {
                     e.active = Some(handle);
                     let done = &mut report.counters.pipeline_compiles;
                     *done = done.saturating_add(1);
+                    let stalls = &mut report.counters.pipeline_stalls;
+                    *stalls = stalls.saturating_add(1);
                 }
                 Err(error) if error.is_device_lost() => return Err(error),
                 Err(error) => {
@@ -807,6 +862,7 @@ impl PipelineCache {
         recording: Option<&mut crate::FrameRecorder>,
         replay: Option<&crate::RecordedFrame>,
     ) -> Result<(), RenderError> {
+        self.made_module = false;
         if let Some(error) = self.diagnostic.take() {
             report.warn(RenderWarning::PipelineFailed { error });
         }

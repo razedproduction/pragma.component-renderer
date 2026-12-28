@@ -1185,6 +1185,23 @@ impl MaterialTypes {
         found
     }
 
+    /// Whether a pipeline that [`extra`](Self::extra) did not have may still come.
+    pub(crate) fn extra_waits(&self, source: usize, of: ExtraOf) -> bool {
+        let slot = source.checked_sub(TYPES).and_then(|at| self.slots.get(at));
+        let slot = slot.filter(|slot| slot.error.is_none() && self.executor.is_some());
+        let version = slot.and_then(|slot| slot.active.as_ref());
+        version.is_some_and(|version| {
+            let mut known = version.extras.iter();
+            match known.find(|(known, _)| *known == of) {
+                Some((_, id)) => id.is_ok(),
+                None => of
+                    .extra
+                    .variant(of.mode)
+                    .is_some_and(|at| version.without & 1u64.wrapping_shl(at as u32) == 0),
+            }
+        })
+    }
+
     /// Which program draws the type with the number `order`, for the hash of a frame. `None` for a
     /// packaged one and for none.
     pub(crate) fn drawn_version(&self, order: u32) -> Option<(u64, u32)> {

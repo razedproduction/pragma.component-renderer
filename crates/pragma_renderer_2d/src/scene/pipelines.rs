@@ -470,13 +470,22 @@ impl Pipelines {
         cx: &mut PrepareContext<'_>,
         pass: FieldPass,
     ) -> Result<Option<RenderPipeline>, RenderError> {
+        let key = self.field_key(cx, pass)?;
+        made(cx, key)
+    }
+
+    fn field_key(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pass: FieldPass,
+    ) -> Result<PipelineKey, RenderError> {
         if let Some((_, known)) = self.fields_made.iter().find(|(other, _)| *other == pass) {
-            return made(cx, *known);
+            return Ok(*known);
         }
         self.fields_made.try_reserve(1).map_err(oom)?;
         let new = self.describe_field(pass, |desc| cx.register_pipeline(pass.root(), &[], desc))?;
         self.fields_made.push((pass, new));
-        made(cx, new)
+        Ok(new)
     }
 
     fn describe_field<T>(
@@ -558,14 +567,67 @@ impl Pipelines {
             depth,
             lit,
         };
+        let key = self.key_of(cx, key)?;
+        made(cx, key)
+    }
+
+    /// The number of a pipeline, which is registered if it was not.
+    fn key_of(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        key: Key,
+    ) -> Result<PipelineKey, RenderError> {
         if let Some((_, known)) = self.made.iter().find(|(other, _)| *other == key) {
-            return made(cx, *known);
+            return Ok(*known);
         }
         self.made.try_reserve(1).map_err(oom)?;
-        let root = self.shader(look.family).root;
-        let new = self.describe(key, |desc| cx.register_pipeline(root, lit.defs(), desc))?;
+        let root = self.shader(key.family).root;
+        let new = self.describe(key, |desc| cx.register_pipeline(root, key.lit.defs(), desc))?;
         self.made.push((key, new));
-        made(cx, new)
+        Ok(new)
+    }
+
+    /// Starts what `look` takes in a view whose lights will have shadows, for settings that wait for it.
+    pub(super) fn prepare_shaded(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        format: TextureFormat,
+        look: Look,
+        depth: Depth,
+    ) -> Result<(), RenderError> {
+        let key = Key {
+            family: look.family,
+            format: Some(format),
+            mix: look.mix,
+            depth,
+            lit: Lit::Shadowed,
+        };
+        let key = self.key_of(cx, key)?;
+        cx.prepare_settings([key])
+    }
+
+    /// The same for the pictures of distances, with whatever of `looks` stops light.
+    pub(super) fn prepare_fields(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        looks: impl Iterator<Item = Look>,
+    ) -> Result<(), RenderError> {
+        for pass in FieldPass::ALL {
+            let key = self.field_key(cx, pass)?;
+            cx.prepare_settings([key])?;
+        }
+        for look in looks.filter(|look| look.mix != Mix::Multiply) {
+            let key = Key {
+                family: look.family,
+                format: Some(COVER),
+                mix: look.mix,
+                depth: Depth::None,
+                lit: Lit::No,
+            };
+            let key = self.key_of(cx, key)?;
+            cx.prepare_settings([key])?;
+        }
+        Ok(())
     }
 
     fn describe<T>(

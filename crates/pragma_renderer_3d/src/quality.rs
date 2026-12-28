@@ -346,6 +346,8 @@ pub(crate) struct Modes {
     /// And with lighting inputs.
     inputs: [bool; MODES],
     errors: [Option<RenderError>; MODES],
+    /// Those that have everything, or as much as they will.
+    settled: [bool; MODES],
     /// Of the shader library.
     library: u64,
 }
@@ -373,24 +375,29 @@ impl Modes {
     }
 
     /// What the passes of each mode are, from those that were `seen`. A mode that is not in `active` has
-    /// none but what it was drawn with; in one that is, object ids may come and go with a click.
+    /// none but what it was drawn with; in one that is, object ids may come and go with a click. Those in `ahead`
+    /// are wanted by settings that wait for them, and `true` beside them if they come with lighting inputs.
     pub(crate) fn passes(
         seen: [u8; MODES],
         active: [bool; MODES],
         prepared: [bool; MODES],
+        (ahead, inputs_ahead): ([bool; MODES], bool),
         with_inputs: bool,
         lamps: bool,
     ) -> [Passes; MODES] {
         let color = |inputs| pass_bit(inputs, false) | pass_bit(inputs, true);
         let mut passes = [Passes::default(); MODES];
         let all = passes.iter_mut().zip(seen).zip(active.iter().zip(prepared));
-        for (at, ((passes, seen), (active, prepared))) in all.enumerate() {
+        for ((at, ((passes, seen), (active, prepared))), ahead) in all.enumerate().zip(ahead) {
             passes.lamps = lamps || prepared;
-            passes.bits = if at == 0 {
+            let inputs = prepared || seen & color(true) != 0 || ahead && inputs_ahead;
+            passes.bits = if at == 0 && !ahead {
                 seen
-            } else if !active && !prepared {
+            } else if !active && !prepared && !ahead {
                 0
-            } else if with_inputs && (prepared || seen & color(true) != 0) {
+            } else if at == 0 && !(with_inputs && inputs) {
+                seen | color(false) | DEPTH_BIT
+            } else if with_inputs && inputs {
                 color(false) | color(true) | DEPTH_BIT
             } else {
                 color(false) | DEPTH_BIT
@@ -411,6 +418,7 @@ impl Modes {
         let busy = passes.iter().skip(1).any(|passes| passes.bits != 0);
         if !busy {
             (self.ready, self.inputs) = Default::default();
+            self.settled = [true; MODES];
             return Ok(());
         }
         let library = cx.shader_revision();
@@ -432,6 +440,7 @@ impl Modes {
             for (error, passes) in self.errors.iter_mut().zip(passes).skip(1) {
                 *error = (passes.bits != 0).then(|| missing.clone());
             }
+            self.settled = [true; MODES];
             return Ok(());
         };
         let [all, mapped] = self.used;
@@ -501,6 +510,9 @@ impl Modes {
                 *ready = least && (*ready || all);
                 *inputs = has(&lit_needs);
             }
+            if let Some(settled) = self.settled.get_mut(at) {
+                *settled = least && all || self.errors.get(at).is_some_and(Option::is_some);
+            }
         }
         Ok(())
     }
@@ -512,6 +524,11 @@ impl Modes {
         };
         let mut nearest = wanted.nearest().into_iter();
         nearest.find(fits).unwrap_or_default()
+    }
+
+    /// Whether nothing for `mode` is on its way any more, as far as the last [`advance`](Self::advance) knew of it.
+    pub(crate) fn settled(&self, mode: Mode) -> bool {
+        mode == Mode::DEFAULT || self.settled.get(mode.index()).copied().unwrap_or(true)
     }
 
     /// Whether a view in `mode` can have lighting inputs.
@@ -666,13 +683,25 @@ mod tests {
 
     #[test]
     fn a_mode_that_is_drawn_has_object_ids_and_depth_ready() {
+        let none = ([false; 4], false);
         let bits = |seen, prepared| {
             let active = [false, false, false, true];
-            Modes::passes(seen, active, prepared, true, false).map(|p| p.bits)
+            Modes::passes(seen, active, prepared, none, true, false).map(|p| p.bits)
         };
         assert_eq!(bits([5, 0, 0, 0], [false; 4]), [5, 0, 0, 1 | 2 | 16]);
         assert_eq!(bits([0, 0, 0, 4], [false; 4]), [0, 0, 0, 31]);
         let prepared = [false, true, false, false];
         assert_eq!(bits([0; 4], prepared), [0, 31, 0, 1 | 2 | 16]);
+        // What settings will want that wait for it: also of the mode that is there, for types with none of it.
+        let ahead = |of, inputs| {
+            let ahead = [0, 1, 2, 3].map(|at| at == of);
+            let none = [false; 4];
+            Modes::passes([4; 4], none, none, (ahead, inputs), true, false).map(|p| p.bits)
+        };
+        assert_eq!(ahead(0, true), [31, 0, 0, 0]);
+        assert_eq!(ahead(2, false), [4, 0, 31, 0]);
+        let ahead = ([true, true, false, false], true);
+        let bits = Modes::passes([0; 4], [false; 4], [false; 4], ahead, false, false);
+        assert_eq!(bits.map(|p| p.bits), [19, 19, 0, 0]);
     }
 }

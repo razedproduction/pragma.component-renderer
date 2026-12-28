@@ -13,15 +13,22 @@ use pragma_renderer_core::pragma_rhi::{
     SamplerBindingType, SamplerDescriptor, ShaderModule, ShaderStages, StorageTextureAccess,
     TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDimension,
 };
-use pragma_renderer_core::{ByteWriter, LinearRgba, PipelineKey, PrepareContext, RenderError};
+use pragma_renderer_core::{
+    ByteWriter, InitContext, LinearRgba, PipelineKey, PrepareContext, RenderError,
+};
 
 use crate::atmosphere::{Atmosphere, Daylight};
 use crate::data::SceneLayouts;
 use crate::inputs::texel;
+use crate::registry::{Registry, optional};
 use crate::scene::DirectionalLight;
-use crate::surroundings::{ASK_AGAIN, Gathering, Owned, Shown, backgrounds};
+use crate::surroundings::{
+    ASK_AGAIN, Gathering, Owned, Shown, backgrounds, prepare_background, register_backgrounds,
+};
 
 const ROOT: &str = "pragma::sky_tables";
+/// Of the sky behind the scene.
+const AIR_ROOT: &str = "pragma::sky_air";
 const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const ENTRIES: [&str; 3] = ["make_through", "make_around", "make_sky"];
 /// `THROUGH`, `AROUND` and `SKY` in `air.slang`.
@@ -171,10 +178,19 @@ pub(crate) struct AirKit {
     pub make_sky: ComputePipeline,
 }
 
+/// What the pipelines are made of.
+#[derive(Debug, Clone, Copy)]
+struct Fixed {
+    keys: [PipelineKey; 3],
+    compute: BindGroupLayout,
+    /// Group 2 of the sky behind the scene, and its pipeline layout.
+    fragment: BindGroupLayout,
+    behind_layout: PipelineLayout,
+}
+
 /// What stays while the device does.
 #[derive(Debug)]
 struct Kit {
-    keys: [PipelineKey; 3],
     /// Those of this frame.
     pipelines: [ComputePipeline; 3],
     /// Hot reloads that what they made has.
@@ -186,14 +202,14 @@ struct Kit {
     around: TextureView,
     sampler: Sampler,
     compute: BindGroupLayout,
-    /// Group 2 of the sky behind the scene, and its pipeline layout.
+    /// Group 2 of the sky behind the scene.
     behind: BindGroup,
-    behind_layout: PipelineLayout,
 }
 
 /// The tables of the scene's atmosphere.
 #[derive(Debug, Default)]
 pub(crate) struct SkyTables {
+    fixed: Option<Fixed>,
     kit: Option<(Kit, Owned)>,
     made_of: Option<AirParams>,
     /// What was asked for in the last frame.
@@ -213,6 +229,22 @@ impl SkyTables {
             made: self.made,
             ..Self::default()
         };
+    }
+
+    /// At the start: registers the pipelines.
+    pub(crate) fn init(
+        &mut self,
+        cx: &mut InitContext<'_>,
+        layouts: &SceneLayouts,
+        module: ShaderModule,
+    ) -> Result<(), RenderError> {
+        self.reset();
+        self.fixed = optional(Fixed::new(cx, layouts))?;
+        if let Some(fixed) = &self.fixed {
+            let of = (AIR_ROOT, fixed.behind_layout, module);
+            register_backgrounds(cx, of, &mut self.background)?;
+        }
+        Ok(())
     }
 
     /// Makes the tables of `params` if they changed. Without them, or if the device refuses, the scene has the
@@ -265,9 +297,14 @@ impl SkyTables {
         out: &mut Gathering,
     ) -> Result<SkyTable, RenderError> {
         let revision = cx.shader_revision();
+        let fixed = match self.fixed {
+            Some(fixed) => fixed,
+            None => *self.fixed.insert(Fixed::new(cx, layouts)?),
+        };
+        let pipelines = cx.require_compute_pipelines(fixed.keys)?;
         if self.kit.is_none() {
             let mut owned = Owned::default();
-            match Kit::new(cx, layouts, &mut owned) {
+            match Kit::new(cx, &fixed, pipelines, &mut owned) {
                 Ok(kit) => self.kit = Some((kit, owned)),
                 Err(error) => {
                     let _ = owned.destroy(cx.device());
@@ -279,7 +316,7 @@ impl SkyTables {
         let Some((kit, _)) = &mut self.kit else {
             return Err(RenderError::invalid("atmosphere", "no tables"));
         };
-        kit.pipelines = cx.require_compute_pipelines(kit.keys)?;
+        kit.pipelines = pipelines;
         if kit.revision != revision {
             kit.revision = revision;
             self.made_of = None;
@@ -340,6 +377,21 @@ impl SkyTables {
         })
     }
 
+    /// Starts what is behind the scene in views with `samples`, for settings that want them.
+    pub(crate) fn prepare_background(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        module: ShaderModule,
+        samples: u32,
+        ids: bool,
+    ) -> Result<(), RenderError> {
+        let Some(fixed) = &self.fixed else {
+            return Ok(());
+        };
+        let of = (AIR_ROOT, fixed.behind_layout, module);
+        prepare_background(cx, of, &mut self.background, samples, ids)
+    }
+
     /// Gets the pipelines of the sky behind the scene, where a view shows it.
     pub(crate) fn show(
         &mut self,
@@ -348,10 +400,10 @@ impl SkyTables {
         shown: Shown,
         out: &mut Gathering,
     ) -> Result<(), RenderError> {
-        let Some((kit, _)) = &self.kit else {
+        let Some(fixed) = &self.fixed else {
             return Ok(());
         };
-        let of = ("pragma::sky_air", kit.behind_layout, module);
+        let of = (AIR_ROOT, fixed.behind_layout, module);
         backgrounds(cx, of, &mut self.background, shown, out)
     }
 }
@@ -400,12 +452,8 @@ fn layout(
     })?)
 }
 
-impl Kit {
-    fn new(
-        cx: &mut PrepareContext<'_>,
-        layouts: &SceneLayouts,
-        owned: &mut Owned,
-    ) -> Result<Self, RenderError> {
+impl Fixed {
+    fn new(cx: &mut impl Registry, layouts: &SceneLayouts) -> Result<Self, RenderError> {
         let device = cx.device();
         let compute = layout(device, ShaderStages::COMPUTE, true)?;
         let fragment = layout(device, ShaderStages::FRAGMENT, false)?;
@@ -417,6 +465,26 @@ impl Kit {
             label: Some("3d sky of an atmosphere"),
             bind_group_layouts: &[layouts.view, layouts.scene, fragment],
         })?;
+        let mut key = |entry| cx.register_compute_pipeline(ROOT, &[], pipeline_layout, Some(entry));
+        let [a, b, c] = ENTRIES;
+        Ok(Self {
+            keys: [key(a)?, key(b)?, key(c)?],
+            compute,
+            fragment,
+            behind_layout,
+        })
+    }
+}
+
+impl Kit {
+    fn new(
+        cx: &mut PrepareContext<'_>,
+        fixed: &Fixed,
+        pipelines: [ComputePipeline; 3],
+        owned: &mut Owned,
+    ) -> Result<Self, RenderError> {
+        let (compute, fragment) = (fixed.compute, fixed.fragment);
+        let device = cx.device();
         let sampler: Sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("3d sky tables"),
             address_mode_u: AddressMode::ClampToEdge,
@@ -465,12 +533,8 @@ impl Kit {
             group(device, compute, through, around, Some(sky))?,
         ];
         let behind = group(device, fragment, sky, through, None)?;
-        let mut key = |entry| cx.register_compute_pipeline(ROOT, &[], pipeline_layout, Some(entry));
-        let [a, b, c] = ENTRIES;
-        let keys = [key(a)?, key(b)?, key(c)?];
         Ok(Self {
-            pipelines: cx.require_compute_pipelines(keys)?,
-            keys,
+            pipelines,
             revision: cx.shader_revision(),
             params,
             groups,
@@ -480,7 +544,6 @@ impl Kit {
             sampler,
             compute,
             behind,
-            behind_layout,
         })
     }
 }

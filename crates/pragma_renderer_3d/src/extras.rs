@@ -188,7 +188,7 @@ impl Extra {
         }
     }
 
-    pub(crate) fn all() -> impl Iterator<Item = Self> {
+    pub(crate) fn all() -> impl Iterator<Item = Self> + Clone {
         let flags = [(false, false), (false, true), (true, false), (true, true)];
         let masked = Lighting::ALL
             .into_iter()
@@ -331,6 +331,17 @@ impl Extra {
     }
 }
 
+/// When an [`Extra`] is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum When {
+    /// In this frame.
+    Now,
+    /// When the views get what they want.
+    Soon,
+    /// With settings that wait for it.
+    Later,
+}
+
 /// An [`Extra`] for one vertex layout: whether compact, whether skinned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExtraOf {
@@ -457,6 +468,8 @@ struct Known {
     /// What the views of this frame draw, and what they will when they get what they want.
     now: u128,
     soon: u128,
+    /// What they will with the settings that wait for their pipelines.
+    later: u128,
     /// Of those with the surroundings, the ones that shadows fall on.
     shadowed: u128,
     /// Of the fine ones, those where the scene has no surroundings.
@@ -471,6 +484,7 @@ impl Default for Known {
             slots: [Slot::Unknown; Extra::COUNT],
             now: 0,
             soon: 0,
+            later: 0,
             shadowed: 0,
             bare: 0,
             stand_ins: 0,
@@ -489,6 +503,8 @@ pub(crate) struct Extras {
     waiting: [bool; MODES],
     /// The modes in which something fine is on its way.
     coarse: [bool; MODES],
+    /// Whether something for later is on its way.
+    unprepared: bool,
 }
 
 impl Extras {
@@ -508,12 +524,17 @@ impl Extras {
         self.coarse.get(mode.index()).copied().unwrap_or(false)
     }
 
+    /// Whether settings that wait for their pipelines still lack one of these.
+    pub(crate) const fn is_unprepared(&self) -> bool {
+        self.unprepared
+    }
+
     /// Notes that a view draws something with `of`, or will.
     pub(crate) fn need(
         &mut self,
         (kind, maps): (u32, bool),
         of: ExtraOf,
-        soon: bool,
+        when: When,
     ) -> Result<(), RenderError> {
         let at = place(source(kind, maps), of.mode, layout_at(of.layout));
         if self.known.len() <= at {
@@ -529,15 +550,15 @@ impl Extras {
         let Some(known) = self.known.get_mut(at) else {
             return Ok(());
         };
-        if known.now | known.soon == 0 {
+        if known.now | known.soon | known.later == 0 {
             self.asked.push(at);
         }
         let bit = 1u128.wrapping_shl(of.extra.at() as u32);
         known.stand_ins |= if maps { 2 } else { 1 };
-        if soon {
-            known.soon |= bit;
-        } else {
-            known.now |= bit;
+        match when {
+            When::Now => known.now |= bit,
+            When::Soon => known.soon |= bit,
+            When::Later => known.later |= bit,
         }
         Ok(())
     }
@@ -549,9 +570,9 @@ impl Extras {
         look: (u32, bool),
         of: ExtraOf,
         shadowed: bool,
-        soon: bool,
+        when: When,
     ) -> Result<(), RenderError> {
-        self.need(look, of, soon)?;
+        self.need(look, of, when)?;
         let at = place(source(look.0, look.1), of.mode, layout_at(of.layout));
         if shadowed && let Some(known) = self.known.get_mut(at) {
             known.shadowed |= 1u128.wrapping_shl(of.extra.at() as u32);
@@ -562,7 +583,7 @@ impl Extras {
     /// As [`need`](Self::need) for a fine one in a scene without surroundings: what is drawn until it is there
     /// has none, and is asked for on its own.
     pub(crate) fn need_bare(&mut self, look: (u32, bool), of: ExtraOf) -> Result<(), RenderError> {
-        self.need(look, of, true)?;
+        self.need(look, of, When::Soon)?;
         let at = place(source(look.0, look.1), of.mode, layout_at(of.layout));
         if let Some(known) = self.known.get_mut(at) {
             known.bare |= 1u128.wrapping_shl(of.extra.at() as u32);
@@ -571,7 +592,8 @@ impl Extras {
     }
 
     /// Finds or makes everything that was asked for since the last call. What the views draw now is
-    /// compiled now; of what they wait for, one pipeline in a frame.
+    /// compiled now. What they wait for is compiled on the renderer's threads for work in the background; without
+    /// them here, one pipeline in a frame.
     pub(crate) fn settle(
         &mut self,
         cx: &mut PrepareContext<'_>,
@@ -582,6 +604,7 @@ impl Extras {
         out.rows.clear();
         self.waiting = [false; MODES];
         self.coarse = [false; MODES];
+        self.unprepared = false;
         if self.asked.is_empty() {
             return Ok(());
         }
@@ -609,6 +632,7 @@ impl Extras {
                 std::mem::take(&mut known.now),
                 std::mem::take(&mut known.soon),
             );
+            let mut later = std::mem::take(&mut known.later);
             let mut shadowed = std::mem::take(&mut known.shadowed);
             let mut bare = std::mem::take(&mut known.bare);
             let of = match source {
@@ -637,7 +661,7 @@ impl Extras {
                 _ => 2,
             };
             let ordered = (0..3).flat_map(|of| Extra::all().filter(move |extra| rank(extra) == of));
-            for extra in ordered {
+            for extra in ordered.clone() {
                 let bit = 1u128.wrapping_shl(extra.at() as u32);
                 if (now | soon) & bit == 0 {
                     continue;
@@ -661,7 +685,10 @@ impl Extras {
                         match slot {
                             Slot::Registered(key, compiled) => {
                                 let key = *key;
-                                if !*compiled && now & bit == 0 && budget > 0 {
+                                if let Some(executor) = cx.executor() {
+                                    *compiled = *compiled
+                                        || now & bit == 0 && cx.start_pipelines([key], executor)?;
+                                } else if !*compiled && now & bit == 0 && budget > 0 {
                                     budget = 0;
                                     *compiled = true;
                                 }
@@ -748,17 +775,73 @@ impl Extras {
                     *place = found;
                 }
             }
+            // The same for later: nothing is drawn with it yet, so it only has to be on its way.
+            let mut lacks_later = false;
+            for extra in ordered.take(if later == 0 { 0 } else { Extra::COUNT }) {
+                let bit = 1u128.wrapping_shl(extra.at() as u32);
+                if later & bit == 0 {
+                    continue;
+                }
+                let of_extra = ExtraOf {
+                    mode,
+                    layout,
+                    extra,
+                };
+                let there = match &of {
+                    TypeSource::None => None,
+                    TypeSource::Program { .. } => {
+                        match types.extra(cx, pipelines, source, of_extra)? {
+                            Some(_) => Some(true),
+                            None => types.extra_waits(source, of_extra).then_some(false),
+                        }
+                    }
+                    TypeSource::Package(kind) => {
+                        let Some(slot) = known.slots.get_mut(extra.at()) else {
+                            continue;
+                        };
+                        if matches!(slot, Slot::Unknown) {
+                            *slot = register(cx, pipelines, kind, of_extra)?;
+                        }
+                        match (slot, cx.executor()) {
+                            (Slot::Registered(key, compiled), Some(executor)) => {
+                                *compiled = *compiled || cx.start_pipelines([*key], executor)?;
+                                Some(*compiled)
+                            }
+                            _ => None,
+                        }
+                    }
+                };
+                self.unprepared |= there == Some(false);
+                if there.is_none() {
+                    let instead = extra
+                        .without_probes()
+                        .or(extra.without_fine())
+                        .or(extra.without_surroundings());
+                    if let Some(instead) = instead {
+                        later |= 1u128.wrapping_shl(instead.at() as u32);
+                    } else {
+                        lacks_later |= !extra.can_wait();
+                    }
+                }
+            }
             let stand_ins = std::mem::take(&mut known.stand_ins);
-            if let Some(place) = out.rows.get_mut(at) {
+            if now | soon != 0
+                && let Some(place) = out.rows.get_mut(at)
+            {
                 *place = Some(row);
             }
-            if row.complete || source < TYPES {
+            if row.complete && !lacks_later || source < TYPES {
                 continue;
             }
             for extra in Extra::all() {
-                if now & 1u128.wrapping_shl(extra.at() as u32) == 0 {
+                let bit = 1u128.wrapping_shl(extra.at() as u32);
+                let when = if now & bit != 0 && !row.complete {
+                    When::Now
+                } else if later & bit != 0 && lacks_later {
+                    When::Later
+                } else {
                     continue;
-                }
+                };
                 let of = ExtraOf {
                     mode,
                     layout,
@@ -766,7 +849,7 @@ impl Extras {
                 };
                 for maps in [false, true] {
                     if stand_ins & (if maps { 2 } else { 1 }) != 0 {
-                        self.need((0, maps), of, false)?;
+                        self.need((0, maps), of, when)?;
                     }
                 }
             }

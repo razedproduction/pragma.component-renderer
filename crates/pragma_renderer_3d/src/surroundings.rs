@@ -17,7 +17,7 @@ use pragma_renderer_core::pragma_rhi::{
     TextureViewDescriptor, TextureViewDimension, VertexState,
 };
 use pragma_renderer_core::{
-    AssetState, ByteWriter, LinearRgba, PipelineKey, PrepareContext, RenderError,
+    AssetState, ByteWriter, InitContext, LinearRgba, PipelineKey, PrepareContext, RenderError,
     RenderGraphBuilder, RenderSettings, SCENE_DEPTH_FORMAT, TextureId,
 };
 
@@ -25,10 +25,13 @@ use crate::data::{SceneData, SceneLayouts};
 use crate::inputs::{ShadowBindings, SurroundingsBindings};
 use crate::night_sky::Points;
 use crate::pipelines::depth_state;
+use crate::registry::{Registry, optional};
 use crate::scene::{DirectionalLight, Environment, Surroundings};
 use crate::sky_tables::SkyTable;
 
 const ROOT: &str = "pragma::environment_maps";
+/// Of an image behind the scene.
+const IMAGE_ROOT: &str = "pragma::sky_image";
 const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// Texels on an edge of the level that the harmonics are made of.
 pub(crate) const GATHERED: u32 = 16;
@@ -418,12 +421,21 @@ struct Steps<T> {
     mix_light: T,
 }
 
-/// What stays while the device does.
+/// What the pipelines are made of.
 #[derive(Debug, Clone, Copy)]
-struct Kit {
+struct Fixed {
     /// For each step.
     layouts: Steps<BindGroupLayout>,
     keys: Steps<PipelineKey>,
+    /// Group 2 of the background, and its pipeline layout.
+    behind: BindGroupLayout,
+    behind_layout: PipelineLayout,
+}
+
+/// What stays while the device does.
+#[derive(Debug, Clone, Copy)]
+struct Kit {
+    layouts: Steps<BindGroupLayout>,
     /// Those of this frame.
     pipelines: Steps<ComputePipeline>,
     /// Hot reloads that what they made has.
@@ -432,9 +444,8 @@ struct Kit {
     /// Around the image.
     wrap: Sampler,
     shadows: ShadowBindings,
-    /// Group 2 of the background, and its pipeline layout.
+    /// Group 2 of the background.
     behind: BindGroupLayout,
-    behind_layout: PipelineLayout,
 }
 
 /// Maps on their way: made in the first [`SLICES`] frames, and then blended in.
@@ -544,6 +555,7 @@ impl Gathering {
 /// The light of the surroundings of a scene.
 #[derive(Debug, Default)]
 pub(crate) struct SurroundingsMaps {
+    fixed: Option<Fixed>,
     kit: Option<Kit>,
     maps: Option<Maps>,
     captured: Option<Captured>,
@@ -572,6 +584,30 @@ pub(crate) struct CubeSteps {
 }
 
 impl SurroundingsMaps {
+    /// At the start: registers the pipelines, if the shaders can read what they make.
+    pub(crate) fn init(
+        &mut self,
+        cx: &mut InitContext<'_>,
+        layouts: &SceneLayouts,
+        module: ShaderModule,
+    ) -> Result<(), RenderError> {
+        self.reset();
+        let Some(layout) = layouts.scene_with_surroundings else {
+            return Ok(());
+        };
+        self.fixed = optional(Fixed::new(cx, layouts, layout))?;
+        if let Some(fixed) = &self.fixed {
+            let of = (IMAGE_ROOT, fixed.behind_layout, module);
+            register_backgrounds(cx, of, &mut self.background)?;
+        }
+        Ok(())
+    }
+
+    /// The pipelines of the steps.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = PipelineKey> + use<> {
+        self.fixed.into_iter().flat_map(|fixed| fixed.keys.each())
+    }
+
     /// There while there are maps.
     pub(crate) fn cube_steps(&self) -> Option<CubeSteps> {
         self.kit.map(|kit| CubeSteps {
@@ -755,11 +791,16 @@ impl SurroundingsMaps {
     ) -> Result<SurroundingsBindings, RenderError> {
         let size = settings.size;
         let revision = cx.shader_revision();
+        let fixed = match self.fixed {
+            Some(fixed) => fixed,
+            None => *self.fixed.insert(Fixed::new(cx, layouts, layout)?),
+        };
+        let pipelines = Steps::of(cx.require_compute_pipelines(fixed.keys.each())?);
         let mut kit = match self.kit {
             Some(kit) => kit,
-            None => *self.kit.insert(Kit::new(cx, layouts, layout)?),
+            None => *self.kit.insert(Kit::new(cx, layout, &fixed, pipelines)?),
         };
-        kit.pipelines = Steps::of(cx.require_compute_pipelines(kit.keys.each())?);
+        kit.pipelines = pipelines;
         if kit.revision != revision {
             kit.revision = revision;
             self.forget();
@@ -851,6 +892,21 @@ impl SurroundingsMaps {
         });
     }
 
+    /// Starts what is behind the scene in views with `samples`, for settings that want them.
+    pub(crate) fn prepare_background(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        module: ShaderModule,
+        samples: u32,
+        ids: bool,
+    ) -> Result<(), RenderError> {
+        let Some(fixed) = &self.fixed else {
+            return Ok(());
+        };
+        let of = (IMAGE_ROOT, fixed.behind_layout, module);
+        prepare_background(cx, of, &mut self.background, samples, ids)
+    }
+
     /// Gets the pipelines of the image behind the scene, where a view shows it.
     pub(crate) fn show(
         &mut self,
@@ -859,12 +915,41 @@ impl SurroundingsMaps {
         shown: Shown,
         out: &mut Gathering,
     ) -> Result<(), RenderError> {
-        let Some(kit) = &self.kit else {
+        let Some(fixed) = &self.fixed else {
             return Ok(());
         };
-        let of = ("pragma::sky_image", kit.behind_layout, module);
+        let of = (IMAGE_ROOT, fixed.behind_layout, module);
         backgrounds(cx, of, &mut self.background, shown, out)
     }
+}
+
+/// Registers what [`backgrounds`] gets for views with one sample.
+pub(crate) fn register_backgrounds(
+    cx: &mut InitContext<'_>,
+    of: (&'static str, PipelineLayout, ShaderModule),
+    [keys, _]: &mut [[Option<PipelineKey>; 2]; 2],
+) -> Result<(), RenderError> {
+    for (ids, key) in [false, true].into_iter().zip(keys) {
+        *key = optional(background(cx, of, 1, ids))?;
+    }
+    Ok(())
+}
+
+/// Starts one of those that [`backgrounds`] gets.
+pub(crate) fn prepare_background(
+    cx: &mut PrepareContext<'_>,
+    of: (&'static str, PipelineLayout, ShaderModule),
+    [one, four]: &mut [[Option<PipelineKey>; 2]; 2],
+    samples: u32,
+    ids: bool,
+) -> Result<(), RenderError> {
+    let [without, with] = if samples > 1 { four } else { one };
+    let key = if ids { with } else { without };
+    let key = match *key {
+        Some(key) => key,
+        None => *key.insert(background(cx, of, samples, ids)?),
+    };
+    cx.prepare_settings([key])
 }
 
 /// Gets the pipelines of what is behind the scene, where a view shows it: `root` with its layout.
@@ -896,7 +981,7 @@ pub(crate) fn backgrounds(
 
 /// The image behind the scene, as the built-in sky is drawn.
 fn background(
-    cx: &mut PrepareContext<'_>,
+    cx: &mut impl Registry,
     (root, layout, module): (&'static str, PipelineLayout, ShaderModule),
     samples: u32,
     ids: bool,
@@ -981,9 +1066,9 @@ impl<T: Copy> Steps<T> {
     }
 }
 
-impl Kit {
+impl Fixed {
     fn new(
-        cx: &mut PrepareContext<'_>,
+        cx: &mut impl Registry,
         scene: &SceneLayouts,
         layout: BindGroupLayout,
     ) -> Result<Self, RenderError> {
@@ -1068,6 +1153,39 @@ impl Kit {
             label: Some("3d sky image"),
             bind_group_layouts: &[scene.view, layout, behind],
         })?;
+        let keys = Self::register(cx, layouts)?;
+        Ok(Self {
+            layouts,
+            keys,
+            behind,
+            behind_layout,
+        })
+    }
+
+    fn register(
+        cx: &mut impl Registry,
+        layouts: Steps<BindGroupLayout>,
+    ) -> Result<Steps<PipelineKey>, RenderError> {
+        layouts.map(|entry, group| {
+            let layout = cx
+                .device()
+                .create_pipeline_layout(&PipelineLayoutDescriptor {
+                    label: Some("3d surroundings"),
+                    bind_group_layouts: &[group],
+                })?;
+            cx.register_compute_pipeline(ROOT, &[], layout, Some(entry))
+        })
+    }
+}
+
+impl Kit {
+    fn new(
+        cx: &mut PrepareContext<'_>,
+        layout: BindGroupLayout,
+        fixed: &Fixed,
+        pipelines: Steps<ComputePipeline>,
+    ) -> Result<Self, RenderError> {
+        let device = cx.device();
         let mut smooth = |around| {
             device.create_sampler(&SamplerDescriptor {
                 label: Some("3d surroundings"),
@@ -1085,32 +1203,14 @@ impl Kit {
             smooth(AddressMode::Repeat)?,
         );
         let shadows = ShadowBindings::new(device, layout)?;
-        let keys = Self::register(cx, layouts)?;
         Ok(Self {
-            layouts,
-            pipelines: Steps::of(cx.require_compute_pipelines(keys.each())?),
-            keys,
+            layouts: fixed.layouts,
+            pipelines,
             revision: cx.shader_revision(),
             sampler,
             wrap,
             shadows,
-            behind,
-            behind_layout,
-        })
-    }
-
-    fn register(
-        cx: &mut PrepareContext<'_>,
-        layouts: Steps<BindGroupLayout>,
-    ) -> Result<Steps<PipelineKey>, RenderError> {
-        layouts.map(|entry, group| {
-            let layout = cx
-                .device()
-                .create_pipeline_layout(&PipelineLayoutDescriptor {
-                    label: Some("3d surroundings"),
-                    bind_group_layouts: &[group],
-                })?;
-            cx.register_compute_pipeline(ROOT, &[], layout, Some(entry))
+            behind: fixed.behind,
         })
     }
 }

@@ -99,6 +99,7 @@ mod patterns;
 mod pipelines;
 mod probes;
 mod quality;
+mod registry;
 mod rich;
 mod scene;
 mod shadow_fit;

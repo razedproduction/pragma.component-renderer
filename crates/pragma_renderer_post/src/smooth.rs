@@ -477,6 +477,10 @@ impl RenderFeature for Smooth {
         self.views.clear();
         self.bytes.clear();
         self.pipelines = [None; 2];
+        let coming = cx.coming_settings().and_then(|new| new.get().copied());
+        if let (Some(fixed), Some(AntiAliasing::Temporal)) = (self.fixed, coming) {
+            cx.prepare_settings(fixed.keys)?;
+        }
         for memory in &mut self.memories {
             memory.unseen = memory.unseen.saturating_add(1);
         }

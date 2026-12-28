@@ -86,6 +86,10 @@ impl<const N: usize> Stage<N> {
         }
     }
 
+    const fn is_waiting(&self) -> bool {
+        matches!(self, Self::Waiting(..))
+    }
+
     /// Goes on, and says whether the pipelines are there. `recipes` are the fragment entries of the root.
     fn advance(
         &mut self,
@@ -294,6 +298,18 @@ impl Finish {
         let entries = ["fs_color", "fs_depth", "fs_ids"];
         self.rescale
             .advance(maker, executor, "pragma::rescale", entries)
+    }
+
+    /// Whether something that was asked for is still on its way: for settings that wait for it.
+    pub(crate) fn waits(&mut self, maker: &mut Maker<'_>) -> Result<bool, RenderError> {
+        if self.resolve.is_waiting() {
+            self.resolve
+                .advance(maker, None, "pragma::resolve", ["fs"])?;
+        }
+        if self.rescale.is_waiting() {
+            self.scaling(maker, None)?;
+        }
+        Ok(self.resolve.is_waiting() || self.rescale.is_waiting())
     }
 
     pub(crate) const fn can_resolve(&self) -> bool {

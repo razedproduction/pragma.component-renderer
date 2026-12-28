@@ -26,11 +26,11 @@ use crate::QualityMode;
 use crate::ambient_occlusion::AmbientOcclusionSettings;
 use crate::atmosphere::{Aerial, Atmosphere, Daylight};
 use crate::batch::{Batch, BatchTable, Casting, Key};
-use crate::data::{SCENE_SIZE, SCENE_STRIDE, SceneData, SceneLayouts, SceneSlot, ViewDraws};
-use crate::extras::{Extra, ExtraOf, Extras, Lighting, MaterialValue, NormalsCut};
+use crate::data::{Draw, SCENE_SIZE, SCENE_STRIDE, SceneData, SceneLayouts, SceneSlot, ViewDraws};
+use crate::extras::{Extra, ExtraOf, Extras, Lighting, MaterialValue, NormalsCut, When};
 use crate::geometry::{GeometryPassKind, Meshes, PassShape, draw_geometry};
 use crate::groups::{GroupCommand, Groups, InstanceGroupId, Lost, Parts};
-use crate::impostors::Impostors;
+use crate::impostors::{ImpostorSettings, Impostors};
 use crate::inputs::{
     InputBindings, Rich, RichBindings, ShadowAtlas, ShadowBindings, SurroundingsBindings,
     ViewInputs,
@@ -353,6 +353,16 @@ struct ViewEntry {
     probes: bool,
     /// What a probe sees.
     capture: bool,
+    /// What it wants with the settings that wait for their pipelines.
+    next: Option<Next>,
+}
+
+/// A view with settings that wait for their pipelines (DECISIONS.md #207).
+#[derive(Debug, Clone, Copy)]
+struct Next {
+    mode: Mode,
+    high: bool,
+    temporal: bool,
 }
 
 /// What the light of an atmosphere depends on.
@@ -1680,6 +1690,7 @@ impl Scene3d {
             rich: false,
             probes: false,
             capture: true,
+            next: None,
         });
         Ok(())
     }
@@ -1713,6 +1724,7 @@ impl Scene3d {
         &mut self,
         cx: &PrepareContext<'_>,
         frame: &SceneData,
+        ahead: Option<&Ahead>,
     ) -> Result<(), RenderError> {
         self.has_normals = self.wants_normals(cx);
         let normals = self.has_normals;
@@ -1730,14 +1742,49 @@ impl Scene3d {
                 .views
                 .iter()
                 .all(|view| MaterialValue::of(view.mode).is_none())
+            && ahead.is_none_or(Ahead::is_plain)
         {
             return Ok(());
         }
+        let inputs = self.inputs.is_some();
         for (view, entry) in frame.views.iter().zip(&self.views) {
-            let ids = cx
-                .views()
-                .get(view.view.0 as usize)
-                .is_some_and(|view| cx.may_have_object_ids(view) && !view.is_temporal());
+            let desc = cx.views().get(view.view.0 as usize);
+            let wants_ids = desc.is_some_and(|view| cx.may_have_object_ids(view));
+            let ids = wants_ids && desc.is_some_and(|view| !view.is_temporal());
+            let now = Look {
+                mode: entry.drawn,
+                when: When::Now,
+                shadows: view.shadows,
+                surrounded,
+                rich: view.rich,
+                fine: (view.high, view.probes, view.rich),
+                ids,
+            };
+            let soon = Look {
+                mode: entry.wanted,
+                when: When::Soon,
+                ..now
+            };
+            let later = ahead.zip(entry.next).map(|(ahead, next)| {
+                let around = ahead.surrounded || ahead.probes || ahead.patterns;
+                let low = next.mode.is_low() || entry.mode != DebugView::None;
+                let shows = !low && (ahead.probes || ahead.patterns);
+                let high = next.high && !low && (ahead.surrounded || ahead.probes);
+                Look {
+                    mode: next.mode,
+                    when: When::Later,
+                    shadows: view.shadows || ahead.shadows,
+                    surrounded: ahead.surrounded,
+                    rich: around && (high || shows),
+                    fine: (high, shows && ahead.probes, around && (high || shows)),
+                    ids: wants_ids && !next.temporal,
+                }
+            });
+            let looks = [
+                Some(now),
+                (entry.wanted != entry.drawn).then_some(soon),
+                later,
+            ];
             for draw in frame.draws(view).chain(frame.blended(view)) {
                 let (look, layout) = (draw.look(), draw.layout());
                 if view.shadows && entry.mode == DebugView::Shadows {
@@ -1746,7 +1793,7 @@ impl Scene3d {
                         layout,
                         extra: Extra::ShadowLight,
                     };
-                    self.extras.need((0, false), of, false)?;
+                    self.extras.need((0, false), of, When::Now)?;
                 }
                 if let Some(value) = MaterialValue::of(entry.mode) {
                     let of = ExtraOf {
@@ -1754,9 +1801,10 @@ impl Scene3d {
                         layout,
                         extra: Extra::Value(value),
                     };
-                    self.extras.need((0, look.1), of, false)?;
+                    self.extras.need((0, look.1), of, When::Now)?;
                 }
-                if normals && !matches!(draw.cut(), Cut::Blend { .. }) {
+                let later_normals = ahead.is_some_and(|ahead| ahead.occlusion);
+                if (normals || later_normals) && !matches!(draw.cut(), Cut::Blend { .. }) {
                     let cut = match draw.cut() {
                         Cut::Mask => NormalsCut::Mask,
                         _ if draw.fading => NormalsCut::Fade,
@@ -1767,105 +1815,78 @@ impl Scene3d {
                         layout,
                         extra: Extra::Normals { cut },
                     };
-                    self.extras.need(look, of, false)?;
+                    let when = if normals { When::Now } else { When::Later };
+                    self.extras.need(look, of, when)?;
                 }
-                let extras = &mut self.extras;
-                let receives = view.shadows && draw.batch.key.shadows.receives;
-                let mut need = |mode: Mode, extra: Extra, soon: bool| {
-                    let of = ExtraOf {
-                        mode,
-                        layout,
-                        extra,
-                    };
-                    if extra.lighting() == Lighting::Surroundings && !surrounded {
-                        // What it is drawn with until then is asked for by itself.
-                        let fine = draw.fine(view).filter(|_| !soon);
-                        let Some(extra) = fine.and_then(|fine| extra.with(fine)) else {
-                            return Ok(());
-                        };
-                        extras.need_bare(look, ExtraOf { extra, ..of })
-                    } else if extra.lighting() == Lighting::Surroundings {
-                        // What it is drawn with until then is found with it.
-                        let fine = draw.fine(view).filter(|_| !soon);
-                        if let Some(extra) = fine.and_then(|fine| extra.with(fine)) {
-                            let of = ExtraOf { extra, ..of };
-                            return extras.need_surrounded(look, of, receives, true);
-                        }
-                        extras.need_surrounded(look, of, receives, soon)
-                    } else {
-                        extras.need(look, of, soon)
-                    }
-                };
-                let modes = [(entry.drawn, false), (entry.wanted, true)];
-                let modes = modes
-                    .into_iter()
-                    .filter(|(_, soon)| !soon || entry.wanted != entry.drawn);
-                // What has the surroundings has the shadows in it.
-                let shadows = receives && !surrounded;
-                let bare = view.rich && !surrounded;
-                for (mode, soon) in modes {
-                    if bare {
-                        let fade = draw.fading;
-                        let lighting = Lighting::Surroundings;
-                        match draw.cut() {
-                            Cut::None => need(mode, Extra::Surrounded { fade, ids }, soon)?,
-                            Cut::Mask => need(mode, Extra::Masked { lighting, ids }, soon)?,
-                            Cut::Blend { unlit: false, .. } => {
-                                need(mode.single(), Extra::BlendedSurrounded, soon)?;
-                            }
-                            Cut::Blend { .. } => {}
-                        }
-                    }
-                    match draw.cut() {
-                        Cut::None if surrounded => {
-                            let fade = draw.fading;
-                            need(mode, Extra::Surrounded { fade, ids }, soon)?;
-                        }
-                        Cut::None if shadows => {
-                            let fade = draw.fading;
-                            need(mode, Extra::Shadowed { fade, ids }, soon)?;
-                        }
-                        Cut::None => {}
-                        Cut::Mask => {
-                            need(mode, Extra::MaskedDepth, soon)?;
-                            // The depth with one sample that lighting inputs read.
-                            if self.inputs.is_some() && mode.samples() > 1 {
-                                need(Mode::DEFAULT, Extra::MaskedDepth, soon)?;
-                            }
-                            let lighting = [Lighting::Plain, Lighting::Inputs];
-                            let count = if self.inputs.is_some() { 2 } else { 1 };
-                            for lighting in lighting.into_iter().take(count) {
-                                need(mode, Extra::Masked { lighting, ids }, soon)?;
-                            }
-                            if surrounded {
-                                let lighting = Lighting::Surroundings;
-                                need(mode, Extra::Masked { lighting, ids }, soon)?;
-                            }
-                            if shadows {
-                                let lighting = Lighting::Shadows;
-                                need(mode, Extra::Masked { lighting, ids }, soon)?;
-                            }
-                        }
-                        Cut::Blend { unlit, .. } => {
-                            let mode = mode.single();
-                            let without = Extra::Blended {
-                                shadows: false,
-                                unlit,
-                            };
-                            need(mode, without, soon)?;
-                            if surrounded && !unlit {
-                                need(mode, Extra::BlendedSurrounded, soon)?;
-                            }
-                            if shadows && !unlit {
-                                need(mode, Extra::Blended { shadows, unlit }, soon)?;
-                            }
-                            if ids {
-                                need(mode, Extra::BlendedIds, soon)?;
-                            }
-                        }
-                    }
+                for look in looks.iter().flatten() {
+                    need_look(&mut self.extras, &draw, look, inputs)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Starts what settings take that wait for their pipelines, and holds them until it is there.
+    fn prepare_ahead(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pipelines: &Pipelines,
+        frame: &SceneData,
+        ahead: &Ahead,
+        passes: &[Passes; MODES],
+    ) -> Result<(), RenderError> {
+        let mut waits = self.extras.is_unprepared();
+        let (mut temporal, mut ids) = (false, false);
+        for entry in &self.views {
+            let Some(next) = entry.next else {
+                continue;
+            };
+            waits |= !self.modes.settled(next.mode) || !self.types.settled(next.mode, passes);
+            let view = cx.views().get(entry.index.0 as usize);
+            let has_ids = view.is_some_and(|view| cx.may_have_object_ids(view));
+            temporal |= next.temporal;
+            ids |= next.temporal && has_ids;
+            if entry.sky && (frame.gathering.behind.is_some() || ahead.surroundings) {
+                let (samples, has_ids) = (next.mode.samples(), has_ids && !next.temporal);
+                let module = pipelines.no_module();
+                if self.night().is_some() {
+                    self.night
+                        .prepare_background(cx, module, samples, has_ids)?;
+                } else if self.day.is_some() && frame.gathering.air {
+                    self.sky_tables
+                        .prepare_background(cx, module, samples, has_ids)?;
+                } else if matches!(self.environment.surroundings, Surroundings::Image(_)) {
+                    self.surroundings
+                        .prepare_background(cx, module, samples, has_ids)?;
+                }
+            }
+        }
+        if waits {
+            cx.hold_settings();
+        }
+        if temporal {
+            let draws = frame.views.iter();
+            let draws = draws.flat_map(|view| frame.draws(view).chain(frame.blended(view)));
+            self.motion
+                .prepare(cx, pipelines, self.types.sides(), draws, ids)?;
+        }
+        if ahead.shadows {
+            self.shadows.prepare(cx, pipelines, &frame.batches)?;
+        }
+        if ahead.surroundings || ahead.rich {
+            cx.prepare_settings(self.surroundings.keys())?;
+        }
+        if ahead.rich {
+            cx.prepare_settings(self.rich.keys())?;
+        }
+        if ahead.impostors
+            && frame
+                .batches
+                .iter()
+                .flatten()
+                .any(|b| b.key.impostor.is_some())
+        {
+            cx.prepare_settings(self.impostors.keys())?;
         }
         Ok(())
     }
@@ -1986,7 +2007,11 @@ impl Scene3d {
             .get::<LodSettings>()
             .copied()
             .unwrap_or_default();
-        let quality = Quality::of(cx, self.types.executor())?;
+        if let (None, Some(executor)) = (self.types.executor(), cx.executor()) {
+            self.types.set_executor(executor);
+        }
+        let quality = Quality::of(cx, false, self.types.executor())?;
+        let ahead = Ahead::of(self, cx)?;
         let mut lost = 0u32;
         let mut no_exposure = 0u32;
         self.find_daylight(cx);
@@ -2075,6 +2100,10 @@ impl Scene3d {
                 cx.scaling_ready(self.types.executor())?;
                 desc = desc.with_resolution(resolution);
             }
+            let next = match &ahead {
+                Some(ahead) => Some(ahead.quality.next(cx, camera, self.types.executor())?),
+                None => None,
+            };
             let tier = camera.tier.unwrap_or(quality.tier);
             let low = tier == PbrTier::Low;
             let fog = fog.filter(|_| camera.fog).map(|(fog, pose)| {
@@ -2139,6 +2168,7 @@ impl Scene3d {
                     rich: false,
                     probes: false,
                     capture: false,
+                    next,
                 });
             }
         }
@@ -2161,9 +2191,22 @@ impl Scene3d {
                 *active = true;
             }
         }
+        let mut next = [false; MODES];
+        for mode in self.views.iter().filter_map(|view| Some(view.next?.mode)) {
+            if let Some(next) = next.get_mut(mode.index()) {
+                *next = true;
+            }
+        }
+        let mut prepared = quality.prepared;
+        if let Some(ahead) = &ahead {
+            for (prepared, ahead) in prepared.iter_mut().zip(ahead.quality.prepared) {
+                *prepared |= ahead;
+            }
+        }
+        let next = (next, ahead.as_ref().is_some_and(|ahead| ahead.occlusion));
         let lamps = self.lights.has_lamps();
         let with_inputs = pipelines.inputs.is_some();
-        let mut passes = Modes::passes(seen, active, quality.prepared, with_inputs, lamps);
+        let mut passes = Modes::passes(seen, active, prepared, next, with_inputs, lamps);
         if !self.types.is_empty() {
             let debug = self.views.iter().filter_map(|view| debug_index(view.mode));
             if let Some(passes) = passes.first_mut() {
@@ -2179,7 +2222,7 @@ impl Scene3d {
         self.impostors
             .sync(cx, &mut frame.batches, &mut visible.lods, refilled)?;
         self.modes
-            .advance(cx, &pipelines, &self.types, &passes, quality.prepared)?;
+            .advance(cx, &pipelines, &self.types, &passes, prepared)?;
         self.choose_modes(cx, &passes, with_inputs, &mut frame);
         // What no view can be without, before the maps of shadows take what memory there is.
         let last = (cx.device().frames_in_flight() as usize).saturating_sub(1);
@@ -2339,7 +2382,7 @@ impl Scene3d {
             }
             frame.views.push(draws);
         }
-        self.need_extras(cx, &frame)?;
+        self.need_extras(cx, &frame, ahead.as_ref())?;
         let scene = self.write_scenes(cx, pipelines.scene.scene, &mut frame.views)?;
         frame.posed = match self.write_palettes(cx, visible) {
             Ok(()) => true,
@@ -2410,6 +2453,9 @@ impl Scene3d {
             .saturating_add((halves / 2).saturating_sub(triangles));
         self.extras
             .settle(cx, &pipelines, &mut self.types, &mut frame.extras)?;
+        if let Some(ahead) = &ahead {
+            self.prepare_ahead(cx, &pipelines, &frame, ahead, &passes)?;
+        }
         self.report_high(cx, &frame);
         self.fill_probes(cx, &mut frame)?;
         let stand_in = pipelines.sky;
@@ -2443,9 +2489,172 @@ struct Quality {
     resolution: RenderResolution,
 }
 
+/// How a view draws, now or later.
+#[derive(Debug, Clone, Copy)]
+struct Look {
+    mode: Mode,
+    when: When,
+    shadows: bool,
+    surrounded: bool,
+    rich: bool,
+    /// See [`Draw::fine_for`].
+    fine: (bool, bool, bool),
+    ids: bool,
+}
+
+/// Says which pipelines for alpha one draw takes in one of the ways that its view is drawn.
+fn need_look(
+    extras: &mut Extras,
+    draw: &Draw<'_>,
+    look: &Look,
+    inputs: bool,
+) -> Result<(), RenderError> {
+    let (mode, when, ids) = (look.mode, look.when, look.ids);
+    let (surrounded, source) = (look.surrounded, draw.look());
+    let receives = look.shadows && draw.batch.key.shadows.receives;
+    let (high, probes, rich) = look.fine;
+    let fine = draw
+        .fine_for(high, probes, rich)
+        .filter(|_| when != When::Soon);
+    let mut need = |mode: Mode, extra: Extra| {
+        let of = ExtraOf {
+            mode,
+            layout: draw.layout(),
+            extra,
+        };
+        let around = extra.lighting() == Lighting::Surroundings;
+        let finer = fine.filter(|_| around).and_then(|fine| extra.with(fine));
+        let finer = finer.map(|extra| ExtraOf { extra, ..of });
+        match (finer, when) {
+            (None, _) if around && !surrounded => Ok(()),
+            // What is drawn without it is there already, or takes its place if there is none.
+            (Some(finer), When::Later) => extras.need(source, finer, when),
+            (None, When::Later) => extras.need(source, of, when),
+            // What it is drawn with until then is asked for by itself.
+            (Some(finer), _) if !surrounded => extras.need_bare(source, finer),
+            // What it is drawn with until then is found with it.
+            (Some(finer), _) => extras.need_surrounded(source, finer, receives, When::Soon),
+            (None, _) if around => extras.need_surrounded(source, of, receives, when),
+            (None, _) => extras.need(source, of, when),
+        }
+    };
+    // What has the surroundings has the shadows in it.
+    let shadows = receives && !surrounded;
+    let fade = draw.fading;
+    if look.rich && !surrounded {
+        let lighting = Lighting::Surroundings;
+        match draw.cut() {
+            Cut::None => need(mode, Extra::Surrounded { fade, ids })?,
+            Cut::Mask => need(mode, Extra::Masked { lighting, ids })?,
+            Cut::Blend { unlit: false, .. } => need(mode.single(), Extra::BlendedSurrounded)?,
+            Cut::Blend { .. } => {}
+        }
+    }
+    match draw.cut() {
+        Cut::None if surrounded => need(mode, Extra::Surrounded { fade, ids })?,
+        Cut::None if shadows => need(mode, Extra::Shadowed { fade, ids })?,
+        Cut::None => {}
+        Cut::Mask => {
+            need(mode, Extra::MaskedDepth)?;
+            // The depth with one sample that lighting inputs read.
+            if inputs && mode.samples() > 1 {
+                need(Mode::DEFAULT, Extra::MaskedDepth)?;
+            }
+            let lighting = [Lighting::Plain, Lighting::Inputs];
+            for lighting in lighting.into_iter().take(if inputs { 2 } else { 1 }) {
+                need(mode, Extra::Masked { lighting, ids })?;
+            }
+            if surrounded {
+                let lighting = Lighting::Surroundings;
+                need(mode, Extra::Masked { lighting, ids })?;
+            }
+            if shadows {
+                let lighting = Lighting::Shadows;
+                need(mode, Extra::Masked { lighting, ids })?;
+            }
+        }
+        Cut::Blend { unlit, .. } => {
+            let mode = mode.single();
+            let without = Extra::Blended {
+                shadows: false,
+                unlit,
+            };
+            need(mode, without)?;
+            if surrounded && !unlit {
+                need(mode, Extra::BlendedSurrounded)?;
+            }
+            if shadows && !unlit {
+                need(mode, Extra::Blended { shadows, unlit })?;
+            }
+            if ids {
+                need(mode, Extra::BlendedIds)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What settings that wait for their pipelines make of the scene (DECISIONS.md #207).
+struct Ahead {
+    quality: Quality,
+    /// They turn shadows on, and something casts some.
+    shadows: bool,
+    /// Whether the scene will have the light of its surroundings, and whether that is new.
+    surrounded: bool,
+    surroundings: bool,
+    /// Whether it will show patterns of lights and probes, and whether one of them is new.
+    patterns: bool,
+    probes: bool,
+    rich: bool,
+    /// They turn ambient occlusion on.
+    occlusion: bool,
+    impostors: bool,
+}
+
+impl Ahead {
+    /// Whether nothing in it takes a shader that a scene without all of this does not have.
+    const fn is_plain(&self) -> bool {
+        !(self.shadows || self.surrounded || self.patterns || self.probes || self.occlusion)
+    }
+
+    fn of(scene: &Scene3d, cx: &mut PrepareContext<'_>) -> Result<Option<Self>, RenderError> {
+        let Some(new) = cx.coming_settings() else {
+            return Ok(None);
+        };
+        let now = cx.settings();
+        let lights = &scene.lights;
+        let casts = scene.sun().0.is_some_and(|sun| sun.shadows) || lights.lamps().next().is_some();
+        let shadows = ShadowSettings::of(new).enabled && !ShadowSettings::of(now).enabled && casts;
+        let surrounded = SurroundingsSettings::of(new).enabled
+            && scene.environment.surroundings != Surroundings::None;
+        let patterns = PatternSettings::of(new).enabled && lights.patterns().next().is_some();
+        let probes = ProbeSettings::of(new).enabled && !scene.probes.is_empty();
+        let rich = patterns && !PatternSettings::of(now).enabled
+            || probes && !ProbeSettings::of(now).enabled;
+        let ahead = Self {
+            shadows,
+            surrounded,
+            surroundings: surrounded && !SurroundingsSettings::of(now).enabled,
+            patterns,
+            probes,
+            rich,
+            occlusion: AmbientOcclusionSettings::of(new).is_on(),
+            impostors: ImpostorSettings::of(new).enabled && !ImpostorSettings::of(now).enabled,
+            quality: Quality::of(cx, true, scene.types.executor())?,
+        };
+        Ok(Some(ahead))
+    }
+}
+
 impl Quality {
-    fn of(cx: &mut PrepareContext<'_>, executor: Option<&Executor>) -> Result<Self, RenderError> {
+    /// Of the settings of this frame, or of those that are `coming`.
+    fn of(
+        cx: &mut PrepareContext<'_>,
+        coming: bool,
+        executor: Option<&Executor>,
+    ) -> Result<Self, RenderError> {
         let settings = cx.settings();
+        let settings = cx.coming_settings().filter(|_| coming).unwrap_or(settings);
         let pbr = settings.get::<PbrSettings>();
         let mut quality = Self {
             tier: pbr.map_or(PbrTier::Medium, |pbr| pbr.tier),
@@ -2481,6 +2690,22 @@ impl Quality {
             cx.scaling_ready(executor)?;
         }
         Ok(quality)
+    }
+
+    /// What the view of `camera` will be.
+    fn next(
+        &self,
+        cx: &mut PrepareContext<'_>,
+        camera: &Camera,
+        executor: Option<&Executor>,
+    ) -> Result<Next, RenderError> {
+        let (mode, _, smooths) = self.of_camera(cx, camera, executor)?;
+        let shaded = camera.debug_view == DebugView::None;
+        Ok(Next {
+            mode,
+            high: shaded && camera.tier.unwrap_or(self.tier) == PbrTier::High,
+            temporal: smooths == AntiAliasing::Temporal,
+        })
     }
 
     /// The mode that `camera` wants, as the device has it, and the samples that it can have by now.
@@ -2647,21 +2872,22 @@ impl RenderFeature for Scene3d {
         self.maps.init(cx, &pipelines)?;
         self.modes.reset();
         self.extras.reset();
-        self.shadows.reset();
-        self.surroundings.reset();
-        self.sky_tables.reset();
-        self.night.reset();
+        self.shadows.init(cx, &pipelines)?;
+        let module = pipelines.no_module();
+        self.surroundings.init(cx, &pipelines.scene, module)?;
+        self.sky_tables.init(cx, &pipelines.scene, module)?;
+        self.night.init(cx, &pipelines.scene, module)?;
         self.surrounding = None;
         self.probes.reset();
         self.patterns.reset();
         self.patterned = false;
-        self.rich.reset();
+        self.rich.init(cx, &pipelines.scene)?;
         self.enriching = None;
         self.receivers = None;
         self.shadow_work = ShadowWork::default();
         self.motion.reset();
-        self.morphs.reset();
-        self.impostors.reset();
+        self.morphs.init(cx)?;
+        self.impostors.init(cx, &pipelines)?;
         self.morphing = false;
         self.pipelines = Some(pipelines);
         self.scene = None;
@@ -3636,6 +3862,7 @@ fn shader_structs_match_the_uploads() {
         rich: false,
         probes: false,
         capture: false,
+        next: None,
     };
     write_scene(&mut bytes, Some(&light), &environment, &view, &clusters);
     let sky_spirv = crate::SHADERS

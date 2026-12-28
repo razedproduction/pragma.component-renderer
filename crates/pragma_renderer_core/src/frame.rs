@@ -138,8 +138,11 @@ pub struct SurfaceOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[non_exhaustive]
 pub struct FrameCounters {
-    /// Completed background render pipeline jobs.
+    /// Pipelines that were completed.
     pub pipeline_compiles: u32,
+    /// Those of them that the thread of the frame made itself, or waited for: what nobody
+    /// [prewarmed](crate::Renderer::prewarm). Such a frame takes longer.
+    pub pipeline_stalls: u32,
     /// Pipeline lookups that used the supplied fallback.
     pub pipeline_fallbacks: u32,
     /// Pipeline lookups that skipped unavailable work.
@@ -333,6 +336,21 @@ pub struct FrameReport {
     /// Picks answered this frame ([`Renderer::pick`](crate::Renderer::pick)): results of
     /// earlier frames' requests whose readback completed, in request order per frame.
     pub picks: Vec<crate::PickResult>,
+    /// What became of the last [`Renderer::apply_settings`](crate::Renderer::apply_settings).
+    pub settings: SettingsState,
+}
+
+/// Whether a frame has the settings that the program wants (DECISIONS.md #34, #207).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[non_exhaustive]
+pub enum SettingsState {
+    /// It has them.
+    #[default]
+    Current,
+    /// It still has those from before: what the new ones need is on its way.
+    Waiting,
+    /// It is the first frame with those that the frames before waited for.
+    Changed,
 }
 
 impl FrameReport {
@@ -349,6 +367,7 @@ impl FrameReport {
             asset_hash: 0,
             capture_hash: 0,
             picks: Vec::new(),
+            settings: SettingsState::Current,
         }
     }
 
@@ -364,6 +383,7 @@ impl FrameReport {
         self.quarantined.clear();
         self.reload.clear();
         self.picks.clear();
+        self.settings = SettingsState::Current;
     }
 
     pub(crate) fn warn(&mut self, warning: RenderWarning) {
@@ -431,12 +451,30 @@ impl FrameInput {
 /// settings.set(Shadows(4));
 /// assert_eq!(settings.get::<Shadows>().unwrap().0,4);
 /// ```
+///
+/// [`Renderer::quality_settings`](crate::Renderer::quality_settings) makes some for a
+/// [`QualityLevel`](crate::QualityLevel).
 #[derive(Default, Debug)]
 pub struct RenderSettings(crate::FrameTable);
 impl RenderSettings {
     /// Replaces the settings of one feature. Use a distinct type per feature.
     pub fn set<T: Send + Sync + 'static>(&mut self, value: T) {
         self.0.insert(value);
+    }
+    /// Changes some of the settings of one feature, from its defaults where there are none.
+    ///
+    /// ```
+    /// use pragma_renderer_core::RenderSettings;
+    /// #[derive(Default)]
+    /// struct Shadows { size: u32, soft: bool }
+    /// let mut settings = RenderSettings::default();
+    /// settings.change(|shadows: &mut Shadows| shadows.size = 2048);
+    /// assert_eq!(settings.get::<Shadows>().unwrap().size, 2048);
+    /// ```
+    pub fn change<T: Send + Sync + Default + 'static>(&mut self, change: impl FnOnce(&mut T)) {
+        let mut value = self.0.take::<T>();
+        change(&mut value);
+        self.0.put(value);
     }
     /// Returns the configured value, or None to use the feature default.
     #[must_use]

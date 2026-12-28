@@ -9,22 +9,23 @@ use std::num::NonZeroU64;
 
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource,
-    BindingType, Buffer, BufferBinding, BufferBindingType, BufferUsages, FilterMode, IndexFormat,
-    PipelineLayout, PipelineLayoutDescriptor, RenderPipeline, Sampler, SamplerDescriptor,
+    BindingType, Buffer, BufferBinding, BufferBindingType, BufferUsages, Device, FilterMode,
+    IndexFormat, PipelineLayoutDescriptor, RenderPipeline, Sampler, SamplerDescriptor,
     ShaderStages, TextureFormat, TextureSampleType, TextureUsages, TextureView,
     TextureViewDimension,
 };
 use pragma_renderer_core::{
     AssetChanges, Assets, ByteWriter, ColorLoad, DepthLoad, GpuMesh, GraphBinding, GraphTexture,
-    ImportedTexture, LinearRgba, MaterialId, MeshId, OffscreenView, PipelineKey, PrepareContext,
-    RasterPass, RenderError, RenderGraphBuilder, RenderSettings, SCENE_DEPTH_FORMAT, TextureDesc,
-    ViewDesc,
+    ImportedTexture, InitContext, LinearRgba, MaterialId, MeshId, OffscreenView, PipelineKey,
+    PrepareContext, RasterPass, RenderError, RenderGraphBuilder, RenderSettings,
+    SCENE_DEPTH_FORMAT, TextureDesc, ViewDesc,
 };
 
 use crate::batch::Batch;
 use crate::lod::LodTable;
 use crate::material::{Materials, TEXTURE_BINDINGS};
 use crate::pipelines::Pipelines;
+use crate::registry::{Registry, optional};
 use crate::surroundings::Owned;
 use crate::visibility::Shared;
 
@@ -158,8 +159,8 @@ impl ImpostorSettings {
 }
 
 /// Whether the device draws into all textures of the pictures at once. The least that the renderer runs on does not.
-fn enough_targets(cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-    let (needs, most) = (FORMATS.len(), cx.device().limits().max_color_attachments);
+fn enough_targets(device: &Device) -> Result<(), RenderError> {
+    let (needs, most) = (FORMATS.len(), device.limits().max_color_attachments);
     if (most as usize) < needs {
         let limit = "max_color_attachments";
         return Err(RenderError::limit_exceeded(
@@ -301,15 +302,12 @@ struct Job {
 #[derive(Debug, Clone, Copy)]
 struct Kit {
     capture: BindGroupLayout,
-    /// For materials without maps, and with.
-    layouts: [PipelineLayout; 2],
     levels: BindGroupLayout,
-    levels_layout: PipelineLayout,
     sampler: Sampler,
     /// By whether the vertices are compact, and whether the material has maps and light.
-    keys: [[[Option<PipelineKey>; 2]; 2]; 2],
+    keys: [[[PipelineKey; 2]; 2]; 2],
     /// By whether there is light.
-    shrink: [Option<PipelineKey>; 2],
+    shrink: [PipelineKey; 2],
 }
 
 /// The impostors of a scene.
@@ -338,6 +336,25 @@ impl Impostors {
             settings,
             ..Self::default()
         };
+    }
+
+    /// At the start: registers the pipelines, where the device can draw what they do.
+    pub(crate) fn init(
+        &mut self,
+        cx: &mut InitContext<'_>,
+        pipelines: &Pipelines,
+    ) -> Result<(), RenderError> {
+        self.reset();
+        if enough_targets(cx.device()).is_ok() {
+            self.kit = optional(Kit::new(cx, pipelines))?;
+        }
+        Ok(())
+    }
+
+    /// The pipelines that take pictures.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = PipelineKey> + use<> {
+        let keys = self.kit.into_iter();
+        keys.flat_map(|kit| kit.keys.into_iter().flatten().flatten().chain(kit.shrink))
     }
 
     /// Before the views look: which batches have pictures to be drawn with. `refilled`: the batches may be other ones.
@@ -584,7 +601,7 @@ impl Impostors {
             }
             if self.entries.get(at).is_some_and(|of| of.pictures.is_none()) {
                 let tile = tile_for(batch.gpu.impostor.unwrap_or(0.0));
-                let made = enough_targets(cx)
+                let made = enough_targets(cx.device())
                     .and_then(|()| self.make_room(&mut bytes, bytes_of(tile, light > 0.0)))
                     .and_then(|()| self.make(cx, pipelines, (tile, light > 0.0)));
                 match made {
@@ -619,7 +636,7 @@ impl Impostors {
                 return Ok(());
             };
             let maps = batch.maps.is_some();
-            let ready = kit.pipelines(cx, pipelines, (batch.gpu.compact, maps, pictures.light))?;
+            let ready = kit.pipelines(cx, (batch.gpu.compact, maps, pictures.light))?;
             let Some((pipeline, shrink)) = ready else {
                 // The report says why.
                 if let Some(entry) = self.entries.get_mut(at) {
@@ -852,7 +869,7 @@ fn data_bytes(tile: u32, light: f32, unlit: bool) -> [u8; DATA_BYTES] {
 }
 
 impl Kit {
-    fn new(cx: &mut PrepareContext<'_>, pipelines: &Pipelines) -> Result<Self, RenderError> {
+    fn new(cx: &mut impl Registry, pipelines: &Pipelines) -> Result<Self, RenderError> {
         let device = cx.device();
         let uniform = BindGroupLayoutEntry {
             binding: CAPTURE_BINDING,
@@ -901,58 +918,54 @@ impl Kit {
             mipmap_filter: FilterMode::Linear,
             ..SamplerDescriptor::default()
         })?;
+        let mut capture_key = |compact, maps, light| {
+            let layout = if maps { layouts[1] } else { layouts[0] };
+            let of = (compact, maps, light);
+            pipelines.impostor_capture(of, layout, &mut |r, d, desc| {
+                cx.register_pipeline(r, d, desc)
+            })
+        };
+        let mut by_light = |compact, maps| {
+            Ok::<_, RenderError>([
+                capture_key(compact, maps, false)?,
+                capture_key(compact, maps, true)?,
+            ])
+        };
+        let mut by_maps =
+            |compact| Ok::<_, RenderError>([by_light(compact, false)?, by_light(compact, true)?]);
+        let keys = [by_maps(false)?, by_maps(true)?];
+        let mut shrink = |light| {
+            pipelines.impostor_levels(light, levels_layout, &mut |r, d, desc| {
+                cx.register_pipeline(r, d, desc)
+            })
+        };
+        let shrink = [shrink(false)?, shrink(true)?];
         Ok(Self {
             capture,
-            layouts,
             levels,
-            levels_layout,
             sampler,
-            keys: [[[None; 2]; 2]; 2],
-            shrink: [None; 2],
+            keys,
+            shrink,
         })
     }
 
     /// The pipeline that takes the pictures, and the one for their smaller levels. Compiled here and now when they are
-    /// needed for the first time.
+    /// needed for the first time and nobody prewarmed them.
     fn pipelines(
-        &mut self,
+        &self,
         cx: &mut PrepareContext<'_>,
-        pipelines: &Pipelines,
         (compact, maps, light): (bool, bool, bool),
     ) -> Result<Option<(RenderPipeline, RenderPipeline)>, RenderError> {
-        let [plain, with_maps] = self.layouts;
-        let layout = if maps { with_maps } else { plain };
         let key = self
             .keys
-            .get_mut(usize::from(compact))
-            .and_then(|keys| keys.get_mut(usize::from(maps)))
-            .and_then(|keys| keys.get_mut(usize::from(light)));
-        let (Some(key), Some(shrink)) = (key, self.shrink.get_mut(usize::from(light))) else {
+            .get(usize::from(compact))
+            .and_then(|keys| keys.get(usize::from(maps)))
+            .and_then(|keys| keys.get(usize::from(light)));
+        let (Some(key), Some(shrink)) = (key, self.shrink.get(usize::from(light))) else {
             return Ok(None);
         };
-        let key = match *key {
-            Some(key) => key,
-            None => {
-                let made = pipelines.impostor_capture(
-                    (compact, maps, light),
-                    layout,
-                    &mut |r, d, desc| cx.register_pipeline(r, d, desc),
-                );
-                *key.insert(made?)
-            }
-        };
-        let shrink = match *shrink {
-            Some(key) => key,
-            None => {
-                let made =
-                    pipelines.impostor_levels(light, self.levels_layout, &mut |r, d, desc| {
-                        cx.register_pipeline(r, d, desc)
-                    });
-                *shrink.insert(made?)
-            }
-        };
-        cx.compile_now([key, shrink])?;
-        Ok(cx.pipeline(key, None).zip(cx.pipeline(shrink, None)))
+        cx.compile_now([*key, *shrink])?;
+        Ok(cx.pipeline(*key, None).zip(cx.pipeline(*shrink, None)))
     }
 }
 

@@ -11,13 +11,14 @@ use pragma_renderer_core::pragma_rhi::{
     ShaderStages,
 };
 use pragma_renderer_core::{
-    GpuMesh, IdTable, PipelineKey, PrepareContext, RenderError, RenderGraphBuilder, VertexPool,
-    VertexRegion,
+    GpuMesh, IdTable, InitContext, PipelineKey, PrepareContext, RenderError, RenderGraphBuilder,
+    VertexPool, VertexRegion,
 };
 
 use crate::MeshInstanceId;
 use crate::batch::Batch;
 use crate::data::SceneData;
+use crate::registry::{Registry, optional};
 use crate::visibility::Shared;
 
 /// The words of a job before its weights, `HEADER` in `morph.slang`.
@@ -180,6 +181,13 @@ impl Morphs {
             (morph.made, morph.now, morph.before) = (None, None, None);
             morph.refused = false;
         }
+    }
+
+    /// At the start: registers the pipeline.
+    pub(crate) fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        self.reset();
+        self.kit = optional(Kit::new(cx))?;
+        Ok(())
     }
 
     /// Takes a command; `known` says whether there is such an instance. Returns that of a complete update that
@@ -357,7 +365,10 @@ impl Morphs {
                 };
                 let made = target.and_then(|target| {
                     morph.now = Some(target);
-                    let kit = Kit::of(&mut self.kit, cx)?;
+                    let kit = match self.kit {
+                        Some(kit) => kit,
+                        None => *self.kit.insert(Kit::new(cx)?),
+                    };
                     let out_of_memory = |_| RenderError::out_of_memory(size_of::<Job>());
                     self.jobs.try_reserve(2).map_err(out_of_memory)?;
                     if fresh {
@@ -754,10 +765,7 @@ fn group_of(
 }
 
 impl Kit {
-    fn of(kit: &mut Option<Self>, cx: &mut PrepareContext<'_>) -> Result<Self, RenderError> {
-        if let Some(kit) = kit {
-            return Ok(*kit);
-        }
+    fn new(cx: &mut impl Registry) -> Result<Self, RenderError> {
         let entry = |binding, ty, has_dynamic_offset, size| BindGroupLayoutEntry {
             binding,
             visibility: ShaderStages::COMPUTE,
@@ -795,6 +803,6 @@ impl Kit {
                 bind_group_layouts: &[buffers, work],
             })?;
         let key = cx.register_compute_pipeline("pragma::morph", &[], layout, Some("morph"))?;
-        Ok(*kit.insert(Self { buffers, work, key }))
+        Ok(Self { buffers, work, key })
     }
 }

@@ -548,6 +548,12 @@ impl Store {
         self.looks.get(index as usize).map(|&(look, _)| look)
     }
 
+    /// What there are now.
+    pub(super) fn looks(&self) -> impl Iterator<Item = Look> + '_ {
+        let looks = self.looks.iter().filter(|(_, users)| *users > 0);
+        looks.map(|&(look, _)| look)
+    }
+
     /// The index of a look, with one user more.
     fn hold_look(&mut self, look: Look) -> Result<u32, RenderError> {
         if let Some(&index) = self.look_of.get(&look) {

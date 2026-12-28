@@ -3,6 +3,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use pragma_rhi::pragma_core::jobs::ThreadPool;
+use pragma_rhi::pragma_core::tasks::Executor;
 use pragma_rhi::{
     Adapter, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendComponent,
@@ -478,6 +479,9 @@ pub struct Renderer {
     targets: Vec<TargetInfo>,
     surfaces: IdTable<SurfaceId, SurfaceEntry>,
     settings: crate::RenderSettings,
+    /// Those that wait for their pipelines, and whether a frame found all of them.
+    coming: Option<(crate::RenderSettings, bool)>,
+    executor: Option<Executor>,
     sink: Sink,
     history: Vec<([TextureView; 2], TextureView)>,
     /// The frames that went to the device.
@@ -762,7 +766,67 @@ impl Renderer {
         &self.shaders
     }
 
+    /// The settings of a [`QualityLevel`](crate::QualityLevel) on this device (DECISIONS.md #34, #207): what the
+    /// renderer and each of its features say of it. A start: change what you like, and give them to
+    /// [`apply_settings`](Self::apply_settings). They only have what costs something: which lights have shadows,
+    /// whether a scene has surroundings or an exposure is automatic is of the scene, and no level turns it on.
+    ///
+    /// ```
+    /// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+    /// use pragma_renderer_core::{AntiAliasing, QualityLevel, Renderer, RendererDescriptor};
+    ///
+    /// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+    /// let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new())?;
+    /// let mut settings = renderer.quality_settings(QualityLevel::High);
+    /// settings.set(AntiAliasing::Off);
+    /// renderer.apply_settings(settings)?;
+    /// # Ok::<(), pragma_renderer_core::RenderError>(())
+    /// ```
+    #[must_use]
+    pub fn quality_settings(&self, level: crate::QualityLevel) -> crate::RenderSettings {
+        use crate::{AntiAliasing, QualityLevel, RenderResolution};
+        let mut settings = crate::RenderSettings::default();
+        let (resolution, smooth) = match level {
+            QualityLevel::Low => (RenderResolution::Scale(0.75), AntiAliasing::Off),
+            // Four samples take memory, and `Temporal` 5 ms on a GTX 650 at 1920 by 1080.
+            QualityLevel::Medium => (RenderResolution::Native, AntiAliasing::Off),
+            QualityLevel::High | QualityLevel::Ultra => {
+                (RenderResolution::Native, AntiAliasing::Temporal)
+            }
+        };
+        settings.set(resolution);
+        settings.set(smooth);
+        for slot in &self.features {
+            slot.feature
+                .quality(level, self.device.limits(), &mut settings);
+        }
+        settings
+    }
+
+    /// The threads for work in the background: with them [`apply_settings`](Self::apply_settings) stops no
+    /// frame. Without, as at first, new settings are there at once, and what they need is made when it is drawn.
+    pub fn set_executor(&mut self, executor: Option<Executor>) {
+        self.executor = executor;
+    }
+
+    /// The settings of the last frame.
+    #[must_use]
+    pub const fn settings(&self) -> &crate::RenderSettings {
+        &self.settings
+    }
+
+    /// Settings that wait for their pipelines: those of the last [`apply_settings`](Self::apply_settings).
+    #[must_use]
+    pub fn coming_settings(&self) -> Option<&crate::RenderSettings> {
+        self.coming.as_ref().map(|(settings, _)| settings)
+    }
+
     /// Installs a settings snapshot for subsequent frames.
+    ///
+    /// With an [executor](Self::set_executor), and after the first frame, the frames go on with the settings
+    /// from before while the pipelines for the new ones are compiled in the background, and then all of
+    /// the new ones come at once. [`FrameReport::settings`] says when. A second call takes the place of settings
+    /// that still wait. A replay needs an executor where the recording had one.
     ///
     /// # Errors
     /// Any feature can reject the update. The previous settings remain active.
@@ -776,7 +840,12 @@ impl Renderer {
         if let Some(r) = &mut self.recording {
             r.events.push(crate::ReplayEvent::Settings);
         }
-        self.settings = settings;
+        if self.executor.is_some() && self.frames > 0 {
+            self.coming = Some((settings, false));
+        } else {
+            self.coming = None;
+            self.settings = settings;
+        }
         Ok(())
     }
 
@@ -910,6 +979,8 @@ impl Renderer {
             targets: Vec::new(),
             surfaces: IdTable::new(),
             settings: Default::default(),
+            coming: None,
+            executor: None,
             sink: None,
             history: Vec::new(),
             submitted: 0,
@@ -1112,7 +1183,12 @@ impl Renderer {
                 *target = None;
             }
         }
-        next.settings = std::mem::take(&mut self.settings);
+        // On the new device nothing is there for either.
+        next.settings = match self.coming.take() {
+            Some((coming, _)) => coming,
+            None => std::mem::take(&mut self.settings),
+        };
+        next.executor = self.executor.take();
         next.sink = self.sink.take();
         next.frames = self.frames;
         next.objects = std::mem::take(&mut self.objects);
@@ -2136,6 +2212,19 @@ impl Renderer {
             self.recording.as_mut(),
             self.replay.as_ref(),
         )?;
+        report.settings = match self.coming.take() {
+            Some((settings, true)) => {
+                self.settings = settings;
+                crate::SettingsState::Changed
+            }
+            waiting => {
+                self.coming = waiting;
+                match self.coming {
+                    Some(_) => crate::SettingsState::Waiting,
+                    None => crate::SettingsState::Current,
+                }
+            }
+        };
         let frame = {
             // Blocks until the oldest frame on its way is done.
             let _wait = Scope::new(&self.sink, "wait");
@@ -2666,6 +2755,7 @@ impl Renderer {
         }
         let mut able = self.features.iter().filter(|f| f.quarantine.is_none());
         let smooths = able.any(|slot| slot.feature.smooths(crate::AntiAliasing::Temporal));
+        let mut hold = false;
         for index in 0..self.features.len() {
             let Some(slot) = self.features.get_mut(index) else {
                 continue;
@@ -2705,6 +2795,9 @@ impl Renderer {
                     asks: &mut self.asks,
                     finish: &mut self.finish,
                     any_module: self.output.plain.module,
+                    executor: self.executor.as_ref(),
+                    coming: self.coming.as_ref().map(|(settings, _)| settings),
+                    hold: &mut hold,
                 };
                 let _feature = Scope::new(&self.sink, slot.name);
                 let feature = &mut slot.feature;
@@ -2720,6 +2813,17 @@ impl Renderer {
                     report,
                 )?;
             }
+        }
+        if let Some((_, ready)) = &mut self.coming {
+            let mut maker = crate::finish::Maker {
+                device: &mut self.device,
+                shaders: &self.shaders,
+                layouts: &self.layouts,
+                runtime: &mut self.pipelines.runtime,
+                module: self.output.plain.module,
+                report,
+            };
+            *ready = !hold && !self.finish.waits(&mut maker)?;
         }
         self.write_views(input, report)?;
         self.sync_objects(report, capture)?;

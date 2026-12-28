@@ -16,17 +16,23 @@ use pragma_renderer_core::pragma_rhi::{
     TextureSampleType, TextureUsages, TextureView, TextureViewDimension, VertexState,
 };
 use pragma_renderer_core::{
-    ByteWriter, LinearRgba, PipelineKey, PrepareContext, RenderError, SCENE_COLOR_FORMAT,
+    ByteWriter, InitContext, LinearRgba, PipelineKey, PrepareContext, RenderError,
+    SCENE_COLOR_FORMAT,
 };
 
 use crate::data::SceneLayouts;
 use crate::inputs::texel;
 use crate::night::{Moonlight, NightSky};
 use crate::pipelines::depth_state;
+use crate::registry::{Registry, optional};
 use crate::sky_tables::{AIR_BYTES, AirKit, AirParams, SKY_SIZE, SkyTable};
 use crate::stars::StarCatalogue;
-use crate::surroundings::{ASK_AGAIN, Gathering, Owned, Shown, backgrounds};
+use crate::surroundings::{
+    ASK_AGAIN, Gathering, Owned, Shown, backgrounds, prepare_background, register_backgrounds,
+};
 
+/// Of the sky behind the scene.
+const NIGHT_ROOT: &str = "pragma::sky_night";
 /// Where the Moon stands high enough that its sky changes slowly.
 const HIGH: std::ops::Range<f32> = 0.05..2.0;
 const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
@@ -101,11 +107,16 @@ pub(crate) fn stars_seen(stars: &StarCatalogue, night: &NightSky, solid: f32, sk
     u32::try_from(stars.brighter_than(least)).unwrap_or(0)
 }
 
+/// What the pipelines are made of.
+#[derive(Debug, Clone, Copy)]
+struct Fixed {
+    layout: BindGroupLayout,
+    background: PipelineLayout,
+}
+
 /// What stays while the device does.
 #[derive(Debug)]
 struct Kit {
-    layout: BindGroupLayout,
-    background: PipelineLayout,
     params: Buffer,
     /// Zeros, for a sky without air.
     no_air: Buffer,
@@ -149,7 +160,7 @@ struct Maker {
     layout: BindGroupLayout,
     key: PipelineKey,
     /// Hot reloads that what it made has.
-    revision: u64,
+    revision: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -171,6 +182,7 @@ struct GroupOf {
 /// The night sky of a scene.
 #[derive(Debug, Default)]
 pub(crate) struct NightDrawer {
+    fixed: Option<Fixed>,
     kit: Option<(Kit, Owned)>,
     maker: Option<Maker>,
     moon: Option<MoonAir>,
@@ -196,6 +208,24 @@ pub(crate) struct Points {
 }
 
 impl NightDrawer {
+    /// At the start: registers the pipelines.
+    pub(crate) fn init(
+        &mut self,
+        cx: &mut InitContext<'_>,
+        layouts: &SceneLayouts,
+        module: ShaderModule,
+    ) -> Result<(), RenderError> {
+        self.reset();
+        self.maker = optional(Maker::new(cx))?;
+        self.fixed = optional(Fixed::new(cx, layouts))?;
+        if let Some(fixed) = &self.fixed {
+            let of = (NIGHT_ROOT, fixed.background, module);
+            register_backgrounds(cx, of, &mut self.background)?;
+            self.points = optional(stars(cx, fixed.background, module))?;
+        }
+        Ok(())
+    }
+
     /// Forgets a lost device.
     pub(crate) fn reset(&mut self) {
         *self = Self {
@@ -326,7 +356,8 @@ impl NightDrawer {
                 Some(maker) => maker,
                 none => none.insert(Maker::new(cx)?),
             };
-            changed |= std::mem::replace(&mut maker.revision, revision) != revision;
+            let made_with = maker.revision.replace(revision);
+            changed |= made_with.is_some_and(|made_with| made_with != revision);
             let maker = *maker;
             let [pipeline] = cx.require_compute_pipelines([maker.key])?;
             if moon.whole.is_none() {
@@ -392,9 +423,13 @@ impl NightDrawer {
         air: Option<AirKit>,
         stars: Arc<StarCatalogue>,
     ) -> Result<BindGroup, RenderError> {
+        let fixed = match self.fixed {
+            Some(fixed) => fixed,
+            None => *self.fixed.insert(Fixed::new(cx, layouts)?),
+        };
         if self.kit.is_none() {
             let mut owned = Owned::default();
-            match Kit::new(cx, layouts, &mut owned) {
+            match Kit::new(cx, &mut owned) {
                 Ok(kit) => self.kit = Some((kit, owned)),
                 Err(error) => {
                     let _ = owned.destroy(cx.device());
@@ -480,10 +515,25 @@ impl NightDrawer {
             (8, whole(on.buffer)),
         ];
         let mut owned = Owned::default();
-        let group = owned.group(cx.device(), kit.layout, &entries)?;
+        let group = owned.group(cx.device(), fixed.layout, &entries)?;
         let before = self.group.replace((of, group, owned));
         self.old.extend(before.map(|(_, _, owned)| owned));
         Ok(group)
+    }
+
+    /// Starts what is behind the scene in views with `samples`, for settings that want them.
+    pub(crate) fn prepare_background(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        module: ShaderModule,
+        samples: u32,
+        ids: bool,
+    ) -> Result<(), RenderError> {
+        let Some(fixed) = &self.fixed else {
+            return Ok(());
+        };
+        let of = (NIGHT_ROOT, fixed.background, module);
+        prepare_background(cx, of, &mut self.background, samples, ids)
     }
 
     /// Gets the pipelines of the sky behind the scene, where a view shows it.
@@ -494,10 +544,10 @@ impl NightDrawer {
         shown: Shown,
         out: &mut Gathering,
     ) -> Result<(), RenderError> {
-        let Some((kit, _)) = &self.kit else {
+        let Some(fixed) = &self.fixed else {
             return Ok(());
         };
-        let of = ("pragma::sky_night", kit.background, module);
+        let of = (NIGHT_ROOT, fixed.background, module);
         backgrounds(cx, of, &mut self.background, shown, out)
     }
 
@@ -508,12 +558,12 @@ impl NightDrawer {
         module: ShaderModule,
         group: BindGroup,
     ) -> Result<Option<Points>, RenderError> {
-        let Some((kit, _)) = &self.kit else {
+        let Some(fixed) = &self.fixed else {
             return Ok(None);
         };
         let key = match self.points {
             Some(key) => key,
-            None => *self.points.insert(stars(cx, kit.background, module)?),
+            None => *self.points.insert(stars(cx, fixed.background, module)?),
         };
         cx.compile_now([key])?;
         let pipeline = cx.pipeline(key, None);
@@ -523,7 +573,7 @@ impl NightDrawer {
 
 /// Points of light that are added to what is behind them.
 fn stars(
-    cx: &mut PrepareContext<'_>,
+    cx: &mut impl Registry,
     layout: PipelineLayout,
     module: ShaderModule,
 ) -> Result<PipelineKey, RenderError> {
@@ -584,12 +634,8 @@ const TEXTURE: BindingType = BindingType::Texture {
 };
 const SAMPLER: BindingType = BindingType::Sampler(SamplerBindingType::Filtering);
 
-impl Kit {
-    fn new(
-        cx: &mut PrepareContext<'_>,
-        layouts: &SceneLayouts,
-        owned: &mut Owned,
-    ) -> Result<Self, RenderError> {
+impl Fixed {
+    fn new(cx: &mut impl Registry, layouts: &SceneLayouts) -> Result<Self, RenderError> {
         let device = cx.device();
         let both = ShaderStages::VERTEX | ShaderStages::FRAGMENT;
         let fragment = ShaderStages::FRAGMENT;
@@ -619,6 +665,13 @@ impl Kit {
             label: Some("3d night sky"),
             bind_group_layouts: &[layouts.view, layouts.scene, layout],
         })?;
+        Ok(Self { layout, background })
+    }
+}
+
+impl Kit {
+    fn new(cx: &mut PrepareContext<'_>, owned: &mut Owned) -> Result<Self, RenderError> {
+        let device = cx.device();
         let mut sampler = |around| {
             device.create_sampler(&SamplerDescriptor {
                 label: Some("3d night sky"),
@@ -639,8 +692,6 @@ impl Kit {
         let no_air = owned.buffer(device, "3d no atmosphere", AIR_BYTES as u64, usage)?;
         device.write_buffer(no_air, 0, &[0; AIR_BYTES])?;
         Ok(Self {
-            layout,
-            background,
             params,
             no_air,
             nothing: texel(device, [0; 4])?,
@@ -710,7 +761,7 @@ impl MoonAir {
 }
 
 impl Maker {
-    fn new(cx: &mut PrepareContext<'_>) -> Result<Self, RenderError> {
+    fn new(cx: &mut impl Registry) -> Result<Self, RenderError> {
         let device = cx.device();
         let compute = ShaderStages::COMPUTE;
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -740,7 +791,7 @@ impl Maker {
         Ok(Self {
             layout,
             key: cx.register_compute_pipeline("pragma::night_maps", &[], pipeline_layout, entry)?,
-            revision: cx.shader_revision(),
+            revision: None,
         })
     }
 }

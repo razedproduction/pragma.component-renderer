@@ -533,26 +533,7 @@ impl Motion {
             }
         }
         if wanted.iter().any(Option::is_some) {
-            let on_device = match self.on_device {
-                Some(on_device) => on_device,
-                None => *self
-                    .on_device
-                    .insert(OnDevice::new(cx.device(), pipelines)?),
-            };
-            self.keys.resize(PIPELINES, None);
-            for (key, wanted) in self.keys.iter_mut().zip(wanted) {
-                if let (None, Some((of, layout))) = (&key, wanted) {
-                    let group = match of {
-                        Late::Screen => on_device.screen,
-                        Late::Pictures => on_device.pictures,
-                        _ => on_device.moving,
-                    };
-                    let made = pipelines.late(of, layout, group, &mut |root, defs, desc| {
-                        cx.register_pipeline(root, defs, desc)
-                    });
-                    *key = Some(made?);
-                }
-            }
+            self.register(cx, pipelines, &wanted)?;
             let keys = self.keys.iter().zip(wanted);
             let keys = keys.filter_map(|(key, wanted)| key.filter(|_| wanted.is_some()));
             cx.compile_now(keys)?;
@@ -583,6 +564,73 @@ impl Motion {
             cx.capture(&self.bytes);
         }
         Ok(())
+    }
+
+    /// Registers those in `wanted` that are not.
+    fn register(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pipelines: &Pipelines,
+        wanted: &[Option<(Late, (bool, bool))>; PIPELINES],
+    ) -> Result<(), RenderError> {
+        let on_device = match self.on_device {
+            Some(on_device) => on_device,
+            None => *self
+                .on_device
+                .insert(OnDevice::new(cx.device(), pipelines)?),
+        };
+        self.keys.resize(PIPELINES, None);
+        for (key, wanted) in self.keys.iter_mut().zip(*wanted) {
+            if let (None, Some((of, layout))) = (&key, wanted) {
+                let group = match of {
+                    Late::Screen => on_device.screen,
+                    Late::Pictures => on_device.pictures,
+                    _ => on_device.moving,
+                };
+                let made = pipelines.late(of, layout, group, &mut |root, defs, desc| {
+                    cx.register_pipeline(root, defs, desc)
+                });
+                *key = Some(made?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts what views take that are smoothed over time, for settings that want that: everything that is drawn
+    /// may move, and has ids if the views have some.
+    pub(crate) fn prepare<'a>(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pipelines: &Pipelines,
+        sides: impl Iterator<Item = bool>,
+        draws: impl Iterator<Item = crate::data::Draw<'a>>,
+        ids: bool,
+    ) -> Result<(), RenderError> {
+        let late = LateDraws {
+            sides: sides.collect(),
+            ..LateDraws::default()
+        };
+        let mut wanted = [None; PIPELINES];
+        let mut want = |of: Late, layout: (bool, bool)| {
+            if let Some(place) = wanted.get_mut(place(of, layout)) {
+                *place = Some((of, layout));
+            }
+        };
+        want(Late::Screen, (true, false));
+        for draw in draws {
+            let blends = matches!(draw.batch.key.cut, Cut::Blend { .. });
+            let of = if blends { Late::Cover } else { moving(&draw) };
+            want(of, draw.layout());
+            if draw.batch.key.morph.is_some() && !blends {
+                want(Late::Shaped, draw.layout());
+            }
+            if ids {
+                want(late.id_of(&draw), draw.layout());
+            }
+        }
+        self.register(cx, pipelines, &wanted)?;
+        let keys = self.keys.iter().zip(wanted);
+        cx.prepare_settings(keys.filter_map(|(key, wanted)| key.filter(|_| wanted.is_some())))
     }
 
     /// Watches the commands of the next frame.

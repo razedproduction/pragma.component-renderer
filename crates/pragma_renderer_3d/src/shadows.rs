@@ -11,9 +11,9 @@ use pragma_renderer_core::pragma_rhi::{
 };
 use pragma_renderer_core::{
     ByteWriter, ColorLoad, DepthLoad, DrawState, FrameVolume, GraphBinding, ImportedTexture,
-    OffscreenView, PassContext, PipelineKey, PrepareContext, RenderError, RenderGraphBuilder,
-    RenderLayers, RenderSettings, SCENE_DEPTH_FORMAT, SceneColor, SpatialFrameId, TextureDesc,
-    ViewVolume,
+    InitContext, OffscreenView, PassContext, PipelineKey, PrepareContext, RenderError,
+    RenderGraphBuilder, RenderLayers, RenderSettings, SCENE_DEPTH_FORMAT, SceneColor,
+    SpatialFrameId, TextureDesc, ViewVolume,
 };
 
 use crate::batch::Batch;
@@ -25,6 +25,7 @@ use crate::lod::LodSettings;
 use crate::material::Materials;
 use crate::pipelines::{LAYOUTS, Pipelines, depth_state};
 use crate::probes::eye;
+use crate::registry::{Registry, optional};
 use crate::scene::{CameraId, DirectionalLight, LightId};
 use crate::shadow_fit::{Fit, MIN_TILE, Place, Squares, sphere, splits};
 use crate::visibility::{Query, Run, Shared};
@@ -387,6 +388,11 @@ struct OnDevice {
     atlas: Map,
     cache: Option<Map>,
     receivers: ShadowBindings,
+}
+
+/// What the pipelines are made of.
+#[derive(Debug, Clone, Copy)]
+struct Fixed {
     clear: PipelineLayout,
     copy_group: BindGroupLayout,
     copy: PipelineLayout,
@@ -427,6 +433,7 @@ struct Candidate {
 #[derive(Debug, Default)]
 pub(crate) struct Shadows {
     settings: ShadowSettings,
+    fixed: Option<Fixed>,
     on_device: Option<OnDevice>,
     /// The device had no room for an atlas of this size.
     refused: Option<(u32, RenderError)>,
@@ -465,6 +472,7 @@ const EYE_SCORE: f32 = 1.0e-3;
 impl Shadows {
     /// Forgets what a lost device had.
     pub(crate) fn reset(&mut self) {
+        self.fixed = None;
         self.on_device = None;
         self.refused = None;
         self.no_cache = None;
@@ -561,7 +569,7 @@ impl Shadows {
                 .as_ref()
                 .is_none_or(|(size, _)| *size != settings.atlas_size)
             {
-                match OnDevice::new(cx.device(), settings.atlas_size, (layouts.view, layout)) {
+                match OnDevice::new(cx.device(), settings.atlas_size, layout) {
                     Ok(made) => {
                         self.on_device = Some(made);
                         self.refused = None;
@@ -1329,17 +1337,82 @@ impl Shadows {
         Ok(())
     }
 
-    /// Makes a pipeline when it is needed for the first time, here and now.
+    /// At the start: registers the pipelines of the maps, if the shaders can read them.
+    pub(crate) fn init(
+        &mut self,
+        cx: &mut InitContext<'_>,
+        pipelines: &Pipelines,
+    ) -> Result<(), RenderError> {
+        self.reset();
+        if pipelines.scene.scene_with_shadows.is_some() {
+            for at in (0..PICTURES).chain([CLEAR, COPY]) {
+                let _ = optional(self.key(cx, pipelines, at))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts what shadows of `batches` will take, for settings that turn them on.
+    pub(crate) fn prepare(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pipelines: &Pipelines,
+        batches: &[Option<Batch>],
+    ) -> Result<(), RenderError> {
+        let mut wanted = [false; PIPELINES];
+        let casts = batches.iter().flatten().filter_map(|batch| {
+            batch.casts()?;
+            let layout = (batch.gpu.compact, batch.skinned());
+            Some(pipeline_of(batch.key.cut.holed(), layout))
+        });
+        for at in casts.chain([CLEAR]) {
+            if let Some(wanted) = wanted.get_mut(at) {
+                *wanted = true;
+            }
+        }
+        for at in (0..PIPELINES)
+            .zip(wanted)
+            .filter_map(|(at, w)| w.then_some(at))
+        {
+            let key = self.key(cx, pipelines, at)?;
+            cx.prepare_settings(key)?;
+        }
+        Ok(())
+    }
+
+    /// A pipeline, which is made here and now if nobody did that before.
     fn pipeline(
         &mut self,
         cx: &mut PrepareContext<'_>,
         pipelines: &Pipelines,
         at: usize,
     ) -> Result<Option<RenderPipeline>, RenderError> {
-        let (Some(on_device), Some(key)) = (&self.on_device, self.keys.get_mut(at)) else {
+        if self.on_device.is_none() {
+            return Ok(None);
+        }
+        let Some(key) = self.key(cx, pipelines, at)? else {
             return Ok(None);
         };
-        let key = match *key {
+        cx.compile_now([key])?;
+        Ok(cx.pipeline(key, None))
+    }
+
+    fn key(
+        &mut self,
+        cx: &mut impl Registry,
+        pipelines: &Pipelines,
+        at: usize,
+    ) -> Result<Option<PipelineKey>, RenderError> {
+        let fixed = match self.fixed {
+            Some(fixed) => fixed,
+            None => *self
+                .fixed
+                .insert(Fixed::new(cx.device(), pipelines.scene.view)?),
+        };
+        let Some(key) = self.keys.get_mut(at) else {
+            return Ok(None);
+        };
+        Ok(Some(match *key {
             Some(key) => key,
             None => {
                 let made = match at {
@@ -1351,11 +1424,7 @@ impl Shadows {
                             &[],
                             &RenderPipelineDescriptor {
                                 label: Some("3d shadow tile"),
-                                layout: if at == COPY {
-                                    on_device.copy
-                                } else {
-                                    on_device.clear
-                                },
+                                layout: if at == COPY { fixed.copy } else { fixed.clear },
                                 vertex: VertexState {
                                     module,
                                     entry_point: Some("vs"),
@@ -1379,7 +1448,7 @@ impl Shadows {
                             &[],
                             &RenderPipelineDescriptor {
                                 label: Some("3d shadow atlas view"),
-                                layout: on_device.show,
+                                layout: fixed.show,
                                 vertex: VertexState {
                                     module,
                                     entry_point: Some("vs"),
@@ -1410,9 +1479,7 @@ impl Shadows {
                 };
                 *key.insert(made?)
             }
-        };
-        cx.compile_now([key])?;
-        Ok(cx.pipeline(key, None))
+        }))
     }
 
     /// Adds the table of a view to `bytes`, or nothing if nothing in it has a shadow; whether it did.
@@ -1547,8 +1614,9 @@ impl Shadows {
         let mut atlas = import(graph, "3d shadow atlas", &on_device.atlas);
         if scene.tiles || on_device.atlas.new {
             let mut pass = graph.raster_pass("3d shadows");
-            let group = cache.filter(|_| scene.copies).map(|cache| {
-                pass.bind_group(on_device.copy_group, &[(0, GraphBinding::Texture(cache))])
+            let copied = cache.filter(|_| scene.copies).zip(self.fixed);
+            let group = copied.map(|(cache, fixed)| {
+                pass.bind_group(fixed.copy_group, &[(0, GraphBinding::Texture(cache))])
             });
             atlas = pass.write_depth(atlas, load(&on_device.atlas));
             pass.record(move |cx, rp| {
@@ -1565,15 +1633,15 @@ impl Shadows {
 
     /// Shows the atlas in a corner of a view.
     pub(crate) fn show(&self, graph: &mut RenderGraphBuilder) -> Result<(), RenderError> {
-        let (Some(on_device), Some(atlas)) = (
-            self.on_device.filter(|_| self.active),
+        let (Some(fixed), Some(atlas)) = (
+            self.fixed.filter(|_| self.active),
             graph.written_slot::<ShadowAtlas>(),
         ) else {
             return Ok(());
         };
         let color = graph.slot::<SceneColor>()?;
         let mut pass = graph.raster_pass("3d shadow atlas view");
-        let group = pass.bind_group(on_device.show_group, &[(0, GraphBinding::Texture(atlas))]);
+        let group = pass.bind_group(fixed.show_group, &[(0, GraphBinding::Texture(atlas))]);
         let color = pass.write_color(color, ColorLoad::Load);
         pass.record(move |cx, rp| {
             let scene = cx.data::<SceneData>()?;
@@ -1910,8 +1978,19 @@ impl OnDevice {
     fn new(
         device: &mut Device,
         size: u32,
-        (view, layout_with_shadows): (BindGroupLayout, BindGroupLayout),
+        layout_with_shadows: BindGroupLayout,
     ) -> Result<Self, RenderError> {
+        Ok(Self {
+            size,
+            atlas: make_map(device, size, "3d shadow atlas")?,
+            cache: None,
+            receivers: ShadowBindings::new(device, layout_with_shadows)?,
+        })
+    }
+}
+
+impl Fixed {
+    fn new(device: &mut Device, view: BindGroupLayout) -> Result<Self, RenderError> {
         let mut group = |label| {
             device.create_bind_group_layout(&BindGroupLayoutDescriptor {
                 label: Some(label),
@@ -1939,10 +2018,6 @@ impl OnDevice {
         let copy = layout("3d shadow tile", &[copy_group])?;
         let show = layout("3d shadow atlas view", &[view, show_group])?;
         Ok(Self {
-            size,
-            atlas: make_map(device, size, "3d shadow atlas")?,
-            cache: None,
-            receivers: ShadowBindings::new(device, layout_with_shadows)?,
             clear,
             copy_group,
             copy,

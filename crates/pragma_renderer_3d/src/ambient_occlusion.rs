@@ -6,14 +6,14 @@ use std::num::NonZeroU64;
 use pragma_renderer_core::pragma_rhi::{
     BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, Buffer,
     BufferBinding, BufferBindingType, BufferDescriptor, BufferUsages, ColorTargetState,
-    FragmentState, MultisampleState, PipelineLayoutDescriptor, PrimitiveState, RenderPipeline,
-    RenderPipelineDescriptor, ShaderStages, TextureFormat, TextureSampleType, TextureView,
-    TextureViewDimension, VertexState,
+    FragmentState, Limits, MultisampleState, PipelineLayoutDescriptor, PrimitiveState,
+    RenderPipeline, RenderPipelineDescriptor, ShaderStages, TextureFormat, TextureSampleType,
+    TextureView, TextureViewDimension, VertexState,
 };
 use pragma_renderer_core::{
     BuildStage, ByteWriter, ColorLoad, Criticality, GraphBinding, GraphTexture, InitContext,
-    LinearRgba, PipelineKey, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder,
-    RenderSettings, SceneDepth, SceneNormals, TextureDesc, ViewDesc,
+    LinearRgba, PipelineKey, PrepareContext, QualityLevel, RenderError, RenderFeature,
+    RenderGraphBuilder, RenderSettings, SceneDepth, SceneNormals, TextureDesc, ViewDesc,
 };
 
 use crate::inputs::{LightingInput, texel};
@@ -249,8 +249,24 @@ impl RenderFeature for AmbientOcclusion {
         AmbientOcclusionSettings::of(settings).validate()
     }
 
+    fn quality(&self, level: QualityLevel, _: &Limits, settings: &mut RenderSettings) {
+        settings.set(AmbientOcclusionSettings {
+            quality: match level {
+                QualityLevel::Low => AmbientOcclusionQuality::Off,
+                QualityLevel::Medium => AmbientOcclusionQuality::Medium,
+                QualityLevel::High | QualityLevel::Ultra => AmbientOcclusionQuality::High,
+            },
+            ..AmbientOcclusionSettings::default()
+        });
+    }
+
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         self.current = None;
+        if let (Some(keys), Some(coming)) = (self.keys, cx.coming_settings())
+            && AmbientOcclusionSettings::of(coming).is_on()
+        {
+            cx.prepare_settings(keys)?;
+        }
         let settings = AmbientOcclusionSettings::of(cx.settings());
         let (Some(keys), Some(params), true) = (self.keys, self.params, settings.is_on()) else {
             return Ok(());

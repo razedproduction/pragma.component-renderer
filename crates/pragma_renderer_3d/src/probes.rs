@@ -438,6 +438,11 @@ impl Probes {
         self.shot.as_ref()
     }
 
+    /// Whether the scene has none.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// Whether views need the shaders with probes: from the first one on, so that they are there with it, and after the
     /// last one, so that nothing waits for others.
     pub(crate) const fn is_wanted(&self) -> bool {

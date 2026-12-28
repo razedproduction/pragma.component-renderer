@@ -356,14 +356,19 @@ impl Draw<'_> {
 
     /// The finer shader that it wants in `view`.
     pub(crate) fn fine(&self, view: &ViewDraws) -> Option<Fine> {
+        self.fine_for(view.high, view.probes, view.rich)
+    }
+
+    /// The same for a view of the tier `High`, with probes, or with the light of patterns.
+    pub(crate) fn fine_for(&self, high: bool, probes: bool, rich: bool) -> Option<Fine> {
         let layers = self.batch.key.textures.layers() && !self.is_impostor();
-        Some(match (view.high, view.probes) {
+        Some(match (high, probes) {
             (true, true) if layers => Fine::LayersProbes,
             (true, true) => Fine::HighProbes,
             (true, false) if layers => Fine::Layers,
             (true, false) => Fine::High,
             (false, true) => Fine::Probes,
-            (false, false) if view.rich => Fine::Patterns,
+            (false, false) if rich => Fine::Patterns,
             _ => return None,
         })
     }

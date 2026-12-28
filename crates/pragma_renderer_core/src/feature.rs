@@ -127,6 +127,37 @@ pub trait RenderFeature: Send + 'static {
         Ok(())
     }
 
+    /// Sets what `level` means for this feature, for
+    /// [`Renderer::quality_settings`](crate::Renderer::quality_settings): all of its settings that cost
+    /// something, within the `limits` of the device. Nothing by default (DECISIONS.md #34, #207).
+    ///
+    /// ```
+    /// use pragma_renderer_core::pragma_rhi::Limits;
+    /// use pragma_renderer_core::{QualityLevel, RenderSettings};
+    ///
+    /// struct Steps(u32);
+    ///
+    /// // In `impl RenderFeature for ...`:
+    /// fn quality(level: QualityLevel, _limits: &Limits, settings: &mut RenderSettings) {
+    ///     settings.set(Steps(match level {
+    ///         QualityLevel::Low => 8,
+    ///         QualityLevel::Medium => 16,
+    ///         QualityLevel::High | QualityLevel::Ultra => 32,
+    ///     }));
+    /// }
+    /// # let mut settings = RenderSettings::default();
+    /// # quality(QualityLevel::Low, &Limits::default(), &mut settings);
+    /// # assert_eq!(settings.get::<Steps>().unwrap().0, 8);
+    /// ```
+    fn quality(
+        &self,
+        level: crate::QualityLevel,
+        limits: &pragma_rhi::Limits,
+        settings: &mut crate::RenderSettings,
+    ) {
+        let _ = (level, limits, settings);
+    }
+
     /// Whether a failure fails the frame or quarantines the feature.
     fn criticality(&self) -> Criticality;
 
@@ -517,6 +548,10 @@ pub struct PrepareContext<'a> {
     pub(crate) last_views: &'a [ViewDesc],
     /// For descriptors that ignore it.
     pub(crate) any_module: ShaderModule,
+    pub(crate) executor: Option<&'a pragma_rhi::pragma_core::tasks::Executor>,
+    /// Settings that wait for their pipelines, and whether a feature is not ready for them.
+    pub(crate) coming: Option<&'a crate::RenderSettings>,
+    pub(crate) hold: &'a mut bool,
 }
 
 /// A view for passes without one ([`PrepareContext::write_view`]).
@@ -525,6 +560,15 @@ pub struct OffscreenView(pub(crate) u32);
 
 /// A slot that a feature reads before the opaque scene, in one view or in all.
 pub(crate) type Ask = (Option<ViewIndex>, std::any::TypeId);
+
+impl<'a> PrepareContext<'a> {
+    /// The threads that the program gave for work in the background:
+    /// [`Renderer::set_executor`](crate::Renderer::set_executor).
+    #[must_use]
+    pub const fn executor(&self) -> Option<&'a pragma_rhi::pragma_core::tasks::Executor> {
+        self.executor
+    }
+}
 
 impl PrepareContext<'_> {
     /// Says that the slot `S` of `view` is read in [`BuildStage::Lighting`], in this frame: who
@@ -550,6 +594,70 @@ impl PrepareContext<'_> {
     #[must_use]
     pub const fn settings(&self) -> &crate::RenderSettings {
         self.settings
+    }
+
+    /// Settings that the program wants and that this frame does not have yet (DECISIONS.md #207): only where the
+    /// renderer has an [`executor`](Self::executor). They come with the next frame, unless a feature says
+    /// [`hold_settings`](Self::hold_settings) in this one: look at them in each `prepare`, start what they need
+    /// that is not there, and hold them until it is.
+    #[must_use]
+    pub const fn coming_settings(&self) -> Option<&crate::RenderSettings> {
+        self.coming
+    }
+
+    /// Keeps the settings of this frame for the next one too.
+    pub fn hold_settings(&mut self) {
+        *self.hold = true;
+    }
+
+    /// Compiles those of `keys` that are not there on `executor`, and says whether they all are. Call it in each
+    /// frame until it does: at most one new shader module is checked in a frame, which takes milliseconds
+    /// on the thread of the frame (DECISIONS.md #127). One that failed was reported and counts as there.
+    ///
+    /// # Errors
+    ///
+    /// Only a lost device.
+    pub fn start_pipelines(
+        &mut self,
+        keys: impl IntoIterator<Item = crate::PipelineKey>,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+    ) -> Result<bool, RenderError> {
+        self.pipelines
+            .start(self.device, self.shaders, keys, executor, self.report)
+    }
+
+    /// For [`coming_settings`](Self::coming_settings): [starts](Self::start_pipelines) `keys` on the
+    /// renderer's [`executor`](Self::executor), and [holds](Self::hold_settings) the settings until they are
+    /// there.
+    ///
+    /// ```
+    /// use pragma_renderer_core::{PipelineKey, PrepareContext, RenderError};
+    ///
+    /// struct Glow(bool);
+    ///
+    /// fn prepare(cx: &mut PrepareContext<'_>, key: PipelineKey) -> Result<(), RenderError> {
+    ///     if cx.coming_settings().and_then(|new| new.get()).is_some_and(|Glow(on)| *on) {
+    ///         cx.prepare_settings([key])?;
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Only a lost device.
+    pub fn prepare_settings(
+        &mut self,
+        keys: impl IntoIterator<Item = crate::PipelineKey>,
+    ) -> Result<(), RenderError> {
+        if let Some(executor) = self.executor
+            && !self
+                .pipelines
+                .start(self.device, self.shaders, keys, executor, self.report)?
+        {
+            *self.hold = true;
+        }
+        Ok(())
     }
 
     /// The engine's pool, for work on many things. Split it into chunks of a fixed size and give

@@ -9,10 +9,11 @@ use pragma_renderer_core::pragma_rhi::{
     Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, StorageTextureAccess,
     TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDimension,
 };
-use pragma_renderer_core::{ByteWriter, PipelineKey, PrepareContext, RenderError};
+use pragma_renderer_core::{ByteWriter, InitContext, PipelineKey, PrepareContext, RenderError};
 
 use crate::data::SceneLayouts;
 use crate::inputs::{PROBE_LIGHT_SIZE, PROBE_TABLE_STRIDE, RichBindings, SurroundingsBindings};
+use crate::registry::{Registry, optional};
 use crate::surroundings::{ASK_AGAIN, Owned};
 
 const ROOT: &str = "pragma::probe_maps";
@@ -49,7 +50,15 @@ impl Step {
 /// A step's layout and pipeline.
 pub(crate) type Made = (BindGroupLayout, ComputePipeline);
 
-/// The steps of `probe_maps.slang`.
+/// What the steps of `probe_maps.slang` are made of: side, blur, pattern, halve.
+#[derive(Debug, Clone, Copy)]
+struct Fixed {
+    layouts: [BindGroupLayout; 4],
+    keys: [PipelineKey; 4],
+    sampler: Sampler,
+}
+
+/// The steps of `probe_maps.slang` in a frame.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Kit {
     pub side: Made,
@@ -57,11 +66,10 @@ pub(crate) struct Kit {
     pub pattern: Made,
     pub halve: Made,
     pub sampler: Sampler,
-    keys: [PipelineKey; 4],
 }
 
-impl Kit {
-    fn new(cx: &mut PrepareContext<'_>) -> Result<Self, RenderError> {
+impl Fixed {
+    fn new(cx: &mut impl Registry) -> Result<Self, RenderError> {
         use TextureViewDimension as D;
         let device = cx.device();
         let uniform = BindingType::Buffer {
@@ -130,23 +138,24 @@ impl Kit {
             key(pattern.1, "pattern")?,
             key(halve.1, "halve")?,
         ];
-        let made = cx.require_compute_pipelines(keys)?;
         Ok(Self {
-            side: (side.0, made[0]),
-            blur: (blur.0, made[1]),
-            pattern: (pattern.0, made[2]),
-            halve: (halve.0, made[3]),
-            sampler,
+            layouts: [side.0, blur.0, pattern.0, halve.0],
             keys,
+            sampler,
         })
     }
 
-    /// Takes the pipelines of this frame.
-    fn refresh(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        let [side, blur, pattern, halve] = cx.require_compute_pipelines(self.keys)?;
-        (self.side.1, self.blur.1) = (side, blur);
-        (self.pattern.1, self.halve.1) = (pattern, halve);
-        Ok(())
+    /// With the pipelines of this frame.
+    fn kit(&self, cx: &mut PrepareContext<'_>) -> Result<Kit, RenderError> {
+        let [side, blur, pattern, halve] = self.layouts;
+        let made = cx.require_compute_pipelines(self.keys)?;
+        Ok(Kit {
+            side: (side, made[0]),
+            blur: (blur, made[1]),
+            pattern: (pattern, made[2]),
+            halve: (halve, made[3]),
+            sampler: self.sampler,
+        })
     }
 }
 
@@ -161,6 +170,7 @@ struct Nothing {
 /// What the views with probes, patterns or the tier `High` have.
 #[derive(Debug, Default)]
 pub(crate) struct RichViews {
+    fixed: Option<Fixed>,
     kit: Option<Kit>,
     nothing: Option<Nothing>,
     /// The tables of the views for each frame on the way, and how many views have room in them.
@@ -173,6 +183,24 @@ impl RichViews {
     /// Forgets a lost device.
     pub(crate) fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// At the start: registers the steps, if the shaders can read what they make.
+    pub(crate) fn init(
+        &mut self,
+        cx: &mut InitContext<'_>,
+        layouts: &SceneLayouts,
+    ) -> Result<(), RenderError> {
+        self.reset();
+        if layouts.scene_with_patterns.is_some() {
+            self.fixed = optional(Fixed::new(cx))?;
+        }
+        Ok(())
+    }
+
+    /// The pipelines of the steps.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = PipelineKey> + use<> {
+        self.fixed.into_iter().flat_map(|fixed| fixed.keys)
     }
 
     /// The steps that make maps, while the device has room for all of it.
@@ -193,10 +221,14 @@ impl RichViews {
             }
             self.refused = None;
         }
-        let made = match &mut self.kit {
-            Some(kit) => kit.refresh(cx).map(|()| *kit),
-            None => Kit::new(cx).map(|kit| *self.kit.insert(kit)),
+        let fixed = match self.fixed {
+            Some(fixed) => Ok(fixed),
+            None => Fixed::new(cx).map(|fixed| *self.fixed.insert(fixed)),
         };
+        let made = fixed.and_then(|fixed| fixed.kit(cx));
+        if let Ok(made) = &made {
+            self.kit = Some(*made);
+        }
         self.answer(cx, made)
     }
 

@@ -171,6 +171,19 @@ impl<T: Copy> Kit<T> {
             up: f(self.up),
         }
     }
+
+    const fn all(&self) -> [T; 8] {
+        [
+            self.expose,
+            self.meter,
+            self.rows,
+            self.histogram,
+            self.surrounding,
+            self.first,
+            self.down,
+            self.up,
+        ]
+    }
 }
 
 /// What stays while the device does.
@@ -522,6 +535,15 @@ impl RenderFeature for Develop {
         self.local = settings.get().copied().unwrap_or_default();
         let (bloom, local) = (self.bloom.enabled, self.local.enabled);
         let delta = cx.input().delta();
+        let coming = cx.coming_settings().is_some_and(|new| {
+            new.get().is_some_and(|bloom: &BloomSettings| bloom.enabled)
+                || new
+                    .get()
+                    .is_some_and(|local: &LocalExposureSettings| local.enabled)
+        });
+        if let (true, Some(fixed)) = (coming, self.fixed) {
+            cx.prepare_settings(fixed.keys.all())?;
+        }
         for index in 0..cx.views().len() {
             let Some(view) = cx.views().get(index).copied() else {
                 continue;
@@ -575,17 +597,7 @@ impl RenderFeature for Develop {
         cx.device().write_buffer(buffer, 0, &self.bytes)?;
         cx.capture(&self.bytes);
         let keys = fixed.keys;
-        let all = [
-            keys.expose,
-            keys.meter,
-            keys.rows,
-            keys.histogram,
-            keys.surrounding,
-            keys.first,
-            keys.down,
-            keys.up,
-        ];
-        cx.compile_now(all)?;
+        cx.compile_now(keys.all())?;
         let found = keys.map(|key| cx.pipeline(key, None));
         self.pipelines = (|| {
             Some(Kit {

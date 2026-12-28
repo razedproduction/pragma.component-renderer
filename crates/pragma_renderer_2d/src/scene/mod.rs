@@ -566,6 +566,8 @@ impl Scene2d {
         out.pixel_ids = None;
         out.shaded = [None; 2];
         let mut shade = None;
+        // Whether settings that wait for their pipelines give shadows to a view that has none.
+        let mut shaded_later = false;
         out.list = None;
         if any {
             let first_row = cx.add_cells(index, &list.cells)?;
@@ -585,6 +587,11 @@ impl Scene2d {
                 (Some(Light::Plane(used)), _) => {
                     let wants = self.lamps.collect(cx, view, picture, used)?;
                     let shadows = Shadow2dSettings::of(cx.settings());
+                    let coming = cx.coming_settings().map(Shadow2dSettings::of);
+                    shaded_later = coming.is_some_and(|coming| coming.enabled)
+                        && !shadows.enabled
+                        && (wants && camera.is_some())
+                        && self.shades.any(&self.store);
                     let ground = match camera {
                         Some(camera)
                             if wants && shadows.enabled && self.shades.any(&self.store) =>
@@ -664,6 +671,9 @@ impl Scene2d {
                 Some(details) => Some(pipelines.details(cx.device(), [buffer, details])?),
                 None => None,
             };
+            if shaded_later {
+                pipelines.prepare_fields(cx, self.store.looks())?;
+            }
             out.draws.try_reserve(list.runs.len()).map_err(oom)?;
             for run in &list.runs {
                 let (Some(look), Some(common), Some(&params_of_all)) = (
@@ -684,6 +694,9 @@ impl Scene2d {
                     Light::Plane(_) => Lit::Plane,
                     Light::Scene => Lit::Scene,
                 };
+                if shaded_later && lit == Lit::Plane {
+                    pipelines.prepare_shaded(cx, format, look, test)?;
+                }
                 // One that could not be made was reported.
                 let Some(pipeline) = pipelines.draws(cx, Some(format), look, test, lit)? else {
                     continue;

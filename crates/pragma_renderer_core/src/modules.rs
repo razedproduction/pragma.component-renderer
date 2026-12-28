@@ -63,6 +63,19 @@ impl ShaderModules {
         Ok(module)
     }
 
+    /// Whether there is one already, so that [`acquire`](Self::acquire) takes no time.
+    pub(crate) fn has(
+        &self,
+        library: &ShaderLibrary,
+        root: &str,
+        defs: &[(String, crate::ShaderDef)],
+    ) -> bool {
+        library.variant(root, defs).is_ok_and(|variant| {
+            let same = |s: &Shared| s.root == root && s.defs == defs && s.spirv == variant.spirv;
+            self.0.iter().any(same)
+        })
+    }
+
     /// Gives back one use of `module`. After the last one the renderer keeps it if `needed` says
     /// that a pipeline will be made from it: to make a module again takes longer than a pipeline.
     pub(crate) fn release(
