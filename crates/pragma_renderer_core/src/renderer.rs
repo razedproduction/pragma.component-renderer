@@ -58,6 +58,12 @@ pub const OFFSCREEN_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 
 /// Frames a transient resource or a cached bind group survives unused before it is destroyed.
 const EVICT_AFTER_FRAMES: u64 = 8;
+/// The same for a texture of no more than [`SMALL_TEXTURE`] texels: a reflection probe that is caught again and
+/// again draws its small pictures in some frames of each round only, and shall not allocate them each time. No more
+/// than [`SMALL_KEPT`] wait so at a time.
+const EVICT_SMALL_AFTER_FRAMES: u64 = 240;
+const SMALL_TEXTURE: u64 = 256 * 256;
+const SMALL_KEPT: usize = 8;
 
 /// Optional device requirements in addition to the baseline descriptor.
 /// Clustered items share a storage binding. Decals and impostors each use
@@ -3564,18 +3570,26 @@ impl Renderer {
             }
         });
         let bind_groups = &self.bind_groups;
+        let mut kept = 0;
         self.pooled_textures.retain(|pooled| {
             let pinned = bind_groups.iter().any(|c| {
                 c.entries
                     .iter()
                     .any(|e| e.resource == BindingResource::TextureView(pooled.view))
             });
-            if stale(pooled.last_used) && !pinned {
+            if !stale(pooled.last_used) || pinned {
+                return true;
+            }
+            let texels = u64::from(pooled.desc.width).saturating_mul(pooled.desc.height.into());
+            let small = texels.saturating_mul(pooled.desc.samples.into()) <= SMALL_TEXTURE
+                && now.saturating_sub(pooled.last_used) <= EVICT_SMALL_AFTER_FRAMES;
+            if small && kept < SMALL_KEPT {
+                kept = kept.saturating_add(1);
+                true
+            } else {
                 let _ = device.destroy_texture_view(pooled.view);
                 let _ = device.destroy_texture(pooled.texture);
                 false
-            } else {
-                true
             }
         });
         self.pooled_buffers.retain(|pooled| {
