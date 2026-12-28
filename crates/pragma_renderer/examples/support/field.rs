@@ -1,5 +1,5 @@
 //! A field of Utah teapots and Suzannes (DECISIONS.md #203): two instance groups, or as many single objects in the
-//! same places.
+//! same places. Far away they can be impostors (DECISIONS.md #205).
 // Placements and small counts.
 #![allow(
     dead_code,
@@ -11,7 +11,7 @@ use std::error::Error;
 
 use crate::models;
 use pragma_renderer::core::{
-    LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId, RenderTarget,
+    LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, MeshId, MeshLod, RenderTarget,
     SceneCommands, Tonemapping,
 };
 use pragma_renderer::d3::{
@@ -32,6 +32,18 @@ pub enum Made {
     Singles,
 }
 
+/// Below how many pixels across the things of a pictured field are impostors.
+pub const PICTURED: f32 = 50.0;
+
+/// A model with its levels, the last ones replaced by a picture if it is to be `pictured`.
+fn leveled(mut levels: Vec<MeshData>, pictured: bool) -> Res<MeshData> {
+    if !pictured {
+        return models::with_levels(levels);
+    }
+    levels.retain(|level| MeshLod::new(level.clone()).pixels() > PICTURED);
+    Ok(models::with_levels(levels)?.with_impostor(PICTURED)?)
+}
+
 /// One kind of things.
 struct Bed {
     group: InstanceGroup,
@@ -44,6 +56,7 @@ struct Bed {
 
 pub struct Field {
     beds: Vec<Bed>,
+    material: (MaterialId, MaterialDesc),
 }
 
 /// Always the same from 0 to 1.
@@ -91,7 +104,13 @@ pub fn camera(target: RenderTarget) -> Camera {
 impl Field {
     /// `count` things on the ground, in rows from z = 0 on away from the camera, half of them to each side of x = 0.
     /// `colors` gives each its own: only groups have that without more materials.
-    pub fn plant(c: &mut SceneCommands, count: u32, made: Made, colors: bool) -> Res<Self> {
+    pub fn plant(
+        c: &mut SceneCommands,
+        count: u32,
+        made: Made,
+        colors: bool,
+        pictured: bool,
+    ) -> Res<Self> {
         let ground = c.add_mesh(MeshData::plane(Vec2::splat(width(count) + 400.0))?);
         let earth = c.add_material(MaterialDesc::lit(LinearRgba::rgb(0.24, 0.27, 0.16)));
         let _ = c.spawn_mesh(MeshInstance {
@@ -110,11 +129,11 @@ impl Field {
         let material = c.add_material(clay);
         let meshes: [(MeshId, f32); 2] = [
             (
-                c.add_mesh(models::with_levels(models::teapot_levels()?)?),
+                c.add_mesh(leveled(models::teapot_levels()?, pictured)?),
                 0.0,
             ),
             (
-                c.add_mesh(models::with_levels(models::suzanne_levels()?)?),
+                c.add_mesh(leveled(models::suzanne_levels()?, pictured)?),
                 0.98,
             ),
         ];
@@ -164,7 +183,10 @@ impl Field {
                 }
             }
         }
-        Ok(Self { beds })
+        Ok(Self {
+            beds,
+            material: (material, clay),
+        })
     }
 
     /// Lets the first of `parts` parts of all things hop.
@@ -185,6 +207,12 @@ impl Field {
             }
         }
         Ok(())
+    }
+
+    /// Gives the material another roughness, which makes all pictures of it anew.
+    pub fn polish(&self, c: &mut SceneCommands, roughness: f32) {
+        let (material, clay) = self.material;
+        c.replace_material(material, MaterialDesc { roughness, ..clay });
     }
 
     /// Changes what the things of a kind have in common.

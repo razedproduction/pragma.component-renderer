@@ -697,6 +697,8 @@ struct Output<'a> {
     develop: Option<(BloomSettings, LocalExposureSettings)>,
     /// The scene has reflection probes: frames until they are ready.
     probes: bool,
+    /// It has impostors: frames until their pictures are taken.
+    pictures: bool,
 }
 
 impl Output<'_> {
@@ -858,6 +860,13 @@ fn shown_scene(
             renderer.render(pool, &input)?;
             input = input.next(0.05);
         }
+    }
+    // Until the pictures of what is far away are taken, and the meshes have faded out.
+    let mut still = 0;
+    while out.pictures && still < 12 {
+        let report = renderer.render(pool, &input)?;
+        still += u32::from(report.counters.impostors.waiting == 0);
+        input = input.next(0.05);
     }
     let mut picks = Vec::new();
     let mut saved = false;
@@ -2009,7 +2018,7 @@ fn field_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> R
     for (name, quality) in [("groups", None), ("groups_low_msaa4", smooth)] {
         out.quality = quality;
         let setup = |c: &mut SceneCommands, target| {
-            let _ = Field::plant(c, 3_000, Made::Groups, true)?;
+            let _ = Field::plant(c, 3_000, Made::Groups, true, false)?;
             field::light(c);
             let _ = c.spawn_camera(field::camera(target));
             Ok(())
@@ -2017,6 +2026,41 @@ fn field_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> R
         scene(adapter, pool, out, name, name == "groups", setup, |_| {})?;
     }
     out.quality = None;
+    Ok(())
+}
+
+/// The field again, with impostors for what is farther away than some rows (DECISIONS.md #205).
+fn impostor_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let native = RenderResolution::Native;
+    let of = |tier, samples| Some((tier, samples, native));
+    let limits = out.limits;
+    enough_for_high(out);
+    out.pictures = true;
+    for (name, quality, occlusion) in [
+        ("impostors", None, false),
+        ("impostors_occlusion", None, true),
+        (
+            "impostors_low_msaa4",
+            of(PbrTier::Low, AntiAliasing::Msaa4),
+            false,
+        ),
+        (
+            "impostors_high",
+            of(PbrTier::High, AntiAliasing::Off),
+            false,
+        ),
+    ] {
+        out.quality = quality;
+        out.occlusion = occlusion.then(AmbientOcclusionSettings::default);
+        let setup = |c: &mut SceneCommands, target| {
+            let _ = Field::plant(c, 3_000, Made::Groups, true, true)?;
+            field::light(c);
+            let _ = c.spawn_camera(field::camera(target));
+            Ok(())
+        };
+        scene(adapter, pool, out, name, name == "impostors", setup, |_| {})?;
+    }
+    (out.quality, out.occlusion, out.pictures, out.limits) = (None, None, false, limits);
     Ok(())
 }
 
@@ -2823,6 +2867,7 @@ fn run(options: &Options) -> Res<()> {
         occlusion: None,
         develop: None,
         probes: false,
+        pictures: false,
     };
     let nothing = |_: &mut SceneCommands| {};
 
@@ -3176,6 +3221,7 @@ fn run(options: &Options) -> Res<()> {
     fine_scenes(&adapter, &pool, &mut out)?;
     room_scenes(&adapter, &pool, &mut out)?;
     field_scenes(&adapter, &pool, &mut out)?;
+    impostor_scenes(&adapter, &pool, &mut out)?;
     face_scenes(&adapter, &pool, &mut out)?;
     sky_scenes(&adapter, &pool, &mut out)?;
     develop_scenes(&adapter, &pool, &mut out)?;

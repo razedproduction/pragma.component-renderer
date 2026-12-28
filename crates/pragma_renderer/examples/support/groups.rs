@@ -1,4 +1,4 @@
-//! Instance groups against as many single objects.
+//! Instance groups against as many single objects, and with impostors against levels of detail.
 // Measurements: small counts and placements.
 #![allow(clippy::arithmetic_side_effects, clippy::cast_precision_loss)]
 
@@ -14,6 +14,23 @@ use pragma_renderer::pragma_math::{DVec3, Quat};
 
 /// What is measured, with how much of it moves: one of so many parts.
 type One = (&'static str, u32, Made, Option<usize>);
+
+/// Fields whose far things are meshes with 64 triangles, or pictures; and those pictures taken again all the time.
+const FAR: [(&str, u32, Far); 5] = [
+    ("levels10k", 10_000, Far::Meshes),
+    ("pictures10k", 10_000, Far::Pictures),
+    ("levels100k", 100_000, Far::Meshes),
+    ("pictures100k", 100_000, Far::Pictures),
+    ("taking10k", 10_000, Far::Taking),
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Far {
+    Meshes,
+    Pictures,
+    /// The material changes every 32 frames.
+    Taking,
+}
 
 const ALL: [One; 12] = [
     ("group1k", 1_000, Made::Groups, None),
@@ -32,16 +49,23 @@ const ALL: [One; 12] = [
 
 pub fn measure(setup: &Setup) -> Result<(), Box<dyn Error>> {
     for one in ALL {
-        scene(setup, one)?;
+        scene(setup, one, Far::Meshes)?;
     }
     Ok(())
 }
 
-fn scene(setup: &Setup, (name, count, made, moving): One) -> Result<(), Box<dyn Error>> {
+pub fn measure_far(setup: &Setup) -> Result<(), Box<dyn Error>> {
+    for (name, count, far) in FAR {
+        scene(setup, (name, count, Made::Groups, None), far)?;
+    }
+    Ok(())
+}
+
+fn scene(setup: &Setup, (name, count, made, moving): One, far: Far) -> Result<(), Box<dyn Error>> {
     let (mut budget, mut renderer) = setup.start(name)?;
     let surface = renderer.add_offscreen_surface(&setup.surface())?;
     let mut commands = renderer.commands();
-    let mut field = Field::plant(&mut commands, count, made, false)?;
+    let mut field = Field::plant(&mut commands, count, made, false, far != Far::Meshes)?;
     let _ = commands.spawn_light(Light::Directional(setup.sun()));
     // Out of the middle of the field over the heads, and around.
     let camera = |frame: u64| Camera {
@@ -65,6 +89,14 @@ fn scene(setup: &Setup, (name, count, made, moving): One) -> Result<(), Box<dyn 
         "{name:12} the first frame took {:.1} ms",
         start.elapsed().as_secs_f64() * 1e3
     );
+    // Until the pictures are there and the meshes have faded out.
+    let mut still = 0;
+    while far != Far::Meshes && still < 24 {
+        input = input.next(1.0 / 60.0);
+        let report = renderer.render(&pool, &input)?;
+        still += u32::from(report.counters.impostors.waiting == 0);
+    }
+    let mut taken = (0u32, 0);
     for frame in 0..Budget::total(&setup.adapter) {
         input = input.next(1.0 / 60.0);
         let mut commands = renderer.commands();
@@ -72,12 +104,26 @@ fn scene(setup: &Setup, (name, count, made, moving): One) -> Result<(), Box<dyn 
         if let Some(parts) = moving {
             field.hop(&mut commands, parts, frame as f32 / 60.0)?;
         }
+        if far == Far::Taking && frame % 32 == 0 {
+            field.polish(&mut commands, 0.4 + (frame % 5) as f32 * 0.02);
+        }
         renderer.apply(commands)?;
         let report = budget.render(&mut renderer, &pool, &input)?;
+        let of = report.counters.impostors;
+        taken = (taken.0 + of.pictures, taken.1 + u32::from(of.pictures > 0));
         // The ring may grow in the first frames.
         if !report.presented() || (frame > 8 && !report.warnings.is_empty()) {
             return Err(format!("{:?} {:?}", report.outcome, report.warnings).into());
         }
+    }
+    if far != Far::Meshes {
+        let bytes = renderer.render(&pool, &input.next(1.0 / 60.0))?;
+        println!(
+            "{name:12} {} pictures were taken in {} frames; {:.1} MB",
+            taken.0,
+            taken.1,
+            bytes.counters.impostors.bytes as f64 / 1e6
+        );
     }
     renderer.wait_idle()?;
     budget.print();

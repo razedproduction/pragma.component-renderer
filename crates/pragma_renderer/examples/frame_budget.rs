@@ -77,6 +77,9 @@
 //! - `groups`, only when it is asked for: a field of 1,000, 10,000 and 100,000 teapots and Suzannes as two instance
 //!   groups (`group1k` and so on) and as single objects (`single1k`), and again with a tenth of them moving in
 //!   every frame (`hopgroup1k`, `hopsingle1k`; the last two are `hopgroup100` and `hopsingle100`).
+//! - `impostors`, only when it is asked for: a field of 10,000 and 100,000 of them in groups whose far ones are
+//!   meshes with 64 triangles (`levels10k`) or pictures (`pictures10k`), and with a material that changes twice in a
+//!   second, so that the pictures are taken again (`taking10k`).
 //! - `start`: from an adapter to the first picture, in time and memory, with sprites and UI alone and with
 //!   everything.
 //!
@@ -844,6 +847,7 @@ fn run() -> Res<()> {
             "rooms",
             "groups",
             "faces",
+            "impostors",
             "start",
             "flats",
         ]
@@ -913,6 +917,9 @@ fn run() -> Res<()> {
     }
     if scene.as_deref() == Some("groups") {
         groups::measure(&setup)?;
+    }
+    if scene.as_deref() == Some("impostors") {
+        groups::measure_far(&setup)?;
     }
     if scene.as_deref() == Some("faces") {
         face_budget::measure(&setup)?;
