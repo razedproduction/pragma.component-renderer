@@ -114,6 +114,8 @@ For grass, stones and props use an `InstanceGroup` in place of as many mesh inst
 `Scene3dCommands::spawn_group`, then `set_group_instances` with all `GroupInstance`s or a range of them, each with a color
 if it wants one. Give the mesh levels with `MeshData::with_lods`, and for what is far away pictures that the renderer takes
 itself, with `with_impostor(pixels)`; `ImpostorSettings` says how much memory and work they may take.
+An impostor pays for tens of thousands of things below some 24 pixels whose last level still has 64 triangles or more; for a
+few hundred, for a last level of a dozen triangles, or for leaves and other things full of holes, keep the mesh.
 
 ### Writing shaders
 

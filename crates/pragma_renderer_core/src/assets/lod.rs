@@ -154,8 +154,11 @@ impl MeshData {
     /// draws one quad with what it once saw of the coarsest mesh from many sides, lit as the mesh is and with
     /// its shadow. Where `Scene3d` draws the mesh it takes those pictures itself, once for each material.
     ///
-    /// It is for things far away that are many: a picture has at most 128 texels across, so choose at most 100
-    /// pixels or so. Until the pictures are there the coarsest mesh is drawn. That also stays for what a
+    /// It is for things far away that are many, tens of thousands. On a GPU its fragments cost more than those of a
+    /// mesh and its triangles nothing, so it pays where the coarsest mesh has some 64 triangles or more and is small:
+    /// 24 pixels are a good size to begin at. Below 40 pixels a fragment reads one picture, above three. It does not pay
+    /// for a few hundred things, for a coarsest mesh of a dozen triangles, and for what is full of holes, as leaves
+    /// are. A picture has at most 128 texels across, so choose at most 100 pixels in any case. Until the pictures are there the coarsest mesh is drawn. That also stays for what a
     /// picture cannot show: transparent materials and material types of a program.
     ///
     /// # Errors
@@ -169,8 +172,8 @@ impl MeshData {
     ///
     /// let ball = MeshData::sphere(1.0, 64, 32)?
     ///     .with_lods(vec![MeshLod::new(MeshData::sphere(1.0, 16, 8)?).below(200.0)])?
-    ///     .with_impostor(48.0)?;
-    /// assert_eq!(ball.impostor(), Some(48.0));
+    ///     .with_impostor(24.0)?;
+    /// assert_eq!(ball.impostor(), Some(24.0));
     /// # Ok::<(), pragma_renderer_core::AssetError>(())
     /// ```
     pub fn with_impostor(mut self, pixels: f32) -> Result<Self, AssetError> {

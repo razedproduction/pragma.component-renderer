@@ -4947,7 +4947,7 @@ alone; the rest passes and filters. Each is there so that another does not pay f
 - `Low` and 2D have neither probes nor patterns. Point lights have no patterns.
 - No profiles of measured lights (IES): the roadmap has them for later.
 - `pragma_rhi` is pinned to a commit that is not merged.
-- **Not proven:** any time on a GPU; another driver than lavapipe; the look of a scene that is not made for the test.
+- **Not proven:** the time of the second form of impostors and of morph targets on a GPU; another driver than lavapipe; the look of a scene that is not made for the test.
 
 **Questions for the owner, each with a proposal.**
 1. *IES profiles: when?* Proposal: after M5, as a reader that makes a `LightPattern`; then point lights too. No profile of others in the repository.
@@ -5052,7 +5052,9 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 - [x] Current-pose GPU skinning with joint matrices from the engine (#58)
 - [x] Instance groups with cell culling (DECISIONS #33, #203)
-- [x] Impostors captured at run time as the last LOD, lit and shadow-casting (DECISIONS #48, #205)
+- [ ] Impostors captured at run time as the last LOD, lit and shadow-casting (DECISIONS #48, #205): built and
+      proven, but slower than the meshes in the first measurement on the GTX 650. Checked when the goals of the
+      second are met or the owner accepts them
 - [x] Morph targets in compute (DECISIONS #41, #204)
 
 #### M5f implementation review — 2026-12-28
@@ -5062,7 +5064,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 **Goals for the time** at 1920 by 1080 on the GTX 650. They were set without a measurement on it.
 - `groups`: a group is not slower than as many single objects, on the CPU and the GPU, at 1,000, 10,000 and 100,000, within the spread; culling of 100,000 takes at most 0.8 of the time.
 - `faces`, GPU over `plain`: 18 that move 1 ms, 180 that move 5 ms.
-- `impostors`, GPU: `pictures100k` at most half of `levels100k`; `pictures10k` not over 1.1 of `levels10k`; `taking10k`, whose pictures are taken again all the time, 3 ms over `pictures10k` in 0.95 of the frames.
+- `impostors`, GPU, since the first measurement: `pictures100k` at most 0.6 of `levels100k`; `pictures10k` at most 1.05 of `levels10k`; with shadows not slower than `levels`; `taking10k`, whose pictures are taken again all the time, 3 ms over `pictures10k` in 0.95 of the frames.
 
 **Evidence.**
 - *Off:* all 455 files of `pass_images` of M5e (`6956203`) are the same byte for byte, picks too. The 18 new files are the same with a depth prepass, without one, and with the least limits they run on. `still`, `lamps`, `relief` and the start take the same time within the spread.
@@ -5099,9 +5101,9 @@ All passes on lavapipe with four cores, 960 by 540, no shadows, medians in ms. A
 | 18, 91,674 vertices | 13.7 / 0.21 | 18.4 / 0.28 | 18.1 / 0.39 |
 | 180, 916,740 vertices | 25.0 / 0.32 | | 47.7 / 1.04 |
 
-**So impostors pay by number:** at 10,000 things a picture costs as much as 64 triangles, at 100,000 less than a third. A fragment reads 18 texels and writes its depth, which takes early depth from the GPU. They are for forests and cities, not for a dozen trees.
+These numbers of `impostors` are those of the first form of them, below 50 pixels. They led to a wrong conclusion here, that impostors pay from some 10,000 things on: a software renderer pays for triangles, a GPU for fragments. See the measurement below.
 
-**Memory.** An instance takes 128 bytes on the device in a group or alone. Pictures of a mesh with its material take 1.2, 4.9 or 19.6 MB by the size for which they are asked. An instance with weights has vertices of its own, 28 or 40 bytes each, twice that while a view is smoothed over time.
+**Memory.** An instance takes 128 bytes on the device in a group or alone. Pictures of a mesh with its material take 1.0, 4.2 or 16.8 MB by the size for which they are asked, a third more if the material has light of its own. An instance with weights has vertices of its own, 28 or 40 bytes each, twice that while a view is smoothed over time.
 
 **Shaders.** The package of the 3D path went from 107 modules with 13.8 MB to 125 with 15.3 MB (4.4 to 4.9 MB compressed); `frame_budget` from 22.3 to 24.2 MB; the process takes some 6 MB more memory. The first picture comes as fast: 339, 341, 344 ms against 337, 342, 334. Of the 18 new ones 12 draw impostors, in the combinations of tier, shadows, surroundings, probes and patterns that lit materials have; 6 take them, draw their depth and motion, and write morph targets. Groups have none.
 
@@ -5114,6 +5116,7 @@ All passes on lavapipe with four cores, 960 by 540, no shadows, medians in ms. A
 | Compute passes of M5c to M5e | compute pipelines in the renderer's pipeline cache | **Closed** in the core: #202. Those passes are in the cache now, but still register at first use, see the gaps |
 | Octahedral maps of probes | arrays of cube maps in shaders | **Closed** in `pragma_rhi` (M5e) |
 | Compute shaders (M5f) | `naga` does not take `UnpackHalf2x16`, so a shader cannot unpack half floats | morph targets are kept in full floats: 28 or 40 bytes for a vertex that moves. `pragma.flat` decodes the texture coordinates of compact vertices by hand |
+| Impostors (M5f) | `SV_DepthLessEqual` (SPIR-V `DepthLess`) is refused: "Capability EARLY_DEPTH_TEST is not supported" | **needed in `pragma_rhi`.** A fragment that says it only moves its depth away from the eye would keep the early test. Not gone around: impostors do without, which costs at most a tenth of a frame full of them (11.0 of 12.2 ms) |
 | Surroundings, probes, patterns | `naga` does not tell a shader the size of an array of textures | the size is in a uniform: 4 bytes |
 | Meter, local exposure, motion | no `Rg16Float` | `Rgba16Float`: twice the memory of those textures |
 | Shadow cache | no copy of a part of a depth texture | a quad is drawn: a pass with one draw |
@@ -5125,20 +5128,61 @@ All passes on lavapipe with four cores, 960 by 540, no shadows, medians in ms. A
 
 **Gaps.**
 - *Groups:* no skinned meshes; morphed ones are drawn without weights. The color has no alpha. To move a whole group its spatial frame has to move; another transform of the group writes all instances again. The acceleration structures of the samples do not see groups.
-- *Morph targets:* all levels of a mesh are written, not only the one that is drawn. A mesh with targets has wide vertices always. At most 256 targets.
+- *Morph targets:* a mesh with targets has wide vertices always. At most 256 targets.
 - *Impostors:* not for skinned or morphed meshes, transparent materials and material types of a program: those keep their last mesh. Coat and sheen of `High` are not in them, nor the `variation` of an instance. 128 texels are the most, so above some 110 pixels they get soft. Debug views of the mesh show the mesh.
 - The pipelines that take pictures and write shapes are registered when they are first needed and made on the thread of that frame: one longer frame each. `Renderer::prewarm` can only make what is registered, so it does not help here before the first use; the same holds for the passes that compute from M5c to M5e.
 - Pictures lie on the depth of the mesh with a margin of a hundred-thousandth between the prepass and the shading. It holds on lavapipe to the pixel.
 - **Not proven:** any time on a GPU; another driver than lavapipe, above all that margin; the look of trees and other things full of holes, since there are none in the repository; more than two kinds of mesh with impostors in one large scene.
 
 **Questions for the owner, each with a proposal.**
-1. *Which size for impostors by default?* Now a program says it for each mesh. Proposal: keep that, and recommend 50 pixels; the presets of M5g choose the memory: 16, 64, 64, 128 MiB.
-2. *Write only the level of a morphed mesh that is drawn?* Proposal: when a scene with many faces needs it; most faces near enough to be seen have one level.
+1. *Which size for impostors by default?* Now a program says it for each mesh. Proposal: keep that, and recommend 24 pixels, by the measurement below; the presets of M5g choose the memory: 16, 64, 64, 128 MiB.
+2. *Write only the level of a morphed mesh that is drawn?* Answered by the measurement: done.
 3. *Skinned things in groups, for crowds?* Proposal: a part of its own after M6, with poses in a texture; not in the base now.
 4. *A group of sprites for 2D?* Proposal: when a program draws more than some 10,000 that stand still beside its tile map.
 5. *The number of shaders:* 12 more. Proposal: decide with those of M5e and the presets in M5g; impostors without the light of probes and patterns would save 3 modules and 0.4 MB, and change their light where they meet the mesh.
 6. *Pipelines that compute without a longer frame?* Proposal: in M5g, where presets have to change without a stall: features register theirs at the start, so that a loading screen can prewarm them.
 7. Open from before: stars, Milky Way, bluish moonlight, a map of the Moon; IES, light between probes, diffuse light under `High`, soft shadows of `High`, textures for layers.
+
+#### Results on the GTX 650 — 2026-12-28
+
+Windows, 1920 by 1080; run and reported by the coordinator, on `eb10d01`. **Pictures** against M5e: 735 files, 0 differ. Old scenes cost the same. The window ran twice, 13 devices lost. Synchronization validation says nothing about the window, `groups`, `faces`, `impostors` and their three tests. **Times** of the GPU, medians in ms, no shadows where nothing else is said:
+
+| | Measured | Goal |
+|---|---|---|
+| culling, `group100k` / `single100k` (CPU) | 1.75 / 2.66: 0.66 | 0.8, met |
+| `faces18` over `plain` | 0.77 | 1, met |
+| `faces180` over `plain` | 7.4; the pass that writes them 7.23, drawing 3.45 | 5, **missed** |
+| `levels10k` / `pictures10k` | 5.59 / 12.16 | **missed**: 2.2 times slower |
+| `levels100k` / `pictures100k` | 19.3 / 28.7 | **missed**: 1.5 times slower |
+| the same with shadows, 10,000 | 13.1 / 21.4 | |
+| the same with shadows, 100,000 | 27.2 / 45.6 | |
+| `taking10k` over `pictures10k`, 0.95 of the frames | 1.7 to 2.2 | 3, met |
+
+The same frames without any impostor drawn take 4.26 (10,000) and 4.12 (100,000). Experiments of the coordinator there, `pictures10k` / `pictures100k`:
+
+| Change | 10,000 | 100,000 |
+|---|---|---|
+| as delivered, below 50 pixels | 12.16 | 28.7 |
+| no read of a storage buffer in the fragment | 12.10 | 28.5 |
+| no depth of their own: the most that an early test can win | 11.0 | 25.8 |
+| one picture instead of three | 7.55 | 15.0 |
+| one picture, one step by the height, no map of light | 6.93 | 13.1 |
+| three pictures, below 24 pixels | 6.97 | 21.9 |
+| three pictures, below 12 | 5.76 | 19.1 |
+| one picture, below 24 | 6.04 | 13.0 |
+| one picture, one step, no map of light, below 24 | 5.93 | 11.95 |
+| the same below 12 | 5.64 | 13.9 |
+
+So it is the number of texels that a fragment reads that decides, and then the size at which pictures begin.
+
+**What followed from it.**
+- *Impostors read 4 texels where they read 18,* and 2 for depth and shadows where they read 9: below 40 pixels a pixel is of one picture, the nearest or the second by a fixed pattern while the two change over; from 56 on all three are blended, in between the pattern leads over. Below 32 pixels one step by the height is enough. Roughness and metal are beside the height, so what finds the surface brings them; a material without light has no texture for it, which also takes a quarter of the memory. Where the first texel is empty nothing more is read. The quad is as large as the box of the mesh looks from there and not as the sphere around it.
+- *It does not flicker* (`pictures_do_not_flicker`): 60 frames of a camera that goes around 36 Suzannes and teapots, without anything that smooths. From frame to frame the pictures change by 4.8 steps of 255 on average where the meshes change by 5.4 (20 pixels across), and by 4.8 against 4.9 (40 pixels across); no single frame by more than 1.06 times what the meshes do. With one picture at 40 pixels too it would be 1.24 times: so three stay there. The mean difference to the mesh is 7.3 at 20 pixels, where three pictures had 7.1, and 7.5 at 40 as before.
+- *24 pixels are recommended,* not 50, and `frame_budget` and `pass_images` use them. **When an impostor is worth it:** many things that small on the screen at once, whose coarsest level still has some 64 triangles or more, and the more so with shadows. **When it is not:** some hundred things; meshes whose last level has a dozen triangles, for which that level is cheaper; things full of holes such as leaves, whose quad is mostly empty and whose heights jump; sizes above some 40 pixels, where three pictures are read. At 10,000 things it is no gain: the goal there is only not to lose.
+- *Morph targets are written only for the levels that a view or a shadow draws.* Of the 916,740 vertices in `faces180` 211,559 are left, of the 91,674 in `faces18` 66,780. A level that is new in a frame is also written as it was in the frame before, so motion stays right (`a_new_level_knows_where_it_was`). Targets with the weight 0 are not read.
+- `frame_budget` fails when a pipeline or an asset failed in any frame, also before the measurement: until now a scene whose pipeline was missing looked seven times faster. `--passes` finds the names for each frame and says how many frames had a pass.
+
+On lavapipe `pictures100k` now takes 39 ms where `levels100k` takes 559, and `pictures10k` 19 where `levels10k` takes 60 (640 by 360). That says nothing about a GPU, as we have seen: **the goals are open until they are measured again.**
 
 #### M5f acceptance on the GTX 650: commands
 
@@ -5158,12 +5202,12 @@ cargo build --release --locked --manifest-path examples/Cargo.toml
 ```
 
 ```powershell
-# 1. What the new things cost, against the goals above. "group" beside "single", "faces" beside "plain", "pictures" beside "levels".
+# 1. What the new things cost, against the goals above. After the second form of impostors and morph targets only "faces" and "impostors" are new. "group" beside "single", "faces" beside "plain", "pictures" beside "levels".
 foreach ($run in 1, 2, 3) { foreach ($scene in "groups", "faces", "impostors") {
   & target\m5f\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene $scene --shadows none | Select-String "CPU render", "culling  ", "GPU passes", "first frame", "were taken" | ForEach-Object { "$run $($_.Line)" } | Tee-Object -Append target\m5f\many.txt
 } }
 # With shadows, once.
-& target\m5f\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene impostors --shadows all | Select-String "GPU passes" | Tee-Object target\m5f\many_shadows.txt
+& target\m5f\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene impostors --shadows all --passes | Select-String "GPU passes", "opaque", "3d shadows" | Tee-Object target\m5f\many_shadows.txt
 ```
 
 ```powershell

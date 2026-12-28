@@ -78,7 +78,7 @@
 //!   groups (`group1k` and so on) and as single objects (`single1k`), and again with a tenth of them moving in
 //!   every frame (`hopgroup1k`, `hopsingle1k`; the last two are `hopgroup100` and `hopsingle100`).
 //! - `impostors`, only when it is asked for: a field of 10,000 and 100,000 of them in groups whose far ones are
-//!   meshes with 64 triangles (`levels10k`) or pictures (`pictures10k`), and with a material that changes twice in a
+//!   meshes with 64 triangles (`levels10k`) or, below 24 pixels, pictures (`pictures10k`), and with a material that changes twice in a
 //!   second, so that the pictures are taken again (`taking10k`).
 //! - `start`: from an adapter to the first picture, in time and memory, with sprites and UI alone and with
 //!   everything.
@@ -90,7 +90,8 @@
 //! `--air none|still|moving` puts the sky of an atmosphere over the scenes by day, with its haze and the color of
 //! its sun; in `relief` the sun can move in every frame. The scenes at night have none.
 //! `--develop exposure,bloom,local` turns on what `Develop` does, one or more of them, for every view.
-//! `--passes` prints what every pass takes of the GPU too.
+//! `--passes` prints what every pass takes of the GPU too, and in how many frames it was if not in all. The CPU then
+//! also records the frames, so take its times from a run without.
 //! `--no-lights` leaves the lamps at night dark: what the lights cost is the difference.
 //! `--tonemap reinhard|aces|agx` puts a tone curve on every view and `--fog` a fog with a visibility of
 //! 2 km into every scene; without them the views have neither.
