@@ -2433,6 +2433,7 @@ fn upload_morphs(
         words: words(len),
         vertices: u32::try_from(data.totals().0).unwrap_or(u32::MAX),
         targets: u32::try_from(data.morphs.len()).unwrap_or(u32::MAX),
+        entry_words: u32::try_from(data.morph_words()).unwrap_or(u32::MAX),
     }))
 }
 

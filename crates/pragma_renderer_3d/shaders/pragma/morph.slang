@@ -1,5 +1,5 @@
 // Moves the vertices of meshes with morph targets (DECISIONS.md #204), before any pass draws them: from the pages
-// of the meshes to a page of vertices in the wide layout. `morphs.rs` is the Rust side.
+// of the meshes, which have the wide layout, to a page of vertices in the same one. `morphs.rs` is the Rust side.
 
 // Where this dispatch starts in `work`: two words for each workgroup, its job and its first vertex.
 struct Step
@@ -7,7 +7,7 @@ struct Step
     uint first;
 };
 [[vk::binding(0, 1)]] ConstantBuffer<Step> step;
-// Then the jobs: 12 words and a weight for each target.
+// Then the jobs: 8 words and a weight for each target.
 [[vk::binding(1, 1)]] StructuredBuffer<uint> work;
 
 [[vk::binding(0, 0)]] StructuredBuffer<uint> source;
@@ -15,10 +15,7 @@ struct Step
 [[vk::binding(1, 0)]] StructuredBuffer<uint> morphs;
 [[vk::binding(2, 0)]] RWStructuredBuffer<uint> target;
 
-static const uint COMPACT = 1u;
-static const uint SKINNED = 2u;
-static const uint HEADER = 12u;
-static const uint ENTRY = 7u;
+static const uint HEADER = 8u;
 
 float3 direction_of(uint packed)
 {
@@ -50,38 +47,22 @@ void morph(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     uint entry = step.first + 2u * group.x;
     uint job = work[entry];
     uint vertex = work[entry + 1u] + lane;
-    uint flags = work[job];
+    // Of a vertex: 7, and 3 more with joints and weights.
+    uint words = work[job];
     if (vertex >= work[job + 1u])
     {
         return;
     }
-    bool compact = (flags & COMPACT) != 0u;
-    uint joints = (flags & SKINNED) != 0u ? 3u : 0u;
-    uint from = work[job + 2u] + vertex * ((compact ? 5u : 7u) + joints);
-    uint to = work[job + 3u] + vertex * (7u + joints);
+    uint from = work[job + 2u] + vertex * words;
+    uint to = work[job + 3u] + vertex * words;
     uint table = work[job + 4u];
     uint targets = work[job + 5u];
+    // Of an entry: 7, and 3 more with something for the tangent.
+    uint size = work[job + 6u];
 
-    float3 position;
-    uint2 uv;
-    uint normal_at = from + (compact ? 2u : 3u);
-    if (compact)
-    {
-        float3 low = asfloat(uint3(work[job + 6u], work[job + 7u], work[job + 8u]));
-        float3 extent = asfloat(uint3(work[job + 9u], work[job + 10u], work[job + 11u]));
-        uint2 words = uint2(source[from], source[from + 1u]);
-        position = low + float3(float(words.x & 0xffffu), float(words.x >> 16u), float(words.y & 0xffffu))
-            / 65535.0 * extent;
-        uint half = source[from + 3u];
-        uv = uint2(asuint(f16tof32(half & 0xffffu)), asuint(f16tof32(half >> 16u)));
-    }
-    else
-    {
-        position = asfloat(uint3(source[from], source[from + 1u], source[from + 2u]));
-        uv = uint2(source[from + 4u], source[from + 5u]);
-    }
-    uint normal = source[normal_at];
-    uint tangent = source[from + (compact ? 4u : 6u)];
+    float3 position = asfloat(uint3(source[from], source[from + 1u], source[from + 2u]));
+    uint normal = source[from + 3u];
+    uint tangent = source[from + 6u];
 
     float3 by = float3(0.0);
     float3 turn = float3(0.0);
@@ -90,17 +71,18 @@ void morph(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     uint end = morphs[table + vertex + 1u];
     for (uint i = morphs[table + vertex]; i < end; i++)
     {
-        uint at = entries + ENTRY * i;
-        uint number = morphs[at + 3u] & 0xffffu;
-        if (number >= targets)
+        uint at = entries + size * i;
+        uint number = morphs[at + 3u];
+        if (number < targets)
         {
-            continue;
+            float weight = asfloat(work[job + HEADER + number]);
+            by += weight * asfloat(uint3(morphs[at], morphs[at + 1u], morphs[at + 2u]));
+            turn += weight * asfloat(uint3(morphs[at + 4u], morphs[at + 5u], morphs[at + 6u]));
+            if (size > 7u)
+            {
+                twist += weight * asfloat(uint3(morphs[at + 7u], morphs[at + 8u], morphs[at + 9u]));
+            }
         }
-        float weight = asfloat(work[job + HEADER + number]);
-        uint3 rest = uint3(morphs[at + 4u], morphs[at + 5u], morphs[at + 6u]);
-        by += weight * asfloat(uint3(morphs[at], morphs[at + 1u], morphs[at + 2u]));
-        turn += weight * float3(f16tof32(rest.x & 0xffffu), f16tof32(rest.x >> 16u), f16tof32(rest.y & 0xffffu));
-        twist += weight * float3(f16tof32(rest.y >> 16u), f16tof32(rest.z & 0xffffu), f16tof32(rest.z >> 16u));
     }
     position += by;
     // What nothing turns stays to the bit.
@@ -123,14 +105,13 @@ void morph(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     target[to + 1u] = asuint(position.y);
     target[to + 2u] = asuint(position.z);
     target[to + 3u] = normal;
-    target[to + 4u] = uv.x;
-    target[to + 5u] = uv.y;
+    target[to + 4u] = source[from + 4u];
+    target[to + 5u] = source[from + 5u];
     target[to + 6u] = tangent;
-    if (joints != 0u)
+    if (words > 7u)
     {
-        uint skin = from + (compact ? 5u : 7u);
-        target[to + 7u] = source[skin];
-        target[to + 8u] = source[skin + 1u];
-        target[to + 9u] = source[skin + 2u];
+        target[to + 7u] = source[from + 7u];
+        target[to + 8u] = source[from + 8u];
+        target[to + 9u] = source[from + 9u];
     }
 }

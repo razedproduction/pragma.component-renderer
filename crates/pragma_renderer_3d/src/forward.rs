@@ -1920,8 +1920,7 @@ impl Scene3d {
                         transform: entry.instance.transform,
                         frame: entry.instance.frame,
                         bounds: mesh.bounds,
-                        compact: mesh.compact
-                            && entry.batch.is_some_and(|(key, _)| key.morph.is_none()),
+                        compact: mesh.compact,
                         skinned: mesh.required_joints != 0,
                         first_joint: entry.first_joint,
                     })

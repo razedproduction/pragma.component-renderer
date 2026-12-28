@@ -1,7 +1,6 @@
 //! Morph targets (DECISIONS.md #41, #204): how the vertices of a mesh move for a weight of 1, and that by vertex
 //! for the compute pass that applies them.
 
-use half::f16;
 use pragma_rhi::Buffer;
 
 use super::packing::storage;
@@ -145,7 +144,8 @@ fn finite(what: &'static str, values: &[Vec3]) -> Result<(), AssetError> {
 
 /// The morph targets of a [`GpuMesh`](crate::GpuMesh): 32-bit words in a buffer that is there for storage. For each
 /// vertex of the mesh, of all its levels, the number of the first of its entries, and once more behind the last
-/// one; then the entries, [`Self::ENTRY_WORDS`] each.
+/// one; then the entries. An entry is three `f32` for the position, the number of the target, three `f32` for the
+/// normal and, if a target of the mesh has something for tangents, three for the tangent.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct GpuMorphs {
@@ -159,16 +159,9 @@ pub struct GpuMorphs {
     pub vertices: u32,
     /// How many targets there are.
     pub targets: u32,
+    /// The words of an entry: 7, or 10 with tangents.
+    pub entry_words: u32,
 }
-
-impl GpuMorphs {
-    /// An entry: three `f32` for the position, the number of the target in the low half of a word, and three
-    /// `f16` each for the normal and the tangent.
-    pub const ENTRY_WORDS: u32 = 7;
-}
-
-/// As [`GpuMorphs::ENTRY_WORDS`].
-pub(super) const ENTRY_WORDS: usize = 7;
 
 impl MeshData {
     /// The most morph targets of a mesh.
@@ -178,7 +171,8 @@ impl MeshData {
     /// it had. All [levels of detail](Self::with_lods) have as many, each its own, so they get them before they are
     /// put together.
     ///
-    /// The bounds stay those of the mesh without them.
+    /// The bounds stay those of the mesh without them. A mesh with targets always has the wide vertex layout, 28
+    /// bytes or 40 with a skin.
     ///
     /// # Errors
     ///
@@ -238,11 +232,18 @@ impl MeshData {
         bounds
     }
 
+    /// See [`GpuMorphs::entry_words`].
+    pub(super) fn morph_words(&self) -> usize {
+        let twist = |mesh: &Self| mesh.morphs.iter().any(|morph| !morph.tangents.is_empty());
+        if self.levels().any(twist) { 10 } else { 7 }
+    }
+
     /// Adds what [`GpuMorphs`] says of this level: `order` has its vertices as they are packed. `starts` and
-    /// `entries` go on from the levels before.
+    /// `entries`, of `words` each, go on from the levels before.
     pub(super) fn pack_morphs(
         &self,
         order: &[usize],
+        words: usize,
         starts: &mut Vec<u32>,
         entries: &mut Vec<u32>,
     ) -> Result<(), RenderError> {
@@ -273,8 +274,8 @@ impl MeshData {
                 }
             }
         }
-        let words = ENTRY_WORDS;
-        let mut next = u32::try_from(entries.len() / ENTRY_WORDS).unwrap_or(u32::MAX);
+        let count = entries.len().checked_div(words).unwrap_or(0);
+        let mut next = u32::try_from(count).unwrap_or(u32::MAX);
         for place in &mut places {
             let count = std::mem::replace(place, next);
             starts.push(next);
@@ -295,17 +296,21 @@ impl MeshData {
                 let first = (*place as usize).saturating_mul(words);
                 *place = place.saturating_add(1);
                 let out = entries.get_mut(first..first.saturating_add(words));
-                let half = |v: f32| u32::from(f16::from_f32(v).to_bits());
-                let pair = |a: f32, b: f32| half(a) | half(b).wrapping_shl(16);
-                out.ok_or_else(missing)?.copy_from_slice(&[
-                    p.x.to_bits(),
-                    p.y.to_bits(),
-                    p.z.to_bits(),
-                    target,
-                    pair(n.x, n.y),
-                    pair(n.z, t.x),
-                    pair(t.y, t.z),
-                ]);
+                let all = [
+                    p.x,
+                    p.y,
+                    p.z,
+                    f32::from_bits(target),
+                    n.x,
+                    n.y,
+                    n.z,
+                    t.x,
+                    t.y,
+                    t.z,
+                ];
+                for (out, value) in out.ok_or_else(missing)?.iter_mut().zip(all) {
+                    *out = value.to_bits();
+                }
             }
         }
         Ok(())
@@ -384,7 +389,7 @@ mod tests {
             let count = level.positions.len();
             let order: Vec<_> = (0..count).rev().collect();
             level
-                .pack_morphs(&order, &mut starts, &mut entries)
+                .pack_morphs(&order, 7, &mut starts, &mut entries)
                 .unwrap();
             for &vertex in &order {
                 let mut own = Vec::new();
@@ -393,9 +398,7 @@ mod tests {
                 }
                 if vertex == 5 || vertex == 2 {
                     let x = if vertex == 5 { 1.0f32 } else { 0.0 };
-                    let n = f16::from_f32(0.5).to_bits();
-                    let m = f16::from_f32(-1.0).to_bits();
-                    own.push((1, x.to_bits(), u32::from(n) | u32::from(m) << 16));
+                    own.push((1, x.to_bits(), 0.5f32.to_bits()));
                 }
                 wanted.push(own);
             }

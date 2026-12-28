@@ -8,7 +8,6 @@ use pragma_renderer_core::{DrawState, GpuMesh, MeshId, PrepareContext, RenderErr
 
 use crate::MeshInstanceId;
 use crate::material::{Cut, Materials, TextureSet};
-use crate::morphs::wide;
 
 /// The order of the draws: what costs the most to change comes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -202,10 +201,7 @@ impl BatchTable {
             {
                 *out = Some(Batch {
                     key,
-                    gpu: match key.morph {
-                        Some(_) => wide(&gpu),
-                        None => gpu,
-                    },
+                    gpu,
                     before: None,
                     group,
                     maps,

@@ -128,7 +128,7 @@ ShaderPackage::new(
             "pragma::morph",
             &[],
             &[
-                ("pragma::morph", 0xc6ba_59a3_9ad5_cee5),
+                ("pragma::morph", 0x3543_f109_079e_d632),
             ],
             include_bytes!("compiled/pragma.morph.spv"),
         ),

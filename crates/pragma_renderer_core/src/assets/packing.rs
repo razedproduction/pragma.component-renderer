@@ -78,9 +78,10 @@ impl MeshData {
         self
     }
 
-    /// Whether every level can have the compact layout: they share one.
+    /// Whether every level can have the compact layout: they share one. What shapes are written in is the wide one,
+    /// so that a mesh with some has it from the start.
     pub(super) fn compact(&self) -> bool {
-        self.levels().all(Self::fits_compact)
+        self.morphs.is_empty() && self.levels().all(Self::fits_compact)
     }
 
     fn fits_compact(&self) -> bool {
@@ -175,6 +176,7 @@ impl MeshData {
         let mut ib = storage(indices.saturating_mul(4))?;
         let mut first = 0u32;
         let morphed = !self.morphs.is_empty();
+        let words = self.morph_words();
         let mut starts = storage(if morphed {
             vertices.saturating_add(1)
         } else {
@@ -185,13 +187,13 @@ impl MeshData {
             let (order, order_of_indices) = mesh.order()?;
             mesh.pack_level(compact, first, (&order, order_of_indices), &mut vb, &mut ib)?;
             if morphed {
-                mesh.pack_morphs(&order, &mut starts, &mut entries)?;
+                mesh.pack_morphs(&order, words, &mut starts, &mut entries)?;
             }
             first = first.saturating_add(u32::try_from(mesh.positions.len()).unwrap_or(u32::MAX));
         }
         let mut morphs = Vec::new();
         if morphed {
-            let count = entries.len() / super::morph::ENTRY_WORDS;
+            let count = entries.len().checked_div(words).unwrap_or(0);
             starts.push(u32::try_from(count).unwrap_or(u32::MAX));
             morphs = storage(starts.len().saturating_add(entries.len()).saturating_mul(4))?;
             for word in starts.iter().chain(&entries) {

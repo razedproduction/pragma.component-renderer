@@ -20,7 +20,7 @@ use crate::batch::Batch;
 use crate::data::SceneData;
 
 /// The words of a job before its weights, `HEADER` in `morph.slang`.
-const HEADER: usize = 12;
+const HEADER: usize = 8;
 /// The vertices of a workgroup.
 const GROUP: u32 = 64;
 /// `Step` in `morph.slang`: at the offsets that a uniform can have everywhere.
@@ -197,7 +197,7 @@ impl Morphs {
         true
     }
 
-    /// The mesh as `id` is drawn with it: in the wide layout and with the bounds of its shape, where it has weights
+    /// The mesh as `id` is drawn with it: with the bounds of its shape, where it has weights
     /// and `mesh` has targets, which add `reach`. And what the shape adds to the bounds.
     pub(crate) fn shape(
         &self,
@@ -211,7 +211,7 @@ impl Morphs {
             return None;
         }
         let grown = grown(&morph.weights, reach);
-        let mut mesh = wide(mesh);
+        let mut mesh = *mesh;
         mesh.bounds.0 += grown.0;
         mesh.bounds.1 += grown.1;
         Some((mesh, grown))
@@ -267,7 +267,7 @@ impl Morphs {
             let Some(targets) = mesh.morphs else {
                 continue;
             };
-            let stride = wide(mesh).stride;
+            let stride = mesh.stride;
             let fits = |region: &VertexRegion| {
                 (region.stride, region.vertices) == (stride, targets.vertices)
             };
@@ -447,27 +447,17 @@ impl Morphs {
             }
             let weights = targets_of(&self.states, job);
             let mesh = &job.mesh;
-            let (low, high) = mesh.bounds;
-            let extent = high - low;
             let words = |stride: u64| u32::try_from(stride / 4).unwrap_or(u32::MAX);
-            let skinned = mesh.required_joints != 0;
+            let first = mesh.base_vertex.unsigned_abs();
             self.words.extend_from_slice(&[
-                u32::from(mesh.compact) | u32::from(skinned) << 1,
+                words(mesh.stride),
                 job.target.vertices,
-                mesh.base_vertex
-                    .unsigned_abs()
-                    .saturating_mul(words(mesh.stride)),
-                job.target
-                    .first_vertex
-                    .saturating_mul(words(job.target.stride)),
+                first.saturating_mul(words(mesh.stride)),
+                job.target.first_vertex.saturating_mul(words(mesh.stride)),
                 mesh.morphs.map_or(0, |morphs| morphs.first_word),
                 word(weights.len()),
-                low.x.to_bits(),
-                low.y.to_bits(),
-                low.z.to_bits(),
-                extent.x.to_bits(),
-                extent.y.to_bits(),
-                extent.z.to_bits(),
+                mesh.morphs.map_or(0, |morphs| morphs.entry_words),
+                0,
             ]);
             self.words
                 .extend(weights.iter().map(|weight| weight.to_bits()));
@@ -625,18 +615,6 @@ fn targets_of<'a>(states: &'a IdTable<MeshInstanceId, Morph>, job: &Job) -> &'a 
 fn lost(error: &RenderError) -> bool {
     use pragma_renderer_core::pragma_rhi::RhiError;
     matches!(error, RenderError::Rhi(RhiError::DeviceLost))
-}
-
-/// The layout that shapes are written in, whatever that of the mesh is.
-pub(crate) const fn wide(mesh: &GpuMesh) -> GpuMesh {
-    let mut out = *mesh;
-    out.compact = false;
-    out.stride = if mesh.required_joints != 0 {
-        GpuMesh::WIDE_SKIN_STRIDE
-    } else {
-        GpuMesh::WIDE_STRIDE
-    };
-    out
 }
 
 /// What `weights` add to the bounds of a mesh whose targets add `reach` at the most.
