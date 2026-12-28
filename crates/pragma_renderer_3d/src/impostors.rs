@@ -449,6 +449,7 @@ impl Impostors {
         });
         let bytes = self.entries.iter().map(Entry::bytes);
         let bytes = bytes.fold(0u64, u64::saturating_add);
+        let bytes = self.shrink(bytes);
         let (mut result, mut refusal) = (Ok(()), None);
         if self.settings.enabled && self.settings.triangles_per_frame > 0 {
             // What is begun comes first.
@@ -637,6 +638,19 @@ impl Impostors {
             left = left.saturating_sub(work);
         }
         Ok(())
+    }
+
+    /// After the settings have less memory than before, lets go of what is too much. Returns the bytes that are left.
+    fn shrink(&mut self, mut bytes: u64) -> u64 {
+        while bytes > self.settings.memory {
+            let kept = self.entries.iter_mut().filter(|of| of.pictures.is_some());
+            let Some(entry) = kept.min_by_key(|entry| entry.used) else {
+                break;
+            };
+            bytes = bytes.saturating_sub(entry.bytes());
+            entry.drop_pictures(&mut self.old);
+        }
+        bytes
     }
 
     /// Lets go of what nothing has wanted for the longest time, until there is room for pictures of this size.

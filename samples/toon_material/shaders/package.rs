@@ -11,9 +11,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -29,7 +29,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -46,7 +46,7 @@ ShaderPackage::new(
             "toon::solid",
             &[],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -63,7 +63,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("FADE", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -80,7 +80,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("INPUTS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -97,7 +97,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("FADE", ShaderPackage::flag(true)), ("INPUTS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -114,7 +114,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("FADE", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -131,7 +131,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("INPUTS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -148,7 +148,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("FADE", ShaderPackage::flag(true)), ("INPUTS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -165,9 +165,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("FADE", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -183,9 +183,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("INPUTS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -201,9 +201,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("FADE", ShaderPackage::flag(true)), ("INPUTS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -219,7 +219,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -236,7 +236,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("FADE", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -253,7 +253,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("INPUTS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -270,7 +270,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("FADE", ShaderPackage::flag(true)), ("INPUTS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -287,7 +287,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -304,7 +304,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("FADE", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -321,7 +321,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("INPUTS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -338,7 +338,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("FADE", ShaderPackage::flag(true)), ("INPUTS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -355,9 +355,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -373,9 +373,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("FADE", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -391,9 +391,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("INPUTS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -409,9 +409,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("FADE", ShaderPackage::flag(true)), ("INPUTS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -427,7 +427,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("ALPHA", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -444,7 +444,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("ALPHA", ShaderPackage::flag(true)), ("INPUTS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -461,7 +461,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("ALPHA", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -478,7 +478,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("ALPHA", ShaderPackage::flag(true)), ("INPUTS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -495,7 +495,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("ALPHA", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -512,7 +512,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("ALPHA", ShaderPackage::flag(true)), ("INPUTS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -529,7 +529,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("ALPHA", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -546,7 +546,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("ALPHA", ShaderPackage::flag(true)), ("INPUTS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -563,9 +563,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("ALPHA", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -581,9 +581,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("ALPHA", ShaderPackage::flag(true)), ("INPUTS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -599,9 +599,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("ALPHA", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -617,9 +617,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("ALPHA", ShaderPackage::flag(true)), ("INPUTS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -635,7 +635,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("SHADOWS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -653,7 +653,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("SHADOWS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -671,7 +671,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("FADE", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -689,7 +689,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("FADE", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -707,7 +707,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("ALPHA", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -725,7 +725,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("ALPHA", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -743,7 +743,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("SHADOWS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -761,7 +761,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("SHADOWS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -779,7 +779,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("FADE", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -797,7 +797,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("FADE", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -815,7 +815,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("ALPHA", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -833,7 +833,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("ALPHA", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -851,9 +851,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("SHADOWS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -870,9 +870,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("SHADOWS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -889,9 +889,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("FADE", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -908,9 +908,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("FADE", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -927,9 +927,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("ALPHA", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -946,9 +946,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("ALPHA", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -965,7 +965,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -984,7 +984,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -1003,7 +1003,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("FADE", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -1022,7 +1022,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("FADE", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -1041,7 +1041,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("ALPHA", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -1060,7 +1060,7 @@ ShaderPackage::new(
             "toon::solid",
             &[("ALPHA", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -1079,7 +1079,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -1098,7 +1098,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -1117,7 +1117,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("FADE", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -1136,7 +1136,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("FADE", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -1155,7 +1155,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("ALPHA", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -1174,7 +1174,7 @@ ShaderPackage::new(
             "toon::sheet",
             &[("ALPHA", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
@@ -1193,9 +1193,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -1213,9 +1213,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -1233,9 +1233,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("FADE", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -1253,9 +1253,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("FADE", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -1273,9 +1273,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("ALPHA", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
@@ -1293,9 +1293,9 @@ ShaderPackage::new(
             "toon::cloth",
             &[("ALPHA", ShaderPackage::flag(true)), ("SHADOWS", ShaderPackage::flag(true)), ("SURROUNDINGS", ShaderPackage::flag(true)), ("TIER_LOW", ShaderPackage::flag(true))],
             &[
-                ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
+                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
                 ("pragma::lights", 0xa989_2284_851f_bea1),
-                ("pragma::maps", 0xacea_ab04_b367_9715),
+                ("pragma::maps", 0xd60c_f28c_ce7b_11b7),
                 ("pragma::material", 0x2a8a_c4ba_04a8_c6b8),
                 ("pragma::material_entries", 0x0b7d_9fc2_4278_8cfe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),

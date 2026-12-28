@@ -15,7 +15,7 @@
   "modules": [
     {
       "name": "pragma::draw3d",
-      "sha256": "f29355c37201f6388fd8f1a6062f4c8a6d80d45ddc55cb0c951efd9f77b66529"
+      "sha256": "3bd31527f4b6bdb60754fe4e5aa5073ff7877b1e748f93fd7ec533c321f829d8"
     },
     {
       "name": "pragma::lights",
@@ -23,7 +23,7 @@
     },
     {
       "name": "pragma::maps",
-      "sha256": "69e03646a40ba54d01fd3832ed92b3e27785bf6ca7a5945744c11fbd6896e1e9"
+      "sha256": "5ff87ab4683c7291804e79447af4b1f15f965ebf4e40f67fceb0af2ea1a3607a"
     },
     {
       "name": "pragma::material",
@@ -98,7 +98,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.leaf.spv",
-      "sha256": "5064f312ec25bb235ef0783e568f9c8d2a33630947ae764cb3bebc3da40d666f"
+      "sha256": "7ae7b8d963f3c0d3e71e0719a87edbf4f24254ca4669bf8b7ff130c54d65a56f"
     },
     {
       "root": "soft::solid",
@@ -127,7 +127,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.solid.spv",
-      "sha256": "860227ff8113f3271dcb0bf73da5da7f745ab1fc4f46c585b5ec99419b5868ce"
+      "sha256": "0113c56c4c171218bc78f92d5cabc0f15b6d156fdc8ae724be741f1ecc1ef283"
     },
     {
       "root": "soft::thickness",
@@ -155,7 +155,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.thickness.spv",
-      "sha256": "a353b7098d14aa6659bab1a0a67b75f31fec4ffaa7c98bcd606a99940cf3030d"
+      "sha256": "60b9bc985371248c948e1231061edfaa82bc8f4234207d1da0a2cd582ab1ee4e"
     },
     {
       "root": "soft::solid",
@@ -186,7 +186,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.solid-FADE_1.spv",
-      "sha256": "b4cb9d4c3d6020e8d799c3720917eae61ca5622bced29aec820a6ae828a8fe36"
+      "sha256": "1a4b754fbefa21a53c87058a1c3ed180ef2ca5a2189f43a111df65ff67f08dd6"
     },
     {
       "root": "soft::solid",
@@ -217,7 +217,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.solid-INPUTS_1.spv",
-      "sha256": "5949119b0f659a3faabc949b114a41b5fae4062ace7c6aac83d6e7a601ad8587"
+      "sha256": "ad65ea2d05d796daacdcc9079022332474fed5d2c31167786b4c07bdefb135e1"
     },
     {
       "root": "soft::solid",
@@ -249,7 +249,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.solid-FADE_1-INPUTS_1.spv",
-      "sha256": "05c9a9ecef482393619967539c4c3002e2db4aa09aec13ae0ecb65e37d2704ad"
+      "sha256": "d05ad2a3bf0db1f802125c91418b19a9d4413141483415749244bd3da661f27a"
     },
     {
       "root": "soft::leaf",
@@ -280,7 +280,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.leaf-FADE_1.spv",
-      "sha256": "74b207b92c910b9c572d668fde87259b63255ecc529e89f4fcd960b4c8432c81"
+      "sha256": "5bf3eee4d062bb6da197ac55e49c588113ac5c00bcfb3a86bfb7c13ead64aec8"
     },
     {
       "root": "soft::leaf",
@@ -311,7 +311,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.leaf-INPUTS_1.spv",
-      "sha256": "a35b16ebbb6414c04774cdde86d0c4a07cd626eaf95392d2c94581dbccf0d204"
+      "sha256": "7612286e448dc9a6a89f5d03c4749f065442e8b8ae8df89bf920d76152ba7ab5"
     },
     {
       "root": "soft::leaf",
@@ -343,7 +343,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.leaf-FADE_1-INPUTS_1.spv",
-      "sha256": "04118708ff9626303203a62e359996b441f307beb5f57061c0494cefb137d489"
+      "sha256": "4e076baaaae9cb8c647f514a475404ab3b65ce64bdd643f27bc6d07f54d7c6ff"
     },
     {
       "root": "soft::thickness",
@@ -373,7 +373,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.thickness-FADE_1.spv",
-      "sha256": "5e3ed0f4fafba3856c52b4bc3d0a8fc2bcac0c1aaa379df298c91b97438541cd"
+      "sha256": "494ca9c9feb7c6713e9574c7655e333d3fcfbca68157751f41caca5df37b0e03"
     },
     {
       "root": "soft::thickness",
@@ -403,7 +403,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.thickness-INPUTS_1.spv",
-      "sha256": "a353b7098d14aa6659bab1a0a67b75f31fec4ffaa7c98bcd606a99940cf3030d"
+      "sha256": "60b9bc985371248c948e1231061edfaa82bc8f4234207d1da0a2cd582ab1ee4e"
     },
     {
       "root": "soft::thickness",
@@ -434,7 +434,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/soft.thickness-FADE_1-INPUTS_1.spv",
-      "sha256": "5e3ed0f4fafba3856c52b4bc3d0a8fc2bcac0c1aaa379df298c91b97438541cd"
+      "sha256": "494ca9c9feb7c6713e9574c7655e333d3fcfbca68157751f41caca5df37b0e03"
     }
   ]
 }
