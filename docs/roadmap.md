@@ -4958,6 +4958,30 @@ alone; the rest passes and filters. Each is there so that another does not pay f
 6. *The number of shaders.* Proposal: decide with the presets in M5g; to fold `PATTERNS` into all lit shaders would save 6 modules and 1.1 MB and change the shaders of old scenes.
 7. Open from M5d2: stars, Milky Way, bluish moonlight, a map of the Moon.
 
+#### Results on the GTX 650 — 2026-12-28
+
+Reported by the coordinator, who accepted this part. Measured at `dc0834a`, then again after two changes that the first run led to: `8893b46` and `d0a6fc1`.
+
+- *Found:* the test `layers_need_the_high_tier` failed each time without the validation layer. It drew eight frames and took for granted that the pipelines were there; this card draws eight faster than its driver makes one. It waits for the tier now.
+- *Found:* probes cost 8.2 ms. Two shaders for a trial, one without the harmonics and one without the cube map, showed that nearly all of it was the seven rows of harmonics, read from a storage buffer. They are in a uniform buffer now (#199), and all 451 pictures are the same bytes.
+- 662 tests and 24 of the samples passed, 0 failed, 7 ignored. The window twice: all steps, 11 devices lost on purpose, 10 pictures. Synchronization validation says nothing for the window, `rooms*`, `fine_*` and the tests `probes`, `surroundings` and `temporal`. No device was lost that was not to be.
+- Against M5d2 all pictures, those of the UI and of views are equal, with all picks; only `steady_fxaa` is gone. `still`, `lamps`, `relief`, `court` and `sprites10k` cost the same.
+- `rooms`, medians in ms at 1920 by 1080, the same in three runs within 0.05:
+
+| GPU | first | now | over | goal |
+|---|---|---|---|---|
+| nothing | 12.12 | 12.12 | | |
+| pattern | 12.88 | 12.88 | 0.76 over nothing | 0.5, **missed** |
+| probes | 20.32 | 17.39 | 5.27 over nothing | 4, **missed** |
+| a probe caught without a pause | 21.68 | 18.66 | 1.27 over probes | 3, **met** |
+| `High` with probes | 22.51 | 18.42 | 1.03 over `Medium` | 1.5, **met** |
+| `High`, two things with layers | 24.69 | 20.47 | 2.04 over `High` | 1, **missed** |
+
+- CPU `render()` in `rooms` 0.35 with nothing, 0.49 with probes, 0.57 while one is caught without a pause (0.95 of the frames under 2.3), 0.55 with layers. Memory on the device 105.6, 122.1 and 118.3 MiB.
+- `moonlight`: a night that stands still 4.00, one that moves 4.00 in the median and 4.65 in the frames that make its tables (0.95 of the frames under 4.65); M5d2 3.96 and 4.60 in each frame. **Goal of 0.5 met** in the median, not in those frames.
+- Start with 3D: first picture 228 to 235 ms, 225 to 228 before.
+- Not checked: the window by hand.
+
 #### M5e acceptance on the GTX 650: commands
 
 PowerShell, from the root of a clean clone. The commands were not run on Windows. The base is the code of M5d2.

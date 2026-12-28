@@ -124,7 +124,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 - **Finer materials and places, for those who do not use them yet.** To move:
   - New fields: `MaterialDesc::layers`, `SpotLight::pattern`. End literals with `..Default::default()`.
   - Modules of the 3D path have changed: build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are. `SCENE_DATA_VERSION` stays 4.
-  - Who makes the device for the renderer itself and wants reflection probes: ask for `CUBE_ARRAY_TEXTURES`, 16 sampled textures, 6 uniform and 8 storage buffers for a stage and 18 bindings in a group.
+  - Who makes the device for the renderer itself and wants reflection probes: ask for `CUBE_ARRAY_TEXTURES`, 16 sampled textures, 7 uniform and 7 storage buffers for a stage and 18 bindings in a group.
   - `pragma.engine`: components for `ReflectionProbe` and for the pattern of a spot light; a probe for each room, `outside: 0.0` where there are no windows, `capture_probe` when a door opens or a lamp is switched.
   - `pragma.component-assets`: `KHR_materials_clearcoat`, `KHR_materials_anisotropy` and `KHR_materials_sheen` become `MaterialDesc::layers`, without their textures.
 - **Automatic exposure, local exposure and bloom take less time, and a program that uses none of them starts sooner** (decision #183). Pictures with them differ by at most one step of 8 bits.
