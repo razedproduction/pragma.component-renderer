@@ -5272,13 +5272,278 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ### M5g — Shadows in 2D and presets
 
-- [ ] 2D shadows (DECISIONS #25, room for them: #168): occluders from polygons or sprite alpha, a jump-flood distance
+- [x] 2D shadows (DECISIONS #25, #206): occluders from polygons or sprite alpha, a jump-flood distance
       field rebuilt on change, soft shadows by ray marching, a budget of shadowed 2D lights
-- [ ] Quality presets `Low` … `Ultra` and `apply_settings` without a stall (DECISIONS #34). They start from the four steps of `examples/window` (`crates/pragma_renderer/examples/support/quality.rs`, #191); from then on the
-      window, `frame_budget` and `pass_images` use the presets of the library, and that file goes
-      On the GTX 650 `medium` takes twice as long as `low` (M5d): the step should become smaller, or there should be one in between
+- [x] Quality presets `Low` … `Ultra` and `apply_settings` without a stall (DECISIONS #34, #207). The window, `frame_budget` and `pass_images` use the presets of the library, and `examples/support/quality.rs` is gone
+- [ ] On the GTX 650 `medium` takes twice as long as `low` (M5d): the step should become smaller. Built and worked out below; to be checked when it is measured
+- [x] What features draw and compute with is registered at the start, so that a loading screen makes it (DECISIONS #208)
 - [x] `pragma_rhi`: stencil reference and blend constant. Version 2.0.0 has both, in Null and native; the first
       feature that uses them (outlines by stencil, M6) tests them here
+
+#### M5g implementation review — 2026-12-28
+
+Range from `59715ab` on `codex/renderer-m5g-presets`. Decisions #206 to #208. No unsafe code, no new dependency. Not measured on a GPU: all times of the GTX 650 here are goals or are taken from the records of the parts before, and say so.
+
+**What was built.**
+- *Shadows of 2D lights,* off until a light has `shadows`. Sprites, tile maps, texts, shapes and panels with `casts_shadow`, and polygons that are not seen, stop its light. A view has one picture of the distance to the next of them, and a pixel goes through it towards the lamp.
+- *Four levels in the library.* `Renderer::quality_settings(level)` gives a value to change and apply. The table is in [the examples](../examples/README.md). What a level turns on is a proposal; a program that asks for none has the defaults as before.
+- *Settings that wait.* With `Renderer::set_executor` the old picture stays until every pipeline is there that the new settings need for what is in the scene; then all of them come in one frame.
+- *Registered at the start:* everything that computes since M5c, backgrounds, shadow maps, what takes pictures of meshes and writes shapes, and the built-in materials with holes, glass, shadows and surroundings.
+
+**Evidence.**
+- `tests/shadows_2d.rs` (9 tests): shadows of lamps, cones and suns are where a ray from each pixel says; soft ones are near the part of the lamp that is seen from there, counted with rays; coverage at one half, turned, flipped and animated sprites, tiles, holes, polygons; length, spatial frames far from the origin, pixel-perfect and turned cameras; the budget with its order and fade; 32 steps are enough for the scenes of the test; layers; a lost device; one and four workers. `only_what_changed_is_made_again` counts passes: none in a scene that stands still, whose lamp or camera moves within the margin, or in which something moves that stops no light.
+- Without a light that asks no pass, no texture and no byte is there (`nothing_changes_where_nobody_asks`). `tests/alloc.rs`: no allocation in steady frames whose occluders move.
+- `tests/settings.rs` (5 tests), on lavapipe and Null: ten changes one after the other in a scene with rooms, probes, a pattern, holes, glass and layers, four alone in a new one, all four levels up and down, a 2D scene. **In no frame is anything made on its thread** (`pipeline_stalls` is 0 in each), each picture until then is the one of the old settings, and the one after it that of a renderer that had the new ones from the start. The wait was 1 to 16 frames, 11 to 423 ms on lavapipe. The last of several calls counts.
+- `prewarmed_scenes_start_without_a_pause`: a loading screen makes the 482 pipelines (about 1 s on lavapipe with four cores, alone), then rooms with probes, a day outside with shapes, joints, shadows and impostors, and a night begin with 0 stalls in 40 frames each. Before this part the same scenes had up to 9 in their first frame.
+- `tests/quality_steps.rs`: each level against the one below, now with the levels of the library.
+- Against `59715ab` on lavapipe at 960 by 540, 471 of 474 files of `pass_images` are the same byte for byte, with all lines of picks. The three others are meant: `quality_sun_medium` and `quality_lamps_medium` have fewer pixels, `quality_sun_ultra` has the tier `High`. New: `lit_2d_{figures,mixed,pixels}_shadows`. The same with a depth prepass, without one, and with the least limits and one worker, 0 differ.
+- 734 tests passed, 0 failed, 7 ignored, and those of the samples. Of the validated programs in CI none had a message, with `shadows_2d` and `settings` among them.
+- `window --frames 1200`: all steps, 13 devices lost, 12 pictures, through all four levels with the settings that wait.
+
+**How often a pixel reads the picture of distances** (1920 by 1080, counted in the shader; at most 32 for a lamp):
+
+| Scene | Lamps with shadows on a pixel | Reads for each of them | Reads of a pixel, mean | 0.95 of the pixels under |
+|---|---|---|---|---|
+| `walls8shade`, 8 lamps, 200 sprites and walls | 1.05 | 12.1 | 12.7 | 38 |
+| `walls32shade`, 32 lamps, 8 with shadows | 1.1 | 11.5 | 12.9 | 58 |
+| `lit_2d_figures_shadows` | 1.4 | 4.8 | 6.6 | 17 |
+
+A picture of 1024 by 576 is 1.2 MB (`R16Float`); making it takes 13 passes, of which 10 read 9 texels for each of its texels.
+
+**Goals for the GTX 650** at 1920 by 1080, GPU medians, set without a measurement. The first three are over the same scene without shadows.
+
+| | Goal |
+|---|---|
+| `walls8shade` over `walls8`, nothing that stops light moves | 3 ms |
+| `walls8shadewalk` over `walls8walk`, the picture is made in each frame | 5 ms |
+| `walls32shade` over `walls32` | 3.5 ms |
+| `relief`, low / medium / high / ultra | 32 / 48 / 72 / 78 |
+| `court`, low / medium / high / ultra | 31 / 43 / 69 / 92 |
+| `medium` over `low`, both scenes | 1.6 times |
+| old scenes | the same as before |
+
+On lavapipe, which is no guide for a GPU, medians in ms: `walls8` 80 and with shadows 180, or 84 and 273 when the picture is made in each frame; `walls32` 130 and 259 (1920 by 1080). The levels at 960 by 540, before and after:
+
+| | low | medium | high | ultra | `medium` with all pixels | with two thirds and `Temporal` |
+|---|---|---|---|---|---|---|
+| `relief` | 107 / 108 | 194 / 177 | 237 / 230 | 241 / 243 | 197 | 151 |
+| `court` | 776 / 750 | 1100 / 1171 | 1264 / 1205 | 2261 / 2213 | 1075 | 1037 |
+
+`court` does not gain there: most of its time goes into shadow maps of what moves, which do not follow the pixels. On the GTX 650 that part was 7 of 41 ms (M5c). `still`, `lamps`, `relief`, `court` and `sprites10k` with nothing new, and the start of a program, are equal to `59715ab` within the spread of three runs in turns: first picture 361 to 371 ms with 3D and 361 to 419 before.
+
+**The step from low to medium** (question of M5d). Measured there: `relief` 31.70 and 63.00 ms, `court` 30.20 and 56.90. Where it came from, by the records of M5a to M5d for `relief`:
+- *Pixels.* `Low` draws 56 of 100, `Medium` drew all of them. Nearly all of the time is in shading: `relief` without anything takes 20.69 at full size and 16.30 with 45 of 100.
+- *Occlusion.* 9.3 ms in `Low` quality and 11.1 in `Medium`, most of it the prepass and the way back to full size, not the places looked at.
+- *The tier* itself is little: 18.9 and 20.5.
+
+So `Medium` now draws 0.85 of each side, 72 of 100 pixels, and occlusion has 8 places. If the time follows the pixels, which that of shadow maps does not, `relief` takes 46 to 48 ms and `court` about 42: steps of 1.5, 1.5 and 1.0 in place of 2.0, 1.1 and 1.0. **That is worked out and not measured.** What it costs: edges are a little softer than at full size, for `Upscale` finds them again. The alternatives are one option away, and in the commands below:
+
+| `Medium` with | `relief`, estimated | For | Against |
+|---|---|---|---|
+| 0.85, no smoothing (**built**) | 46 to 48 | cheaper in every scene | softer than all pixels |
+| all pixels, as before | 63.00, measured | sharpest | twice `Low` |
+| two thirds and `Temporal` | about 35 | calm edges, cheapest in heavy scenes | 4.5 ms dearer than all pixels in light ones (`still`), so it can be slower than `High` was without |
+
+**The number of shaders.** This part adds 7 modules with 0.37 MB to the 2D crate (24 with 1.13 MB) and none to the 3D crate (128 with 15.72 MB). None was folded together, as that would change pictures. What it would save, for a decision: patterns of lamps in all lit shaders 6 modules and 1.1 MB, with other shaders for old scenes; impostors without probes and patterns 3 modules and 0.4 MB, with other light where they meet the mesh. Modules are only read and checked when something needs them.
+
+**Found on the way.**
+- The crash that M3g could not explain came again once, on `a662a16` in the job of the samples, and this time with a backtrace. Two tests, each with a Vulkan instance of its own, ran side by side: one was in `vkEnumeratePhysicalDevices`, where the loader (1.4.341) was closing a driver without devices, the other in `vkGetDeviceProcAddr`, and died inside the loader. So it is most likely a race in the loader between two instances of a process, and not in this repository. A program with one instance cannot meet it.
+- With the least limits, 3D asked for pipelines with shadows that the device has no bindings for, once they were registered at the start. What does not fit is left out now.
+- Soft shadows had rings where the last step of a way ended before the lamp. It goes to the end now.
+- A change of an animated tile that no cell uses made the picture of distances again.
+
+**`pragma_rhi`, missing and not worked around.**
+
+| Missing | What it would look like | What it is for |
+|---|---|---|
+| A shader module made on another thread | `Device::compile_shader_module(desc, &Executor) -> PendingShaderModule` with `poll_shader_module`, as for pipelines | the 5 to 9 ms on the thread of a frame, at most one module in each, while settings wait (#127). It is the only work left there |
+| One instance at a time in the loader | a lock of the process in `pragma_rhi_vk` around making and dropping instances, looking for adapters and loading the functions of a device | the crash above, in tests and in programs with two renderers that start together |
+| The memory of the device | `Adapter::memory()` and the budget of `VK_EXT_memory_budget` | to refuse `Ultra` before it is tried |
+
+**Gaps.**
+- *2D shadows:* a thing does not darken itself, and nothing that overlaps it in the picture of distances: two sprites that touch are one. What stops light stops every lamp, whatever its light layers. With too few steps a way along a long wall lets light through. Above and below in a stack of layers is not known.
+- *World sprites in 3D light (#166)* still receive no shadows. It is not cheap: the atlas, its sampler and its tables in five shaders of the 2D crate, a variant and a layout more for each. The box of M5a stays open.
+- *Made later than the start:* other modes than the default one, `High`, surfaces with probes and patterns, and materials of a program. `apply_settings` prepares them for what is in the scene; a thing that comes later is drawn without for a moment or waits, as before.
+- *A loading screen that makes all keys has more to do:* 303 pipelines of 3D where there were 96, with lighting inputs 398 where there were 160. In the container that is 2 to 4 s more for a renderer with extensions and some 0.5 s without; NVIDIA's compiler is not measured. A program that does not call `prewarm` starts as fast as before. The tests of the samples prewarm everything for each renderer, and their job went from 11 to 17 minutes and once over its 20. It is two jobs now, side by side; no test was left out.
+- A scene that is changed at the very moment its settings wait makes them wait for the new things too.
+- The memory of old and new shadow maps is there together for some frames when a level changes. `Ultra` can fail for that where it would fit alone; the window then goes back a level.
+- **Not proven:** any time on a GPU; another driver than lavapipe.
+
+#### M5g acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. The commands were not run on Windows. The base is the code of M5f.
+
+```powershell
+git fetch origin codex/renderer-m5f-many codex/renderer-m5g-presets
+$env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+$steps = [ordered]@{ base = "59715ab"; end = "origin/codex/renderer-m5g-presets" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\m5g\bin.$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\m5g\bin.$s
+}
+cargo build --release --locked --manifest-path examples/Cargo.toml
+```
+
+```powershell
+# 1. The four levels, against the goals above, with all lights, a sky, exposure and glow. "base" has the four of before.
+foreach ($scene in "relief", "court") { foreach ($q in "low", "medium", "high", "ultra") { foreach ($s in "base", "end") {
+  & target\m5g\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene --shadows all --around sky --develop exposure,bloom,local --quality $q | Select-String "GPU passes", "GPU memory" | ForEach-Object { "$s $scene $q $($_.Line)" } | Tee-Object -Append target\m5g\levels.txt
+} } }
+# 1b. The other ways to make medium: all pixels, and two thirds smoothed over time. "still" shows what they cost where little is drawn.
+foreach ($scene in "relief", "court", "still") { foreach ($way in @("--scale", "0.85"), @("--scale", "1"), @("--scale", "0.67", "--smooth", "temporal")) {
+  & target\m5g\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene $scene --shadows all --around sky --develop exposure,bloom,local --quality medium @way | Select-String "GPU passes" | ForEach-Object { "$scene $way $($_.Line)" } | Tee-Object -Append target\m5g\medium.txt
+} }
+```
+
+```powershell
+# 2. Shadows in 2D: each "shade" beside the same without.
+foreach ($run in 1, 2, 3) { foreach ($scene in "walls8", "walls8shade", "walls8walk", "walls8shadewalk", "walls32", "walls32shade") {
+  & target\m5g\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene $scene | Select-String "CPU render", "GPU passes", "GPU memory" | ForEach-Object { "$run $scene $($_.Line)" } | Tee-Object -Append target\m5g\walls.txt
+} }
+```
+
+```powershell
+# 3. Pictures against M5f at 1920 by 1080: only quality_sun_medium, quality_lamps_medium and quality_sun_ultra may differ. 0 lines of picks lost. New and to look at in target\m5g\end: lit_2d_*_shadows, and quality_*_medium beside the one of the base.
+foreach ($s in "base", "end") { & target\m5g\bin.$s\pass_images.exe --adapter any --size 1920x1080 --out target/m5g/$s | Out-Null }
+$root = (Resolve-Path "target\m5g\base").Path; $other = (Resolve-Path "target\m5g\end").Path
+$files = @(Get-ChildItem -File $root | Where-Object { $_.Extension -in ".rgba8", ".rgba16f", ".txt" -and $_.Name -ne "picks.txt" })
+$bad = @($files | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $_.FullName.Replace($root, $other)).Hash })
+"$($files.Count) files, $($bad.Count) differ"; $bad.Name
+$new = [System.Collections.Generic.HashSet[string]]::new([string[]](Get-Content "$other\picks.txt"))
+"$(@(Get-Content "$root\picks.txt" | Where-Object { -not $new.Contains($_) }).Count) lines of picks lost"
+```
+
+```powershell
+# 4. In turns with M5f, with nothing new in use: equal within the spread. "start" is the question: more is registered there.
+foreach ($run in 1, 2, 3) { foreach ($scene in "still", "lamps", "relief", "court", "sprites10k", "start") { foreach ($s in "base", "end") {
+  $out = & target\m5g\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene
+  $out | Select-String "CPU render", "GPU passes", "first picture" | ForEach-Object { "$s $run $scene $($_.Line)" } | Tee-Object -Append target\m5g\times.txt
+} } }
+```
+
+```powershell
+# 4b. How long the driver takes for the pipelines that a loading screen makes. There are more now, see the gaps.
+foreach ($s in "base", "end") { & target\m5g\bin.$s\frame_budget.exe --adapter any --scene pipelines | ForEach-Object { "$s $_" } | Tee-Object -Append target\m5g\pipelines.txt }
+```
+
+```powershell
+# 5. The window without a hand: must say "all steps done, 13 device lost, 12 pictures" and 0.
+examples\target\release\window.exe --frames 1200 --size 1920x1080; $LASTEXITCODE
+```
+
+```powershell
+# 6. All tests, then the new ones with the Vulkan SDK's layer: each must end with "no message".
+$env:PRAGMA_RENDERER_GPU = "required"
+cargo test --release --workspace --all-features
+python tools/validated.py -- cargo test --release -p pragma_renderer --all-features --test shadows_2d --test settings --test quality_steps -- --nocapture --test-threads 1
+python tools/validated.py -- examples\target\release\window.exe --frames 200
+python tools/validated.py -- target\m5g\bin.end\pass_images.exe --adapter any --only lit_2d --size 1920x1080 --out target/m5g/validated
+```
+
+```powershell
+# 7. By hand, two minutes: 5 for noon, then Q through the four levels while the camera swings.
+#    To look for: a frame that hangs, a black or half finished picture when a level comes, an edge that is too soft in medium.
+examples\target\release\window.exe --size 1920x1080
+Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
+
+### The end of M5 — 2026-12-28
+
+M5 has no list of exit criteria of its own. What it promised are the boxes of its parts, the goals for the time that were set in M5d2 to M5g, and the acceptance of each part by the coordinator on the GTX 650. **M5a to M5f are accepted there; M5g is not measured yet.**
+
+**The boxes.** "Tests" run on lavapipe and Null in CI; all pictures were compared on the GTX 650 as well.
+
+| Part | Box | State | By what, or what is missing |
+|---|---|---|---|
+| M5a | transparency, holes | proven | `tests/alpha.rs`, 13 pictures |
+| M5a | shadows of all lights | proven | `tests/shadows.rs` against rays |
+| M5a | budget, cache of still things | proven | the same: tiles, fades, equal pictures with and without the cache |
+| M5a | debug view of shadows | proven | pictures `shadows*` |
+| M5a | world sprites receive 3D shadows | **open** | not cheap, see the gaps of M5g |
+| M5b | light of surroundings, harmonics, ground | proven | against the integral |
+| M5b | occlusion, of reflections too | proven | against the integral: up to 0.06 off near a wall |
+| M5b | debug views | proven | pictures `view_*` |
+| M5c | sky, air | proven | against the integral of the atmosphere, pictures `air_*` |
+| M5c | exposure in two layers, local exposure, bloom | proven | their tests, `develop_*`, `eye_*` |
+| M5d | motion, `Temporal`, scaling | proven | `tests/temporal.rs`, `steady_*` |
+| M5d | shadows of glass, screenshots | proven | their tests, `window` |
+| M5d | FXAA | taken out | #201 |
+| M5d2 | stars, places in the sky, Moon, Milky Way, skies of one's own | proven | against an almanac; pictures `night_*` |
+| M5d2 | terms of catalogue and map | **open** | a decision of the owner; until then all is generated and nothing of others is in the repository |
+| M5e | `High`, layers | proven | against the integral |
+| M5e | probes, patterns | proven | `tests/probes.rs`, `rooms*` |
+| M5e | measured lights (IES) | **open**, "later" by its own words | proposal: after M5 |
+| M5f | skinning, groups, morph targets | proven | their tests; goals met |
+| M5f | impostors | **open** | built and proven; 0.63 and 1.07 where 0.6 and 1.05 were the goal: the owner accepts that or not |
+| M5g | 2D shadows, levels, registration | proven, no times | above |
+| M5g | a smaller step from low to medium | **open** | to be measured |
+| M5g | `pragma_rhi`: stencil reference, blend constant | there | used in M6 |
+
+**Goals that were missed** and accepted by the coordinator: a pattern 0.76 ms for 0.5; probes 5.27 for 4; two things with layers 2.04 for 1; impostors as above; the frames of a night that make tables 0.65 for 0.5.
+
+**What M5 costs on the GTX 650.** 1920 by 1080, medians of the GPU in ms, from the records of the parts; each is what comes on top of the scene without anything (`still` 2.03, `lamps` 4.94, `relief` 20.5, `court` 18.2, `rooms` 12.12, `moonlight` 3.38). Off, each costs nothing.
+
+| What | Little on the screen | Lamps | All of the screen is near | Measured in |
+|---|---|---|---|---|
+| Shadows of all lights | | `lamps` 3.7 | `relief` 27.4, `court` 15.9 | M5c |
+| Surroundings from an image | `still` 1.6 | `lamps` 2.1 | `relief` 11.0 | M5b |
+| Occlusion, 8 / 16 / 36 places | `still` 3.3 | `lamps` 5.2 to 8.3 | `relief` 9.3 / 11.1 / 15.0 | M5b |
+| Automatic exposure | `still` 1.9 | `lamps` 1.9 | `relief` 1.9 | M5c |
+| Bloom | `still` 1.1 | `lamps` 1.1 | `relief` 1.1 | M5c |
+| Local exposure | `still` 0.9 | `lamps` 0.9 | `relief` 0.9 | M5c |
+| These three together | `still` 3.3 | `lamps` 3.3 | `relief` 3.3 | M5c |
+| Air between things | `still` 1.1 | `lamps` 0.0 | `relief` 1.6; mirrored sky too 11.1 | M5c |
+| `Temporal` | `still` 5.4 | `lamps` 5.4 | `relief` 5.5, `court` 5.6 | M5d |
+| Four samples | `still` 1.7 | `lamps` 1.7 | `relief` 4.6, `court` 2.2 | M5d |
+| Two thirds of the pixels | `still` 3.1 | `lamps` 1.1 | `relief` **−4.4**, `court` **−4.1** | M5d |
+| Two thirds and `Temporal` | `still` 4.5 | `lamps` 3.0 | `relief` **−4.8**, `court` **−2.1** | M5d |
+| A night | `moonlight` 0.6 | | | M5d2, M5e |
+| Probes / a pattern | | | `rooms` 5.3 / 0.8 | M5e |
+| `High` over `Medium` / two things with layers more | | | `rooms` 1.0 / 2.0 | M5e |
+| 18 / 180 faces that move | `faces` 0.6 / 2.9 | | | M5f |
+| Impostors for meshes, 100,000 / 10,000 things | 12.1 for 19.3 / 6.0 for 5.6 | | | M5f |
+| Groups for single objects, 100,000, CPU | 1.8 for 2.7 | | | M5f |
+| 2D shadows, the new levels | | | not measured | M5g |
+
+The four levels of before M5g with all lights, a sky, exposure, bloom and local exposure: `relief` 31.7 / 63.0 / 72.1 / 74.1 ms with 116 / 158 / 240 / 456 MiB, `court` 30.2 / 56.9 / 68.4 / 88.3 with 99 / 141 / 223 / 439.
+
+**Questions for the owner, all of M5 in one place.** For each the most careful answer is built. Those marked with a star are asked by M5g, the others are open from before.
+
+| | Question | Built now | Proposal |
+|---|---|---|---|
+| 1 | \* Are the four levels right? | the table in the examples | yes, after the times |
+| 2 | \* How does `Medium` get nearer to `Low`? | 0.85 of each side, no smoothing | keep it if it takes at most 1.6 times `Low`; else two thirds with `Temporal` |
+| 3 | \* Is the tier `High` for `Ultra` alone? | yes | yes: 1 to 3 ms for what few see |
+| 4 | Shall lights have shadows, scenes surroundings, by default in 1.0? | no; a level does not turn them on | no: the scene says it; the engine's new projects turn both on |
+| 5 | Automatic exposure by default (#22)? | no | in new projects of the engine, not in the renderer |
+| 6 | `Temporal` from `Medium` up (#49)? | from `High` up | so: 5.4 ms are much for `Medium` |
+| 7 | \* Does a thing in 2D darken itself? | no | no; a flag for each thing when a game asks |
+| 8 | \* Does what stops light in 2D stop all lamps, whatever their layers? | yes | yes; else a picture for each set of layers |
+| 9 | \* Shadows of 3D on world sprites (#166)? | no | when a game has both; then a part of its own |
+| 10 | Are 1.07 of the time at 10,000 impostors, 0.63 at 100,000 accepted? | built, box open | yes: they are for very many things |
+| 11 | \* Fewer shaders (numbers above)? | none folded | no: 1.5 MB of 16.8 are not worth other pictures |
+| 12 | \* The three additions to `pragma_rhi` above? | none | yes; the module on another thread first |
+| 13 | Soft shadows of `High` alone (#170)? | no | no: shadows are already the dearest part |
+| 14 | Which stars, which Milky Way? | generated ones | leave it so; a program brings its files; ask about the terms before anything is sold |
+| 15 | Bluish moonlight? A map of the Moon? | neither | the first as a setting of `Develop`, the second as a texture of the program, both later |
+| 16 | The curve of the exposure (+0.75, −0.25, −0.5, −2.75) and bloom at 5 %? | so | leave both, look again in the first game |
+| 17 | The sun is the light above the air (`Atmosphere::SUN`)? | yes | leave it |
+| 18 | Shadows of glass by default? | no | no; the import of glTF may turn them on |
+| 19 | Sharpen a smaller scene with `Temporal`? | no | no |
+| 20 | Bent normals for occlusion? | no | only if someone misses them |
+| 21 | Light under the highlight in `High` (less diffuse)? | no | no: a tier would change the color of plastic |
+| 22 | Light that goes round between probes? | no | no, as decided for global illumination |
+| 23 | Textures for layers? | no | when a model needs them |
+| 24 | IES profiles? | no | after M5, as a reader that makes a `LightPattern`, then point lights too |
+| 25 | A size for impostors by default? | none, each mesh says it | leave it, 24 pixels are advised |
+| 26 | Crowds of skinned things in groups? | no | a part of its own after M6 |
+| 27 | Groups of sprites? | no | when a program draws over some 10,000 that stand still beside its tile map |
+| 28 | Draw all shadows at once after a cut or a lost device? | no, within the budget | no; behind a loading screen a program can raise the budget |
+| 29 | Find by itself what stands still (`is_static`)? | no, the program says it | leave it |
+| 30 | Blended things before world sprites? | sprites come after | one order for all with the particles of M6 |
+| 31 | \* May a loading screen make 2 to 3 times as many pipelines, so that nothing waits later? | yes, if the program takes all keys | yes, after the times; else keys in groups, so that a program makes only what it uses |
 
 ### Current-pose skinning review (2026-12-18)
 

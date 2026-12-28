@@ -256,6 +256,30 @@ jobs:
             command -v gdb > /dev/null || sudo apt-get install -y --no-install-recommends gdb
             gdb "$(basename "$core" | sed 's/^core\.//' | tr '!' '/')" "$core" -batch -ex "bt 30" -ex "thread apply all bt 10"
           done
+
+  # Beside the tests: both take long, as each renderer makes all of its pipelines first.
+  sample_pictures:
+    name: Pictures of the sample extensions on lavapipe
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: samples
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: samples
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
+      - run: cargo build --locked --release -p gallery --bins --examples
       # Each extension on its own and all together, at 1920 by 1080.
       - run: cargo run --locked --release -p gallery -- --adapter lavapipe --out target/pictures
       # The layer takes long over the pipelines of each renderer: only the pictures that have everything.
@@ -263,7 +287,7 @@ jobs:
         shell: bash
         run: |
           validated() { python ../tools/validated.py --lavapipe --log "target/validation/$1.log" -- target/release/gallery --adapter lavapipe --only "$1"; }
-          # Types that come, change and go while it runs. `cargo test` has built the example.
+          # Types that come, change and go while it runs. The step before has built the example.
           python ../tools/validated.py --lavapipe --log target/validation/soft.log -- target/release/examples/soft --adapter lavapipe --out target/pictures
           validated all & first=$!
           validated all_night
