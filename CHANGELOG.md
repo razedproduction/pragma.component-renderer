@@ -6,6 +6,12 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Many and moving things** (decisions #203 to #205). A program that uses none of it keeps its pictures and picks byte for byte.
+  - `Scene3dCommands::{spawn_group, update_group, set_group_instances, truncate_group, despawn_group}` with an `InstanceGroup` and `GroupInstance`s: one mesh and material at up to hundreds of thousands of places, each with a transform, a color, a number for own shaders and an object id. Ranges are replaced; culling, levels of detail, shadows, picks, motion and spatial frames are as for other objects. `Scene3d::group_counts`, `VisibleInView::group_instances`.
+  - `MeshData::with_impostor(pixels)`: the last level of detail is a picture that the renderer takes itself from many sides, lit and casting shadows as the mesh does. `ImpostorSettings` bounds its memory and the work in a frame; `FrameCounters::impostors` says what is there.
+  - `MeshData::with_morphs` with `MorphTarget`s and `Scene3dCommands::set_morph_weights`: shapes that a mesh takes in part, written by a compute pass, also with joints, and followed by `AntiAliasing::Temporal`.
+  - `F` in the window has a field and faces; `frame_budget --scene groups`, `faces` and `impostors` measure them. [Numbers](docs/roadmap.md#m5f--many-and-moving-things).
+- For extensions: `PrepareContext::register_compute_pipeline` and `require_compute_pipelines`: compute pipelines in the cache of the renderer, prewarmed and made again with it (decision #202). In shaders `object_tint` and `object_variation`; `SCENE_DATA_VERSION` is 5.
 - **Finer materials and places** (decisions #198 to #200). A program that sets none of this keeps its pictures and picks byte for byte.
   - `PbrTier::High`: rough metal keeps the light that goes from bump to bump, and mirrored light is hidden where occlusion and normal maps hide it. In the light of surroundings or of a probe; elsewhere it is `Medium`.
   - `MaterialDesc::layers` with `MaterialLayers`: clear coat, anisotropy and sheen, as in the extensions of glTF 2.0. Shown by `High`; the other tiers draw the material without.
@@ -118,6 +124,12 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- **Many and moving things, for those who do not use them yet.** To move:
+  - Own implementations of `Scene3dCommands` need the new methods. Matches of `AssetError` need the errors of morph targets and groups.
+  - `SCENE_DATA_VERSION` is 5: the last word of an object's slot, which was free, has the look of an instance. Build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are.
+  - A level that `VisibleInView::level` gives may be one more than the mesh has in `GpuMesh::lods`: it is then a picture. That is only so for meshes with `with_impostor`.
+  - `pragma.engine`: a component for `InstanceGroup`, for scattered things and tiles of a level; `with_impostor(50.0)` for what stands far away in numbers; weights of morph targets beside the joint palette.
+  - `pragma.component-assets`: morph targets of glTF 2.0 become `MeshData::with_morphs`, sparse where they are; `EXT_mesh_gpu_instancing` becomes an `InstanceGroup`.
 - **A night in which the sky moves takes less time** (decision #197): what is made of the light of the Sun and the Moon is made anew only when it is seen.
 - `pragma_rhi` is pinned to `4a9f477` of its branch with arrays of cube maps, which is not merged yet (decision #199).
 - Small textures of the graph that are not in use wait for 240 frames and not for 8 before they are freed, at most eight of them.

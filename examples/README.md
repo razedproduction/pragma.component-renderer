@@ -19,6 +19,7 @@ cargo run --release
 | `9` | the world of `6` at night: fires, the Moon and a torch, with normal maps |
 | `0` | sprites in the light of the lamps in the street at night |
 | `R` | two rooms with teapots and Suzannes, through whose door the camera goes; again: with a picture in front of a lamp, then with a reflection probe in each room, then with the tier `High`, lacquer and velvet |
+| `F` | a field of 10,000 teapots and Suzannes in instance groups, a tenth of them hopping, the far ones as impostors; again: some that change their shape by weights and joints |
 | `P` | pixel art: whole pixels with bars, whole pixels cut, smooth with a camera that turns |
 | `T` | tone curve: AgX, ACES, Reinhard, none |
 | `+` `-`, up and down | exposure, half a stop |

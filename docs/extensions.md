@@ -440,6 +440,7 @@ shader, go through the functions, not through the bytes:
 |---|---|---|
 | `object_box(instance)` | `pragma.draw3d` | the box of an object, camera-relative |
 | `object_id`, `object_material` | `pragma.draw3d` | what it is |
+| `object_tint`, `object_variation` | `pragma.draw3d` | the color and the number that an instance of a group has of its own; white and 0 for others |
 | `view_light_count()`, `view_light(i)` | `pragma.lights` | the lamps of the view |
 | `lights_at(position, pixel)` | `pragma.lights` | those of a cluster |
 

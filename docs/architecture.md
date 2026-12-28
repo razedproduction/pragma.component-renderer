@@ -284,16 +284,18 @@ Culling, lists, fades, picks, debug views and recovery stay with `Scene3d` and w
   is tested first; a mesh with levels (`MeshData::with_lods`, made by the caller, #92) gets a level per view
   by projected size, with hysteresis (#93). Each level in use is one draw of the batch (#94). For a quarter
   of a second both levels are drawn, each pixel by exactly one of them, with shader variants for those
-  objects only (#95). Shadow views will pick their own levels. Beyond the
-  last level an object may become an **impostor** (DECISIONS #48, M5): an octahedral grid of views
-  (albedo and opacity, normal, depth, roughness/metallic) captured at run time from the last LOD,
-  amortized under a budget, drawn as one lit quad.
+  objects only (#95). Shadow views pick their own levels. The last
+  level may be an **impostor** (`MeshData::with_impostor`, DECISIONS #48, #205): pictures of the coarsest mesh from an
+  octahedral grid of 8 by 8 directions with height, color, normal and what else the material says, taken at run time
+  under a budget (`ImpostorSettings`) and drawn as one lit quad. It is a level like the others in all lists, so shadows,
+  picks, motion and the cross-fade are theirs.
 - **Small objects** (DECISIONS #46): an object whose projected bounding sphere is below
   `min_screen_size` pixels is culled, with hysteresis and a per-object `always_draw` opt-out
   (DECISIONS #80).
-- **Instance groups** (DECISIONS #33, M5): one mesh and material with a buffer of transforms
-  (foliage, rocks, props), split into spatial cells; visibility culls cells, then the instances
-  of visible cells, with LOD per instance.
+- **Instance groups** (DECISIONS #33, #203): one mesh and material at many places
+  (foliage, rocks, props). An instance has a slot among the resident objects as every object has. A group sorts its own
+  into tiles, cells halved until some 1,024 are in one; views cull tiles, then the instances
+  of visible tiles in parallel, with LOD per instance.
 - **Culling** (DECISIONS #78): coarse to fine. Render layers (a mask per object and per view) come
   first, then spatial frames, then their cells of 1024 m, then the objects in the cells that a
   plane cuts. A cell inside all planes needs no object tests. Each cell has two groups, one for
@@ -460,9 +462,9 @@ them, one in a frame, and until then the object is drawn as in `Medium`.
 
 Image-based lighting from an image of the program or from the sky (§6.6a), later from the dynamic sky (§6.7); skinned meshes (joint
 matrices from the engine, skinning in the vertex shader; the previous frame's joints are kept
-for motion vectors, M5); morph targets (sparse deltas, weights
-per instance, applied before skinning in a compute pass into the mesh pool's scratch region, M5,
-DECISIONS #41); debug lines, boxes and spheres as an
+for motion vectors); morph targets (sparse deltas, weights
+per instance, applied before skinning in a compute pass into pages of vertices that instances have for themselves,
+DECISIONS #41, #204); debug lines, boxes and spheres as an
 immediate per-frame list (M3).
 
 #### Current-pose skinning
@@ -492,7 +494,15 @@ The vertex shader blends four affine maps. It transforms the normal by the
 inverse transpose of the blended linear part before applying the instance
 normal matrix. For an absolute determinant at or below 1e-12 it keeps the
 bind normal. Wireframe pulls the same positions and influences by corner.
-History for motion vectors and morph targets remain in M5.
+Morph targets write the vertices before; joints then work on those.
+
+#### Morph targets (DECISIONS #204)
+
+`MeshData::with_morphs` keeps for each vertex the targets that move it, in one storage buffer (`GpuMorphs`). An instance
+with weights that a view or a shadow has in a frame gets a region of vertices in the wide layout and a batch of its own,
+which draws from there. The pass `morphs` stands before all others and writes only instances whose weights changed. While
+a view is smoothed over time the vertices of the frame before are kept as well, and the motion pass reads them. The box of
+the instance grows by the reach of its weights. Without weights nothing of this exists and nothing is written.
 
 ### 6.6a Light of the surroundings (M5b, DECISIONS #172, #173)
 
@@ -874,7 +884,7 @@ Physical units only help if their values are at hand:
   WebGPU's default limit.
 - **Binding budget** (DECISIONS #17): at `Low` and `Medium` the base fits WebGPU's default limits
   (16 sampled textures and 8 storage buffers per stage). Lights, decals and probes share one
-  clustered-items buffer; decals one texture array, impostors another; the global environment is
+  clustered-items buffer; decals one texture array, impostors a texture for each mesh with its material (#205); the global environment is
   a cube of its own beside the array of the probes (#199; at most 32 of them). Settings that need more
   (the `High` tier's material extensions, many probes) make the renderer request raised limits from
   the adapter; without them the setting degrades with a warning, the renderer still starts.

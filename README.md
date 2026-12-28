@@ -103,6 +103,18 @@ Attach four joint slots and weights per vertex with `MeshData::with_skin`. Send
 The [draw layout](docs/architecture.md#current-pose-skinning) covers spaces,
 limits and recovery. The sibling engine exercises this path in `tests/choreia`.
 
+### Shapes by weights
+
+`MeshData::with_morphs` gives a mesh shapes that it can take in part: faces, muscles, dents.
+`Scene3dCommands::set_morph_weights` sets the weights of an instance, together with a joint palette or without.
+
+### Many of one kind
+
+For grass, stones and props use an `InstanceGroup` in place of as many mesh instances:
+`Scene3dCommands::spawn_group`, then `set_group_instances` with all `GroupInstance`s or a range of them, each with a color
+if it wants one. Give the mesh levels with `MeshData::with_lods`, and for what is far away pictures that the renderer takes
+itself, with `with_impostor(pixels)`; `ImpostorSettings` says how much memory and work they may take.
+
 ### Writing shaders
 
 Shaders are [Slang](https://shader-slang.org) modules, and the crates ship the compiled SPIR-V:

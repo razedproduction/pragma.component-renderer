@@ -113,7 +113,7 @@ more fields.
 | `pragma.maps` | 3d | `type_texture_0`, `type_texture_1`; for roots with `MATERIAL_MAPS` as 1 |
 | `pragma.materials` | 3d | `load_material`, `material_alpha`, `alpha_cutoff`, `pattern_shadow`, `MaterialParameters`, `material_parameters` |
 | `pragma.vertices` | 3d | `pull_position` |
-| `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `ObjectBox`, `object_box`, `MeshLayout`, `mesh_layout`, `table_row`, `object_detail`, `faded_out`, `pattern`, `detail_level`, `skin_matrix_at` |
+| `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_tint`, `object_variation`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `ObjectBox`, `object_box`, `MeshLayout`, `mesh_layout`, `table_row`, `object_detail`, `faded_out`, `pattern`, `detail_level`, `skin_matrix_at` |
 
 **Definitions** that these modules know: `INPUTS` for lighting inputs, `SHADOWS` for views with shadows (and lighting inputs), `SURROUNDINGS`, always with `SHADOWS`, for scenes with `Environment::surroundings`, and `TIER_LOW` for the cheaper light of `PbrTier::Low`. With `SURROUNDINGS` there are three more: `TIER_HIGH` for `PbrTier::High`, `PATTERNS` for patterns of spot lights (it is in `TIER_HIGH` and in `PROBES`),
 and `PROBES` for reflection probes, which have an array of cube maps: a device without `DeviceFeatures::CUBE_ARRAY_TEXTURES` refuses such a shader. `surface_color`, `shade_surface`, `far_light`, `ambient_radiance` and `lights_at` do what each of them asks. What they give keeps
