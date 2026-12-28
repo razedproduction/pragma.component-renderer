@@ -610,6 +610,10 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
         G::MULTISAMPLED
     }
 
+    fn in_captures(&self) -> bool {
+        true
+    }
+
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
         self.scene = None;
         // What imports the modules of the scene needs them.

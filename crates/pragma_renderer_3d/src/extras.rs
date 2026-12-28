@@ -80,10 +80,12 @@ pub(crate) enum Fine {
     High,
     /// The same with the layers of a material: only of the built-in one with maps.
     Layers,
+    /// [`PbrTier::Medium`](crate::PbrTier::Medium) with reflection probes and patterns of lights.
+    Rich,
 }
 
 impl Fine {
-    const ALL: [Self; 2] = [Self::High, Self::Layers];
+    const ALL: [Self; 3] = [Self::High, Self::Layers, Self::Rich];
 }
 
 /// How [`Extra::Fine`] draws.
@@ -142,7 +144,7 @@ impl MaterialValue {
 }
 
 impl Extra {
-    pub(crate) const COUNT: usize = 45;
+    pub(crate) const COUNT: usize = 52;
 
     pub(crate) const fn at(self) -> usize {
         match self {
@@ -396,19 +398,6 @@ impl ExtraPipelines {
         let row = self.row(source(kind, maps), mode, layout)?;
         Some((row.pipelines.get(extra.at()).copied().flatten()?, row.maps))
     }
-
-    /// The one with the light of the surroundings for a batch: the finer one, if it wants that and it is there.
-    pub(crate) fn surrounded(
-        &self,
-        look: (u32, bool),
-        mode: Mode,
-        layout: (bool, bool),
-        extra: Extra,
-        fine: Option<Fine>,
-    ) -> Option<(RenderPipeline, bool)> {
-        fine.and_then(|fine| self.own(look, mode, layout, extra.with(fine)?))
-            .or_else(|| self.own(look, mode, layout, extra))
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -429,6 +418,8 @@ struct Known {
     soon: u64,
     /// Of those with the surroundings, the ones that shadows fall on.
     shadowed: u64,
+    /// Of the fine ones, those where the scene has no surroundings.
+    bare: u64,
     /// Which built-in materials stand in for the type: without maps, with.
     stand_ins: u8,
 }
@@ -440,6 +431,7 @@ impl Default for Known {
             now: 0,
             soon: 0,
             shadowed: 0,
+            bare: 0,
             stand_ins: 0,
         }
     }
@@ -526,6 +518,21 @@ impl Extras {
         Ok(())
     }
 
+    /// As [`need`](Self::need) for a fine one in a scene without surroundings: what is drawn until it is there
+    /// has none, and is asked for on its own.
+    pub(crate) fn need_bare(
+        &mut self,
+        look: (u32, bool),
+        of: ExtraOf,
+    ) -> Result<(), RenderError> {
+        self.need(look, of, true)?;
+        let at = place(source(look.0, look.1), of.mode, layout_at(of.layout));
+        if let Some(known) = self.known.get_mut(at) {
+            known.bare |= 1u64.wrapping_shl(of.extra.at() as u32);
+        }
+        Ok(())
+    }
+
     /// Finds or makes everything that was asked for since the last call. What the views draw now is
     /// compiled now; of what they wait for, one pipeline in a frame.
     pub(crate) fn settle(
@@ -566,6 +573,7 @@ impl Extras {
                 std::mem::take(&mut known.soon),
             );
             let mut shadowed = std::mem::take(&mut known.shadowed);
+            let bare = std::mem::take(&mut known.bare);
             let of = match source {
                 BUILT_IN => TypeSource::Package(MaterialType::new(&crate::SHADERS, "pragma::lit")),
                 WITH_MAPS => TypeSource::Package(
@@ -651,6 +659,7 @@ impl Extras {
                 };
                 // What is there now is asked for only where the fine one is not: that never holds up a frame.
                 if found.is_none()
+                    && bare & bit == 0
                     && let Some(instead) = extra.without_fine()
                 {
                     let instead = 1u64.wrapping_shl(instead.at() as u32);
@@ -767,15 +776,16 @@ mod tests {
                     let coarse = coarse.unwrap();
                     assert_eq!(coarse.with(fine), Some(extra));
                     assert_eq!(has("LAYERS"), fine == Fine::Layers);
+                    assert_eq!(has("RICH"), fine == Fine::Rich);
                     let of = coarse.variant(mode.medium()).unwrap();
                     let without: Vec<_> = VARIANTS[variant]
                         .iter()
-                        .filter(|(name, _)| !matches!(*name, "TIER_HIGH" | "LAYERS"))
+                        .filter(|(name, _)| !matches!(*name, "TIER_HIGH" | "LAYERS" | "RICH"))
                         .copied()
                         .collect();
                     assert_eq!(without, VARIANTS[of]);
                 }
-                assert_eq!(has("TIER_HIGH"), coarse.is_some());
+                assert_eq!(has("TIER_HIGH") || has("RICH"), coarse.is_some());
                 assert!(instead.is_none_or(|of| of.lighting() == Lighting::Shadows));
                 assert_eq!(has("INPUTS"), extra.lighting() == Lighting::Inputs);
                 // The view of shadows finds the holes in the depth.

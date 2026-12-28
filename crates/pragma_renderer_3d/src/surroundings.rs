@@ -32,7 +32,7 @@ use crate::sky_tables::SkyTable;
 const ROOT: &str = "pragma::environment_maps";
 const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// Texels on an edge of the level that the harmonics are made of.
-const GATHERED: u32 = 16;
+pub(crate) const GATHERED: u32 = 16;
 /// Texels on an edge of the last level of the reflections.
 const LAST: u32 = 4;
 /// The table of what a surface reflects.
@@ -221,6 +221,27 @@ struct Source {
 }
 
 impl Source {
+    /// Nothing around.
+    const fn black(samples: u32) -> Self {
+        let black = LinearRgba::BLACK;
+        Self {
+            params: Params {
+                zenith: black,
+                horizon: black,
+                ground: black,
+                ground_below: false,
+                albedo: black,
+                image: None,
+                air: None,
+                whole: false,
+                side: 0,
+            },
+            seen: Seen::Nothing,
+            revision: 0,
+            samples,
+        }
+    }
+
     /// How much of it is another: a part of the larger one, and for a direction half an angle in radians or so.
     /// `None` if one does not go over into the other.
     fn far(&self, other: &Self) -> Option<f32> {
@@ -256,6 +277,13 @@ impl Source {
     }
 }
 
+/// `Params` of the steps of [`CubeSteps`].
+pub(crate) fn cube_params(level: [u32; 4]) -> [u8; PARAMS_BYTES as usize] {
+    let mut bytes = [0; PARAMS_BYTES as usize];
+    Source::black(0).params.write(&mut bytes, level);
+    bytes
+}
+
 /// Everything that goes when it is not needed any more: groups, then views, then textures and buffers.
 #[derive(Debug, Default)]
 pub(crate) struct Owned {
@@ -266,11 +294,15 @@ pub(crate) struct Owned {
 }
 
 impl Owned {
-    fn take(&mut self, other: Self) {
+    pub(crate) fn take(&mut self, other: Self) {
         self.groups.extend(other.groups);
         self.views.extend(other.views);
         self.textures.extend(other.textures);
         self.buffers.extend(other.buffers);
+    }
+
+    pub(crate) fn keep_buffer(&mut self, buffer: Buffer) {
+        self.buffers.push(buffer);
     }
 
     /// Whether all of it is gone. What a group of the graph still names goes later.
@@ -531,7 +563,22 @@ pub(crate) struct SurroundingsMaps {
 /// What views show behind the scene, by [`Gathering::background`].
 pub(crate) type Shown = [[bool; 2]; 2];
 
+/// The steps that make the levels of a cube map and the harmonics, for who has one of its own.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CubeSteps {
+    pub shrink: (BindGroupLayout, ComputePipeline),
+    pub gather: (BindGroupLayout, ComputePipeline),
+}
+
 impl SurroundingsMaps {
+    /// There while there are maps.
+    pub(crate) fn cube_steps(&self) -> Option<CubeSteps> {
+        self.kit.map(|kit| CubeSteps {
+            shrink: (kit.layouts.shrink, kit.pipelines.shrink),
+            gather: (kit.layouts.gather, kit.pipelines.gather),
+        })
+    }
+
     /// Forgets a lost device.
     pub(crate) fn reset(&mut self) {
         *self = Self::default();
@@ -561,7 +608,10 @@ impl SurroundingsMaps {
             .extend(self.captured.take().map(|captured| captured.owned));
     }
 
-    /// Finds what the views of this frame get, and makes it if it changed.
+    /// Finds what the views of this frame get, and makes it if it changed. With `anyway` a scene without
+    /// surroundings has black ones, which the views need to have the others beside them; whether they are real
+    /// comes with them.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare(
         &mut self,
         cx: &mut PrepareContext<'_>,
@@ -569,8 +619,9 @@ impl SurroundingsMaps {
         environment: &Environment,
         sun: Option<&DirectionalLight>,
         table: Option<SkyTable>,
+        anyway: bool,
         out: &mut Gathering,
-    ) -> Result<Option<SurroundingsBindings>, RenderError> {
+    ) -> Result<Option<(SurroundingsBindings, bool)>, RenderError> {
         let before = out.steps.len();
         self.old.retain_mut(|old| !old.destroy(cx.device()));
         if let Some(before) = self.pending.take()
@@ -580,7 +631,9 @@ impl SurroundingsMaps {
             self.forget();
         }
         let settings = SurroundingsSettings::of(cx.settings());
-        let Some(source) = self.source(cx, environment, sun, table, &settings) else {
+        let real = self.source(cx, environment, sun, table, &settings);
+        let black = || Source::black(settings.samples);
+        let Some(source) = real.or_else(|| anyway.then(black)) else {
             self.retire();
             return Ok(None);
         };
@@ -603,7 +656,7 @@ impl SurroundingsMaps {
             self.refused = None;
         }
         match self.make(cx, (layouts, layout), source, &settings, out) {
-            Ok(bindings) => Ok(Some(bindings)),
+            Ok(bindings) => Ok(Some((bindings, real.is_some()))),
             Err(error) if error.is_device_lost() => Err(error),
             Err(error) => {
                 out.steps.truncate(before);
@@ -1064,7 +1117,7 @@ enum Next {
 }
 
 /// The levels below the first one until `last` texels on an edge.
-fn levels(size: u32, last: u32) -> impl Iterator<Item = (u32, u32)> {
+pub(crate) fn levels(size: u32, last: u32) -> impl Iterator<Item = (u32, u32)> {
     let edges = std::iter::successors(Some(size), move |edge| (*edge > last).then_some(*edge / 2));
     (0u32..).zip(edges)
 }

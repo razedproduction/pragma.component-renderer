@@ -533,7 +533,7 @@ impl RenderFeature for Develop {
                 }
                 auto => auto.is_some(),
             };
-            if view.is_overlay() || !(auto || bloom || local) {
+            if view.is_overlay() || view.is_capture() || !(auto || bloom || local) {
                 continue;
             }
             let view = if auto {

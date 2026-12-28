@@ -224,6 +224,13 @@ pub trait RenderFeature: Send + 'static {
         false
     }
 
+    /// Whether its stages are also called for the [captures](PrepareContext::add_capture) of other features:
+    /// for one that draws things of the scene, which a mirror shows as well. Look at
+    /// [`ViewDesc::is_capture`] in there if something is not for them.
+    fn in_captures(&self) -> bool {
+        false
+    }
+
     /// Whether the feature smooths the edges of views with `mode`, which is
     /// [`Fxaa`](crate::AntiAliasing::Fxaa) or [`Temporal`](crate::AntiAliasing::Temporal). While no feature
     /// does, [`PrepareContext::anti_aliasing`] gives views a lower mode.
@@ -1083,6 +1090,33 @@ impl PrepareContext<'_> {
         Some(index)
     }
 
+    /// Adds a view that the feature draws for itself, with `size` pixels: what a mirror or a probe sees. It is
+    /// on no target, so the one of `view` says nothing, and it has one sample, no object ids and nothing that
+    /// comes after the scene. It is drawn before all other views and after
+    /// [`build_frame`](RenderFeature::build_frame). Only the feature itself builds it, and those that are part
+    /// of the scene ([`RenderFeature::in_captures`]), all stages of the scene and not
+    /// [`build`](RenderFeature::build). In [`BuildStage::AfterScene`](crate::BuildStage::AfterScene) the
+    /// feature takes the picture from [`SceneColor`](crate::SceneColor), or nothing of it is drawn.
+    ///
+    /// `None` without pixels or memory. Add it after the views of cameras, whose numbers then stay.
+    pub fn add_capture(&mut self, view: ViewDesc, size: (u32, u32)) -> Option<ViewIndex> {
+        let index = ViewIndex(u32::try_from(self.views.len()).ok()?);
+        let mut view = view
+            .with_samples(1)
+            .with_object_ids(false)
+            .with_overlay(false)
+            .with_auto_exposure(None)
+            .with_anti_aliasing(crate::AntiAliasing::Off)
+            .with_resolution(crate::RenderResolution::Native);
+        view.owner = Some(self.feature);
+        view.resolve(index, size, None, self.input.frame());
+        if view.extent().0 == 0 || view.extent().1 == 0 || self.views.try_reserve(1).is_err() {
+            return None;
+        }
+        self.views.push(view);
+        Some(index)
+    }
+
     /// The same view in the frame before, for what goes on from there: `None` without an
     /// [identity](ViewDesc::with_identity), when the camera was not there or was cut, and when the view has
     /// another size. Its [origin](ViewDesc::origin) is that in the world of the frame before. The device may still have lost what was drawn then.
@@ -1150,7 +1184,7 @@ impl PrepareContext<'_> {
     /// for one, or a [pick](crate::Renderer::pick) waits. For pipelines that nothing else needs.
     #[must_use]
     pub const fn may_have_object_ids(&self, view: &ViewDesc) -> bool {
-        self.picking || view.object_ids()
+        self.picking && !view.is_capture() || view.object_ids()
     }
 
     /// The frame's views so far.

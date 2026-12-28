@@ -12,11 +12,12 @@ use pragma_renderer_core::pragma_rhi::{
 use pragma_renderer_core::{DrawState, InitContext, RenderError, ViewIndex};
 
 use crate::batch::Batch;
-use crate::extras::{ExtraPipelines, Fine};
+use crate::extras::{Extra, ExtraPipelines, Fine};
 use crate::inputs::{
     ATLAS_BINDING, COMPARE_BINDING, FLAGS_BINDING, FLAGS_SIZE, InputBindings, LIGHT_BINDING,
-    LIGHT_SIZE, MAP_BINDING, MAP_SAMPLER_BINDING, SAMPLER_BINDING, SHADOW_TABLE_BINDING,
-    ShadowBindings, SurroundingsBindings, TABLE_BINDING,
+    LIGHT_SIZE, MAP_BINDING, MAP_SAMPLER_BINDING, SAMPLER_BINDING, PATTERNS_BINDING, PROBE_LIGHT_BINDING,
+    PROBE_LIGHT_STRIDE, PROBE_TABLE_BINDING, PROBE_TABLE_SIZE, PROBES_BINDING, RichBindings,
+    SHADOW_TABLE_BINDING, ShadowBindings, SurroundingsBindings, TABLE_BINDING,
 };
 use crate::material::Cut;
 use crate::motion::LateDraws;
@@ -71,6 +72,10 @@ pub struct SceneLayouts {
     /// [`Surroundings`](crate::Surroundings): for shaders compiled with `SHADOWS` and `SURROUNDINGS`.
     /// `None` where the device has too few bindings for a shader.
     pub scene_with_surroundings: Option<BindGroupLayout>,
+    /// Group 1 with what [`scene_with_surroundings`](Self::scene_with_surroundings) has, the
+    /// [`ReflectionProbe`](crate::ReflectionProbe)s and the patterns of lights: for shaders compiled with `RICH`
+    /// or `TIER_HIGH` as well. `None` where the device has too few bindings for a shader.
+    pub scene_with_probes: Option<BindGroupLayout>,
     /// Group 3: the lists of objects, with a dynamic offset, the objects, and the ring.
     pub objects: BindGroupLayout,
 }
@@ -176,34 +181,64 @@ impl SceneLayouts {
             && limits.max_uniform_buffers_per_shader_stage >= 5
             && limits.max_samplers_per_shader_stage >= 4
             && limits.max_bindings_per_bind_group >= 14;
+        let smooth = TextureSampleType::Float { filterable: true };
+        let map = |view_dimension| BindingType::Texture {
+            sample_type: smooth,
+            view_dimension,
+            multisampled: false,
+        };
+        let surrounded = [
+            uniform,
+            texture(1),
+            texture(2),
+            texture(3),
+            texture(4),
+            sampler,
+            atlas,
+            compare,
+            flags,
+            table,
+            fragment(LIGHT_BINDING, uniform_of(LIGHT_SIZE)),
+            fragment(MAP_BINDING, map(TextureViewDimension::Cube)),
+            sampled(TABLE_BINDING, smooth),
+            fragment(
+                MAP_SAMPLER_BINDING,
+                BindingType::Sampler(SamplerBindingType::Filtering),
+            ),
+        ];
         let scene_with_surroundings = if fits {
-            let smooth = TextureSampleType::Float { filterable: true };
-            let map = BindingType::Texture {
-                sample_type: smooth,
-                view_dimension: TextureViewDimension::Cube,
-                multisampled: false,
-            };
             Some(device.create_bind_group_layout(&BindGroupLayoutDescriptor {
                 label: Some("3d scene with surroundings (group 1)"),
-                entries: &[
-                    uniform,
-                    texture(1),
-                    texture(2),
-                    texture(3),
-                    texture(4),
-                    sampler,
-                    atlas,
-                    compare,
-                    flags,
-                    table,
-                    fragment(LIGHT_BINDING, uniform_of(LIGHT_SIZE)),
-                    fragment(MAP_BINDING, map),
-                    sampled(TABLE_BINDING, smooth),
-                    fragment(
-                        MAP_SAMPLER_BINDING,
-                        BindingType::Sampler(SamplerBindingType::Filtering),
-                    ),
-                ],
+                entries: &surrounded,
+            })?)
+        } else {
+            None
+        };
+        // Two textures and two buffers more: the table of the probes and their harmonics.
+        let fits = fits
+            && limits.max_sampled_textures_per_shader_stage >= 16
+            && limits.max_uniform_buffers_per_shader_stage >= 6
+            && limits.max_storage_buffers_per_shader_stage >= 8
+            && limits.max_bindings_per_bind_group >= 18;
+        let scene_with_probes = if fits {
+            let layers = map(TextureViewDimension::D2Array);
+            let light = BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: NonZeroU64::new(PROBE_LIGHT_STRIDE),
+            };
+            let entries: Vec<_> = surrounded
+                .into_iter()
+                .chain([
+                    fragment(PROBES_BINDING, layers),
+                    fragment(PATTERNS_BINDING, layers),
+                    fragment(PROBE_TABLE_BINDING, uniform_of(PROBE_TABLE_SIZE)),
+                    fragment(PROBE_LIGHT_BINDING, light),
+                ])
+                .collect();
+            Some(device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("3d scene with probes (group 1)"),
+                entries: &entries,
             })?)
         } else {
             None
@@ -214,6 +249,7 @@ impl SceneLayouts {
             scene_with_inputs,
             scene_with_shadows,
             scene_with_surroundings,
+            scene_with_probes,
             objects: layouts.draw,
         })
     }
@@ -251,6 +287,8 @@ pub(crate) struct ViewDraws {
     pub image: bool,
     /// Drawn with [`PbrTier::High`](crate::PbrTier::High).
     pub high: bool,
+    /// Drawn with the probes and the patterns of the scene.
+    pub rich: bool,
 }
 
 /// What is drawn at once.
@@ -270,7 +308,7 @@ impl Draw<'_> {
     /// The finer shader that it wants in `view`.
     pub(crate) const fn fine(&self, view: &ViewDraws) -> Option<Fine> {
         Some(if !view.high {
-            return None;
+            return if view.rich { Some(Fine::Rich) } else { None };
         } else if self.batch.key.textures.layers() {
             Fine::Layers
         } else {
@@ -341,6 +379,8 @@ pub struct SceneData {
     /// Where the views of this frame take the light of the surroundings from, and what makes it.
     pub(crate) surroundings: Option<SurroundingsBindings>,
     pub(crate) gathering: Gathering,
+    /// What the views with probes, patterns of lights or [`PbrTier::High`](crate::PbrTier::High) read.
+    pub(crate) rich: Option<RichBindings>,
     pub(crate) views: Vec<ViewDraws>,
     /// By the index of the batch. They stay until a mesh or a material changes them.
     pub(crate) batches: Vec<Option<Batch>>,
@@ -441,6 +481,27 @@ impl SceneData {
                 fading: run.fading,
                 instances: first..first.saturating_add(run.count),
             })
+        })
+    }
+
+    /// How a draw gets the light of the surroundings: the pipeline of `extra`, or the finer one that it wants if
+    /// that is there, whether it takes the group with maps, and what is bound for it.
+    pub(crate) fn surrounded<T>(
+        &self,
+        draw: &Draw<'_>,
+        (view, mode): (&ViewDraws, Mode),
+        extra: Extra,
+        (usual, rich): (Option<T>, Option<T>),
+    ) -> Option<(RenderPipeline, bool, T)> {
+        let (look, layout) = (draw.look(), draw.layout());
+        let fine = draw.fine(view).and_then(|fine| extra.with(fine));
+        let fine = fine.zip(rich).and_then(|(fine, groups)| {
+            let (pipeline, maps) = self.extras.own(look, mode, layout, fine)?;
+            Some((pipeline, maps, groups))
+        });
+        fine.or_else(|| {
+            let (groups, own) = (usual?, self.extras.own(look, mode, layout, extra)?);
+            Some((own.0, own.1, groups))
         })
     }
 

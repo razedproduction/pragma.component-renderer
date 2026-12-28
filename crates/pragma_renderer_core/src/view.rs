@@ -164,6 +164,8 @@ pub struct ViewDesc {
     jittered: bool,
     /// Not drawn: its cell table did not fit.
     pub(crate) dropped: bool,
+    /// The feature that has it for itself, if it is a [capture](Self::is_capture).
+    pub(crate) owner: Option<&'static str>,
 }
 
 impl ViewDesc {
@@ -204,6 +206,7 @@ impl ViewDesc {
             jitter: Vec2::ZERO,
             jittered: false,
             dropped: false,
+            owner: None,
         }
     }
 
@@ -426,6 +429,13 @@ impl ViewDesc {
     #[must_use]
     pub const fn is_overlay(&self) -> bool {
         self.overlay
+    }
+
+    /// Whether the view is one that a feature draws for itself, on no target
+    /// ([`PrepareContext::add_capture`](crate::PrepareContext::add_capture)).
+    #[must_use]
+    pub const fn is_capture(&self) -> bool {
+        self.owner.is_some()
     }
 
     /// Where the view is among those of its target: the higher, the later it is drawn.

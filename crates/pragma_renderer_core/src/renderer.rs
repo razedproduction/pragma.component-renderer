@@ -2218,7 +2218,7 @@ impl Renderer {
         let textures = self
             .views
             .iter()
-            .any(|view| matches!(view.target(), RenderTarget::Texture(_)));
+            .any(|view| matches!(view.target(), RenderTarget::Texture(_)) && !view.is_capture());
         if acquired.is_empty() && !textures {
             if self.surfaces.is_empty() {
                 report.outcome = FrameOutcome::Skipped(SkipReason::NoSurface);
@@ -2899,7 +2899,8 @@ impl Renderer {
         targets.clear();
         for (id, gpu) in self.assets.render_textures() {
             let target = RenderTarget::Texture(id);
-            if !self.views.iter().any(|view| view.target() == target) {
+            let mut views = self.views.iter().filter(|view| !view.is_capture());
+            if !views.any(|view| view.target() == target) {
                 continue;
             }
             targets
@@ -2955,6 +2956,19 @@ impl Renderer {
         }
         graph.set_feature(None);
         graph.end_frame_passes();
+        for view in self.views.iter().filter(|view| view.is_capture() && !view.dropped) {
+            graph.begin_view(Some(view.index()));
+            let builder = ViewBuilder {
+                features: &self.features,
+                sink: &self.sink,
+                finish: &self.finish,
+                view,
+                ids: false,
+            };
+            if let Err(failure) = builder.capture(&mut graph) {
+                return Ok(Err(failure));
+            }
+        }
         let mut capture = None;
         let mut shown = None;
         let shot = match self.screenshot {
@@ -2993,7 +3007,8 @@ impl Renderer {
             let mut views: Vec<&ViewDesc> = self
                 .views
                 .iter()
-                .filter(|view| view.target() == frame_target.target && !view.dropped)
+                .filter(|view| view.target() == frame_target.target)
+                .filter(|view| !view.dropped && !view.is_capture())
                 .collect();
             views.sort_by_key(|view| view.rank());
             for view in views {
@@ -4071,8 +4086,10 @@ impl ViewBuilder<'_> {
     ) -> Result<(), FeatureFailure> {
         for (index, slot) in self.features.iter().enumerate() {
             let feature = &slot.feature;
+            let other = |owner| owner != slot.name && !feature.in_captures();
             if slot.quarantine.is_some()
                 || multisampled.is_some_and(|which| feature.multisampled() != which)
+                || self.view.owner.is_some_and(other)
             {
                 continue;
             }
@@ -4170,6 +4187,17 @@ impl ViewBuilder<'_> {
             scene.set(graph);
         }
         self.call(graph, None, view, None)
+    }
+
+    /// The scene of a view that a feature draws for itself.
+    fn capture(&self, graph: &mut RenderGraphBuilder) -> Result<(), FeatureFailure> {
+        const NAMES: [&str; 3] = ["capture color", "capture depth", "object ids"];
+        graph.set_part(Part::VIEW);
+        create_targets(graph, NAMES, self.view.extent(), 1, false);
+        for stage in BuildStage::SCENE {
+            self.call(graph, Some(stage), self.view, None)?;
+        }
+        Ok(())
     }
 
     /// The scene with several samples (DECISIONS.md #130, #133).

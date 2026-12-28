@@ -40,6 +40,7 @@ const ON_SHADOWS: Def = ("SHADOWS", ShaderDef::Bool(true));
 const ON_SURROUNDINGS: Def = ("SURROUNDINGS", ShaderDef::Bool(true));
 const ON_HIGH: Def = ("TIER_HIGH", ShaderDef::Bool(true));
 const ON_LAYERS: Def = ("LAYERS", ShaderDef::Bool(true));
+const ON_RICH: Def = ("RICH", ShaderDef::Bool(true));
 const ON_NORMALS: Def = ("NORMALS", ShaderDef::Bool(true));
 const NONE: &Defs = &[];
 /// The variant of a shader for objects between two levels of detail (DECISIONS.md #95).
@@ -330,7 +331,7 @@ pub(crate) fn resolve(
 
 /// The variants of a type's shader, by their definitions. The first eight are the ways that opaque objects
 /// are drawn, with `FADE`, `INPUTS` and `TIER_LOW` as the bits of the place; then those of [`Extra`].
-pub(crate) const VARIANTS: [&Defs; 31] = [
+pub(crate) const VARIANTS: [&Defs; 34] = [
     NONE,
     FADE,
     INPUTS,
@@ -362,6 +363,9 @@ pub(crate) const VARIANTS: [&Defs; 31] = [
     &[ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH, ON_LAYERS],
     &[ON_FADE, ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH, ON_LAYERS],
     &[ON_ALPHA, ON_SHADOWS, ON_SURROUNDINGS, ON_HIGH, ON_LAYERS],
+    &[ON_SHADOWS, ON_SURROUNDINGS, ON_RICH],
+    &[ON_FADE, ON_SHADOWS, ON_SURROUNDINGS, ON_RICH],
+    &[ON_ALPHA, ON_SHADOWS, ON_SURROUNDINGS, ON_RICH],
 ];
 
 /// The place of the same variant without `TIER_LOW`.
@@ -496,6 +500,9 @@ struct Layouts {
     maps_shadows: PipelineLayout,
     surroundings: PipelineLayout,
     maps_surroundings: PipelineLayout,
+    /// With what probes and patterns of lights need: for all of [`Extra::Fine`].
+    rich: PipelineLayout,
+    maps_rich: PipelineLayout,
     wire: PipelineLayout,
 }
 
@@ -989,10 +996,17 @@ impl Pipelines {
                 )?,
                 None => lit,
             };
-            Ok((lit, inputs, shadows, surroundings))
+            let rich = match scene.scene_with_probes {
+                Some(group) => layout(
+                    "3d lit with probes",
+                    &[scene.view, group, material, scene.objects],
+                )?,
+                None => lit,
+            };
+            Ok((lit, inputs, shadows, surroundings, rich))
         };
-        let (plain, plain_inputs, plain_shadows, surroundings) = lit_layouts(materials.plain)?;
-        let (maps, maps_inputs, maps_shadows, maps_surroundings) = lit_layouts(materials.maps)?;
+        let (plain, plain_inputs, plain_shadows, surroundings, rich) = lit_layouts(materials.plain)?;
+        let (maps, maps_inputs, maps_shadows, maps_surroundings, maps_rich) = lit_layouts(materials.maps)?;
         let layouts = Layouts {
             lit: plain,
             inputs: plain_inputs,
@@ -1002,6 +1016,8 @@ impl Pipelines {
             maps_shadows,
             surroundings,
             maps_surroundings,
+            rich,
+            maps_rich,
             wire: layout(
                 "wire",
                 &[scene.view, scene.scene, wire_layout, scene.objects],
@@ -1374,6 +1390,8 @@ impl Pipelines {
             tangents: maps,
         };
         let layout = match (maps, of.extra.lighting()) {
+            (false, _) if matches!(of.extra, Extra::Fine { .. }) => self.layouts.rich,
+            (true, _) if matches!(of.extra, Extra::Fine { .. }) => self.layouts.maps_rich,
             (false, Lighting::Inputs) => self.layouts.inputs,
             (true, Lighting::Inputs) => self.layouts.maps_inputs,
             (false, Lighting::Shadows) => self.layouts.shadows,

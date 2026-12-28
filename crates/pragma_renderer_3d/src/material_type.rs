@@ -136,6 +136,15 @@ pub enum MaterialVariant {
     HighFadeSurroundings,
     /// `ALPHA=true`, `SHADOWS=true`, `SURROUNDINGS=true` and `TIER_HIGH=true`.
     HighAlphaSurroundings,
+    /// `SHADOWS=true`, `SURROUNDINGS=true` and `RICH=true`, for scenes with a
+    /// [`ReflectionProbe`](crate::ReflectionProbe) or a [`LightPattern`](crate::LightPattern). A program without
+    /// this and the next two knows nothing of those; the ones for [`PbrTier::High`](crate::PbrTier::High) have it
+    /// in them.
+    RichSurroundings,
+    /// `FADE=true`, `SHADOWS=true`, `SURROUNDINGS=true` and `RICH=true`.
+    RichFadeSurroundings,
+    /// `ALPHA=true`, `SHADOWS=true`, `SURROUNDINGS=true` and `RICH=true`.
+    RichAlphaSurroundings,
 }
 
 #[derive(Debug, Clone)]
@@ -236,6 +245,9 @@ impl MaterialProgram {
                 MaterialVariant::HighSurroundings => 25,
                 MaterialVariant::HighFadeSurroundings => 26,
                 MaterialVariant::HighAlphaSurroundings => 27,
+                MaterialVariant::RichSurroundings => 31,
+                MaterialVariant::RichFadeSurroundings => 32,
+                MaterialVariant::RichAlphaSurroundings => 33,
             };
             if let Some(code) = code.get_mut(at) {
                 *code = Some(ShaderCode::new(name, words)?);

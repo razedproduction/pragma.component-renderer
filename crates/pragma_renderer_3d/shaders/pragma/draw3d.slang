@@ -332,6 +332,35 @@ public uint light_shadow(uint slot)
     return objects[slot].refs.y;
 }
 
+/// The pattern in front of a spot light.
+public struct LightPattern
+{
+    /// To the right and up in the picture, so long that its edges are at 1 where it is as far ahead.
+    public float3 right;
+    public float3 up;
+    /// Where the light shines, normalized.
+    public float3 ahead;
+    public uint layer;
+};
+
+/// The number of the pattern of a light, plus one; 0 for a light without one.
+public uint light_pattern(uint slot)
+{
+    return objects[slot].refs.z;
+}
+
+/// The pattern of the light in `slot`, whose number is `number`; `Shine::pattern` in `lights.rs` is the Rust side.
+public LightPattern light_pattern(uint slot, uint number, CellPlace cell)
+{
+    float4x4 columns = transpose(objects[slot].model);
+    LightPattern o;
+    o.right = turn_from_cell(cell, columns[0].xyz);
+    o.up = turn_from_cell(cell, columns[1].xyz);
+    o.ahead = turn_from_cell(cell, columns[2].xyz);
+    o.layer = number - 1u;
+    return o;
+}
+
 /// Where a cell is in the view.
 public struct CellPlace
 {

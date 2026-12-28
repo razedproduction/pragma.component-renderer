@@ -24,6 +24,15 @@ import pragma.view;
 #define LAYERS 0
 #endif
 
+// RICH comes with SURROUNDINGS, for scenes with reflection probes (DECISIONS.md #199) or patterns in front of spot
+// lights (#200). `High` has it.
+#ifndef RICH
+#define RICH TIER_HIGH
+#endif
+#if RICH
+import pragma.probes;
+#endif
+
 // Shadows (DECISIONS.md #170): another definition for the whole root.
 #ifndef SHADOWS
 #define SHADOWS 0
@@ -360,6 +369,14 @@ LocalLight lamp_for(inout LocalLights lights, uint i, float3 normal, float least
         + light.axis.w);
     o.illuminance = light.intensity.rgb
         * (window * window * cone * cone / max(square, 1e-4) * view.pre_exposure);
+#if RICH
+    uint pattern = light_pattern(item.x);
+    if (pattern != 0u && window * cone > 0.0)
+    {
+        o.illuminance *= pattern_light(light_pattern(item.x, pattern, lights.cell), lights.position, -o.direction,
+            sqrt(square));
+    }
+#endif
 #if SHADOWS
     uint shadow = light_shadow(item.x);
 #if SURROUNDINGS

@@ -239,6 +239,31 @@ defs = { FADE = true, LAYERS = true, SHADOWS = true, SURROUNDINGS = true, TIER_H
 root = "pragma::lit_maps"
 defs = { ALPHA = true, LAYERS = true, SHADOWS = true, SURROUNDINGS = true, TIER_HIGH = true }
 
+# With reflection probes or patterns of lights (DECISIONS.md #199, #200): the surroundings are in it.
+[[variant]]
+root = "pragma::lit"
+defs = { RICH = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { FADE = true, RICH = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit"
+defs = { ALPHA = true, RICH = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { RICH = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { FADE = true, RICH = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "pragma::lit_maps"
+defs = { ALPHA = true, RICH = true, SHADOWS = true, SURROUNDINGS = true }
+
 # The depth prepass with normals (DECISIONS.md #174).
 [[variant]]
 root = "pragma::depth"

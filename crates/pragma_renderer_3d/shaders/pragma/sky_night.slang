@@ -44,7 +44,7 @@ float4 sky(VertexOut i)
         left = left_by_air(d);
         // As in `sky_air.slang`.
         float size = air.planet.w;
-        if (air.sun.w > 0.5 && to_sun < size + sun_edge)
+        if (air.sun.w > 0.5 && scene.background.w < 1.5 && to_sun < size + sun_edge)
         {
             float over = saturate((d.y - horizon) / sun_edge + 0.5);
             float across = saturate(to_sun / size);
@@ -60,7 +60,8 @@ float4 sky(VertexOut i)
     if (d.y > horizon - edge)
     {
         float over = saturate((d.y - horizon) / edge + 0.5);
-        float radius = night.moon.w;
+        // Nor in what a reflection probe sees: it is a light of its own.
+        float radius = scene.background.w < 1.5 ? night.moon.w : 0.0;
         float inside = radius > 0.0 ? saturate((radius - to_moon) / edge + 0.5) : 0.0;
         float3 space = float3(0.0);
         if (night.dark.w > 0.0 && inside < 1.0)

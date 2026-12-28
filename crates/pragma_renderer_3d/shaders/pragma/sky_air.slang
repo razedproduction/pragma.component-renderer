@@ -32,7 +32,7 @@ float4 sky(VertexOut i)
     float edge = max(fwidth(away), 1e-6);
     float3 light = sky_table.SampleLevel(smooth, sky_place(d, air.sun.xyz, air.ozone.w), 0.0).rgb;
     float size = air.planet.w;
-    if (air.sun.w > 0.5 && away < size + edge)
+    if (air.sun.w > 0.5 && scene.background.w < 1.5 && away < size + edge)
     {
         float height = air.planet.z;
         float over = saturate((d.y - horizon_cosine(air, height)) / edge + 0.5);

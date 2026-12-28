@@ -36,7 +36,7 @@
     {
       "name": "pragma::draw3d",
       "path": "pragma/draw3d.slang",
-      "sha256": "bbcc3b3f97e2454471da9bc25882cb16d45d6a0ed32dc70c18bc45eb017fe56e"
+      "sha256": "5470bcc21584d5a50b83e1f4d510912907ac26acb709d45474945d884879a8b5"
     },
     {
       "name": "pragma::environment_maps",
@@ -55,7 +55,7 @@
     {
       "name": "pragma::lights",
       "path": "pragma/lights.slang",
-      "sha256": "66b1445a61b1b8577d9688c902cafe6d9d2bb7391edc14d286b8ec401ea52293"
+      "sha256": "cece6f4ef58b83ee993d15cb08137e87b3a306a1dd4ecc7d316ff37950955952"
     },
     {
       "name": "pragma::lit",
@@ -127,6 +127,16 @@
       "sha256": "eea340ce780332d2c603b5af1c4213dd9c014679a77b2685a6c30e5a93b879d2"
     },
     {
+      "name": "pragma::probe_maps",
+      "path": "pragma/probe_maps.slang",
+      "sha256": "c545be2dacefdf7c1abe79caf4b74dd25869877c492992ec616a8eb31d1afff1"
+    },
+    {
+      "name": "pragma::probes",
+      "path": "pragma/probes.slang",
+      "sha256": "a3afd451672e5f3f26c8de75134b02ed7e2937920f8aff29b8287f976c49bb63"
+    },
+    {
       "name": "pragma::scene3d",
       "path": "pragma/scene3d.slang",
       "sha256": "c2445cf6213eec7a05c3605fe958c0e7d66597133559e1c21ec003a4d7f43b2a"
@@ -138,7 +148,7 @@
     {
       "name": "pragma::shading",
       "path": "pragma/shading.slang",
-      "sha256": "ed945117efb747b64e5f265fb11d366958c0777b3f2a0e2b040047ea16bf3de7"
+      "sha256": "84647a4e7ec26888760c8269f7319bb508c29cdd6313bfbcccacebee08868dfb"
     },
     {
       "name": "pragma::shadow_tile",
@@ -188,7 +198,7 @@
     {
       "name": "pragma::surroundings",
       "path": "pragma/surroundings.slang",
-      "sha256": "ebe41d763819a36b666a9fdc05493d32adf262fc26da376583f94367256d6404"
+      "sha256": "7dc857a4a64cd97ef048640e540decf7721c0a675a98f305c485a8b80fdeb65f"
     },
     {
       "name": "pragma::vertices",
@@ -431,6 +441,21 @@
       ],
       "file": "compiled/pragma.outline.spv",
       "sha256": "4dc8760b4450e51f3514eb1cee00992195d29696cbe0ad65de72ad7b36b4a56f"
+    },
+    {
+      "root": "pragma::probe_maps",
+      "defs": {},
+      "modules": [
+        "pragma::probe_maps"
+      ],
+      "entry_points": [
+        "compute side",
+        "compute blur",
+        "compute pattern",
+        "compute halve"
+      ],
+      "file": "compiled/pragma.probe_maps.spv",
+      "sha256": "aff91ff35a61e9f3a324625c347a92a91cec9b415c2b562d1bd653b2f16d6ee9"
     },
     {
       "root": "pragma::shadow_tile",
@@ -2129,6 +2154,7 @@
         "pragma::material",
         "pragma::material_entries",
         "pragma::materials",
+        "pragma::probes",
         "pragma::scene3d",
         "pragma::shading",
         "pragma::shadows",
@@ -2146,7 +2172,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "e74706cec7739eb15b0823f472eed559cd6f7244d24ccc4d2f0ff237c7034418"
+      "sha256": "c0794ba55789e9fef830721e101cb2c9365b0f25c28ebf7abab2081dfdc8a844"
     },
     {
       "root": "pragma::lit",
@@ -2163,6 +2189,7 @@
         "pragma::material",
         "pragma::material_entries",
         "pragma::materials",
+        "pragma::probes",
         "pragma::scene3d",
         "pragma::shading",
         "pragma::shadows",
@@ -2180,7 +2207,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-FADE_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "e6d765d86d610bcfa1b8e3582f79897e3badfdda1c41ebfeb76a4a07b2e86027"
+      "sha256": "cb01a041d64694b3e7c70c5399c91ae4208b479da734498ab9713aef1e6fa13f"
     },
     {
       "root": "pragma::lit",
@@ -2197,6 +2224,7 @@
         "pragma::material",
         "pragma::material_entries",
         "pragma::materials",
+        "pragma::probes",
         "pragma::scene3d",
         "pragma::shading",
         "pragma::shadows",
@@ -2216,7 +2244,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit-ALPHA_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "3d5232b9ab48bece71399eda6fab817ffc440ad14e187c40292fccbaf39d1df6"
+      "sha256": "76ce1bf891368c855f3db3e5aef08f9be8bedb0608ae51c66017ff0e127af569"
     },
     {
       "root": "pragma::lit_maps",
@@ -2233,6 +2261,7 @@
         "pragma::material",
         "pragma::material_entries",
         "pragma::materials",
+        "pragma::probes",
         "pragma::scene3d",
         "pragma::shading",
         "pragma::shadows",
@@ -2251,7 +2280,7 @@
         "fragment normals"
       ],
       "file": "compiled/pragma.lit_maps-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "8c229650f5d51fb974495d9fac11990aef0f1563b1f9a872e25ecc8285315547"
+      "sha256": "eb968498217c4987e048b227e17aa7a31ff13c3c1589f00fd1481ce5830e7b52"
     },
     {
       "root": "pragma::lit_maps",
@@ -2269,6 +2298,7 @@
         "pragma::material",
         "pragma::material_entries",
         "pragma::materials",
+        "pragma::probes",
         "pragma::scene3d",
         "pragma::shading",
         "pragma::shadows",
@@ -2286,7 +2316,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "526d19d88ad2cccff6947c915e2056617f86474c9073e7350d5563ac7e5a7e43"
+      "sha256": "12a1a7da07c1a1fec68864a31c5043b8d3875fa8d737ba0cfd49f136ff043f25"
     },
     {
       "root": "pragma::lit_maps",
@@ -2304,6 +2334,7 @@
         "pragma::material",
         "pragma::material_entries",
         "pragma::materials",
+        "pragma::probes",
         "pragma::scene3d",
         "pragma::shading",
         "pragma::shadows",
@@ -2323,7 +2354,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit_maps-ALPHA_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "0279c9ced77e0cc3eebeb1df8d70c03c18906bddc33d5089b541126505479e30"
+      "sha256": "d38da3a5da576b627b71a81b84d58043683a01f47113f42767bf92c0d3808b2f"
     },
     {
       "root": "pragma::lit_maps",
@@ -2341,6 +2372,7 @@
         "pragma::material",
         "pragma::material_entries",
         "pragma::materials",
+        "pragma::probes",
         "pragma::scene3d",
         "pragma::shading",
         "pragma::shadows",
@@ -2359,7 +2391,7 @@
         "fragment normals"
       ],
       "file": "compiled/pragma.lit_maps-LAYERS_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "945e749291a1328ffacda576c108c112483739b027cf929d8a7bc8c405a9ec88"
+      "sha256": "d6f99386306cf952ad3538f7e0563ca99b3825205a5ba4faad3f65d14113df7e"
     },
     {
       "root": "pragma::lit_maps",
@@ -2378,6 +2410,7 @@
         "pragma::material",
         "pragma::material_entries",
         "pragma::materials",
+        "pragma::probes",
         "pragma::scene3d",
         "pragma::shading",
         "pragma::shadows",
@@ -2395,7 +2428,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1-LAYERS_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "153d4ce85cb82c58fd2372e469c55cbfffedfd150534765da3d951d04fc8d89f"
+      "sha256": "4906e5d9a3e529cd3811e4912636878f80d2345ea6d75f20270886d609f7a738"
     },
     {
       "root": "pragma::lit_maps",
@@ -2414,6 +2447,7 @@
         "pragma::material",
         "pragma::material_entries",
         "pragma::materials",
+        "pragma::probes",
         "pragma::scene3d",
         "pragma::shading",
         "pragma::shadows",
@@ -2433,7 +2467,223 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit_maps-ALPHA_1-LAYERS_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "9a346e9799092bd24e2cd0364633c392c52954359551da98d3b819002890c422"
+      "sha256": "b4535f2ab9b631da8a185eb828a91a73b24f8fe8126d4eb51012c54cbe953f96"
+    },
+    {
+      "root": "pragma::lit",
+      "defs": {
+        "RICH": true,
+        "SHADOWS": true,
+        "SURROUNDINGS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::lit",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::probes",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::surroundings",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/pragma.lit-RICH_1-SHADOWS_1-SURROUNDINGS_1.spv",
+      "sha256": "04a549b66d8dd5cb80aab9bbf09d0acf3513a738d9194ebe8d1b47753c2ad2a9"
+    },
+    {
+      "root": "pragma::lit",
+      "defs": {
+        "FADE": true,
+        "RICH": true,
+        "SHADOWS": true,
+        "SURROUNDINGS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::lit",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::probes",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::surroundings",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/pragma.lit-FADE_1-RICH_1-SHADOWS_1-SURROUNDINGS_1.spv",
+      "sha256": "50fe4aee180ba35afa8a966c7a3759704adaaef1659d5ae2eff6d60d37606af4"
+    },
+    {
+      "root": "pragma::lit",
+      "defs": {
+        "ALPHA": true,
+        "RICH": true,
+        "SHADOWS": true,
+        "SURROUNDINGS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::lit",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::probes",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::surroundings",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/pragma.lit-ALPHA_1-RICH_1-SHADOWS_1-SURROUNDINGS_1.spv",
+      "sha256": "e4742dab48e7ffd4941194543e03bc7fee8d727518fc2045fd0e68336334c680"
+    },
+    {
+      "root": "pragma::lit_maps",
+      "defs": {
+        "RICH": true,
+        "SHADOWS": true,
+        "SURROUNDINGS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::lit_maps",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::probes",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::surroundings",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment normals"
+      ],
+      "file": "compiled/pragma.lit_maps-RICH_1-SHADOWS_1-SURROUNDINGS_1.spv",
+      "sha256": "98b2e1a9c2876bd2ea5ca5268f2d8f6576532fbb3e2fadfcd7750ed02790e4ce"
+    },
+    {
+      "root": "pragma::lit_maps",
+      "defs": {
+        "FADE": true,
+        "RICH": true,
+        "SHADOWS": true,
+        "SURROUNDINGS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::lit_maps",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::probes",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::surroundings",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/pragma.lit_maps-FADE_1-RICH_1-SHADOWS_1-SURROUNDINGS_1.spv",
+      "sha256": "ba3aa37e53fc6240900abe1d35231c382389cf782ad30cada79ff0f18fd64241"
+    },
+    {
+      "root": "pragma::lit_maps",
+      "defs": {
+        "ALPHA": true,
+        "RICH": true,
+        "SHADOWS": true,
+        "SURROUNDINGS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::lit_maps",
+        "pragma::maps",
+        "pragma::material",
+        "pragma::material_entries",
+        "pragma::materials",
+        "pragma::probes",
+        "pragma::scene3d",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::surroundings",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "vertex vs_wide",
+        "vertex vs_skin",
+        "vertex vs_skin_wide",
+        "fragment fs",
+        "fragment fs_ids",
+        "fragment fs_lights",
+        "fragment fs_lights_ids",
+        "fragment fs_blend",
+        "fragment fs_blend_ids"
+      ],
+      "file": "compiled/pragma.lit_maps-ALPHA_1-RICH_1-SHADOWS_1-SURROUNDINGS_1.spv",
+      "sha256": "7c4be18ae00e785ed2486d7ce2362412d368b904eba3f57199374eb34264a46a"
     },
     {
       "root": "pragma::depth",

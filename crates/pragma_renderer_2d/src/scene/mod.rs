@@ -724,7 +724,8 @@ impl Scene2d {
             }
         }
         for index in 0..views {
-            let Some(&view) = cx.views().get(index) else {
+            let view = cx.views().get(index).filter(|view| !view.is_capture());
+            let Some(&view) = view else {
                 continue;
             };
             self.prepare_view(cx, frame, &view, lights)?;
