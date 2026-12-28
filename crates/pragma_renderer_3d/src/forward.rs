@@ -1268,10 +1268,12 @@ impl Scene3d {
             );
         } else {
             self.probe_tables.clear();
+            let pattern = self.patterns.size();
             for (view, (_, query)) in self.views.iter().zip(&self.queries) {
+                let of = (real, view.capture);
                 let origin = query.view.origin();
                 self.probes
-                    .write_table(&mut self.probe_tables, origin, real, view.capture);
+                    .write_table(&mut self.probe_tables, origin, of, pattern);
             }
             let maps = (self.probes.maps(), self.patterns.view());
             let tables = &self.probe_tables;

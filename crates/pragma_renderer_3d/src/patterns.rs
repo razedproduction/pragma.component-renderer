@@ -161,6 +161,11 @@ impl Patterns {
         self.maps.as_ref().map(|maps| maps.view)
     }
 
+    /// Texels on an edge.
+    pub(crate) fn size(&self) -> u32 {
+        self.maps.as_ref().map_or(1, |maps| maps.settings.size)
+    }
+
     /// Finds a layer for each texture that lights have, and tells them which. Whether there are lights with some.
     pub(crate) fn begin(
         &mut self,

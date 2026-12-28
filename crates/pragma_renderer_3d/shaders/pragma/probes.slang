@@ -25,8 +25,8 @@ struct Probe
 // `ProbeTable` in `probes.rs` is the Rust side: of the view.
 struct ProbeTable
 {
-    // Whether the scene has surroundings, how much of them there is where no probe is, and the level of the
-    // roughest reflection of a probe.
+    // Whether the scene has surroundings, how much of them there is where no probe is, the level of the roughest
+    // reflection of a probe, and the texels on an edge of a pattern.
     float4 head;
     Probe probes[32];
 };
@@ -213,12 +213,10 @@ public float3 pattern_light(LightPattern pattern, float3 position, float3 from, 
 {
     float ahead = max(dot(from, pattern.ahead), 1e-4);
     float2 at = float2(dot(from, pattern.right), -dot(from, pattern.up)) / ahead;
-    uint3 size;
-    light_patterns.GetDimensions(size.x, size.y, size.z);
     // A pixel at the point against a texel there: without derivatives, which end at the edges of lights.
     float across = view.projection[3][3] == 1.0 ? 1.0 : length(position);
     float pixel = 2.0 * across / (view.projection[1][1] * view.used.y * view.viewport.w);
-    float texel = 2.0 * distance * ahead / (length(pattern.right) * float(size.x));
+    float texel = 2.0 * distance * ahead / (length(pattern.right) * probe_table.head.w);
     float level = log2(max(pixel / max(texel, 1e-9), 1.0));
     return light_patterns.SampleLevel(surroundings_sampler, float3(at * 0.5 + 0.5, float(pattern.layer)), level).rgb;
 }

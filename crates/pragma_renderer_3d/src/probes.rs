@@ -923,8 +923,14 @@ impl Probes {
     }
 
     /// Writes the table of a view, `ProbeTable` of `pragma::probes`: of a capture without probes, or
-    /// relative to the `origin` of a camera.
-    pub(crate) fn write_table(&self, bytes: &mut Vec<u8>, origin: DVec3, real: bool, eye: bool) {
+    /// relative to the `origin` of a camera; `pattern` is the size of those of lights.
+    pub(crate) fn write_table(
+        &self,
+        bytes: &mut Vec<u8>,
+        origin: DVec3,
+        (real, eye): (bool, bool),
+        pattern: u32,
+    ) {
         let from = bytes.len();
         bytes.resize(from.saturating_add(PROBE_TABLE_STRIDE as usize), 0);
         let Some(bytes) = bytes.get_mut(from..) else {
@@ -935,7 +941,7 @@ impl Probes {
         let last = self.maps.as_ref().map_or(1, |maps| maps.blur.len());
         let last = last.saturating_sub(1) as f32;
         let mut w = ByteWriter::new(bytes);
-        w.f32s(&[f32::from(u8::from(real)), outside, last, 0.0]);
+        w.f32s(&[f32::from(u8::from(real)), outside, last, pattern as f32]);
         let shown = self.shown.iter().take(if eye { 0 } else { MAX_PROBES });
         for probe in shown {
             let at = (probe.origin - origin).as_vec3();
