@@ -1,4 +1,5 @@
-//! A small line in the lower left corner: how much memory this program has, on the GPU and in all. It lies over
+//! A small line in the lower left corner: how much memory this program has, on the GPU and in all, and why the quality is
+//! not the one that was asked for. It lies over
 //! the finished picture, so exposure, tone curve, bloom and the scale of the scene leave it alone.
 
 use std::error::Error;
@@ -6,7 +7,8 @@ use std::fmt::Write;
 use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{
-    ImageData, ImageFormat, LinearRgba, RenderLayers, RenderTarget, SceneCommands, TextureId,
+    ImageData, ImageFormat, LinearRgba, QualityLevel, RenderLayers, RenderTarget, SceneCommands,
+    TextureId,
 };
 use pragma_renderer::d2::{
     Camera2d, Camera2dId, CameraSize, Glyph, GlyphAtlas, Layer, LayerDesc, LayerSpace,
@@ -22,7 +24,7 @@ const ONLY: RenderLayers = RenderLayers::layer(1);
 const EACH: Duration = Duration::from_millis(500);
 
 /// Letters of 5 by 7 dots, a row in five bits.
-const LETTERS: [(char, [u8; 7]); 28] = [
+const LETTERS: [(char, [u8; 7]); 37] = [
     ('0', [14, 17, 19, 21, 25, 17, 14]),
     ('1', [4, 12, 4, 4, 4, 4, 14]),
     ('2', [14, 17, 1, 2, 4, 8, 31]),
@@ -34,15 +36,24 @@ const LETTERS: [(char, [u8; 7]); 28] = [
     ('8', [14, 17, 17, 14, 17, 17, 14]),
     ('9', [14, 17, 17, 15, 1, 2, 12]),
     ('a', [0, 0, 14, 1, 15, 17, 15]),
+    ('d', [1, 1, 13, 19, 17, 17, 15]),
+    ('e', [0, 0, 14, 17, 31, 16, 14]),
+    ('f', [6, 9, 8, 28, 8, 8, 8]),
     ('g', [0, 15, 17, 17, 15, 1, 14]),
     ('h', [16, 16, 22, 25, 17, 17, 17]),
     ('i', [4, 0, 12, 4, 4, 4, 14]),
+    ('l', [12, 4, 4, 4, 4, 4, 14]),
     ('m', [0, 0, 26, 21, 21, 17, 17]),
+    ('n', [0, 0, 22, 25, 17, 17, 17]),
     ('o', [0, 0, 14, 17, 17, 17, 14]),
     ('p', [0, 0, 30, 17, 30, 16, 16]),
     ('r', [0, 0, 22, 25, 16, 16, 16]),
     ('s', [0, 0, 14, 16, 14, 1, 30]),
     ('t', [8, 8, 28, 8, 8, 9, 6]),
+    ('u', [0, 0, 17, 17, 17, 19, 13]),
+    ('w', [0, 0, 17, 17, 21, 21, 10]),
+    ('y', [0, 0, 17, 17, 15, 1, 14]),
+    (':', [0, 12, 12, 0, 12, 12, 0]),
     ('A', [14, 17, 17, 17, 31, 17, 17]),
     ('B', [30, 17, 17, 30, 17, 17, 30]),
     ('G', [14, 17, 16, 23, 17, 17, 15]),
@@ -88,7 +99,11 @@ pub struct Memory {
     made: Option<Instant>,
     size: (u32, u32),
     shown: bool,
+    /// The refused quality, and the one there is.
+    refused: Refused,
 }
+
+pub type Refused = Option<(QualityLevel, QualityLevel)>;
 
 impl Memory {
     pub fn new(c: &mut SceneCommands, target: RenderTarget) -> Result<Self, Box<dyn Error>> {
@@ -122,13 +137,22 @@ impl Memory {
             made: None,
             size: (0, 0),
             shown: false,
+            refused: None,
         })
     }
 
     /// Twice in a second, and for another size of the window. In between it does nothing.
-    pub fn step(&mut self, c: &mut SceneCommands, on: bool, size: (u32, u32), gpu: Option<u64>) {
-        if on != self.shown {
-            self.shown = on;
+    pub fn step(
+        &mut self,
+        c: &mut SceneCommands,
+        (counts, refused): (bool, Refused),
+        size: (u32, u32),
+        gpu: Option<u64>,
+    ) {
+        // A refusal is shown without the key too.
+        let on = counts || refused.is_some();
+        if (counts, refused) != (self.shown, self.refused) {
+            (self.shown, self.refused) = (counts, refused);
             self.made = None;
             self.settings.active = on;
             c.update_camera_2d(self.camera, self.settings);
@@ -140,13 +164,23 @@ impl Memory {
         self.made = Some(Instant::now());
         self.size = size;
         self.line.clear();
-        self.line.push_str("this program");
         // Writing into a string does not fail.
-        if let Some(bytes) = gpu {
-            let _ = write!(self.line, ", GPU {} MB", bytes >> 20);
+        if let Some((asked, had)) = refused {
+            let (asked, had) = (asked.name(), had.name());
+            let _ = write!(
+                self.line,
+                "too little GPU memory for {asked}: this is {had}"
+            );
         }
-        if let Some(bytes) = resident() {
-            let _ = write!(self.line, ", RAM {} MB", bytes >> 20);
+        if counts {
+            let after = if refused.is_some() { ", " } else { "" };
+            let _ = write!(self.line, "{after}this program");
+            if let Some(bytes) = gpu {
+                let _ = write!(self.line, ", GPU {} MB", bytes >> 20);
+            }
+            if let Some(bytes) = resident() {
+                let _ = write!(self.line, ", RAM {} MB", bytes >> 20);
+            }
         }
         // Whole pixels, larger where the window has many.
         let unit = (size.1 / 700 + 1) as f32;
@@ -199,4 +233,23 @@ fn resident() -> Option<u64> {
     let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
     let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
     Some(kib << 10)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_letter_of_a_refusal_is_there() {
+        let names = QualityLevel::ALL.map(QualityLevel::name).concat();
+        let line = format!(
+            "too little GPU memory for : this is , this program, GPU 0123456789 MB, RAM {names}"
+        );
+        for letter in line.chars().filter(|letter| *letter != ' ') {
+            assert!(
+                LETTERS.iter().any(|(there, _)| *there == letter),
+                "{letter}"
+            );
+        }
+    }
 }

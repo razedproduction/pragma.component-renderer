@@ -858,12 +858,15 @@ fn shadows_of(
         return Ok(None);
     };
     let (view, _) = of;
+    if ground.made {
+        masks.stale(view.index());
+    }
     let Some((asks, paper)) = lamps.choose(cx, settings, view)? else {
         return Ok(None);
     };
     let of = (&ground, &paper);
     let all = (store, pipelines);
-    let masked = masks.update(cx, all, settings, view.index(), of, asks, mask)?;
+    let masked = masks.update(cx, all, (settings, view.index()), of, asks, mask)?;
     Ok(masked.map(|masked| (ground.plan, masked)))
 }
 

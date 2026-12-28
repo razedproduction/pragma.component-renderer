@@ -6,11 +6,11 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
-- **Shadows of 2D lights** (decision #206). A program in which no light asks for them keeps its pictures and picks byte for byte.
+- **Shadows of 2D lights** (decisions #206, #209). A program in which no light asks for them keeps its pictures and picks byte for byte.
   - `shadows: Some(Shadow2d { .. })` of `PointLight2d`, `SpotLight2d` and `DirectionalLight2d`, soft with the size of the lamp. `casts_shadow` of sprites, tile maps, texts, shapes and panels, and `Scene2dCommands::spawn_occluder_2d` with a `Polygon2d` for what is not seen, stop the light.
-  - `Shadow2dSettings` bounds the lights, the picture of distances and the steps of a pixel. `FrameCounters::shadows` counts what is drawn. `frame_budget --scene walls8shade` and its neighbors measure it. [Numbers](docs/roadmap.md#m5g--shadows-in-2d-and-presets).
-- **Levels of quality** (decision #207): `Renderer::quality_settings(QualityLevel::{Low, Medium, High, Ultra})` gives settings to change and to apply. They turn on nothing that is a matter of the scene, and programs that ask for none keep their defaults. Extensions join with `RenderFeature::quality`.
-- **Settings change without a stall** (decision #207): with `Renderer::set_executor`, frames go on with the old settings until the pipelines of the new ones are there. `FrameReport::settings`, `Renderer::{settings, coming_settings, compiling_pipelines}`, `FrameCounters::pipeline_stalls`. For extensions `PrepareContext::{coming_settings, hold_settings, start_pipelines, executor}`.
+  - They are made when something moves and kept until then; a pixel reads one texel for a lamp. `Shadow2dSettings` bounds the lights, the rays of each, and the textures. `FrameCounters::shadows` counts what is drawn. `frame_budget --scene walls8shade` and its neighbors measure it. [Numbers](docs/roadmap.md#m5g--shadows-in-2d-and-presets).
+- **Levels of quality** (decision #207): `Renderer::quality_settings(QualityLevel::{Low, Medium, High, Ultra})` gives settings to change and to apply. They turn on nothing that is a matter of the scene, and programs that ask for none keep their defaults. `Medium` draws two thirds of each side and smooths over time (decision #210). Extensions join with `RenderFeature::quality`.
+- **Settings change without a stall** (decision #207): with `Renderer::set_executor`, frames go on with the old settings until the pipelines of the new ones are there. `FrameReport::settings`, `Renderer::{settings, coming_settings, compiling_pipelines}`, `FrameCounters::pipeline_stalls`. For extensions `PrepareContext::{coming_settings, hold_settings, start_pipelines, finish_now, executor}`.
 - `Renderer::prewarm` reaches what scenes with shadows, surroundings, skies, probes, holes, glass, shapes and impostors begin with: it is registered at the start (decision #208).
 - `RenderError::is_out_of_memory` and `FrameReport::is_out_of_memory`, to go to a lower level.
 - **Many and moving things** (decisions #203 to #205). A program that uses none of it keeps its pictures and picks byte for byte.

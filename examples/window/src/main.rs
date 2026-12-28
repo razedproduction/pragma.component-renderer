@@ -432,8 +432,11 @@ fn title(view: &View, rate: f64, cpu: Duration) -> String {
         _ => "1 sample",
     };
     let (width, height) = view.scene_size();
+    let refused = view.refused().map_or_else(String::new, |refused| {
+        format!(" (too little memory for {})", refused.name())
+    });
     format!(
-        "{} | {:?} {:+.1} | {}{}{}{}{} | {samples} | scale {scale} ({width}x{height}) | {rate:.0} fps, CPU at most {:.2} ms",
+        "{} | {:?} {:+.1} | {}{refused}{}{}{}{} | {samples} | scale {scale} ({width}x{height}) | {rate:.0} fps, CPU at most {:.2} ms",
         look.kind.name(),
         look.curve,
         look.brighter,

@@ -683,21 +683,23 @@ Still to come:
 
 ### 7.2 2D shadows (M5, DECISIONS #25)
 
-Built in M5g (DECISIONS #206). Off until a light has `shadows`.
+Built in M5g (DECISIONS #206, #209). Off until a light has `shadows`.
 
 - **Occluders** are what is drawn in 2D with `casts_shadow` (sprites, tile maps, texts, shapes, panels), where it covers at
   least half, and polygons of the program (`Occluder2d`), which are not seen. Nothing darkens itself.
-- **A picture of distances** for each view, `R16Float`, by default 1024 texels long: coverage at twice the size, the points of
-  its edges, jump flooding (as many passes as the longer side has halves), the distance with a sign. It lies in the plane
-  of the camera's spatial frame, on whole texels, and its scale moves in steps, so it stands still while the camera moves.
-- **The march** (`reaches` in `pragma/light2d.slang`): from the pixel to the lamp, one read for each step, each as long as the
-  distance says. The penumbra comes from the nearest pass against the size of the lamp. With 32 steps at most a lamp takes 5
-  to 15 reads on average (roadmap, M5g).
-- **On change only**: when something that stops light in the picture came, went or changed, or the view comes to the border of
-  the margin. What moves outside of it, or stops no light, changes nothing.
+- **A picture of what stops light** for each view, `R8Unorm`, by default 1024 texels long: coverage, drawn at twice the size. It
+  lies in the plane of the camera's spatial frame, on whole texels, and its scale moves in steps, so it stands still while the
+  camera moves.
+- **Rays** (`pragma/mask2d.slang`): a row of directions for each lamp with shadows. Each keeps where the first thing on its way
+  begins and ends, as depths that are linear in what the thing hides of the lamp; further rows hold averages over more rays.
+- **A mask**, `R8Unorm`: each lamp has a part of it for what it lights in the view, by default a texel for 2 by 2 pixels. The
+  penumbra comes from the depth of the nearest thing against the size of the lamp. The lit shaders read it once for a lamp.
+- **On change only**: the picture when something that stops light in it came, went or changed, or the view comes to the border
+  of its margin; a row when its lamp or the picture changed; a part of the mask when its row or the view did. A scene that
+  stands still has no pass for it.
 - **Budget**: as for 3D shadows (DECISIONS #21), lights are ranked with hysteresis, those beyond `Shadow2dSettings::max_lights`
   shine through everything, with a fade.
-- **Growth path**: the same distance field is the input of 2D global illumination by radiance
+- **Growth path**: a distance field, made by jump flooding from the same picture of what stops light, is the input of 2D global illumination by radiance
   cascades (light bouncing between sprites, emissive sprites lighting the scene), a feature after
   1.0 (§13).
 

@@ -37,6 +37,9 @@ const PARTS: f32 = 64.0;
 /// A lamp so many texels away is a sun.
 const FAR: f32 = 1.0e5;
 
+/// Of a texture.
+type Size = (u32, u32);
+
 /// A light as rays see it: the first three rows of one in `pragma/mask2d.slang`, and what kind it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Ray {
@@ -269,13 +272,20 @@ impl Masks {
         });
     }
 
+    /// What stops light in a view is another: whether its lamps are looked at in this frame or in a later one, all of theirs
+    /// is made again.
+    pub(super) fn stale(&mut self, index: ViewIndex) {
+        if let Some(own) = self.views.get_mut(index.0 as usize) {
+            own.stale();
+        }
+    }
+
     /// The mask of a view, and what is to be drawn of it in this frame. Says in `asks` where the part of each is.
     pub(super) fn update(
         &mut self,
         cx: &mut PrepareContext<'_>,
         (store, pipelines): (&Store, &mut Pipelines),
-        settings: &Shadow2dSettings,
-        index: ViewIndex,
+        (settings, index): (&Shadow2dSettings, ViewIndex),
         (ground, paper): (&Ground, &Paper),
         asks: &mut [Ask],
         out: &mut MaskDraws,
@@ -290,6 +300,9 @@ impl Masks {
         };
         out.cast.clear();
         out.paint.clear();
+        if asks.is_empty() {
+            return Ok(None);
+        }
         out.empty = Some(pipelines.empty);
         for (to, pass) in
             out.pipelines
@@ -403,7 +416,7 @@ impl Masks {
                 // There are no more lights than places.
                 None => continue,
             };
-            let cast = ground.made || old.and_then(|old| old.ray) != Some(ray);
+            let cast = old.and_then(|old| old.ray) != Some(ray);
             if cast {
                 out.cast.push(rows(&ray, None, number));
             }
@@ -455,7 +468,7 @@ impl Masks {
 fn write(
     cx: &mut PrepareContext<'_>,
     rays: u32,
-    (ground, rows, mask, lights): ((u32, u32), (u32, u32), (u32, u32), u32),
+    (ground, rows, mask, lights): (Size, Size, Size, u32),
     out: &mut MaskDraws,
 ) -> Result<(), RenderError> {
     if out.paint.is_empty() {

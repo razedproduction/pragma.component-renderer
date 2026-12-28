@@ -335,6 +335,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --release --all-targets -- -D warnings
+      - run: cargo test --locked --release
       - run: cargo build --locked --release
       - if: runner.os == 'Windows'
         uses: ./.github/actions/windows-lavapipe

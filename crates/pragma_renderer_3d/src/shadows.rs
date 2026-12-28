@@ -441,9 +441,11 @@ pub(crate) struct Shadows {
     /// atlas.
     no_cache: Option<RenderError>,
     keys: [Option<PipelineKey>; PIPELINES],
-    /// The device refused while it still had what was replaced: so many frames after that is gone it is asked
-    /// once more. 0: its answer stands.
+    /// The device refused, perhaps because it still had what was replaced, here or by other features: so many frames after
+    /// that is gone it is asked once more. 0: its answer stands.
     crowded: u32,
+    /// An atlas of this size was refused: the next time is the last one.
+    asked: Option<u32>,
     /// What was replaced, until the graph forgets it.
     old: Vec<(Texture, TextureView)>,
     squares: Squares,
@@ -477,6 +479,7 @@ impl Shadows {
         self.refused = None;
         self.no_cache = None;
         self.crowded = 0;
+        self.asked = None;
         self.keys = [None; PIPELINES];
         self.old.clear();
         self.pending = None;
@@ -572,18 +575,23 @@ impl Shadows {
                 match OnDevice::new(cx.device(), settings.atlas_size, layout) {
                     Ok(made) => {
                         self.on_device = Some(made);
-                        self.refused = None;
+                        (self.refused, self.asked) = (None, None);
                     }
                     Err(error) if error.is_device_lost() => return Err(error),
                     Err(error) => {
                         self.refused = Some((settings.atlas_size, error));
-                        self.crowded = if self.old.is_empty() { 0 } else { ASK_AGAIN };
+                        let first =
+                            self.asked.replace(settings.atlas_size) != Some(settings.atlas_size);
+                        self.crowded = if first { ASK_AGAIN } else { 0 };
                     }
                 }
             }
         }
         if let Some((_, error)) = &self.refused {
-            cx.skipped("shadow", 1, error.clone());
+            // Until the last answer there is nothing to say: a few frames are without shadows.
+            if self.crowded == 0 {
+                cx.skipped("shadow", 1, error.clone());
+            }
             self.drop_all(cx, lights);
             return Ok(());
         }

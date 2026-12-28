@@ -806,6 +806,21 @@ impl PrepareContext<'_> {
             .compile_now(self.device, self.shaders, keys, self.report)
     }
 
+    /// As [`compile_now`](Self::compile_now), and waits for those that are being compiled in the background too, by
+    /// [`prepare_settings`](Self::prepare_settings) or a prewarm: for what is needed from this frame on, whether the new
+    /// settings are there yet or not.
+    ///
+    /// # Errors
+    ///
+    /// Only a lost device; the report has the others.
+    pub fn finish_now<const N: usize>(
+        &mut self,
+        keys: [crate::PipelineKey; N],
+    ) -> Result<(), RenderError> {
+        self.pipelines
+            .finish_now(self.device, self.shaders, keys, self.report)
+    }
+
     /// Asks for a pipeline from shader code that came while the program runs: nothing here waits. It
     /// compiles on `executor` from one of the next frames on; a frame starts a few and validates one
     /// new module. The modules in `desc` are ignored, both stages take `code`. Equal requests share a

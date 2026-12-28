@@ -302,8 +302,8 @@ pub struct View {
     around: Around,
     /// What of the [`Look`] is in the settings.
     set: Option<Look>,
-    /// The best quality that the device has not refused.
-    best: Quality,
+    /// The quality that the device had no memory for, until the user takes another one.
+    refused: Option<Quality>,
     /// Frames one after the other in which the device had no memory for something.
     poor: u32,
     memory: Memory,
@@ -387,7 +387,7 @@ impl View {
             shadows: false,
             around: Around::Nothing,
             set: None,
-            best: Quality::Ultra,
+            refused: None,
             poor: 0,
             memory,
             counts: true,
@@ -434,6 +434,9 @@ impl View {
             let mut commands = self.renderer.commands();
             flat.fit(&mut commands, look.fit);
             self.renderer.apply(commands)?;
+        }
+        if look.quality != self.look.quality {
+            self.refused = None;
         }
         self.look = look;
         Ok(())
@@ -608,8 +611,8 @@ impl View {
         let (asked, had) = (quality.name(), lower.name());
         eprintln!("warning: the GPU has too little memory for `{asked}`; `{had}` it is");
         self.poor = 0;
-        self.best = lower;
         self.show(self.look.with_quality(lower))?;
+        self.refused = Some(quality);
         // At once: what is there now does not fit.
         self.renderer.set_executor(None);
         self.settle()?;
@@ -627,11 +630,14 @@ impl View {
         self.renderer.apply(commands)
     }
 
-    /// The quality that the key goes to: after the best one that the device has room for, the cheapest.
+    /// The quality that the key goes to.
     pub fn next_quality(&self) -> Quality {
-        let next = self.look.quality.higher();
-        next.filter(|next| *next <= self.best)
-            .unwrap_or(Quality::Low)
+        quality_after(self.look.quality, self.refused)
+    }
+
+    /// Why the quality is not the one that was asked for: that one.
+    pub const fn refused(&self) -> Option<Quality> {
+        self.refused
     }
 
     /// Brings the settings of the renderer to what is to be seen.
@@ -676,7 +682,9 @@ impl View {
         let size = self.size();
         let device = self.renderer.device();
         let used = device.memory_report().map(|report| report.allocated);
-        self.memory.step(&mut commands, self.counts, size, used);
+        let refused = self.refused.map(|refused| (refused, self.look.quality));
+        self.memory
+            .step(&mut commands, (self.counts, refused), size, used);
         if self.look.kind == Kind::Rooms {
             self.renderer.apply(commands)?;
             return self.walk(target);
@@ -902,6 +910,35 @@ impl View {
                     std::thread::sleep(Duration::from_millis(200));
                 }
             }
+        }
+    }
+}
+
+/// The next better one; after the best, and instead of one that was just refused, the cheapest. So the key goes through all
+/// others before it asks for that one again: by then there may be room, and nothing is tried without the key.
+fn quality_after(quality: Quality, refused: Option<Quality>) -> Quality {
+    let next = quality.higher().filter(|next| Some(*next) != refused);
+    next.unwrap_or(Quality::Low)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_key_goes_on_after_a_refusal() {
+        let all = [Quality::Medium, Quality::High, Quality::Ultra, Quality::Low];
+        let mut quality = Quality::Low;
+        for expected in all {
+            quality = quality_after(quality, None);
+            assert_eq!(quality, expected);
+        }
+        // `Ultra` was refused, `High` is shown: first the others, then it is asked for again.
+        quality = quality_after(Quality::High, Some(Quality::Ultra));
+        assert_eq!(quality, Quality::Low);
+        for expected in all {
+            quality = quality_after(quality, None);
+            assert_eq!(quality, expected);
         }
     }
 }

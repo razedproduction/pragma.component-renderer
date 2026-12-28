@@ -763,6 +763,45 @@ fn the_default_is_fine_enough() {
     }
 }
 
+/// A lamp that comes back after what stops light moved, or that no view saw meanwhile, has the shadows of now.
+#[test]
+fn lamps_that_were_away_have_new_shadows() {
+    for adapter in adapters() {
+        let one = Light2d::Point(lamp(0.0, 24.0, soft(1.0)));
+        let dark = Light2d::Point(lamp(0.0, 24.0, None));
+        let place = SpriteTransform::at(9.0, 2.0);
+        let mut stage = Stage::flat(&adapter);
+        plane(&mut stage);
+        let (light, thing) = stage.apply(|c| {
+            let thing = c.spawn_occluder_2d(wall(Vec2::splat(6.0), -9.0, 6.0));
+            (c.spawn_light_2d(one), thing)
+        });
+        for _ in 0..3 {
+            stage.frame();
+        }
+        stage.apply(|c| c.update_light_2d(light, dark));
+        stage.frame();
+        stage.apply(|c| c.set_occluder_2d_transform(thing, place));
+        stage.frame();
+        stage.apply(|c| c.update_light_2d(light, one));
+        for _ in 0..60 {
+            stage.frame();
+        }
+        let again = stage.picture();
+        let (_, fresh) = shot(&adapter, 2, Shadow2dSettings::default(), |stage| {
+            plane(stage);
+            stage.apply(|c| {
+                c.spawn_occluder_2d(Occluder2d {
+                    transform: place,
+                    ..wall(Vec2::splat(6.0), 0.0, 0.0)
+                });
+                c.spawn_light_2d(one);
+            });
+        });
+        assert!(same(&again, &fresh));
+    }
+}
+
 /// Each level of quality is another one for 2D: how many lamps have shadows, and how fine they are.
 #[test]
 fn levels_of_quality_change_the_shadows() {
@@ -772,7 +811,10 @@ fn levels_of_quality_change_the_shadows() {
         stage.apply(|c| {
             for i in 0..40 {
                 let at = f32::from(i as u8) - 20.0;
-                c.spawn_light_2d(Light2d::Point(lamp(at, 24.0, soft(1.0))));
+                c.spawn_light_2d(Light2d::Point(PointLight2d {
+                    intensity: 0.025,
+                    ..lamp(at, 24.0, soft(1.0))
+                }));
             }
             c.spawn_occluder_2d(wall(Vec2::new(8.0, 4.0), 0.0, 6.0));
         });

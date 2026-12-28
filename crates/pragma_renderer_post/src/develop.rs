@@ -597,7 +597,9 @@ impl RenderFeature for Develop {
         cx.device().write_buffer(buffer, 0, &self.bytes)?;
         cx.capture(&self.bytes);
         let keys = fixed.keys;
-        cx.compile_now(keys.all())?;
+        // A camera may want its exposure before the settings for bloom are there, which have them compiled in the
+        // background: without them its pictures would have another brightness until then.
+        cx.finish_now(keys.all())?;
         let found = keys.map(|key| cx.pipeline(key, None));
         self.pipelines = (|| {
             Some(Kit {

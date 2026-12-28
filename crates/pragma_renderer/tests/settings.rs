@@ -29,9 +29,10 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{
-    AlphaMode, AntiAliasing, FrameInput, FrameReport, LargeTransform, LinearRgba, MaterialDesc,
-    MeshData, QualityLevel, RenderFeature, RenderResolution, RenderSettings, RenderTarget,
-    Renderer, RendererDescriptor, SceneCommands, SettingsState, SurfaceDesc, SurfaceId,
+    AlphaMode, AntiAliasing, AutoExposure, FrameInput, FrameReport, LargeTransform, LinearRgba,
+    MaterialDesc, MeshData, QualityLevel, RenderFeature, RenderResolution, RenderSettings,
+    RenderTarget, Renderer, RendererDescriptor, SceneCommands, SettingsState, SurfaceDesc,
+    SurfaceId,
 };
 use pragma_renderer::d2::{Scene2d, Shadow2dSettings};
 use pragma_renderer::d3::{
@@ -323,7 +324,8 @@ fn levels_change_without_a_pause() {
                 let settings = stage.renderer.quality_settings(level);
                 stage.change(level.name(), settings, still);
                 stage.rest();
-                still = level < QualityLevel::High;
+                // What is smoothed over time is never quite the same twice.
+                still = AntiAliasing::from(level) != AntiAliasing::Temporal;
             }
         }
     }
@@ -435,5 +437,44 @@ fn prewarmed_scenes_start_without_a_pause() {
             let stalls = stage.frame().counters.pipeline_stalls;
             assert_eq!(stalls, 0, "{name}: frame {at}");
         }
+    }
+}
+
+/// A camera wants an exposure that follows the light, and the settings for bloom come in the same moment: what measures the
+/// light is there in the first frame, so none is shown with another brightness.
+#[test]
+fn exposure_does_not_wait_for_settings() {
+    for adapter in adapters() {
+        let mut spawned = None;
+        let mut stage = Stage::new(&adapter, 2, RenderSettings::default(), |c, target| {
+            let camera = Camera::new(target);
+            spawned = Some((c.spawn_camera(camera), camera));
+            Ok(())
+        });
+        stage.rest();
+        let (id, camera) = spawned.unwrap();
+        let mut commands = stage.renderer.commands();
+        commands.update_camera(
+            id,
+            Camera {
+                exposure: Exposure::Auto(AutoExposure::default()),
+                ..camera
+            },
+        );
+        let mut settings = RenderSettings::default();
+        settings.set(BloomSettings {
+            enabled: true,
+            ..BloomSettings::default()
+        });
+        settings.set(LocalExposureSettings {
+            enabled: true,
+            ..LocalExposureSettings::default()
+        });
+        stage.renderer.apply_settings(settings).unwrap();
+        // The settings begin on their way in a frame before the camera asks.
+        stage.frame();
+        stage.renderer.apply(commands).unwrap();
+        // It says so in a warning when nothing measures the light.
+        stage.rest();
     }
 }

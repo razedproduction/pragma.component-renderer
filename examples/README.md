@@ -23,7 +23,7 @@ cargo run --release
 | `P` | pixel art: whole pixels with bars, whole pixels cut, smooth with a camera that turns |
 | `T` | tone curve: AgX, ACES, Reinhard, none |
 | `+` `-`, up and down | exposure, half a stop |
-| `Q` | quality: low, medium, high, ultra, see below. It sets edges and scale too; `M` and `S` then change those alone |
+| `Q` | quality: low, medium, high, ultra, see below. It sets edges and scale too; `M` and `S` then change those alone. Where the GPU has no memory for one, the next lower one is shown and the lower left corner and the title say so; `Q` then goes on from the lowest and asks for that one again when it is its turn |
 | `M` | edges: as they are, 4 samples, smoothed over time |
 | `V` | a picture of the window, as `window-1.bmp` and so on; also in the run without a hand with `--pictures` |
 | `S` | scale: 1, 0.75, 0.5, dynamic |
@@ -66,7 +66,7 @@ shadows, surroundings, automatic exposure, glow. A program that asks for no leve
 **Ultra needs a card with much memory.** Its shadow map takes 256 MB, and as much again as soon as things that never move (`MeshInstance::is_static`) stand beside others that do. At 1920 by 1080 with the Sun, eight lamps, automatic exposure and bloom (`frame_budget --scene relief`) the renderer has 105, 148, 225 and 441 MB in the four qualities.
 A device that has no textures of that size, or no memory for it, gets the next lower quality and the program says so in a warning. From high to ultra the difference is small as long as nothing is far away or close to a lamp: look at the edges of shadows and at shadows beyond 50 m.
 
-**The line about memory** counts this program alone, not all of the computer. `GPU` is what the renderer has allocated on the device; how much the card has is not known to it. `RAM` is what the process has in memory, on Linux only: Windows tells it through a function that takes unsafe code or another
+**The line about memory** begins with a quality that was refused, if one was. It counts this program alone, not all of the computer. `GPU` is what the renderer has allocated on the device; how much the card has is not known to it. `RAM` is what the process has in memory, on Linux only: Windows tells it through a function that takes unsafe code or another
 crate. On a software renderer such as lavapipe the memory of the GPU is a part of `RAM`. A MB is 1,048,576 bytes. The line lies over the finished picture, and is renewed twice in a second.
 
 **To copy from it:** the surface before the choice of the GPU, `render_into`, what to do for each `FrameOutcome`, recovery of a lost device (`window/src/view.rs`), and dynamic resolution

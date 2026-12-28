@@ -485,6 +485,41 @@ impl PipelineCache {
         keys: [PipelineKey; N],
         report: &mut FrameReport,
     ) -> Result<[ComputePipeline; N], RenderError> {
+        self.finish_now(device, lib, keys, report)?;
+        let reloading = self.reloading();
+        let mut found = keys.map(|key| self.ready_compute(key));
+        let missing = || {
+            RenderError::invalid(
+                "compute pipeline",
+                if reloading {
+                    "a shader is being reloaded"
+                } else {
+                    "it did not compile, or was given up"
+                },
+            )
+        };
+        if found.iter().any(Option::is_none) {
+            return Err(missing());
+        }
+        let first = found.iter().flatten().next().copied();
+        // Never `None` here: `N` is 0 or all of them are there.
+        Ok(match first {
+            Some(first) => std::array::from_fn(|at| {
+                let found = found.get_mut(at).and_then(Option::take);
+                found.unwrap_or(first)
+            }),
+            None => return Err(missing()),
+        })
+    }
+
+    /// Compiles the cold ones of `keys` on this thread and waits for those that are being compiled in the background.
+    pub(crate) fn finish_now<const N: usize>(
+        &mut self,
+        device: &mut Device,
+        lib: &ShaderLibrary,
+        keys: [PipelineKey; N],
+        report: &mut FrameReport,
+    ) -> Result<(), RenderError> {
         self.compile_now(device, lib, keys, report)?;
         let reloading = self.reloading();
         let mut arrived = false;
@@ -515,29 +550,7 @@ impl PipelineCache {
         if arrived {
             self.release_unused(device)?;
         }
-        let mut found = keys.map(|key| self.ready_compute(key));
-        let missing = || {
-            RenderError::invalid(
-                "compute pipeline",
-                if reloading {
-                    "a shader is being reloaded"
-                } else {
-                    "it did not compile, or was given up"
-                },
-            )
-        };
-        if found.iter().any(Option::is_none) {
-            return Err(missing());
-        }
-        let first = found.iter().flatten().next().copied();
-        // Never `None` here: `N` is 0 or all of them are there.
-        Ok(match first {
-            Some(first) => std::array::from_fn(|at| {
-                let found = found.get_mut(at).and_then(Option::take);
-                found.unwrap_or(first)
-            }),
-            None => return Err(missing()),
-        })
+        Ok(())
     }
 
     /// How many are being compiled in the background.

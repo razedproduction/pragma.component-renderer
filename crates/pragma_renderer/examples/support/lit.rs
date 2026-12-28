@@ -425,6 +425,9 @@ pub fn spread(c: &mut SceneCommands, count: u32, height: f64) {
     }
 }
 
+/// Sprites, and where they are.
+pub type Figures = Vec<(SpriteId, SpriteTransform)>;
+
 /// A place for figures: ground and walls of tiles, 54 units high, `figures` that walk about, and `count` lamps that
 /// each reach a third of the picture. With `shadows` the walls and the figures throw some.
 pub fn yard(
@@ -432,7 +435,7 @@ pub fn yard(
     target: RenderTarget,
     (count, figures): (u32, u32),
     shadows: bool,
-) -> Res<(Camera2dId, Camera2d, Vec<(SpriteId, SpriteTransform)>)> {
+) -> Res<(Camera2dId, Camera2d, Figures)> {
     let camera = view(target, 54.0);
     let id = c.spawn_camera_2d(camera);
     let sheet = c.add_texture(kinds::tiles()?);

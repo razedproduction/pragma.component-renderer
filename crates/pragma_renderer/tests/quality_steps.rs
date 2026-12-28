@@ -202,6 +202,49 @@ fn small_devices() {
     assert_eq!(with(Quality::Ultra, 2048), (2048, 1024, 2));
 }
 
+/// A device with room for the maps of a quality, but not beside those of the one before: it waits until these are gone, and
+/// nobody hears of a refusal.
+#[test]
+fn room_for_one_at_a_time() {
+    let with = |budget| {
+        let instance = Instance::new(&InstanceDescriptor {
+            null: NullConfig {
+                memory_budget: budget,
+                ..NullConfig::default()
+            },
+            ..InstanceDescriptor::null()
+        });
+        instance.adapters().remove(0)
+    };
+    let used = |stage: &Stage| stage.renderer.device().allocated_bytes().unwrap();
+    let mut alone = Stage::new(&with(4 << 30), Quality::Ultra);
+    for _ in 0..30 {
+        alone.frame();
+    }
+    // What the other quality has besides its maps for shadows, which take 64 MB.
+    let mut stage = Stage::new(&with(used(&alone) + (32 << 20)), Quality::Medium);
+    for quality in [
+        Quality::Medium,
+        Quality::Ultra,
+        Quality::Medium,
+        Quality::Ultra,
+    ] {
+        stage.set(quality);
+        let (mut without, mut frames) = (0, 0);
+        let mut drawn = false;
+        while !drawn || frames < 20 {
+            let report = stage.frame();
+            assert!(!report.is_out_of_memory(), "{:?}", report.warnings);
+            let shadows = report.counters.shadows;
+            drawn = shadows.views > 0 && shadows.starved == 0;
+            without += u32::from(!drawn);
+            frames += 1;
+            assert!(frames < 100, "{quality:?} has no shadows");
+        }
+        println!("{quality:?}: {without} frames without shadows");
+    }
+}
+
 /// Without the memory for the best the frames go on, their warnings say so, and the one below works.
 #[test]
 fn too_little_memory() {
