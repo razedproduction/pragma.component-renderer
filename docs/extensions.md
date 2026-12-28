@@ -58,7 +58,7 @@ the passes are declared in stages. Every feature is called for a stage before th
 | `Lighting` | your light | what `LightingInput::set` was given |
 | `Opaque` | `Scene3d`, scene geometry | `SceneColor`, `SceneDepth`, `SceneObjectIds` if the view has ids |
 | `Transparent` | `Scene3d` | what lets light through, in `SceneColor` |
-| `AfterScene` | `Scene3d`, `Smooth`, yours | `SceneMotion`, if somebody needs it; `SceneColor` with smooth edges by `Fxaa` |
+| `AfterScene` | `Scene3d`, yours | `SceneMotion`, if somebody needs it |
 | `Upscale` | `Smooth`, `Upscale` of the post crate, or yours | `SceneColor` in the size of the view; only in views with another [resolution](#quality-samples-and-resolution), and in those that are smoothed over time |
 | `ObjectIds` | `Scene3d`, scene geometry | `SceneObjectIds`, only in views that are smoothed over time and only while somebody wants ids |
 | `build` | outlines, debug lines, post, your effects | `Output` |

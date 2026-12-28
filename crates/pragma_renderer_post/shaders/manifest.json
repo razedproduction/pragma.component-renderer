@@ -23,11 +23,6 @@
       "sha256": "eb43dc966ad6960202a221f1d9ed65f08d278b73e14216ae313824d5e0c5aeb9"
     },
     {
-      "name": "pragma::fxaa",
-      "path": "pragma/fxaa.slang",
-      "sha256": "a88568e450677b71d0401f804d58f5f566bb3a009f65126a475a359a1265c1aa"
-    },
-    {
       "name": "pragma::temporal",
       "path": "pragma/temporal.slang",
       "sha256": "1aad48f90251a5c5f1e0e08754b5dee7ba934d8eb24ad728fc24eb503af207f2"
@@ -63,21 +58,6 @@
       ],
       "file": "compiled/pragma.develop.spv",
       "sha256": "d7922bda1a99f52539bcfaa968a170c2be275a74b60ac30fc68921a3f0a4d0a3"
-    },
-    {
-      "root": "pragma::fxaa",
-      "defs": {},
-      "modules": [
-        "pragma::fullscreen",
-        "pragma::fxaa",
-        "pragma::view"
-      ],
-      "entry_points": [
-        "vertex vs",
-        "fragment fs"
-      ],
-      "file": "compiled/pragma.fxaa.spv",
-      "sha256": "8adad70086569e91e679b2145bb80851d3d91c302584e742f2fb3b67d55ffb11"
     },
     {
       "root": "pragma::temporal",

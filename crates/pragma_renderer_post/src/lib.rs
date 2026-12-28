@@ -27,7 +27,7 @@ pub use upscale::{Upscale, UpscaleSettings};
 ///
 /// ```
 /// let modules = pragma_renderer_post::SHADERS.modules().collect::<Vec<_>>();
-/// assert_eq!(modules, ["pragma::develop", "pragma::fxaa", "pragma::temporal", "pragma::upscale"]);
+/// assert_eq!(modules, ["pragma::develop", "pragma::temporal", "pragma::upscale"]);
 /// ```
 pub static SHADERS: ShaderPackage = include!("../shaders/package.rs");
 

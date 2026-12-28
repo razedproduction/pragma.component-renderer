@@ -232,7 +232,7 @@ pub trait RenderFeature: Send + 'static {
     }
 
     /// Whether the feature smooths the edges of views with `mode`, which is
-    /// [`Fxaa`](crate::AntiAliasing::Fxaa) or [`Temporal`](crate::AntiAliasing::Temporal). While no feature
+    /// [`Temporal`](crate::AntiAliasing::Temporal). While no feature
     /// does, [`PrepareContext::anti_aliasing`] gives views a lower mode.
     fn smooths(&self, mode: crate::AntiAliasing) -> bool {
         let _ = mode;
@@ -511,8 +511,8 @@ pub struct PrepareContext<'a> {
     pub(crate) feature: &'static str,
     pub(crate) asks: &'a mut Vec<Ask>,
     pub(crate) finish: &'a mut crate::finish::Finish,
-    /// Whether a feature does FXAA, and whether one gathers frames.
-    pub(crate) smooths: [bool; 2],
+    /// Whether a feature gathers frames.
+    pub(crate) smooths: bool,
     /// The views of the frame before.
     pub(crate) last_views: &'a [ViewDesc],
     /// For descriptors that ignore it.
@@ -1077,7 +1077,7 @@ impl PrepareContext<'_> {
         }
         view = view.with_anti_aliasing(match view.anti_aliasing() {
             _ if view.is_overlay() => crate::AntiAliasing::Off,
-            crate::AntiAliasing::Temporal if view.identity().is_none() => crate::AntiAliasing::Fxaa,
+            crate::AntiAliasing::Temporal if view.identity().is_none() => crate::AntiAliasing::Off,
             mode => mode,
         });
         let scale = self.input.resolution_scale();

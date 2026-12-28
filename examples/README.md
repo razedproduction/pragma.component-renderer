@@ -23,7 +23,7 @@ cargo run --release
 | `T` | tone curve: AgX, ACES, Reinhard, none |
 | `+` `-`, up and down | exposure, half a stop |
 | `Q` | quality: low, medium, high, ultra, see below. It sets edges and scale too; `M` and `S` then change those alone |
-| `M` | edges: as they are, 4 samples, FXAA, smoothed over time |
+| `M` | edges: as they are, 4 samples, smoothed over time |
 | `V` | a picture of the window, as `window-1.bmp` and so on; also in the run without a hand with `--pictures` |
 | `S` | scale: 1, 0.75, 0.5, dynamic |
 | `H` | shadows of every light in the 3D scenes: none, on |

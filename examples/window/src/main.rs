@@ -75,7 +75,7 @@ P       pixel art: whole pixels with bars, whole pixels cut, smooth
 T       tone curve: AgX, ACES, Reinhard, none
 + -     exposure, half a stop (also up and down)
 Q       quality: low, medium, high, ultra; sets edges and scale too
-M       edges: as they are, 4 samples, FXAA, smoothed over time
+M       edges: as they are, 4 samples, smoothed over time
 S       scale: 1, 0.75, 0.5, dynamic
 H       shadows: none, of every light in 3D
 E       what surfaces mirror in 3D: nothing, the sky, an image, the sky of air with a day of a minute,
@@ -346,8 +346,7 @@ impl App {
             KeyCode::KeyM => {
                 look.samples = match look.samples {
                     AntiAliasing::Off => AntiAliasing::Msaa4,
-                    AntiAliasing::Msaa4 => AntiAliasing::Fxaa,
-                    AntiAliasing::Fxaa => AntiAliasing::Temporal,
+                    AntiAliasing::Msaa4 => AntiAliasing::Temporal,
                     _ => AntiAliasing::Off,
                 }
             }
@@ -421,7 +420,6 @@ fn title(view: &View, rate: f64, cpu: Duration) -> String {
     };
     let samples = match look.samples {
         AntiAliasing::Msaa4 => "4 samples",
-        AntiAliasing::Fxaa => "FXAA",
         AntiAliasing::Temporal => "over time",
         _ => "1 sample",
     };

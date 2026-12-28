@@ -242,7 +242,7 @@ impl Finish {
         maker: &mut Maker<'_>,
         executor: Option<&Executor>,
         wanted: AntiAliasing,
-        [fxaa, temporal]: [bool; 2],
+        temporal: bool,
     ) -> Result<AntiAliasingState, RenderError> {
         if wanted == AntiAliasing::Off {
             return Ok(AntiAliasingState {
@@ -251,7 +251,7 @@ impl Finish {
             });
         }
         let four = match (wanted, self.four) {
-            (AntiAliasing::Fxaa | AntiAliasing::Temporal, _) => false,
+            (AntiAliasing::Temporal, _) => false,
             (_, Some(four)) => four,
             (_, None) => *self.four.insert(has_four_samples(maker.device)?),
         };
@@ -260,7 +260,6 @@ impl Finish {
             AntiAliasing::Off => true,
             AntiAliasing::Msaa2 => false,
             AntiAliasing::Msaa4 => four && !failed,
-            AntiAliasing::Fxaa => fxaa,
             AntiAliasing::Temporal => temporal,
         };
         let mut ready = true;

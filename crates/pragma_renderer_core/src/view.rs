@@ -48,8 +48,8 @@ pub enum Tonemapping {
 /// How the edges of the scene of a view are smoothed (DECISIONS.md #49, #130, #184): one way for a view. As a value of [`RenderSettings`](crate::RenderSettings) it is what views of the 3D scene have
 /// that do not say anything else. Views of a 2D scene and the UI never have any.
 ///
-/// The device decides what is there, and for [`Fxaa`](Self::Fxaa) and [`Temporal`](Self::Temporal) the
-/// features: `Smooth` of `pragma_renderer_post` does both. A mode that is missing becomes the next lower one, and
+/// The device decides what is there, and for [`Temporal`](Self::Temporal) the
+/// features: `Smooth` of `pragma_renderer_post` does it. A mode that is missing becomes the next lower one, and
 /// [`RenderWarning::AntiAliasingReduced`](crate::RenderWarning::AntiAliasingReduced) says so once.
 ///
 /// ```
@@ -69,9 +69,6 @@ pub enum AntiAliasing {
     /// Four samples for each pixel. The surface is still shaded once; the depth and the borders of
     /// triangles have four times the detail.
     Msaa4,
-    /// Blends along the edges that are in the finished picture of the scene: the cheapest, also for the edges
-    /// inside of a surface. It knows nothing of what is smaller than a pixel, so that still crawls.
-    Fxaa,
     /// Each frame samples other places within the pixels, and the picture gathers them: smooth and calm, also
     /// inside of surfaces, and at a lower [resolution](RenderResolution) sharper than any one frame
     /// (DECISIONS.md #185). What moves is followed by its motion ([`SceneMotion`](crate::SceneMotion)). Only for
@@ -84,7 +81,7 @@ impl AntiAliasing {
     #[must_use]
     pub const fn samples(self) -> u32 {
         match self {
-            Self::Off | Self::Fxaa | Self::Temporal => 1,
+            Self::Off | Self::Temporal => 1,
             Self::Msaa2 => 2,
             Self::Msaa4 => 4,
         }
@@ -94,8 +91,8 @@ impl AntiAliasing {
     pub(crate) const fn lower(self) -> Self {
         match self {
             Self::Msaa4 => Self::Msaa2,
-            Self::Msaa2 | Self::Off | Self::Fxaa => Self::Off,
-            Self::Temporal => Self::Fxaa,
+            // Not samples instead of frames: they take memory that nobody asked for (DECISIONS.md #201).
+            Self::Msaa2 | Self::Off | Self::Temporal => Self::Off,
         }
     }
 }
@@ -356,7 +353,7 @@ impl ViewDesc {
     /// The view with a way to smooth its edges, as
     /// [`PrepareContext::anti_aliasing`](crate::PrepareContext::anti_aliasing) gives it. For the modes with
     /// several samples [`with_samples`](Self::with_samples) says how many there are by now. A view without an
-    /// [identity](Self::with_identity) cannot be smoothed over time and gets [`AntiAliasing::Fxaa`] instead.
+    /// [identity](Self::with_identity) cannot be smoothed over time and gets [`AntiAliasing::Off`] instead.
     #[must_use]
     pub const fn with_anti_aliasing(mut self, mode: AntiAliasing) -> Self {
         self.anti_aliasing = mode;

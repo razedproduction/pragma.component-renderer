@@ -15,7 +15,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | S8a | — | Shaders in Slang and SPIR-V, first stage of the native Vulkan provider | 🚧 (in review) |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 🚧 (R1) |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 🚧 (R2) |
-| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, FXAA, bloom | 🚧 (M5e) |
+| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, bloom | 🚧 (M5e) |
 | M6 | 0.6.0 | Effects and occlusion: GPU particles, trails, decals, distortion, screen effects, GPU occlusion culling | 📋 |
 | M7 | 0.7.0 | `pragma_renderer_ecs`: the pragma_ecs bridge | 📋 |
 | M8 | 0.8.0 | Hardening: golden suite, fuzz, benches and gate, GPU timings, render bundles, semver | 📋 |
@@ -4446,7 +4446,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 - [x] Motion vectors (`SceneMotion`), made after the scene and not in the prepass; TAA and TAAU with jitter, reactive
       mask and history reset; the anti-aliasing mode setting (DECISIONS #49, #184 to #186)
 - [x] Shadows of transparent surfaces by a pattern of points, a setting of a material (decided 2026-12-26, below; DECISIONS #188)
-- [x] FXAA (DECISIONS #187)
+- [x] ~~FXAA (DECISIONS #187)~~ taken out again in M5e (DECISIONS #201)
 - [x] Screenshots of the finished picture, with UI, of windows too and without a stall, from M3 (DECISIONS #36, #143, #189)
 
 #### M5d implementation review — 2026-12-27
@@ -4881,7 +4881,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 #### M5e implementation review — 2026-12-28
 
-**What was built.** Decisions #197 to #200: a cheaper sky that moves; the tier `High` with clear coat, anisotropy and sheen; reflection probes made while the program runs, in one array of cube maps; pictures in front of spot lights. All of it is off until a program asks. In `window`, `R` has two rooms with it.
+**What was built.** Decisions #197 to #201: a cheaper sky that moves; the tier `High` with clear coat, anisotropy and sheen; reflection probes made while the program runs, in one array of cube maps; pictures in front of spot lights. FXAA went. All that is new is off until a program asks. In `window`, `R` has two rooms with it.
 
 **Goals for the time** at 1920 by 1080 on the GTX 650, in `frame_budget --scene rooms`: a pattern 0.5 ms over the scene without; probes in both rooms 4 ms over it, since every pixel looks into a cube map and at most into two; a probe that is caught without a pause 3 ms over that; `High` 1.5 ms over `Medium`, and layers on all
 materials 1 ms more. For the sky that moves (`moonlight`) 0.5 ms, as in M5d2. Not measured there; the commands are below.
@@ -4897,6 +4897,8 @@ materials 1 ms more. For the sky that moves (`moonlight`) 0.5 ms, as in M5d2. No
 - *A device without arrays of cube maps:* typed error in each frame, no probe, and the picture is that without probes. No shader without `PROBES` has such an array: a test reads the SPIR-V of all of them.
 - *Patterns* are where they belong on the floor, with their light within 2 %. When there are more than there is room for, the others shine without.
 - 1 and 4 workers, a lost device and a replay give the same bytes for each of these. Synchronization validation says nothing about the tests `probes` and `shaders` and about `pass_images`.
+- `window` without a hand: all steps done, 11 devices lost, 10 pictures; synchronization validation says nothing about it.
+- *Without FXAA* (DECISIONS #201, decision of the owner, handed on by the coordinator): 455 of the 456 files are the same byte for byte; the one that is gone is `steady_fxaa`. A view without an identity, and a device with two color attachments, end at `Off` and say so: a test for each.
 - Teapot, Suzanne and a mirror ball at 1920 by 1080: `fine_*` and `rooms*` of `pass_images`, looked at one by one.
 
 **Times** on lavapipe with four cores, medians in ms at 1920 by 1080, two runs. A software renderer: they compare, they do not predict a GPU.
@@ -4999,7 +5001,7 @@ foreach ($run in 1, 2, 3) { foreach ($scene in "still", "lamps", "relief", "cour
 ```
 
 ```powershell
-# 4. The window without a hand: must say "all steps done, WINDOW_COUNTS" and 0.
+# 4. The window without a hand: must say "all steps done, 11 device lost, 10 pictures" and 0.
 examples\target\release\window.exe --frames 1000 --size 1920x1080; $LASTEXITCODE
 ```
 
@@ -5350,5 +5352,5 @@ by a later decision), font rasterization, a UI framework, animation evaluation, 
 | Shader permutation explosion | defs only for bindings, layouts and structure, toggles as uniform branches (DECISIONS #16); a test bounding variant counts; prewarm lists from replays |
 | Scope creep ("the renderer could also load glTF / do UI") | "Out of scope" + DECISIONS #1 |
 | Binding limits exceeded as features accumulate | the binding budget and packing rules (DECISIONS #17); a test that the `Medium` preset's pipelines fit WebGPU's default limits |
-| Temporal artefacts of TAA (ghosting, smearing) | reactive mask, history reset on teleports and cuts, neighbourhood clamping; FXAA and MSAA stay available; golden scenes with motion |
+| Temporal artefacts of TAA (ghosting, smearing) | reactive mask, history reset on teleports and cuts, neighbourhood clamping; MSAA stays available; golden scenes with motion |
 | Features coupled through hidden assumptions | only blackboard slots and the bind group convention are shared; golden scenes per feature combination |

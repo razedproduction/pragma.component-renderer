@@ -108,7 +108,8 @@ fn a_frame_over_time_allocates_what_its_passes_do() {
     for workers in [1, 4] {
         for half in [false, true] {
             let off = frames(AntiAliasing::Off, half, 60, workers);
-            for mode in [AntiAliasing::Fxaa, AntiAliasing::Temporal] {
+            {
+                let mode = AntiAliasing::Temporal;
                 let few = frames(mode, half, 60, workers);
                 let many = frames(mode, half, 500, workers);
                 println!(

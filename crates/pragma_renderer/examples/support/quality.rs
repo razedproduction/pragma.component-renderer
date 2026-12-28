@@ -73,7 +73,7 @@ impl Quality {
 
     pub const fn samples(self) -> AntiAliasing {
         match self {
-            // On a GTX 650 `Fxaa` takes 2 to 6 ms, more than four samples do, and those take memory.
+            // Four samples take memory, and `Temporal` 5 ms on a GTX 650.
             Self::Low | Self::Medium => AntiAliasing::Off,
             Self::High | Self::Ultra => AntiAliasing::Temporal,
         }

@@ -21,9 +21,9 @@ use pragma_renderer::core::{
     AlphaMode, AntiAliasing, AutoExposure, BuildStage, Criticality, FrameInput, FrameRecorder,
     FrameReport, HdrImage, InitContext, LargeTransform, LinearRgba, MaterialDesc, MeshData,
     PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderResolution,
-    RenderSettings, RenderTarget, Renderer, RendererDescriptor, ReplayEvent, SceneColor,
-    SceneCommands, SceneMotion, SpatialFrame, SurfaceDesc, SurfaceId, Tonemapping, ViewDesc,
-    ViewIndex,
+    RenderSettings, RenderTarget, RenderWarning, Renderer, RendererDescriptor, ReplayEvent,
+    SceneColor, SceneCommands, SceneMotion, SpatialFrame, SurfaceDesc, SurfaceId, Tonemapping,
+    ViewDesc, ViewIndex,
 };
 use pragma_renderer::d3::{
     Camera, CameraId, DirectionalLight, Environment, Exposure, Light, MeshInstance, MeshInstanceId,
@@ -555,7 +555,7 @@ fn away(picture: &[u8], right: &[f64]) -> f64 {
 }
 
 /// What a camera that stands still sees comes to what a picture with 64 samples in each pixel has, also from a
-/// scene with a fourth of the pixels, and stays there; one picture alone is smoothed a little.
+/// scene with a fourth of the pixels, and stays there.
 #[test]
 fn a_still_camera() {
     for adapter in gpu::gpu_adapters() {
@@ -565,7 +565,6 @@ fn a_still_camera() {
         let mut found = Vec::new();
         for (mode, resolution, frames) in [
             (AntiAliasing::Off, native, 1),
-            (AntiAliasing::Fxaa, native, 1),
             (AntiAliasing::Temporal, native, 64),
             (AntiAliasing::Off, half, 1),
             (AntiAliasing::Temporal, half, 128),
@@ -590,10 +589,9 @@ fn a_still_camera() {
             println!("{mode:?} {resolution:?}: {least:.5} away, {calm:.5} from frame to frame");
             found.push((least, calm));
         }
-        let [off, fxaa, temporal, off_half, temporal_half] = found[..] else {
-            panic!("five modes");
+        let [off, temporal, off_half, temporal_half] = found[..] else {
+            panic!("four modes");
         };
-        assert!(fxaa.0 < off.0 * 0.88);
         assert!(temporal.0 < off.0 * 0.55 && temporal.1 < off.0 * 0.12);
         // Better than all of the pixels without it.
         assert!(temporal_half.0 < off_half.0 * 0.55 && temporal_half.0 < off.0 * 0.7);
@@ -769,7 +767,7 @@ fn runs_are_the_same() {
     fn step(stage: &mut Renderer, (id, mut camera): (CameraId, Camera), at: u32) {
         camera.position = FAR + DVec3::new(0.03 * f64::from(at), 0.0, 0.0);
         camera.anti_aliasing = Some(match at % 16 {
-            9 => AntiAliasing::Fxaa,
+            9 => AntiAliasing::Msaa4,
             _ => AntiAliasing::Temporal,
         });
         let mut commands = stage.commands();
@@ -1053,11 +1051,11 @@ fn a_screenshot_is_the_picture() {
     }
 }
 
-/// A device with fewer color attachments than gathering takes: its views have the next lower mode, and no frame
-/// is worse for it.
+/// A device with fewer color attachments than gathering takes: its views have no smooth edges, the first
+/// report says so, and four samples do not come by themselves: they take memory that nobody asked for.
 #[test]
 fn a_device_that_cannot_gather() {
-    for (targets, drawn) in [(3, AntiAliasing::Temporal), (2, AntiAliasing::Fxaa)] {
+    for (targets, drawn) in [(3, AntiAliasing::Temporal), (2, AntiAliasing::Off)] {
         let mut limits = Limits::default();
         limits.max_color_attachments = targets;
         let desc = InstanceDescriptor {
@@ -1077,6 +1075,16 @@ fn a_device_that_cannot_gather() {
             assert!(report.presented() && report.quarantined.is_empty());
             // The first report says what the device has not.
             assert!(frame == 0 || report.warnings.is_empty());
+            let reduced = report.warnings.iter().any(|warning| {
+                matches!(
+                    warning,
+                    RenderWarning::AntiAliasingReduced {
+                        requested: AntiAliasing::Temporal,
+                        enabled: AntiAliasing::Off
+                    }
+                )
+            });
+            assert_eq!(reduced, frame == 0 && drawn == AntiAliasing::Off);
         }
         let states = stage.renderer.frame_data::<QualityStates>().unwrap();
         let (_, state) = states.cameras().next().unwrap();

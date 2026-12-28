@@ -51,7 +51,7 @@ optional `pragma_renderer_ecs` bridge (M7) is the only crate that depends on `pr
 | 0 | `pragma_renderer_core` | `Renderer`, render graph, `RenderFeature`, blackboard, frame loop, transient pool, GPU data (uniform rings, mesh pool, allocators), shader library, pipeline cache, assets and asset commands, settings, profiling hooks (scope sink, counters), recording and replay, debug views |
 | 1 | `pragma_renderer_3d` | scene, views and cameras, visibility, batching, occlusion culling, depth prepass and motion vectors, clustered lighting, PBR materials, shadows, sky and IBL, fog, reflection probes, SSAO, skinning and morph targets, LOD, impostors and instance groups, clustered decals, debug lines |
 | 1 | `pragma_renderer_2d` | sprites, atlases, batching, sorting layers, 2D cameras, text quads, 2D lighting and shadows, the UI path (triangles + scissor, 9-slice, MSDF text) |
-| 1 | `pragma_renderer_post` | FXAA, temporal AA and upscaling (TAAU), bloom, the spatial upscaler, color grading and screen effects |
+| 1 | `pragma_renderer_post` | temporal AA and upscaling (TAAU), bloom, the spatial upscaler, color grading and screen effects |
 | 1 | `pragma_renderer_vfx` | effect assets, GPU and engine-simulated particles, ribbons and trails, distortion |
 | 2 | `pragma_renderer` | facade: re-exports, prelude, features |
 | 3 | `pragma_renderer_ecs` | the `pragma_ecs` bridge (M7) |
@@ -757,9 +757,9 @@ them into textures with one before anything else sees them:
 
 ### Anti-aliasing and temporal upscaling (M5, DECISIONS #49)
 
-Built in M5d (DECISIONS #184 to #187) as the feature `Smooth` of the post crate.
+Built in M5d (DECISIONS #184 to #186) as the feature `Smooth` of the post crate.
 
-- **One mode per 3D view**: off, `Fxaa`, MSAA 4× (§6.3) or `Temporal`; the last two never combine. Off is the default;
+- **One mode per 3D view**: off, MSAA 4× (§6.3) or `Temporal`; the two never combine. Where `Temporal` cannot be, a view has none: samples take memory that nobody asked for. FXAA went (DECISIONS #201). Off is the default;
   presets that choose come with M5g. 2D views and overlays never use `Temporal`.
 - **Motion** (`SceneMotion`): after the scene, one pass has the motion of the camera from the depth, what moved is drawn over
   it with its place and joints of the frame before, and what is transparent says how much it covers (the reactive mask). Only

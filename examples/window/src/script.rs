@@ -210,7 +210,7 @@ impl Script {
             Step::Picture,
             Step::Look(Look {
                 kind: Kind::Both,
-                samples: AntiAliasing::Fxaa,
+                samples: AntiAliasing::Msaa4,
                 ..plain
             }),
             Step::Picture,

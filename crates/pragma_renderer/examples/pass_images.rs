@@ -2328,13 +2328,8 @@ fn steady_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> 
         tier,
         ..steady(name, mode, 1.0, false)
     };
-    let (off, fxaa, temporal) = (
-        AntiAliasing::Off,
-        AntiAliasing::Fxaa,
-        AntiAliasing::Temporal,
-    );
+    let (off, temporal) = (AntiAliasing::Off, AntiAliasing::Temporal);
     for one in [
-        steady("steady_fxaa", fxaa, 1.0, false),
         steady("steady_temporal", temporal, 1.0, false),
         steady("steady_half", temporal, 0.5, false),
         steady("steady_moves", temporal, 1.0, true),

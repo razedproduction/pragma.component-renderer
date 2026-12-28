@@ -2664,11 +2664,8 @@ impl Renderer {
                 format: entry.config.format,
             });
         }
-        let smooths = [crate::AntiAliasing::Fxaa, crate::AntiAliasing::Temporal];
-        let smooths = smooths.map(|mode| {
-            let mut able = self.features.iter().filter(|f| f.quarantine.is_none());
-            able.any(|slot| slot.feature.smooths(mode))
-        });
+        let mut able = self.features.iter().filter(|f| f.quarantine.is_none());
+        let smooths = able.any(|slot| slot.feature.smooths(crate::AntiAliasing::Temporal));
         for index in 0..self.features.len() {
             let Some(slot) = self.features.get_mut(index) else {
                 continue;

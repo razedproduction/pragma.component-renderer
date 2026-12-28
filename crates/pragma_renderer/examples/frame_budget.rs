@@ -92,7 +92,7 @@
 //! Quality: `--tier low|medium|high`, `--samples 1|4` and `--scale 0.5` to `1` of every view; the frames before
 //! the measurement wait for the pipelines of that mode. `--upscaler filter|edges|sharp` says how a smaller scene gets
 //! to full size: by the renderer's own filter, by `Upscale`, or by that with its sharpening, as without the option.
-//! `--smooth fxaa|temporal` smooths the edges in one picture or over time; over time it also brings a smaller scene
+//! `--smooth temporal` smooths the edges over time, and also brings a smaller scene
 //! to full size.
 //!
 //! `--quality low|medium|high|ultra` sets all of it as `examples/window` does: tier, samples, scale, maps for
@@ -791,9 +791,8 @@ fn run() -> Res<()> {
             }
             "--smooth" => {
                 samples = match args.next().as_deref() {
-                    Some("fxaa") => AntiAliasing::Fxaa,
                     Some("temporal") => AntiAliasing::Temporal,
-                    _ => return Err("--smooth needs fxaa or temporal".into()),
+                    _ => return Err("--smooth needs temporal".into()),
                 };
             }
             "--scale" => {

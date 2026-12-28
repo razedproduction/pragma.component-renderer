@@ -15,11 +15,11 @@ use pragma_renderer_core::pragma_math::{DVec3, Mat4, Quat, Vec3};
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor, Surface};
 use pragma_renderer_core::{
-    AssetState, BuildStage, ColorLoad, Criticality, FrameInput, FrameOutcome, IdSpace, ImageData,
-    ImageFormat, InitContext, LinearRgba, MaterialDesc, MeshData, PrepareContext, RenderError,
-    RenderFeature, RenderGraphBuilder, RenderTarget, RenderWarning, Renderer, RendererDescriptor,
-    RingUse, SceneColor, SceneCommands, SceneDepth, SceneObjectIds, ShaderError, ShaderPackage,
-    SkipReason, SurfaceDesc, SurfaceId, ViewDesc,
+    AntiAliasing, AssetState, BuildStage, ColorLoad, Criticality, FrameInput, FrameOutcome,
+    IdSpace, ImageData, ImageFormat, InitContext, LinearRgba, MaterialDesc, MeshData,
+    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderTarget, RenderWarning,
+    Renderer, RendererDescriptor, RingUse, SceneColor, SceneCommands, SceneDepth, SceneObjectIds,
+    ShaderError, ShaderPackage, SkipReason, SurfaceDesc, SurfaceId, ViewDesc,
 };
 
 /// What the test feature does wrong, and when.
@@ -1752,4 +1752,61 @@ fn screenshots_of_windows_cost_one_frame_and_no_wait() {
         Err(RenderError::UnknownSurface(id)) if id == window
     ));
     assert!(world.renderer.screenshot(window).is_err());
+}
+
+/// Adds two views that ask to be smoothed over time, with and without an identity, and notes what they got.
+struct Smoothed(Option<SurfaceId>, Arc<Mutex<Vec<AntiAliasing>>>);
+
+impl RenderFeature for Smoothed {
+    fn name(&self) -> &'static str {
+        "smoothed"
+    }
+    fn criticality(&self) -> Criticality {
+        Criticality::Essential
+    }
+    fn smooths(&self, mode: AntiAliasing) -> bool {
+        mode == AntiAliasing::Temporal
+    }
+    fn init(&mut self, _cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn extract(
+        &mut self,
+        cx: &mut pragma_renderer_core::ExtractContext<'_>,
+    ) -> Result<(), RenderError> {
+        self.0 = cx.commands::<Target>().last().map(|t| t.0).or(self.0);
+        Ok(())
+    }
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let Some(surface) = self.0 else {
+            return Ok(());
+        };
+        let target = RenderTarget::Surface(surface);
+        let view = ViewDesc::new(target, DVec3::ZERO, Quat::IDENTITY, Mat4::IDENTITY)
+            .with_anti_aliasing(AntiAliasing::Temporal);
+        for view in [view.with_identity(7, 0), view] {
+            let index = cx.add_view(view).unwrap();
+            let got = cx.views().get(index.0 as usize).unwrap();
+            assert_eq!(got.samples(), 1);
+            self.1.lock().unwrap().push(got.anti_aliasing());
+        }
+        Ok(())
+    }
+    fn build(&self, _: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+        Ok(())
+    }
+}
+
+/// A view that nobody can tell from others cannot be smoothed over time. It says so, and does not take the
+/// memory of four samples instead (DECISIONS.md #201).
+#[test]
+fn a_view_without_an_identity_has_no_smooth_edges() {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let mut world = World::new(vec![Box::new(Smoothed(None, Arc::clone(&got)))]).unwrap();
+    world.surface(16, 8);
+    assert!(world.frame().unwrap().presented());
+    assert_eq!(
+        *got.lock().unwrap(),
+        [AntiAliasing::Temporal, AntiAliasing::Off]
+    );
 }

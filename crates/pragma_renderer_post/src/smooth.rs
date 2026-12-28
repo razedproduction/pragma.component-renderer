@@ -84,15 +84,15 @@ impl TemporalSettings {
     }
 }
 
-/// Smooths the edges of views with [`AntiAliasing::Fxaa`] and [`AntiAliasing::Temporal`]
-/// (DECISIONS.md #184 to #187). Without this feature such views are drawn in a lower mode.
+/// Smooths the edges of views with [`AntiAliasing::Temporal`] (DECISIONS.md #184 to #186). Without this
+/// feature such views are drawn without smooth edges.
 ///
-/// `Temporal` gathers the frames of a camera. It begins anew when there is nothing to go on with: in the first
+/// It gathers the frames of a camera. It begins anew when there is nothing to go on with: in the first
 /// frame, after a cut ([`Camera::cuts`] of `pragma_renderer_3d`), with another size and after a lost device.
 /// Its picture has the size of the view, whatever the
 /// [resolution](pragma_renderer_core::RenderResolution) of the scene: [`Upscale`](crate::Upscale) has nothing
 /// to do there. It keeps two pictures for each camera, 40 MiB at 1920 by 1080, and needs a device with three color
-/// attachments, as every one of Vulkan and WebGPU has; on others such views get `Fxaa`.
+/// attachments, as every one of Vulkan and WebGPU has; on others such views get `Off`.
 ///
 /// [`Camera::cuts`]: https://docs.rs/pragma_renderer_3d
 ///
@@ -125,7 +125,7 @@ pub struct Smooth {
     views: Vec<Wanted>,
     bytes: Vec<u8>,
     /// Those of this frame.
-    pipelines: [Option<RenderPipeline>; 3],
+    pipelines: [Option<RenderPipeline>; 2],
 }
 
 /// What stays while the device does.
@@ -133,16 +133,14 @@ pub struct Smooth {
 struct Fixed {
     first: BindGroupLayout,
     temporal: BindGroupLayout,
-    fxaa: BindGroupLayout,
-    /// [`FIRST`], [`GATHER`] and [`FXAA`].
-    keys: [PipelineKey; 3],
+    /// [`FIRST`] and [`GATHER`].
+    keys: [PipelineKey; 2],
     sampler: Sampler,
     nothing: TextureView,
 }
 
 const FIRST: usize = 0;
 const GATHER: usize = 1;
-const FXAA: usize = 2;
 
 /// The picture so far of a camera.
 #[derive(Debug)]
@@ -173,8 +171,7 @@ struct Gathered {
 #[derive(Debug, Clone, Copy)]
 struct Wanted {
     view: ViewIndex,
-    /// `None` for FXAA.
-    temporal: Option<Gathered>,
+    temporal: Gathered,
 }
 
 impl Smooth {
@@ -350,37 +347,6 @@ impl Smooth {
         graph.set_slot::<SceneColor>(color);
         Ok(())
     }
-
-    fn fxaa(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) {
-        let (Some(fixed), Some(pipeline), Some(scene)) = (
-            self.fixed,
-            self.pipelines.get(FXAA).copied().flatten(),
-            graph.written_slot::<SceneColor>(),
-        ) else {
-            return;
-        };
-        let exposure = graph.written_slot::<LastExposure>();
-        let exposure = exposure.map_or(
-            GraphBinding::ExternalTexture(fixed.nothing),
-            GraphBinding::Texture,
-        );
-        let (width, height) = view.extent();
-        let desc = TextureDesc::new(width, height, SCENE_COLOR_FORMAT);
-        let to = graph.create_texture("smooth color", desc);
-        let mut pass = graph.raster_pass("fxaa");
-        let bindings = [(0, GraphBinding::Texture(scene)), (1, exposure)];
-        let group = pass.bind_group(fixed.fxaa, &bindings);
-        let to = pass.write_color(to, ColorLoad::Clear(LinearRgba::TRANSPARENT));
-        pass.record(move |cx, rp| {
-            let (view, offset) = cx.view_bind_group();
-            rp.set_pipeline(pipeline);
-            rp.set_bind_group(0, view, &[offset]);
-            rp.set_bind_group(1, cx.bind_group(group)?, &[]);
-            rp.draw(0..3, 0..1);
-            Ok(())
-        });
-        graph.set_slot::<SceneColor>(to);
-    }
 }
 
 impl RenderFeature for Smooth {
@@ -393,11 +359,7 @@ impl RenderFeature for Smooth {
     }
 
     fn smooths(&self, mode: AntiAliasing) -> bool {
-        match mode {
-            AntiAliasing::Fxaa => true,
-            AntiAliasing::Temporal => !self.narrow,
-            _ => false,
-        }
+        mode == AntiAliasing::Temporal && !self.narrow
     }
 
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
@@ -444,7 +406,6 @@ impl RenderFeature for Smooth {
             texture(6, true),
             entry(7, BindingType::Sampler(SamplerBindingType::Filtering)),
         ];
-        let fxaa = [texture(0, false), exposure(1)];
         let mut layout = |label, entries: &[_]| {
             let group = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
                 label: Some(label),
@@ -458,7 +419,6 @@ impl RenderFeature for Smooth {
         };
         let first = layout("temporal: first", &first)?;
         let temporal = layout("temporal", &temporal)?;
-        let fxaa = layout("fxaa", &fxaa)?;
         // They are compiled when a view wants one for the first time.
         let color = Some(ColorTargetState::from(SCENE_COLOR_FORMAT));
         let pictures = [color, color, Some(ColorTargetState::from(KNOWN_FORMAT))];
@@ -488,7 +448,6 @@ impl RenderFeature for Smooth {
         let keys = [
             make("pragma::temporal", "fs_first", first.1, &pictures)?,
             make("pragma::temporal", "fs", temporal.1, &pictures)?,
-            make("pragma::fxaa", "fs", fxaa.1, &[color])?,
         ];
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("smooth"),
@@ -501,7 +460,6 @@ impl RenderFeature for Smooth {
         self.fixed = Some(Fixed {
             first: first.0,
             temporal: temporal.0,
-            fxaa: fxaa.0,
             keys,
             sampler,
             nothing: crate::nothing(device)?,
@@ -518,7 +476,7 @@ impl RenderFeature for Smooth {
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         self.views.clear();
         self.bytes.clear();
-        self.pipelines = [None; 3];
+        self.pipelines = [None; 2];
         for memory in &mut self.memories {
             memory.unseen = memory.unseen.saturating_add(1);
         }
@@ -527,16 +485,12 @@ impl RenderFeature for Smooth {
         let settings = cx.settings().get::<TemporalSettings>();
         let settings = settings.copied().unwrap_or_default();
         let submitted = cx.submitted_frames();
-        let mut wanted = [false; 3];
+        let mut wanted = [false; 2];
         for index in 0..cx.views().len() {
             let Some(view) = cx.views().get(index).copied() else {
                 continue;
             };
             let temporal = match (view.anti_aliasing(), view.identity()) {
-                (AntiAliasing::Fxaa, _) => {
-                    wanted[FXAA] = true;
-                    None
-                }
                 (AntiAliasing::Temporal, Some((camera, _))) => {
                     let goes_on = cx.last_view(&view).is_some();
                     let at = self.remember(cx.device(), camera, view.extent())?;
@@ -564,12 +518,12 @@ impl RenderFeature for Smooth {
                     w.f32s(&[width, height, 1.0 / width, 1.0 / height]);
                     w.f32s(&[view.jitter().x, view.jitter().y, ratio, 1.0 / settings.new]);
                     w.f32s(&[rescale, settings.reach, settings.transparent, settings.hold]);
-                    Some(Gathered {
+                    Gathered {
                         offset: start as u64,
                         images,
                         known,
                         goes_on,
-                    })
+                    }
                 }
                 _ => continue,
             };
@@ -612,17 +566,7 @@ impl RenderFeature for Smooth {
     ) -> Result<(), RenderError> {
         let wanted = self.views.iter().find(|wanted| wanted.view == view.index());
         match (stage, wanted) {
-            (BuildStage::AfterScene, Some(Wanted { temporal: None, .. })) => {
-                self.fxaa(graph, view);
-                Ok(())
-            }
-            (
-                BuildStage::Upscale,
-                Some(Wanted {
-                    temporal: Some(temporal),
-                    ..
-                }),
-            ) => self.temporal(graph, view, *temporal),
+            (BuildStage::Upscale, Some(wanted)) => self.temporal(graph, view, wanted.temporal),
             _ => Ok(()),
         }
     }
