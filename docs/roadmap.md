@@ -5051,9 +5051,159 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 ### M5f — Many and moving things
 
 - [x] Current-pose GPU skinning with joint matrices from the engine (#58)
-- [ ] Instance groups with cell culling (DECISIONS #33)
-- [ ] Impostors captured at run time as the last LOD, lit and shadow-casting (DECISIONS #48)
-- [ ] Morph targets in compute (DECISIONS #41)
+- [x] Instance groups with cell culling (DECISIONS #33, #203)
+- [x] Impostors captured at run time as the last LOD, lit and shadow-casting (DECISIONS #48, #205)
+- [x] Morph targets in compute (DECISIONS #41, #204)
+
+#### M5f implementation review — 2026-12-28
+
+**What was built.** Decisions #202 to #205: compute pipelines in the renderer's own cache, which M5e had to go around; instance groups; morph targets; impostors. All that is new is off until a program asks. In `window`, `F` has a field, and faces when it is pressed again. `pass_images` has `groups*`, `faces*` and `impostors*`; `frame_budget` has `groups`, `faces` and `impostors`, each only when it is asked for.
+
+**Goals for the time** at 1920 by 1080 on the GTX 650. They were set without a measurement on it.
+- `groups`: a group is not slower than as many single objects, on the CPU and the GPU, at 1,000, 10,000 and 100,000, within the spread; culling of 100,000 takes at most 0.8 of the time.
+- `faces`, GPU over `plain`: 18 that move 1 ms, 180 that move 5 ms.
+- `impostors`, GPU: `pictures100k` at most half of `levels100k`; `pictures10k` not over 1.1 of `levels10k`; `taking10k`, whose pictures are taken again all the time, 3 ms over `pictures10k` in 0.95 of the frames.
+
+**Evidence.**
+- *Off:* all 455 files of `pass_images` of M5e (`6956203`) are the same byte for byte, picks too. The 18 new files are the same with a depth prepass, without one, and with the least limits they run on. `still`, `lamps`, `relief` and the start take the same time within the spread.
+- *A group is the same picture as single objects* (`tests/groups.rs`), byte for byte: after ranges are replaced, made longer and cut, with another transform, without shadows, in no layer; far from the origin over several cells; in a spatial frame that turns; smoothed over time while they move; after a lost device. 1 and 4 workers give the same bytes.
+- *A shape by weights is the picture of a mesh modeled so* (`tests/morphs.rs`), compact and wide vertices, with joints and without, in under 60 of 65,536 channels by more than 3 steps. A shape that moves leaves the same trail in `Temporal` as an object that moves so. Only instances that changed and are drawn are written.
+- *An impostor looks like its mesh* (`tests/impostors.rs`): the mean difference over the pixels that either covers is 0.1 to 6.2 steps of 255, for a ball, Suzanne and materials with maps, holes, metal and light of their own; shadows, picks and motion are tested as well. It comes over 33 frames, none with more than a sixth of the change. It never takes more memory or triangles in a frame than it may.
+- *No allocations by number:* a frame allocates as often with 1,024 objects as with 8,192, with 1 and 4 workers (`alloc_groups`, `alloc_impostors`); new weights allocate nothing (`alloc_morphs`).
+- *What a device cannot do is a typed error:* with fewer than four color attachments impostors stay meshes and the report says so. The least limits in `pass_images` found that, and a workgroup of morph targets that was larger than the renderer asks for.
+- `window` without a hand: all steps done, 13 devices lost, 12 pictures. Synchronization validation says nothing about it, `pass_images` and the three new tests.
+- 707 tests passed, 0 failed, 7 ignored. CI: @CI@
+- The new pictures at 1920 by 1080, with teapots and Suzannes, looked at one by one.
+
+**Times.** CPU on the null device, 1920 by 1080, four workers, no shadows, medians in ms.
+
+| Group / as many single objects | 1,000 | 10,000 | 100,000 |
+|---|---|---|---|
+| first frame | 19.1 / 18.6 | 23.6 / 25.0 | 75.8 / 108.7 |
+| `render()`, nothing moves | 1.23 / 1.25 | 1.31 / 1.29 | 1.78 / 1.96 |
+| of it culling | 0.012 / 0.011 | 0.059 / 0.075 | 0.49 / 0.67 |
+| `render()`, a tenth moves | 1.24 / 1.24 | 1.49 / 1.56 | 4.09 / 5.86 |
+
+All passes on lavapipe with four cores, 960 by 540, no shadows, medians in ms. A software renderer: it compares, it does not predict a GPU. Single objects and groups are the same draws, so what is between them there is the spread.
+
+| GPU | 1,000 | 10,000 | 100,000 |
+|---|---|---|---|
+| group / single | 28.8 / 29.0 | 85.1 / 81.1 | 602 / 598 |
+| the same, a tenth moves | 22.9 / 23.5 | 76.1 / 69.8 | 590 / 564 |
+| far ones as meshes of 64 triangles / as pictures | | 68.4 / 76.6 | 577 / 162 |
+| with shadows | | 94.0 / 90.1 | 621 / 199 |
+| pictures taken again every 32 frames | | 89.6 (0.95 under 147) | |
+
+| `faces`, GPU / CPU `render()` | plain | weights that stand still | weights that change |
+|---|---|---|---|
+| 18, 91,674 vertices | 13.7 / 0.21 | 18.4 / 0.28 | 18.1 / 0.39 |
+| 180, 916,740 vertices | 25.0 / 0.32 | | 47.7 / 1.04 |
+
+**So impostors pay by number:** at 10,000 things a picture costs as much as 64 triangles, at 100,000 less than a third. A fragment reads 18 texels and writes its depth, which takes early depth from the GPU. They are for forests and cities, not for a dozen trees.
+
+**Memory.** An instance takes 128 bytes on the device in a group or alone. Pictures of a mesh with its material take 1.2, 4.9 or 19.6 MB by the size for which they are asked. An instance with weights has vertices of its own, 28 or 40 bytes each, twice that while a view is smoothed over time.
+
+**Shaders.** The package of the 3D path went from 107 modules with 13.8 MB to 125 with 15.3 MB (4.4 to 4.9 MB compressed); `frame_budget` from 22.3 to 24.2 MB; the process takes some 6 MB more memory. The first picture comes as fast: 339, 341, 344 ms against 337, 342, 334. Of the 18 new ones 12 draw impostors, in the combinations of tier, shadows, surroundings, probes and patterns that lit materials have; 6 take them, draw their depth and motion, and write morph targets. Groups have none.
+
+**What 2D can use.** Sprites and tile maps have ways of their own, and none of the code is shared. What carries over is the form: a list that lives on the device, of which ranges are replaced, sorted into tiles that a camera leaves out at once. Tile maps already do so for a grid. For sprites that stand freely in great numbers, such as grass or stars, a group of sprites in that form would save the list of each frame. Meshes in 3D over which sprites lie can be groups as they are.
+
+**Ways around the RHI and the core.** Nothing was missing that stopped a part. The table of M5e, brought up to date:
+
+| Where | What is missing | What it costs |
+|---|---|---|
+| Compute passes of M5c to M5e | compute pipelines in the renderer's pipeline cache | **Closed** in the core: #202 |
+| Octahedral maps of probes | arrays of cube maps in shaders | **Closed** in `pragma_rhi` (M5e) |
+| Compute shaders (M5f) | `naga` does not take `UnpackHalf2x16`, so a shader cannot unpack half floats | morph targets are kept in full floats: 28 or 40 bytes for a vertex that moves. `pragma.flat` decodes the texture coordinates of compact vertices by hand |
+| Surroundings, probes, patterns | `naga` does not tell a shader the size of an array of textures | the size is in a uniform: 4 bytes |
+| Meter, local exposure, motion | no `Rg16Float` | `Rgba16Float`: twice the memory of those textures |
+| Shadow cache | no copy of a part of a depth texture | a quad is drawn: a pass with one draw |
+| Shadows | no depth clamp | the depth of a cascade reaches from the farthest caster towards the sun, so its steps are coarser |
+| Depth that a shader reads while it is tested | no attachment that is only read | store after each such pass; matters for tiled GPUs alone |
+| Depth with four samples | shaders do not read single samples | a pass of its own for the depth when something reads it |
+| Four samples | no way to ask whether a format has them | a small texture is made once, to try |
+| The line about memory in the window | no size of the device's memory | it says what is used, not of how much |
+
+**Gaps.**
+- *Groups:* no skinned meshes; morphed ones are drawn without weights. The color has no alpha. To move a whole group its spatial frame has to move; another transform of the group writes all instances again. The acceleration structures of the samples do not see groups.
+- *Morph targets:* all levels of a mesh are written, not only the one that is drawn. A mesh with targets has wide vertices always. At most 256 targets.
+- *Impostors:* not for skinned or morphed meshes, transparent materials and material types of a program: those keep their last mesh. Coat and sheen of `High` are not in them, nor the `variation` of an instance. 128 texels are the most, so above some 110 pixels they get soft. Debug views of the mesh show the mesh.
+- The pipelines that take pictures and write shapes are made on the thread of the frame when they are first needed, unless `Renderer::prewarm` ran: one longer frame each.
+- Pictures lie on the depth of the mesh with a margin of a hundred-thousandth between the prepass and the shading. It holds on lavapipe to the pixel.
+- **Not proven:** any time on a GPU; another driver than lavapipe, above all that margin; the look of trees and other things full of holes, since there are none in the repository; more than two kinds of mesh with impostors in one large scene.
+
+**Questions for the owner, each with a proposal.**
+1. *Which size for impostors by default?* Now a program says it for each mesh. Proposal: keep that, and recommend 50 pixels; the presets of M5g choose the memory: 16, 64, 64, 128 MiB.
+2. *Write only the level of a morphed mesh that is drawn?* Proposal: when a scene with many faces needs it; most faces near enough to be seen have one level.
+3. *Skinned things in groups, for crowds?* Proposal: a part of its own after M6, with poses in a texture; not in the base now.
+4. *A group of sprites for 2D?* Proposal: when a program draws more than some 10,000 that stand still beside its tile map.
+5. *The number of shaders:* 12 more. Proposal: decide with those of M5e and the presets in M5g; impostors without the light of probes and patterns would save 3 modules and 0.4 MB, and change their light where they meet the mesh.
+6. Open from before: stars, Milky Way, bluish moonlight, a map of the Moon; IES, light between probes, diffuse light under `High`, soft shadows of `High`, textures for layers.
+
+#### M5f acceptance on the GTX 650: commands
+
+PowerShell, from the root of a clean clone. The commands were not run on Windows. The base is the code of M5e.
+
+```powershell
+git fetch origin codex/renderer-m5e-materials codex/renderer-m5f-many
+$env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+$steps = [ordered]@{ base = "6956203"; end = "origin/codex/renderer-m5f-many" }
+foreach ($s in $steps.Keys) {
+  git switch --detach $steps[$s]
+  cargo build --release -p pragma_renderer --all-features --examples
+  New-Item -ItemType Directory -Force target\m5f\bin.$s | Out-Null
+  Copy-Item target\release\examples\*.exe target\m5f\bin.$s
+}
+cargo build --release --locked --manifest-path examples/Cargo.toml
+```
+
+```powershell
+# 1. What the new things cost, against the goals above. "group" beside "single", "faces" beside "plain", "pictures" beside "levels".
+foreach ($run in 1, 2, 3) { foreach ($scene in "groups", "faces", "impostors") {
+  & target\m5f\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene $scene --shadows none | Select-String "CPU render", "culling  ", "GPU passes", "first frame", "were taken" | ForEach-Object { "$run $($_.Line)" } | Tee-Object -Append target\m5f\many.txt
+} }
+# With shadows, once.
+& target\m5f\bin.end\frame_budget.exe --adapter any --size 1920x1080 --scene impostors --shadows all | Select-String "GPU passes" | Tee-Object target\m5f\many_shadows.txt
+```
+
+```powershell
+# 2. Pictures against M5e at 1920 by 1080: 0 may differ. picks.txt has three lines more and is compared by its old ones. New and to look at in target\m5f\end: groups*, faces*, impostors*.
+foreach ($s in "base", "end") { & target\m5f\bin.$s\pass_images.exe --adapter any --size 1920x1080 --out target/m5f/$s | Out-Null }
+$root = (Resolve-Path "target\m5f\base").Path; $other = (Resolve-Path "target\m5f\end").Path
+$files = @(Get-ChildItem -File $root | Where-Object { $_.Extension -in ".rgba8", ".rgba16f", ".txt" -and $_.Name -ne "picks.txt" })
+$bad = @($files | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $_.FullName.Replace($root, $other)).Hash })
+"$($files.Count) files, $($bad.Count) differ"; $bad.Name
+$new = [System.Collections.Generic.HashSet[string]]::new([string[]](Get-Content "$other\picks.txt"))
+"$(@(Get-Content "$root\picks.txt" | Where-Object { -not $new.Contains($_) }).Count) lines of picks lost"
+```
+
+```powershell
+# 3. In turns with M5e, with nothing new in use: equal within the spread.
+foreach ($run in 1, 2, 3) { foreach ($scene in "still", "lamps", "relief", "court", "sprites10k", "start") { foreach ($s in "base", "end") {
+  $out = & target\m5f\bin.$s\frame_budget.exe --adapter any --size 1920x1080 --scene $scene
+  $out | Select-String "CPU render", "GPU passes", "first picture" | ForEach-Object { "$s $run $scene $($_.Line)" } | Tee-Object -Append target\m5f\times.txt
+} } }
+```
+
+```powershell
+# 4. The window without a hand: must say "all steps done, 13 device lost, 12 pictures" and 0.
+examples\target\release\window.exe --frames 1200 --size 1920x1080; $LASTEXITCODE
+```
+
+```powershell
+# 5. All tests, then the new ones with the Vulkan SDK's layer: each must end with "no message".
+$env:PRAGMA_RENDERER_GPU = "required"
+cargo test --release --workspace --all-features
+python tools/validated.py -- cargo test --release -p pragma_renderer --all-features --test groups --test morphs --test impostors -- --nocapture --test-threads 1
+python tools/validated.py -- examples\target\release\window.exe --frames 200
+foreach ($only in "groups", "faces", "impostors") { python tools/validated.py -- target\m5f\bin.end\pass_images.exe --adapter any --only $only --size 1920x1080 --out target/m5f/validated }
+```
+
+```powershell
+# 6. By hand, a minute each: F, and F again.
+#    To look for: things far away that jump, flicker or have dark dots when they become pictures or the camera moves; shadows of them that swim; faces that leave a trail. M for smooth edges over time, H for shadows, L for a lost device.
+examples\target\release\window.exe --size 1920x1080
+Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
 
 ### M5g — Shadows in 2D and presets
 
