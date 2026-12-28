@@ -215,7 +215,7 @@ impl MaterialProgram {
                 "compiled for another version of the scene data: compile it again",
             ));
         }
-        let mut code: [Option<ShaderCode>; VARIANTS.len()] = Default::default();
+        let mut code: [Option<ShaderCode>; VARIANTS.len()] = std::array::from_fn(|_| None);
         for (variant, words) in variants {
             let at = match variant {
                 MaterialVariant::Plain => 0,
@@ -329,7 +329,7 @@ impl MaterialProgram {
         root: &str,
         get: impl Fn(&[(&str, ShaderDef)]) -> Result<ShaderCode, RenderError>,
     ) -> Result<Self, RenderError> {
-        let mut code: [Option<ShaderCode>; VARIANTS.len()] = Default::default();
+        let mut code: [Option<ShaderCode>; VARIANTS.len()] = std::array::from_fn(|_| None);
         for (at, (code, of)) in code.iter_mut().zip(VARIANTS).enumerate() {
             *code = match get(of) {
                 Ok(code) => Some(code),

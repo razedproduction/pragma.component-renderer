@@ -53,6 +53,8 @@ pub struct GeometryPass<'a> {
     shadowed: Option<BindGroup>,
     /// In the light of the surroundings: where shadows fall, and where they do not.
     surrounded: Option<[BindGroup; 2]>,
+    /// The same with probes and patterns of lights.
+    rich: Option<[BindGroup; 2]>,
     normals: bool,
     samples: u32,
 }
@@ -374,7 +376,7 @@ impl SceneGeometry for Meshes {
                 let fading = built_in.fading.pick(pass.object_ids, lights);
                 for draw in scene.draws(&view) {
                     let mut group = draw.batch.group;
-                    if let Some([taking, other]) = pass.surrounded {
+                    if pass.surrounded.is_some() || pass.rich.is_some() {
                         let ids = pass.object_ids;
                         let extra = if draw.batch.key.cut == Cut::Mask {
                             let lighting = Lighting::Surroundings;
@@ -383,11 +385,9 @@ impl SceneGeometry for Meshes {
                             let fade = draw.fading;
                             Extra::Surrounded { fade, ids }
                         };
-                        let (look, fine) = (draw.look(), draw.fine(&view));
-                        let own = scene
-                            .extras
-                            .surrounded(look, of, draw.layout(), extra, fine);
-                        if let Some((pipeline, maps)) = own {
+                        let groups = (pass.surrounded, pass.rich);
+                        let own = scene.surrounded(&draw, (&view, of), extra, groups);
+                        if let Some((pipeline, maps, [taking, other])) = own {
                             let own = draw.batch.maps.filter(|_| maps);
                             let takes = draw.batch.key.shadows.receives;
                             state.pipeline(rp, pipeline);
@@ -477,6 +477,8 @@ pub(crate) struct PassShape {
     pub inputs: Option<GraphBindGroup>,
     pub shadows: Option<GraphBindGroup>,
     pub surroundings: Option<[GraphBindGroup; 2]>,
+    /// The same with probes and patterns of lights.
+    pub rich: Option<[GraphBindGroup; 2]>,
     /// Of the depth prepass.
     pub normals: bool,
     pub samples: u32,
@@ -490,6 +492,7 @@ impl PassShape {
             inputs: None,
             shadows: None,
             surroundings: None,
+            rich: None,
             normals,
             samples,
         }
@@ -510,6 +513,7 @@ pub(crate) fn draw_geometry<'a, G: SceneGeometry>(
         inputs,
         shadows,
         surroundings,
+        rich,
         normals,
         samples,
     } = shape;
@@ -525,10 +529,14 @@ pub(crate) fn draw_geometry<'a, G: SceneGeometry>(
         Some(shadows) => Some(context.bind_group(shadows)?),
         None => None,
     };
-    let surrounded = match surroundings {
-        Some([taking, other]) => Some([context.bind_group(taking)?, context.bind_group(other)?]),
-        None => None,
+    let both = |groups: Option<[GraphBindGroup; 2]>| match groups {
+        Some([taking, other]) => Ok(Some([
+            context.bind_group(taking)?,
+            context.bind_group(other)?,
+        ])),
+        None => Ok::<_, RenderError>(None),
     };
+    let (surrounded, rich) = (both(surroundings)?, both(rich)?);
     let first = surrounded.map(|[taking, _]| taking);
     let first = first.or(shadowed).unwrap_or(lit);
     state.bind_group(rp, 1, first, &[offset]);
@@ -543,6 +551,7 @@ pub(crate) fn draw_geometry<'a, G: SceneGeometry>(
         lit,
         shadowed,
         surrounded,
+        rich,
         normals,
         samples,
     };
@@ -748,6 +757,7 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
                             inputs: group,
                             shadows: shadowed,
                             surroundings: surrounded,
+                            rich: None,
                             normals: false,
                             samples,
                         },

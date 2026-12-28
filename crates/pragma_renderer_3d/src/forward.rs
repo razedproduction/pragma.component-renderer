@@ -1,11 +1,12 @@
 //! The 3D path: the scene tables, views from cameras, the lit opaque pass and the sky.
 
 use std::collections::HashMap;
+use std::f32::consts::FRAC_PI_2;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use pragma_math::{Affine3, DVec3, Quat, Vec3, scalar};
+use pragma_math::{Affine3, DIsometry3, DVec3, Mat4, Quat, Vec3, scalar};
 use pragma_renderer_core::clusters::SceneLights;
 use pragma_renderer_core::pragma_rhi::pragma_core::tasks::Executor;
 use pragma_renderer_core::pragma_rhi::{
@@ -25,10 +26,12 @@ use crate::QualityMode;
 use crate::ambient_occlusion::AmbientOcclusionSettings;
 use crate::atmosphere::{Aerial, Atmosphere, Daylight};
 use crate::batch::{Batch, BatchTable, Casting, Key};
-use crate::data::{SCENE_SIZE, SCENE_STRIDE, SceneData, SceneSlot, ViewDraws};
+use crate::data::{SCENE_SIZE, SCENE_STRIDE, SceneData, SceneLayouts, SceneSlot, ViewDraws};
 use crate::extras::{Extra, ExtraOf, Extras, Lighting, MaterialValue, NormalsCut};
 use crate::geometry::{GeometryPassKind, Meshes, PassShape, draw_geometry};
-use crate::inputs::{InputBindings, ShadowAtlas, ShadowBindings, SurroundingsBindings, ViewInputs};
+use crate::inputs::{
+    InputBindings, RichBindings, ShadowAtlas, ShadowBindings, SurroundingsBindings, ViewInputs,
+};
 use crate::lights::{Clusters, LightSettings, Lights};
 use crate::lod::LodSettings;
 use crate::material::{Cut, MaterialLayouts, Materials, Shaded};
@@ -38,10 +41,13 @@ use crate::motion::{Motion, Now, ViewMotion};
 use crate::night::{Moonlight, NightSky, brighter, matters, over_horizon};
 use crate::night_sky::{NightDrawer, NightParams, stars_seen};
 use crate::object::{DrawObject, frame_box, posed_bounds, sphere};
+use crate::patterns::{PatternSettings, Patterns};
 use crate::pipelines::{DEPTH_BIT, Pipelines, WIRE_BINDING, WIRE_PLACE, debug_index, pass_bit};
+use crate::probes::{ProbeId, ProbeSettings, Probes, eye};
 use crate::quality::{
     BuiltPasses, DrawnQuality, MODES, Mode, Modes, PassWindow, PbrSettings, PbrTier, QualityStates,
 };
+use crate::rich::Rich;
 use crate::scene::PaletteCommand;
 use crate::scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
@@ -88,6 +94,7 @@ enum Despawned {
     Mesh(MeshInstanceId),
     Camera(CameraId),
     Light(LightId),
+    Probe(ProbeId),
 }
 
 /// The built-in 3D path as a render feature (`"3d"`, essential): the scene of mesh instances,
@@ -145,6 +152,14 @@ pub struct Scene3d {
     inputs: Option<InputBindings>,
     shadows: Shadows,
     surroundings: SurroundingsMaps,
+    probes: Probes,
+    patterns: Patterns,
+    /// Whether lights have some.
+    patterned: bool,
+    rich: Rich,
+    /// This frame's tables of the probes, a view after the other, and what the views read them with.
+    probe_tables: Vec<u8>,
+    enriching: Option<RichBindings>,
     motion: Motion,
     /// Somebody asked for the motion of a view in the last frame that was built.
     asked_motion: AtomicBool,
@@ -320,6 +335,10 @@ struct ViewEntry {
     stars: u32,
     /// Whether its ids are drawn at the end.
     late_ids: bool,
+    /// Whether it shows probes and patterns of lights, or is [`PbrTier::High`].
+    rich: bool,
+    /// What a probe sees.
+    capture: bool,
 }
 
 /// What the light of an atmosphere depends on.
@@ -1034,7 +1053,7 @@ impl Scene3d {
                 });
             }
             view.prepass = match prepass {
-                DepthPrepass::Auto => clusters.is_some(),
+                DepthPrepass::Auto => draws.lights != 0,
                 DepthPrepass::Off => false,
                 DepthPrepass::On => true,
             };
@@ -1080,7 +1099,7 @@ impl Scene3d {
         let mut states = cx.table().take::<QualityStates>();
         states.cameras.clear();
         let mut drawn = [false; MODES];
-        for view in &mut self.views {
+        for view in self.views.iter_mut().filter(|view| !view.capture) {
             let desc = cx.views().get(view.index.0 as usize);
             let (samples, scene_size) =
                 desc.map_or((1, (0, 0)), |desc| (desc.samples(), desc.scene_size()));
@@ -1174,16 +1193,28 @@ impl Scene3d {
             self.sky_tables
                 .prepare(cx, &pipelines.scene, air, by_night, &mut frame.gathering)?;
         let night = self.find_night(cx, pipelines, (air, &mut table), frame)?;
-        self.surrounding = self.surroundings.prepare(
+        let layouts = &pipelines.scene;
+        let mut lit = self.probes.is_wanted() || self.patterned;
+        if lit && layouts.scene_with_probes.is_none() {
+            let reason = "the device has too few bindings for a shader with them";
+            let error = RenderError::invalid("reflection probes and light patterns", reason);
+            cx.skipped("reflection probe or light pattern", 1, error);
+            lit = false;
+        }
+        let made = self.surroundings.prepare(
             cx,
-            &pipelines.scene,
+            layouts,
             &environment,
             sun.as_ref(),
             table,
+            lit,
             &mut frame.gathering,
         )?;
         self.night.end(cx, &mut frame.gathering);
+        self.surrounding = made.filter(|(_, real)| *real).map(|(made, _)| made);
         frame.surroundings = self.surrounding;
+        self.enrich(cx, layouts, made, lit)?;
+        frame.rich = self.enriching;
         self.gathers = !frame.gathering.steps.is_empty();
         if frame.gathering.behind.is_some() {
             let mut shown = [[false; 2]; 2];
@@ -1205,6 +1236,52 @@ impl Scene3d {
                 self.sky_tables.show(cx, module, shown, out)?;
             } else {
                 self.surroundings.show(cx, module, shown, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What the views with probes, patterns of lights or [`PbrTier::High`] read. `made`: the surroundings, or black
+    /// ones; `lit`: there are probes or patterns.
+    fn enrich(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        layouts: &SceneLayouts,
+        made: Option<(SurroundingsBindings, bool)>,
+        lit: bool,
+    ) -> Result<(), RenderError> {
+        self.enriching = None;
+        let real = made.is_some_and(|(_, real)| real);
+        let mut any = false;
+        for view in &mut self.views {
+            view.high &= real && !view.drawn.is_low();
+            let shows = lit && view.mode == DebugView::None && !view.drawn.is_low();
+            view.rich = view.high || shows && made.is_some();
+            any |= view.rich;
+        }
+        let Some((surroundings, real)) = made.filter(|_| any) else {
+            return Ok(());
+        };
+        if layouts.scene_with_probes.is_none() {
+            cx.warn(
+                "PbrTier::High is drawn as Medium: the device has too few bindings for its shader",
+            );
+        } else {
+            self.probe_tables.clear();
+            for (view, (_, query)) in self.views.iter().zip(&self.queries) {
+                let origin = query.view.origin();
+                self.probes
+                    .write_table(&mut self.probe_tables, origin, real, view.capture);
+            }
+            let maps = (self.probes.maps(), self.patterns.view());
+            let tables = &self.probe_tables;
+            self.enriching = self
+                .rich
+                .bindings(cx, layouts, surroundings, maps, tables)?;
+        }
+        if self.enriching.is_none() {
+            for view in &mut self.views {
+                (view.high, view.rich) = (false, false);
             }
         }
         Ok(())
@@ -1309,7 +1386,11 @@ impl Scene3d {
         let params = NightParams::new(night, kit.is_some(), lit, to_sun, dark);
         let stars = self.night.catalogue(self.stars.as_ref());
         let mut most = 0;
-        for entry in self.views.iter_mut().filter(|entry| entry.sky) {
+        for entry in self
+            .views
+            .iter_mut()
+            .filter(|entry| entry.sky && !entry.capture)
+        {
             let Some(view) = cx.views().get(entry.index.0 as usize) else {
                 continue;
             };
@@ -1405,6 +1486,111 @@ impl Scene3d {
         }
     }
 
+    /// Goes on with the probes, and adds the view of the one that is caught in this frame: after those of the
+    /// cameras.
+    fn look_around(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pipelines: &Pipelines,
+        (settings, lod): (&CullSettings, LodSettings),
+        fog: Option<(Fog, DIsometry3)>,
+    ) -> Result<(), RenderError> {
+        let first = self.queries.first().map(|(_, query)| query.view);
+        let (rich, surroundings) = (&mut self.rich, &self.surroundings);
+        let kit = |cx: &mut PrepareContext<'_>| {
+            let cube = surroundings.cube_steps();
+            Ok(rich.kit(cx, &pipelines.scene)?.zip(cube))
+        };
+        let camera = first.map(|view| view.origin());
+        // What a frozen camera sees is not what is around a probe.
+        let catches = camera.is_some() && settings.freeze.is_none();
+        self.probes.begin(cx, kit, camera, catches)?;
+        let (Some(shot), Some(first)) = (self.probes.shot().copied(), first) else {
+            return Ok(());
+        };
+        let projection = Mat4::perspective_infinite_reverse_rh(FRAC_PI_2, 1.0, shot.near);
+        let desc = ViewDesc::new(first.target(), shot.origin, shot.rotation, projection)
+            .with_exposure(1.0)
+            .with_layers(shot.layers)
+            .with_clear(LinearRgba::BLACK);
+        let Some(index) = cx.add_capture(desc, (shot.size, shot.size)) else {
+            return Ok(());
+        };
+        let Some(view) = cx.views().get(index.0 as usize).copied() else {
+            return Ok(());
+        };
+        let query = Query {
+            view,
+            layers: shot.layers,
+            limit: shot.distance,
+            min_size: settings.min_screen_size,
+            enabled: settings.enabled,
+            lod,
+        };
+        self.queries.push((eye(), query));
+        let fog = fog.map(|(fog, pose)| {
+            let up = pose.rotation * DVec3::Y;
+            let place = (shot.origin - pose.translation).dot(up);
+            let horizon = self.environment().sky.horizon;
+            ViewFog::new(&fog, horizon, up.as_vec3(), place - fog.height)
+        });
+        let air = self.day.as_ref().and_then(|(of, day)| {
+            let air = of.air?;
+            air.aerial(day, air.height(shot.origin.y))
+        });
+        let before = (self.views.len() as u64).saturating_mul(SCENE_STRIDE);
+        self.views.push(ViewEntry {
+            index,
+            offset: u32::try_from(before).unwrap_or(0),
+            camera: eye(),
+            state: 0,
+            sky: true,
+            clear: LinearRgba::BLACK,
+            mode: DebugView::None,
+            blends: false,
+            prepass: false,
+            fog,
+            air,
+            pre_exposure: view.pre_exposure(),
+            wanted: Mode::DEFAULT,
+            drawn: Mode::DEFAULT,
+            high: false,
+            lights: u32::MAX,
+            shadows: None,
+            first_row: 0,
+            motion: None,
+            stars: 0,
+            late_ids: false,
+            rich: false,
+            capture: true,
+        });
+        Ok(())
+    }
+
+    /// Adds the work of the probes in this frame.
+    fn fill_probes(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        frame: &mut SceneData,
+    ) -> Result<(), RenderError> {
+        if let (Some(kit), Some(cube)) = (self.rich.made(), self.surroundings.cube_steps()) {
+            let waits = || {
+                let mut all = self.instances.iter();
+                all.any(|(_, entry)| matches!(entry.state, State::Waiting))
+            };
+            let there = self.probes.shot().is_some()
+                && !self.extras.is_coarse(Mode::DEFAULT)
+                && !self.extras.waits_for(Mode::DEFAULT)
+                && self.shadows.settled()
+                && !waits();
+            self.patterns.work(cx, &kit, &mut frame.gathering)?;
+            self.probes
+                .work(cx, &kit, &cube, there, &mut frame.gathering)?;
+        }
+        self.gathers = !frame.gathering.steps.is_empty();
+        Ok(())
+    }
+
     /// Says which pipelines for alpha the views draw with, and will.
     fn need_extras(
         &mut self,
@@ -1421,6 +1607,7 @@ impl Scene3d {
             .all(|batch| batch.key.cut == Cut::None)
             && frame.views.iter().all(|view| !view.shadows)
             && !surrounded
+            && frame.rich.is_none()
             && !normals
             && self
                 .views
@@ -1473,7 +1660,14 @@ impl Scene3d {
                         layout,
                         extra,
                     };
-                    if extra.lighting() == Lighting::Surroundings {
+                    if extra.lighting() == Lighting::Surroundings && !surrounded {
+                        // What it is drawn with until then is asked for by itself.
+                        let fine = draw.fine(view).filter(|_| !soon);
+                        let Some(extra) = fine.and_then(|fine| extra.with(fine)) else {
+                            return Ok(());
+                        };
+                        extras.need_bare(look, ExtraOf { extra, ..of })
+                    } else if extra.lighting() == Lighting::Surroundings {
                         // What it is drawn with until then is found with it.
                         let fine = draw.fine(view).filter(|_| !soon);
                         if let Some(extra) = fine.and_then(|fine| extra.with(fine)) {
@@ -1491,7 +1685,20 @@ impl Scene3d {
                     .filter(|(_, soon)| !soon || entry.wanted != entry.drawn);
                 // What has the surroundings has the shadows in it.
                 let shadows = receives && !surrounded;
+                let bare = view.rich && !surrounded;
                 for (mode, soon) in modes {
+                    if bare {
+                        let fade = draw.fading;
+                        let lighting = Lighting::Surroundings;
+                        match draw.batch.key.cut {
+                            Cut::None => need(mode, Extra::Surrounded { fade, ids }, soon)?,
+                            Cut::Mask => need(mode, Extra::Masked { lighting, ids }, soon)?,
+                            Cut::Blend { unlit: false, .. } => {
+                                need(mode.single(), Extra::BlendedSurrounded, soon)?;
+                            }
+                            Cut::Blend { .. } => {}
+                        }
+                    }
                     match draw.batch.key.cut {
                         Cut::None if surrounded => {
                             let fade = draw.fading;
@@ -1568,7 +1775,9 @@ impl Scene3d {
             };
             entry.late_ids = view.is_temporal() && cx.may_have_object_ids(&view);
             // With several samples there is no depth that a mesh could find itself in again.
-            if !(view.is_temporal() || asked && view.samples() == 1 && !view.is_overlay()) {
+            if entry.capture
+                || !(view.is_temporal() || asked && view.samples() == 1 && !view.is_overlay())
+            {
                 any |= entry.late_ids;
                 continue;
             }
@@ -1800,9 +2009,12 @@ impl Scene3d {
                     motion: None,
                     stars: 0,
                     late_ids: false,
+                    rich: false,
+                    capture: false,
                 });
             }
         }
+        self.look_around(cx, &pipelines, (&settings, lod), fog)?;
         cx.skipped(
             "camera",
             lost,
@@ -1845,6 +2057,9 @@ impl Scene3d {
         {
             let _scope = cx.profile("lights");
             self.lights.sync(cx, &lighting);
+            let rich = &mut self.rich;
+            let kit = |cx: &mut PrepareContext<'_>| rich.kit(cx, &pipelines.scene);
+            self.patterned = self.patterns.begin(cx, kit, &mut self.lights)?;
         }
         {
             let _scope = cx.profile("culling");
@@ -1858,6 +2073,7 @@ impl Scene3d {
                 views: &self.queries,
                 sun: sun.as_ref(),
                 lod,
+                shot: self.probes.shot().map(|shot| (shot.origin, shot.distance)),
             };
             self.shadows
                 .plan(cx, &mut self.lights, &pipelines.scene, visible, &views)?;
@@ -1908,7 +2124,8 @@ impl Scene3d {
                 .table()
                 .get::<SceneLights>()
                 .is_some_and(SceneLights::asked);
-            self.lights.look(cx, &lighting, shown, seen)?;
+            let probes = self.probes.shown();
+            self.lights.look(cx, &lighting, shown, probes, seen)?;
         }
         self.find_surroundings(cx, &pipelines, &mut frame)?;
         let blend = |batch: &Batch| matches!(batch.key.cut, Cut::Blend { .. });
@@ -1929,7 +2146,8 @@ impl Scene3d {
                 blended_list: 0,
                 shadows: entry.shadows.is_some(),
                 image: false,
-                high: entry.high && !entry.drawn.is_low() && frame.surroundings.is_some(),
+                high: entry.high,
+                rich: entry.rich,
             };
             if draws.high {
                 cx.capture(b"high");
@@ -2056,6 +2274,7 @@ impl Scene3d {
         self.extras
             .settle(cx, &pipelines, &mut self.types, &mut frame.extras)?;
         self.report_high(cx, &frame);
+        self.fill_probes(cx, &mut frame)?;
         let stand_in = pipelines.sky;
         if !self.types.is_empty() {
             self.types
@@ -2305,6 +2524,11 @@ impl RenderFeature for Scene3d {
         self.sky_tables.reset();
         self.night.reset();
         self.surrounding = None;
+        self.probes.reset();
+        self.patterns.reset();
+        self.patterned = false;
+        self.rich.reset();
+        self.enriching = None;
         self.receivers = None;
         self.shadow_work = ShadowWork::default();
         self.motion.reset();
@@ -2323,6 +2547,8 @@ impl RenderFeature for Scene3d {
         LightSettings::of(settings).validate()?;
         ShadowSettings::of(settings).validate()?;
         SurroundingsSettings::of(settings).validate()?;
+        ProbeSettings::of(settings).validate()?;
+        PatternSettings::of(settings).validate()?;
         AmbientOcclusionSettings::of(settings).validate()?;
         if let Some(quality) = settings.get::<PbrSettings>() {
             quality.validate()?;
@@ -2427,6 +2653,17 @@ impl RenderFeature for Scene3d {
                         stale = stale.saturating_add(1);
                     }
                 }
+                Command3d::Probe(id, probe) => self.probes.set(id, probe)?,
+                Command3d::CaptureProbe(id) => {
+                    stale = stale.saturating_add(u32::from(!self.probes.again(id)));
+                }
+                Command3d::DespawnProbe(id) => {
+                    if self.probes.remove(id) {
+                        self.despawned.push(Despawned::Probe(id));
+                    } else {
+                        stale = stale.saturating_add(1);
+                    }
+                }
                 Command3d::Environment(environment) => self.environment = environment,
                 Command3d::MaterialShading(material, shading) => {
                     let known = shading.and_then(|shading| {
@@ -2445,6 +2682,7 @@ impl RenderFeature for Scene3d {
                 Despawned::Mesh(id) => cx.ids().release(id),
                 Despawned::Camera(id) => cx.ids().release(id),
                 Despawned::Light(id) => cx.ids().release(id),
+                Despawned::Probe(id) => cx.ids().release(id),
             }
         }
         let mut pending = None;
@@ -2570,6 +2808,10 @@ impl RenderFeature for Scene3d {
                 }
                 Ok(())
             }
+            BuildStage::AfterScene if entry.capture => match self.rich.made() {
+                Some(kit) => self.probes.build(kit, graph),
+                None => Ok(()),
+            },
             BuildStage::AfterScene => {
                 if graph.asked::<SceneMotion>() {
                     self.asked_motion.store(true, Ordering::Relaxed);
@@ -2681,6 +2923,12 @@ impl Scene3d {
         let inputs = inputs.filter(|_| self.modes.has_inputs(entry.drawn));
         let atlas = graph.written_slot::<ShadowAtlas>();
         let mut pass = graph.raster_pass("opaque");
+        let enriching = self.enriching.filter(|_| entry.rich).zip(self.scene);
+        let rich = enriching.map(|(bindings, scene)| {
+            let atlas = atlas.filter(|_| entry.shadows.is_some());
+            let scene = (scene.of_view(entry.offset), entry.offset);
+            bindings.bind(&mut pass, scene, all_inputs.as_ref(), atlas)
+        });
         let surroundings = surrounding.map(|(bindings, scene)| {
             let atlas = atlas.filter(|_| entry.shadows.is_some());
             bindings.bind(
@@ -2714,6 +2962,7 @@ impl Scene3d {
                 inputs,
                 shadows,
                 surroundings,
+                rich,
                 normals: false,
                 samples,
             };
@@ -2835,7 +3084,8 @@ impl Scene3d {
                              rp: &mut RenderPass<'_>,
                              ids: bool,
                              shadows: Option<GraphBindGroup>,
-                             surroundings: Option<[GraphBindGroup; 2]>| {
+                             surroundings: Option<[GraphBindGroup; 2]>,
+                             rich: Option<[GraphBindGroup; 2]>| {
             let scene = ctx.data::<SceneData>()?;
             let view = scene.require(index)?;
             let mut state = DrawState::new(ctx);
@@ -2846,22 +3096,23 @@ impl Scene3d {
                 Some(shadows) => Some(ctx.bind_group(shadows)?),
                 None => None,
             };
-            let surrounded = match surroundings {
-                Some([taking, other]) => Some([ctx.bind_group(taking)?, ctx.bind_group(other)?]),
-                None => None,
+            let both = |groups: Option<[GraphBindGroup; 2]>| match groups {
+                Some([taking, other]) => {
+                    Ok(Some([ctx.bind_group(taking)?, ctx.bind_group(other)?]))
+                }
+                None => Ok::<_, RenderError>(None),
             };
+            let (surrounded, rich) = (both(surroundings)?, both(rich)?);
             state.bind_group(rp, 3, ctx.instance_bind_group(), &[0]);
             for draw in scene.blended(&view.draws) {
                 let Cut::Blend { unlit, .. } = draw.batch.key.cut else {
                     continue;
                 };
-                if let Some([taking, other]) = surrounded.filter(|_| !unlit) {
+                if !unlit && (surrounded.is_some() || rich.is_some()) {
                     let extra = Extra::BlendedSurrounded;
-                    let (look, fine) = (draw.look(), draw.fine(&view.draws));
-                    let own = scene
-                        .extras
-                        .surrounded(look, mode, draw.layout(), extra, fine);
-                    if let Some((pipeline, maps)) = own {
+                    let groups = (surrounded, rich);
+                    let own = scene.surrounded(&draw, (&view.draws, mode), extra, groups);
+                    if let Some((pipeline, maps, [taking, other])) = own {
                         let own = draw.batch.maps.filter(|_| maps);
                         let takes = draw.batch.key.shadows.receives;
                         state.pipeline(rp, pipeline);
@@ -2916,15 +3167,21 @@ impl Scene3d {
             let atlas = atlas.filter(|_| entry.shadows.is_some());
             bindings.bind(&mut pass, scene.of_view(entry.offset), None, atlas)
         });
+        let enriching = self.enriching.filter(|_| entry.rich).zip(self.scene);
+        let rich = enriching.map(|(bindings, scene)| {
+            let atlas = atlas.filter(|_| entry.shadows.is_some());
+            let scene = (scene.of_view(entry.offset), entry.offset);
+            bindings.bind(&mut pass, scene, None, atlas)
+        });
         let color = pass.write_color(color, ColorLoad::Load);
         pass.read_depth(depth);
-        pass.record(move |ctx, rp| draw_all(ctx, rp, false, shadows, surroundings));
+        pass.record(move |ctx, rp| draw_all(ctx, rp, false, shadows, surroundings, rich));
         graph.set_slot::<SceneColor>(color);
         if let Ok(ids) = graph.slot::<SceneObjectIds>() {
             let mut pass = graph.raster_pass("transparent ids");
             let ids = pass.write_color(ids, ColorLoad::Load);
             pass.read_depth(depth);
-            pass.record(move |ctx, rp| draw_all(ctx, rp, true, None, None));
+            pass.record(move |ctx, rp| draw_all(ctx, rp, true, None, None, None));
             graph.set_slot::<SceneObjectIds>(ids);
         }
         Ok(())
@@ -3094,7 +3351,13 @@ fn write_scene(
     }
     // The clear color has it already.
     let LinearRgba { r, g, b, .. } = view.clear;
-    w.f32s(&[r, g, b, if view.sky { 1.0 } else { 0.0 }]);
+    let sky = match (view.sky, view.capture) {
+        (false, _) => 0.0,
+        (true, false) => 1.0,
+        // Without the sun and the moon in it.
+        (true, true) => 2.0,
+    };
+    w.f32s(&[r, g, b, sky]);
     w.f32s(&clusters.forward);
     w.f32s(&clusters.tiles);
     for word in clusters.grid.into_iter().chain(clusters.lists) {
@@ -3206,6 +3469,8 @@ fn shader_structs_match_the_uploads() {
         motion: None,
         late_ids: false,
         stars: 0,
+        rich: false,
+        capture: false,
     };
     write_scene(&mut bytes, Some(&light), &environment, &view, &clusters);
     let sky_spirv = crate::SHADERS

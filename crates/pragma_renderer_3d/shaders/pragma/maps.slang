@@ -74,8 +74,24 @@ MapFrame map_frame_with(uint instance, float3 position, float3 normal, float3 t,
     return f;
 }
 
+#if LAYERS
+// How the first vector of a frame and the coordinates change from pixel to pixel: two may need it, so it is found
+// once and before all branches.
+struct Slopes
+{
+    float3 dx;
+    float3 dy;
+    float2 du;
+    float2 dv;
+};
+#endif
+
 // The normal of the world for the normal `m` of a map. `normal` is the interpolated one of the world.
+#if LAYERS
+float3 world_normal(MapFrame f, float3 normal, Slopes slopes, float3 m)
+#else
 float3 world_normal(MapFrame f, float3 normal, float2 uv, float3 m)
+#endif
 {
     if (f.b.w > 0.5)
     {
@@ -83,10 +99,17 @@ float3 world_normal(MapFrame f, float3 normal, float2 uv, float3 m)
     }
     // How the coordinates grow along the surface, times a factor (Mikkelsen's surface gradients).
     float3 n = normalize(f.b.xyz);
+#if LAYERS
+    float3 dx = slopes.dx;
+    float3 dy = slopes.dy;
+    float2 du = slopes.du;
+    float2 dv = slopes.dv;
+#else
     float3 dx = ddx(f.a);
     float3 dy = ddy(f.a);
     float2 du = ddx(uv);
     float2 dv = ddy(uv);
+#endif
     float3 rx = cross(dy, n);
     float3 ry = cross(n, dx);
     float side = dot(dx, rx) < 0.0 ? -1.0 : 1.0;
@@ -113,6 +136,9 @@ public ShadingPoint mapped_point(ObjectRef object, float3 position, float3 norma
 {
     Material m = load_material(object, uv);
     MaterialMaps maps = material_maps(object);
+#if LAYERS
+    Slopes slopes = { ddx(frame.a), ddy(frame.a), ddx(uv), ddy(uv) };
+#endif
     // All fragments of a triangle have one material and go the same way, so derivatives are defined
     // behind these branches.
     float occlusion = 1.0;
@@ -149,7 +175,11 @@ public ShadingPoint mapped_point(ObjectRef object, float3 position, float3 norma
         spread += whole
             ? 2.0 * shortened / (1.0 - shortened) * maps.normal_scale * maps.normal_scale
             : 0.0;
+#if LAYERS
+        mapped = world_normal(frame, normal, slopes, float3(s.xy * maps.normal_scale, z));
+#else
         mapped = world_normal(frame, normal, uv, float3(s.xy * maps.normal_scale, z));
+#endif
     }
     float square = m.roughness * m.roughness;
     m.roughness = sqrt(sqrt(min(square * square + spread, 1.0)));
@@ -159,7 +189,7 @@ public ShadingPoint mapped_point(ObjectRef object, float3 position, float3 norma
     MaterialLayers layers = material_layers(object);
     if (layers.anisotropy > 0.0)
     {
-        p.along = world_normal(frame, normal, uv, float3(layers.along, 0.0));
+        p.along = world_normal(frame, normal, slopes, float3(layers.along, 0.0));
     }
     return p;
 #else

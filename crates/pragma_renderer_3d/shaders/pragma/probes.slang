@@ -104,12 +104,15 @@ float share_of(Probe p, float3 at)
     return part * part * (3.0 - 2.0 * part) * p.place.w;
 }
 
-// Where a direction is in a layer.
-float2 octahedral(float3 d)
+/// The radiance that a layer has from a direction, blurred as a surface of this roughness mirrors it: the only place
+/// that knows how the maps are kept. `Maps` in `probes.rs` makes them.
+float3 light_from(float3 d, float roughness, float layer)
 {
+    // On an octahedron.
     d /= abs(d.x) + abs(d.y) + abs(d.z);
     float2 folded = (1.0 - abs(d.yx)) * select(d.xy >= 0.0, float2(1.0), float2(-1.0));
-    return (d.z >= 0.0 ? d.xy : folded) * 0.4375 + 0.5;
+    float2 uv = (d.z >= 0.0 ? d.xy : folded) * 0.4375 + 0.5;
+    return probe_maps.SampleLevel(surroundings_sampler, float3(uv, layer), roughness * probe_table.head.z).rgb;
 }
 
 float3 mirrored_in(Probe p, float3 at, float3 direction, float roughness)
@@ -123,12 +126,10 @@ float3 mirrored_in(Probe p, float3 at, float3 direction, float roughness)
         // A point at the probe itself on a side of the box.
         direction.y += 1e-6;
     }
-    float2 uv = octahedral(direction);
-    float level = roughness * probe_table.head.z;
-    float3 light = probe_maps.SampleLevel(surroundings_sampler, float3(uv, p.layers.x), level).rgb;
+    float3 light = light_from(direction, roughness, p.layers.x);
     if (p.layers.z < 1.0)
     {
-        float3 before = probe_maps.SampleLevel(surroundings_sampler, float3(uv, p.layers.y), level).rgb;
+        float3 before = light_from(direction, roughness, p.layers.y);
         light = lerp(before, light, p.layers.z);
     }
     return light;

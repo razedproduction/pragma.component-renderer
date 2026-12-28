@@ -520,11 +520,7 @@ impl Extras {
 
     /// As [`need`](Self::need) for a fine one in a scene without surroundings: what is drawn until it is there
     /// has none, and is asked for on its own.
-    pub(crate) fn need_bare(
-        &mut self,
-        look: (u32, bool),
-        of: ExtraOf,
-    ) -> Result<(), RenderError> {
+    pub(crate) fn need_bare(&mut self, look: (u32, bool), of: ExtraOf) -> Result<(), RenderError> {
         self.need(look, of, true)?;
         let at = place(source(look.0, look.1), of.mode, layout_at(of.layout));
         if let Some(known) = self.known.get_mut(at) {

@@ -5,6 +5,8 @@ use std::sync::Arc;
 use crate::atmosphere::Atmosphere;
 use crate::material_type::{MaterialProgram, MaterialShading, MaterialTypeId};
 use crate::night::NightSky;
+use crate::patterns::LightPattern;
+use crate::probes::{ProbeId, ReflectionProbe};
 use crate::quality::PbrTier;
 use crate::stars::StarCatalogue;
 use pragma_math::{Affine3, DAabb, DVec3, Mat4, Quat, Rect, Vec3, scalar};
@@ -559,6 +561,8 @@ pub struct SpotLight {
     /// As [`PointLight::shadows`]. A narrow cone costs a sixth of a point light; one that is wider than
     /// about 115 degrees across costs the same.
     pub shadows: Option<f32>,
+    /// A picture in front of it.
+    pub pattern: Option<LightPattern>,
 }
 
 impl Default for SpotLight {
@@ -574,6 +578,7 @@ impl Default for SpotLight {
             outer_angle: std::f32::consts::FRAC_PI_4,
             layers: RenderLayers::ALL,
             shadows: None,
+            pattern: None,
         }
     }
 }
@@ -796,6 +801,12 @@ pub enum Command3d {
     Light(LightId, Light),
     /// Removes a light.
     DespawnLight(LightId),
+    /// Creates or replaces a reflection probe.
+    Probe(ProbeId, ReflectionProbe),
+    /// Lets a reflection probe look around itself again.
+    CaptureProbe(ProbeId),
+    /// Removes a reflection probe.
+    DespawnProbe(ProbeId),
     /// Sets the environment.
     Environment(Environment),
     /// Gives a material a type of its own, or the built-in one again.
@@ -893,6 +904,16 @@ pub trait Scene3dCommands {
     fn update_light(&mut self, id: LightId, light: Light);
     /// Removes a light.
     fn despawn_light(&mut self, id: LightId);
+    /// Spawns a reflection probe: the reflections and the ambient light of a room, caught at run time.
+    #[must_use = "the id is the only way to change or remove the probe"]
+    fn spawn_probe(&mut self, probe: ReflectionProbe) -> ProbeId;
+    /// Replaces a reflection probe. It looks around itself again if it is somewhere else or sees something else.
+    fn update_probe(&mut self, id: ProbeId, probe: ReflectionProbe);
+    /// Lets a reflection probe look around itself again, as after a door was opened or a light went on. It shows
+    /// what it has until that is ready.
+    fn capture_probe(&mut self, id: ProbeId);
+    /// Removes a reflection probe. It fades out.
+    fn despawn_probe(&mut self, id: ProbeId);
     /// Sets the scene's environment.
     fn set_environment(&mut self, environment: Environment);
     /// Gives the [`NightSky`](crate::NightSky) of the environment its stars, for this frame and all later ones. With `None`, as
@@ -982,6 +1003,24 @@ impl Scene3dCommands for SceneCommands {
 
     fn despawn_light(&mut self, id: LightId) {
         self.push(Command3d::DespawnLight(id));
+    }
+
+    fn spawn_probe(&mut self, probe: ReflectionProbe) -> ProbeId {
+        let id = self.reserve();
+        self.push(Command3d::Probe(id, probe));
+        id
+    }
+
+    fn update_probe(&mut self, id: ProbeId, probe: ReflectionProbe) {
+        self.push(Command3d::Probe(id, probe));
+    }
+
+    fn capture_probe(&mut self, id: ProbeId) {
+        self.push(Command3d::CaptureProbe(id));
+    }
+
+    fn despawn_probe(&mut self, id: ProbeId) {
+        self.push(Command3d::DespawnProbe(id));
     }
 
     fn set_environment(&mut self, environment: Environment) {

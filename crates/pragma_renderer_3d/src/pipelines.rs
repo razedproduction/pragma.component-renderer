@@ -1005,8 +1005,10 @@ impl Pipelines {
             };
             Ok((lit, inputs, shadows, surroundings, rich))
         };
-        let (plain, plain_inputs, plain_shadows, surroundings, rich) = lit_layouts(materials.plain)?;
-        let (maps, maps_inputs, maps_shadows, maps_surroundings, maps_rich) = lit_layouts(materials.maps)?;
+        let (plain, plain_inputs, plain_shadows, surroundings, rich) =
+            lit_layouts(materials.plain)?;
+        let (maps, maps_inputs, maps_shadows, maps_surroundings, maps_rich) =
+            lit_layouts(materials.maps)?;
         let layouts = Layouts {
             lit: plain,
             inputs: plain_inputs,

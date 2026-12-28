@@ -2956,7 +2956,11 @@ impl Renderer {
         }
         graph.set_feature(None);
         graph.end_frame_passes();
-        for view in self.views.iter().filter(|view| view.is_capture() && !view.dropped) {
+        for view in self
+            .views
+            .iter()
+            .filter(|view| view.is_capture() && !view.dropped)
+        {
             graph.begin_view(Some(view.index()));
             let builder = ViewBuilder {
                 features: &self.features,

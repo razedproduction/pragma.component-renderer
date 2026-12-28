@@ -24,6 +24,7 @@ use crate::lights::{Lamp, Lights};
 use crate::lod::LodSettings;
 use crate::material::Materials;
 use crate::pipelines::{LAYOUTS, Pipelines, depth_state};
+use crate::probes::eye;
 use crate::scene::{CameraId, DirectionalLight, LightId};
 use crate::shadow_fit::{Fit, MIN_TILE, Place, Squares, sphere, splits};
 use crate::visibility::{Query, Run, Shared};
@@ -230,6 +231,8 @@ struct Unit {
     strength: f32,
     /// Another one is to have its place.
     leaves: bool,
+    /// It is for a probe alone: none of the others makes room for it.
+    aside: bool,
 }
 
 impl Unit {
@@ -267,6 +270,7 @@ impl Unit {
             waited: 0,
             strength: 1.0,
             leaves: false,
+            aside: false,
         }
     }
 
@@ -394,6 +398,8 @@ pub(crate) struct Views<'a> {
     pub views: &'a [(CameraId, Query)],
     pub sun: Option<&'a DirectionalLight>,
     pub lod: LodSettings,
+    /// Where a probe looks from, and how far: its view is the one of [`eye`].
+    pub shot: Option<(DVec3, f32)>,
 }
 
 /// What a camera sees, in the frame of the last lamp that was looked at.
@@ -412,6 +418,8 @@ struct Candidate {
     fit: Fit,
     tiles: usize,
     layers: RenderLayers,
+    /// Only a probe sees it.
+    aside: bool,
 }
 
 /// All shadows of the scene.
@@ -447,6 +455,11 @@ pub(crate) struct Shadows {
     volumes: Vec<Seen>,
     rows: Vec<[f32; 4]>,
 }
+
+/// The widest cascade of a probe, in texels.
+const EYE_SIZE: u32 = 512;
+/// How much less what only a probe sees matters.
+const EYE_SCORE: f32 = 1.0e-3;
 
 impl Shadows {
     /// Forgets what a lost device had.
@@ -636,6 +649,28 @@ impl Shadows {
                 break;
             };
             let first = self.cascades_of(*camera)?;
+            if let Some((origin, distance)) = frame.shot.filter(|_| *camera == eye()) {
+                // All six sides have the same, around the probe: one for what is near and one for the rest.
+                let far = distance.min(settings.sun_distance);
+                for (cascade, radius) in [far * 0.2, far].into_iter().enumerate() {
+                    let at = first.saturating_add(cascade);
+                    let Some(unit) = self.units.get_mut(at) else {
+                        continue;
+                    };
+                    let owner = Owner::Sun {
+                        camera: *camera,
+                        cascade,
+                    };
+                    let unit = unit.get_or_insert(Unit::new(owner, 1));
+                    let fit = Fit::sun(direction, origin, radius, settings.caster_distance);
+                    unit.wanted = Some((fit, query.layers));
+                    unit.ideal = settings.cascade_size.min(EYE_SIZE);
+                    // After what cameras see.
+                    unit.score = EYE_SCORE / (cascade as f32 + 1.0);
+                    unit.aside = true;
+                }
+                continue;
+            }
             let view = &query.view;
             let projection = view.projection();
             let perspective = projection.z_axis.w != 0.0;
@@ -840,7 +875,8 @@ impl Shadows {
         };
         let area = u64::from(settings.atlas_size).saturating_mul(settings.atlas_size.into());
         let used = |units: &[Option<Unit>], halvings: u32| {
-            let seen = units.iter().flatten().filter(|unit| unit.wanted.is_some());
+            let seen = units.iter().flatten();
+            let seen = seen.filter(|unit| unit.wanted.is_some() && !unit.aside);
             seen.fold(0u64, |all, unit| {
                 let side = u64::from(target(unit, halvings));
                 all.saturating_add(side.saturating_mul(side).saturating_mul(unit.count as u64))
@@ -857,6 +893,17 @@ impl Shadows {
         for unit in self.units.iter_mut().flatten() {
             unit.target = target(unit, self.halvings);
         }
+    }
+
+    /// Whether what a probe sees has all of its shadows, as far as they were found room for.
+    pub(crate) fn settled(&self) -> bool {
+        self.units.iter().flatten().all(|unit| {
+            let empty = unit.tiles().iter().all(|tile| tile.now.is_empty());
+            unit.wanted.is_none()
+                || unit.leaves
+                || empty
+                || unit.drawn.is_some() && unit.strength >= 1.0
+        })
     }
 
     /// After the views are found: what each tile shows, and what of it is drawn in this frame. `show`: a
@@ -929,6 +976,8 @@ impl Shadows {
                     2.0 / (rank as f32 + 1.0)
                 }
             };
+            // What is for a probe waits for all others.
+            let base = if unit.aside { base * EYE_SCORE } else { base };
             *matters = base * (unit.waited as f32 + 1.0);
         }
         self.work
@@ -1097,7 +1146,7 @@ impl Shadows {
             return false;
         };
         let (count, had, score) = (unit.count, unit.size, unit.score);
-        let sun = matches!(unit.owner, Owner::Sun { .. });
+        let (sun, aside) = (matches!(unit.owner, Owner::Sun { .. }), unit.aside);
         let size = if had != 0 {
             unit.resized(&self.squares)
         } else {
@@ -1116,7 +1165,7 @@ impl Shadows {
             }
         };
         let Some(size) = size else {
-            if had == 0 {
+            if had == 0 && !aside {
                 self.make_leave(sun, score);
             }
             return false;
@@ -1575,7 +1624,8 @@ fn look(
     let (offset, radius) = lamp.cone.map_or((Vec3::ZERO, lamp.reach), |cone| {
         cone.sphere(Vec3::ZERO, lamp.reach)
     });
-    for ((_, query), seen) in views.iter().zip(volumes) {
+    for ((camera, query), seen) in views.iter().zip(volumes) {
+        let aside = *camera == eye();
         if !lamp.layers.intersects(query.layers) {
             continue;
         }
@@ -1599,6 +1649,15 @@ fn look(
         } else {
             local.pixels()
         };
+        if aside && found.is_some() {
+            // It comes last. A shadow is as the cameras want it.
+            continue;
+        }
+        let score = if aside {
+            score * EYE_SCORE * EYE_SCORE
+        } else {
+            score
+        };
         if let Some(known) = &mut found {
             known.score = known.score.max(score);
             known.ideal = known.ideal.max(pixels);
@@ -1616,6 +1675,7 @@ fn look(
             fit,
             tiles,
             layers: query.layers,
+            aside,
         });
     }
     // The width of a tile half way to where the light ends.
@@ -1628,6 +1688,7 @@ fn look(
 fn aim(unit: &mut Unit, candidate: &Candidate, settings: &ShadowSettings) {
     unit.wanted = Some((candidate.fit, candidate.layers));
     unit.score = candidate.score;
+    unit.aside = candidate.aside;
     unit.reach = candidate.lamp.reach;
     let most = if candidate.tiles == 1 {
         settings.lamp_size

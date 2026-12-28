@@ -7,22 +7,20 @@
 
 use std::num::NonZeroU64;
 
-use pragma_math::{DVec3, Mat3, Quat, Vec3, scalar};
+use pragma_math::{DVec3, Mat3, Quat, Vec3};
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindingResource, Buffer, BufferBinding, BufferUsages, TextureUsages, TextureView,
     TextureViewDimension,
 };
 use pragma_renderer_core::{
-    BuildStage, ByteWriter, GraphBinding, IdTable, PrepareContext, RenderError,
+    ByteWriter, GraphBinding, IdTable, ObjectId, PrepareContext, RawId, RenderError,
     RenderGraphBuilder, RenderLayers, RenderSettings, SceneColor, SpatialFrameId, define_id,
 };
 
 use crate::inputs::{MAX_PROBES, PROBE_LIGHT_STRIDE, PROBE_TABLE_STRIDE};
 use crate::rich::{FORMAT, Kit, STEP_BYTES, STEP_STRIDE, Step, TEXEL};
 use crate::scene::CameraId;
-use crate::surroundings::{
-    ASK_AGAIN, CubeSteps, GATHERED, Gathering, Owned, cube_params, levels,
-};
+use crate::surroundings::{ASK_AGAIN, CubeSteps, GATHERED, Gathering, Owned, cube_params, levels};
 
 define_id!(
     /// A reflection probe spawned with
@@ -280,7 +278,10 @@ enum Work {
     Side(u8),
     Gather,
     /// A part of a level of the map, from a row on.
-    Blur { level: u32, row: u32 },
+    Blur {
+        level: u32,
+        row: u32,
+    },
 }
 
 /// The one capture on its way.
@@ -294,10 +295,14 @@ struct Job {
     waited: u32,
 }
 
+/// What the views of captures are to those who remember cameras: no camera has this id.
+pub(crate) fn eye() -> CameraId {
+    CameraId::from_raw(RawId::INVALID)
+}
+
 /// Where a probe looks from in this frame.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Shot {
-    pub camera: CameraId,
     pub origin: DVec3,
     pub rotation: Quat,
     pub distance: f32,
@@ -306,7 +311,6 @@ pub(crate) struct Shot {
     /// Pixels on an edge.
     pub size: u32,
     pub near: f32,
-    side: u8,
 }
 
 /// A probe as the views have it.
@@ -354,8 +358,6 @@ struct Maps {
     shrink: Vec<(BindGroup, u32)>,
     /// For each layer.
     gather: Vec<BindGroup>,
-    /// The level that it is made of.
-    gathered: u32,
     /// For each level.
     blur: Vec<(BindGroup, u32)>,
 }
@@ -364,8 +366,8 @@ struct Maps {
 #[derive(Debug, Default)]
 pub(crate) struct Probes {
     entries: IdTable<ProbeId, Entry>,
-    /// What the views of captures are to those who remember cameras.
-    eye: Option<CameraId>,
+    /// Whether there are some.
+    any: bool,
     maps: Option<Maps>,
     old: Vec<Owned>,
     refused: Option<(RenderError, u32)>,
@@ -438,7 +440,7 @@ impl Probes {
 
     /// Whether views need the shaders with probes: from the first one on, so that they are there with it.
     pub(crate) const fn is_wanted(&self) -> bool {
-        self.eye.is_some()
+        self.any
     }
 
     fn drop_all(&mut self) {
@@ -448,7 +450,7 @@ impl Probes {
         self.pending = None;
         self.shown.clear();
         self.shot = None;
-        self.eye = None;
+        self.any = false;
     }
 
     /// Goes on with what is on its way, and says which probes are shown and what is caught in this frame.
@@ -464,26 +466,14 @@ impl Probes {
         self.shot = None;
         let settings = ProbeSettings::of(cx.settings());
         if self.entries.is_empty() && self.held.is_empty() || !settings.enabled {
-            if self.eye.is_some() {
-                let eye = self.eye.take();
+            if self.any {
                 self.drop_all();
-                if let Some(eye) = eye {
-                    cx.ids().release(eye);
-                }
             }
             return Ok(());
         }
-        if self.eye.is_none() {
-            self.eye = Some(cx.ids().reserve());
-        }
+        self.any = true;
         self.advance(cx, &settings);
-        let refused = self.entries.iter().filter_map(|(_, e)| e.refusal.clone());
-        let count = refused.clone().count();
-        let first = refused.take(1).next();
-        if let Some(error) = first {
-            let count = u32::try_from(count).unwrap_or(u32::MAX);
-            cx.skipped("reflection probe", count, error);
-        }
+        self.report(cx);
         if !self.has_maps(cx, kit, &settings)? {
             self.held.clear();
             self.job = None;
@@ -503,6 +493,16 @@ impl Probes {
             _ => None,
         };
         Ok(())
+    }
+
+    /// Names those that cannot be.
+    fn report(&self, cx: &mut PrepareContext<'_>) {
+        let entries = self.entries.iter();
+        let mut refused = entries.filter_map(|(_, entry)| entry.refusal.as_ref());
+        if let Some(error) = refused.next() {
+            let count = u32::try_from(refused.count()).unwrap_or(u32::MAX);
+            cx.skipped("reflection probe", count.saturating_add(1), error.clone());
+        }
     }
 
     /// Takes the next step after one that the device got.
@@ -678,8 +678,13 @@ impl Probes {
     fn next_job(&mut self, cx: &mut PrepareContext<'_>, settings: &ProbeSettings) {
         let entries = &self.entries;
         if let Some(job) = &self.job {
-            let held = self.held.iter().any(|held| held.id == job.id && !held.leaves);
-            let same = entries.get(job.id).is_some_and(|e| e.revision == job.revision);
+            let held = self
+                .held
+                .iter()
+                .any(|held| held.id == job.id && !held.leaves);
+            let same = entries
+                .get(job.id)
+                .is_some_and(|e| e.revision == job.revision);
             if held && same {
                 return;
             }
@@ -798,10 +803,9 @@ impl Probes {
             4 => (Vec3::Z, Vec3::Y),
             _ => (Vec3::NEG_Z, Vec3::Y),
         };
-        let turn = Quat::from_mat3(&Mat3::from_cols(ahead.cross(up), up, -ahead));
+        let turn = Quat::from_mat3(Mat3::from_cols(ahead.cross(up), up, -ahead));
         let own = probe.rotation.normalize_or(Quat::IDENTITY) * turn;
         Some(Shot {
-            camera: self.eye?,
             origin: pose.transform_point3(probe.position),
             rotation: (pose.rotation * own.as_dquat()).as_quat(),
             distance: probe.distance,
@@ -809,7 +813,6 @@ impl Probes {
             outside: probe.outside,
             size: settings.size / 2,
             near: NEAR.min(probe.half_extents.min_element() * 0.5),
-            side,
         })
     }
 
@@ -857,8 +860,7 @@ impl Probes {
                 }
                 for (group, edge) in &maps.shrink {
                     let across = edge.div_ceil(8);
-                    out.steps
-                        .push((cube.shrink.1, *group, [across, across, 6]));
+                    out.steps.push((cube.shrink.1, *group, [across, across, 6]));
                 }
                 if let Some(group) = maps.gather.get(job.layer as usize) {
                     out.steps.push((cube.gather.1, *group, [1, 1, 1]));
@@ -888,12 +890,10 @@ impl Probes {
     /// Adds the pass that takes the picture of a capture into its side of the cube.
     pub(crate) fn build(
         &self,
-        kit: &Kit,
-        stage: BuildStage,
+        kit: Kit,
         graph: &mut RenderGraphBuilder,
     ) -> Result<(), RenderError> {
-        let (BuildStage::AfterScene, Some(shot), Some(maps)) = (stage, &self.shot, &self.maps)
-        else {
+        let (Some(shot), Some(maps)) = (&self.shot, &self.maps) else {
             return Ok(());
         };
         let color = graph.slot::<SceneColor>()?;
@@ -969,10 +969,18 @@ impl Maps {
         let layers = settings.count.saturating_add(1);
         for (what, needed, most) in [
             ("texture layers", layers, limits.max_texture_array_layers),
-            ("texture size", settings.size, limits.max_texture_dimension_2d),
+            (
+                "texture size",
+                settings.size,
+                limits.max_texture_dimension_2d,
+            ),
         ] {
             if needed > most {
-                return Err(RenderError::limit_exceeded(what, needed.into(), most.into()));
+                return Err(RenderError::limit_exceeded(
+                    what,
+                    needed.into(),
+                    most.into(),
+                ));
             }
         }
         let mut owned = Owned::default();
@@ -1070,12 +1078,10 @@ impl Maps {
             first,
             shrink,
             gather,
-            gathered: gathered.1,
             blur,
         })
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1107,7 +1113,10 @@ mod tests {
         };
         assert!(of(|s| (s.size, s.count) = (1024, 8)).is_ok());
         let error = of(|s| (s.size, s.count) = (1024, 32)).unwrap_err();
-        assert!(matches!(error, RenderError::LimitExceeded { .. }), "{error}");
+        assert!(
+            matches!(error, RenderError::LimitExceeded { .. }),
+            "{error}"
+        );
         for change in [
             (|s| s.size = 100) as fn(&mut ProbeSettings),
             |s| s.size = 2048,

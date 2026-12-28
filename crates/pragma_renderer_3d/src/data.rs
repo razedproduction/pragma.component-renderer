@@ -15,9 +15,9 @@ use crate::batch::Batch;
 use crate::extras::{Extra, ExtraPipelines, Fine};
 use crate::inputs::{
     ATLAS_BINDING, COMPARE_BINDING, FLAGS_BINDING, FLAGS_SIZE, InputBindings, LIGHT_BINDING,
-    LIGHT_SIZE, MAP_BINDING, MAP_SAMPLER_BINDING, SAMPLER_BINDING, PATTERNS_BINDING, PROBE_LIGHT_BINDING,
+    LIGHT_SIZE, MAP_BINDING, MAP_SAMPLER_BINDING, PATTERNS_BINDING, PROBE_LIGHT_BINDING,
     PROBE_LIGHT_STRIDE, PROBE_TABLE_BINDING, PROBE_TABLE_SIZE, PROBES_BINDING, RichBindings,
-    SHADOW_TABLE_BINDING, ShadowBindings, SurroundingsBindings, TABLE_BINDING,
+    SAMPLER_BINDING, SHADOW_TABLE_BINDING, ShadowBindings, SurroundingsBindings, TABLE_BINDING,
 };
 use crate::material::Cut;
 use crate::motion::LateDraws;

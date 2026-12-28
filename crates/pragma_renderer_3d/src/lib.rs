@@ -92,8 +92,11 @@ mod night;
 mod night_sky;
 mod object;
 mod outline;
+mod patterns;
 mod pipelines;
+mod probes;
 mod quality;
+mod rich;
 mod scene;
 mod shadow_fit;
 mod shadows;
@@ -125,6 +128,8 @@ pub use object::DrawObject;
 pub use outline::{
     MAX_OUTLINE_WIDTH, OUTLINE_GROUPS, Outline, OutlineCommand, OutlineCommands, SelectionOutline,
 };
+pub use patterns::{LightPattern, PatternSettings};
+pub use probes::{ProbeId, ProbeRefresh, ProbeSettings, ReflectionProbe};
 pub use quality::{DrawnQuality, PbrSettings, PbrTier, QualityMode, QualityState, QualityStates};
 pub use scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,

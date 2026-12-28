@@ -38,7 +38,7 @@ void side(uint3 id : SV_DispatchThreadID)
     target.Store(uint3(size - 1u - id.x, id.y, params.into.x), float4(light, 1.0));
 }
 
-// The direction of a texel, `octahedral` of `probes.slang` the other way: with what lies beyond the edge.
+// The direction of a texel, `light_from` of `probes.slang` the other way: with what lies beyond the edge.
 float3 octahedral_direction(uint2 texel, float size)
 {
     float2 at = ((float2(texel) + 0.5) / size - 0.5) / 0.4375;

@@ -117,11 +117,7 @@ impl Kit {
             (2, smooth),
             (5, target),
         ])?;
-        let halve = layout(&[
-            (0, uniform),
-            (3, texture(false, D::D2Array)),
-            (5, target),
-        ])?;
+        let halve = layout(&[(0, uniform), (3, texture(false, D::D2Array)), (5, target)])?;
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("3d probe maps"),
             address_mode_u: AddressMode::ClampToEdge,
@@ -225,8 +221,6 @@ impl Rich {
         layouts: &SceneLayouts,
     ) -> Result<Option<Kit>, RenderError> {
         if layouts.scene_with_probes.is_none() {
-            let reason = "the device has too few bindings for a shader with them";
-            cx.skipped("probes", 1, RenderError::invalid("probes", reason));
             return Ok(None);
         }
         if let Some((error, frames)) = &mut self.refused {
@@ -243,6 +237,11 @@ impl Rich {
             None => Kit::new(cx).map(|kit| *self.kit.insert(kit)),
         };
         self.answer(cx, made)
+    }
+
+    /// The steps, if they were made.
+    pub(crate) const fn made(&self) -> Option<Kit> {
+        self.kit
     }
 
     fn answer<T>(
@@ -325,7 +324,8 @@ impl Rich {
             let room = views.max(place.1.saturating_mul(2));
             let size = room.saturating_mul(PROBE_TABLE_STRIDE);
             let buffer = owned.buffer(cx.device(), label, size, usage)?;
-            self.old.keep_buffer(std::mem::replace(place, (buffer, room)).0);
+            self.old
+                .keep_buffer(std::mem::replace(place, (buffer, room)).0);
         }
         cx.device().write_buffer(place.0, 0, tables)?;
         let counters = cx.counters();

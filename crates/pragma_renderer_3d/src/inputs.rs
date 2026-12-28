@@ -470,7 +470,10 @@ impl RichBindings {
         };
         let last = [
             (PROBES_BINDING, GraphBinding::ExternalTexture(self.probes)),
-            (PATTERNS_BINDING, GraphBinding::ExternalTexture(self.patterns)),
+            (
+                PATTERNS_BINDING,
+                GraphBinding::ExternalTexture(self.patterns),
+            ),
             (PROBE_TABLE_BINDING, GraphBinding::ExternalBuffer(table)),
             (PROBE_LIGHT_BINDING, GraphBinding::ExternalBuffer(light)),
         ];
