@@ -29,7 +29,9 @@ use pragma_renderer::post::Smooth;
 use pragma_renderer::pragma_math::{DVec3, Quat, Transform, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
-use pragma_renderer::pragma_rhi::{self as rhi, Adapter, Backend, Instance, InstanceDescriptor};
+use pragma_renderer::pragma_rhi::{
+    self as rhi, Adapter, Backend, Instance, InstanceDescriptor, Limits, NullConfig,
+};
 
 const SIZE: u32 = 192;
 
@@ -470,7 +472,7 @@ fn pictures_in_every_mode() {
 fn pictures_have_a_budget() {
     for adapter in adapters() {
         let mut stage = Stage::new(&adapter, 2);
-        // 19.5 MB each; room for two.
+        // 19.6 MB each; room for two.
         let most = ImpostorSettings {
             enabled: true,
             memory: 45 << 20,
@@ -542,6 +544,45 @@ fn pictures_have_a_budget() {
         stage.apply(|c| meshes.map(|mesh| c.remove_mesh(mesh)));
         stage.any_frame();
         assert_eq!(stage.any_frame().counters.impostors.bytes, 0);
+    }
+}
+
+/// Pictures take four color attachments. A device with fewer draws the mesh, says why, and gives them no memory.
+#[test]
+fn a_device_that_cannot_take_pictures() {
+    let mut limits = Limits::default();
+    limits.max_color_attachments = 3;
+    let desc = InstanceDescriptor {
+        null: NullConfig {
+            limits,
+            ..NullConfig::default()
+        },
+        ..InstanceDescriptor::null()
+    };
+    let adapter = Instance::new(&desc).adapters().remove(0);
+    let mut stage = Stage::new(&adapter, 1);
+    stage.set(|stage| stage.lods.bias = 0.5);
+    let material = stage.floor();
+    let id = stage.apply(|c| {
+        let mesh = c.add_mesh(ball());
+        c.spawn_mesh(MeshInstance::new(mesh, material, at(0.0, 1.4, 0.0)))
+    });
+    for _ in 0..3 {
+        let report = stage.any_frame();
+        assert!(report.presented() && report.quarantined.is_empty());
+        let refused = report.warnings.iter().any(|warning| {
+            matches!(
+                warning,
+                RenderWarning::ContentSkipped {
+                    kind: "impostor",
+                    count: 1,
+                    error: RenderError::LimitExceeded { .. }
+                }
+            )
+        });
+        assert!(refused, "{:?}", report.warnings);
+        assert_eq!(report.counters.impostors.bytes, 0);
+        assert_eq!(stage.level(id), Some(1));
     }
 }
 

@@ -862,9 +862,14 @@ fn shown_scene(
         }
     }
     // Until the pictures of what is far away are taken, and the meshes have faded out.
-    let mut still = 0;
+    let (mut still, begun) = (0, std::time::Instant::now());
     while out.pictures && still < 12 {
         let report = renderer.render(pool, &input)?;
+        // A failure is reported in the frame that has it.
+        if !report.warnings.is_empty() || begun.elapsed().as_secs() > 60 {
+            let impostors = report.counters.impostors;
+            return Err(format!("{name}: {impostors:?}, {:?}", report.warnings).into());
+        }
         still += u32::from(report.counters.impostors.waiting == 0);
         input = input.next(0.05);
     }
@@ -2035,6 +2040,9 @@ fn impostor_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -
     let of = |tier, samples| Some((tier, samples, native));
     let limits = out.limits;
     enough_for_high(out);
+    if let Some(limits) = &mut out.limits {
+        limits.max_color_attachments = 4;
+    }
     out.pictures = true;
     for (name, quality, occlusion) in [
         ("impostors", None, false),

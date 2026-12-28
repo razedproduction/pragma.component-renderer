@@ -101,7 +101,8 @@ const PASSES: [[&str; MOST_LEVELS]; JOBS] = [
 ];
 
 /// How the pictures of meshes [with an impostor](pragma_renderer_core::MeshData::with_impostor) are taken, in the
-/// renderer's settings. Without such meshes nothing of it is made.
+/// renderer's settings. Without such meshes nothing of it is made. A device needs four color attachments for them, as
+/// WebGPU promises; one with fewer draws the meshes and says so in each report.
 ///
 /// A picture is taken when a view would show it for the first time, over several frames if the mesh is large; until
 /// then, and where there is no room for it, the coarsest mesh is drawn. Then the one becomes the other as any level
@@ -126,7 +127,7 @@ pub struct ImpostorSettings {
     /// Without, the coarsest mesh is drawn instead.
     pub enabled: bool,
     /// The most bytes of all pictures together. Those of a mesh take 1.2 MB if they are meant for less than 28 pixels
-    /// across, 4.9 MB for less than 56, and 19.5 MB above. Where there is no room, those that no view has wanted for the
+    /// across, 4.9 MB for less than 56, and 19.6 MB above. Where there is no room, those that no view has wanted for the
     /// longest time go; those in use stay.
     pub memory: u64,
     /// About how many triangles are drawn into pictures in one frame. There are 64 pictures of each mesh, and at least
@@ -148,6 +149,20 @@ impl ImpostorSettings {
     pub(crate) fn of(settings: &RenderSettings) -> Self {
         settings.get().copied().unwrap_or_default()
     }
+}
+
+/// Whether the device draws into all textures of the pictures at once. The least that the renderer runs on does not.
+fn enough_targets(cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+    let (needs, most) = (FORMATS.len(), cx.device().limits().max_color_attachments);
+    if (most as usize) < needs {
+        let limit = "max_color_attachments";
+        return Err(RenderError::limit_exceeded(
+            limit,
+            needs as u64,
+            most.into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Texels across one picture of a mesh that is drawn so below `pixels`.
@@ -538,8 +553,8 @@ impl Impostors {
             }
             if entry.pictures.is_none() {
                 let tile = tile_for(batch.gpu.impostor.unwrap_or(0.0));
-                let made = self
-                    .make_room(&mut bytes, tile)
+                let made = enough_targets(cx)
+                    .and_then(|()| self.make_room(&mut bytes, tile))
                     .and_then(|()| self.make(cx, pipelines, tile));
                 match made {
                     Ok(pictures) => {
@@ -1015,7 +1030,7 @@ mod tests {
         assert!(
             megabytes
                 .iter()
-                .zip([1.2, 4.9, 19.5])
+                .zip([1.2, 4.9, 19.6])
                 .all(|(is, says)| (is - says).abs() < 0.05),
             "{megabytes:?}"
         );

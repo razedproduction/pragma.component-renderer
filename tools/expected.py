@@ -13,7 +13,8 @@ hashes: passes, draws and pick answers.
 They are the results of the last run in which native Vulkan and wgpu drew the same bytes
 (DECISIONS.md #108). Two versions of Mesa differ in single texels, by up to 12 steps of 255 in the
 passes and 57 at the horizon of the grid; that moves the mean of a block by at most 1 and 3. So a mean may
-be off by 1 in `passes` and by 4 in the others. `ui_path.sse41` is `ui_path` as lavapipe draws it without
+be off by 1 in `passes`, by 2 in its impostors, whose edges are where filtered textures reach a half, and by 4 in
+the others. `ui_path.sse41` is `ui_path` as lavapipe draws it without
 AVX, as on Windows in CI: where the UI is stretched by 1.25, texels end in the middle of pixels, and the
 rounding goes the other way. Its lines are those of `ui_path`. Lines and the `*picks.txt` have to be equal. `--bless` writes the files instead; say in the commit why the picture is another one.
 
@@ -131,7 +132,8 @@ def main():
             continue
         steps = [abs(a - b) for a, b in zip(want, means)]
         largest = max(largest, *steps)
-        above = [i // 3 for i, step in enumerate(steps) if step > tolerance]
+        allowed = max(tolerance, 2 if name.startswith("impostors") else 0)
+        above = [i // 3 for i, step in enumerate(steps) if step > allowed]
         if above:
             x, y = above[0] % across * BLOCK, above[0] // across * BLOCK
             failures.append(f"{name}: {len(set(above))} blocks differ by up to {max(steps)}, the first at ({x}, {y})")
