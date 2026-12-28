@@ -38,6 +38,8 @@ pub(crate) enum Late {
     Screen,
     Moving,
     Cover,
+    /// Those that got another shape.
+    Shaped,
     /// And whether both sides are drawn.
     Ids(IdCut, bool),
 }
@@ -49,7 +51,7 @@ pub(crate) enum IdCut {
     Blend,
 }
 
-const PIPELINES: usize = 1 + 8 * LAYOUTS.len();
+const PIPELINES: usize = 1 + 9 * LAYOUTS.len();
 
 fn place(of: Late, layout: (bool, bool)) -> usize {
     // A row of all layouts for each, one side and both sides.
@@ -60,6 +62,7 @@ fn place(of: Late, layout: (bool, bool)) -> usize {
         Late::Ids(IdCut::None, sides) => (2, sides),
         Late::Ids(IdCut::Mask, sides) => (4, sides),
         Late::Ids(IdCut::Blend, sides) => (6, sides),
+        Late::Shaped => (8, false),
     };
     let at = LAYOUTS.iter().position(|of| *of == layout).unwrap_or(0);
     let row = row.saturating_add(usize::from(sides));
@@ -125,6 +128,8 @@ struct Before {
     frame: Option<SpatialFrameId>,
     /// Its palette in [`Motion::joints`], if it got another one, and where that is in the ring now.
     palette: Option<(usize, usize)>,
+    /// It had another shape.
+    shaped: bool,
     first: Option<u32>,
 }
 
@@ -225,6 +230,7 @@ impl Motion {
                 transform: *transform,
                 frame,
                 palette: None,
+                shaped: false,
                 first: None,
             });
         }
@@ -273,6 +279,7 @@ impl Motion {
                     transform: group.transform.mul_transform(one.transform),
                     frame: group.frame,
                     palette: None,
+                    shaped: false,
                     first: None,
                 });
             }
@@ -296,6 +303,20 @@ impl Motion {
         {
             entry.palette = Some((from, from.saturating_add(old.len())));
             self.joints.extend_from_slice(old);
+        }
+    }
+
+    /// A drawn instance has other vertices than in the frame before, which are still there.
+    pub(crate) fn shapes(
+        &mut self,
+        id: MeshInstanceId,
+        transform: &LargeTransform,
+        frame: Option<SpatialFrameId>,
+    ) {
+        if self.watches
+            && let Some(entry) = self.entry(id, transform, frame)
+        {
+            entry.shaped = true;
         }
     }
 
@@ -376,7 +397,8 @@ impl Motion {
                     .as_ref()
                     .map_or((now.transform, now.frame), |b| (b.transform, b.frame));
                 let palette = before.as_ref().and_then(|before| before.palette);
-                let same = transform == now.transform && frame == now.frame;
+                let shaped = before.as_ref().is_some_and(|before| before.shaped);
+                let same = transform == now.transform && frame == now.frame && !shaped;
                 if same && palette.is_none() && carried != Some(&true) {
                     continue;
                 }
@@ -487,7 +509,7 @@ impl Motion {
                 want(Late::Screen, (true, false));
                 let runs = late.runs.get(motion.runs.0..motion.runs.1);
                 for draw in frame.draws_of(runs.unwrap_or_default(), motion.list) {
-                    want(Late::Moving, draw.layout());
+                    want(moving(&draw), draw.layout());
                 }
                 if motion.covers {
                     for draw in frame.blended(draws) {
@@ -614,13 +636,20 @@ impl Motion {
                 state.bind_group(rp, 3, cx.instance_bind_group(), &[0]);
                 let runs = scene.late.runs.get(motion.runs.0..motion.runs.1);
                 let moving = scene.draws_of(runs.unwrap_or_default(), motion.list);
-                let moving = moving.map(|draw| (Late::Moving, draw));
+                let moving = moving.map(|draw| (self::moving(&draw), draw));
                 let covers = scene.blended(&view.draws).filter(|_| motion.covers);
                 for (of, draw) in moving.chain(covers.map(|draw| (Late::Cover, draw))) {
                     if let Some(pipeline) = scene.late.pipeline(of, draw.layout()) {
                         state.pipeline(rp, pipeline);
                         state.bind_group(rp, 2, draw.batch.group, &[]);
-                        draw.draw(rp, &mut state);
+                        match draw.batch.before.filter(|_| of == Late::Shaped) {
+                            Some(before) => {
+                                let instances = draw.instances;
+                                draw.batch
+                                    .draw_moved(rp, &mut state, &before, draw.level, instances);
+                            }
+                            None => draw.draw(rp, &mut state),
+                        }
                     }
                 }
                 Ok(())
@@ -662,6 +691,14 @@ impl Motion {
         graph.set_slot::<SceneObjectIds>(ids);
         graph.set_slot::<SceneDepth>(depth);
         Ok(())
+    }
+}
+
+/// How a moving object is drawn.
+fn moving(draw: &crate::data::Draw<'_>) -> Late {
+    match draw.batch.before {
+        Some(_) => Late::Shaped,
+        None => Late::Moving,
     }
 }
 

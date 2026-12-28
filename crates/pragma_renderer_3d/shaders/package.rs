@@ -16,6 +16,7 @@ ShaderPackage::new(
         ("pragma::material_entries", include_str!("pragma/material_entries.slang")),
         ("pragma::material_views", include_str!("pragma/material_views.slang")),
         ("pragma::materials", include_str!("pragma/materials.slang")),
+        ("pragma::morph", include_str!("pragma/morph.slang")),
         ("pragma::motion", include_str!("pragma/motion.slang")),
         ("pragma::night", include_str!("pragma/night.slang")),
         ("pragma::night_maps", include_str!("pragma/night_maps.slang")),
@@ -124,12 +125,20 @@ ShaderPackage::new(
             include_bytes!("compiled/pragma.lit_maps.spv"),
         ),
         ShaderPackage::variant(
+            "pragma::morph",
+            &[],
+            &[
+                ("pragma::morph", 0xc6ba_59a3_9ad5_cee5),
+            ],
+            include_bytes!("compiled/pragma.morph.spv"),
+        ),
+        ShaderPackage::variant(
             "pragma::motion",
             &[],
             &[
                 ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
-                ("pragma::motion", 0x1a13_2556_b071_9ff8),
+                ("pragma::motion", 0x837a_4d02_0a53_444b),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
             include_bytes!("compiled/pragma.motion.spv"),
@@ -1758,7 +1767,7 @@ ShaderPackage::new(
                 ("pragma::draw3d", 0x0873_d4a7_11d6_009d),
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
                 ("pragma::materials", 0x2878_86df_1f57_ce1a),
-                ("pragma::motion", 0x1a13_2556_b071_9ff8),
+                ("pragma::motion", 0x837a_4d02_0a53_444b),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
             include_bytes!("compiled/pragma.motion-ALPHA_1.spv"),

@@ -6,6 +6,8 @@ use crate::{PassContext, graph::StateCounters};
 
 /// Dynamic offsets that are compared; a group with more is always set.
 const OFFSETS: usize = 2;
+/// Vertex buffers that are compared; others are always set.
+const VERTEX_BUFFERS: usize = 2;
 
 type Group = (BindGroup, [u32; OFFSETS], usize);
 type Range = (Buffer, u64, Option<u64>);
@@ -44,7 +46,7 @@ pub struct DrawState<'a> {
     counters: &'a StateCounters,
     pipeline: Option<RenderPipeline>,
     groups: [Option<Group>; 4],
-    vertices: Option<Range>,
+    vertices: [Option<Range>; VERTEX_BUFFERS],
     indices: Option<(Range, IndexFormat)>,
     set_groups: u32,
     set_buffers: u32,
@@ -58,7 +60,7 @@ impl<'a> DrawState<'a> {
             counters: ctx.state,
             pipeline: None,
             groups: [None; 4],
-            vertices: None,
+            vertices: [None; VERTEX_BUFFERS],
             indices: None,
             set_groups: 0,
             set_buffers: 0,
@@ -103,11 +105,26 @@ impl<'a> DrawState<'a> {
         offset: u64,
         size: Option<u64>,
     ) {
+        self.vertex_buffer_in(pass, 0, buffer, offset, size);
+    }
+
+    /// Sets `size` bytes of `buffer` from `offset` as the vertex buffer `index`.
+    pub fn vertex_buffer_in(
+        &mut self,
+        pass: &mut RenderPass<'_>,
+        index: u32,
+        buffer: Buffer,
+        offset: u64,
+        size: Option<u64>,
+    ) {
         let range = Some((buffer, offset, size));
-        if std::mem::replace(&mut self.vertices, range) != range {
-            pass.set_vertex_buffer(0, buffer, offset, size);
-            self.set_buffers = self.set_buffers.saturating_add(1);
+        if let Some(set) = self.vertices.get_mut(index as usize)
+            && std::mem::replace(set, range) == range
+        {
+            return;
         }
+        pass.set_vertex_buffer(index, buffer, offset, size);
+        self.set_buffers = self.set_buffers.saturating_add(1);
     }
 
     /// Sets `size` bytes of `buffer` from `offset` as the index buffer.

@@ -93,9 +93,14 @@
       "sha256": "4604def979bc5cf95b31054293a822d899e52b04bb88e9e7b721ce9ef830c316"
     },
     {
+      "name": "pragma::morph",
+      "path": "pragma/morph.slang",
+      "sha256": "85e89f527e43f40305c0ea1510c173cf747d2edcd71360d5a05570076c680db5"
+    },
+    {
       "name": "pragma::motion",
       "path": "pragma/motion.slang",
-      "sha256": "dfc0f9b973dd39069203839037d5effbd870dda5ea3caaa4fcb238b93d2e4042"
+      "sha256": "922e2aa57cc01f6f0b26b76c7f5801a41edcd21082494f1c474133f01442e2bf"
     },
     {
       "name": "pragma::night",
@@ -361,6 +366,18 @@
       "sha256": "01642ed3b730d093478661f289dd65c8fa7591877095f93405629e31f6857dc7"
     },
     {
+      "root": "pragma::morph",
+      "defs": {},
+      "modules": [
+        "pragma::morph"
+      ],
+      "entry_points": [
+        "compute morph"
+      ],
+      "file": "compiled/pragma.morph.spv",
+      "sha256": "bb7e2e3d618b08421203b07500f323b844e420708d76f315db672570bf5012b9"
+    },
+    {
       "root": "pragma::motion",
       "defs": {},
       "modules": [
@@ -376,10 +393,12 @@
         "vertex vs_wide",
         "vertex vs_skin",
         "vertex vs_skin_wide",
+        "vertex vs_morph",
+        "vertex vs_morph_skin",
         "fragment fs"
       ],
       "file": "compiled/pragma.motion.spv",
-      "sha256": "e1478044b2598e65b36ed996cf526c8296441dcf1970ebde930990ddcc365854"
+      "sha256": "ed3db3d36ceac3b73278741030f5a06ace04e1228c42a89eb7a38bb248512946"
     },
     {
       "root": "pragma::night_maps",

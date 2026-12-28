@@ -54,6 +54,8 @@ impl MeshLod {
     }
 }
 
+pub(super) const OTHER_MORPHS: &str = "another number of morph targets than level 0";
+
 impl MeshData {
     /// The most levels of detail that a mesh has, the finest included.
     pub const MAX_LODS: usize = 8;
@@ -71,7 +73,8 @@ impl MeshData {
     ///
     /// [`AssetError::Lod`] with the first level that breaks a rule: at most [`Self::MAX_LODS`]
     /// levels, none with levels of its own, fewer triangles and a smaller size from level to level,
-    /// sizes finite and positive, all levels with a skin or none.
+    /// sizes finite and positive, all levels with a skin or none, and with as
+    /// many [morph targets](Self::with_morphs).
     /// [`AssetError::TooManyVertices`] when all of them together have more vertices than 32-bit
     /// indices can name.
     ///
@@ -106,6 +109,9 @@ impl MeshData {
             }
             if lod.mesh.skin.is_some() != self.skin.is_some() {
                 return error(level, "some levels have a skin and some have none");
+            }
+            if lod.mesh.morphs.len() != self.morphs.len() {
+                return error(level, OTHER_MORPHS);
             }
             if lod.mesh.triangle_count() >= triangles {
                 return error(level, "not fewer triangles than the level before");
@@ -225,6 +231,7 @@ pub(super) fn join_bounds(into: &mut Vec<Option<(Vec3, Vec3)>>, other: Vec<Optio
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::super::packing::Packed;
     use super::*;
     use crate::RenderError;
 
@@ -280,7 +287,9 @@ mod tests {
         let mesh = fine.clone().with_lods(vec![MeshLod::new(coarse.clone())])?;
         assert_eq!(mesh.bounds(), (Vec3::splat(-1.0), Vec3::new(2.0, 1.0, 1.0)));
         assert!(mesh.compact());
-        let (vertices, indices) = mesh.pack(true, 20)?;
+        let Packed {
+            vertices, indices, ..
+        } = mesh.pack(true, 20)?;
         assert_eq!(vertices.len(), mesh.totals().0 * 20);
         assert_eq!(indices.len(), mesh.totals().1 * 4);
         // Each level's triangles, read back.

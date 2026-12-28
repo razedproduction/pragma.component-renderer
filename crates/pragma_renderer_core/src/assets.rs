@@ -4,8 +4,10 @@ use pragma_math::{Vec2, Vec3};
 
 mod lod;
 mod mips;
+mod morph;
 mod packing;
 pub use lod::{GpuMeshLod, MeshLod};
+pub use morph::{GpuMorphs, MorphTarget};
 use pragma_rhi::{
     AddressMode, Buffer, Device, Extent3d, FilterMode, IndexFormat, Sampler, SamplerDescriptor,
     TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureDescriptor, TextureFormat,
@@ -86,6 +88,18 @@ pub enum AssetError {
         /// The vertex count.
         vertices: usize,
     },
+    /// More morph targets than [`MeshData::MAX_MORPHS`].
+    #[error("{0} morph targets, at most 256 are possible")]
+    TooManyMorphs(usize),
+    /// A morph target names a vertex twice.
+    #[error("morph target {target} has vertex {vertex} twice")]
+    #[non_exhaustive]
+    MorphVertexTwice {
+        /// The target.
+        target: usize,
+        /// The vertex.
+        vertex: u32,
+    },
     /// A per-vertex attribute has another length than the positions.
     #[error("{attribute} has {len} values for {vertices} vertices")]
     #[non_exhaustive]
@@ -162,13 +176,14 @@ pub enum AssetError {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshData {
-    prepared: Option<(Vec<u8>, Vec<u8>)>,
+    prepared: Option<packing::Packed>,
     tangents: Option<Vec<[f32; 4]>>,
     position_tolerance: f32,
     uv_tolerance: f32,
     offline: bool,
     retention: Retention,
     skin: Option<Skin>,
+    morphs: Vec<MorphTarget>,
     positions: Vec<Vec3>,
     normals: Vec<Vec3>,
     uvs: Vec<Vec2>,
@@ -291,6 +306,7 @@ impl MeshData {
             uv_tolerance: 1.0 / 8192.0,
             offline: false,
             skin: None,
+            morphs: Vec::new(),
             positions,
             normals,
             uvs,
@@ -624,6 +640,12 @@ impl MeshData {
                     hash.u32(u32::from(j));
                 }
                 hash.f32s(weights);
+            }
+        }
+        if !self.morphs.is_empty() {
+            hash.u64(self.morphs.len() as u64);
+            for morph in &self.morphs {
+                morph.hash(&mut hash);
             }
         }
         for lod in &self.lods {
@@ -1310,6 +1332,8 @@ pub struct GpuMesh {
     pub bounds: (Vec3, Vec3),
     /// Counts replacements of this mesh: changes when the data behind the id changes.
     pub revision: u64,
+    /// Its morph targets, if it has some ([`MeshData::with_morphs`]).
+    pub morphs: Option<GpuMorphs>,
     lods: lod::GpuLods,
 }
 
@@ -1485,6 +1509,8 @@ struct MeshEntry {
     gpu: Option<GpuMesh>,
     /// By joint: the bounds of the vertices that it moves. Empty without a skin.
     joints: Vec<Option<(Vec3, Vec3)>>,
+    /// By morph target: the least and the most that it adds to a position.
+    morphs: Vec<(Vec3, Vec3)>,
 }
 
 #[derive(Debug)]
@@ -1677,6 +1703,15 @@ impl Assets {
             .map_or(&[], |entry| entry.joints.as_slice())
     }
 
+    /// For every [morph target](MeshData::with_morphs) of `mesh` the least and the most that a weight of 1 adds to
+    /// a position, in the mesh's space, zero included.
+    #[must_use]
+    pub fn morph_bounds(&self, mesh: MeshId) -> &[(Vec3, Vec3)] {
+        self.meshes
+            .get(mesh)
+            .map_or(&[], |entry| entry.morphs.as_slice())
+    }
+
     /// The state of `mesh`; `None` for an id that was never added or was removed.
     #[must_use]
     pub fn mesh_state(&self, mesh: MeshId) -> Option<AssetState> {
@@ -1797,6 +1832,11 @@ impl Assets {
                         .source
                         .as_deref()
                         .map(MeshData::joint_bounds)
+                        .unwrap_or_default(),
+                    morphs: entry
+                        .source
+                        .as_deref()
+                        .map(MeshData::morph_bounds)
                         .unwrap_or_default(),
                     source: entry.source.clone(),
                     state,
@@ -2011,6 +2051,7 @@ impl Assets {
                                     state: AssetState::Pending,
                                     gpu: None,
                                     joints: Vec::new(),
+                                    morphs: Vec::new(),
                                     source: None,
                                 },
                             )?;
@@ -2073,6 +2114,7 @@ impl Assets {
                         state,
                         gpu,
                         joints: data.joint_bounds(),
+                        morphs: data.morph_bounds(),
                         source: (data.retention == Retention::KeepCpuCopy && gpu.is_some())
                             .then(|| std::sync::Arc::from(data)),
                     },
@@ -2218,6 +2260,10 @@ impl Assets {
     fn retire_buffers(&mut self, mesh: GpuMesh) {
         self.pool.release(mesh.vertices, mesh.vertex_offset);
         self.pool.release(mesh.indices, mesh.index_offset);
+        if let Some(morphs) = mesh.morphs {
+            let offset = u64::from(morphs.first_word).saturating_mul(4);
+            self.pool.release(morphs.buffer, offset);
+        }
     }
 
     fn retire(&mut self, retired: Retired) {
@@ -2291,12 +2337,19 @@ fn upload_mesh(
         return Err(RenderError::invalid("mesh", "stream exceeds page limit"));
     }
     let built;
-    let (vertex_bytes, index_bytes) = if let Some(streams) = &data.prepared {
+    let packed = if let Some(streams) = &data.prepared {
         streams
     } else {
         built = data.pack(compact, stride)?;
         &built
     };
+    let (vertex_bytes, index_bytes) = (&packed.vertices, &packed.indices);
+    if packed.morphs.len() as u64 > max {
+        return Err(RenderError::invalid(
+            "mesh",
+            "morph targets exceed page limit",
+        ));
+    }
     let (vertices, vertex_offset) = pool.claim(device, stride, vertex_len)?;
     let (indices, index_offset) = match pool.claim(device, 4, index_len) {
         Ok(pair) => pair,
@@ -2323,7 +2376,17 @@ fn upload_mesh(
         pool.release(indices, index_offset);
         return Err(err.into());
     }
-    let bytes = (vertex_bytes.len() as u64).saturating_add(index_bytes.len() as u64);
+    let morphs = match upload_morphs(pool, device, data, &packed.morphs) {
+        Ok(morphs) => morphs,
+        Err(err) => {
+            pool.release(vertices, vertex_offset);
+            pool.release(indices, index_offset);
+            return Err(err);
+        }
+    };
+    let bytes = (vertex_bytes.len() as u64)
+        .saturating_add(index_bytes.len() as u64)
+        .saturating_add(packed.morphs.len() as u64);
     Ok((
         GpuMesh {
             compact,
@@ -2341,10 +2404,36 @@ fn upload_mesh(
             index_count,
             bounds: data.bounds(),
             revision,
+            morphs,
             lods: lod::GpuLods::new(data, first_index),
         },
         bytes,
     ))
+}
+
+fn upload_morphs(
+    pool: &mut crate::mesh_pool::MeshPool,
+    device: &mut Device,
+    data: &MeshData,
+    bytes: &[u8],
+) -> Result<Option<GpuMorphs>, RenderError> {
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let len = bytes.len() as u64;
+    let words = |bytes: u64| u32::try_from(bytes / 4).unwrap_or(u32::MAX);
+    let (buffer, offset) = pool.claim(device, 4, len)?;
+    if let Err(err) = device.upload_buffer(buffer, offset, bytes) {
+        pool.release(buffer, offset);
+        return Err(err.into());
+    }
+    Ok(Some(GpuMorphs {
+        buffer,
+        first_word: words(offset),
+        words: words(len),
+        vertices: u32::try_from(data.totals().0).unwrap_or(u32::MAX),
+        targets: u32::try_from(data.morphs.len()).unwrap_or(u32::MAX),
+    }))
 }
 
 fn upload_texture(

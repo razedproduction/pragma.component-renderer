@@ -88,6 +88,7 @@ mod lod;
 mod material;
 mod material_type;
 mod material_types;
+mod morphs;
 mod motion;
 mod night;
 mod night_sky;

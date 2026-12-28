@@ -1544,6 +1544,7 @@ impl Pipelines {
         let (root, entry, alpha) = match of {
             Late::Screen => ("pragma::motion", "fs_screen", false),
             Late::Moving => ("pragma::motion", "fs", false),
+            Late::Shaped => ("pragma::motion", "fs", false),
             Late::Cover => ("pragma::motion", "fs", true),
             Late::Ids(IdCut::None, _) => ("pragma::object_ids", "fs", false),
             Late::Ids(IdCut::Mask, _) => ("pragma::object_ids", "fs_mask", true),
@@ -1552,7 +1553,7 @@ impl Pipelines {
         let (layout, sides, depth, targets) = match of {
             Late::Screen => (motion, true, None, &plain),
             // What is there is what was seen: from whichever side.
-            Late::Moving => (
+            Late::Moving | Late::Shaped => (
                 motion,
                 true,
                 Some(depth_state(false, CompareFunction::Equal)),
@@ -1610,6 +1611,21 @@ impl Pipelines {
                 2 => alpha,
                 _ => true,
             });
+            if of == Late::Shaped {
+                let before = [VertexAttribute {
+                    format: VertexFormat::Float32x3,
+                    offset: 0,
+                    shader_location: 6,
+                }];
+                let own = with_attributes(buffers, &attributes);
+                let [own] = own;
+                let before = VertexBufferLayout {
+                    attributes: &before,
+                    ..own
+                };
+                let name = if skinned { "vs_morph_skin" } else { "vs_morph" };
+                return make(name, &[own, before]);
+            }
             make(name, &with_attributes(buffers, &attributes))
         })
     }

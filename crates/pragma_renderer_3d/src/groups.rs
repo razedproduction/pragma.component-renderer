@@ -520,6 +520,7 @@ impl Entry {
             pipeline: (false, !mesh.compact),
             textures,
             mesh: group.mesh,
+            morph: None,
             shadows: Casting {
                 casts: group.cast_shadows,
                 receives: group.receive_shadows,

@@ -39,6 +39,7 @@ use crate::lod::LodSettings;
 use crate::material::{Cut, MaterialLayouts, Materials, Shaded};
 use crate::material_type::{MapPipelines, MaterialType, MaterialTypeId, MaterialTypeStates};
 use crate::material_types::{MaterialTypes, Passes};
+use crate::morphs::{Drawn, MorphCommand, Morphs};
 use crate::motion::{Motion, Now, ViewMotion};
 use crate::night::{Moonlight, NightSky, brighter, matters, over_horizon};
 use crate::night_sky::{NightDrawer, NightParams, stars_seen};
@@ -127,11 +128,15 @@ pub struct Scene3d {
     pending_palette: Vec<Affine3>,
     instances: IdTable<MeshInstanceId, Entry>,
     groups: Groups,
+    morphs: Morphs,
+    /// Whether this frame writes vertices of shapes.
+    morphing: bool,
     cameras: IdTable<CameraId, Camera>,
     lights: Lights,
     environment: Environment,
     pipelines: Option<Pipelines>,
-    wires: HashMap<u64, Wire>,
+    /// By the revision of the mesh, and where its vertices are.
+    wires: HashMap<(u64, u64, Option<Buffer>), Wire>,
     materials: Materials,
     slots: Vec<SceneSlot>,
     /// This frame's views.
@@ -607,6 +612,10 @@ impl Scene3d {
         let Some(mesh) = cx.assets().mesh(entry.instance.mesh).copied() else {
             return;
         };
+        let reach = cx.assets().morph_bounds(entry.instance.mesh);
+        let shaped = self.morphs.shape(id, &mesh, reach).map(|(mesh, _)| mesh);
+        let morph = shaped.is_some().then_some(id);
+        let mesh = shaped.unwrap_or(mesh);
         let material = entry.instance.material;
         let joints = self
             .draws
@@ -646,6 +655,7 @@ impl Scene3d {
             pipeline: (mesh.required_joints != 0, !mesh.compact),
             textures,
             mesh: entry.instance.mesh,
+            morph,
             shadows: Casting {
                 casts: entry.instance.cast_shadows,
                 receives: entry.instance.receive_shadows,
@@ -692,11 +702,16 @@ impl Scene3d {
         let Some((_, origin)) = cx.cell_place(listed.cell) else {
             return;
         };
+        let reach = cx.assets().morph_bounds(instance.mesh);
+        let (bounds, grown) = match self.morphs.shape(id, mesh, reach) {
+            Some((shaped, grown)) => (shaped.bounds, grown),
+            None => (mesh.bounds, (Vec3::ZERO, Vec3::ZERO)),
+        };
         let bounds = if mesh.required_joints == 0 {
-            mesh.bounds
+            bounds
         } else {
             let palette = self.palettes.get(&id).map_or(&[][..], Vec::as_slice);
-            posed_bounds(cx.assets().joint_bounds(instance.mesh), palette)
+            posed_bounds(cx.assets().joint_bounds(instance.mesh), palette, grown)
         };
         let (centre, half, radius) = frame_box(&instance.transform, origin, bounds);
         let item = Item {
@@ -987,6 +1002,45 @@ impl Scene3d {
         Ok(())
     }
 
+    /// Gives the instances with a shape their vertices, once it is known which of them are drawn.
+    fn write_shapes(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        visible: &Shared,
+        frame: &mut SceneData,
+    ) -> Result<(), RenderError> {
+        let (instances, motion) = (&self.instances, &mut self.motion);
+        let refused = self.morphs.plan(
+            cx,
+            &mut frame.batches,
+            motion.watches(),
+            |cx, id| {
+                let entry = instances.get(id)?;
+                let (key, batch) = entry.batch?;
+                key.morph?;
+                Some(Drawn {
+                    batch,
+                    mesh: *cx.assets().mesh(key.mesh)?,
+                    shown: visible.drawn(entry.draw.slot()?),
+                })
+            },
+            |id| {
+                if let Some(entry) = instances.get(id) {
+                    motion.shapes(id, &entry.instance.transform, entry.instance.frame);
+                }
+            },
+            &mut frame.morphing,
+        )?;
+        for &id in refused {
+            if let Some(entry) = self.instances.get_mut(id) {
+                self.draws.touch(id, entry);
+                self.draws.stale = true;
+            }
+        }
+        self.morphing = frame.morphing.has_work();
+        Ok(())
+    }
+
     /// The bind groups for the vertices of every batch while a view is a wireframe.
     fn sync_wires(
         &mut self,
@@ -1010,7 +1064,10 @@ impl Scene3d {
                 continue;
             }
             let mesh = &batch.gpu;
-            let wire = match self.wires.entry(mesh.revision) {
+            // Shapes have others than their mesh.
+            let own = batch.key.morph.map(|_| mesh.vertices);
+            let place = (mesh.revision, mesh.vertex_offset, own);
+            let wire = match self.wires.entry(place) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
                     e.insert(make_wire(cx.device(), layout, mesh)?)
@@ -1863,7 +1920,8 @@ impl Scene3d {
                         transform: entry.instance.transform,
                         frame: entry.instance.frame,
                         bounds: mesh.bounds,
-                        compact: mesh.compact,
+                        compact: mesh.compact
+                            && entry.batch.is_some_and(|(key, _)| key.morph.is_none()),
                         skinned: mesh.required_joints != 0,
                         first_joint: entry.first_joint,
                     })
@@ -2132,6 +2190,7 @@ impl Scene3d {
                 .plan(cx, &mut self.lights, &pipelines.scene, visible, &views)?;
             visible.update(cx, self.batches.order())?;
         }
+        self.write_shapes(cx, visible, &mut frame)?;
         {
             let _scope = cx.profile("shadows");
             let show = self.views.iter();
@@ -2577,6 +2636,8 @@ impl RenderFeature for Scene3d {
         self.receivers = None;
         self.shadow_work = ShadowWork::default();
         self.motion.reset();
+        self.morphs.reset();
+        self.morphing = false;
         self.pipelines = Some(pipelines);
         self.scene = None;
         self.old_scenes.clear();
@@ -2670,6 +2731,7 @@ impl RenderFeature for Scene3d {
                 },
                 Command3d::DespawnMesh(id) => {
                     self.palettes.remove(&id);
+                    self.morphs.remove(id);
                     if let Some(entry) = self.instances.remove(id) {
                         self.draws.gone.push(entry);
                         self.despawned.push(Despawned::Mesh(id));
@@ -2792,6 +2854,16 @@ impl RenderFeature for Scene3d {
                 }
             }
         }
+        for command in cx.commands::<MorphCommand>() {
+            let instances = &mut self.instances;
+            let known = |id| instances.contains(id);
+            if let Some(id) = self.morphs.command(command, known, &mut stale)?
+                && let Some(entry) = instances.get_mut(id)
+                && entry.batch.is_some()
+            {
+                self.draws.touch(id, entry);
+            }
+        }
         stale = stale.saturating_add(self.materials.settle(cx.assets()));
         cx.stale_ids("3d object", stale);
         if no_type != 0 {
@@ -2817,6 +2889,9 @@ impl RenderFeature for Scene3d {
     }
 
     fn build_frame(&self, graph: &mut RenderGraphBuilder) -> Result<(), RenderError> {
+        if self.morphing {
+            Morphs::build(graph);
+        }
         if self.gathers {
             SurroundingsMaps::build(graph);
         }

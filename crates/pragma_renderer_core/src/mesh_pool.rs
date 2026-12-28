@@ -116,6 +116,135 @@ impl MeshPool {
     }
 }
 
+/// Room for vertices that compute shaders write: [`VertexRegion`]s in pages that vertex and storage bindings can
+/// read. No mesh of [`Assets`](crate::Assets) is in the same buffers, so that a dispatch can read one and write here.
+///
+/// A region can be given back and claimed again while the GPU still draws from it: what is written into it goes
+/// through the same queue, behind those draws.
+///
+/// ```
+/// use pragma_renderer_core::pragma_rhi::Device;
+/// use pragma_renderer_core::{GpuMesh, RenderError, VertexPool};
+///
+/// fn copy(pool: &mut VertexPool, device: &mut Device) -> Result<(), RenderError> {
+///     let region = pool.claim(device, GpuMesh::WIDE_STRIDE, 1000)?;
+///     // Bind `region.buffer` as storage and write from its first vertex on, then draw with that as base vertex.
+///     assert_eq!(region.offset(), u64::from(region.first_vertex) * GpuMesh::WIDE_STRIDE);
+///     pool.release(region);
+///     Ok(())
+/// }
+/// ```
+#[derive(Debug, Default)]
+pub struct VertexPool {
+    pages: MeshPool,
+    /// How many [`trim`](Self::trim)s found each page empty.
+    idle: Vec<u32>,
+}
+
+/// Vertices in a [`VertexPool`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct VertexRegion {
+    /// The page: bind all of it.
+    pub buffer: Buffer,
+    /// The bytes of a vertex.
+    pub stride: u64,
+    /// The first vertex in the page.
+    pub first_vertex: u32,
+    /// The number of vertices.
+    pub vertices: u32,
+}
+
+impl VertexRegion {
+    /// Where it starts, in bytes.
+    #[must_use]
+    pub const fn offset(&self) -> u64 {
+        (self.first_vertex as u64).saturating_mul(self.stride)
+    }
+}
+
+impl VertexPool {
+    /// How many trims an empty page outlasts.
+    const IDLE: u32 = 120;
+
+    /// Room for `vertices` of `stride` bytes; what is in it is undefined.
+    ///
+    /// # Errors
+    ///
+    /// No vertices, more than a storage binding can have, no memory.
+    pub fn claim(
+        &mut self,
+        device: &mut Device,
+        stride: u64,
+        vertices: u32,
+    ) -> Result<VertexRegion, RenderError> {
+        let bytes = u64::from(vertices).saturating_mul(stride);
+        let (buffer, offset) = self.pages.claim(device, stride, bytes)?;
+        let first = offset.checked_div(stride).unwrap_or_default();
+        // Base vertices are signed.
+        let Some(first_vertex) = i32::try_from(first)
+            .ok()
+            .and_then(|v| u32::try_from(v).ok())
+        else {
+            self.pages.release(buffer, offset);
+            return Err(RenderError::invalid("vertex region", "page too large"));
+        };
+        Ok(VertexRegion {
+            buffer,
+            stride,
+            first_vertex,
+            vertices,
+        })
+    }
+
+    /// Gives a region back.
+    pub fn release(&mut self, region: VertexRegion) {
+        self.pages.release(region.buffer, region.offset());
+    }
+
+    /// Once per frame: destroys pages that were empty for a while. Returns whether it did: then destroy bind groups
+    /// of buffers that [`contains`](Self::contains) does not know any more.
+    ///
+    /// # Errors
+    ///
+    /// Those of the device.
+    pub fn trim(&mut self, device: &mut Device) -> Result<bool, RenderError> {
+        let pages = &mut self.pages.0;
+        self.idle
+            .try_reserve(pages.len().saturating_sub(self.idle.len()))
+            .map_err(|_| RenderError::out_of_memory(pages.len()))?;
+        self.idle.resize(pages.len(), 0);
+        for (page, idle) in pages.iter().zip(&mut self.idle) {
+            *idle = if page.offsets.0.is_empty() {
+                idle.saturating_add(1)
+            } else {
+                0
+            };
+        }
+        let Some(at) = self.idle.iter().position(|&idle| idle > Self::IDLE) else {
+            return Ok(false);
+        };
+        let Some(page) = pages.get(at) else {
+            return Ok(false);
+        };
+        match device.destroy_buffer(page.buffer) {
+            // Still in a bind group or a frame.
+            Err(pragma_rhi::RhiError::ResourceInUse { .. }) => return Ok(false),
+            Ok(()) | Err(pragma_rhi::RhiError::StaleHandle { .. }) => {}
+            Err(error) => return Err(error.into()),
+        }
+        pages.swap_remove(at);
+        self.idle.swap_remove(at);
+        Ok(true)
+    }
+
+    /// Whether `buffer` is one of its pages.
+    #[must_use]
+    pub fn contains(&self, buffer: Buffer) -> bool {
+        self.pages.0.iter().any(|page| page.buffer == buffer)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Offsets;

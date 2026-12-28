@@ -20,6 +20,7 @@ use crate::inputs::{
     SAMPLER_BINDING, SHADOW_TABLE_BINDING, ShadowBindings, SurroundingsBindings, TABLE_BINDING,
 };
 use crate::material::Cut;
+use crate::morphs::Morphing;
 use crate::motion::LateDraws;
 use crate::pipelines::{COLOR, COLOR_IDS, Family, Pipelines, ReadyPasses, TypePipelines};
 use crate::quality::{BuiltPasses, MODES, Mode, ModePipelines};
@@ -419,6 +420,8 @@ pub struct SceneData {
     pub(crate) extras: ExtraPipelines,
     /// The transparent objects of all views, the farthest first.
     pub(crate) blended: Vec<Run>,
+    /// The vertices of shapes to write.
+    pub(crate) morphing: Morphing,
     /// The motion and the ids of views that are smoothed over time.
     pub(crate) late: LateDraws,
 }

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::atmosphere::Atmosphere;
 use crate::groups::{GroupCommand, GroupInstance, InstanceGroup, InstanceGroupId, check_instances};
 use crate::material_type::{MaterialProgram, MaterialShading, MaterialTypeId};
+use crate::morphs::MorphCommand;
 use crate::night::NightSky;
 use crate::patterns::LightPattern;
 use crate::probes::{ProbeId, ReflectionProbe};
@@ -887,6 +888,34 @@ pub trait Scene3dCommands {
         id: MeshInstanceId,
         matrices: &[Affine3],
     ) -> Result<(), AssetError>;
+    /// Gives a mesh instance its shape: how much of each [morph target](pragma_renderer_core::MeshData::with_morphs) of
+    /// its mesh it has, in their order. 0 is nothing of it and 1 all, and a weight can be less or more than those.
+    /// Targets without a weight have 0; weights without a target count for nothing. An animation sends the weights
+    /// of each frame, whatever drives them; the same ones as before cost nothing.
+    ///
+    /// The instance then has its own vertices on the device, 28 bytes each or 40 with a skin, as long as something
+    /// draws it. An empty list gives them back, and the instance is drawn as the mesh is.
+    ///
+    /// ```
+    /// use pragma_renderer_3d::{MeshInstance, Scene3dCommands};
+    /// use pragma_renderer_core::{IdSpace, LargeTransform, MaterialDesc, MeshData, MorphTarget, SceneCommands};
+    ///
+    /// let ids = IdSpace::new();
+    /// let mut commands = SceneCommands::new(&ids);
+    /// let ball = MeshData::sphere(1.0, 16, 8)?;
+    /// let grown = MorphTarget::between(&ball, &MeshData::sphere(2.0, 16, 8)?)?;
+    /// let mesh = commands.add_mesh(ball.with_morphs(vec![grown])?);
+    /// let material = commands.add_material(MaterialDesc::default());
+    /// let ball = commands.spawn_mesh(MeshInstance::new(mesh, material, LargeTransform::IDENTITY));
+    /// commands.set_morph_weights(ball, &[0.5])?;
+    /// # Ok::<(), pragma_renderer_core::AssetError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Weights that are not finite, and more than [`MeshData::MAX_MORPHS`](pragma_renderer_core::MeshData::MAX_MORPHS):
+    /// nothing is recorded then.
+    fn set_morph_weights(&mut self, id: MeshInstanceId, weights: &[f32]) -> Result<(), AssetError>;
     /// Moves a mesh instance within its [`frame`](MeshInstance::frame).
     fn set_mesh_transform(&mut self, id: MeshInstanceId, transform: LargeTransform);
     /// Removes a mesh instance.
@@ -981,6 +1010,20 @@ impl Scene3dCommands for SceneCommands {
         for &matrix in matrices {
             self.push(PaletteCommand::Joint(matrix));
         }
+        Ok(())
+    }
+
+    fn set_morph_weights(&mut self, id: MeshInstanceId, weights: &[f32]) -> Result<(), AssetError> {
+        if weights.len() > pragma_renderer_core::MeshData::MAX_MORPHS {
+            return Err(AssetError::TooManyMorphs(weights.len()));
+        }
+        if !weights.iter().all(|weight| weight.is_finite()) {
+            return Err(AssetError::NotFinite("morph weights"));
+        }
+        self.extend(
+            std::iter::once(MorphCommand::Begin(id, weights.len()))
+                .chain(weights.iter().copied().map(MorphCommand::Weight)),
+        );
         Ok(())
     }
 

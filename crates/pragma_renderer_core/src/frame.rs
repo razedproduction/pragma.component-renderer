@@ -188,6 +188,9 @@ pub struct FrameCounters {
     pub lights: crate::LightCounts,
     /// The shadows of the frame.
     pub shadows: crate::ShadowCounts,
+    /// The vertices that morph targets moved: of the instances that something draws and that have other weights than
+    /// before (DECISIONS.md #204).
+    pub morphed_vertices: u64,
 }
 
 /// A degradation of a frame, reported instead of failing it (DECISIONS.md #15).

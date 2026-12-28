@@ -149,6 +149,33 @@ Moved vs_skin_wide(
     return move_skinned(instance, position, joints, weights UV);
 }
 
+#if !ALPHA
+
+// Meshes that morph targets move: where their vertices were is in a buffer of its own (DECISIONS.md #204).
+[shader("vertex")]
+Moved vs_morph(
+    uint instance : SV_VulkanInstanceID,
+    [[vk::location(0)]] float3 position,
+    [[vk::location(6)]] float3 before)
+{
+    return move(instance, position, before);
+}
+
+[shader("vertex")]
+Moved vs_morph_skin(
+    uint instance : SV_VulkanInstanceID,
+    [[vk::location(0)]] float3 position,
+    [[vk::location(3)]] uint4 joints,
+    [[vk::location(4)]] float4 weights,
+    [[vk::location(6)]] float3 before)
+{
+    uint first = asuint(table_row(record_of(instance) + 4u).x);
+    return move(instance, skin_position(skin_matrix(instance, joints, weights), position),
+        skin_position(skin_matrix_at(first, joints, weights), before));
+}
+
+#endif
+
 [shader("fragment")]
 float4 fs(Moved i) : SV_Target0
 {

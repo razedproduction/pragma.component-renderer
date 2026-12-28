@@ -215,10 +215,11 @@ pub(crate) fn sphere(transform: &LargeTransform, (lo, hi): (Vec3, Vec3)) -> f32 
 
 /// The box around a skinned mesh in the pose of `palette`, in the mesh's space. A vertex is the
 /// weighted mean of its places by each of its joints, and `joints` has the bounds of the vertices
-/// that each joint moves.
+/// that each joint moves. `grown` is what a shape adds to those.
 pub(crate) fn posed_bounds(
     joints: &[Option<(Vec3, Vec3)>],
     palette: &[pragma_math::Affine3],
+    grown: (Vec3, Vec3),
 ) -> (Vec3, Vec3) {
     let mut bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
     for (joint, matrix) in joints.iter().zip(palette) {
@@ -231,7 +232,8 @@ pub(crate) fn posed_bounds(
             m.y_axis.truncate(),
             m.z_axis.truncate(),
         );
-        let (centre, half) = ((*lo + *hi) * 0.5, (*hi - *lo) * 0.5);
+        let (lo, hi) = (*lo + grown.0, *hi + grown.1);
+        let (centre, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
         let place = x * centre.x + y * centre.y + z * centre.z + m.w_axis.truncate();
         let reach = x.abs() * half.x + y.abs() * half.y + z.abs() * half.z;
         // Weights on the device are rounded to 16 bits, so their sum is not quite 1.
