@@ -43,7 +43,9 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
     // not shake (#186), smooth edges in one picture (#187), and a window that is copied (#189).
     // A night has three: the sky behind the scene, all of it as one image (#194), and the stars (#195).
     // What makes the maps of reflection probes and of the patterns of lights has one (#199, #200).
-    assert_eq!(variants.len(), 37, "{variants:?}");
+    // Shapes that a mesh changes to have one (#204). Impostors have four (#205): what takes them, what makes them
+    // smaller, what lights them, and what draws only where they are.
+    assert_eq!(variants.len(), 42, "{variants:?}");
     // What draws the scene has one with `discard`, for objects between two levels of detail (#95). The
     // lit shader has both again with lighting inputs, for scenes that ask for them (#98), and there is a
     // second one for materials with maps (#116). Both
@@ -66,8 +68,13 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
             | "pragma::shapes" => 3,
             // As it is, and with what was found for the view (#180).
             "pragma::output" => 2,
-            // For opaque surfaces, and for those with an alpha.
-            "pragma::motion" | "pragma::object_ids" => 2,
+            // For opaque surfaces, and for those with an alpha; the first also for impostors.
+            "pragma::motion" => 3,
+            "pragma::object_ids" => 2,
+            // As `lit_maps`, always with `discard`, and without alpha, layers and views of the material (#205).
+            "pragma::impostor" => 12,
+            // Without maps and with.
+            "pragma::impostor_capture" => 2,
             _ => 1,
         };
         assert_eq!(*count, expected, "{variants:?}");
@@ -116,7 +123,7 @@ fn arrays_of_cubes_are_for_probes_alone() {
             found += usize::from(probes);
         }
     }
-    assert_eq!(found, 15);
+    assert_eq!(found, 17);
 }
 
 /// All compiled shaders of the repository: the crates, their examples, the samples and their tests.
@@ -171,7 +178,12 @@ fn no_shader_takes_derivatives_where_only_some_pixels_come_by() {
         // `world_normal` in `pragma/maps.slang` takes four behind a branch that is the same for a whole
         // triangle, which SPIR-V does not tell.
         let name = file.file_name().unwrap().to_str().unwrap();
-        let maps = ["pragma.lit_maps", "soft.", "toon.cloth"];
+        let maps = [
+            "pragma.lit_maps",
+            "pragma.impostor_capture",
+            "soft.",
+            "toon.cloth",
+        ];
         if maps.iter().any(|maps| name.starts_with(maps)) {
             functions.retain(|_, count| *count > 4);
         }
