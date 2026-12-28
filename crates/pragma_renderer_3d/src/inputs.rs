@@ -434,6 +434,8 @@ pub(crate) const PROBE_TABLE_SIZE: u64 = 16 + 64 * MAX_PROBES as u64;
 pub(crate) const PROBE_TABLE_STRIDE: u64 = PROBE_TABLE_SIZE.next_multiple_of(256);
 /// The harmonics of a layer.
 pub(crate) const PROBE_LIGHT_STRIDE: u64 = 256;
+/// `ProbeLight` of `pragma::probes`: of the most probes and the spare layer, whatever the settings are.
+pub(crate) const PROBE_LIGHT_SIZE: u64 = PROBE_LIGHT_STRIDE * (MAX_PROBES as u64 + 1);
 
 /// What a view binds to draw with patterns of lights, and with probes as well.
 pub(crate) type Rich<T> = Option<(T, Option<T>)>;

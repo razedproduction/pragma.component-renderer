@@ -16,7 +16,7 @@ use crate::extras::{Extra, ExtraPipelines, Fine};
 use crate::inputs::{
     ATLAS_BINDING, COMPARE_BINDING, FLAGS_BINDING, FLAGS_SIZE, InputBindings, LIGHT_BINDING,
     LIGHT_SIZE, MAP_BINDING, MAP_SAMPLER_BINDING, PATTERNS_BINDING, PROBE_LIGHT_BINDING,
-    PROBE_LIGHT_STRIDE, PROBE_TABLE_BINDING, PROBE_TABLE_SIZE, PROBES_BINDING, Rich, RichBindings,
+    PROBE_LIGHT_SIZE, PROBE_TABLE_BINDING, PROBE_TABLE_SIZE, PROBES_BINDING, Rich, RichBindings,
     SAMPLER_BINDING, SHADOW_TABLE_BINDING, ShadowBindings, SurroundingsBindings, TABLE_BINDING,
 };
 use crate::material::Cut;
@@ -241,20 +241,17 @@ impl SceneLayouts {
         // The same again: the maps of the probes and their harmonics.
         let fits = fits
             && limits.max_sampled_textures_per_shader_stage >= 16
-            && limits.max_storage_buffers_per_shader_stage >= 8
+            && limits.max_storage_buffers_per_shader_stage >= 7
+            && limits.max_uniform_buffers_per_shader_stage >= 7
+            && limits.max_uniform_buffer_binding_size >= PROBE_LIGHT_SIZE
             && limits.max_bindings_per_bind_group >= 18
             && device
                 .features()
                 .contains(DeviceFeatures::CUBE_ARRAY_TEXTURES);
         let scene_with_probes = if fits {
-            let light = BindingType::Buffer {
-                ty: BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: NonZeroU64::new(PROBE_LIGHT_STRIDE),
-            };
             let maps = map(TextureViewDimension::CubeArray);
             entries.push(fragment(PROBES_BINDING, maps));
-            entries.push(fragment(PROBE_LIGHT_BINDING, light));
+            entries.push(fragment(PROBE_LIGHT_BINDING, uniform_of(PROBE_LIGHT_SIZE)));
             Some(device.create_bind_group_layout(&BindGroupLayoutDescriptor {
                 label: Some("3d scene with probes (group 1)"),
                 entries: &entries,

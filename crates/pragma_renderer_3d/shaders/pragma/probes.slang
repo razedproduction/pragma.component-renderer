@@ -36,10 +36,17 @@ struct ProbeTable
     Probe probes[32];
 };
 
+// `PROBE_LIGHT_SIZE` in `inputs.rs`: `SurroundingsLight` for each layer, 16 rows apart.
+struct ProbeLight
+{
+    float4 rows[528];
+};
+
 #if PROBES
 [[vk::binding(14, 1)]] TextureCubeArray<float4> probe_maps;
-// `SurroundingsLight` for each layer, 16 rows apart.
-[[vk::binding(17, 1)]] StructuredBuffer<float4> probe_light;
+// A uniform buffer, as each pixel reads seven rows: from a storage buffer that took a third of all the time that
+// probes cost on a GTX 650.
+[[vk::binding(17, 1)]] ConstantBuffer<ProbeLight> probe_light;
 #endif
 [[vk::binding(15, 1)]] Texture2DArray<float4> light_patterns;
 [[vk::binding(16, 1)]] ConstantBuffer<ProbeTable> probe_table;
@@ -144,11 +151,11 @@ float3 around_in(float layer, float3 n)
     uint row = uint(layer) * 16u;
     float4 one = float4(n, 1.0);
     float4 two = float4(n.x * n.y, n.y * n.z, n.z * n.z, n.x * n.z);
-    float3 light = float3(dot(probe_light[row], one), dot(probe_light[row + 1u], one),
-        dot(probe_light[row + 2u], one));
-    light += float3(dot(probe_light[row + 3u], two), dot(probe_light[row + 4u], two),
-        dot(probe_light[row + 5u], two));
-    light += probe_light[row + 6u].rgb * (n.x * n.x - n.y * n.y);
+    float3 light = float3(dot(probe_light.rows[row], one), dot(probe_light.rows[row + 1u], one),
+        dot(probe_light.rows[row + 2u], one));
+    light += float3(dot(probe_light.rows[row + 3u], two), dot(probe_light.rows[row + 4u], two),
+        dot(probe_light.rows[row + 5u], two));
+    light += probe_light.rows[row + 6u].rgb * (n.x * n.x - n.y * n.y);
     return max(light, 0.0);
 }
 

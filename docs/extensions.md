@@ -479,6 +479,6 @@ Vulkan guarantees 16 sampled images and 4 storage buffers for a shader stage, an
 all four groups. In a lit fragment shader it takes 3 storage buffers in group 3 and one in group 2, and with lighting
 inputs 5 textures, or 11 with the maps of a material (7 without lighting inputs): a provider with a shader of its own has one storage buffer left for itself, in group 2. A shader without resident objects takes
 `BindLayouts::draw_data` and `PassContext::draw_data_bind_group` for group 3, and has two left (decision #156). Of the 12 uniform buffers that
-are guaranteed for a stage the lit shaders take 5 at most. Patterns of lights and `High` take one more of them and 15 textures; reflection probes 16 textures, 6 uniform and 8 storage
+are guaranteed for a stage the lit shaders take 5 at most. Patterns of lights and `High` take one more of them and 15 textures; reflection probes 16 textures, 7 uniform and 7 storage
 buffers and `CUBE_ARRAY_TEXTURES`. `SceneLayouts::scene_with_patterns` and `scene_with_probes` are the layouts, `None` where the device has less. Do not rely on
 descriptor indexing or multi-draw indirect.

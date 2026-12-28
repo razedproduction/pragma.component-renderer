@@ -13,7 +13,7 @@ use pragma_renderer_core::pragma_rhi::{
 use pragma_renderer_core::{ByteWriter, PrepareContext, RenderError};
 
 use crate::data::SceneLayouts;
-use crate::inputs::{PROBE_LIGHT_STRIDE, PROBE_TABLE_STRIDE, RichBindings, SurroundingsBindings};
+use crate::inputs::{PROBE_LIGHT_SIZE, PROBE_TABLE_STRIDE, RichBindings, SurroundingsBindings};
 use crate::surroundings::{ASK_AGAIN, Owned};
 
 const ROOT: &str = "pragma::probe_maps";
@@ -349,8 +349,8 @@ impl RichViews {
             let light = owned.buffer(
                 device,
                 "3d no light of probes",
-                PROBE_LIGHT_STRIDE,
-                BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                PROBE_LIGHT_SIZE,
+                BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             )?;
             Some((owned.view(device, maps, D::CubeArray, None)?, light))
         } else {

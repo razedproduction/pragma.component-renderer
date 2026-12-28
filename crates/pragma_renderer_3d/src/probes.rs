@@ -17,7 +17,7 @@ use pragma_renderer_core::{
     RenderGraphBuilder, RenderLayers, RenderSettings, SceneColor, SpatialFrameId, define_id,
 };
 
-use crate::inputs::{MAX_PROBES, PROBE_LIGHT_STRIDE, PROBE_TABLE_STRIDE};
+use crate::inputs::{MAX_PROBES, PROBE_LIGHT_SIZE, PROBE_LIGHT_STRIDE, PROBE_TABLE_STRIDE};
 use crate::rich::{FORMAT, Kit, STEP_BYTES, STEP_STRIDE, Step, TEXEL};
 use crate::scene::CameraId;
 use crate::surroundings::{ASK_AGAIN, CubeSteps, GATHERED, Gathering, Owned, cube_params, levels};
@@ -1029,8 +1029,8 @@ impl Maps {
         let light = owned.buffer(
             device,
             "3d light of probes",
-            u64::from(layers).saturating_mul(PROBE_LIGHT_STRIDE),
-            BufferUsages::STORAGE,
+            PROBE_LIGHT_SIZE,
+            BufferUsages::STORAGE | BufferUsages::UNIFORM,
         )?;
         let blocks = u64::from(count(size, 1)).saturating_add(2);
         let params = owned.buffer(
