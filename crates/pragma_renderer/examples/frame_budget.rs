@@ -114,6 +114,10 @@
 mod adapter;
 #[path = "support/budget.rs"]
 mod budget;
+#[path = "support/face_budget.rs"]
+mod face_budget;
+#[path = "support/faces.rs"]
+mod faces;
 #[path = "support/field.rs"]
 mod field;
 #[path = "support/flats.rs"]
@@ -839,6 +843,7 @@ fn run() -> Res<()> {
             "moonlight",
             "rooms",
             "groups",
+            "faces",
             "start",
             "flats",
         ]
@@ -908,6 +913,9 @@ fn run() -> Res<()> {
     }
     if scene.as_deref() == Some("groups") {
         groups::measure(&setup)?;
+    }
+    if scene.as_deref() == Some("faces") {
+        face_budget::measure(&setup)?;
     }
     if wanted("start") {
         flats::start(&setup)?;

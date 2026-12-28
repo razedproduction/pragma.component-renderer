@@ -36,6 +36,8 @@
 
 #[path = "support/adapter.rs"]
 mod adapter;
+#[path = "support/faces.rs"]
+mod faces;
 #[path = "support/field.rs"]
 mod field;
 #[path = "support/kinds.rs"]
@@ -63,6 +65,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
 use adapter::Choice;
+use faces::Faces;
 use field::{Field, Made};
 use pragma_renderer::core::FrameInput;
 use pragma_renderer::core::{
@@ -2017,6 +2020,28 @@ fn field_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> R
     Ok(())
 }
 
+/// Suzannes and teapots in other shapes, some with joints as well (DECISIONS.md #204).
+fn face_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let native = RenderResolution::Native;
+    let smooth = Some((PbrTier::Low, AntiAliasing::Msaa4, native));
+    for (name, quality, time) in [
+        ("faces", None, 0.4),
+        ("faces_later", None, 1.7),
+        ("faces_low_msaa4", smooth, 1.7),
+    ] {
+        out.quality = quality;
+        let setup = |c: &mut SceneCommands, target| {
+            Faces::new(c, 18)?.pose(c, time)?;
+            faces::light(c);
+            let _ = c.spawn_camera(faces::camera(target));
+            Ok(())
+        };
+        scene(adapter, pool, out, name, name == "faces", setup, |_| {})?;
+    }
+    out.quality = None;
+    Ok(())
+}
+
 /// The [`famous`] models under the sky of an atmosphere (DECISIONS.md #177, #178), with Suzannes as large as
 /// mountains up to 60 km away.
 fn sky_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
@@ -3151,6 +3176,7 @@ fn run(options: &Options) -> Res<()> {
     fine_scenes(&adapter, &pool, &mut out)?;
     room_scenes(&adapter, &pool, &mut out)?;
     field_scenes(&adapter, &pool, &mut out)?;
+    face_scenes(&adapter, &pool, &mut out)?;
     sky_scenes(&adapter, &pool, &mut out)?;
     develop_scenes(&adapter, &pool, &mut out)?;
     steady_scenes(&adapter, &pool, &mut out)?;
