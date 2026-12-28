@@ -17,7 +17,9 @@ mod gpu;
 mod spirv;
 
 use pragma_renderer::core::ShaderLibrary;
-use pragma_renderer::pragma_rhi::{self as rhi, DeviceDescriptor, Instance, InstanceDescriptor};
+use pragma_renderer::pragma_rhi::{
+    self as rhi, DeviceDescriptor, DeviceFeatures, Instance, InstanceDescriptor,
+};
 use pragma_renderer::{core, d2, d3, post};
 
 /// The permutation policy (DECISIONS.md #16, #66): variants for structure only. A larger number
@@ -75,7 +77,10 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
     adapters.extend(Instance::new(&InstanceDescriptor::null()).adapters());
     for adapter in adapters {
         let mut device = adapter
-            .request_device(&DeviceDescriptor::default())
+            .request_device_with_features(
+                &DeviceDescriptor::default(),
+                DeviceFeatures::CUBE_ARRAY_TEXTURES,
+            )
             .unwrap();
         for package in [&core::SHADERS, &d2::SHADERS, &d3::SHADERS, &post::SHADERS] {
             for (root, defs, _) in package.variants() {
@@ -85,8 +90,7 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
     }
 }
 
-/// All compiled shaders of the repository: the crates, their examples, the samples and their tests.
-/// Whether a module says that it samples arrays of cube maps.
+/// Whether a module has an array of cube maps.
 fn has_cube_arrays(bytes: &[u8]) -> bool {
     let words = bytes.chunks_exact(4);
     let words: Vec<_> = words
@@ -94,8 +98,8 @@ fn has_cube_arrays(bytes: &[u8]) -> bool {
         .collect();
     let mut at = 5;
     while let Some(&word) = words.get(at) {
-        // OpCapability SampledCubeArray.
-        if word == 2 << 16 | 17 && words[at + 1] == 45 {
+        // OpTypeImage: what it is, of what, its dimension (3 is a cube), its depth, and whether it is an array.
+        if word & 0xffff == 25 && words[at + 3] == 3 && words[at + 5] == 1 {
             return true;
         }
         at += (word >> 16).max(1) as usize;
@@ -117,6 +121,7 @@ fn arrays_of_cubes_are_for_probes_alone() {
     assert_eq!(found, 15);
 }
 
+/// All compiled shaders of the repository: the crates, their examples, the samples and their tests.
 fn compiled(directory: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();
