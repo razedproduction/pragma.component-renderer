@@ -2947,6 +2947,10 @@ impl RenderFeature for Scene3d {
         crate::quality::set_level(level, limits, settings);
     }
 
+    fn memory_change(&self, settings: &RenderSettings) -> i64 {
+        self.shadows.memory_change(&ShadowSettings::of(settings))
+    }
+
     fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
         let (mut stale, mut no_type) = (0u32, 0u32);
         self.despawned.clear();

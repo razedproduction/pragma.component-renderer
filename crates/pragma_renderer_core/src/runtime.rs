@@ -7,11 +7,12 @@ use std::sync::Arc;
 
 use pragma_rhi::pragma_core::tasks::Executor;
 use pragma_rhi::{
-    Device, PendingRenderPipeline, RenderPipeline, RenderPipelineDescriptor, RhiError, ShaderModule,
+    Device, PendingRenderPipeline, RenderPipeline, RenderPipelineDescriptor, RhiError,
 };
 
+use crate::modules::State as Module;
 use crate::pipeline::RenderRecipe;
-use crate::shader::{Compiled, SPIRV_MAGIC};
+use crate::shader::{Compiled, SPIRV_MAGIC, begin_module};
 use crate::{FrameReport, RenderError, ReplayEvent, ShaderError};
 #[cfg(feature = "hot-reload")]
 use {
@@ -23,12 +24,11 @@ use {
 
 /// The most run-time pipelines of a renderer.
 const MAX_PIPELINES: usize = 2048;
-/// The most words of one module. The device validates it on the render thread.
+/// The most words of one module.
 const MAX_WORDS: usize = 128 * 1024;
 /// What one frame does on the render thread.
-const MODULES_PER_FRAME: usize = 1;
 const STARTS_PER_FRAME: usize = 4;
-/// The most that compile at a time.
+/// The most that compile at a time, and as many modules at the most are checked.
 const MAX_COMPILING: usize = 32;
 
 /// SPIR-V that came while the program runs, for [`PrepareContext::request_pipeline`]. Cheap to clone.
@@ -135,6 +135,19 @@ enum State {
     Failed(RenderError),
 }
 
+impl State {
+    fn compiled(result: Result<RenderPipeline, RhiError>, report: &mut FrameReport) -> Self {
+        match result {
+            Ok(pipeline) => {
+                let done = &mut report.counters.pipeline_compiles;
+                *done = done.saturating_add(1);
+                Self::Ready(pipeline)
+            }
+            Err(error) => Self::Failed(error.into()),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Entry {
     recipe: RenderRecipe,
@@ -179,7 +192,7 @@ pub(crate) struct RuntimePipelines {
     queue: VecDeque<RuntimePipeline>,
     compiling: Vec<RuntimePipeline>,
     /// While a pipeline waits for them.
-    modules: Vec<(ShaderCode, ShaderModule)>,
+    modules: Vec<(ShaderCode, Module)>,
     #[cfg(feature = "hot-reload")]
     jobs: Vec<Job>,
     #[cfg(feature = "hot-reload")]
@@ -191,6 +204,33 @@ fn entry(slots: &[Slot], id: RuntimePipeline) -> Option<&Entry> {
     slot.entry
         .as_ref()
         .filter(|_| slot.generation == id.generation)
+}
+
+/// The module of `code`, which `executor` begins to check if nobody asked for it before.
+fn check<'a>(
+    modules: &'a mut Vec<(ShaderCode, Module)>,
+    device: &Device,
+    code: &ShaderCode,
+    executor: &Executor,
+) -> Result<&'a mut Module, RenderError> {
+    let known = modules.iter().position(|(other, _)| other.same(code));
+    let place = match known {
+        Some(place) => place,
+        None => {
+            modules
+                .try_reserve(1)
+                .map_err(|_| RenderError::out_of_memory(1))?;
+            let module = match begin_module(device, &code.name, &code.words, executor) {
+                Ok(job) => Module::Checking(job),
+                Err(error) if error.is_device_lost() => return Err(error),
+                Err(error) => Module::Failed(error),
+            };
+            modules.push((code.clone(), module));
+            modules.len().saturating_sub(1)
+        }
+    };
+    let module = modules.get_mut(place).map(|(_, module)| module);
+    module.ok_or(RenderError::invalid("shader module", "missing"))
 }
 
 impl RuntimePipelines {
@@ -259,6 +299,11 @@ impl RuntimePipelines {
         Ok(id)
     }
 
+    /// How many are not there yet.
+    pub(crate) fn waiting(&self) -> usize {
+        self.queue.len().saturating_add(self.compiling.len())
+    }
+
     pub(crate) fn get(&self, id: RuntimePipeline) -> Result<Option<RenderPipeline>, RenderError> {
         match entry(&self.slots, id).map(|entry| &entry.state) {
             Some(State::Queued(_) | State::Compiling(_)) => Ok(None),
@@ -312,42 +357,46 @@ impl RuntimePipelines {
         if self.queue.is_empty() && self.compiling.is_empty() && self.modules.is_empty() {
             return Ok(());
         }
+        if let Some(frame) = replay {
+            // What came in the recorded frame has to come in this one, in the same order, and nothing else.
+            for event in &frame.events {
+                if let &ReplayEvent::RuntimePipeline(index) = event {
+                    self.finish(device, index, report)?;
+                    if let Some(record) = recording.as_deref_mut() {
+                        record.events.push(event.clone());
+                    }
+                }
+            }
+        } else {
+            self.arrive(device, report, recording.as_deref_mut())?;
+        }
+        self.start(device, recording, replay.is_some())?;
+        self.release_modules(device)
+    }
+
+    /// Takes over what is compiled.
+    fn arrive(
+        &mut self,
+        device: &mut Device,
+        report: &mut FrameReport,
+        mut recording: Option<&mut crate::FrameRecorder>,
+    ) -> Result<(), RenderError> {
         let mut compiling = std::mem::take(&mut self.compiling);
         let mut lost = false;
         compiling.retain(|&id| {
             let Some(entry) = self.entry_mut(id) else {
                 return false;
             };
-            let event = ReplayEvent::RuntimePipeline(id.index);
-            let result = match (&mut entry.state, replay) {
-                // A replay waits for what the recorded frame got, and for nothing else.
-                (_, Some(frame)) if !frame.events.contains(&event) => return true,
-                (State::Compiling(_), Some(_)) => {
-                    let gone = State::Failed(RenderError::invalid("pipeline", "missing job"));
-                    match std::mem::replace(&mut entry.state, gone) {
-                        State::Compiling(job) => device.wait_render_pipeline(*job),
-                        _ => return false,
-                    }
-                }
-                (State::Compiling(job), None) => match device.poll_render_pipeline(job) {
-                    Some(result) => result,
-                    None => return true,
-                },
-                _ => return false,
+            let State::Compiling(job) = &mut entry.state else {
+                return false;
             };
-            entry.state = match result {
-                Ok(pipeline) => {
-                    let done = &mut report.counters.pipeline_compiles;
-                    *done = done.saturating_add(1);
-                    State::Ready(pipeline)
-                }
-                Err(error) => {
-                    lost |= matches!(error, RhiError::DeviceLost);
-                    State::Failed(error.into())
-                }
+            let Some(result) = device.poll_render_pipeline(job) else {
+                return true;
             };
+            lost |= matches!(result, Err(RhiError::DeviceLost));
+            entry.state = State::compiled(result, report);
             if let Some(record) = recording.as_deref_mut() {
-                record.events.push(event);
+                record.events.push(ReplayEvent::RuntimePipeline(id.index));
             }
             false
         });
@@ -355,69 +404,100 @@ impl RuntimePipelines {
         if lost {
             return Err(RhiError::DeviceLost.into());
         }
-        self.start(device)?;
-        self.release_modules(device)
+        Ok(())
     }
 
-    fn start(&mut self, device: &mut Device) -> Result<(), RenderError> {
-        let (mut modules, mut starts) = (0, 0);
-        while starts < STARTS_PER_FRAME
-            && self.compiling.len() < MAX_COMPILING
-            && let Some(&id) = self.queue.front()
-        {
-            let Some(entry) = entry(&self.slots, id) else {
-                self.queue.pop_front();
+    /// Waits for the pipeline in a slot, whatever is still to do for it.
+    fn finish(
+        &mut self,
+        device: &mut Device,
+        index: u32,
+        report: &mut FrameReport,
+    ) -> Result<(), RenderError> {
+        self.queue.retain(|id| id.index != index);
+        self.compiling.retain(|id| id.index != index);
+        let slot = self.slots.get_mut(index as usize);
+        let Some(entry) = slot.and_then(|slot| slot.entry.as_mut()) else {
+            return Ok(());
+        };
+        let gone = State::Failed(RenderError::invalid("pipeline", "missing job"));
+        let job = match std::mem::replace(&mut entry.state, gone) {
+            State::Compiling(job) => Ok(*job),
+            State::Queued(executor) => check(&mut self.modules, device, &entry.code, &executor)
+                .and_then(|module| {
+                    let module = module.arrive(device, &entry.code.name, true);
+                    module.unwrap_or(Err(RenderError::invalid("shader module", "missing job")))
+                })
+                .and_then(|module| entry.recipe.start(device, module, &executor)),
+            there => {
+                entry.state = there;
+                return Ok(());
+            }
+        };
+        entry.state = match job {
+            Ok(job) => match device.wait_render_pipeline(job) {
+                Err(RhiError::DeviceLost) => return Err(RhiError::DeviceLost.into()),
+                result => State::compiled(result, report),
+            },
+            Err(error) if error.is_device_lost() => return Err(error),
+            Err(error) => State::Failed(error),
+        };
+        Ok(())
+    }
+
+    /// Has the modules of those that wait checked on their executors, and starts them once these are there.
+    /// What fails in a `replay` waits for the frame in which it failed.
+    fn start(
+        &mut self,
+        device: &mut Device,
+        mut recording: Option<&mut crate::FrameRecorder>,
+        replay: bool,
+    ) -> Result<(), RenderError> {
+        let (mut at, mut starts) = (0usize, 0usize);
+        while let Some(&id) = self.queue.get(at) {
+            let entry = entry(&self.slots, id);
+            let Some((entry, executor)) = entry.and_then(|entry| match &entry.state {
+                State::Queued(executor) => Some((entry, executor)),
+                _ => None,
+            }) else {
+                self.queue.remove(at);
                 continue;
             };
-            let State::Queued(executor) = &entry.state else {
-                self.queue.pop_front();
-                continue;
-            };
-            let found = self.modules.iter().find(|(code, _)| code.same(&entry.code));
-            let module = match found {
-                Some(&(_, module)) => module,
-                None if modules >= MODULES_PER_FRAME => return Ok(()),
-                None => {
-                    modules = modules.saturating_add(1);
-                    let code = entry.code.clone();
-                    self.modules
-                        .try_reserve(1)
-                        .map_err(|_| RenderError::out_of_memory(1))?;
-                    match crate::shader::create_module(device, &code.name, &code.words) {
-                        Ok(module) => {
-                            self.modules.push((code, module));
-                            module
-                        }
-                        Err(error) if error.is_device_lost() => return Err(error),
-                        // Nor is there one for the others.
-                        Err(error) => {
-                            for slot in &mut self.slots {
-                                if let Some(entry) = &mut slot.entry
-                                    && matches!(entry.state, State::Queued(_))
-                                    && entry.code.same(&code)
-                                {
-                                    entry.state = State::Failed(error.clone());
-                                }
-                            }
-                            continue;
-                        }
-                    }
+            let known = |(code, _): &(ShaderCode, Module)| code.same(&entry.code);
+            if self.modules.len() >= MAX_COMPILING && !self.modules.iter().any(known) {
+                return Ok(());
+            }
+            let full = starts >= STARTS_PER_FRAME || self.compiling.len() >= MAX_COMPILING;
+            let module = check(&mut self.modules, device, &entry.code, executor)?;
+            let started = match module.arrive(device, &entry.code.name, false) {
+                None => None,
+                Some(Ok(_)) if full => None,
+                Some(module) => {
+                    Some(module.and_then(|module| entry.recipe.start(device, module, executor)))
                 }
             };
-            let started = entry.recipe.start(device, module, executor);
-            self.queue.pop_front();
-            starts = starts.saturating_add(1);
             let state = match started {
-                Ok(job) => {
+                Some(Ok(job)) => {
+                    starts = starts.saturating_add(1);
                     self.compiling
                         .try_reserve(1)
                         .map_err(|_| RenderError::out_of_memory(1))?;
                     self.compiling.push(id);
                     State::Compiling(Box::new(job))
                 }
-                Err(error) if error.is_device_lost() => return Err(error),
-                Err(error) => State::Failed(error),
+                Some(Err(error)) if error.is_device_lost() => return Err(error),
+                Some(Err(error)) if !replay => {
+                    if let Some(record) = recording.as_deref_mut() {
+                        record.events.push(ReplayEvent::RuntimePipeline(id.index));
+                    }
+                    State::Failed(error)
+                }
+                _ => {
+                    at = at.saturating_add(1);
+                    continue;
+                }
             };
+            self.queue.remove(at);
             if let Some(entry) = self.entry_mut(id) {
                 entry.state = state;
             }
@@ -437,7 +517,10 @@ impl RuntimePipelines {
                 .any(|e| {
                     matches!(e.state, State::Queued(_) | State::Compiling(_)) && e.code.same(code)
                 });
-            if !needed && let Err(error) = device.destroy_shader_module(*module) {
+            if !needed
+                && let Module::Ready(module) = module
+                && let Err(error) = device.destroy_shader_module(*module)
+            {
                 result = Err(error.into());
             }
             needed

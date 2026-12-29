@@ -648,6 +648,18 @@ impl View {
 
     /// Brings the settings of the renderer to what is to be seen.
     fn settle(&mut self) -> Result<(), RenderError> {
+        // What the GPU has no room for is not tried. The rest is found out by a frame.
+        let asked = self.look.quality;
+        let fits = self.renderer.fitting_quality(asked)?;
+        if fits != asked {
+            eprintln!(
+                "warning: the GPU has no room for `{}`; `{}` it is",
+                asked.name(),
+                fits.name()
+            );
+            self.look = self.look.with_quality(fits);
+            self.refused = Some(asked);
+        }
         let look = self.look;
         let mut settings = self.renderer.quality_settings(look.quality);
         settings.change::<PbrSettings>(|pbr| pbr.tier = look.tier());

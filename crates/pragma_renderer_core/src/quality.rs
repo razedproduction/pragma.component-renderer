@@ -91,3 +91,22 @@ impl From<QualityLevel> for crate::RenderResolution {
         }
     }
 }
+/// About how many bytes the targets of a scene take that covers a surface of this size.
+pub(crate) fn targets(settings: &crate::RenderSettings, size: (u32, u32)) -> i64 {
+    /// Color, depth, normals, motion.
+    const ONE_SAMPLE: i64 = 24;
+    /// Color, depth and object ids.
+    const SAMPLES: i64 = 16;
+    /// Two pictures of the frames before, each with 10 bytes for a pixel.
+    const HISTORY: i64 = 20;
+    let resolution = settings.get::<crate::RenderResolution>();
+    let ((width, height), _) = resolution.copied().unwrap_or_default().sizes(size, None);
+    let area = |(w, h): (u32, u32)| i64::from(w).saturating_mul(i64::from(h));
+    let (more, history) = match settings.get::<crate::AntiAliasing>() {
+        Some(crate::AntiAliasing::Msaa4) => (SAMPLES.saturating_mul(4), 0),
+        Some(crate::AntiAliasing::Temporal) => (0, HISTORY),
+        _ => (0, 0),
+    };
+    let scene = area((width, height)).saturating_mul(ONE_SAMPLE.saturating_add(more));
+    scene.saturating_add(area(size).saturating_mul(history))
+}

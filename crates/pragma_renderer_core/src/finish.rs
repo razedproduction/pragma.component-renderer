@@ -4,10 +4,10 @@
 use pragma_rhi::pragma_core::tasks::Executor;
 use pragma_rhi::{
     BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
-    ColorTargetState, CompareFunction, DepthStencilState, Device, Extent3d, FragmentState,
-    MultisampleState, PipelineLayoutDescriptor, PrimitiveState, RenderPipeline,
-    RenderPipelineDescriptor, ShaderModule, ShaderStages, TextureDescriptor, TextureFormat,
-    TextureSampleType, TextureUsages, TextureViewDimension, VertexState,
+    ColorTargetState, CompareFunction, DepthStencilState, Device, FragmentState, MultisampleState,
+    PipelineLayoutDescriptor, PrimitiveState, RenderPipeline, RenderPipelineDescriptor,
+    ShaderModule, ShaderStages, TextureFormat, TextureSampleType, TextureViewDimension,
+    VertexState,
 };
 
 use crate::runtime::RuntimePipelines;
@@ -214,26 +214,12 @@ fn request<const N: usize>(
     Ok((made.map(|(group, _)| group), made.map(|(_, id)| id)))
 }
 
-/// Whether the device makes the targets of a scene with four samples. `pragma_rhi` has no other way to
-/// ask (DECISIONS.md #130).
-fn has_four_samples(device: &mut Device) -> Result<bool, RenderError> {
+/// Whether the device makes the targets of a scene with four samples.
+fn has_four_samples(device: &Device) -> Result<bool, RenderError> {
     for format in TARGETS {
-        let made = device.create_texture(&TextureDescriptor {
-            label: Some("multisampling probe"),
-            size: Extent3d {
-                width: 4,
-                height: 4,
-                depth_or_array_layers: 1,
-            },
-            sample_count: 4,
-            format,
-            usage: TextureUsages::RENDER_ATTACHMENT,
-            ..TextureDescriptor::default()
-        });
-        match made.map_err(RenderError::from) {
-            Ok(texture) => device.destroy_texture(texture)?,
-            Err(error) if error.is_device_lost() => return Err(error),
-            Err(_) => return Ok(false),
+        let can = device.format_capabilities(format)?;
+        if !can.sample_counts.contains(&4) {
+            return Ok(false);
         }
     }
     Ok(true)

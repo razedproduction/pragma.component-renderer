@@ -716,6 +716,26 @@ impl Shadows {
         };
     }
 
+    /// How many bytes more the map takes with `settings` than what there is now. The cache is not counted as needed: it
+    /// comes where there is room.
+    pub(crate) fn memory_change(&self, settings: &ShadowSettings) -> i64 {
+        let map = |size: u32| {
+            i64::from(size)
+                .saturating_mul(i64::from(size))
+                .saturating_mul(4)
+        };
+        let wanted = if settings.enabled {
+            map(settings.atlas_size)
+        } else {
+            0
+        };
+        let held = self.on_device.as_ref().map_or(0, |held| {
+            let maps = if held.cache.is_some() { 2 } else { 1 };
+            map(held.size).saturating_mul(maps)
+        });
+        wanted.saturating_sub(held)
+    }
+
     /// Asks now and then whether the memory for the cache can be spared, and gives it back where not. What said that it
     /// never moves has it as long as the device does not refuse it.
     fn ask_for_room(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {

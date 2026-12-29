@@ -632,6 +632,12 @@ fn no_ghost() {
             let suzanne = models(&mut stage);
             stage.apply(|c| c.set_mesh_transform(suzanne, suzanne_at(0)));
             stage.settle();
+            // The settings come when their pipelines are there. How much is left depends on where in their pixels the
+            // frames are sampled, which goes by the number of the frame: two frames ago it is 0.10 to 0.21 of her at
+            // half the size.
+            while stage.input.frame() % 32 != 3 {
+                let _ = stage.frame();
+            }
             let mut last = Vec::new();
             for step in 1..=STEPS {
                 stage.apply(|c| c.set_mesh_transform(suzanne, suzanne_at(step)));

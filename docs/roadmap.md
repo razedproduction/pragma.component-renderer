@@ -15,7 +15,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 | S8a | — | Shaders in Slang and SPIR-V, first stage of the native Vulkan provider | 🚧 (in review) |
 | M3 | 0.3.0 | 3D base: scene, visibility, clustered forward+, PBR, HDR + tonemapping | 🚧 (R1) |
 | M4 | 0.4.0 | 2D: sprites, batching, layers, 2D cameras, composition with 3D, 2D lighting | 🚧 (R2) |
-| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, bloom | 🚧 (M5e) |
+| M5 | 0.5.0 | 3D completeness: transparency, shadows with a budget and static caches, auto-exposure, dynamic sky, IBL, probes, SSAO, skinning and morphs, impostors, TAA / TAAU, presets, bloom | 🚧 (all parts built; [what is open](#the-end-of-m5--2026-12-28)) |
 | M6 | 0.6.0 | Effects and occlusion: GPU particles, trails, decals, distortion, screen effects, GPU occlusion culling | 📋 |
 | M7 | 0.7.0 | `pragma_renderer_ecs`: the pragma_ecs bridge | 📋 |
 | M8 | 0.8.0 | Hardening: golden suite, fuzz, benches and gate, GPU timings, render bundles, semver | 📋 |
@@ -3885,7 +3885,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ## M5 — 3D completeness (0.5.0)
 
-In eight parts (2026-12-26, M5d2 since 2026-12-27), each with something of use by itself. The order follows what needs what, and among equals what does most for a picture that is believed: first
+In ten parts (2026-12-26, M5d2 since 2026-12-27, M5h and M5i since 2026-12-28), each with something of use by itself. The order follows what needs what, and among equals what does most for a picture that is believed: first
 where light does **not** arrive (shadows, then the shade between things), then what the surroundings add, then the sky and the eye, then steady edges. What comes after that makes single materials,
 places and crowds better. A later part may move something to the next one, but nothing leaves the list.
 
@@ -3899,6 +3899,8 @@ places and crowds better. A later part may move something to the next one, but n
 | M5e | Finer materials and places: tier `High`, reflection probes, light patterns | prefiltering (M5b), the shadow projections (M5a) |
 | M5f | Many and moving things: instance groups, impostors, morph targets | shadow casters (M5a), motion vectors (M5d) |
 | M5g | 2D shadows, quality presets | all settings of M5a to M5f |
+| M5h | What `pragma_rhi` can do now, in place of what went around it | [its pull request 18](https://github.com/razedproduction/pragma.component-rhi/pull/18) |
+| M5i | Speed without another picture | all of M5 |
 
 ### M5a — Shadows and transparency
 
@@ -5596,9 +5598,94 @@ examples\target\release\window.exe --size 1920x1080
 Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 ```
 
+### M5h — What `pragma_rhi` can do now
+
+- [x] A level that the memory has no room for is not tried (#230)
+- [x] Shader modules are checked on other threads (#229)
+- [x] Parts of depth are copied for the cache of shadows (#223, #225, #227)
+- [x] Depth that is only read is attached for reading (#231)
+- [x] Everything else that was gone around is used, or this record says why not
+
+#### M5h implementation review — 2026-12-29
+
+[Pull request 18 of `pragma_rhi`](https://github.com/razedproduction/pragma.component-rhi/pull/18) has to be merged before this part; the pin is its head, `94504ab`. Decisions #227 and #229 to #231.
+
+| Was gone around | Now | What it saves |
+|---|---|---|
+| no size of the memory | `Renderer::fitting_quality`, used by the window; the cache of shadows asks too (#223) | the frame that waits for the GPU, and a level that Windows grants and then stalls |
+| modules on the thread of the frame | `compile_shader_module` for settings that wait, `prewarm`, types that come while the program runs, and hot reload | 5 to 15 ms of a frame for each |
+| no question about formats | `format_capabilities` for four samples | three textures that were made to try, and 15 lines |
+| no depth attachment for reading alone | `read_only`; a pass may sample what it tests | the store on tiled GPUs; no copy, as there was none |
+| no copy of parts of depth | in M5i | [numbers](speed.md) |
+
+Looked at and left as it was, as it saves neither time, memory nor code:
+- *`Rg16Float` for motion.* The third channel says how much of a pixel is glass (#184). The meter and the light around are a few thousand texels.
+- *Our own resolve from single samples.* No level has four samples, and the resolve of the card costs least.
+- *Depth clamp.* The map has 32-bit floats: over 500 m a step of depth is 0.03 mm, so a shorter range makes no shadow better, and casters farther than `caster_distance` are left out on purpose.
+- *`GetDimensions` for layers.* The four bytes in the uniform stand between others, and the size of a texture is a question to the card for each pixel.
+- *`unpackHalf2x16ToFloat` in the 2D shaders.* Tried: light that is too large for a half float becomes infinite and its pixels lose their color (`no_light_is_infinite`). Ours gives 65536.
+- *Half floats for morph targets.* It halves their memory, but moves vertices: a question for the owner once a program has many.
+- *`SV_DepthLessEqual` for impostors* could save time: it is an experiment of the second search in [M5i](#m5i--speed-without-another-picture).
+
+**Evidence.** `a_level_without_room_is_not_tried` on Null, `a_gpu_with_little_memory` with a real driver and 240 MiB, `a_depth_that_is_only_read_may_be_sampled`, and the tests of recordings, of types that come at run time and of hot reload, which found two errors in the first version: a replay had pipelines in another order than its recording, and a scene that waits for its smaller resolution was refused memory for good.
+
+**Found on the way.** `no_ghost` measured one place of the jitter. What is left of a moving thing at half the resolution depends on it: two frames ago it is 0.10 to 0.21 of it, not under 0.14 as the test said. That is as old as M5d, and the test begins at a fixed frame now.
+
+**Waits for the GTX 650.** The commands are below: the slowest frame with a new type (12 to 19 ms before), the levels with little memory, and the memory of #213.
+
+### M5i — Speed without another picture
+
+- [x] First search through the whole renderer: four rounds of experiments, the shadows of lamps are closed
+- [ ] Second search, with what the first one taught
+
+#### M5i implementation review — 2026-12-29
+
+Decisions #216 to #228. What was measured, built and dropped is in [docs/speed.md](speed.md), a line for each. GTX 650, 1920 by 1080, `High` with everything, `00e5ec0`, medians of the GPU in ms, both with their `pragma_rhi`:
+
+| | End of M5g | Now |
+|---|---|---|
+| `relief` | 72.5 | 49.6 |
+| `court` | 68.7 | 43.9 |
+
+`lamp_rows` (#228) takes 0.42 and 0.20 off that. Pictures differ from M5g by one step of 255, but for single pixels at the edges of shadows and impostors, which the decisions name.
+
+#### M5h and M5i on the GTX 650: commands
+
+```powershell
+$env:PRAGMA_RENDERER_GPU = "required"; $env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+cargo test --release --locked --workspace --all-features
+```
+
+```powershell
+# 1. Levels and memory, with validation. Two tests need the card.
+python tools/validated.py -- cargo test --release -p pragma_renderer --all-features --test quality_steps --test material_types --test temporal -- --nocapture --test-threads 1
+```
+
+```powershell
+# 2. Types that come while the program runs: the slowest render() was 12 to 19 ms.
+cargo build --release --manifest-path samples/Cargo.toml -p gallery --features hot-reload --example soft
+python tools/shaders.py fetch
+$slangc = (Get-ChildItem target\slang -Recurse -Filter slangc.exe | Select-Object -First 1).FullName
+foreach ($run in 1, 2, 3) { & samples\target\release\examples\soft.exe --adapter any --slangc $slangc --out target/m5h/soft }
+```
+
+```powershell
+# 3. By hand: Q up to Ultra and round again, a few times, also with a game or a browser beside it that has much of the memory.
+#    No frame may hang; a level without room is named in the corner at once.
+cargo build --release --manifest-path examples/Cargo.toml -p window
+examples\target\release\window.exe --size 1920x1080
+```
+
+```powershell
+# 4. Impostors, whose box in M5f is open: goals 0.6 and 1.05 of the same scene with levels.
+cargo build --release -p pragma_renderer --all-features --example frame_budget
+foreach ($run in 1, 2) { target\release\examples\frame_budget.exe --adapter any --size 1920x1080 --scene impostors }
+Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+```
+
 ### The end of M5 — 2026-12-28
 
-M5 has no list of exit criteria of its own. What it promised are the boxes of its parts, the goals for the time that were set in M5d2 to M5g, and the acceptance of each part by the coordinator on the GTX 650. **M5a to M5g are accepted there; only the repair of the memory in M5g (#213) is not yet checked on the GPU.**
+M5 has no list of exit criteria of its own. What it promised are the boxes of its parts, the goals for the time that were set in M5d2 to M5g, and the acceptance of each part by the coordinator on the GTX 650. **M5a to M5g are accepted there. Open are the four boxes below, and what M5h and M5i wait for:** the memory of #213, the levels and modules of M5h, impostors once more, and the second search of M5i.
 
 **The boxes.** "Tests" run on lavapipe and Null in CI; all pictures were compared on the GTX 650 as well.
 
@@ -5628,6 +5715,9 @@ M5 has no list of exit criteria of its own. What it promised are the boxes of it
 | M5g | 2D shadows | proven | second round of M5g |
 | M5g | a smaller step from low to medium | proven | 1.17 and 1.39 times on the GTX 650 |
 | M5g | `pragma_rhi`: stencil reference, blend constant | there | used in M6 |
+| M5h | what `pragma_rhi` can do now | proven, not on the GPU | its tests and pictures on lavapipe |
+| M5i | first search for time | proven | accepted on the GTX 650 to `00e5ec0` |
+| M5i | second search for time | **open** | next |
 
 **Goals that were missed** and accepted by the coordinator: a pattern 0.76 ms for 0.5; probes 5.27 for 4; two things with layers 2.04 for 1; impostors as above; the frames of a night that make tables 0.65 for 0.5.
 
@@ -5672,7 +5762,7 @@ The four levels of now, with all lights, a sky, exposure, bloom and local exposu
 | 9 | \* Shadows of 3D on world sprites (#166)? | no | when a game has both; then a part of its own |
 | 10 | Are 1.07 of the time at 10,000 impostors, 0.63 at 100,000 accepted? | built, box open | yes: they are for very many things |
 | 11 | \* Fewer shaders (numbers above)? | none folded | no: 1.5 MB of 16.8 are not worth other pictures |
-| 12 | \* The three additions to `pragma_rhi` above? | none | yes; the module on another thread first |
+| 12 | \* The three additions to `pragma_rhi` above? | they are there and used, M5h | done, no question any more |
 | 13 | Soft shadows of `High` alone (#170)? | no | no: shadows are already the dearest part |
 | 14 | Which stars, which Milky Way? | generated ones | leave it so; a program brings its files; ask about the terms before anything is sold |
 | 15 | Bluish moonlight? A map of the Moon? | neither | the first as a setting of `Develop`, the second as a texture of the program, both later |
@@ -5692,6 +5782,9 @@ The four levels of now, with all lights, a sky, exposure, bloom and local exposu
 | 29 | Find by itself what stands still (`is_static`)? | no, the program says it | leave it |
 | 30 | Blended things before world sprites? | sprites come after | one order for all with the particles of M6 |
 | 31 | \* May a loading screen make 2 to 3 times as many pipelines, so that nothing waits later? | yes, if the program takes all keys | yes: 492 take 96 ms on the GTX 650 without the driver's cache, 15 with it |
+| 32 | How much of the memory may the cache of shadows that rest take (#223)? | a second map, 64 MB at `Medium`, while an eighth stays free; it goes below a sixteenth | so |
+| 33 | One read of the shadow map for four in `Medium` and `High`? | no, it is another picture | no: 4.3 ms of `relief` for edges that show texels |
+| 34 | Half floats for morph targets? | full floats | when a program has many; it halves their memory |
 
 ### Current-pose skinning review (2026-12-18)
 

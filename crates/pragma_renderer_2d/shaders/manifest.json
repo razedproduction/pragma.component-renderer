@@ -20,7 +20,7 @@
     {
       "name": "pragma::flat",
       "path": "pragma/flat.slang",
-      "sha256": "7752af37250026aa3332a6c99358a2e5e702761350b6d34ccf07157f6bbfec11"
+      "sha256": "cb6b782ef049128288cb8ea694f3ef5a5cfbcd3e9cc2542aa9ea28e933898c6a"
     },
     {
       "name": "pragma::fullscreen",

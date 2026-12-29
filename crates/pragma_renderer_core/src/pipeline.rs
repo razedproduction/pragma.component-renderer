@@ -237,6 +237,8 @@ impl Made {
 /// One that compiles.
 #[derive(Debug)]
 enum Pending {
+    /// Its module is still checked; then it goes on there.
+    Module(Executor),
     Render(Box<PendingRenderPipeline>),
     Compute(Box<PendingComputePipeline>),
 }
@@ -244,16 +246,10 @@ enum Pending {
 impl Pending {
     fn poll(&mut self, device: &mut Device) -> Option<Result<Made, RhiError>> {
         Some(match self {
+            Self::Module(_) => return None,
             Self::Render(job) => device.poll_render_pipeline(job)?.map(Made::Render),
             Self::Compute(job) => device.poll_compute_pipeline(job)?.map(Made::Compute),
         })
-    }
-
-    fn wait(self, device: &mut Device) -> Result<Made, RhiError> {
-        match self {
-            Self::Render(job) => device.wait_render_pipeline(*job).map(Made::Render),
-            Self::Compute(job) => device.wait_compute_pipeline(*job).map(Made::Compute),
-        }
     }
 }
 
@@ -273,6 +269,42 @@ impl Entry {
     /// Whether [`PipelineCache::prewarm`] would compile it.
     fn cold(&self) -> bool {
         self.active.is_none() && self.pending.is_none() && !self.retired
+    }
+
+    /// Goes on with what compiles, and has the result once: `None` while there is none and `wait` does not say to
+    /// block for it.
+    fn arrive(
+        &mut self,
+        device: &mut Device,
+        modules: &mut ShaderModules,
+        lib: &ShaderLibrary,
+        wait: bool,
+    ) -> Option<Result<Made, RenderError>> {
+        if let Pending::Module(executor) = self.pending.as_ref()? {
+            let (root, defs) = (&self.recipe.root, &self.recipe.defs);
+            let started = modules
+                .get(device, lib, root, defs, wait)?
+                .and_then(|module| self.recipe.start(device, module, executor));
+            match started {
+                Ok(job) => self.pending = Some(job),
+                Err(error) => {
+                    self.pending = None;
+                    return Some(Err(error));
+                }
+            }
+        }
+        let result = if wait {
+            match self.pending.take()? {
+                Pending::Module(_) => return None,
+                Pending::Render(job) => device.wait_render_pipeline(*job).map(Made::Render),
+                Pending::Compute(job) => device.wait_compute_pipeline(*job).map(Made::Compute),
+            }
+        } else {
+            let result = self.pending.as_mut()?.poll(device)?;
+            self.pending = None;
+            result
+        };
+        Some(result.map_err(RenderError::from))
     }
 }
 
@@ -305,8 +337,6 @@ pub struct PipelineCache {
     compiling: Option<Compiling>,
     /// A reload whose pipelines are being built.
     candidate: Option<ShaderLibrary>,
-    /// Whether [`start`](Self::start) made a module in this frame.
-    made_module: bool,
     diagnostic: Option<RenderError>,
 }
 
@@ -527,11 +557,13 @@ impl PipelineCache {
             let entry = self.entries.get_mut(key.0);
             // One that has a pipeline keeps it until its reload is through.
             let entry = entry.filter(|e| e.active.is_none() && !e.retired && !reloading);
-            let Some((job, entry)) = entry.and_then(|e| Some((e.pending.take()?, e))) else {
+            let made =
+                entry.and_then(|e| Some((e.arrive(device, &mut self.modules, lib, true)?, e)));
+            let Some((made, entry)) = made else {
                 continue;
             };
             arrived = true;
-            match job.wait(device) {
+            match made {
                 Ok(made) => {
                     entry.active = Some(made);
                     let done = &mut report.counters.pipeline_compiles;
@@ -539,10 +571,9 @@ impl PipelineCache {
                     let stalls = &mut report.counters.pipeline_stalls;
                     *stalls = stalls.saturating_add(1);
                 }
-                Err(RhiError::DeviceLost) => return Err(RhiError::DeviceLost.into()),
+                Err(error) if error.is_device_lost() => return Err(error),
                 Err(error) => {
                     entry.failed = true;
-                    let error = error.into();
                     report.warn(RenderWarning::PipelineFailed { error });
                 }
             }
@@ -555,7 +586,8 @@ impl PipelineCache {
 
     /// How many are being compiled in the background.
     pub(crate) fn compiling(&self) -> usize {
-        self.entries.iter().filter(|e| e.pending.is_some()).count()
+        let registered = self.entries.iter().filter(|e| e.pending.is_some()).count();
+        registered.saturating_add(self.runtime.waiting())
     }
 
     pub(crate) fn progress(&self, keys: &[PipelineKey]) -> PrewarmProgress {
@@ -596,13 +628,9 @@ impl PipelineCache {
                 }
             };
             let (root, defs) = (&e.recipe.root, &e.recipe.defs);
-            let started = self
-                .modules
-                .acquire(device, lib, root, defs, None)
-                .and_then(|module| e.recipe.start(device, module, executor));
-            match started {
-                Ok(job) => {
-                    e.pending = Some(job);
+            match self.modules.begin(device, lib, root, defs, executor) {
+                Ok(()) => {
+                    e.pending = Some(Pending::Module(executor.clone()));
                     e.failed = false;
                 }
                 Err(err) => {
@@ -618,8 +646,8 @@ impl PipelineCache {
     }
 
     /// Starts the cold ones of `keys` on `executor` for a frame that can do without them, and says whether all are
-    /// there; one that failed counts as there, as nothing more will come. The device checks a module on this
-    /// thread (DECISIONS.md #127), so at most one is made in a frame and the rest waits for the next ones.
+    /// there; one that failed counts as there, as nothing more will come. Their modules are checked on `executor`, too
+    /// (DECISIONS.md #229).
     pub(crate) fn start(
         &mut self,
         device: &mut Device,
@@ -644,18 +672,8 @@ impl PipelineCache {
                 continue;
             }
             let (root, defs) = (&e.recipe.root, &e.recipe.defs);
-            if !self.modules.has(lib, root, defs) {
-                if self.made_module {
-                    continue;
-                }
-                self.made_module = true;
-            }
-            let started = self
-                .modules
-                .acquire(device, lib, root, defs, None)
-                .and_then(|module| e.recipe.start(device, module, executor));
-            match started {
-                Ok(job) => e.pending = Some(job),
+            match self.modules.begin(device, lib, root, defs, executor) {
+                Ok(()) => e.pending = Some(Pending::Module(executor.clone())),
                 Err(error) if error.is_device_lost() => return Err(error),
                 Err(error) => {
                     e.failed = true;
@@ -861,12 +879,18 @@ impl PipelineCache {
     ) -> Result<Vec<(usize, Pending)>, RenderError> {
         let mut jobs = Vec::new();
         for (root, defs) in keys {
-            // The device's validation, also for a variant without a registered pipeline.
-            let module = self.modules.acquire(device, candidate, root, defs, None)?;
-            for (i, e) in self.entries.iter().enumerate() {
-                if !e.retired && e.recipe.root == *root && e.recipe.defs == *defs {
-                    jobs.push((i, e.recipe.start(device, module, executor)?));
-                }
+            let of = |e: &Entry| !e.retired && e.recipe.root == *root && e.recipe.defs == *defs;
+            let mut any = false;
+            for (i, _) in self.entries.iter().enumerate().filter(|(_, e)| of(e)) {
+                any = true;
+                jobs.push((i, Pending::Module(executor.clone())));
+            }
+            if any {
+                self.modules
+                    .begin(device, candidate, root, defs, executor)?;
+            } else {
+                // The device's validation, also for a variant without a registered pipeline.
+                self.modules.acquire(device, candidate, root, defs, None)?;
             }
         }
         Ok(jobs)
@@ -880,7 +904,6 @@ impl PipelineCache {
         recording: Option<&mut crate::FrameRecorder>,
         replay: Option<&crate::RecordedFrame>,
     ) -> Result<(), RenderError> {
-        self.made_module = false;
         if let Some(error) = self.diagnostic.take() {
             report.warn(RenderWarning::PipelineFailed { error });
         }
@@ -896,22 +919,14 @@ impl PipelineCache {
         let mut recording = recording;
         for (index, e) in self.entries.iter_mut().enumerate() {
             let key = index as u32;
-            let Some(job) = &mut e.pending else { continue };
-            let result = if let Some(expected) = replay {
-                if !expected.events.contains(&crate::ReplayEvent::Pipeline(key)) {
-                    continue;
-                }
-                let pending = e
-                    .pending
-                    .take()
-                    .ok_or(RenderError::invalid("pipeline", "missing job"))?;
-                pending.wait(device)
-            } else {
-                let Some(result) = job.poll(device) else {
-                    continue;
-                };
-                e.pending = None;
-                result
+            // A replay waits for what came in the recorded frame, and for nothing else.
+            let wait = replay.is_some();
+            if replay.is_some_and(|r| !r.events.contains(&crate::ReplayEvent::Pipeline(key))) {
+                continue;
+            }
+            let shaders = self.candidate.as_ref().unwrap_or(lib);
+            let Some(result) = e.arrive(device, &mut self.modules, shaders, wait) else {
+                continue;
             };
             arrived = true;
             let retired = e.retired;
@@ -931,12 +946,10 @@ impl PipelineCache {
                         e.failed = false;
                     }
                 }
-                Err(RhiError::DeviceLost) => {
-                    return Err(RhiError::DeviceLost.into());
-                }
-                Err(err) => {
+                Err(error) if error.is_device_lost() => return Err(error),
+                Err(error) => {
                     e.failed = e.active.is_none() && !retired;
-                    report.warn(RenderWarning::PipelineFailed { error: err.into() });
+                    report.warn(RenderWarning::PipelineFailed { error });
                     rollback = self.candidate.is_some();
                 }
             }

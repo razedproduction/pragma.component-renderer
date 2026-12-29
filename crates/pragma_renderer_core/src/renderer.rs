@@ -807,6 +807,59 @@ impl Renderer {
         settings
     }
 
+    /// `level`, or the best one below it whose large textures the device has room for now, beside what it holds
+    /// (DECISIONS.md #230). So a level that cannot be is not tried: to try costs a frame that waits for the GPU, and on
+    /// Windows memory over the budget may be granted and then stall the frames.
+    ///
+    /// It is a guess before the textures are made, and other programs come and go. So what
+    /// [`apply_settings`](Self::apply_settings) says about a refusal still holds.
+    ///
+    /// ```
+    /// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+    /// use pragma_renderer_core::{QualityLevel, Renderer, RendererDescriptor};
+    ///
+    /// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+    /// let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new())?;
+    /// let level = renderer.fitting_quality(QualityLevel::Ultra)?;
+    /// renderer.apply_settings(renderer.quality_settings(level))?;
+    /// # Ok::<(), pragma_renderer_core::RenderError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// The device does not say what it has, as when it is lost.
+    pub fn fitting_quality(
+        &self,
+        level: crate::QualityLevel,
+    ) -> Result<crate::QualityLevel, RenderError> {
+        let now = self.device.memory_budget()?;
+        let surfaces = || self.surfaces.iter().map(|(_, entry)| &entry.config);
+        let targets = |settings: &crate::RenderSettings| {
+            let sizes = surfaces().map(|c| (c.width, c.height));
+            sizes.fold(0i64, |sum, size| {
+                sum.saturating_add(crate::quality::targets(settings, size))
+            })
+        };
+        // Before the first frame there are none.
+        let held = if self.frames > 0 {
+            targets(&self.settings)
+        } else {
+            0
+        };
+        let mut level = level;
+        while let Some(lower) = level.lower() {
+            let settings = self.quality_settings(level);
+            let new = targets(&settings).saturating_sub(held);
+            let more = self.features.iter().fold(new, |sum, slot| {
+                sum.saturating_add(slot.feature.memory_change(&settings))
+            });
+            if u64::try_from(more).unwrap_or(0) <= now.available() {
+                break;
+            }
+            level = lower;
+        }
+        Ok(level)
+    }
+
     /// The threads for work in the background: with them [`apply_settings`](Self::apply_settings) stops no
     /// frame. Without, as at first, new settings are there at once, and what they need is made when it is drawn.
     pub fn set_executor(&mut self, executor: Option<Executor>) {
@@ -2210,7 +2263,10 @@ impl Renderer {
             Ok(()) => report.was_refused(),
             Err(error) => error.is_out_of_memory(),
         };
-        self.short = refused && std::mem::replace(&mut self.tried, true);
+        // Until the pipelines are there that make a scene smaller, it is drawn with all pixels and takes more than the
+        // settings will.
+        let settled = self.pipelines.runtime.waiting() == 0;
+        self.short = refused && std::mem::replace(&mut self.tried, true) && settled;
         if !refused || self.short {
             // A feature that had too little for its cache alone goes on without it.
             return drawn;
@@ -4001,18 +4057,20 @@ fn record_pass(
                         .copied()
                         .flatten()
                         .ok_or_else(missing)?;
-                    Some(RenderPassDepthStencilAttachment {
-                        view,
-                        // `pragma_rhi` has no attachment that is only read: one that is kept as it
-                        // is, with pipelines that do not write.
-                        depth_ops: Some(Operations {
-                            load: match target.load {
-                                Some(DepthLoad::Clear(value)) => LoadOp::Clear(value),
-                                Some(DepthLoad::Load) | None => LoadOp::Load,
-                            },
-                            store: StoreOp::Store,
-                        }),
-                        stencil_ops: None,
+                    Some(match target.load {
+                        // The pass may sample the texture as well.
+                        None => RenderPassDepthStencilAttachment::read_only(view),
+                        Some(load) => RenderPassDepthStencilAttachment {
+                            view,
+                            depth_ops: Some(Operations {
+                                load: match load {
+                                    DepthLoad::Clear(value) => LoadOp::Clear(value),
+                                    DepthLoad::Load => LoadOp::Load,
+                                },
+                                store: StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        },
                     })
                 }
                 None => None,

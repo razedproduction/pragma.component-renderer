@@ -90,9 +90,8 @@ public struct Detail
 [[vk::binding(2, 3)]] public StructuredBuffer<Row> rows;
 #endif
 
-/// Two half floats. By hand: the screening of `pragma_rhi` lets neither `UnpackHalf2x16` nor 16-bit
-/// integers through. Below 2^-14 they are 0, and
-/// what was too large for one is 65536, not infinite.
+/// Two half floats. By hand, not with `unpackHalf2x16ToFloat`: what was too large for one is 65536 and not
+/// infinite, or light that is infinite would make black pixels. Below 2^-14 they are 0.
 public float2 halves(uint packed)
 {
     uint2 bits = uint2(packed & 0xFFFFu, packed >> 16u);

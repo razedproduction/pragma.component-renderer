@@ -276,7 +276,9 @@ fn a_refusal_costs_one_level() {
         while same < 150 {
             stage.frame();
             let now = used(&stage);
-            let arrived = stage.renderer.coming_settings().is_none() && now == before;
+            let arrived = stage.renderer.coming_settings().is_none()
+                && stage.renderer.compiling_pipelines() == 0
+                && now == before;
             same = if arrived { same + 1 } else { 0 };
             before = now;
         }
@@ -318,6 +320,45 @@ fn a_refusal_costs_one_level() {
     let device = stage.renderer.device_mut();
     device.destroy_buffer(other.unwrap()).unwrap();
     assert_eq!(step_down(&mut stage, Quality::Ultra), [Quality::Ultra]);
+}
+
+/// The best level with room for its maps, before anything of it is made: what is there now goes for it, and what
+/// something else holds does not.
+#[test]
+fn a_level_without_room_is_not_tried() {
+    let mut roomy = Stage::sized(&with(4 << 30), Quality::Ultra, WINDOW);
+    assert!(!step_down(&mut roomy, Quality::Ultra).is_empty());
+    let ultra = used(&roomy);
+    // The maps of `Ultra` take 256 MB, those of `High` and `Medium` 64.
+    for (budget, best) in [
+        (ultra + (24 << 20), Quality::Ultra),
+        (ultra - (32 << 20), Quality::High),
+    ] {
+        let mut stage = Stage::sized(&with(budget), Quality::Medium, WINDOW);
+        assert_eq!(step_down(&mut stage, Quality::Medium), [Quality::Medium]);
+        let fits = |level| stage.renderer.fitting_quality(level).unwrap();
+        assert_eq!(fits(Quality::Ultra), best);
+        assert_eq!(fits(Quality::Medium), Quality::Medium);
+        assert_eq!(fits(Quality::Low), Quality::Low);
+        assert_eq!(step_down(&mut stage, best), [best]);
+    }
+}
+
+/// The same with a real driver, which has less than the 256 MB for the shadows of `Ultra`: `High` is what fits, and
+/// who asks for `Ultra` all the same ends there, with one refusal.
+#[test]
+fn a_gpu_with_little_memory() {
+    for adapter in gpu::gpu_adapters() {
+        let adapter = adapter.with_memory_limit(240 << 20);
+        let mut stage = Stage::new(&adapter, Quality::Low);
+        assert_eq!(step_down(&mut stage, Quality::Low), [Quality::Low]);
+        let fits = stage.renderer.fitting_quality(Quality::Ultra).unwrap();
+        assert_eq!(fits, Quality::High);
+        let asked = step_down(&mut stage, Quality::Ultra);
+        assert_eq!(asked, [Quality::Ultra, Quality::High]);
+        let now = stage.renderer.device().memory_budget().unwrap();
+        assert!(now.allocated <= now.limit, "{now:?}");
+    }
 }
 
 /// A device with room for the maps of a quality, but not beside those of the one before: it waits until these are gone, and
@@ -365,6 +406,11 @@ fn too_little_memory() {
     let adapter = instance.adapters().remove(0);
     let mut stage = Stage::new(&adapter, Quality::Medium);
     let some = |stage: &mut Stage| {
+        // Nothing is final before the pipelines are there.
+        stage.frame();
+        while stage.renderer.compiling_pipelines() > 0 {
+            stage.frame();
+        }
         let mut poor = 0;
         for _ in 0..30 {
             poor += u32::from(stage.frame().is_out_of_memory());

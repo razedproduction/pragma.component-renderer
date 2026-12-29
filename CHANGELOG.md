@@ -11,6 +11,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   - They are made when something moves and kept until then; a pixel reads one texel for a lamp. `Shadow2dSettings` bounds the lights, the rays of each, and the textures. `FrameCounters::shadows` counts what is drawn. `frame_budget --scene walls8shade` and its neighbors measure it. [Numbers](docs/roadmap.md#m5g--shadows-in-2d-and-presets).
 - **Levels of quality** (decision #207): `Renderer::quality_settings(QualityLevel::{Low, Medium, High, Ultra})` gives settings to change and to apply. They turn on nothing that is a matter of the scene, and programs that ask for none keep their defaults. `Medium` draws two thirds of each side and smooths over time (decision #210). Extensions join with `RenderFeature::quality`.
 - **Settings change without a stall** (decision #207): with `Renderer::set_executor`, frames go on with the old settings until the pipelines of the new ones are there. `FrameReport::settings`, `Renderer::{settings, coming_settings, compiling_pipelines}`, `FrameCounters::pipeline_stalls`. For extensions `PrepareContext::{coming_settings, hold_settings, start_pipelines, finish_now, executor}`.
+- `Renderer::fitting_quality(level)`: the best level that the memory of the device has room for, before anything of it is made (decision #230). `RenderFeature::memory_change` for extensions.
+- For extensions: a pass that calls `RasterPass::read_depth` may sample the same depth, each fragment its own texel (decision #231).
 - `Renderer::prewarm` reaches what scenes with shadows, surroundings, skies, probes, holes, glass, shapes and impostors begin with: it is registered at the start (decision #208).
 - `RenderError::is_out_of_memory` and `FrameReport::is_out_of_memory`, to go to a lower level. Before they say so the renderer has made room and tried once more (decision #213): `FrameReport::makes_room`, `SkipReason::MakesRoom`, and `RenderFeature::make_room` for extensions.
 - **Many and moving things** (decisions #203 to #205). A program that uses none of it keeps its pictures and picks byte for byte.
@@ -137,6 +139,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   - `DeviceRequirements::minimum` asks for uniform buffers of 16 KiB, which every Vulkan device has.
   - In shaders `view.size`, and `to_whole` and `pixel_at` of `pragma.numbers`: whole numbers without the cost of a conversion (decision #220).
   - In shaders `local_lights(surface, pixel, before)`, for those that know the other light of the surface: shadows of lamps that nobody can see next to it are not looked up.
+- **Shader modules are checked on other threads** (decision #229), so no frame waits 5 to 15 ms for one while settings, a new material type or a hot reload are on their way. `Renderer::compiling_pipelines` counts the pipelines of material types too.
 - **Many and moving things, for those who do not use them yet.** To move:
   - Own implementations of `Scene3dCommands` need the new methods. Matches of `AssetError` need the errors of morph targets and groups.
   - The last word of an object's slot, which was free, has the look of an instance. Build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are.

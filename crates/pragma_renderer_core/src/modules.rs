@@ -1,18 +1,28 @@
 //! Shader modules shared by everything that makes pipelines from them (DECISIONS.md #71).
 //!
-//! The native provider validates and rewrites a module when it is created, on the calling
-//! thread. So a variant has one module, however many pipelines are made from it, and it is
-//! destroyed when its last user releases it.
+//! The native provider validates and rewrites a module when it is created, which takes milliseconds. So a
+//! variant has one module, however many pipelines are made from it, and it is destroyed when its last user
+//! releases it. Who can wait has it checked on another thread (DECISIONS.md #229).
 
 use std::sync::Arc;
 
-use pragma_rhi::{Device, ShaderModule};
+use pragma_rhi::pragma_core::tasks::Executor;
+use pragma_rhi::{Device, PendingShaderModule, ShaderModule};
 
-use crate::shader::Defs;
+use crate::shader::{Compiled, Defs, begin_module, refused};
 use crate::{RenderError, ShaderLibrary};
 
 /// Who uses a module: a feature by name, or the renderer itself.
 pub(crate) type User = Option<&'static str>;
+
+/// A module on its way.
+#[derive(Debug)]
+pub(crate) enum State {
+    Ready(ShaderModule),
+    /// Another thread checks it.
+    Checking(PendingShaderModule),
+    Failed(RenderError),
+}
 
 #[derive(Debug)]
 struct Shared {
@@ -20,7 +30,7 @@ struct Shared {
     defs: Defs,
     /// Two versions of a variant are alive while a hot reload replaces one with the other.
     spirv: Arc<[u32]>,
-    module: ShaderModule,
+    state: State,
     /// One entry for every time it was handed out.
     users: Vec<User>,
 }
@@ -29,8 +39,54 @@ struct Shared {
 #[derive(Debug, Default)]
 pub(crate) struct ShaderModules(Vec<Shared>);
 
+impl Shared {
+    fn is(&self, variant: &Compiled) -> bool {
+        self.root == variant.root && self.defs == variant.defs && self.spirv == variant.spirv
+    }
+
+    fn add(&mut self, user: User) -> Result<(), RenderError> {
+        let oom = |_| RenderError::out_of_memory(1);
+        self.users.try_reserve(1).map_err(oom)?;
+        self.users.push(user);
+        Ok(())
+    }
+}
+
+impl State {
+    /// The module `root`, or `None` while it is checked and `wait` does not say to block for it.
+    pub(crate) fn arrive(
+        &mut self,
+        device: &mut Device,
+        root: &str,
+        wait: bool,
+    ) -> Option<Result<ShaderModule, RenderError>> {
+        if let Self::Checking(job) = self {
+            let result = if wait {
+                let gone = Self::Failed(RenderError::invalid("shader module", "missing job"));
+                match std::mem::replace(self, gone) {
+                    Self::Checking(job) => device.wait_shader_module(job),
+                    // It was that one just now.
+                    _ => return None,
+                }
+            } else {
+                device.poll_shader_module(job)?
+            };
+            *self = match result {
+                Ok(module) => Self::Ready(module),
+                Err(error) => Self::Failed(refused(root, error)),
+            };
+        }
+        match self {
+            Self::Ready(module) => Some(Ok(*module)),
+            Self::Failed(error) => Some(Err(error.clone())),
+            Self::Checking(_) => None,
+        }
+    }
+}
+
 impl ShaderModules {
-    /// The module of a variant as `library` has it now, created by its first user.
+    /// The module of a variant as `library` has it now, created by its first user. It waits for one that another
+    /// thread checks.
     pub(crate) fn acquire(
         &mut self,
         device: &mut Device,
@@ -40,40 +96,83 @@ impl ShaderModules {
         user: User,
     ) -> Result<ShaderModule, RenderError> {
         let variant = library.variant(root, defs)?;
-        let same = |s: &&mut Shared| s.root == root && s.defs == defs && s.spirv == variant.spirv;
-        if let Some(shared) = self.0.iter_mut().find(same) {
-            shared
-                .users
-                .try_reserve(1)
-                .map_err(|_| RenderError::out_of_memory(1))?;
-            shared.users.push(user);
-            return Ok(shared.module);
+        if let Some(shared) = self.0.iter_mut().find(|s| s.is(variant)) {
+            if matches!(shared.state, State::Failed(_)) {
+                shared.state = State::Ready(variant.create(device)?);
+            }
+            let module = shared.state.arrive(device, root, true);
+            let module =
+                module.unwrap_or(Err(RenderError::invalid("shader module", "no result")))?;
+            shared.add(user)?;
+            return Ok(module);
         }
         self.0
             .try_reserve(1)
             .map_err(|_| RenderError::out_of_memory(1))?;
         let module = variant.create(device)?;
-        self.0.push(Shared {
-            root: root.to_owned(),
-            defs: defs.to_vec(),
-            spirv: variant.spirv.clone(),
-            module,
-            users: vec![user],
-        });
+        self.push(variant, State::Ready(module), user);
         Ok(module)
     }
 
-    /// Whether there is one already, so that [`acquire`](Self::acquire) takes no time.
-    pub(crate) fn has(
-        &self,
+    /// Has the module of a variant checked on `executor`, for the renderer itself, if it is not there and nobody is
+    /// at it. Then [`get`](Self::get) has it.
+    pub(crate) fn begin(
+        &mut self,
+        device: &Device,
         library: &ShaderLibrary,
         root: &str,
         defs: &[(String, crate::ShaderDef)],
-    ) -> bool {
-        library.variant(root, defs).is_ok_and(|variant| {
-            let same = |s: &Shared| s.root == root && s.defs == defs && s.spirv == variant.spirv;
-            self.0.iter().any(same)
-        })
+        executor: &Executor,
+    ) -> Result<(), RenderError> {
+        let variant = library.variant(root, defs)?;
+        if let Some(shared) = self.0.iter_mut().find(|s| s.is(variant)) {
+            if matches!(shared.state, State::Failed(_)) {
+                shared.state =
+                    State::Checking(begin_module(device, root, &variant.spirv, executor)?);
+            }
+            // One use is enough: `needed` says when it goes.
+            return if shared.users.contains(&None) {
+                Ok(())
+            } else {
+                shared.add(None)
+            };
+        }
+        self.0
+            .try_reserve(1)
+            .map_err(|_| RenderError::out_of_memory(1))?;
+        let job = begin_module(device, root, &variant.spirv, executor)?;
+        self.push(variant, State::Checking(job), None);
+        Ok(())
+    }
+
+    fn push(&mut self, variant: &Compiled, state: State, user: User) {
+        self.0.push(Shared {
+            root: variant.root.clone(),
+            defs: variant.defs.clone(),
+            spirv: variant.spirv.clone(),
+            state,
+            users: vec![user],
+        });
+    }
+
+    /// The module of a variant that someone uses: `None` while it is checked and `wait` does not say to block for
+    /// it.
+    pub(crate) fn get(
+        &mut self,
+        device: &mut Device,
+        library: &ShaderLibrary,
+        root: &str,
+        defs: &[(String, crate::ShaderDef)],
+        wait: bool,
+    ) -> Option<Result<ShaderModule, RenderError>> {
+        let variant = match library.variant(root, defs) {
+            Ok(variant) => variant,
+            Err(error) => return Some(Err(error)),
+        };
+        match self.0.iter_mut().find(|s| s.is(variant)) {
+            Some(shared) => shared.state.arrive(device, root, wait),
+            None => Some(Err(RenderError::invalid("shader module", "nobody uses it"))),
+        }
     }
 
     /// Gives back one use of `module`. After the last one the renderer keeps it if `needed` says
@@ -85,7 +184,8 @@ impl ShaderModules {
         user: User,
         needed: impl Fn(&str, &[(String, crate::ShaderDef)]) -> bool,
     ) -> Result<(), RenderError> {
-        let users = self.0.iter_mut().find(|s| s.module == module);
+        let mut users = self.0.iter_mut();
+        let users = users.find(|s| matches!(s.state, State::Ready(it) if it == module));
         let at = users.and_then(|s| {
             let at = s.users.iter().position(|u| *u == user)?;
             s.users.swap_remove(at);
@@ -120,8 +220,10 @@ impl ShaderModules {
     fn sweep(&mut self, device: &mut Device) -> Result<(), RenderError> {
         let mut result = Ok(());
         self.0.retain(|shared| {
+            // One that is still checked is thrown away when it comes.
             if shared.users.is_empty()
-                && let Err(error) = device.destroy_shader_module(shared.module)
+                && let State::Ready(module) = shared.state
+                && let Err(error) = device.destroy_shader_module(module)
             {
                 result = Err(error.into());
             }

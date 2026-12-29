@@ -383,8 +383,7 @@ commands.remove_material_type(flat);
 | `MaterialProgram::from_slang` | the feature `hot-reload`, `slangc`, `Scene3d::with_shader_compiler` | editors |
 
 - **No frame waits for a compilation.** The version that works draws until every pipeline of the new one is there; then all of it changes in one frame. A type
-  without a working version is drawn as built in. A frame makes at most one shader module and starts four pipelines.
-  Making the module is work on the frame's thread: 5 to 9 ms for the types of the samples on a desktop CPU, up to 15 ms on the PC with the GTX 650. In a game, add types on a loading screen.
+  without a working version is drawn as built in. Shader modules are checked on the threads of the executor (#229), and a frame starts at most four pipelines.
 - **The newest wins.** A replacement drops the one that is on its way and stops its `slangc`.
 - **Materials keep** their parameters and textures when their type is replaced. Changing those never compiles anything. If the rows mean
   something else in the new program, set them again.
@@ -411,7 +410,7 @@ What a feature of your own meets when sprites are there (DECISIONS #149, #152):
 
 - `ViewDesc::is_overlay()`: a view over the finished picture, for overlay layers. It has no scene and no output pass. Skip it in `prepare` if you draw into `SceneColor`.
 - A view of a 2D camera has a `SceneColor` and no `SceneDepth`: its version in the graph is 0. Clear depth to 0 there, or do not ask for it.
-- `RasterPass::read_depth` tests against the scene without writing. The pass loads and stores the texture: `pragma_rhi` has no depth attachment for reading alone.
+- `RasterPass::read_depth` tests against the scene without writing: its pipelines must not write depth. The shaders of the pass may sample the same texture, but a fragment only its own texel (#231).
 - `ViewDesc::with_layers` and `RenderLayers` say what a view shows, for sprites and meshes alike.
 - Give ids only when `PrepareContext::may_have_object_ids(view)` says that somebody may ask.
 - `Assets::missing_texture()` is what to draw when a texture has failed or gone.

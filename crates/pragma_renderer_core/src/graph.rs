@@ -1281,16 +1281,18 @@ impl PassBuilder<'_> {
 
     /// One resource, one role per pass: a resource is either written once (with its load as
     /// part of the write) or read in one way, possibly several times. Sampling an attachment
-    /// or writing a texture twice is a conflict (WebGPU forbids both).
+    /// or writing a texture twice is a conflict (WebGPU forbids both), but for a depth attachment that is only read.
     fn conflict_check(&mut self, res: Res, usage: Use, writing: bool) -> bool {
         let Some(decl) = self.decl.as_ref() else {
             return false;
         };
+        let depth = |usage| matches!(usage, Use::DepthRead | Use::Sampled);
+        let together = |other| other == usage || (depth(other) && depth(usage));
         let conflict = decl.writes.iter().any(|a| a.res == res)
             || decl
                 .reads
                 .iter()
-                .any(|a| a.res == res && (writing || a.usage != usage));
+                .any(|a| a.res == res && (writing || !together(a.usage)));
         if conflict {
             let (pass, resource) = (self.label(), self.graph.res_name(res));
             self.graph
@@ -1421,7 +1423,13 @@ impl RasterPass<'_> {
         }
     }
 
-    /// Uses `texture` as a read-only depth attachment (depth test without writes).
+    /// Uses `texture` as a read-only depth attachment (depth test without writes). The pipelines of the pass must
+    /// not write depth.
+    ///
+    /// The pass may [bind](Self::bind_group) or [sample](Self::sample) the same texture, as soft particles do, but a
+    /// fragment may read only its own texel: that of another one is guaranteed only with
+    /// [`DeviceFeatures::READ_ONLY_DEPTH_ANY_TEXEL`](pragma_rhi::DeviceFeatures::READ_ONLY_DEPTH_ANY_TEXEL), which
+    /// many cards do not have (DECISIONS.md #231).
     pub fn read_depth(&mut self, texture: GraphTexture) {
         self.pass
             .read(Res::Texture(texture.index), texture.version, Use::DepthRead);

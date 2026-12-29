@@ -158,6 +158,15 @@ pub trait RenderFeature: Send + 'static {
         let _ = (level, limits, settings);
     }
 
+    /// How many bytes more of the device's memory the large textures of this feature take with `settings` than what
+    /// it holds now; less than 0 where it would give some back. For
+    /// [`Renderer::fitting_quality`](crate::Renderer::fitting_quality), so only what weighs in a choice between levels:
+    /// tens of megabytes. 0 by default (DECISIONS.md #230).
+    fn memory_change(&self, settings: &crate::RenderSettings) -> i64 {
+        let _ = settings;
+        0
+    }
+
     /// Whether a failure fails the frame or quarantines the feature.
     fn criticality(&self) -> Criticality;
 

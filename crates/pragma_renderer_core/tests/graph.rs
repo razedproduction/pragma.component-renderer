@@ -10,8 +10,8 @@
 
 use pragma_renderer_core::pragma_rhi::{TextureFormat, TextureUsages, TextureView};
 use pragma_renderer_core::{
-    ColorLoad, GraphTexture, ImportedTexture, LinearRgba, RenderGraphBuilder, RenderGraphError,
-    SceneColor, TextureDesc,
+    ColorLoad, DepthLoad, GraphTexture, ImportedTexture, LinearRgba, RenderGraphBuilder,
+    RenderGraphError, SceneColor, TextureDesc,
 };
 use proptest::prelude::*;
 
@@ -222,6 +222,42 @@ fn sampling_an_attachment_is_a_conflict() {
         graph.compile(),
         Err(RenderGraphError::UsageConflict { .. })
     ));
+}
+
+/// Soft particles: tested against the depth that their shader reads.
+#[test]
+fn a_depth_that_is_only_read_may_be_sampled() {
+    for (sampled_first, written) in [(false, false), (true, false), (false, true)] {
+        let mut graph = RenderGraphBuilder::new();
+        let depth = TextureDesc::new(64, 64, TextureFormat::Depth32Float);
+        let depth = graph.create_texture("depth", depth);
+        let mut first = graph.raster_pass("first");
+        let depth = first.write_depth(depth, DepthLoad::Clear(0.0));
+        drop(first);
+        let mut second = graph.raster_pass("second");
+        if sampled_first {
+            second.sample(depth);
+            second.read_depth(depth);
+        } else {
+            second.read_depth(depth);
+            second.sample(depth);
+        }
+        second.side_effects();
+        drop(second);
+        if !written {
+            graph.compile().unwrap();
+            continue;
+        }
+        // What writes it may still not sample it.
+        let mut third = graph.raster_pass("third");
+        third.sample(depth);
+        third.write_depth(depth, DepthLoad::Load);
+        drop(third);
+        assert!(matches!(
+            graph.compile(),
+            Err(RenderGraphError::UsageConflict { .. })
+        ));
+    }
 }
 
 #[test]
