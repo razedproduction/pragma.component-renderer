@@ -113,25 +113,29 @@ impl Fit {
         }
     }
 
-    /// Whether it is a cascade that only stands at another place than `old`.
+    /// Whether it is a cascade that went a step from where `old` is, as one goes with a camera that walks: not a jump.
     pub(crate) fn follows(&self, old: &Self) -> bool {
-        matches!(self.shape, Shape::Sun { .. })
-            && self.shape == old.shape
-            && self.rotation == old.rotation
+        self.steps(old)
+            .is_some_and(|steps| steps.x.abs().max(steps.y.abs()) < STEPS / 4.0 + 0.5)
+    }
+
+    /// How many steps farther than `old` it is, along its axes, if it is the same cascade but for that.
+    fn steps(&self, old: &Self) -> Option<DVec3> {
+        let Shape::Sun { half, .. } = self.shape else {
+            return None;
+        };
+        if self.shape != old.shape || self.rotation != old.rotation {
+            return None;
+        }
+        let axes = self.rotation.as_dquat().normalize_or(DQuat::IDENTITY);
+        let step = 2.0 * f64::from(half) / STEPS;
+        Some(axes.conjugate().mul_vec3(self.origin - old.origin) / step)
     }
 
     /// Where in the map of `old`, with `size` texels a side, the first texel of this one is; only if all that both
     /// have is the same.
     pub(crate) fn shifted(&self, old: &Self, size: u32) -> Option<[i32; 2]> {
-        let Shape::Sun { half, .. } = self.shape else {
-            return None;
-        };
-        if !self.follows(old) {
-            return None;
-        }
-        let axes = self.rotation.as_dquat().normalize_or(DQuat::IDENTITY);
-        let step = 2.0 * f64::from(half) / STEPS;
-        let moved = axes.conjugate().mul_vec3(self.origin - old.origin) / step;
+        let moved = self.steps(old)?;
         let near = |n: f64| (n - n.round()).abs() < 0.01;
         if !(near(moved.x) && near(moved.y) && moved.z.abs() < 0.01)
             || moved.x.abs().max(moved.y.abs()) > STEPS / 2.0
@@ -271,6 +275,28 @@ impl Fit {
             Shape::Lamp { near, .. } => near,
             Shape::Sun { .. } => 0.0,
         }
+    }
+
+    /// Rows 3 to 5 of a spot light for the experiments `lamp_rows` and `lamp_near`: a point relative to the lamp
+    /// is right and down of the middle of its tile by the products with the first two, over that with the last
+    /// one, which is how far ahead it is as a multiple of the near plane. The last numbers are that middle and
+    /// half of the size of the tile, whose corner and size `rect` has.
+    pub(crate) fn spot_rows(&self, rect: [f32; 4]) -> [[f32; 4]; 3] {
+        let Shape::Lamp { near, tangent } = self.shape else {
+            return [[0.0; 4]; 3];
+        };
+        let [x, y, size, _] = rect;
+        let half = size * 0.5;
+        let scale = half / (tangent * near);
+        let row = |axis: Vec3, scale: f32, last: f32| {
+            let axis = self.rotation.mul_vec3(axis) * scale;
+            [axis.x, axis.y, axis.z, last]
+        };
+        [
+            row(Vec3::X, scale, x + half),
+            row(Vec3::NEG_Y, scale, y + half),
+            row(Vec3::NEG_Z, 1.0 / near, half),
+        ]
     }
 
     /// The first two rows of a lamp for `lamp_shadow`, for tiles with `size` texels a side.

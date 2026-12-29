@@ -219,6 +219,13 @@ impl Stage {
     }
 }
 
+/// A cube with so many triangles that a shadow map with it is worth keeping.
+fn dense(size: f32, triangles: usize) -> MeshData {
+    let cube = MeshData::cube(size).unwrap();
+    let indices = cube.indices().repeat(triangles / 12 + 1);
+    MeshData::new(cube.positions().to_vec(), indices).unwrap()
+}
+
 fn half(bits: [u8; 2]) -> f32 {
     let bits = u32::from(u16::from_le_bytes(bits));
     let (exponent, mantissa) = (bits >> 10 & 31, bits & 1023);
@@ -725,11 +732,23 @@ struct Fair {
 
 impl Fair {
     fn new(adapter: &Adapter, workers: usize, settings: ShadowSettings, is_static: bool) -> Self {
+        Self::on(adapter, workers, settings, is_static, true)
+    }
+
+    /// `floor`: that casts a shadow as well, so that there is something everywhere in its maps.
+    fn on(
+        adapter: &Adapter,
+        workers: usize,
+        settings: ShadowSettings,
+        is_static: bool,
+        floor: bool,
+    ) -> Self {
         let mut stage = Stage::new(adapter, workers, settings);
-        for block in yard() {
+        for (at, block) in yard().iter().enumerate() {
             let instance = MeshInstance {
                 is_static,
-                ..stage.instance(&block)
+                cast_shadows: at > 0 || floor,
+                ..stage.instance(block)
             };
             let _ = stage.apply(|c| c.spawn_mesh(instance));
         }
@@ -898,12 +917,24 @@ fn off_edges(a: &[f32], b: &[f32]) -> Option<usize> {
 #[test]
 fn cascades_that_move_on_are_as_drawn_anew() {
     for adapter in adapters() {
-        let sizes = [2048, 1024, 512].map(|cascade_size| ShadowSettings {
+        // In the floor, where nobody sees them.
+        let specks = |fair: &mut Fair| {
+            let (white, mesh) = (fair.stage.white, dense(0.1, 4_000));
+            fair.stage.apply(|c| {
+                let mesh = c.add_mesh(mesh);
+                for at in 0..12 {
+                    let (x, z) = (f64::from(at % 4) * 3.0 - 4.0, f64::from(at / 4) * 3.0 - 4.0);
+                    let place = LargeTransform::from_translation(DVec3::new(x, -0.5, z));
+                    let _ = c.spawn_mesh(MeshInstance::new(mesh, white, place));
+                }
+            });
+        };
+        let sizes = [256, 512, 128].map(|cascade_size| ShadowSettings {
             cascade_size,
             ..at_once()
         });
         let mut size = sizes[0];
-        let mut fair = Fair::new(&adapter, 1, size, false);
+        let mut fair = Fair::on(&adapter, 1, size, false, false);
         let place = |t: u32| {
             // There and back, across and along, up and down: near cascades take a step in most frames.
             let part = f64::from(t.abs_diff(240)) / 240.0;
@@ -918,6 +949,7 @@ fn cascades_that_move_on_are_as_drawn_anew() {
             fair.stage.apply(|c| c.update_camera(camera, desc));
             fair.step(t);
         };
+        specks(&mut fair);
         let one = block([0.0, 1.0, 3.0], [0.5, 2.0, 0.5]);
         let mut others = vec![(fair.stage.spawn(&one), one)];
         for _ in 0..80 {
@@ -958,7 +990,8 @@ fn cascades_that_move_on_are_as_drawn_anew() {
                 whole += counts.cache_draws - counts.moved_on;
                 continue;
             }
-            let mut fresh = Fair::new(&adapter, 1, size, false);
+            let mut fresh = Fair::on(&adapter, 1, size, false, false);
+            specks(&mut fresh);
             for (_, block) in &others {
                 let _ = fresh.stage.spawn(block);
             }
@@ -976,6 +1009,68 @@ fn cascades_that_move_on_are_as_drawn_anew() {
     }
 }
 
+/// Where next to nothing stands, a cascade that moves on copies next to nothing; what was in the maps before does not
+/// stay there as a ghost.
+#[test]
+fn cascades_that_move_on_leave_no_ghosts() {
+    for adapter in adapters() {
+        let settings = ShadowSettings {
+            cascades: 1,
+            cascade_size: 256,
+            ..at_once()
+        };
+        let scene = |t: u32| {
+            let mut stage = Stage::new(&adapter, 1, settings);
+            let ground = MeshInstance {
+                cast_shadows: false,
+                ..stage.instance(&yard()[0])
+            };
+            let _ = stage.apply(|c| c.spawn_mesh(ground));
+            stage.cube = stage.apply(|c| c.add_mesh(dense(1.0, 9_000)));
+            let _ = stage.spawn(&block([0.0, 0.5, 0.0], [0.4, 1.0, 0.4]));
+            let mover = stage.spawn(&ride(t).moved(DVec3::X * 3.0));
+            let desc = stage.camera(DVec3::ZERO, Quat::IDENTITY);
+            let camera = stage.apply(|c| {
+                let _ = c.spawn_light(sun(Vec3::new(-0.5, -1.0, -0.35), true));
+                c.spawn_camera(desc)
+            });
+            (stage, mover, camera)
+        };
+        let step = |(stage, mover, camera): &mut (Stage, MeshInstanceId, CameraId), t: u32| {
+            let way = DVec3::new(f64::from(t.abs_diff(100)) * 0.05, 0.0, 0.0);
+            let from = DVec3::new(0.0, 7.0, 9.0);
+            let desc = stage.camera(from + way, looking(from, DVec3::ZERO));
+            let place = ride(t).moved(DVec3::X * 3.0).transform();
+            stage.apply(|c| {
+                c.update_camera(*camera, desc);
+                c.set_mesh_transform(*mover, place);
+            });
+        };
+        let mut walks = scene(0);
+        for _ in 0..80 {
+            step(&mut walks, 0);
+            let _ = walks.0.frame();
+            step(&mut walks, 1);
+            let _ = walks.0.frame();
+        }
+        let mut moved_on = 0;
+        for t in 0..200 {
+            step(&mut walks, t);
+            let steps = walks.0.counts().moved_on;
+            moved_on += steps;
+            if steps > 0 {
+                let mut fresh = scene(t);
+                step(&mut fresh, t);
+                let (a, b) = (walks.0.image(), fresh.0.image());
+                if let Some(at) = off_edges(&a, &b) {
+                    panic!("step {t}: pixel {at} is {} and not {}", a[at], b[at]);
+                }
+            }
+        }
+        assert!(moved_on > 3, "{moved_on}");
+    }
+}
+
 /// Of a field of things that stand still, a cascade that moves on draws those at its new edge, and not the ones that it
 /// leaves behind.
 #[test]
@@ -988,6 +1083,8 @@ fn a_cascade_that_moves_on_draws_its_edge() {
         ..at_once()
     };
     let mut stage = Stage::new(&adapter, 1, settings);
+    let mesh = dense(1.0, 1200);
+    stage.cube = stage.apply(|c| c.add_mesh(mesh));
     for i in 0..900 {
         let place = [f64::from(i % 30) - 15.0, 0.0, f64::from(i / 30) - 15.0];
         let _ = stage.spawn(&block(place.map(|n| n * 2.0), [1.8; 3]));

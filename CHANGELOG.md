@@ -256,6 +256,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Fixed
 
+- A shadow map is drawn again when what stands in it takes another level of detail, as when the pictures of an impostor are there; it kept the shadow of the old one. The pipeline for shadows of impostors is registered at the start, so that `Renderer::prewarm` reaches it.
 - After a cut (`Camera::cuts`) `Temporal` and `Upscale` used the automatic exposure of the place before for one frame. The new exposure was measured in that picture and kept a trace of it for seconds.
 - `Upscale` drew dark dots along edges between two colors when the exposure followed the light and there was more or less of it than in the middle of the range. It works with the measured exposure now. Pictures with a fixed exposure stay as they are.
 - After a lost device sprites were not drawn any more if a tile map, a 9-slice, a text or a shape had been there before and was gone.

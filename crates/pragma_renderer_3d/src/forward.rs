@@ -28,7 +28,8 @@ use crate::ambient_occlusion::AmbientOcclusionSettings;
 use crate::atmosphere::{Aerial, Atmosphere, Daylight};
 use crate::batch::{Batch, BatchTable, Casting, Key};
 use crate::data::{
-    Draw, LAMPS_AT, SCENE_SIZE, SCENE_STRIDE, SceneData, SceneLayouts, SceneSlot, ViewDraws,
+    Draw, LAMPS_AT, NEAR_AT, SCENE_SIZE, SCENE_STRIDE, SceneData, SceneLayouts, SceneSlot,
+    ViewDraws,
 };
 use crate::extras::{Extra, ExtraOf, Extras, Lighting, MaterialValue, NormalsCut, When};
 use crate::geometry::{GeometryPassKind, Meshes, PassShape, draw_geometry};
@@ -1187,8 +1188,7 @@ impl Scene3d {
         }
         shown.finish();
         cx.table().put(shown);
-        self.scene_bytes = bytes;
-        for (view, draws) in self.views.iter().zip(draws.iter()) {
+        for (at, (view, draws)) in self.views.iter().zip(draws.iter()).enumerate() {
             let table = view
                 .shadows
                 .and_then(|(from, to)| self.shadow_tables.get(from..to));
@@ -1198,8 +1198,15 @@ impl Scene3d {
                 let counters = cx.counters();
                 counters.upload_bytes = counters.upload_bytes.saturating_add(table.len() as u64);
                 cx.capture(table);
+                bytes.clear();
+                Shadows::write_near(table, self.lights.near_shadows(at), &mut bytes);
+                if !bytes.is_empty() {
+                    let after = place.table.saturating_add(NEAR_AT);
+                    cx.device().write_buffer(place.buffer, after, &bytes)?;
+                }
             }
         }
+        self.scene_bytes = bytes;
         Ok(slot)
     }
 

@@ -1,6 +1,6 @@
 # Speed: what the renderer spends its time on (M5i)
 
-A search through the whole renderer for time that is spent for nothing, 2026-12-29. Each finding had an experiment to measure it with; the times of the GTX 650 decide what is repaired, the dearest first. What the [first](#round-1-what-was-built-and-what-was-not) and the [second](#round-2-what-was-built-and-what-was-not) round decided and [what is asked now](#round-3-what-is-asked-now) come before the findings as they were written.
+A search through the whole renderer for time that is spent for nothing, 2026-12-29. Each finding had an experiment to measure it with; the times of the GTX 650 decide what is repaired, the dearest first. What the [first](#round-1-what-was-built-and-what-was-not), the [second](#round-2-what-was-built-and-what-was-not) and the [third](#round-3-what-was-built-and-what-was-not) round decided and [what is asked now](#round-4-what-is-asked-now) come before the findings as they were written.
 
 The rule of the owner is speed without any loss of quality. So a remedy keeps the picture the same byte for byte, or this record says in numbers by how much it differs. What costs quality is not taken; it stands in a [list of its own](#what-would-cost-quality).
 
@@ -12,8 +12,8 @@ lavapipe draws with the CPU and says nothing about the time of a GPU. Here it on
 
 ```powershell
 python tools/try.py                                # everything, both scenes
-python tools/try.py --times 3 lamp_pack cascade_shift # some of them, the median of three runs
-python tools/try.py lamp_pack -- --size 1280x720 --quality medium --shadows all
+python tools/try.py --times 3 lamp_rows lamp_near  # some of them, the median of three runs
+python tools/try.py lamp_near -- --size 1280x720 --quality medium --shadows all
 ```
 
 `frame_budget --try NAME` is one of them. The shaders are in `crates/pragma_renderer/examples/experiments`: `NAME.patch` is the change, `NAME/` the compiled shaders of the views that these scenes have. `tools/experiments.py` compiles them again after a change of the sources. All of it goes away at the end of part 2. Without `--try` the renderer has nothing of them.
@@ -116,37 +116,40 @@ What was asked before the round:
 
 **d. The rest of the opaque pass of `relief`.** The probes above leave out one thing each, from the triangles to the fog, so that their sum can be held against the whole.
 
-## Round 3: what is asked now
+## Round 3: what was built and what was not
 
-With #223 and #224, `d61cb60`, `relief` takes 49.55 and `court` 47.21. `3d shadows` of `court` has 4.00 in the median and 8.02 in 95 of 100 frames, `3d shadow cache` 4.43 and 8.94 in the 125 of 240 frames that have it.
+GPU passes in ms against 49.56 of `relief` and 47.17 of `court`, `d61cb60`. Copies had no times then, so `frame to frame` stands beside them: median and 95 of 100 frames.
 
-| Experiment | Kind | What it is | Last picture on lavapipe |
-|---|---|---|---|
-| `shadow_copy` | remedy | the still part comes from the cache with `copy_texture_to_texture`, not with a shader that writes depth | same |
-| `shadow_touched` | remedy | only the sixteenths of a tile that something moves in, or did the last time, are taken from the cache again | same |
-| both, `shadow_copy,shadow_touched` | remedy | | same |
-| `cascade_shift` | remedy | a cascade that moves on takes what it has with it, and only the strip that is new is drawn | same |
-| `cascade_one` | remedy | one cascade moves on in a frame, the others in the next ones | same |
-| `lamp_pack` | remedy | a pixel goes on to its next lamp whose shadow it needs, and then looks it up. So pixels side by side look up together, whichever lamps they are | same |
-| `probe_shadow_copies`, `probe_shadow_draws` | probe | shadow maps without the copies, and without what is drawn | |
-| `probe_lamp_ask` | probe | shadows of lamps are asked for as they are, but `lamp_shadow` is not called | |
-| `probe_lamp_static` | probe | all lamps read the rows of the first one: as many reads, from a place that is known beforehand | |
-| `probe_lamp_turn` | probe | neither the turn into the axes of a lamp nor the choice of a side | |
+| Experiment | Result | |
+|---|---|---|
+| `shadow_copy`, `shadow_touched` | `court` −2.34 together; frame to frame −1.00, −1.43 | built, #225 |
+| `cascade_shift` | `court` −2.52; frame to frame −1.24, −6.07 | built, #225 |
+| `cascade_one` | `court` +0.21; frame to frame +0.58, −1.85 | dropped |
+| `lamp_pack` | `relief` +41.53, `court` +21.89 | dropped |
+| `probe_shadow_copies`, `probe_shadow_draws` | `court` −2.25, −3.51; frame to frame −1.90, −2.47 | |
+| `probe_lamp_ask`: shadows of lamps asked for, not looked up | `relief` −13.05, `court` −7.22 | round 4 |
+| `probe_lamp_static`: rows from a place known beforehand | −3.38, −2.00 | round 4 |
+| `probe_lamp_turn`: no turn and no side | −1.99, −2.44 | round 4 |
 
-**`pragma_rhi` measures no copies.** The times of passes are of render and compute passes. So `GPU passes` leaves out what `shadow_copy` and `cascade_shift` copy, and only `frame to frame` has it. Judge those two by that line. A time for copies is missing in `pragma_rhi`.
+`b202ce2`: GPU passes of `court` 44.09 with the copies in them, frame to frame 45.1, and 51.8 in 99 of 100 frames, which was 59.1 before #225. `lamps` got dearer, 18.79 to 19.11: a map with a few triangles was copied twice to save drawing them. Now it is drawn.
 
-**The cascades.** They move in steps of a sixteenth of their width, 128 whole texels of 2048. Their depths moved in the same steps, so a map could not be taken along. With `cascade_shift` the depths move in steps of half the width, and the map is a quarter of its width deeper at each end for that: with 32 bits of depth nothing is lost, and there is a little more in the map. What moves on goes from the cache to its new place in the atlas, the strip is drawn there, and all of it goes back into the cache: two copies and a strip, for a whole tile drawn anew. The experiment does not see when something that rests changes in the same frame in which a cascade moves on; what is built would draw it whole then.
+In `relief` a pixel has 7.38 lamps that light it and looks up 2.97 shadows, in `court` 3.59 of both. The strongest first would make 2.65 at best.
 
-`cascade_one` lets a cascade be used some frames longer than it was meant for. The part of what the camera sees that is out of it then has the shadow of the next cascade, as at its edge.
+## Round 4: what is asked now
 
-**The shadows of lamps.** What was supposed and what was found:
+The last one for lamps. All pictures but that of the probe are to be the same up to rounding.
 
-- The records of the shadows are in a uniform buffer already, since #170: three rows of 16 bytes for each lamp and one for all.
-- The clusters are not too coarse. In `relief` a pixel has 7.95 lamps in its cluster and 7.38 of them light it. In `court` it is 7.12 and 3.59.
-- In `relief` 2.97 shadows are looked up for a pixel, between none and 7 of them. In `court` 3.59, all that light it.
-- *The strongest lamps first* would make that 2.65 at best, if the order cost nothing. Sorted by the middle of a cluster it is 4.01, more than now. Not taken.
-- A spot light chooses no side of a cube as it is. Of the cube only one row is read, that of the side.
-- The light of the surroundings is in what a lamp is compared with. Without it a pixel of `relief` looks up 4.33 shadows and not 2.97; so `probe_around` was slower.
+| Experiment | What it is | 65 dark pictures of `pass_images`, lavapipe |
+|---|---|---|
+| `lamp_rows` | a spot light by three rows, which have the scale and the place in the atlas, not by its turn | one byte by 1 |
+| `lamp_near` | that, and the rows of a shadow stand under the number of its lamp in the view; the way to the lamp is the one its light had | one byte by 1 |
+| `lamp_offset` | one root for the offset along the normal and the distance, not two | same |
+| `lamp_near_offset` | both | one byte by 1 |
+| `probe_lamp_coarse` | one compared read first, and the other four only where it is not all lit: the most that a coarse map could give, but for the time to make it | 7 differ, by up to 20 |
+
+`court` and `relief` do not show whether shadows of lamps are right: in their daylight the last picture of `court` differs by 1 at most when no lamp lights anything that has its shadow. So the pictures of `quality`, `shadows`, `rooms` and `night` were compared, with the shaders of the experiments in them.
+
+`lamp_near` is for the first 96 lamps of a view and takes each shadow map as drawn from where its lamp is now. If it is built, one that waits while its lamp moves has to keep the rows of today.
 
 ## Findings
 
@@ -230,8 +233,8 @@ At 1920 by 1080 on the GTX 650, `--quality high` with everything. They are what 
 
 | | Now | Goal | By |
 |---|---|---|---|
-| opaque, `relief` | 49.6 | 35 | 1, 3, then what round 2 finds |
-| opaque, `court` | 27.5 | 20 | 1, 3, `lamp_face` |
+| opaque, `relief` | 49.6 | 35 | 1, 3, round 4 |
+| opaque, `court` | 27.5 | 20 | 1, 3, round 4 |
 | shadow maps, `court`, where most stands still | 16.1 | 4 | 6 |
 | ambient occlusion | 13.7 | 10 | #218, `ao_math` |
 | `render()` on the CPU, `court` | 3.2 to 3.7 | 2.5 | 7 |

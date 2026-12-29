@@ -640,6 +640,14 @@ impl Lights {
         view.map_or(0, |view| view.near.len().saturating_mul(LAMP_BYTES))
     }
 
+    /// The numbers of their shadows, 0 for none. For the experiment `lamp_near`.
+    pub(crate) fn near_shadows(&self, at: usize) -> impl Iterator<Item = u32> + '_ {
+        let view = self.views.get(..self.count).and_then(|views| views.get(at));
+        let near = view.map_or(&[][..], |view| &view.near);
+        near.iter()
+            .map(|(id, _)| self.entries.get(*id).map_or(0, |entry| entry.shadow))
+    }
+
     /// Writes the lights of the view at `at` that have their place in the scene uniform.
     pub(crate) fn write_near(&self, at: usize, pre_exposure: f32, out: &mut [u8]) {
         let view = self.views.get(..self.count).and_then(|views| views.get(at));

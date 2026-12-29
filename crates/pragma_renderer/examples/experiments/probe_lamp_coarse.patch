@@ -1,0 +1,14 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/shadows.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/shadows.slang
+@@ -177,6 +177,11 @@
+     {
+         return 1.0;
+     }
++    float2 beside = rect.xy + (float2(at.x, -at.y) * 0.5 + 0.5) * rect.z;
++    if (shadow_atlas.SampleCmpLevelZero(shadow_sampler, beside, rect.w / ahead) >= 1.0)
++    {
++        return 1.0;
++    }
+     float light = tile_light(rect, float2(at.x, -at.y) * 0.5 + 0.5, rect.w / ahead,
+         head.y);
+     return lerp(1.0, light, abs(place.w));

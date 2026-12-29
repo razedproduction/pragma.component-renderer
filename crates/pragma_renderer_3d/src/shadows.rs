@@ -17,7 +17,7 @@ use pragma_renderer_core::{
 };
 
 use crate::batch::Batch;
-use crate::data::SHADOW_TABLE_ROWS;
+use crate::data::{NEAR_LAMP_ROWS, NEAR_LAMPS, SHADOW_TABLE_ROWS};
 use crate::data::{SceneData, SceneLayouts};
 use crate::inputs::{ShadowAtlas, ShadowBindings};
 use crate::lights::{Lamp, Lights};
@@ -176,6 +176,8 @@ struct Content {
     /// How many objects.
     stills: u32,
     movers: u32,
+    /// Of what stands still.
+    triangles: u32,
     /// Some of them said that they never move.
     says: bool,
 }
@@ -279,6 +281,35 @@ fn unlike(old: &Shown, new: &Shown, by: [i32; 2], size: u32) -> Blocks {
     blocks
 }
 
+/// The blocks in which something stands.
+fn filled(shown: &Shown) -> Blocks {
+    let mut blocks = [0u16; 16];
+    for (row, sums) in blocks.iter_mut().zip(shown.as_chunks::<16>().0) {
+        for (x, _) in (0u32..).zip(sums).filter(|(_, sum)| **sum != 0) {
+            *row |= 1u16.wrapping_shl(x);
+        }
+    }
+    blocks
+}
+
+/// The same blocks, or the rectangle around them if they are many parts: each copy costs something of its own.
+fn coarse(blocks: &Blocks) -> Blocks {
+    let mut left = *blocks;
+    if (0..=MOST_PARTS).any(|_| next_part(&mut left).is_none()) {
+        return *blocks;
+    }
+    let row = blocks.iter().fold(0, |all, row| all | row);
+    let (low, high) = (row.trailing_zeros(), row.leading_zeros());
+    let row = u16::MAX.wrapping_shl(low) & u16::MAX.wrapping_shr(high);
+    let first = blocks.iter().position(|row| *row != 0).unwrap_or(0);
+    let last = blocks.iter().rposition(|row| *row != 0).unwrap_or(0);
+    let mut around = [0; 16];
+    for out in around.get_mut(first..=last).unwrap_or_default() {
+        *out = row;
+    }
+    around
+}
+
 /// Whether drawing them alone is worth it: at most half of the tile, in a few parts.
 fn few(blocks: &Blocks) -> bool {
     let count = blocks
@@ -290,6 +321,9 @@ fn few(blocks: &Blocks) -> bool {
 
 /// Each part of a strip draws what stands in the strip once more.
 const MOST_PARTS: usize = 4;
+
+/// As many texels are copied in the time of a triangle of a shadow map: measured on a GTX 650.
+const TEXELS_FOR_A_TRIANGLE: u32 = 16;
 
 /// Takes a rectangle out of `left`: its place and its size in blocks.
 fn next_part(left: &mut Blocks) -> Option<Part> {
@@ -364,6 +398,7 @@ impl Unit {
                 moving: 0,
                 stills: 0,
                 movers: 0,
+                triangles: 0,
                 says: false,
             },
             of: None,
@@ -372,6 +407,7 @@ impl Unit {
                 moving: 0,
                 stills: 0,
                 movers: 0,
+                triangles: 0,
                 says: false,
             },
             cached: None,
@@ -466,6 +502,9 @@ pub(crate) struct TileDraw {
     parts: [usize; 2],
     /// Where what moves on is in the cache.
     from: [i32; 2],
+    /// What of it goes there, and what comes back into the cache.
+    there: [usize; 2],
+    back: [usize; 2],
 }
 
 /// What the passes of a frame draw into the shadow maps.
@@ -502,7 +541,22 @@ impl ShadowDraws {
         self.runs.clear();
         self.pipelines = Ready::default();
     }
+
+    fn parts_of(&self, [from, to]: [usize; 2]) -> &[Part] {
+        self.parts.get(from..to).unwrap_or_default()
+    }
+
+    /// The parts of a tile that are copied to the same place in the other map.
+    fn places(&self, tile: &TileDraw, parts: [usize; 2]) -> impl Iterator<Item = Copied> {
+        self.parts_of(parts).iter().map(move |[x, y, wide, high]| {
+            let at = corner(tile, *x, *y);
+            (at, at, [*wide, *high])
+        })
+    }
 }
+
+/// From where in a map, to where in the other one, and how much.
+type Copied = ([u32; 2], [u32; 2], [u32; 2]);
 
 /// Whether alpha counts, then the place in [`LAYOUTS`]; that of pictures (DECISIONS.md #205) and the other two after them.
 const PIPELINES: usize = 2 * LAYOUTS.len() + 3;
@@ -1331,9 +1385,14 @@ impl Shadows {
             .drawn
             .filter(|_| old && moved && !resize)
             .and_then(|old| fit.shifted(&old, unit.size));
+        let cascade = shown.is_some();
         for (side, tile) in unit.tiles.iter_mut().enumerate().take(unit.count) {
             let again = !tile.now.is_empty() && (all || !tile.now.shows(&tile.drawn));
             let moved_by = moved_by.filter(|_| tile.cached.is_some() && tile.now.stills != 0);
+            // To go there and back a map is copied twice. A few triangles are drawn sooner than that.
+            let texels = unit.size.saturating_mul(unit.size);
+            let dear = tile.now.triangles > texels / (TEXELS_FOR_A_TRIANGLE / 2);
+            let (moved_by, follows) = (moved_by.filter(|_| dear), follows && dear);
             if all {
                 tile.cached = None;
             }
@@ -1342,7 +1401,9 @@ impl Shadows {
                 // Only when the same things stand there for the second time is it worth it, or where it was the last time.
                 let mut from_cache = caches
                     && tile.now.stills != 0
-                    && (!all && still || tile.pays && tile.now.movers != 0 || follows);
+                    && (!all && still
+                        || tile.pays && tile.now.movers != 0 && (dear || !cascade)
+                        || follows);
                 let state = visible.view(tile.view);
                 let Some((state, view)) = state.and_then(|state| Some((state, state.desc()?)))
                 else {
@@ -1423,10 +1484,14 @@ impl Shadows {
                 }
                 // A cascade that moves on takes along what it has; only what is new in it is drawn.
                 let new = moved_by.and_then(|by| {
-                    let new = unlike(shown.as_deref()?, &shows, by, unit.size);
-                    few(&new).then_some((by, new))
+                    let had = shown.as_deref()?;
+                    let new = unlike(had, &shows, by, unit.size);
+                    // Where nothing was and nothing comes, nothing is copied.
+                    let mut some = filled(&shows);
+                    add(&mut some, &filled(had));
+                    few(&new).then_some((by, new, some))
                 });
-                if let Some((_, new)) = &new {
+                if let Some((_, new, _)) = &new {
                     let mut kept = from;
                     for at in from..out.runs.len() {
                         let Some(mut run) = out.runs.get(at).copied() else {
@@ -1479,7 +1544,9 @@ impl Shadows {
                     from_cache,
                     keeps: new.is_some(),
                     parts: [0; 2],
-                    from: new.map_or([0; 2], |(by, _)| by),
+                    from: new.map_or([0; 2], |(by, ..)| by),
+                    there: [0; 2],
+                    back: [0; 2],
                 };
                 let mut parts_of = |blocks: &Blocks| {
                     let from = out.parts.len();
@@ -1487,13 +1554,21 @@ impl Shadows {
                     [from, out.parts.len()]
                 };
                 let mut part = parts_of(&WHOLE);
-                if let Some((_, new)) = &new {
+                if let Some((_, new, some)) = &new {
+                    // In the atlas is also what moved there the last time; and what is new is drawn, not copied.
+                    let mut there = *some;
+                    add(&mut there, &tile.touched.unwrap_or(WHOLE));
+                    for (row, new) in there.iter_mut().zip(new) {
+                        *row &= !new;
+                    }
                     tile.pays = true;
                     tile.cached = Some(tile.now.still);
                     out.shifts.push(TileDraw {
                         casters: Casters::Still,
                         from_cache: false,
                         parts: parts_of(new),
+                        there: parts_of(&coarse(&there)),
+                        back: parts_of(&coarse(some)),
                         ..draw
                     });
                 } else if from_cache {
@@ -1734,7 +1809,7 @@ impl Shadows {
     ) -> Result<(), RenderError> {
         self.reset();
         if pipelines.scene.scene_with_shadows.is_some() {
-            for at in (0..PICTURES).chain([CLEAR]) {
+            for at in 0..SHOW {
                 let _ = optional(self.key(cx, pipelines, at))?;
             }
         }
@@ -1941,6 +2016,10 @@ impl Shadows {
                 self.rows.extend(fit.lamp_rows(origin, size, strength));
                 self.rows
                     .extend(unit.tiles().iter().map(|tile| rect(tile, fit.near())));
+                if let ([_], Some(rect)) = (unit.tiles(), self.rows.last()) {
+                    let rows = fit.spot_rows(*rect);
+                    self.rows.extend(rows);
+                }
             }
             self.rows.resize(from.saturating_add(LAMP_ROWS), [0.0; 4]);
         }
@@ -1958,6 +2037,62 @@ impl Shadows {
         let rows = self.rows.iter().take(SHADOW_TABLE_ROWS);
         bytes.extend(rows.flatten().flat_map(|n| n.to_le_bytes()));
         true
+    }
+
+    /// What `write_table` made, by the numbers of the lamps of a view instead of those of their shadows: `lamps` has
+    /// these. For the experiment `lamp_near`: strength, size of a texel, near plane and size; then for a spot
+    /// light its three rows, and for a point light its turn and the corners of its six tiles.
+    pub(crate) fn write_near(table: &[u8], lamps: impl Iterator<Item = u32>, out: &mut Vec<u8>) {
+        let row = |at: usize| {
+            let mut row = [0.0f32; 4];
+            let bytes = table.as_chunks::<16>().0.get(at);
+            let numbers = bytes.map_or(&[][..], |bytes| bytes.as_chunks::<4>().0);
+            for (out, bytes) in row.iter_mut().zip(numbers) {
+                *out = f32::from_le_bytes(*bytes);
+            }
+            row
+        };
+        for number in lamps.take(NEAR_LAMPS) {
+            let mut rows = [[0.0f32; 4]; NEAR_LAMP_ROWS];
+            if let Some(at) = (number as usize).checked_sub(1) {
+                let of = |n: usize| {
+                    row(at
+                        .saturating_mul(LAMP_ROWS)
+                        .saturating_add(n)
+                        .saturating_add(HEAD_ROWS))
+                };
+                let ([_, _, _, strength], [x, y, z, texel]) = (of(0), of(1));
+                let tiles = [of(2), of(3), of(4), of(5), of(6), of(7)];
+                let [first, a, b, c, ..] = tiles;
+                if strength > 0.0 {
+                    let head = [strength, texel, first[3], first[2]];
+                    rows = [head, a, b, c, [0.0; 4]];
+                } else if strength < 0.0 {
+                    let size = tiles.iter().fold(0.0f32, |size, tile| size.max(tile[2]));
+                    // One with nothing in it has no place.
+                    let corner = |tile: [f32; 4]| {
+                        if tile[2] > 0.0 {
+                            [tile[0], tile[1]]
+                        } else {
+                            [-1.0; 2]
+                        }
+                    };
+                    let two = |a: [f32; 4], b: [f32; 4]| {
+                        let ([a, b], [c, d]) = (corner(a), corner(b));
+                        [a, b, c, d]
+                    };
+                    let [_, _, _, _, e, f] = tiles;
+                    rows = [
+                        [strength, texel, first[3], size],
+                        [x, y, z, 0.0],
+                        two(first, a),
+                        two(b, c),
+                        two(e, f),
+                    ];
+                }
+            }
+            out.extend(rows.as_flattened().iter().flat_map(|n| n.to_le_bytes()));
+        }
     }
 
     /// The passes that draw the shadow maps, before all views.
@@ -2007,12 +2142,17 @@ impl Shadows {
             atlas = pass.copy_to_texture(atlas);
             pass.record(move |cx, copies| {
                 let scene = cx.data::<SceneData>()?;
-                let rects = scene.shadows.shifts.iter().map(|tile| {
-                    let Place { x: _, y: _, size } = tile.place;
-                    let along = |n: i32| (n.min(0).unsigned_abs(), n.max(0).unsigned_abs());
-                    let ((tx, sx), (ty, sy)) = (along(tile.from[0]), along(tile.from[1]));
-                    let sides = [tx.max(sx), ty.max(sy)].map(|n| size.saturating_sub(n));
-                    (corner(tile, sx, sy), corner(tile, tx, ty), sides)
+                let draws = &scene.shadows;
+                let rects = draws.shifts.iter().flat_map(|tile| {
+                    let beside = |n: u32, by: i32| n.saturating_add_signed(by);
+                    draws
+                        .parts_of(tile.there)
+                        .iter()
+                        .map(move |[x, y, wide, high]| {
+                            let from =
+                                corner(tile, beside(*x, tile.from[0]), beside(*y, tile.from[1]));
+                            (from, corner(tile, *x, *y), [*wide, *high])
+                        })
                 });
                 copy_parts(copies, (stills, whole), rects);
                 Ok(())
@@ -2028,10 +2168,11 @@ impl Shadows {
             cache = Some(pass.copy_to_texture(from));
             pass.record(move |cx, copies| {
                 let scene = cx.data::<SceneData>()?;
-                let rects = scene.shadows.shifts.iter().map(|tile| {
-                    let Place { x, y, size } = tile.place;
-                    ([x, y], [x, y], [size, size])
-                });
+                let draws = &scene.shadows;
+                let rects = draws
+                    .shifts
+                    .iter()
+                    .flat_map(|tile| draws.places(tile, tile.back));
                 copy_parts(copies, (whole, stills), rects);
                 Ok(())
             });
@@ -2047,16 +2188,7 @@ impl Shadows {
                     .tiles
                     .iter()
                     .filter(|tile| tile.from_cache && !tile.keeps);
-                let rects = tiles.flat_map(|tile| {
-                    let parts = draws.parts.get(tile.parts[0]..tile.parts[1]);
-                    parts
-                        .unwrap_or_default()
-                        .iter()
-                        .map(move |[px, py, wide, high]| {
-                            let at = corner(tile, *px, *py);
-                            (at, at, [*wide, *high])
-                        })
-                });
+                let rects = tiles.flat_map(|tile| draws.places(tile, tile.parts));
                 copy_parts(copies, (stills, whole), rects);
                 Ok(())
             });
@@ -2298,6 +2430,9 @@ fn content(
             *sum = sum.wrapping_add(sign((visible, materials), batch, run.level, *word));
             *count = count.wrapping_add(1);
         }
+        let triangles = u32::try_from(batch.indices(run.level).len() / 3).unwrap_or(u32::MAX);
+        let triangles = triangles.saturating_mul(standing.1);
+        content.triangles = content.triangles.saturating_add(triangles);
         content.says |= still && standing.1 != 0;
         content.still = content.still.wrapping_add(standing.0);
         content.stills = content.stills.saturating_add(standing.1);
@@ -2359,10 +2494,7 @@ fn draw_tiles(
         let side = size as f32;
         rp.set_viewport(x as f32, y as f32, side, side, 0.0, 1.0);
         rp.set_scissor_rect(x, y, size, size);
-        let parts = draws
-            .parts
-            .get(tile.parts[0]..tile.parts[1])
-            .unwrap_or_default();
+        let parts = draws.parts_of(tile.parts);
         let whole = [[0, 0, size, size]];
         let parts = if strips { parts } else { &whole };
         // What comes from the cache is there already.
@@ -2420,7 +2552,7 @@ const fn corner(tile: &TileDraw, x: u32, y: u32) -> [u32; 2] {
 fn copy_parts(
     pass: &mut CopyPass<'_>,
     (from, to): (Texture, Texture),
-    rects: impl Iterator<Item = ([u32; 2], [u32; 2], [u32; 2])>,
+    rects: impl Iterator<Item = Copied>,
 ) {
     let at = |texture, [x, y]: [u32; 2]| TexelCopyTextureInfo {
         texture,
