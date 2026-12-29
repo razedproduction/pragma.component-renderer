@@ -1,0 +1,13 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/lights.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/lights.slang
+@@ -451,6 +451,10 @@
+ #else
+         LocalLight light = local_light(lights, i);
+ #endif
++        if (dot(s.normal, light.direction) <= 0.0 || all(light.illuminance <= 0.0))
++        {
++            continue;
++        }
+         color += direct_light(s, light.direction, light.illuminance);
+     }
+     return color;

@@ -4,6 +4,7 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 use std::sync::Arc;
 
+use pragma_renderer_core::experiments;
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
     BufferBindingType, ColorTargetState, DeviceFeatures, RenderPass, RenderPipeline,
@@ -43,12 +44,21 @@ use crate::visibility::Run;
 pub const SCENE_DATA_VERSION: u32 = 5;
 
 /// Bytes between two views' scene uniforms (the dynamic offset alignment).
-pub(crate) const SCENE_STRIDE: u64 = 256;
+pub(crate) fn scene_stride() -> u64 {
+    scene_size().next_multiple_of(256)
+}
 /// The rows of `ShadowTable` in `shadows.slang`, and where the table of the next view begins.
 pub(crate) const SHADOW_TABLE_ROWS: usize = 529;
 pub(crate) const SHADOW_TABLE_SIZE: u64 = SHADOW_TABLE_ROWS as u64 * 16;
 const SHADOW_TABLE_STRIDE: u64 = SHADOW_TABLE_SIZE.next_multiple_of(256);
-/// The scene uniform's size.
+/// The scene uniform's size: with the experiment `lamps_uniform` the rows of 64 lamps after what it has of its own.
+pub(crate) fn scene_size() -> u64 {
+    if experiments::on("lamps_uniform") {
+        SCENE_SIZE.saturating_add(64 * 48)
+    } else {
+        SCENE_SIZE
+    }
+}
 pub(crate) const SCENE_SIZE: u64 = 240;
 
 /// The bind group layouts of the 3D path, to make pipelines against: a pipeline layout is
@@ -102,7 +112,7 @@ impl SceneLayouts {
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: true,
-                min_binding_size: NonZeroU64::new(SCENE_SIZE),
+                min_binding_size: NonZeroU64::new(scene_size()),
             },
         };
         let scene = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -481,18 +491,21 @@ pub(crate) struct ViewBuffer {
 }
 
 impl SceneSlot {
-    pub(crate) const fn size(views: u64) -> u64 {
-        views.saturating_mul(SCENE_STRIDE.saturating_add(SHADOW_TABLE_STRIDE))
+    pub(crate) fn size(views: u64) -> u64 {
+        views.saturating_mul(scene_stride().saturating_add(SHADOW_TABLE_STRIDE))
     }
 
     /// Of the view whose scene uniform is at `offset`.
     pub(crate) fn of_view(&self, offset: u32) -> ViewBuffer {
-        let before = (u64::from(offset) / SCENE_STRIDE).saturating_mul(SHADOW_TABLE_STRIDE);
+        let before = u64::from(offset)
+            .checked_div(scene_stride())
+            .unwrap_or(0)
+            .saturating_mul(SHADOW_TABLE_STRIDE);
         ViewBuffer {
             buffer: self.buffer,
             table: self
                 .views
-                .saturating_mul(SCENE_STRIDE)
+                .saturating_mul(scene_stride())
                 .saturating_add(before),
         }
     }

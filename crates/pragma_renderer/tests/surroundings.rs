@@ -798,6 +798,8 @@ fn made_when_needed() {
         let mut pictures = Vec::new();
         for (workers, trouble) in [(1, 0), (3, 0), (1, 1), (1, 2)] {
             let mut stage = Stage::new(&adapter, workers);
+            // Surroundings would turn it on.
+            stage.set(|settings| settings.set(DepthPrepass::Off));
             let _ = stage.ball(metal, FROM);
             let without = stage.frame().counters.passes;
             let sky = Environment {
@@ -830,6 +832,7 @@ fn made_when_needed() {
             assert_eq!(stage.frame().counters.passes, without + 1);
             // Turned off it is as if nobody had asked.
             stage.set(|settings| {
+                settings.set(DepthPrepass::Off);
                 settings.set(SurroundingsSettings {
                     enabled: false,
                     ..SurroundingsSettings::default()
@@ -861,10 +864,13 @@ fn without_memory() {
     };
     let adapter = Instance::new(&desc).adapters().remove(0);
     let mut stage = Stage::new(&adapter, 1);
+    // Surroundings would turn it on.
+    stage.set(|settings| settings.set(DepthPrepass::Off));
     let _ = stage.ball(MaterialDesc::default(), FROM);
     let plain = stage.frame().counters.passes;
     let sized = |size| {
         move |settings: &mut RenderSettings| {
+            settings.set(DepthPrepass::Off);
             settings.set(SurroundingsSettings {
                 size,
                 ..SurroundingsSettings::default()

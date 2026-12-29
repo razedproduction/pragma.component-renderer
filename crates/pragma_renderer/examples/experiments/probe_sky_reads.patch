@@ -1,0 +1,19 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/surroundings.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/surroundings.slang
+@@ -64,14 +64,14 @@
+ /// The radiance from a direction, blurred as a surface of this roughness mirrors it.
+ public float3 surroundings_from(float3 direction, float roughness)
+ {
+-    return surroundings_map.SampleLevel(surroundings_sampler, direction, roughness * surroundings.up.w).rgb;
++    return direction * roughness * surroundings.up.w;
+ }
+ 
+ /// What a surface mirrors of light that comes from everywhere alike: the factor of its reflectance `f0`,
+ /// and what comes on top.
+ public float2 surroundings_reflectance(float cosine, float roughness)
+ {
+-    return reflectance_table.SampleLevel(surroundings_sampler, float2(cosine, roughness), 0.0).rg;
++    return float2(cosine, roughness);
+ }
+ 
+ /// How much of light from everywhere a white sheen sends back.

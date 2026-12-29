@@ -1,0 +1,43 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/ambient_occlusion.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/ambient_occlusion.slang
+@@ -110,6 +110,25 @@
+     return 0.25 * (cosine + 2.0 * h * sin(n) - cos(2.0 * h - n));
+ }
+ 
++[shader("fragment")]
++float4 fs_linear(VertexOut i) : SV_Target0
++{
++    float depth = depth_at(full_pixel(int2(i.clip.xy)));
++    return float4(depth > 0.0 ? distance_of(depth) : 0.0);
++}
++
++// As `view_position`, of a texel of the half resolution with its distance.
++float3 half_position(int2 half, float distance)
++{
++    float2 pixel = float2(full_pixel(half)) + 0.5;
++    float2 ndc = float2(2.0, -2.0) * pixel / view.viewport.zw + float2(-1.0, 1.0);
++    float z = -distance;
++    float w = view.projection[3].z * z + view.projection[3].w;
++    float2 shift = float2(view.projection[0].z * z + view.projection[0].w,
++        view.projection[1].z * z + view.projection[1].w);
++    return float3((ndc * w - shift) / float2(view.projection[0].x, view.projection[1].y), z);
++}
++
+ float side_horizon(int2 pixel, float2 along, float3 position, float3 to_camera, float open, float noise)
+ {
+     float horizon = open;
+@@ -119,10 +138,11 @@
+         // More of them near the point, and none on it.
+         float2 offset = along * (part * sqrt(part)) + normalize(along);
+         int2 at = pixel + int2(round(offset));
+-        float depth = depth_at(at);
+-        if (depth > 0.0 && all(at >= int2(0)) && all(at <= last_pixel()))
++        int2 half = at >> 1;
++        float distance = half_texel(half).x;
++        if (distance > 0.0 && all(at >= int2(0)) && all(at <= last_pixel()))
+         {
+-            float3 to = view_position(float2(at) + 0.5, depth) - position;
++            float3 to = half_position(half, distance) - position;
+             float square = dot(to, to);
+             float far = saturate(square / (params.radius * params.radius));
+             float cosine = dot(to, to_camera) * rsqrt(max(square, 1e-12));

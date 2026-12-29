@@ -1,0 +1,83 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/lights.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/lights.slang
+@@ -277,6 +277,8 @@
+ #if SHADOWS
+     internal float3 normal;
+     internal float4 shadow_head;
++    // The shadow of the lamp that was asked for last, plus one, if its light arrives; else 0.
++    internal uint shadow;
+ #endif
+ };
+ 
+@@ -297,6 +299,7 @@
+ #if SHADOWS
+     lights.normal = float3(0.0);
+     lights.shadow_head = float4(0.0);
++    lights.shadow = 0u;
+ #endif
+     lights.count = 0u;
+     lights.position = position;
+@@ -352,7 +355,7 @@
+ 
+ // The same for a surface that takes no light from where the cosine to its normal is not above `least`: such a
+ // light is not asked for its shadow. What is lit from behind as well takes all.
+-LocalLight lamp_for(inout LocalLights lights, uint i, float3 normal, float least)
++LocalLight lamp_for<let LATER : bool = false>(inout LocalLights lights, uint i, float3 normal, float least)
+ #endif
+ {
+     // Numbers of 16 bits, four in an entry.
+@@ -396,7 +399,9 @@
+         shadow = 0u;
+     }
+ #endif
+-    if (shadow != 0u && window * cone > 0.0 && dot(normal, o.direction) > least)
++    bool falls = shadow != 0u && window * cone > 0.0 && dot(normal, o.direction) > least;
++    lights.shadow = falls ? shadow : 0u;
++    if (!LATER && falls)
+     {
+         o.illuminance *= lamp_shadow(lights.shadow_head, shadow, lights.position, lights.normal, o.direction);
+     }
+@@ -441,17 +446,30 @@
+ /// What the surface sends to the camera of all point and spot lights, in scene units.
+ public float3 local_lights(Surface s, float2 pixel)
+ {
++    return local_lights(s, pixel, float3(0.0));
++}
++
++// `so_far`: the light of the surface that is there already. A shadow is not looked up where all light of its lamp
++// is less than a thousandth of that, and of white.
++public float3 local_lights(Surface s, float2 pixel, float3 so_far)
++{
+     LocalLights lights = lights_at(s, pixel);
+     float3 color = float3(0.0);
+     for (uint i = 0u; i < lights.count; ++i)
+     {
+ #if SHADOWS
+         // `direct_light` has nothing for a surface that is turned away.
+-        LocalLight light = lamp_for(lights, i, s.normal, 0.0);
++        LocalLight light = lamp_for<true>(lights, i, s.normal, 0.0);
++        float3 more = direct_light(s, light.direction, light.illuminance);
++        if (lights.shadow != 0u && any(more * 1024.0 > so_far + color + 0.01 / max(view.exposure, 1e-20)))
++        {
++            more *= lamp_shadow(lights.shadow_head, lights.shadow, s.position, lights.normal, light.direction);
++        }
++        color += more;
+ #else
+         LocalLight light = local_light(lights, i);
+-#endif
+         color += direct_light(s, light.direction, light.illuminance);
++#endif
+     }
+     return color;
+ }
+--- a/crates/pragma_renderer_3d/shaders/pragma/lit.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/lit.slang
+@@ -26,7 +26,7 @@
+         float3 color = far_light(s, p.material, p.pixel);
+         if (LIGHTS)
+         {
+-            color += local_lights(s, p.pixel);
++            color += local_lights(s, p.pixel, color);
+         }
+         return color;
+     }

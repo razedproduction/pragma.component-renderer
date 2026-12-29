@@ -1,0 +1,23 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/materials.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/materials.slang
+@@ -26,7 +26,10 @@
+ /// call it outside of branches.
+ public Material load_material(ObjectRef o, float2 uv)
+ {
+-    MaterialData d = materials[object_material(o)];
++    MaterialData d;
++    d.base_color = float4(0.8);
++    d.emissive = float4(0.0);
++    d.params = float4(0.0, 0.5, 0.0, 0.0);
+     Material m;
+     m.base_color = d.base_color * sample_map(base_color_texture, uv);
+     m.base_color.rgb *= object_tint(o);
+@@ -92,7 +95,7 @@
+ public MaterialMaps material_maps(ObjectRef o)
+ {
+     // `map_bits` in `material.rs` is the Rust side.
+-    uint bits = asuint(materials[object_material(o)].emissive.w);
++    uint bits = 0x0fff1000u;
+     MaterialMaps m;
+     m.normal_scale = float(int(bits << 16u) >> 16) / 4096.0;
+     m.occlusion_strength = float((bits >> 16u) & 255u) / 255.0;

@@ -1,0 +1,9 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/ambient_occlusion.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/ambient_occlusion.slang
+@@ -290,5 +290,5 @@
+         }
+     }
+     float seen = whole > 0.01 ? sum / whole : instead;
+-    return float4(pow(max(seen, 1e-4), params.power));
++    return float4(params.power == 1.0 ? seen : pow(max(seen, 1e-4), params.power));
+ }

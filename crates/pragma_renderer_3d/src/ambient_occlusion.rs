@@ -3,6 +3,7 @@
 
 use std::num::NonZeroU64;
 
+use pragma_renderer_core::experiments;
 use pragma_renderer_core::pragma_rhi::{
     BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, Buffer,
     BufferBinding, BufferBindingType, BufferDescriptor, BufferUsages, ColorTargetState,
@@ -22,6 +23,9 @@ const ROOT: &str = "pragma::ambient_occlusion";
 const PARAMS_BYTES: u64 = 16;
 /// The visibility, and the depth in the rest.
 const PACKED: TextureFormat = TextureFormat::Rgba8Unorm;
+/// Of the experiments.
+const FLOATS: TextureFormat = TextureFormat::Rg16Float;
+const LINEAR: TextureFormat = TextureFormat::R16Float;
 const ENTRIES: [(&str, TextureFormat); 3] = [
     ("fs_horizons", PACKED),
     ("fs_blur", PACKED),
@@ -158,12 +162,14 @@ impl AmbientOcclusionSettings {
 pub struct AmbientOcclusion {
     layout: Option<BindGroupLayout>,
     keys: Option<[PipelineKey; 3]>,
+    linear: Option<PipelineKey>,
     params: Option<Buffer>,
     /// What is in it.
     written: Option<[u8; PARAMS_BYTES as usize]>,
     nothing: Option<TextureView>,
     /// Those of this frame, while it is on.
     current: Option<[RenderPipeline; 3]>,
+    linear_now: Option<RenderPipeline>,
 }
 
 impl AmbientOcclusion {
@@ -244,7 +250,15 @@ impl RenderFeature for AmbientOcclusion {
                 },
             )
         };
-        let [a, b, c] = ENTRIES;
+        let mut entries = ENTRIES;
+        if experiments::on("ao_float") {
+            entries[0].1 = FLOATS;
+            entries[1].1 = FLOATS;
+        }
+        if experiments::on("ao_linear") {
+            self.linear = Some(make(("fs_linear", LINEAR))?);
+        }
+        let [a, b, c] = entries;
         self.keys = Some([make(a)?, make(b)?, make(c)?]);
         self.layout = Some(layout);
         self.params = Some(device.create_buffer(&BufferDescriptor {
@@ -278,7 +292,8 @@ impl RenderFeature for AmbientOcclusion {
         let (Some(keys), Some(params), true) = (self.keys, self.params, settings.is_on()) else {
             return Ok(());
         };
-        cx.compile_now(keys)?;
+        cx.compile_now(keys.into_iter().chain(self.linear))?;
+        self.linear_now = self.linear.and_then(|key| cx.pipeline(key, None));
         let [a, b, c] = keys.map(|key| cx.pipeline(key, None));
         let (Some(a), Some(b), Some(c)) = (a, b, c) else {
             return Ok(());
@@ -319,15 +334,22 @@ impl RenderFeature for AmbientOcclusion {
         });
         let (width, height) = view.extent();
         let half = (width.div_ceil(2), height.div_ceil(2));
+        let packed = if experiments::on("ao_float") {
+            FLOATS
+        } else {
+            PACKED
+        };
+        let [a, b, c] = pipelines;
+        let linear = self
+            .linear_now
+            .map(|pipeline| ("ambient occlusion distances", half, LINEAR, pipeline));
         let steps = [
-            ("ambient occlusion", half),
-            ("ambient occlusion blur", half),
-            ("ambient occlusion spread", (width, height)),
+            ("ambient occlusion", half, packed, a),
+            ("ambient occlusion blur", half, packed, b),
+            ("ambient occlusion spread", (width, height), ENTRIES[2].1, c),
         ];
         let mut before: Option<GraphTexture> = None;
-        for (((name, (width, height)), (_, format)), pipeline) in
-            steps.into_iter().zip(ENTRIES).zip(pipelines)
-        {
+        for (name, (width, height), format, pipeline) in linear.into_iter().chain(steps) {
             let to = graph.create_texture(name, TextureDesc::new(width, height, format));
             let mut pass = graph.raster_pass(name);
             let group = pass.bind_group(
@@ -335,7 +357,14 @@ impl RenderFeature for AmbientOcclusion {
                 &[
                     (0, params),
                     (1, GraphBinding::Texture(depth)),
-                    (2, if before.is_none() { normals } else { none }),
+                    (
+                        2,
+                        if name == "ambient occlusion" {
+                            normals
+                        } else {
+                            none
+                        },
+                    ),
                     (3, before.map_or(none, GraphBinding::Texture)),
                 ],
             );

@@ -5,6 +5,7 @@ use pragma_math::{DVec3, Vec3};
 use pragma_renderer_core::clusters::{
     Cone, Grid, Item, Lists, MAX_CLUSTERS, MAX_ITEMS, MAX_PER_CLUSTER, SeenLight, ViewLights,
 };
+use pragma_renderer_core::experiments;
 use pragma_renderer_core::{
     ByteWriter, Cell, IdTable, PrepareContext, RenderError, RenderLayers, RenderSettings, RingUse,
     SpatialFrameId, TextureId, ViewDesc, ViewIndex,
@@ -633,6 +634,24 @@ impl Lights {
         out.lists = Some([table, numbers]);
     }
 
+    /// The rows of the lamps of the view at `at`, for the experiment `lamps_uniform`.
+    pub(crate) fn rows(&self, at: usize, pre_exposure: f32, out: &mut [u8]) {
+        let view = self.views.get(..self.count).and_then(|views| views.get(at));
+        let near = view.map_or(&[][..], |view| &view.near);
+        for (out, (id, rows)) in out.as_chunks_mut::<48>().0.iter_mut().zip(near) {
+            let numbers = self
+                .entries
+                .get(*id)
+                .map_or(0, |entry| entry.shadow | entry.pattern << 16);
+            let [place, [r, g, b, _], axis] = rows;
+            let mut w = ByteWriter::new(out);
+            w.f32s(place);
+            w.f32s(&[r * pre_exposure, g * pre_exposure, b * pre_exposure]);
+            w.u32(numbers);
+            w.f32s(axis);
+        }
+    }
+
     /// Writes the lists of the view that [`look`](Self::look) had at `at`. `None` when no light and no probe
     /// reaches what it sees.
     pub(crate) fn write(
@@ -858,6 +877,8 @@ struct LightView {
     list: Vec<[u32; 2]>,
     cells: Vec<u32>,
     lists: Lists,
+    /// For the experiment `lamps_uniform`: the light, and its three rows without the exposure.
+    near: Vec<(LightId, [[f32; 4]; 3])>,
     /// The probes, for the lists of those, and by their places in the table.
     spheres: Vec<Item>,
     probes: Lists,
@@ -873,9 +894,11 @@ impl LightView {
         self.stale = false;
         self.items.clear();
         self.seen.clear();
+        self.near.clear();
         self.list.clear();
         self.cells.clear();
         self.beyond = 0;
+        let rows = experiments::on("lamps_uniform");
         let volume = cx.view_volume(&key.view);
         let to_view = key.view.rotation().conjugate();
         for lights in placed.chunk_by(|a, b| a.frame == b.frame) {
@@ -905,6 +928,22 @@ impl LightView {
                 let at = to_view.mul_vec3(frame.relative(light.position));
                 self.items
                     .push(Item::new(at, light.reach, light.color.max_element(), cone));
+                if rows {
+                    let at = frame.relative(light.position);
+                    let axis = light.cone.map_or(Vec3::ZERO, |cone| {
+                        frame.direction(cone.direction) * -light.fade.0
+                    });
+                    let color = light.color;
+                    let near = 1.0 / (light.reach * light.reach);
+                    self.near.push((
+                        light.id,
+                        [
+                            [at.x, at.y, at.z, near],
+                            [color.x, color.y, color.z, 0.0],
+                            [axis.x, axis.y, axis.z, light.fade.1],
+                        ],
+                    ));
+                }
                 if key.shown {
                     self.seen.push(SeenLight {
                         position: at,

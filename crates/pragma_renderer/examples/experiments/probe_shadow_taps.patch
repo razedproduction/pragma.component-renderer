@@ -1,0 +1,36 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/shadows.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/shadows.slang
+@@ -32,6 +32,11 @@
+     return asuint(scene.light_illuminance.w) != 0u;
+ }
+ 
++float unread(float2 uv, float depth)
++{
++    return saturate(uv.x + uv.y + depth * 1000.0);
++}
++
+ // The part of the light at a place of a tile, 0 to 1 in x and y. `rect` has the tile's corner and size in
+ // the atlas, `texel` is the size of a texel there.
+ float tile_light(float4 rect, float2 at, float depth, float texel)
+@@ -46,16 +51,16 @@
+ #if TIER_LOW
+     float2 inside = float2(0.5 * texel);
+     uv = clamp(uv, rect.xy + inside, rect.xy + rect.z - inside);
+-    return shadow_atlas.SampleCmpLevelZero(shadow_sampler, uv, depth);
++    return unread(uv, depth);
+ #else
+     // Four bilinear comparisons, half a texel out each: the tent over 3 by 3 texels.
+     float2 inside = float2(texel);
+     uv = clamp(uv, rect.xy + inside, rect.xy + rect.z - inside);
+     float h = 0.5 * texel;
+-    float sum = shadow_atlas.SampleCmpLevelZero(shadow_sampler, uv + float2(-h, -h), depth);
+-    sum += shadow_atlas.SampleCmpLevelZero(shadow_sampler, uv + float2(h, -h), depth);
+-    sum += shadow_atlas.SampleCmpLevelZero(shadow_sampler, uv + float2(-h, h), depth);
+-    sum += shadow_atlas.SampleCmpLevelZero(shadow_sampler, uv + float2(h, h), depth);
++    float sum = unread(uv + float2(-h, -h), depth);
++    sum += unread(uv + float2(h, -h), depth);
++    sum += unread(uv + float2(-h, h), depth);
++    sum += unread(uv + float2(h, h), depth);
+     return sum * 0.25;
+ #endif
+ }

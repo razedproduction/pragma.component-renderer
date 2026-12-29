@@ -12,7 +12,7 @@ use pragma_renderer_core::{
     GraphBindGroup, GraphBinding, GraphTexture, RasterPass, RenderError, RenderGraphBuilder, Slot,
 };
 
-use crate::data::{SCENE_SIZE, SCENE_STRIDE, SHADOW_TABLE_SIZE, ViewBuffer};
+use crate::data::{SHADOW_TABLE_SIZE, ViewBuffer, scene_size, scene_stride};
 
 /// How many inputs there are.
 const COUNT: usize = 4;
@@ -207,7 +207,7 @@ impl InputBindings {
         let scene = GraphBinding::ExternalBuffer(BufferBinding {
             buffer: scene,
             offset: 0,
-            size: NonZeroU64::new(SCENE_SIZE),
+            size: NonZeroU64::new(scene_size()),
         });
         let mut entries = [(0u32, scene); COUNT + 2];
         let sampler = (SAMPLER_BINDING, GraphBinding::Sampler(self.sampler));
@@ -466,7 +466,10 @@ impl RichBindings {
         let texture = self.surroundings.atlas(atlas);
         let table = BufferBinding {
             buffer: self.tables,
-            offset: (u64::from(offset) / SCENE_STRIDE).saturating_mul(PROBE_TABLE_STRIDE),
+            offset: u64::from(offset)
+                .checked_div(scene_stride())
+                .unwrap_or(0)
+                .saturating_mul(PROBE_TABLE_STRIDE),
             size: NonZeroU64::new(PROBE_TABLE_SIZE),
         };
         let patterns = [

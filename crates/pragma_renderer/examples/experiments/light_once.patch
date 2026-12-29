@@ -1,0 +1,59 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/lights.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/lights.slang
+@@ -73,6 +73,8 @@
+     /// The normal of the geometry, not of a normal map: shadows go by it. `lit_surface` takes `normal`.
+     public float3 shadow_normal;
+ #endif
++    // The square of the roughness and of that, the cosine to the camera, and its half of the masking.
++    internal float4 once;
+ #if TIER_HIGH
+     /// What it mirrors of light from everywhere (`surroundings_reflectance`), and how much more it does as the
+     /// light that its bumps catch comes out again.
+@@ -131,6 +133,10 @@
+     s.diffuse = m.base_color.rgb * (1.0 - m.metallic);
+     s.f0 = lerp(float3(0.04), m.base_color.rgb, m.metallic);
+     s.roughness = m.roughness;
++    s.once.x = s.roughness * s.roughness;
++    s.once.y = s.once.x * s.once.x;
++    s.once.z = max(dot(s.normal, s.view), 1e-4);
++    s.once.w = sqrt(s.once.z * s.once.z * (1.0 - s.once.y) + s.once.y);
+ #if SHADOWS
+     s.shadow_normal = normal;
+ #endif
+@@ -205,13 +211,13 @@
+     float mirrored = a2 * (0.25 * s.roughness + 0.25) / (PI * denom * denom);
+     return (s.diffuse * (1.0 / PI) + s.f0 * mirrored) * illuminance * ndl;
+ #else
+-    float a = s.roughness * s.roughness;
++    float a = s.once.x;
+     float3 h = normalize(l + s.view);
+     float ndl = max(dot(s.normal, l), 0.0);
+-    float ndv = max(dot(s.normal, s.view), 1e-4);
++    float ndv = s.once.z;
+     float ndh = max(dot(s.normal, h), 0.0);
+     float vdh = max(dot(s.view, h), 0.0);
+-    float a2 = a * a;
++    float a2 = s.once.y;
+     float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+     float d = a2 / (PI * denom * denom);
+ #if LAYERS
+@@ -236,7 +242,7 @@
+     }
+ #elif SURROUNDINGS
+     // Shadowing and masking by the same bumps (Heitz 2014), as in the table for the surroundings.
+-    float vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2)
++    float vis = 0.5 / max(ndl * s.once.w
+         + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-7);
+ #if PATTERNS && !TIER_HIGH
+     // Without surroundings as without this shader: a probe or a pattern changes no other light.
+@@ -251,7 +257,9 @@
+     float vis = 0.25 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k));
+ #endif
+     // Rounding makes the cosine a little larger than 1 where the light comes from the camera.
+-    float3 f = s.f0 + (1.0 - s.f0) * pow(max(1.0 - vdh, 0.0), 5.0);
++    float away = max(1.0 - vdh, 0.0);
++    float twice = away * away;
++    float3 f = s.f0 + (1.0 - s.f0) * (twice * twice * away);
+ #if LAYERS
+     float3 below = (s.diffuse / PI + d * vis * f * s.energy) * (ndl * s.layers.below);
+     return (below + layer_light(s, l, h, vdh, ndl, ndv, ndh)) * illuminance;

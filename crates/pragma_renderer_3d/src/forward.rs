@@ -27,7 +27,9 @@ use crate::QualityMode;
 use crate::ambient_occlusion::AmbientOcclusionSettings;
 use crate::atmosphere::{Aerial, Atmosphere, Daylight};
 use crate::batch::{Batch, BatchTable, Casting, Key};
-use crate::data::{Draw, SCENE_SIZE, SCENE_STRIDE, SceneData, SceneLayouts, SceneSlot, ViewDraws};
+use crate::data::{
+    Draw, SCENE_SIZE, SceneData, SceneLayouts, SceneSlot, ViewDraws, scene_size, scene_stride,
+};
 use crate::extras::{Extra, ExtraOf, Extras, Lighting, MaterialValue, NormalsCut, When};
 use crate::geometry::{GeometryPassKind, Meshes, PassShape, draw_geometry};
 use crate::groups::{GroupCommand, Groups, InstanceGroupId, Lost, Parts};
@@ -1168,11 +1170,14 @@ impl Scene3d {
                 DepthPrepass::Off => false,
                 DepthPrepass::On => true,
             };
-            let start = (i as u64).saturating_mul(SCENE_STRIDE) as usize;
-            bytes.resize(start.saturating_add(SCENE_SIZE as usize), 0);
+            let start = (i as u64).saturating_mul(scene_stride()) as usize;
+            bytes.resize(start.saturating_add(scene_size() as usize), 0);
             if let Some(chunk) = bytes.get_mut(start..) {
                 let clusters = clusters.unwrap_or_default();
                 write_scene(chunk, sun.as_ref(), &environment, view, &clusters);
+                if let Some(rows) = chunk.get_mut(SCENE_SIZE as usize..) {
+                    self.lights.rows(i, view.pre_exposure, rows);
+                }
             }
         }
         shown.finish();
@@ -1667,7 +1672,7 @@ impl Scene3d {
             let air = of.air?;
             air.aerial(day, air.height(shot.origin.y))
         });
-        let before = (self.views.len() as u64).saturating_mul(SCENE_STRIDE);
+        let before = (self.views.len() as u64).saturating_mul(scene_stride());
         self.views.push(ViewEntry {
             index,
             offset: u32::try_from(before).unwrap_or(0),
@@ -2145,7 +2150,7 @@ impl Scene3d {
                         },
                     ));
                 }
-                let before = (self.views.len() as u64).saturating_mul(SCENE_STRIDE);
+                let before = (self.views.len() as u64).saturating_mul(scene_stride());
                 self.views.push(ViewEntry {
                     index,
                     offset: u32::try_from(before).unwrap_or(0),
@@ -2834,7 +2839,7 @@ fn make_scene_slot(
                 resource: BindingResource::Buffer(BufferBinding {
                     buffer,
                     offset: 0,
-                    size: NonZeroU64::new(SCENE_SIZE),
+                    size: NonZeroU64::new(scene_size()),
                 }),
             }],
         },

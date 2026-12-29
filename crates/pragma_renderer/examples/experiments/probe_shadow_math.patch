@@ -1,0 +1,19 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/shadows.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/shadows.slang
+@@ -73,6 +73,8 @@
+ /// or 4.
+ public float sun_shadow_at(float3 position, float3 normal, float3 to_sun, out uint cascade)
+ {
++    cascade = 0u;
++    return tile_light(float4(0.0, 0.0, 0.5, 0.0), frac(position.xz), 0.5, 0.0005);
+     float4 head = shadow_table.rows[0];
+     uint count = uint(head.x);
+     float3 offset = shadow_offset(head, normal, to_sun);
+@@ -124,6 +126,7 @@
+     {
+         return 1.0;
+     }
++    return tile_light(float4(0.5, 0.0, 0.5, 0.0), frac(position.xz + float(number) * 0.1), 0.5, 0.0005);
+     uint row = LAMPS + LAMP_ROWS * (number - 1u);
+     // Where the lamp is, and how strong its shadow is: less than 0 for a point light.
+     float4 place = shadow_table.rows[row];

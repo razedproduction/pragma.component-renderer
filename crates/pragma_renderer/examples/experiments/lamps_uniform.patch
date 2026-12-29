@@ -1,0 +1,82 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/lights.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/lights.slang
+@@ -360,15 +360,33 @@
+     uint2 four = frame_words(scene.light_lists.y + (at >> 2u));
+     uint two = (at & 2u) != 0u ? four.y : four.x;
+     uint number = (at & 1u) != 0u ? two >> 16u : two & 0xffffu;
+-    // The slot of the light and the row of its cell.
+-    uint2 item = frame_words(scene.light_grid.w + number);
+-    if (item.y != lights.row)
++    LightData light;
++    float3 to;
++    float3 axis;
++    uint numbers;
++    if (scene.light_lists.z <= 64u)
+     {
+-        lights.row = item.y;
+-        lights.cell = cell_place(item.y);
++        light.position = scene.lamps[3u * number];
++        light.intensity = scene.lamps[3u * number + 1u];
++        light.axis = scene.lamps[3u * number + 2u];
++        to = light.position.xyz - lights.position;
++        axis = light.axis.xyz;
++        numbers = asuint(light.intensity.w);
++    }
++    else
++    {
++        uint2 item = frame_words(scene.light_grid.w + number);
++        if (item.y != lights.row)
++        {
++            lights.row = item.y;
++            lights.cell = cell_place(item.y);
++        }
++        light = light_data(item.x);
++        to = from_cell(lights.cell, light.position.xyz) - lights.position;
++        axis = turn_from_cell(lights.cell, light.axis.xyz);
++        light.intensity.rgb *= view.pre_exposure;
++        numbers = light_shadow(item.x) | light_pattern(item.x) << 16u;
+     }
+-    LightData light = light_data(item.x);
+-    float3 to = from_cell(lights.cell, light.position.xyz) - lights.position;
+     float square = dot(to, to);
+     LocalLight o;
+     o.direction = to * rsqrt(max(square, 1e-12));
+@@ -376,20 +394,21 @@
+     float part = square * light.position.w;
+     float window = saturate(1.0 - part * part);
+     // A point light has no axis, and 1 in w.
+-    float cone = saturate(dot(turn_from_cell(lights.cell, light.axis.xyz), o.direction)
+-        + light.axis.w);
++    float cone = saturate(dot(axis, o.direction) + light.axis.w);
+     o.illuminance = light.intensity.rgb
+-        * (window * window * cone * cone / max(square, 1e-4) * view.pre_exposure);
++        * (window * window * cone * cone / max(square, 1e-4));
+ #if PATTERNS
+-    uint pattern = light_pattern(item.x);
++    uint pattern = numbers >> 16u;
+     if (pattern != 0u && window * cone > 0.0)
+     {
++        uint2 item = frame_words(scene.light_grid.w + number);
++        lights.cell = cell_place(item.y);
+         o.illuminance *= pattern_light(light_pattern(item.x, pattern, lights.cell), lights.position, -o.direction,
+             sqrt(square));
+     }
+ #endif
+ #if SHADOWS
+-    uint shadow = light_shadow(item.x);
++    uint shadow = numbers & 0xffffu;
+ #if SURROUNDINGS
+     if (!takes_shadows())
+     {
+--- a/crates/pragma_renderer_3d/shaders/pragma/scene3d.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/scene3d.slang
+@@ -44,6 +44,9 @@
+     // rgb: what the air gets from all sides; w: 1 if there is some. The view has a fog then, of nothing if of
+     // no more.
+     internal float4 air_around;
++    // For each of the first 64 lamps: where it is from the camera, and 1 over the square of its reach; its light
++    // in scene units, and the numbers of its shadow and its pattern; its axis in the world.
++    public float4 lamps[192];
+ };
+ 
+ [[vk::binding(0, 1)]] public ConstantBuffer<Scene> scene;

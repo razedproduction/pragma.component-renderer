@@ -179,7 +179,7 @@ jobs:
       - name: compare with the expected results
         run: |
           python tools/expected.py passes target/passes
-          python tools/expected.py ui_path.sse41 target/ui_path/lavapipe/shots target/logs/ui_path.log
+          python tools/expected.py ui_path target/ui_path/lavapipe/shots target/logs/ui_path.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

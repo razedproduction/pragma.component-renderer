@@ -1,0 +1,11 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/lights.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/lights.slang
+@@ -234,7 +234,7 @@
+     {
+         vis = smith(ndl, ndv, a2);
+     }
+-#elif SURROUNDINGS
++#elif 0
+     // Shadowing and masking by the same bumps (Heitz 2014), as in the table for the surroundings.
+     float vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2)
+         + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-7);

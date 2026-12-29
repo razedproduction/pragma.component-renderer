@@ -14,9 +14,7 @@ They are the results of the last run in which native Vulkan and wgpu drew the sa
 (DECISIONS.md #108). Two versions of Mesa differ in single texels, by up to 12 steps of 255 in the
 passes and 57 at the horizon of the grid; that moves the mean of a block by at most 1 and 3. So a mean may
 be off by 1 in `passes` and by 4 in the others; also by 4 in the impostors of `passes`, whose edges are where filtered
-textures reach a half, so that some 70 pixels of half a million are on the other side of it. `ui_path.sse41` is `ui_path` as lavapipe draws it without
-AVX, as on Windows in CI: where the UI is stretched by 1.25, texels end in the middle of pixels, and the
-rounding goes the other way. Its lines are those of `ui_path`. Lines and the `*picks.txt` have to be equal. `--bless` writes the files instead; say in the commit why the picture is another one.
+textures reach a half, so that some 70 pixels of half a million are on the other side of it. Lines and the `*picks.txt` have to be equal. `--bless` writes the files instead; say in the commit why the picture is another one.
 
 Standard library only.
 """
@@ -104,7 +102,7 @@ def main():
     if not found or lines == []:
         sys.exit("expected: no pictures, or no `frame` lines")
     pictures_file = EXPECTED / f"{options.set}.blocks"
-    frames_file = EXPECTED / f"{options.set.split('.')[0]}.frames"
+    frames_file = EXPECTED / f"{options.set}.frames"
     if options.bless:
         EXPECTED.mkdir(parents=True, exist_ok=True)
         head = {"picks": digest, "pictures": [[name, *size] for name, (size, _) in found.items()]}
