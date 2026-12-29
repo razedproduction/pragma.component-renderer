@@ -23,7 +23,7 @@ struct ShadowTable
 [[vk::binding(9, 1)]] ConstantBuffer<ShadowTable> shadow_table;
 
 // `Shadows::write_table` writes them: a head, four rows for each of four cascades, and eight for
-// each lamp: where it is, how it is turned, and its tiles.
+// each lamp: where it is, how it is turned, and its tiles; for a spot light one tile and three more rows.
 static const uint LAMPS = 17u;
 static const uint LAMP_ROWS = 8u;
 
@@ -42,16 +42,21 @@ float tile_light(float4 rect, float2 at, float depth, float texel)
     {
         return 1.0;
     }
-    float2 uv = rect.xy + at * rect.z;
+    return atlas_light(rect.xy, rect.xy + rect.z, rect.xy + at * rect.z, depth, texel);
+}
+
+// The same for a place in the atlas and the corners of its tile.
+float atlas_light(float2 low, float2 high, float2 uv, float depth, float texel)
+{
     // Never a texel of another tile.
 #if TIER_LOW
     float2 inside = float2(0.5 * texel);
-    uv = clamp(uv, rect.xy + inside, rect.xy + rect.z - inside);
+    uv = clamp(uv, low + inside, high - inside);
     return shadow_atlas.SampleCmpLevelZero(shadow_sampler, uv, depth);
 #else
     // Four bilinear comparisons, half a texel out each: the tent over 3 by 3 texels.
     float2 inside = float2(texel);
-    uv = clamp(uv, rect.xy + inside, rect.xy + rect.z - inside);
+    uv = clamp(uv, low + inside, high - inside);
     float h = 0.5 * texel;
     float sum = shadow_atlas.SampleCmpLevelZero(shadow_sampler, uv + float2(-h, -h), depth);
     sum += shadow_atlas.SampleCmpLevelZero(shadow_sampler, uv + float2(h, -h), depth);
@@ -136,13 +141,35 @@ public float lamp_shadow(float4 head, uint number, float3 position, float3 norma
     float4 turn = shadow_table.rows[row + 1u];
     float3 v = position - place.xyz;
     v += shadow_offset(head, normal, to_light) * (turn.w * length(v));
-    float3 t = 2.0 * cross(turn.xyz, v);
-    float3 q = v + sqrt(saturate(1.0 - dot(turn.xyz, turn.xyz))) * t + cross(turn.xyz, t);
-    uint face = 0u;
-    float ahead = -q.z;
-    float2 at = q.xy;
-    if (place.w < 0.0)
+    float2 low;
+    float2 high;
+    float2 uv;
+    float depth;
+    if (place.w > 0.0)
     {
+        // A spot light: `spot_rows` in `shadow_fit.rs`. Right and down of the middle of its tile, and how far
+        // ahead as a multiple of the near plane. It has no more than one tile, and no light beside it.
+        float4 x = shadow_table.rows[row + 3u];
+        float4 y = shadow_table.rows[row + 4u];
+        float4 z = shadow_table.rows[row + 5u];
+        depth = 1.0 / max(dot(z.xyz, v), 1.0e-6);
+        float2 middle = float2(x.w, y.w);
+        float2 beside = float2(dot(x.xyz, v), dot(y.xyz, v)) * depth;
+        if (depth >= 1.0 || max(abs(beside.x), abs(beside.y)) > z.w || z.w <= 0.0)
+        {
+            return 1.0;
+        }
+        uv = middle + beside;
+        low = middle - z.w;
+        high = middle + z.w;
+    }
+    else
+    {
+        float3 t = 2.0 * cross(turn.xyz, v);
+        float3 q = v + sqrt(saturate(1.0 - dot(turn.xyz, turn.xyz))) * t + cross(turn.xyz, t);
+        uint face = 0u;
+        float ahead;
+        float2 at;
         // As `face` in `shadow_fit.rs`.
         float3 a = abs(q);
         if (a.z >= a.x && a.z >= a.y)
@@ -163,21 +190,19 @@ public float lamp_shadow(float4 head, uint number, float3 position, float3 norma
             ahead = a.y;
             at = float2(q.x, q.y > 0.0 ? q.z : -q.z);
         }
+        // The last number is the near plane.
+        float4 rect = shadow_table.rows[row + 2u + face];
+        if (ahead <= rect.w || rect.z <= 0.0)
+        {
+            return 1.0;
+        }
+        // The scale of the projection, from the size of a texel and how many there are.
+        at *= 2.0 * head.y / (turn.w * rect.z * ahead);
+        uv = rect.xy + (float2(at.x, -at.y) * 0.5 + 0.5) * rect.z;
+        low = rect.xy;
+        high = rect.xy + rect.z;
+        depth = rect.w / ahead;
     }
-    // The last number is the near plane.
-    float4 rect = shadow_table.rows[row + 2u + face];
-    if (ahead <= rect.w || rect.z <= 0.0)
-    {
-        return 1.0;
-    }
-    // The scale of the projection, from the size of a texel and how many there are.
-    at *= 2.0 * head.y / (turn.w * rect.z * ahead);
-    // A spot light has no more than one tile, and no light beside it.
-    if (max(abs(at.x), abs(at.y)) > 1.0)
-    {
-        return 1.0;
-    }
-    float light = tile_light(rect, float2(at.x, -at.y) * 0.5 + 0.5, rect.w / ahead,
-        head.y);
+    float light = atlas_light(low, high, uv, depth, head.y);
     return lerp(1.0, light, abs(place.w));
 }

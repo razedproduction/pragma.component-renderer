@@ -17,7 +17,7 @@ use pragma_renderer_core::{
 };
 
 use crate::batch::Batch;
-use crate::data::{NEAR_LAMP_ROWS, NEAR_LAMPS, SHADOW_TABLE_ROWS};
+use crate::data::SHADOW_TABLE_ROWS;
 use crate::data::{SceneData, SceneLayouts};
 use crate::inputs::{ShadowAtlas, ShadowBindings};
 use crate::lights::{Lamp, Lights};
@@ -2037,62 +2037,6 @@ impl Shadows {
         let rows = self.rows.iter().take(SHADOW_TABLE_ROWS);
         bytes.extend(rows.flatten().flat_map(|n| n.to_le_bytes()));
         true
-    }
-
-    /// What `write_table` made, by the numbers of the lamps of a view instead of those of their shadows: `lamps` has
-    /// these. For the experiment `lamp_near`: strength, size of a texel, near plane and size; then for a spot
-    /// light its three rows, and for a point light its turn and the corners of its six tiles.
-    pub(crate) fn write_near(table: &[u8], lamps: impl Iterator<Item = u32>, out: &mut Vec<u8>) {
-        let row = |at: usize| {
-            let mut row = [0.0f32; 4];
-            let bytes = table.as_chunks::<16>().0.get(at);
-            let numbers = bytes.map_or(&[][..], |bytes| bytes.as_chunks::<4>().0);
-            for (out, bytes) in row.iter_mut().zip(numbers) {
-                *out = f32::from_le_bytes(*bytes);
-            }
-            row
-        };
-        for number in lamps.take(NEAR_LAMPS) {
-            let mut rows = [[0.0f32; 4]; NEAR_LAMP_ROWS];
-            if let Some(at) = (number as usize).checked_sub(1) {
-                let of = |n: usize| {
-                    row(at
-                        .saturating_mul(LAMP_ROWS)
-                        .saturating_add(n)
-                        .saturating_add(HEAD_ROWS))
-                };
-                let ([_, _, _, strength], [x, y, z, texel]) = (of(0), of(1));
-                let tiles = [of(2), of(3), of(4), of(5), of(6), of(7)];
-                let [first, a, b, c, ..] = tiles;
-                if strength > 0.0 {
-                    let head = [strength, texel, first[3], first[2]];
-                    rows = [head, a, b, c, [0.0; 4]];
-                } else if strength < 0.0 {
-                    let size = tiles.iter().fold(0.0f32, |size, tile| size.max(tile[2]));
-                    // One with nothing in it has no place.
-                    let corner = |tile: [f32; 4]| {
-                        if tile[2] > 0.0 {
-                            [tile[0], tile[1]]
-                        } else {
-                            [-1.0; 2]
-                        }
-                    };
-                    let two = |a: [f32; 4], b: [f32; 4]| {
-                        let ([a, b], [c, d]) = (corner(a), corner(b));
-                        [a, b, c, d]
-                    };
-                    let [_, _, _, _, e, f] = tiles;
-                    rows = [
-                        [strength, texel, first[3], size],
-                        [x, y, z, 0.0],
-                        two(first, a),
-                        two(b, c),
-                        two(e, f),
-                    ];
-                }
-            }
-            out.extend(rows.as_flattened().iter().flat_map(|n| n.to_le_bytes()));
-        }
     }
 
     /// The passes that draw the shadow maps, before all views.

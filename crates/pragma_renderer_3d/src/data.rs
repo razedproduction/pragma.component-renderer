@@ -46,12 +46,7 @@ pub const SCENE_DATA_VERSION: u32 = 6;
 pub(crate) const SCENE_STRIDE: u64 = SCENE_SIZE.next_multiple_of(256);
 /// The rows of `ShadowTable` in `shadows.slang`, and where the table of the next view begins.
 pub(crate) const SHADOW_TABLE_ROWS: usize = 529;
-pub(crate) const SHADOW_TABLE_SIZE: u64 = NEAR_AT + (NEAR_LAMPS * NEAR_LAMP_ROWS) as u64 * 16;
-/// Where those of the experiment `lamp_near` begin.
-pub(crate) const NEAR_AT: u64 = SHADOW_TABLE_ROWS as u64 * 16;
-/// For the experiment `lamp_near`: the shadows of the first lamps of a view again, by the numbers of the lamps in it.
-pub(crate) const NEAR_LAMPS: usize = 96;
-pub(crate) const NEAR_LAMP_ROWS: usize = 5;
+pub(crate) const SHADOW_TABLE_SIZE: u64 = SHADOW_TABLE_ROWS as u64 * 16;
 const SHADOW_TABLE_STRIDE: u64 = SHADOW_TABLE_SIZE.next_multiple_of(256);
 /// The scene uniform's size, with the lamps at its end.
 pub(crate) const SCENE_SIZE: u64 = LAMPS_AT + LAMPS_HERE as u64 * LAMP_BYTES as u64;

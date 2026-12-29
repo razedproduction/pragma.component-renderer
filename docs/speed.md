@@ -1,6 +1,6 @@
 # Speed: what the renderer spends its time on (M5i)
 
-A search through the whole renderer for time that is spent for nothing, 2026-12-29. Each finding had an experiment to measure it with; the times of the GTX 650 decide what is repaired, the dearest first. What the [first](#round-1-what-was-built-and-what-was-not), the [second](#round-2-what-was-built-and-what-was-not) and the [third](#round-3-what-was-built-and-what-was-not) round decided and [what is asked now](#round-4-what-is-asked-now) come before the findings as they were written.
+A search through the whole renderer for time that is spent for nothing, 2026-12-29. Each finding had an experiment to measure it with; the times of the GTX 650 decide what is repaired, the dearest first. What the [first](#round-1-what-was-built-and-what-was-not), the [second](#round-2-what-was-built-and-what-was-not), the [third](#round-3-what-was-built-and-what-was-not) and the [fourth](#round-4-what-was-built-and-what-was-not) round decided comes before the findings as they were written.
 
 The rule of the owner is speed without any loss of quality. So a remedy keeps the picture the same byte for byte, or this record says in numbers by how much it differs. What costs quality is not taken; it stands in a [list of its own](#what-would-cost-quality).
 
@@ -8,15 +8,7 @@ lavapipe draws with the CPU and says nothing about the time of a GPU. Here it on
 
 ## How to measure
 
-`tools/try.py` builds `frame_budget` and measures all experiments in one go, `relief` and `court` at 1920 by 1080 with everything of `High`: each scene as it is, with each experiment, and as it is again, so that one sees what a difference is worth. It prints the passes that changed, and how much the picture did.
-
-```powershell
-python tools/try.py                                # everything, both scenes
-python tools/try.py --times 3 lamp_rows lamp_near  # some of them, the median of three runs
-python tools/try.py lamp_near -- --size 1280x720 --quality medium --shadows all
-```
-
-`frame_budget --try NAME` is one of them. The shaders are in `crates/pragma_renderer/examples/experiments`: `NAME.patch` is the change, `NAME/` the compiled shaders of the views that these scenes have. `tools/experiments.py` compiles them again after a change of the sources. All of it goes away at the end of part 2. Without `--try` the renderer has nothing of them.
+An experiment is a change of the renderer that `frame_budget` can turn on, measured on `relief` and `court` at 1920 by 1080 with everything of `High`, between two runs without it, whose difference says what a result is worth. The tools for that are not part of the renderer: they come for a round and go after it. Those of the first four rounds are in `00e5ec0`: `tools/try.py`, `tools/experiments.py` and `frame_budget --try`.
 
 A **remedy** is what could be built. A **probe** leaves something out to say what it costs, so its picture is wrong and its time is the most that any remedy could gain there.
 
@@ -135,21 +127,19 @@ GPU passes in ms against 49.56 of `relief` and 47.17 of `court`, `d61cb60`. Copi
 
 In `relief` a pixel has 7.38 lamps that light it and looks up 2.97 shadows, in `court` 3.59 of both. The strongest first would make 2.65 at best.
 
-## Round 4: what is asked now
+## Round 4: what was built and what was not
 
-The last one for lamps. All pictures but that of the probe are to be the same up to rounding.
+GPU passes in ms against `00e5ec0`, whose `court` takes 43.93 and `lamps` 18.77. With it the shadows of lamps are closed.
 
-| Experiment | What it is | 65 dark pictures of `pass_images`, lavapipe |
-|---|---|---|
-| `lamp_rows` | a spot light by three rows, which have the scale and the place in the atlas, not by its turn | one byte by 1 |
-| `lamp_near` | that, and the rows of a shadow stand under the number of its lamp in the view; the way to the lamp is the one its light had | one byte by 1 |
-| `lamp_offset` | one root for the offset along the normal and the distance, not two | same |
-| `lamp_near_offset` | both | one byte by 1 |
-| `probe_lamp_coarse` | one compared read first, and the other four only where it is not all lit: the most that a coarse map could give, but for the time to make it | 7 differ, by up to 20 |
+| Experiment | `relief` | `court` | |
+|---|---|---|---|
+| `lamp_rows`: a spot light by three rows with its scale and its place in the atlas, not by its turn | −0.42 | −0.20 | **built**, #228 |
+| `lamp_near`: that, and the rows under the number of the lamp in the view | +2.30 | −0.85 | dropped |
+| `lamp_offset`: one root for the offset and the distance | +1.82 | −0.43 | dropped |
+| `lamp_near_offset` | +1.19 | −0.03 | dropped |
+| `probe_lamp_coarse`: one compared read first | −0.51 | −0.11 | dropped: a coarse map costs more to make |
 
-`court` and `relief` do not show whether shadows of lamps are right: in their daylight the last picture of `court` differs by 1 at most when no lamp lights anything that has its shadow. So the pictures of `quality`, `shadows`, `rooms` and `night` were compared, with the shaders of the experiments in them.
-
-`lamp_near` is for the first 96 lamps of a view and takes each shadow map as drawn from where its lamp is now. If it is built, one that waits while its lamp moves has to keep the rows of today.
+By daylight the last picture of `court` differs by 1 at most when no lamp lights anything that has its shadow. So `lamp_rows` was compared in 65 dark pictures of `pass_images` on lavapipe: one byte differs, by 1.
 
 ## Findings
 

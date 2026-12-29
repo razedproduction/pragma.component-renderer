@@ -202,7 +202,7 @@
     {
       "name": "pragma::shadows",
       "path": "pragma/shadows.slang",
-      "sha256": "878a186befe2ee2b7b85d3d99420f3dd05a4326597a73a8c59eec34d73e48114"
+      "sha256": "cc95d75558fcc050045597cf0c3752d093115c8bd1975e84c20e8ef29991219d"
     },
     {
       "name": "pragma::sky",
@@ -1528,7 +1528,7 @@
         "fragment shadow_light"
       ],
       "file": "compiled/pragma.lit-SHADOWS_1.spv",
-      "sha256": "d4642e636dfad2f3a3fbed8346e49b404d43fd9e30c4e16c51bd4e6ecee0e67a"
+      "sha256": "b64af9064ffba01d84f2f8a534d120370bbda8f071a5a32fbf606a76292ef09b"
     },
     {
       "root": "pragma::lit",
@@ -1561,7 +1561,7 @@
         "fragment shadow_light"
       ],
       "file": "compiled/pragma.lit-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "fed21abeba5df1055e506f9822cb1b8457dd29f3ea33609993cd23257988ca1c"
+      "sha256": "ce06acbb1978d83e95d58bd322c9b62f3ac3092a951219228f7922940aaacef2"
     },
     {
       "root": "pragma::lit",
@@ -1593,7 +1593,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-FADE_1-SHADOWS_1.spv",
-      "sha256": "b7a776ed542e61f6f6c91cae599af815e2d263a825519a9ae973334125b10b01"
+      "sha256": "c597dcb63fd1a38480aa3051bd0b7c5a779aa81cc53530e3810d913c0e26d0b0"
     },
     {
       "root": "pragma::lit",
@@ -1626,7 +1626,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-FADE_1-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "feac02811fcea8362ec1f7a5d388a37224cd807d2846f20a8f7a30ef58f15d9d"
+      "sha256": "41ba40eeb23df68e08e4bf4106e150cb0ca56f1046c9b428d21f4e78f95e166e"
     },
     {
       "root": "pragma::lit",
@@ -1660,7 +1660,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit-ALPHA_1-SHADOWS_1.spv",
-      "sha256": "2a9f6b414713f36cd0b57d294019229a976cc7409f58f21d5b3caa7f4c752ca0"
+      "sha256": "9ff924269cc4e81194fa2ed82889f91b64f8c4b3be3a28c9c0dd9a6413abdc3d"
     },
     {
       "root": "pragma::lit",
@@ -1695,7 +1695,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit-ALPHA_1-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "02379b2736abf290fd2908a81552e81fc58ea02984aa6fc2fbdf62bb718fa259"
+      "sha256": "c12e61c35555ca416c3e880fc9dee2ee0fbef69d1953f80b4c2400d5ac5e3032"
     },
     {
       "root": "pragma::lit_maps",
@@ -1728,7 +1728,7 @@
         "fragment normals"
       ],
       "file": "compiled/pragma.lit_maps-SHADOWS_1.spv",
-      "sha256": "9229ba237aa611f111c962ee25ecf5ad70ecd2278ae148e91171088b4ea218cc"
+      "sha256": "ae020f95ef6c059fbca9df543fcf07263f90cdada76293ce4d79b2db8cdd07ff"
     },
     {
       "root": "pragma::lit_maps",
@@ -1762,7 +1762,7 @@
         "fragment normals"
       ],
       "file": "compiled/pragma.lit_maps-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "e6b7036957691b905d1656a2a24d6386f6d46446cf575b6da4a225ffcf01348b"
+      "sha256": "2b72a36b4f8fa7cff4059af39f575e1b451ae2130e0a79d39fb6e8b2f1839e01"
     },
     {
       "root": "pragma::lit_maps",
@@ -1795,7 +1795,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1-SHADOWS_1.spv",
-      "sha256": "06c8cb3ff041236eebca066dd20390a5eb07356a4045c9f79585a71055dec761"
+      "sha256": "6598c1e89fe9a3631487966d928e7718d4ca3f2b169d25f796014b59cdc7fdfe"
     },
     {
       "root": "pragma::lit_maps",
@@ -1829,7 +1829,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "6e3e32733677017b5de5b4bdf30276c00326180a75797a6710b6ae34b616b3b5"
+      "sha256": "3371be8df4b7c9b8c9d9059ff1d62b6c695237aff00c9db32122e95b39478c46"
     },
     {
       "root": "pragma::lit_maps",
@@ -1864,7 +1864,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit_maps-ALPHA_1-SHADOWS_1.spv",
-      "sha256": "be405fffa21a1e71042dc0300117dc103ca248185a9a2679460eaa3495b69f9c"
+      "sha256": "30eefed55b3ecd8117e6ed80169a61160b9c4190892fef7b3ebe6441eb6ba0ee"
     },
     {
       "root": "pragma::lit_maps",
@@ -1900,7 +1900,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit_maps-ALPHA_1-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "d846634b820124f60a6d045df161bc656f4239621d0784f546780865db0818cc"
+      "sha256": "260d7a0fc39ebfec8a151aba914d38f70b573eb58d0f5235d171b2c23b5d0669"
     },
     {
       "root": "pragma::lit",
@@ -1933,7 +1933,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "275bb04e04d2a571529d5849550257d00da1c1cec0d1e42c8f762a582b79ab9b"
+      "sha256": "5e46ad5f9def8295a0f016a2376f3c1c7f15a0c1f1507efbbcd42ce5fa19e7b6"
     },
     {
       "root": "pragma::lit",
@@ -1967,7 +1967,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "ae92dd84d9f3e974075ae85435f03e92f84de557b68984c000290e5cb2d82521"
+      "sha256": "f58b4ebf19585f29aecf83d21a558ae37a905952558b6162bb3699126a60fbdb"
     },
     {
       "root": "pragma::lit",
@@ -2001,7 +2001,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-FADE_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "ed3c185624220f5b5a18d486fbc87b433a56ca12312166218c844249a343ef97"
+      "sha256": "ddadce157fa23b5bd1a9b2e515a24066062656d3753d6a16988f2fc1f0360dda"
     },
     {
       "root": "pragma::lit",
@@ -2036,7 +2036,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-FADE_1-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "f180663f67fc9aa1bc86f3f51773b18762d7361eae946f0a6becd1597c28d66d"
+      "sha256": "aaf8cee6b3ed9a48bbeb8031be2ad593aedd4ba7d5ccd54e11ac64b6785c877a"
     },
     {
       "root": "pragma::lit",
@@ -2072,7 +2072,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit-ALPHA_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "9d61009e6dc4af347515a347dd17d4be24de8142ac090afb27c405b9570405ee"
+      "sha256": "ae1bb174bcb3b31f2e798832441f1fb6ddf531be9a86519b1a098a933f6ddf8f"
     },
     {
       "root": "pragma::lit",
@@ -2109,7 +2109,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit-ALPHA_1-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "0ec8401b16ca232cbd308d25c8b7ac43b22c1c6cd1f33f58932ca3810baaa10d"
+      "sha256": "cd1e1a9168ea4076237ecf48f420d49e352f6952f9ff26af57b006dd99bd7131"
     },
     {
       "root": "pragma::lit_maps",
@@ -2144,7 +2144,7 @@
         "fragment normals"
       ],
       "file": "compiled/pragma.lit_maps-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "5f3f4ae7f165cb006c0339db528c5a2a7e0bb3e41eca5d7fbcb766c5b24f9325"
+      "sha256": "54d9914e79abecb5bb697367e3b8b20f9d6a6cd60332ea057698d3bb556be0a1"
     },
     {
       "root": "pragma::lit_maps",
@@ -2180,7 +2180,7 @@
         "fragment normals"
       ],
       "file": "compiled/pragma.lit_maps-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "fa1df2c64e176690ab14f4314de0041bf826f3cca3f8452784273a422baafdb8"
+      "sha256": "228c18017a963be3912ba7dd06453f818123b53a27a24b22b9073813f5547b64"
     },
     {
       "root": "pragma::lit_maps",
@@ -2215,7 +2215,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "4eae61ad5b288ff0451fa08c1579bd8787fc1115058c0b1f915f91059d66475c"
+      "sha256": "1958dc4dcd1ab1191b1516ed44ac7e85e2872930d19df0a4c08e9e746837018a"
     },
     {
       "root": "pragma::lit_maps",
@@ -2251,7 +2251,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "e890c06e1d1da531d66db48ae50b2d0c8a8f5f2765f4212e404fb160d5aa2189"
+      "sha256": "910b260d3ba9d61b1d176f3763853c6182b67f59fef60341ec19f66e662f2712"
     },
     {
       "root": "pragma::lit_maps",
@@ -2288,7 +2288,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit_maps-ALPHA_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "b113f4c20eceb132d13da327f0d0c2474bd34b44046d7a01af571d876f7eb695"
+      "sha256": "d36f573367a8bdd3390d73a3451079e8cb76c87b65f56ce5f6928f9597f5e620"
     },
     {
       "root": "pragma::lit_maps",
@@ -2326,7 +2326,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit_maps-ALPHA_1-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "6b99b80b03285a5806638013190affec9aa8741585c388ad8c986e76cc724148"
+      "sha256": "5e1bd79f3aa679310005442a6aabd2677590c0dfb1c6677fe916aa1cd809bdd0"
     },
     {
       "root": "pragma::lit",
@@ -2361,7 +2361,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "cdeb8b3e1206129fd65348e176137247c168ce52457fcd9dbf4d1d21632a556f"
+      "sha256": "c36f2f9bc89514b455a834c4b5c5281c6fe14d5b2ac108d164e18efedf5de1a1"
     },
     {
       "root": "pragma::lit",
@@ -2397,7 +2397,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-FADE_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "94e4052b63beaf7d7f7968fc7c4ee5da475d3db446a5fefce1d25faee7e1a092"
+      "sha256": "4bad750d7a80b22ef39c502cb42c020c0133ea10c017d9c71b1a96ea0dc51841"
     },
     {
       "root": "pragma::lit",
@@ -2435,7 +2435,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit-ALPHA_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "2d6422482c8fe061e162d7261a0fc20f105e74686a1663af3d2ac5a7d93a825c"
+      "sha256": "79d5ff0cff446a4c06ed5a7af2a52a7d1bbdc9c730fc876a8155d04e333caac3"
     },
     {
       "root": "pragma::lit_maps",
@@ -2472,7 +2472,7 @@
         "fragment normals"
       ],
       "file": "compiled/pragma.lit_maps-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "37e8fbd0caf5c2285859d97ca22ea2472bb0aeac635b2e07db4737c033285450"
+      "sha256": "1aabced288e77a310e78a58d469f16fb1eecf99ff1a891972b152353d1b056c8"
     },
     {
       "root": "pragma::lit_maps",
@@ -2509,7 +2509,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "733efe6b41c5412d7bcd489e9f377d3343f939d59fd5516889e4a2add3d5d742"
+      "sha256": "8d394767f2ae3d68f4213ca108fac6cc11bc6f2263e098fd70452a79597d0184"
     },
     {
       "root": "pragma::lit_maps",
@@ -2548,7 +2548,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit_maps-ALPHA_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "2c7c3346adacab637f81eebde725b441c71d96007e91c90eba9ef2d6d326d0a7"
+      "sha256": "c6977424ef8594c361c1a922179ca09fe3c888e9474f34c5ad06a6be4f0f935e"
     },
     {
       "root": "pragma::lit_maps",
@@ -2586,7 +2586,7 @@
         "fragment normals"
       ],
       "file": "compiled/pragma.lit_maps-LAYERS_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "5d515a89a186c93dc99f5831f58e8887efc4449396d54d5e0dc170510ec2567d"
+      "sha256": "b009570eea7341a9d798b91309c1412c320870408f38c227b43b295048506dfd"
     },
     {
       "root": "pragma::lit_maps",
@@ -2624,7 +2624,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1-LAYERS_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "44dea929d8089624b6ecbeeb47fb3b8fd9034c685b6d42cfdd29d3bf9453a6c1"
+      "sha256": "4e4031fa80a28a45293b51e5e7234d0a8925c2b424c59980435aeb37eda65195"
     },
     {
       "root": "pragma::lit_maps",
@@ -2664,7 +2664,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit_maps-ALPHA_1-LAYERS_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "e127619cdaea4a6682ff6a9cc3d540942b085866d4a2754e5531d41b0d99f63a"
+      "sha256": "4670d9d2a1775052adb8d69229568c4452b656e342cef82039f06671f77d3118"
     },
     {
       "root": "pragma::lit",
@@ -2699,7 +2699,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-PATTERNS_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "10f714849afcc9af805fe18bcbc0c0351062e9c6c961cf35790fbe563aa66cd6"
+      "sha256": "28aa9fa6a1f4c5360cedebdbefe95c913fa4c37e8de46c7a93d7b18c2b7ceaa0"
     },
     {
       "root": "pragma::lit",
@@ -2735,7 +2735,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-FADE_1-PATTERNS_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "a978d4c77e59a21467de7125346119caf3f0c2c241abac3acc751f4ad4e06407"
+      "sha256": "c1b61c54ae1142801e34336aaa528f00674e35bf7a7e8df6257d1a7df6a016d3"
     },
     {
       "root": "pragma::lit",
@@ -2773,7 +2773,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit-ALPHA_1-PATTERNS_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "57631bc62217f817aa84621a25f28647ae222535fe6c79b45b328a4b5ffb9b76"
+      "sha256": "6714abd24303f0a60bffeda6d0ae22104d79c54d003c3661472c106aaf17796d"
     },
     {
       "root": "pragma::lit_maps",
@@ -2810,7 +2810,7 @@
         "fragment normals"
       ],
       "file": "compiled/pragma.lit_maps-PATTERNS_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "04b1d1c257f2d4b1b9884e9b321c5b37f6dd9a0e82abb3d170be08b87317a3b6"
+      "sha256": "724ddc9aeb506ee88c12cf04756a65ec28b4819c3616906387acbfe2ffde561b"
     },
     {
       "root": "pragma::lit_maps",
@@ -2847,7 +2847,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1-PATTERNS_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "11e516263e12790e3369233f292362d199b06b7b39184e737e6c1ab4b2e24550"
+      "sha256": "156c7eb58f1995c5e7389d84f1e224156b98e8e23b2e3d449a207e259a165e11"
     },
     {
       "root": "pragma::lit_maps",
@@ -2886,7 +2886,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit_maps-ALPHA_1-PATTERNS_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "6de6d32cb91f3828214a073848bd142e833d9099d03b64b842aaab9684e74834"
+      "sha256": "f58060c1b10ee62138c181449bd19733db0d720e38641ada086ecc47779073f8"
     },
     {
       "root": "pragma::lit",
@@ -2921,7 +2921,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-PROBES_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "e78674b2cf8fcd375987e406edd74d527c8b23f961b195911e1772a3aec73858"
+      "sha256": "9d8a86e13a7f126fcc20c934888058875295d2a389206a1756abab1b9b27b678"
     },
     {
       "root": "pragma::lit",
@@ -2957,7 +2957,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-FADE_1-PROBES_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "1898d447c6e0330873456a6fe158b4f7a857fc3394ee9f6464cbcd68e593bb15"
+      "sha256": "fdcd4c6e3b8e5fd9b856cfa017bc9b788b554ff54f1fbab6b11dfe8db186d30e"
     },
     {
       "root": "pragma::lit",
@@ -2995,7 +2995,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit-ALPHA_1-PROBES_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "dacf5a0daf4ff865de76b0587526a9a70707efb9825a7fbd2f95318e07b451e8"
+      "sha256": "dca1d92cfdcd9045c6c75aedfd79a659797e796483f893bbffa7f7122363f35c"
     },
     {
       "root": "pragma::lit_maps",
@@ -3032,7 +3032,7 @@
         "fragment normals"
       ],
       "file": "compiled/pragma.lit_maps-PROBES_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "a48427dbfe617974b32e9b740c31bbb74fc7a37225aece77dd8260da8b28b0d2"
+      "sha256": "4850b16f5dc4f91a2ee834d9b662c8941606e456a21a1184c1a33bebfc3ec488"
     },
     {
       "root": "pragma::lit_maps",
@@ -3069,7 +3069,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1-PROBES_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "560ab9fcbd8351153a152bda92e7bce5be71b9bcdf441aece3bcb75c2e910ac7"
+      "sha256": "d9b8b32371139298ef3b006e9ec7a043503e2c37c1c8f49a632a602bef7e17be"
     },
     {
       "root": "pragma::lit_maps",
@@ -3108,7 +3108,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit_maps-ALPHA_1-PROBES_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "6d34800feb3b23a67175271ccbc28e86498dddaad9e75a3cc97bd25be7262ed1"
+      "sha256": "b0ab19e58fdaf67b95586f8702d637168c673cc11b2ca43efda5228ca8bf78a0"
     },
     {
       "root": "pragma::lit",
@@ -3144,7 +3144,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-PROBES_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "03a61a6ca25c7ccef580dbd649e436858337db9322da40fc34ba5dc7ef2bc634"
+      "sha256": "9a100030234739e0759cee90b005be1124cb687619b6d5480c5e08c2a4bd4322"
     },
     {
       "root": "pragma::lit",
@@ -3181,7 +3181,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit-FADE_1-PROBES_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "8f256936b7c222aa9d6d63be4d76e8841b6d247ade91af4e31243f4e61da17e2"
+      "sha256": "b1d7d3e0154819d138b5827c7de0cf9dcdabb5374a3dd94b25c0833fb7847ab8"
     },
     {
       "root": "pragma::lit",
@@ -3220,7 +3220,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit-ALPHA_1-PROBES_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "d75b6d47b83ee3067dcfe59903b288db74fb22dd7a535748553f2801691578c8"
+      "sha256": "9c08e08af8f049d1bcfab12da81599be55bffc4f22af84f188f8bbd46780d666"
     },
     {
       "root": "pragma::lit_maps",
@@ -3258,7 +3258,7 @@
         "fragment normals"
       ],
       "file": "compiled/pragma.lit_maps-PROBES_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "e2251edfa73bfc78e6f72531a886a36b781b8f5ddcd5cb3e29c0b639e03bd142"
+      "sha256": "8568277542c35cfe4d29a6bfb91c9c280dd5d5434e38f935ec0e924a84d13226"
     },
     {
       "root": "pragma::lit_maps",
@@ -3296,7 +3296,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1-PROBES_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "add31bd461e98509a9f9c768d44e2509ab128f9ca197d82b060f71c0ca45f5f9"
+      "sha256": "e7723c8abc954dda4cf29c7fa4b9a1b3d7d5f8ab64ead2935abceee1a55bc4dd"
     },
     {
       "root": "pragma::lit_maps",
@@ -3336,7 +3336,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit_maps-ALPHA_1-PROBES_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "d96dc13b1e1242dc208aaab2916cfbe93db1064f0b1f4c66faf05020ee0d12e2"
+      "sha256": "d01778c516bbdb4b96cc7e8b67b29c41d4518d1a7b28a5f268a68ccce85aa516"
     },
     {
       "root": "pragma::lit_maps",
@@ -3375,7 +3375,7 @@
         "fragment normals"
       ],
       "file": "compiled/pragma.lit_maps-LAYERS_1-PROBES_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "161534abf93dad82f6430ecbb98b27ab55a360fdb6857598572df83e2394b966"
+      "sha256": "a6533def2a5c1e0779c79edf1a7e85ca48c8e69eb88db740bd845c4fd2babf3d"
     },
     {
       "root": "pragma::lit_maps",
@@ -3414,7 +3414,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.lit_maps-FADE_1-LAYERS_1-PROBES_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "92602527e673b12c7938d6ff76eb5b7736038943c209edfacda82c31ffb77b65"
+      "sha256": "c8cfcfea7ca854c6f9709a5865ac34519cf646cc15ede2c4ab11a7273496479b"
     },
     {
       "root": "pragma::lit_maps",
@@ -3455,7 +3455,7 @@
         "fragment fs_blend_ids"
       ],
       "file": "compiled/pragma.lit_maps-ALPHA_1-LAYERS_1-PROBES_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "3ce4e285d5d64f68eaad655a38fb5921664354d13a4b5c5dbfcfab78724a14c2"
+      "sha256": "62ac28adf87dad9b64423ef1315ea8e00fe6554182b4ac9c2cda2a6273ecc86f"
     },
     {
       "root": "pragma::depth",
@@ -3739,7 +3739,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-SHADOWS_1.spv",
-      "sha256": "48a7868038845d4cd74010115e4becc151fc0f13e0d8ee06badc095346d7a96d"
+      "sha256": "6d2746c82073d7e340eeac929385da45fdd8e94e6c848f23821e9b46a697bd76"
     },
     {
       "root": "pragma::impostor",
@@ -3765,7 +3765,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-SHADOWS_1-TIER_LOW_1.spv",
-      "sha256": "9be564a0770f40bf0a92ab5dc48c15b30b81c19c5eb1961318714f3735ef7728"
+      "sha256": "a973aeae6b0b2565cb345a50d4bfdcfc9f69ae06a944ca00794fe3413acd84cc"
     },
     {
       "root": "pragma::impostor",
@@ -3792,7 +3792,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "54d78767ac01c429a39abb87428d0e57d85976a7d74c97453b178e40662c01eb"
+      "sha256": "5a18c9ba05a97d2f689930a65e9dd3d0bbe6897ab45264967b2249d1bf0f7531"
     },
     {
       "root": "pragma::impostor",
@@ -3820,7 +3820,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-SHADOWS_1-SURROUNDINGS_1-TIER_LOW_1.spv",
-      "sha256": "9512333ee2e29df3d512d7d52d50d9af787a03bc6995b432d500d3d2a6964603"
+      "sha256": "e83afb2ffd5d525b6b510871921ad1ee0e36dc8b74348eea15c3ae14667ad551"
     },
     {
       "root": "pragma::impostor",
@@ -3849,7 +3849,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-PATTERNS_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "6741c86d1a67dca29b2690897d2c1e49d689e4442ac4e507d5d7becc009d275c"
+      "sha256": "57e88b5b8e6773e45d76640c068ce0125c42eb7223e69c051e5e539ff9da734b"
     },
     {
       "root": "pragma::impostor",
@@ -3878,7 +3878,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-PROBES_1-SHADOWS_1-SURROUNDINGS_1.spv",
-      "sha256": "81bfb321b06d7fbd176daa285ae335f2c66d1cec95811dfcbf47c527debdc62b"
+      "sha256": "074270e17701966f87185c96aac62744a1e196c38a1228ed018e1852fa14a9da"
     },
     {
       "root": "pragma::impostor",
@@ -3907,7 +3907,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "84b69a0eab4bb30b6cf7953222d553e3bbee84cee630a8702ca7b0a175e2a0f7"
+      "sha256": "64d1cc11f8976110bc950a7e412156f4da8ddaa8eb7723e0067edb4ec8e10194"
     },
     {
       "root": "pragma::impostor",
@@ -3937,7 +3937,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/pragma.impostor-PROBES_1-SHADOWS_1-SURROUNDINGS_1-TIER_HIGH_1.spv",
-      "sha256": "b9279e043e5e992f61d61dc257eb2e6af51de5661d3fee85fa2c91bca4a2c4b8"
+      "sha256": "652eba591b20597fe0da023369b1c348f2b887d9d98f620be901acdedf600178"
     },
     {
       "root": "pragma::motion",

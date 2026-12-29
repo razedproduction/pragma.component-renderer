@@ -277,7 +277,7 @@ impl Fit {
         }
     }
 
-    /// Rows 3 to 5 of a spot light for the experiments `lamp_rows` and `lamp_near`: a point relative to the lamp
+    /// Rows 3 to 5 of a spot light for `lamp_shadow`: a point relative to the lamp
     /// is right and down of the middle of its tile by the products with the first two, over that with the last
     /// one, which is how far ahead it is as a multiple of the near plane. The last numbers are that middle and
     /// half of the size of the tile, whose corner and size `rect` has.

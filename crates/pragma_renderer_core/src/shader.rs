@@ -506,7 +506,6 @@ impl ShaderLibrary {
                 defs.push((name.to_owned(), value));
             }
             defs.sort_by(|a, b| a.0.cmp(&b.0));
-            let tried = crate::experiments::module(variant.root, &defs);
             compiled.push(Compiled {
                 root: variant.root.to_owned(),
                 defs,
@@ -515,11 +514,9 @@ impl ShaderLibrary {
                     .iter()
                     .map(|&(name, hash)| (name.to_owned(), hash))
                     .collect(),
-                spirv: tried.or_else(|| words(variant.spirv)).ok_or_else(|| {
-                    ShaderError::Rejected {
-                        root: variant.root.to_owned(),
-                        message: "not a SPIR-V module".to_owned(),
-                    }
+                spirv: words(variant.spirv).ok_or_else(|| ShaderError::Rejected {
+                    root: variant.root.to_owned(),
+                    message: "not a SPIR-V module".to_owned(),
                 })?,
             });
         }
