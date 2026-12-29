@@ -28,6 +28,17 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 The renderer's part is the [editor slice](#editor-slice) R1–R3 and E4, pulled ahead of the milestone
 order: the designed public API with simpler internals, and none of the breadth of M3–M6.
 
+## Rules for each milestone
+
+Decided by the owner on 2026-12-29. They hold for what is left of M5 and for each milestone after it, beside its own criteria.
+
+1. **A budget in milliseconds for each effect.** The design of an effect names what it may cost on the GPU: at which size, quality and scene, and on which card. It is accepted with a measurement on real hardware beside that number;
+   a software renderer such as lavapipe does not count. An effect over its budget is made faster first. If that fails, the owner decides on a new budget, and the review record says why.
+2. **Changes are tested, not only pictures at rest.** Each milestone goes through hundreds of changes of quality, window size and scene while the program runs, in both directions and with the effects on,
+   under the validation layer with synchronization validation. No message, no lost device, and after each change the picture is that of a program which started with those settings, once what builds up over frames has settled.
+3. **More than one card.** The GTX 650 is the floor and the only card measured so far. What is fast there can be slow on a newer one, and the other way round. Before M6 starts there is at least one measurement on a newer card.
+   Nobody else's computer is asked for it before the changes of rule 2 pass.
+
 ---
 
 ## M0 — Foundation and design ✅
@@ -3932,6 +3943,8 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
   use a separate storage binding. The current limit rejects them at import.
 
 ## M6 — Effects (0.6.0)
+
+Starts when M5 meets the [rules for each milestone](#rules-for-each-milestone), with a measurement on a card newer than the GTX 650.
 
 Done in four parts (proposal of 2026-12-26; the owner asked to give the optional subjects a milestone):
 
