@@ -5419,6 +5419,19 @@ Where the march spent its time, by changes to the shaders (`walls8shade` / `wall
 | `walls32shade` over `walls32` | 4 ms | 14.90 | 13.49 | **1.41** |
 | `walls8shadepan` over `walls8pan`, only the masks are made in each frame | about 3 ms | 10.41 | 8.20 | **2.21** |
 
+**The last state on the GTX 650,** measured by the coordinator on 2026-12-29 at 1920 by 1080, GPU medians in ms:
+
+| | M5f | `1795394` | `c1e16b4` |
+|---|---|---|---|
+| `lamps4` | 6.72 | 7.03 | 6.67 |
+| `lamps400` | 13.43 | 14.49 | 13.55 |
+| `tilelamps4` | 10.56 | 8.21 | 8.46 |
+| `tilelamps400` | 20.92 | 15.06 | 14.76 |
+| `sprites10k` | 1.86 | 1.86 | 1.86 |
+| `walls8` | not there | 8.19 | 8.62 |
+
+What `1795394` had cost sprites under lamps without shadows is gone (#214). 759 files of pictures of `c1e16b4` equal those of `1795394`, and no pick is lost. 739 and 24 tests passed there, 0 failed, 7 ignored. **The repair of the memory (#213) is not yet checked on the GPU.**
+
 `--shade-field`, `--shade-rays` and `--shade-mask` of `frame_budget` change what the shadows are made of, so one run decides between them. If the walk is too dear, a picture of 512 texels takes a quarter of the pass that was the dearest on lavapipe, the drawing of what stops light at twice the size.
 
 **Gaps.** Edges of hard shadows are as wide as two texels of the mask, so 4 pixels at `mask_pixels` 2; `Ultra` has 1. Of two things behind each other that hide different parts of a large lamp the farther one counts for less. The mask follows the view: a camera that moves costs the masks of all lamps in each frame.
@@ -5585,7 +5598,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ### The end of M5 — 2026-12-28
 
-M5 has no list of exit criteria of its own. What it promised are the boxes of its parts, the goals for the time that were set in M5d2 to M5g, and the acceptance of each part by the coordinator on the GTX 650. **M5a to M5f are accepted there, and M5g with the times of its shadows in 2D; its pictures and tests of the second round are still being checked there.**
+M5 has no list of exit criteria of its own. What it promised are the boxes of its parts, the goals for the time that were set in M5d2 to M5g, and the acceptance of each part by the coordinator on the GTX 650. **M5a to M5g are accepted there; only the repair of the memory in M5g (#213) is not yet checked on the GPU.**
 
 **The boxes.** "Tests" run on lavapipe and Null in CI; all pictures were compared on the GTX 650 as well.
 
