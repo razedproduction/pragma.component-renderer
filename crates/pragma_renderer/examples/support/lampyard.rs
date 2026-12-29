@@ -1,5 +1,5 @@
-//! Where the shadow of a near lamp shows (docs/speed.md): a smooth and a rough teapot, Suzanne and a smooth ball among
-//! posts, sticks and stones, by one lamp near them.
+//! Where the shadows of the sun and of a near lamp show (docs/speed.md): a smooth and a rough teapot, Suzanne and a smooth ball among
+//! posts, sticks and stones, by one lamp near them or by the sun.
 
 use pragma_renderer::core::{
     FrameInput, LargeTransform, LinearRgba, MaterialDesc, MeshData, RenderTarget,
@@ -12,8 +12,9 @@ use pragma_renderer::pragma_math::{DVec3, Quat, Vec3};
 use crate::budget::Budget;
 use crate::{Res, Setup, models};
 
-pub fn measure(setup: &Setup) -> Res<()> {
-    let (mut budget, mut renderer) = setup.start("lampyard")?;
+/// `sunyard` has the sun in place of the lamp.
+pub fn measure(setup: &Setup, name: &'static str, sunny: bool) -> Res<()> {
+    let (mut budget, mut renderer) = setup.start(name)?;
     let surface = renderer.add_offscreen_surface(&setup.surface())?;
     let mut commands = renderer.commands();
     let mut material = |color: [f32; 3], metallic, roughness| {
@@ -64,27 +65,31 @@ pub fn measure(setup: &Setup) -> Res<()> {
             put(stone, clay, [at[0], 0.05, at[2]], 0.0, 1.0);
         }
     }
-    let gray = |nits| LinearRgba::rgb(nits, nits, nits);
-    commands.set_environment(Environment {
-        sky: Sky {
-            zenith: gray(0.6),
-            horizon: gray(0.9),
-            ground: gray(0.2),
-        },
-        ..Environment::default()
-    });
-    let _ = commands.spawn_light(Light::Point(PointLight {
-        position: DVec3::new(0.4, 2.4, 2.2),
-        color: LinearRgba::rgb(1.0, 0.85, 0.65),
-        lumens: 3_000.0,
-        shadows: setup.lamp_shadows(),
-        ..PointLight::default()
-    }));
+    if sunny {
+        let _ = commands.spawn_light(Light::Directional(setup.sun()));
+    } else {
+        let gray = |nits| LinearRgba::rgb(nits, nits, nits);
+        commands.set_environment(Environment {
+            sky: Sky {
+                zenith: gray(0.6),
+                horizon: gray(0.9),
+                ground: gray(0.2),
+            },
+            ..Environment::default()
+        });
+        let _ = commands.spawn_light(Light::Point(PointLight {
+            position: DVec3::new(0.4, 2.4, 2.2),
+            color: LinearRgba::rgb(1.0, 0.85, 0.65),
+            lumens: 3_000.0,
+            shadows: setup.lamp_shadows(),
+            ..PointLight::default()
+        }));
+    }
     let _ = commands.spawn_camera(Camera {
         position: DVec3::new(0.0, 1.7, 5.2),
         rotation: Quat::from_rotation_x(-0.24),
         background: Background::Sky,
-        exposure: setup.exposure(5.0),
+        exposure: setup.exposure(if sunny { 14.0 } else { 5.0 }),
         ..setup.camera(RenderTarget::Surface(surface))
     });
     renderer.apply(commands)?;
@@ -96,5 +101,5 @@ pub fn measure(setup: &Setup) -> Res<()> {
     }
     renderer.wait_idle()?;
     budget.print();
-    setup.save("lampyard", &mut renderer, surface)
+    setup.save(name, &mut renderer, surface)
 }

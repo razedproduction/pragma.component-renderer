@@ -908,6 +908,7 @@ fn run() -> Res<()> {
             "parade",
             "relief",
             "lampyard",
+            "sunyard",
             "moonlight",
             "rooms",
             "groups",
@@ -976,8 +977,10 @@ fn run() -> Res<()> {
     if wanted("relief") {
         relief::measure(&setup)?;
     }
-    if scene.as_deref() == Some("lampyard") {
-        lampyard::measure(&setup)?;
+    for (name, sunny) in [("lampyard", false), ("sunyard", true)] {
+        if scene.as_deref() == Some(name) {
+            lampyard::measure(&setup, name, sunny)?;
+        }
     }
     if scene.as_deref() == Some("moonlight") {
         moonlight::measure(&setup)?;
