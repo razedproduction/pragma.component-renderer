@@ -29,9 +29,9 @@ use pragma_renderer::core::{
 };
 use pragma_renderer::d3::{
     AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Background, Camera,
-    DirectionalLight, Environment, Exposure, Light, MaterialShading, MaterialType, MeshInstance,
-    PbrSettings, PbrTier, Projection, QualityStates, Scene3d, Scene3dCommands, Sky, Surroundings,
-    SurroundingsImage, SurroundingsSettings,
+    DepthPrepass, DirectionalLight, Environment, Exposure, Light, MaterialShading, MaterialType,
+    MeshInstance, PbrSettings, PbrTier, Projection, QualityStates, Scene3d, Scene3dCommands, Sky,
+    Surroundings, SurroundingsImage, SurroundingsSettings,
 };
 use pragma_renderer::pragma_math::{DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -651,6 +651,54 @@ fn light_from_the_ground() {
             let expected = over(&|d| plane(back * d));
             let middle = image[(SIZE * SIZE / 2 + SIZE / 2) as usize];
             assert!(near(middle, expected, 0.02), "{middle:?} for {expected:?}");
+        }
+    }
+}
+
+/// Views whose pixels cost much draw their depth first: those with shadows or surroundings, and no others.
+#[test]
+fn shadows_and_surroundings_turn_the_depth_prepass_on() {
+    for adapter in adapters() {
+        for (shadows, surroundings, first) in [
+            (false, Surroundings::None, false),
+            (true, Surroundings::None, true),
+            (false, Surroundings::Sky, true),
+        ] {
+            let mut stage = Stage::new(&adapter, 1);
+            stage.environment(Environment {
+                surroundings,
+                ..Environment::default()
+            });
+            let _ = stage.ball(MaterialDesc::default(), DVec3::new(0.0, 0.0, 3.0));
+            stage.apply(|c| {
+                c.spawn_light(Light::Directional(DirectionalLight {
+                    shadows,
+                    ..DirectionalLight::default()
+                }))
+            });
+            // The maps of the surroundings and of the shadows take passes of their own while they are made: until
+            // a frame has as many passes as the same one before.
+            let [auto, off, on] = loop {
+                let [off, auto, on, again] = [
+                    DepthPrepass::Off,
+                    DepthPrepass::Auto,
+                    DepthPrepass::On,
+                    DepthPrepass::Off,
+                ]
+                .map(|prepass| {
+                    stage.set(|settings| settings.set(prepass));
+                    stage.frame().counters.passes
+                });
+                if off == again {
+                    break [auto, off, on];
+                }
+            };
+            assert_eq!(on, off + 1);
+            assert_eq!(
+                auto,
+                if first { on } else { off },
+                "{shadows} {surroundings:?}"
+            );
         }
     }
 }

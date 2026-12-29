@@ -83,8 +83,9 @@ use crate::visibility::{CullSettings, Item, Owner, Query, Shared, VisibleObjects
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum DepthPrepass {
-    /// In the views that point or spot lights reach, whose pixels cost the most. The first of them
-    /// that comes into view turns it on.
+    /// In the views whose pixels cost the most: those that point or spot lights reach, those with
+    /// shadows, and all in the light of [`Surroundings`](crate::Surroundings). The first lamp that
+    /// comes into view turns it on.
     #[default]
     Auto,
     /// Objects are lit as they are drawn, roughly from front to back.
@@ -1129,6 +1130,7 @@ impl Scene3d {
             ));
         }
         let prepass = cx.settings().get().copied().unwrap_or_default();
+        let surrounded = self.surrounding.is_some();
         let mut shown = cx.table().take::<SceneLights>();
         let mut bytes = std::mem::take(&mut self.scene_bytes);
         bytes.clear();
@@ -1162,7 +1164,7 @@ impl Scene3d {
                 });
             }
             view.prepass = match prepass {
-                DepthPrepass::Auto => draws.lights != 0,
+                DepthPrepass::Auto => draws.lights != 0 || view.shadows.is_some() || surrounded,
                 DepthPrepass::Off => false,
                 DepthPrepass::On => true,
             };
