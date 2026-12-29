@@ -17,24 +17,29 @@ mod gpu;
 #[path = "../examples/support/models/mod.rs"]
 mod models;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use pragma_renderer::core::{
     AlphaMode, AntiAliasing, AutoExposure, BuildStage, Criticality, FrameInput, FrameRecorder,
-    FrameReport, HdrImage, InitContext, LargeTransform, LinearRgba, MaterialDesc, MeshData,
-    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderResolution,
-    RenderSettings, RenderTarget, RenderWarning, Renderer, RendererDescriptor, ReplayEvent,
-    SceneColor, SceneCommands, SceneMotion, SpatialFrame, SurfaceDesc, SurfaceId, Tonemapping,
-    ViewDesc, ViewIndex,
+    FrameReport, HdrImage, ImportedTexture, InitContext, LargeTransform, LastExposure, LinearRgba,
+    MaterialDesc, MeshData, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder,
+    RenderResolution, RenderSettings, RenderTarget, RenderWarning, Renderer, RendererDescriptor,
+    ReplayEvent, SCENE_COLOR_FORMAT, SceneColor, SceneCommands, SceneMotion, SpatialFrame,
+    SurfaceDesc, SurfaceId, TextureDesc, Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d3::{
     Camera, CameraId, DirectionalLight, Environment, Exposure, Light, MeshInstance, MeshInstanceId,
     PbrTier, PointLight, Projection, QualityStates, Scene3d, Scene3dCommands, Sky,
 };
-use pragma_renderer::post::{BloomSettings, Develop, Smooth, Upscale};
+use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale};
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{
-    self as rhi, Adapter, Instance, InstanceDescriptor, Limits, NullConfig,
+    self as rhi, Adapter, Extent3d, Instance, InstanceDescriptor, Limits, NullConfig,
+    TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor, TextureFormat, TextureUsages,
+    TextureViewDescriptor,
 };
 
 const SIZE: (u32, u32) = (160, 120);
@@ -100,14 +105,26 @@ impl Stage {
         size: (u32, u32),
         last: Option<Box<dyn RenderFeature>>,
     ) -> Self {
+        let mut features: Vec<Box<dyn RenderFeature>> =
+            vec![Box::new(Upscale::new()), Box::new(Smooth::new())];
+        features.extend(last);
+        Self::with(adapter, workers, mode, resolution, size, features)
+    }
+
+    /// With the 3D scene, and `after` it.
+    fn with(
+        adapter: &Adapter,
+        workers: usize,
+        mode: AntiAliasing,
+        resolution: RenderResolution,
+        size: (u32, u32),
+        after: Vec<Box<dyn RenderFeature>>,
+    ) -> Self {
         let pool = ThreadPool::new(PoolConfig::default().with_workers(workers)).unwrap();
         let executor = Executor::new(&pool, AsyncConfig::default()).unwrap();
-        let mut features: Vec<Box<dyn RenderFeature>> = vec![
-            Box::new(Scene3d::new().with_executor(&executor)),
-            Box::new(Upscale::new()),
-            Box::new(Smooth::new()),
-        ];
-        features.extend(last);
+        let mut features: Vec<Box<dyn RenderFeature>> =
+            vec![Box::new(Scene3d::new().with_executor(&executor))];
+        features.extend(after);
         let mut renderer =
             Renderer::new(adapter, &RendererDescriptor::default(), features).unwrap();
         let mut settings = RenderSettings::default();
@@ -1095,5 +1112,242 @@ fn a_device_that_cannot_gather() {
         let states = stage.renderer.frame_data::<QualityStates>().unwrap();
         let (_, state) = states.cameras().next().unwrap();
         assert_eq!(state.mode.anti_aliasing, drawn);
+    }
+}
+
+/// A texture with `bytes` in it.
+fn uploaded(
+    cx: &mut InitContext<'_>,
+    (width, height): (u32, u32),
+    format: TextureFormat,
+    bytes: &[u8],
+) -> Result<ImportedTexture, RenderError> {
+    let usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+    let size = Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let device = cx.device();
+    let texture = device.create_texture(&TextureDescriptor {
+        size,
+        format,
+        usage,
+        ..TextureDescriptor::default()
+    })?;
+    let layout = TexelCopyBufferLayout {
+        bytes_per_row: Some(width * format.block_size()),
+        ..TexelCopyBufferLayout::default()
+    };
+    device.upload_texture(TexelCopyTextureInfo::new(texture), bytes, layout, size)?;
+    Ok(ImportedTexture {
+        view: device.create_texture_view(texture, &TextureViewDescriptor::default())?,
+        desc: TextureDesc::new(width, height, format),
+        usage,
+    })
+}
+
+/// The frame of [`Broken`] and [`BrokenExposure`].
+const BROKEN_AT: u64 = 40;
+
+/// In one frame the scene is a gray picture with a block of 16 by 16 pixels of something else in it, as a broken shader,
+/// a driver or memory that nobody wrote may leave it there.
+struct Broken {
+    frame: Arc<AtomicU64>,
+    block: [u16; 4],
+    image: Option<ImportedTexture>,
+}
+
+const GRAY: [u16; 4] = [0x3400, 0x3400, 0x3400, 0x3c00];
+
+impl RenderFeature for Broken {
+    fn name(&self) -> &'static str {
+        "broken"
+    }
+
+    fn criticality(&self) -> Criticality {
+        Criticality::Essential
+    }
+
+    fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        let (width, height) = SIZE;
+        let mut bytes = Vec::new();
+        for (y, x) in (0..height).flat_map(|y| (0..width).map(move |x| (y, x))) {
+            let inside = (48..64).contains(&x) && (32..48).contains(&y);
+            for half in if inside { self.block } else { GRAY } {
+                bytes.extend(half.to_le_bytes());
+            }
+        }
+        self.image = Some(uploaded(cx, SIZE, SCENE_COLOR_FORMAT, &bytes)?);
+        Ok(())
+    }
+
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.frame.store(cx.input().frame(), Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn build_stage(
+        &self,
+        stage: BuildStage,
+        graph: &mut RenderGraphBuilder,
+        _: &ViewDesc,
+    ) -> Result<(), RenderError> {
+        if stage == BuildStage::Upscale
+            && self.frame.load(Ordering::Relaxed) == BROKEN_AT
+            && let Some(image) = self.image
+        {
+            let image = graph.import_texture("broken", image);
+            graph.set_slot::<SceneColor>(image);
+        }
+        Ok(())
+    }
+
+    fn build(&self, _: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+        Ok(())
+    }
+}
+
+/// In one frame, what is kept of the exposure of the one before is `kept`: the slow and the quick layer.
+struct BrokenExposure {
+    frame: Arc<AtomicU64>,
+    kept: [f32; 2],
+    image: Option<ImportedTexture>,
+}
+
+impl RenderFeature for BrokenExposure {
+    fn name(&self) -> &'static str {
+        "broken exposure"
+    }
+
+    fn criticality(&self) -> Criticality {
+        Criticality::Essential
+    }
+
+    fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        // `expose` in `develop.slang`: no cut so far, and there was a meter.
+        let [slow, quick] = self.kept;
+        let factor = (-quick).exp2();
+        let texels = [
+            [factor, 0.0, 0.0, 0.0],
+            [0.0; 4],
+            [slow, quick, 0.0, 1.0],
+            [0.0; 4],
+        ];
+        let bytes: Vec<u8> = texels
+            .iter()
+            .flatten()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
+        let format = TextureFormat::Rgba32Float;
+        self.image = Some(uploaded(cx, (4, 1), format, &bytes)?);
+        Ok(())
+    }
+
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.frame.store(cx.input().frame(), Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn build_stage(
+        &self,
+        stage: BuildStage,
+        graph: &mut RenderGraphBuilder,
+        _: &ViewDesc,
+    ) -> Result<(), RenderError> {
+        if stage == BuildStage::Upscale
+            && self.frame.load(Ordering::Relaxed) == BROKEN_AT
+            && let Some(image) = self.image
+        {
+            let image = graph.import_texture("broken exposure", image);
+            graph.set_slot::<LastExposure>(image);
+        }
+        Ok(())
+    }
+
+    fn build(&self, _: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+        Ok(())
+    }
+}
+
+/// The picture some seconds after a frame in which something was `broken`, with the eye and gathered frames.
+fn seconds_after(adapter: &Adapter, broken: Box<dyn RenderFeature>) -> Vec<u8> {
+    let after: Vec<Box<dyn RenderFeature>> = vec![
+        broken,
+        Box::new(Upscale::new()),
+        Box::new(Develop::new()),
+        Box::new(Smooth::new()),
+    ];
+    let mode = AntiAliasing::Temporal;
+    let mut stage = Stage::with(adapter, 1, mode, RenderResolution::Native, SIZE, after);
+    let mut settings = RenderSettings::default();
+    settings.set(mode);
+    settings.change::<BloomSettings>(|bloom| bloom.enabled = true);
+    settings.change::<LocalExposureSettings>(|local| local.enabled = true);
+    stage.renderer.apply_settings(settings).unwrap();
+    let _ = models(&mut stage);
+    stage.look(|camera| {
+        camera.exposure = Exposure::Auto(AutoExposure::default());
+        camera.tonemapping = Tonemapping::AgX;
+    });
+    for _ in 0..80 {
+        let _ = stage.frame();
+        // Longer than the others, so that the eye gets used to it.
+        stage.input = stage.input.next(0.5);
+    }
+    stage.picture()
+}
+
+/// What is no number, or no end, in the scene of one frame is gone a moment later, whatever follows the light.
+#[test]
+fn nothing_broken_stays() {
+    const NONE: u16 = 0x7e00;
+    const INFINITE: u16 = 0x7c00;
+    const MOST: u16 = 0x7bff;
+    const ONE: u16 = 0x3c00;
+    let blocks = [
+        [NONE; 4],
+        [0x3400, 0x3400, 0x3400, NONE],
+        [INFINITE; 4],
+        [0xfc00, 0xfc00, 0xfc00, ONE],
+        [MOST, MOST, MOST, ONE],
+    ];
+    let kept = [
+        [f32::NAN; 2],
+        [f32::INFINITY; 2],
+        [f32::NEG_INFINITY; 2],
+        [1.0e30, 5.0],
+        [5.0, f32::NAN],
+    ];
+    for adapter in gpu::gpu_adapters() {
+        let scene = |block| {
+            Box::new(Broken {
+                frame: Arc::default(),
+                block,
+                image: None,
+            })
+        };
+        let exposure = |kept| {
+            Box::new(BrokenExposure {
+                frame: Arc::default(),
+                kept,
+                image: None,
+            })
+        };
+        let near = |wanted: &[u8], picture: Vec<u8>, what: String| {
+            let away = wanted.iter().zip(&picture).map(|(a, b)| a.abs_diff(*b));
+            let most = away.max().unwrap();
+            assert!(most <= 2, "{what}: {most}");
+        };
+        let wanted = seconds_after(&adapter, scene(GRAY));
+        for block in blocks {
+            let picture = seconds_after(&adapter, scene(block));
+            near(&wanted, picture, format!("{block:x?}"));
+        }
+        let wanted = seconds_after(&adapter, exposure([5.0; 2]));
+        for kept in kept {
+            let picture = seconds_after(&adapter, exposure(kept));
+            near(&wanted, picture, format!("{kept:?}"));
+        }
     }
 }

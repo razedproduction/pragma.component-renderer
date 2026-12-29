@@ -77,6 +77,16 @@ impl Stage {
         settings: RenderSettings,
         setup: impl FnOnce(&mut SceneCommands, RenderTarget) -> Res<()>,
     ) -> Self {
+        Self::sized(adapter, workers, settings, (SIZE, SIZE), setup)
+    }
+
+    fn sized(
+        adapter: &Adapter,
+        workers: usize,
+        settings: RenderSettings,
+        (width, height): (u32, u32),
+        setup: impl FnOnce(&mut SceneCommands, RenderTarget) -> Res<()>,
+    ) -> Self {
         let pool = ThreadPool::new(PoolConfig::default().with_workers(workers)).unwrap();
         let executor = Executor::new(&pool, AsyncConfig::default()).unwrap();
         let features: Vec<Box<dyn RenderFeature>> = vec![
@@ -93,8 +103,8 @@ impl Stage {
         renderer.apply_settings(settings).unwrap();
         let surface = renderer
             .add_offscreen_surface(&SurfaceDesc {
-                width: SIZE,
-                height: SIZE,
+                width,
+                height,
                 ..SurfaceDesc::default()
             })
             .unwrap();
@@ -476,5 +486,71 @@ fn exposure_does_not_wait_for_settings() {
         stage.renderer.apply(commands).unwrap();
         // It says so in a warning when nothing measures the light.
         stage.rest();
+    }
+}
+
+/// From `High` to `Ultra` while frames are on their way, with things that change their shape and the eye: the shadow
+/// map, the sky's light and its probes are made anew, and no picture on the way shows anything else than the scene.
+#[test]
+fn no_picture_breaks_when_the_maps_grow() {
+    const WIDE: (u32, u32) = (240, 136);
+    let run = |adapter: &Adapter, to: QualityLevel| {
+        let mut faces = None;
+        let level = QualityLevel::High;
+        let with_eye = |renderer: &Renderer, level| {
+            let mut settings = renderer.quality_settings(level);
+            settings.change::<BloomSettings>(|bloom| bloom.enabled = true);
+            settings.change::<LocalExposureSettings>(|local| local.enabled = true);
+            settings
+        };
+        let mut stage = Stage::sized(adapter, 2, RenderSettings::default(), WIDE, |c, target| {
+            faces::light(c);
+            faces = Some(faces::Faces::new(c, 60)?);
+            let _ = c.spawn_camera(Camera {
+                exposure: Exposure::Auto(AutoExposure::default()),
+                ..faces::camera(target)
+            });
+            Ok(())
+        });
+        let faces = faces.unwrap();
+        let settings = with_eye(&stage.renderer, level);
+        stage.renderer.apply_settings(settings).unwrap();
+        stage.rest();
+        let frame = |stage: &mut Stage, at: u32| {
+            let mut commands = stage.renderer.commands();
+            faces.pose(&mut commands, at as f32 / 60.0).unwrap();
+            stage.renderer.apply(commands).unwrap();
+            stage.frame()
+        };
+        for at in 0..20 {
+            frame(&mut stage, at);
+        }
+        let settings = with_eye(&stage.renderer, to);
+        stage.renderer.apply_settings(settings).unwrap();
+        let mut waited = 0;
+        while frame(&mut stage, 20).settings == SettingsState::Waiting {
+            waited += 1;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        println!("{}: {waited} frames", to.name());
+        // Some of them without a wait for the GPU between them.
+        let mut pictures = vec![stage.picture()];
+        for at in 21..50 {
+            frame(&mut stage, at);
+            if at % 4 == 0 || at < 26 {
+                pictures.push(stage.picture());
+            }
+        }
+        pictures
+    };
+    for adapter in gpu::gpu_adapters() {
+        let wanted = run(&adapter, QualityLevel::High);
+        let pictures = run(&adapter, QualityLevel::Ultra);
+        for (at, (a, b)) in wanted.iter().zip(&pictures).enumerate() {
+            let away = a.iter().zip(b).map(|(a, b)| f64::from(a.abs_diff(*b)));
+            let mean = away.sum::<f64>() / a.len() as f64;
+            println!("picture {at}: {mean:.3}");
+            assert!(mean < 4.0, "picture {at} is another one: {mean}");
+        }
     }
 }

@@ -671,13 +671,22 @@ pub(crate) struct Shadows {
 #[derive(Debug, Clone, Copy, Default)]
 struct Room {
     is: bool,
+    /// For an atlas of this size; 0 before the first one.
+    size: u32,
+    /// When it was asked for, what a frame draws into was not there yet.
+    early: bool,
     /// The frames until the device is asked again.
     asks: u32,
+    /// What would have to be free, and what is.
+    least: u64,
+    free: u64,
 }
 
 /// The device is asked for its memory after so many frames, and after so many where it was short of it.
 const ASKS: u32 = 60;
 const ASKS_AGAIN: u32 = 600;
+/// After so many frames all is there that a frame draws into, and what was replaced is gone.
+const SETTLES: u32 = 4;
 
 /// The widest cascade of a probe, in texels.
 const EYE_SIZE: u32 = 512;
@@ -711,8 +720,9 @@ impl Shadows {
             .retain(|(texture, view)| !destroyed(device, *texture, *view));
         (self.refused, self.no_cache) = (None, None);
         self.room = Room {
-            is: false,
             asks: ASKS_AGAIN,
+            size: self.room.size,
+            ..Room::default()
         };
     }
 
@@ -737,30 +747,58 @@ impl Shadows {
     }
 
     /// Asks now and then whether the memory for the cache can be spared, and gives it back where not. What said that it
-    /// never moves has it as long as the device does not refuse it.
+    /// never moves keeps the one that it has.
     fn ask_for_room(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        if self.room.asks > 0 {
-            self.room.asks = self.room.asks.saturating_sub(1);
-            return Ok(());
-        }
         let Some(on_device) = &mut self.on_device else {
             return Ok(());
         };
+        let was = self.room.is;
+        if self.room.size != on_device.size {
+            // Room for a cache of another size says nothing of this one.
+            let first = self.room.size == 0;
+            self.room = Room {
+                size: on_device.size,
+                early: first,
+                asks: if first { 0 } else { SETTLES },
+                ..Room::default()
+            };
+        }
+        if self.room.asks > 0 {
+            self.room.asks = self.room.asks.saturating_sub(1);
+            if was && !self.room.is {
+                self.forget_cache();
+            }
+            return Ok(());
+        }
         let now = cx.device().memory_budget()?;
         let size = u64::from(on_device.size);
-        let map = if on_device.cache.is_some() {
+        let has = on_device.cache.is_some();
+        let map = if has {
             0
         } else {
             size.saturating_mul(size).saturating_mul(4)
         };
-        // For all that comes later: an eighth of what there is, half of that once the cache is there.
-        let share = if on_device.cache.is_some() { 4 } else { 3 };
-        let least = now.limit.min(now.budget) >> share;
-        let was = self.room.is;
-        self.room.is = now.available() >= least.saturating_add(map);
-        self.room.asks = if self.room.is { ASKS } else { ASKS_AGAIN };
+        // For all that comes later, and for what a change of settings has twice: a quarter of what there is, half of
+        // that once the cache is there (DECISIONS.md #233).
+        let early = has && std::mem::take(&mut self.room.early);
+        let share = if has && !early { 3 } else { 2 };
+        self.room.least = (now.limit.min(now.budget) >> share).saturating_add(map);
+        self.room.free = now.available();
+        self.room.is = self.room.free >= self.room.least;
+        // What was replaced will have given its memory back soon.
+        let soon = !self.room.is && !self.old.is_empty();
+        if soon {
+            self.room.least = 0;
+        }
+        self.room.asks = if self.room.early || soon {
+            SETTLES
+        } else if self.room.is {
+            ASKS
+        } else {
+            ASKS_AGAIN
+        };
         if !self.room.is
-            && !self.says
+            && (early || !self.says)
             && let Some(gone) = on_device.cache.take()
         {
             self.old.push((gone.texture, gone.view));
@@ -1248,6 +1286,12 @@ impl Shadows {
             1.0
         };
         self.ask_for_room(cx)?;
+        let has = self.on_device.is_some_and(|there| there.cache.is_some());
+        if self.says && !has && !self.room.is && self.room.least > 0 {
+            let Room { least, free, .. } = self.room;
+            let error = RenderError::limit_exceeded("free memory", least, free);
+            cx.skipped("shadow cache", 1, error);
+        }
         let frame = self.room.is.then(|| visible.frame());
         self.work.clear();
         let sources = Sources {
@@ -1380,7 +1424,8 @@ impl Shadows {
         }
         // Into a new atlas nothing is copied: it is cleared first.
         let there = self.on_device.filter(|on_device| !on_device.atlas.new);
-        let caches = there.is_some() && self.no_cache.is_none();
+        let caches = self.no_cache.is_none()
+            && there.is_some_and(|there| there.cache.is_some() || self.room.is);
         let old = there.is_some_and(|there| there.cache.is_some_and(|cache| !cache.new));
         // What a cascade shows is known by its blocks, so that it can move on.
         if let Some(cascade) = at.checked_sub(LAMPS)
@@ -1765,8 +1810,9 @@ impl Shadows {
                         self.no_cache = Some(error);
                     }
                     self.room = Room {
-                        is: false,
                         asks: ASKS_AGAIN,
+                        size: on_device.size,
+                        ..Room::default()
                     };
                     self.forget_cache();
                     out.cache.clear();

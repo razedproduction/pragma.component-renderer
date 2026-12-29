@@ -322,6 +322,41 @@ fn a_refusal_costs_one_level() {
     assert_eq!(step_down(&mut stage, Quality::Ultra), [Quality::Ultra]);
 }
 
+/// On a card of 1 GB, which gives a program 861 MB: where the maps of two levels leave too little, they are never there at
+/// once, and nothing is refused (DECISIONS.md #233).
+#[test]
+fn the_old_level_goes_before_the_new_one_comes() {
+    let limit = 861u64 << 20;
+    // What the scene of a program has besides: the more, the less room there is for two levels.
+    for other in [120u64, 240] {
+        let mut stage = Stage::sized(&with(limit), Quality::High, WINDOW);
+        let _other = stage
+            .renderer
+            .device_mut()
+            .create_buffer(&BufferDescriptor {
+                label: Some("something else"),
+                size: other << 20,
+                usage: BufferUsages::COPY_DST,
+            })
+            .unwrap();
+        for quality in [Quality::High, Quality::Ultra, Quality::High, Quality::Ultra] {
+            let before = used(&stage);
+            stage.set(quality);
+            let mut most = 0;
+            for _ in 0..200 {
+                let report = stage.frame();
+                assert!(!report.is_out_of_memory(), "{:?}", report.warnings);
+                most = most.max(used(&stage));
+            }
+            let settled = before.max(used(&stage));
+            assert!(
+                most <= settled + (32 << 20),
+                "{quality:?}: {most}, {settled}"
+            );
+        }
+    }
+}
+
 /// The best level with room for its maps, before anything of it is made: what is there now goes for it, and what
 /// something else holds does not.
 #[test]

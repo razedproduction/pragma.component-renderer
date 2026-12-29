@@ -16,7 +16,7 @@
     {
       "name": "pragma::develop",
       "path": "pragma/develop.slang",
-      "sha256": "ed98853528fa60a735a70765f1ae96abb9713effe0155c089cbf3d4c6a8d70ef"
+      "sha256": "e38677722062787c55a6d3ba4d893d77a326cdbcbc7e9564ef6c3226e0874e6a"
     },
     {
       "name": "pragma::fullscreen",
@@ -29,7 +29,7 @@
     {
       "name": "pragma::temporal",
       "path": "pragma/temporal.slang",
-      "sha256": "d99a33eaae3a3a4b36cc76b1f2571dbb3c43b1be2de03fc11b6bd4817ebcaacf"
+      "sha256": "06ec124800e9dbc3a781cad2c84fd795a74ebfb504dfa23af4a0edb2d7daeb7b"
     },
     {
       "name": "pragma::upscale",
@@ -62,7 +62,7 @@
         "fragment bloom_up"
       ],
       "file": "compiled/pragma.develop.spv",
-      "sha256": "592b2c131b831331a0a17ba50351145e1404479fcc0a6edb347b9d3fbd863975"
+      "sha256": "a4c47f24badb2db63dc121bc258b6fa9d27bac2761a4f93db1e0e873224454e8"
     },
     {
       "root": "pragma::temporal",
@@ -79,7 +79,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.temporal.spv",
-      "sha256": "2c2778e17b625647dfa13ab69e49d7ff5a832939700a97c42161ada6f5c1eef7"
+      "sha256": "f7e47934ee6fe04b5b93955ba07be99ea4f984fa797f561a1464ef4c94a5a46b"
     },
     {
       "root": "pragma::upscale",

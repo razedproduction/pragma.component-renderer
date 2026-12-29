@@ -138,6 +138,9 @@ Around look(float2 at, float factor, float narrow)
 Pictures both(float4 color, float counts, float moved)
 {
     Pictures o;
+    // What is no number would stay: the next frame mixes with it. `clamp` need not take one away on every device
+    // (DECISIONS.md #232).
+    color = dot(color, float4(1.0)) < 1e9 ? color : float4(0.0, 0.0, 0.0, 1.0);
     o.history = color;
     o.color = color;
     o.known = float4(min(counts, params.most) * KNOWN.x, moved * KNOWN.y, 0.0, 1.0);

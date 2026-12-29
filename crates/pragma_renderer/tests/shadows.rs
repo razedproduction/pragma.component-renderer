@@ -1352,11 +1352,42 @@ fn no_room_for_the_cache_takes_no_shadow_away() {
     }
 }
 
+/// The device would give the memory for the cache, but then little were left for all else: it is not asked for. A
+/// program hears why, and that is no reason to go to a lower level (DECISIONS.md #233).
+#[test]
+fn a_cache_leaves_a_quarter_of_the_memory() {
+    // An atlas of 4096 has 64 MiB, and its cache as many.
+    for (megabytes, room) in [(160u64, false), (256, true)] {
+        let desc = InstanceDescriptor {
+            null: NullConfig {
+                memory_budget: megabytes << 20,
+                ..NullConfig::default()
+            },
+            ..InstanceDescriptor::null()
+        };
+        let adapter = Instance::new(&desc).adapters().remove(0);
+        let mut fair = Fair::new(&adapter, 1, at_once(), true);
+        let mut last = None;
+        for t in 0..30 {
+            fair.step(t);
+            let stage = &mut fair.stage;
+            let report = stage.renderer.render(&stage.pool, &stage.input).unwrap();
+            stage.input = stage.input.next(1.0 / 60.0);
+            assert!(!report.is_out_of_memory() && !report.makes_room, "step {t}");
+            last = Some((report.counters.shadows.cached, report.warnings.len()));
+        }
+        let (cached, warnings) = last.unwrap();
+        assert_eq!((cached > 0, warnings), (room, usize::from(!room)));
+        let now = fair.stage.renderer.device().memory_budget().unwrap();
+        let least = now.limit.min(now.budget) / if room { 8 } else { 4 };
+        assert!(now.available() >= least, "{megabytes}: {now:?}");
+    }
+}
+
 /// The memory of a replaced atlas is there again after some frames. A cache that was refused until then comes
 /// after all, and begins empty.
 #[test]
-fn a_cache_refused_beside_an_old_atlas_comes_later() {
-    let mut later = 0;
+fn a_smaller_atlas_has_its_cache_at_once() {
     for megabytes in (84..=120).step_by(4) {
         let desc = InstanceDescriptor {
             null: NullConfig {
@@ -1385,23 +1416,21 @@ fn a_cache_refused_beside_an_old_atlas_comes_later() {
         };
         let _ = render(&mut fair);
         fair.stage.set(sized(2048));
-        let (mut refused, mut filled) = (false, false);
+        let mut filled = false;
         for t in 1..40 {
             fair.step(t);
-            let (counts, no_cache) = render(&mut fair);
-            refused |= no_cache;
+            let (counts, refused) = render(&mut fair);
+            assert!(!refused, "{megabytes} MiB, step {t}");
             if counts.cached != 0 && !filled {
                 filled = true;
                 assert_eq!(
                     counts.cached, counts.cache_draws,
                     "{megabytes} MiB, step {t}"
                 );
-                later += usize::from(refused);
             }
         }
         assert!(filled, "{megabytes} MiB");
     }
-    assert!(later > 0, "the cache was never refused at first");
 }
 
 /// The shadow of a skinned mesh follows its pose, though nothing else of it changes, also if it was said

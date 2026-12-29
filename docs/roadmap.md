@@ -5669,12 +5669,7 @@ $slangc = (Get-ChildItem target\slang -Recurse -Filter slangc.exe | Select-Objec
 foreach ($run in 1, 2, 3) { & samples\target\release\examples\soft.exe --adapter any --slangc $slangc --out target/m5h/soft }
 ```
 
-```powershell
-# 3. By hand: Q up to Ultra and round again, a few times, also with a game or a browser beside it that has much of the memory.
-#    No frame may hang; a level without room is named in the corner at once.
-cargo build --release --manifest-path examples/Cargo.toml -p window
-examples\target\release\window.exe --size 1920x1080
-```
+The third command, up to `Ultra` by hand, is withdrawn: see the next section.
 
 ```powershell
 # 4. Impostors, whose box in M5f is open: goals 0.6 and 1.05 of the same scene with levels.
@@ -5682,6 +5677,20 @@ cargo build --release -p pragma_renderer --all-features --example frame_budget
 foreach ($run in 1, 2) { target\release\examples\frame_budget.exe --adapter any --size 1920x1080 --scene impostors }
 Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 ```
+
+#### The change from `High` to `Ultra`, open — 2026-12-29
+
+**No run of `Ultra` on the GTX 650 until this is closed.** In `faces` at 1920 by 1025 one run of `3d2f244` showed a band of data that is no picture and stayed dark after the change; another one took the PC down, by all signs. `c1e16b4` was well once. That PC had faulty hardware before, so nothing is proven. The cause is **not found**. What was looked at from `c1e16b4` to `3d2f244`, and in `pragma_rhi` from `4a9f477` to `94504ab`:
+
+| Suspect | Found |
+|---|---|
+| copies between the atlas and its cache | none in the frame of the change: a new atlas takes nothing over. Later ones stay in their tile by their arithmetic, and `pragma_rhi` checks both sides of each copy against its texture, in copy passes too |
+| a second atlas during the change | **yes**, two faults of ours, repaired (#233): old and new maps at once, and room asked for a map of 64 MiB but taken for one of 256. At most 829 MiB, 445 now. At `c1e16b4` the fixed 512 MiB of `pragma_rhi` refused both the first try and the cache, so it held some 430 |
+| indices that go to the driver unchecked | only reads of storage buffers without a size; writes and uniforms are still checked in the shader. A read cannot harm the memory of others |
+| loops with a bound from a buffer | the counter that is gone ended a loop after 2^64 turns: it never helped against a wrong bound |
+| memory given back too soon | everything waits for the last submission that uses it |
+
+Drivers may move textures out of a card that is too full, and the desktop has its part of it. That fits both what was seen and when, but it is **an assumption**. A broken value can no longer stay in the picture (#232), whatever makes it.
 
 ### The end of M5 — 2026-12-28
 
@@ -5782,7 +5791,7 @@ The four levels of now, with all lights, a sky, exposure, bloom and local exposu
 | 29 | Find by itself what stands still (`is_static`)? | no, the program says it | leave it |
 | 30 | Blended things before world sprites? | sprites come after | one order for all with the particles of M6 |
 | 31 | \* May a loading screen make 2 to 3 times as many pipelines, so that nothing waits later? | yes, if the program takes all keys | yes: 492 take 96 ms on the GTX 650 without the driver's cache, 15 with it |
-| 32 | How much of the memory may the cache of shadows that rest take (#223)? | a second map, 64 MB at `Medium`, while an eighth stays free; it goes below a sixteenth | so |
+| 32 | How much of the memory may the cache of shadows that rest take (#223)? | a second map, 64 MB at `Medium`, 256 at `Ultra`, if a quarter stays free; it goes below an eighth (#233) | so; a card of 1 GB has none at `Ultra` |
 | 33 | One read of the shadow map for four in `Medium` and `High`? | no, it is another picture | no: 4.3 ms of `relief` for edges that show texels |
 | 34 | Half floats for morph targets? | full floats | when a program has many; it halves their memory |
 

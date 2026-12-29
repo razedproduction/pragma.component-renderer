@@ -176,8 +176,10 @@ float4 expose(float4 position : SV_Position) : SV_Target0
         found = measured();
     }
     float4 last = before.Load(int3(2, 0, 0));
-    // The first frame, and one after a cut.
-    bool starts = !(last.w > 0.5) || last.z != params.time.y;
+    // The first frame, and one after a cut. And a number that is none, or far from every exposure value, however it got
+    // there: whatever is mixed with it would be as broken, in every frame from then on (DECISIONS.md #232).
+    bool sound = abs(last.x) < 1000.0 && abs(last.y) < 1000.0;
+    bool starts = !(last.w > 0.5) || last.z != params.time.y || !sound;
     float middle = 0.5 * (params.range.x + params.range.y);
     float aim = found.y > 0.5 ? found.x : (starts ? middle : last.x);
     float slow = aim;

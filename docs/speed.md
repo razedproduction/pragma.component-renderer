@@ -252,4 +252,4 @@ At the same level, once the time is there. Each can be measured today with a swi
 
 ## Questions
 
-1. *Memory for the cache of what rests (#223).* A program that says nothing gets a second shadow map now, 64 MB at `Medium`, while an eighth of the memory stays free beside it. It goes when that falls to a sixteenth. Is that the right share?
+1. *Memory for the cache of what rests (#223).* A program that says nothing gets a second shadow map now, 64 MB at `Medium`, if a quarter of the memory stays free beside it. It goes when that falls to an eighth (#233). Is that the right share?

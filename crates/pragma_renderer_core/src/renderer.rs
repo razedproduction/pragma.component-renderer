@@ -860,6 +860,35 @@ impl Renderer {
         Ok(level)
     }
 
+    /// Whether what `settings` need has too little room beside what is there now, which frames on their way still have:
+    /// then the old goes first (DECISIONS.md #233). An eighth of what the program may have is to stay free. All that is
+    /// held counts twice, as nobody says what of it is made anew.
+    fn crowds(&self, settings: &crate::RenderSettings) -> bool {
+        if self.frames == 0 {
+            return false;
+        }
+        let of = |settings: &crate::RenderSettings| {
+            let surfaces = self.surfaces.iter().map(|(_, entry)| &entry.config);
+            let targets = surfaces.fold(0i64, |sum, c| {
+                sum.saturating_add(crate::quality::targets(settings, (c.width, c.height)))
+            });
+            self.features.iter().fold(targets, |sum, slot| {
+                sum.saturating_add(slot.feature.memory_change(settings))
+            })
+        };
+        let more = of(settings).saturating_sub(of(&self.settings));
+        if more == 0 {
+            return false;
+        }
+        // A device that is lost says so in the next frame.
+        let Ok(now) = self.device.memory_budget() else {
+            return false;
+        };
+        let free = now.limit.min(now.budget) >> 3;
+        let comes = now.allocated.saturating_add_signed(more);
+        now.available() < comes.saturating_add(free)
+    }
+
     /// The threads for work in the background: with them [`apply_settings`](Self::apply_settings) stops no
     /// frame. Without, as at first, new settings are there at once, and what they need is made when it is drawn.
     pub fn set_executor(&mut self, executor: Option<Executor>) {
@@ -908,6 +937,7 @@ impl Renderer {
             self.coming = Some((settings, false));
         } else {
             self.coming = None;
+            self.make_room |= self.crowds(&settings);
             self.settings = settings;
         }
         Ok(())
@@ -2317,6 +2347,9 @@ impl Renderer {
         )?;
         report.settings = match self.coming.take() {
             Some((settings, true)) => {
+                if self.crowds(&settings) {
+                    self.make_room()?;
+                }
                 self.settings = settings;
                 crate::SettingsState::Changed
             }

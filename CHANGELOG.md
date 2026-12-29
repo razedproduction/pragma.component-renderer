@@ -134,7 +134,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 ### Changed
 
 - **Lamps and their shadows take less time, and so does ambient occlusion** (decisions #217 to #221, #223 to #226, #228). Pictures with them differ by one step of 8 bits at most, but for a pixel here and there. Those of the sun are sharper in places, up to 179 steps at an edge: a finer cascade reaches farther than before. `FrameCounters::shadows` has `moved_on`: cascades that took along what they had.
-  - Shadow maps find out by themselves what stands still, and draw only what moves. That needs a second shadow atlas, 64 MB at 4096 texels; it is there only while an eighth of the memory stays free, and goes when others need it. `is_static` still helps from the first frame on.
+  - Shadow maps find out by themselves what stands still, and draw only what moves. That needs a second shadow atlas, 64 MB at 4096 texels; it comes only if a quarter of the memory stays free, and goes when that falls to an eighth (decision #233). `is_static` still helps from the first frame on, and keeps the atlas once it is there.
   - The first 256 lights of a view are in its uniform block. `SCENE_DATA_VERSION` is 6: build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are.
   - `DeviceRequirements::minimum` asks for uniform buffers of 16 KiB, which every Vulkan device has.
   - In shaders `view.size`, and `to_whole` and `pixel_at` of `pragma.numbers`: whole numbers without the cost of a conversion (decision #220).
@@ -259,6 +259,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Fixed
 
+- A change of settings with little memory left held the textures of both levels at once, up to 829 MiB of the 861 that a card of 1 GB gives. The old ones go first now, and the second shadow atlas is no longer made at the cost of all else (decision #233).
+- An exposure that was once no number or infinite stayed so for ever, and with it the picture (decision #232).
 - A shadow map is drawn again when what stands in it takes another level of detail, as when the pictures of an impostor are there; it kept the shadow of the old one. The pipeline for shadows of impostors is registered at the start, so that `Renderer::prewarm` reaches it.
 - After a cut (`Camera::cuts`) `Temporal` and `Upscale` used the automatic exposure of the place before for one frame. The new exposure was measured in that picture and kept a trace of it for seconds.
 - `Upscale` drew dark dots along edges between two colors when the exposure followed the light and there was more or less of it than in the middle of the range. It works with the measured exposure now. Pictures with a fixed exposure stay as they are.
