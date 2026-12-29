@@ -131,7 +131,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
-- **Lamps and their shadows take less time, and so does ambient occlusion** (decisions #217 to #221, #223, #224). Pictures with them differ by one step of 8 bits at most, but for a pixel here and there.
+- **Lamps and their shadows take less time, and so does ambient occlusion** (decisions #217 to #221, #223 to #226). Pictures with them differ by one step of 8 bits at most, but for a pixel here and there. Shadows of the sun differ by one step at their edges. `FrameCounters::shadows` has `moved_on`: cascades that took along what they had.
   - Shadow maps find out by themselves what stands still, and draw only what moves. That needs a second shadow atlas, 64 MB at 4096 texels; it is there only while an eighth of the memory stays free, and goes when others need it. `is_static` still helps from the first frame on.
   - The first 256 lights of a view are in its uniform block. `SCENE_DATA_VERSION` is 6: build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are.
   - `DeviceRequirements::minimum` asks for uniform buffers of 16 KiB, which every Vulkan device has.

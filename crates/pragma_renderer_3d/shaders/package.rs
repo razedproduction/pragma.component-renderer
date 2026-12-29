@@ -261,8 +261,7 @@ ShaderPackage::new(
             "pragma::shadow_tile",
             &[],
             &[
-                ("pragma::numbers", 0xfe95_4013_1a51_1c58),
-                ("pragma::shadow_tile", 0x5f79_a0cc_5c86_3ff8),
+                ("pragma::shadow_tile", 0x313b_0760_f975_7a7b),
             ],
             include_bytes!("compiled/pragma.shadow_tile.spv"),
         ),

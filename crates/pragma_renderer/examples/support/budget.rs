@@ -48,7 +48,7 @@ struct Scope {
     sum: AtomicU64,
 }
 
-/// Passes of experiments that only copy.
+/// Passes that only copy.
 const COPIES: [&str; 3] = ["3d shadow copies", "3d shadow shift", "3d shadow shifted"];
 
 impl Scope {
@@ -415,7 +415,7 @@ impl Budget {
             if s.views > 0 {
                 println!(
                     "{name:12} shadows: {} lights, {} starved; {} views, {} drawn, {} postponed, {} from the \
-                     cache, {} into it; {} draws, {} instances",
+                     cache, {} into it, {} moved on; {} draws, {} instances",
                     s.lights,
                     s.starved,
                     s.views,
@@ -423,6 +423,7 @@ impl Budget {
                     s.postponed,
                     s.cached,
                     s.cache_draws,
+                    s.moved_on,
                     s.draws,
                     s.instances
                 );

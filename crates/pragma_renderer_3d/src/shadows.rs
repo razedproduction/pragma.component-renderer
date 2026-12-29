@@ -1,15 +1,13 @@
 //! Shadows (DECISIONS.md #170, #171): which lights have one, where it is in the atlas, and what of it is
 //! drawn again in a frame.
 
-use pragma_math::{DVec3, Vec3};
-use pragma_renderer_core::experiments;
+use pragma_math::{DIsometry3, DVec3, Vec3};
 use pragma_renderer_core::pragma_rhi::{
-    BindGroup, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
-    CommandEncoder, CompareFunction, Device, Extent3d, FragmentState, MultisampleState, Origin3d,
-    PipelineLayout, PipelineLayoutDescriptor, PrimitiveState, RenderPass, RenderPipeline,
-    RenderPipelineDescriptor, ShaderStages, TexelCopyTextureInfo, Texture, TextureDescriptor,
-    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
-    VertexState,
+    BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, CommandEncoder,
+    CompareFunction, Device, Extent3d, FragmentState, MultisampleState, Origin3d, PipelineLayout,
+    PipelineLayoutDescriptor, PrimitiveState, RenderPass, RenderPipeline, RenderPipelineDescriptor,
+    ShaderStages, TexelCopyTextureInfo, Texture, TextureDescriptor, TextureSampleType,
+    TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, VertexState,
 };
 use pragma_renderer_core::{
     ByteWriter, ColorLoad, DepthLoad, DrawState, FrameVolume, GraphBinding, ImportedTexture,
@@ -23,7 +21,7 @@ use crate::data::SHADOW_TABLE_ROWS;
 use crate::data::{SceneData, SceneLayouts};
 use crate::inputs::{ShadowAtlas, ShadowBindings};
 use crate::lights::{Lamp, Lights};
-use crate::lod::LodSettings;
+use crate::lod::{LodSettings, slot_of};
 use crate::material::Materials;
 use crate::pipelines::{LAYOUTS, Pipelines, depth_state};
 use crate::probes::eye;
@@ -220,41 +218,96 @@ type Blocks = [u16; 16];
 /// A part of a tile: where it begins and how large it is, in texels.
 type Part = [u32; 4];
 
-/// The blocks that the parts of a tile from 0 to 1 are in, with a little around them.
-fn cover(blocks: &mut Blocks, [x0, y0, x1, y1]: [f32; 4]) {
-    let first = |n: f32| ((n * 16.0 - 0.25).floor().max(0.0) as u32).min(15);
-    let last = |n: f32| ((n * 16.0 + 0.25).floor().max(0.0) as u32).min(15);
-    let (x0, x1) = (first(x0), last(x1));
-    let row = (first(y0) as usize)..=(last(y1) as usize);
-    let bits = u32::from(u16::MAX).wrapping_shl(x0)
-        & u32::from(u16::MAX).wrapping_shr(15u32.saturating_sub(x1));
-    for row in blocks.get_mut(row).unwrap_or_default() {
-        *row |= bits as u16;
+const BLOCKS: usize = 256;
+const WHOLE: Blocks = [u16::MAX; 16];
+
+/// What stands still in each block of a cascade: a sum over all that may be seen there.
+type Shown = [u64; BLOCKS];
+
+/// The blocks that a part of a tile is in, from 0 to 1, with a little around it.
+fn blocks_of([x0, y0, x1, y1]: [f32; 4]) -> Blocks {
+    let block = |n: f32| ((n * 16.0).floor().max(0.0) as u32).min(15);
+    let (first, last) = (|n| block(n - 0.02), |n| block(n + 0.02));
+    let (from, to) = (
+        u32::from(u16::MAX) << first(x0),
+        15u32.saturating_sub(last(x1)),
+    );
+    let bits = (from & u32::from(u16::MAX).wrapping_shr(to)) as u16;
+    let mut blocks = [0; 16];
+    let rows = first(y0) as usize..=last(y1) as usize;
+    for row in blocks.get_mut(rows).unwrap_or_default() {
+        *row = bits;
+    }
+    blocks
+}
+
+/// Each of the blocks, row by row: whether it is one of `blocks`.
+fn bits(blocks: &Blocks) -> impl Iterator<Item = bool> {
+    let row = |row: &u16| {
+        let row = *row;
+        (0..16).map(move |x| row.wrapping_shr(x) & 1 != 0)
+    };
+    blocks.iter().flat_map(row)
+}
+
+fn add(blocks: &mut Blocks, more: &Blocks) {
+    for (row, more) in blocks.iter_mut().zip(more) {
+        *row |= more;
     }
 }
 
-/// The parts of a tile with `size` texels a side that `blocks` are, few and large.
-fn parts(blocks: &Blocks, size: u32, out: &mut Vec<Part>) {
-    let texels = size / 16;
-    let mut left = *blocks;
-    for y in 0..16usize {
-        while let Some(row) = left.get(y).copied().filter(|row| *row != 0) {
-            let x = row.trailing_zeros();
-            let wide = row.wrapping_shr(x).trailing_ones();
-            let bits = u32::from(u16::MAX)
-                .wrapping_shr(16u32.saturating_sub(wide))
-                .wrapping_shl(x) as u16;
-            let mut high = 0u32;
-            for row in left
-                .iter_mut()
-                .skip(y)
-                .take_while(|row| **row & bits == bits)
-            {
-                *row &= !bits;
-                high = high.saturating_add(1);
+/// The blocks in which `new` is not what `old` has `by` texels farther on, in a tile with `size` texels a side.
+fn unlike(old: &Shown, new: &Shown, by: [i32; 2], size: u32) -> Blocks {
+    let texels = i32::try_from(size / 16).unwrap_or(i32::MAX).max(1);
+    let [right, down] = by.map(|n| n.div_euclid(texels));
+    let mut blocks = [0u16; 16];
+    for (y, (row, sums)) in (0i32..).zip(blocks.iter_mut().zip(new.as_chunks::<16>().0)) {
+        for (x, sum) in (0i32..).zip(sums) {
+            let (from_x, from_y) = (x.saturating_add(right), y.saturating_add(down));
+            let inside = (0..16).contains(&from_x) && (0..16).contains(&from_y);
+            let from = usize::try_from(from_y.saturating_mul(16).saturating_add(from_x)).ok();
+            let had = from.filter(|_| inside).and_then(|from| old.get(from));
+            if had != Some(sum) {
+                *row |= 1u16.wrapping_shl(x.unsigned_abs());
             }
-            out.push([x, y as u32, wide, high].map(|n| n.saturating_mul(texels)));
         }
+    }
+    blocks
+}
+
+/// Whether drawing them alone is worth it: at most half of the tile, in a few parts.
+fn few(blocks: &Blocks) -> bool {
+    let count = blocks
+        .iter()
+        .fold(0u32, |all, row| all.saturating_add(row.count_ones()));
+    let mut left = *blocks;
+    count <= 128 && (0..=MOST_PARTS).any(|_| next_part(&mut left).is_none())
+}
+
+/// Each part of a strip draws what stands in the strip once more.
+const MOST_PARTS: usize = 4;
+
+/// Takes a rectangle out of `left`: its place and its size in blocks.
+fn next_part(left: &mut Blocks) -> Option<Part> {
+    let (y, row) = (0u32..).zip(left.iter()).find(|(_, row)| **row != 0)?;
+    let x = row.trailing_zeros();
+    let wide = row.wrapping_shr(x).trailing_ones();
+    let bits = u32::from(u16::MAX).wrapping_shr(16u32.saturating_sub(wide));
+    let bits = bits.wrapping_shl(x) as u16;
+    let mut high = 0u32;
+    let rows = left.iter_mut().skip(y as usize);
+    for row in rows.take_while(|row| **row & bits == bits) {
+        *row &= !bits;
+        high = high.saturating_add(1);
+    }
+    Some([x, y, wide, high])
+}
+
+/// The rectangles of a tile with `size` texels a side that `blocks` are.
+fn parts(blocks: &Blocks, size: u32, out: &mut Vec<Part>) {
+    let mut left = *blocks;
+    while let Some(part) = next_part(&mut left) {
+        out.push(part.map(|n| n.saturating_mul(size / 16)));
     }
 }
 
@@ -447,11 +500,10 @@ impl ShadowDraws {
     }
 }
 
-/// Whether alpha counts, then the place in [`LAYOUTS`]; that of pictures (DECISIONS.md #205) and the other three after them.
-const PIPELINES: usize = 2 * LAYOUTS.len() + 4;
-const PICTURES: usize = PIPELINES - 4;
-const CLEAR: usize = PIPELINES - 3;
-const COPY: usize = PIPELINES - 2;
+/// Whether alpha counts, then the place in [`LAYOUTS`]; that of pictures (DECISIONS.md #205) and the other two after them.
+const PIPELINES: usize = 2 * LAYOUTS.len() + 3;
+const PICTURES: usize = PIPELINES - 3;
+const CLEAR: usize = PIPELINES - 2;
 const SHOW: usize = PIPELINES - 1;
 
 type Ready = [Option<RenderPipeline>; PIPELINES];
@@ -483,8 +535,6 @@ struct OnDevice {
 #[derive(Debug, Clone, Copy)]
 struct Fixed {
     clear: PipelineLayout,
-    copy_group: BindGroupLayout,
-    copy: PipelineLayout,
     show_group: BindGroupLayout,
     show: PipelineLayout,
 }
@@ -555,6 +605,8 @@ pub(crate) struct Shadows {
     /// The list of a tile, and the runs of what moves in it.
     list: Vec<[u32; 2]>,
     movers: Vec<Run>,
+    /// What the cache has of each cascade, in the order of the units.
+    shown: Vec<Shown>,
 }
 
 /// Whether the cache may be there for what rests (DECISIONS.md #223).
@@ -1170,23 +1222,8 @@ impl Shadows {
             .sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         let mut budget = self.settings.max_views_per_frame;
         let work = std::mem::take(&mut self.work);
-        let mut moved = 0u32;
         for &(_, at) in &work {
-            if experiments::on("cascade_one")
-                && let Some(Some(unit)) = self.units.get_mut(at)
-                && matches!(unit.owner, Owner::Sun { .. })
-                && unit.drawn.is_some()
-                && unit.drawn != unit.wanted.map(|(fit, _)| fit)
-            {
-                moved = moved.saturating_add(1);
-                if moved > 1 {
-                    unit.waited = unit.waited.saturating_add(1);
-                    let counts = &mut cx.counters().shadows;
-                    counts.postponed = counts.postponed.saturating_add(1);
-                    continue;
-                }
-            }
-            self.draw_unit(cx, visible, batches, out, at, &mut budget)?;
+            self.draw_unit(cx, (visible, materials), batches, out, at, &mut budget)?;
         }
         self.work = work;
         self.step_lamps(cx, lights, step);
@@ -1217,7 +1254,7 @@ impl Shadows {
     fn draw_unit(
         &mut self,
         cx: &mut PrepareContext<'_>,
-        visible: &Shared,
+        (visible, materials): (&Shared, &Materials),
         batches: &[Option<Batch>],
         out: &mut ShadowDraws,
         at: usize,
@@ -1263,28 +1300,40 @@ impl Shadows {
                 return Ok(());
             }
         }
-        let caches = self.no_cache.is_none();
+        // Into a new atlas nothing is copied: it is cleared first.
+        let there = self.on_device.filter(|on_device| !on_device.atlas.new);
+        let caches = there.is_some() && self.no_cache.is_none();
+        let old = there.is_some_and(|there| there.cache.is_some_and(|cache| !cache.new));
+        // What a cascade shows is known by its blocks, so that it can move on.
+        if let Some(cascade) = at.checked_sub(LAMPS)
+            && self.shown.len() <= cascade
+        {
+            let more = cascade.saturating_add(1).saturating_sub(self.shown.len());
+            self.shown
+                .try_reserve(more)
+                .map_err(|_| RenderError::out_of_memory(size_of::<Shown>()))?;
+            self.shown.resize(cascade.saturating_add(1), [0; BLOCKS]);
+        }
+        let mut shown = at
+            .checked_sub(LAMPS)
+            .and_then(|cascade| self.shown.get_mut(cascade));
         let Some(Some(unit)) = self.units.get_mut(at) else {
             return Ok(());
         };
-        let shift = unit
+        let moved_by = unit
             .drawn
-            .filter(|_| experiments::on("cascade_shift") && caches && !resize)
-            .filter(|_| {
-                self.on_device
-                    .is_some_and(|on| !on.atlas.new && on.cache.is_some_and(|cache| !cache.new))
-            })
+            .filter(|_| old && moved && !resize)
             .and_then(|old| fit.shifted(&old, unit.size));
         for (side, tile) in unit.tiles.iter_mut().enumerate().take(unit.count) {
             let again = !tile.now.is_empty() && (all || !tile.now.shows(&tile.drawn));
-            let had = tile.cached.is_some() && tile.pays;
+            let moved_by = moved_by.filter(|_| tile.cached.is_some() && tile.now.stills != 0);
             if all {
                 tile.cached = None;
             }
             if again && let Some(place) = tile.place {
                 let still = tile.now.still == tile.drawn.still;
                 // Only when the same things stand there for the second time is it worth it, or where it was the last time.
-                let from_cache = caches
+                let mut from_cache = caches
                     && tile.now.stills != 0
                     && (!all && still || tile.pays && tile.now.movers != 0);
                 let state = visible.view(tile.view);
@@ -1295,33 +1344,18 @@ impl Shadows {
                 let from = out.runs.len();
                 // As it was found out: what rests by now is not in the number of the cache.
                 let rests = |slot| tile.at.is_some_and(|at| visible.rests(slot, at));
-                let shift = shift.filter(|_| from_cache && all && had);
                 let covers = |slot| {
                     let (frame, centre, radius) = visible.ball(slot)?;
                     let pose = cx.frame_pose(frame)?;
-                    // A picture of something far away reaches beyond its sphere.
-                    Some(fit.covers(side, pose.transform_point3(centre), radius * 1.5))
+                    // The corners of a picture of it reach beyond its sphere.
+                    let part = fit.covers(side, pose.transform_point3(centre), radius * 1.5);
+                    Some(blocks_of(part))
                 };
-                let mut strip = Blocks::default();
-                if let Some([x, y]) = shift {
-                    let part = |n: i32| n as f32 / unit.size.max(1) as f32;
-                    for (n, down) in [(part(x), false), (part(y), true)] {
-                        let (from, to) = if n > 0.0 { (1.0 - n, 1.0) } else { (0.0, -n) };
-                        if n != 0.0 {
-                            // Whole blocks: not the ones beside them.
-                            let (from, to) = (from + 0.03, to - 0.03);
-                            cover(
-                                &mut strip,
-                                if down {
-                                    [0.0, from, 1.0, to]
-                                } else {
-                                    [from, 0.0, to, 1.0]
-                                },
-                            );
-                        }
-                    }
-                }
-                let mut touched = Blocks::default();
+                let covers = |[word, _]: &[u32; 2]| covers(slot_of(*word)).unwrap_or(WHOLE);
+                let mut touched = [0; 16];
+                let mut shows = [0; BLOCKS];
+                let fills = from_cache && tile.cached != Some(tile.now.still);
+                let sums = shown.is_some() && (fills || moved_by.is_some());
                 self.list.clear();
                 self.movers.clear();
                 self.list.extend_from_slice(&state.list);
@@ -1334,31 +1368,31 @@ impl Shadows {
                     let stills = if still {
                         run.count
                     } else {
-                        still_first(list, |[word, _]| rests(crate::lod::slot_of(*word)))
+                        still_first(list, |[word, _]| rests(slot_of(*word)))
                     };
-                    if shift.is_some() || experiments::on("shadow_touched") {
-                        for [word, _] in list.iter().skip(stills as usize) {
-                            let all = [0.0, 0.0, 1.0, 1.0];
-                            let of = covers(crate::lod::slot_of(*word)).unwrap_or(all);
-                            cover(&mut touched, of);
+                    let (standing, moving) =
+                        list.split_at_checked(stills as usize).unwrap_or_default();
+                    if from_cache || moved_by.is_some() {
+                        for entry in moving {
+                            add(&mut touched, &covers(entry));
                         }
                     }
-                    let drawn = if shift.is_some() {
-                        // Of what stands still only what the strip shows.
-                        let stills = list.get_mut(..stills as usize).unwrap_or_default();
-                        still_first(stills, |[word, _]| {
-                            let mut own = Blocks::default();
-                            covers(crate::lod::slot_of(*word)).is_none_or(|of| {
-                                cover(&mut own, of);
-                                own.iter().zip(&strip).any(|(a, b)| a & b != 0)
-                            })
-                        })
-                    } else {
-                        stills
-                    };
-                    if drawn != 0 {
+                    let batch = batches.get(run.batch as usize).and_then(Option::as_ref);
+                    if let Some(batch) = batch.filter(|_| sums) {
+                        for entry in standing {
+                            let own = sign((visible, materials), batch, entry[0]);
+                            // What stands still in a frame moves with it.
+                            let own = mix(own ^ stand(cx, visible, slot_of(entry[0])));
+                            let blocks = covers(entry);
+                            for (sum, _) in shows.iter_mut().zip(bits(&blocks)).filter(|(_, b)| *b)
+                            {
+                                *sum = own.wrapping_add(*sum);
+                            }
+                        }
+                    }
+                    if stills != 0 {
                         out.runs.push(Run {
-                            count: drawn,
+                            count: stills,
                             ..*run
                         });
                     }
@@ -1369,6 +1403,36 @@ impl Shadows {
                             ..*run
                         });
                     }
+                }
+                // A cascade that moves on takes along what it has; only what is new in it is drawn.
+                let new = moved_by.and_then(|by| {
+                    let new = unlike(shown.as_deref()?, &shows, by, unit.size);
+                    few(&new).then_some((by, new))
+                });
+                if let Some((_, new)) = &new {
+                    let mut kept = from;
+                    for at in from..out.runs.len() {
+                        let Some(mut run) = out.runs.get(at).copied() else {
+                            continue;
+                        };
+                        let entries =
+                            run.first as usize..run.first.saturating_add(run.count) as usize;
+                        let list = self.list.get_mut(entries).unwrap_or_default();
+                        run.count = still_first(list, |entry| {
+                            covers(entry).iter().zip(new).any(|(a, b)| a & b != 0)
+                        });
+                        if run.count != 0
+                            && let Some(place) = out.runs.get_mut(kept)
+                        {
+                            *place = run;
+                            kept = kept.saturating_add(1);
+                        }
+                    }
+                    out.runs.truncate(kept);
+                    from_cache = true;
+                }
+                if let Some(shown) = shown.as_deref_mut().filter(|_| from_cache && sums) {
+                    *shown = shows;
                 }
                 let middle = out.runs.len();
                 out.runs.append(&mut self.movers);
@@ -1392,50 +1456,42 @@ impl Shadows {
                     runs: [from, middle, out.runs.len()],
                     casters: Casters::All,
                     from_cache,
-                    keeps: shift.is_some(),
+                    keeps: new.is_some(),
                     parts: [0; 2],
-                    from: shift.unwrap_or_default(),
+                    from: new.map_or([0; 2], |(by, _)| by),
                 };
-                let pays = tile.pays;
-                if from_cache {
-                    tile.pays = tile.cached == Some(tile.now.still);
-                }
-                let mut some = |blocks: &Blocks| {
+                let mut parts_of = |blocks: &Blocks| {
                     let from = out.parts.len();
                     parts(blocks, unit.size, &mut out.parts);
                     [from, out.parts.len()]
                 };
-                let mut part = some(&[u16::MAX; 16]);
-                if shift.is_some() {
-                    // It stays worth it.
-                    tile.pays = pays;
+                let mut part = parts_of(&WHOLE);
+                if let Some((_, new)) = &new {
+                    tile.pays = true;
                     tile.cached = Some(tile.now.still);
-                    let part = some(&strip);
                     out.shifts.push(TileDraw {
                         casters: Casters::Still,
-                        parts: part,
-                        ..draw
-                    });
-                } else if from_cache
-                    && tile.pays
-                    && let Some(before) = tile.touched.filter(|_| !all)
-                {
-                    let mut both = touched;
-                    for (both, before) in both.iter_mut().zip(before) {
-                        *both |= before;
-                    }
-                    part = some(&both);
-                }
-                tile.touched = (from_cache && experiments::on("shadow_touched")).then_some(touched);
-                if from_cache && !tile.pays {
-                    tile.cached = Some(tile.now.still);
-                    out.cache.push(TileDraw {
-                        casters: Casters::Still,
                         from_cache: false,
-                        parts: part,
+                        parts: parts_of(new),
                         ..draw
                     });
+                } else if from_cache {
+                    tile.pays = tile.cached == Some(tile.now.still);
+                    if !tile.pays {
+                        tile.cached = Some(tile.now.still);
+                        out.cache.push(TileDraw {
+                            casters: Casters::Still,
+                            from_cache: false,
+                            parts: part,
+                            ..draw
+                        });
+                    } else if let Some(mut both) = tile.touched {
+                        // The rest of the tile is what the cache has.
+                        add(&mut both, &touched);
+                        part = parts_of(&both);
+                    }
                 }
+                tile.touched = from_cache.then_some(touched);
                 out.tiles.push(TileDraw {
                     casters: if from_cache {
                         Casters::Moving
@@ -1615,9 +1671,6 @@ impl Shadows {
         if !out.tiles.is_empty() {
             want(CLEAR);
         }
-        if out.tiles.iter().any(|tile| tile.from_cache) {
-            want(COPY);
-        }
         let (mut draws, mut instances) = (0u32, 0u32);
         for tile in out.cache.iter().chain(&out.shifts).chain(&out.tiles) {
             for run in out.runs.get(tile.drawn()).unwrap_or_default() {
@@ -1637,6 +1690,7 @@ impl Shadows {
         let counts = &mut cx.counters().shadows;
         counts.drawn = count(&out.tiles);
         counts.cache_draws = count(&out.cache).saturating_add(count(&out.shifts));
+        counts.moved_on = count(&out.shifts);
         let cached = out.tiles.iter().filter(|tile| tile.from_cache).count();
         counts.cached = u32::try_from(cached).unwrap_or(u32::MAX);
         (counts.draws, counts.instances) = (draws, instances);
@@ -1659,7 +1713,7 @@ impl Shadows {
     ) -> Result<(), RenderError> {
         self.reset();
         if pipelines.scene.scene_with_shadows.is_some() {
-            for at in (0..PICTURES).chain([CLEAR, COPY]) {
+            for at in (0..PICTURES).chain([CLEAR]) {
                 let _ = optional(self.key(cx, pipelines, at))?;
             }
         }
@@ -1730,7 +1784,7 @@ impl Shadows {
             Some(key) => key,
             None => {
                 let made = match at {
-                    CLEAR | COPY => {
+                    CLEAR => {
                         let module = pipelines.no_module();
                         let depth = depth_state(true, CompareFunction::Always);
                         cx.register_pipeline(
@@ -1738,7 +1792,7 @@ impl Shadows {
                             &[],
                             &RenderPipelineDescriptor {
                                 label: Some("3d shadow tile"),
-                                layout: if at == COPY { fixed.copy } else { fixed.clear },
+                                layout: fixed.clear,
                                 vertex: VertexState {
                                     module,
                                     entry_point: Some("vs"),
@@ -1747,11 +1801,7 @@ impl Shadows {
                                 primitive: PrimitiveState::default(),
                                 depth_stencil: Some(depth),
                                 multisample: MultisampleState::default(),
-                                fragment: (at == COPY).then_some(FragmentState {
-                                    module,
-                                    entry_point: Some("fs_copy"),
-                                    targets: &[],
-                                }),
+                                fragment: None,
                             },
                         )
                     }
@@ -1901,7 +1951,7 @@ impl Shadows {
                 ImportedTexture {
                     view: map.view,
                     desc,
-                    usage: map_usage(),
+                    usage: MAP_USAGE,
                 },
             )
         };
@@ -1920,7 +1970,7 @@ impl Shadows {
                 texture = pass.write_depth(texture, load(map));
                 pass.record(|cx, rp| {
                     let scene = cx.data::<SceneData>()?;
-                    draw_tiles(cx, rp, scene, &scene.shadows.cache, None, (false, true))
+                    draw_tiles(cx, rp, scene, &scene.shadows.cache, false)
                 });
             }
             cache = Some(texture);
@@ -1950,7 +2000,7 @@ impl Shadows {
             atlas = pass.write_depth(atlas, DepthLoad::Load);
             pass.record(move |cx, rp| {
                 let scene = cx.data::<SceneData>()?;
-                draw_tiles(cx, rp, scene, &scene.shadows.shifts, None, (true, true))
+                draw_tiles(cx, rp, scene, &scene.shadows.shifts, true)
             });
             let mut pass = graph.transfer_pass("3d shadow shifted");
             pass.copy_from_texture(atlas);
@@ -1965,10 +2015,7 @@ impl Shadows {
                 Ok(())
             });
         }
-        let by_shader = !experiments::on("shadow_copy") || on_device.atlas.new;
-        if let (true, false, Some(from), Some((stills, whole))) =
-            (scene.copies, by_shader, cache, textures)
-        {
+        if let (true, Some(from), Some((stills, whole))) = (scene.copies, cache, textures) {
             let mut pass = graph.transfer_pass("3d shadow copies");
             pass.copy_from_texture(from);
             atlas = pass.copy_to_texture(atlas);
@@ -1995,25 +2042,10 @@ impl Shadows {
         }
         if scene.tiles || on_device.atlas.new {
             let mut pass = graph.raster_pass("3d shadows");
-            let copied = cache.filter(|_| scene.copies && by_shader).zip(self.fixed);
-            let group = copied.map(|(cache, fixed)| {
-                pass.bind_group(fixed.copy_group, &[(0, GraphBinding::Texture(cache))])
-            });
             atlas = pass.write_depth(atlas, load(&on_device.atlas));
             pass.record(move |cx, rp| {
                 let scene = cx.data::<SceneData>()?;
-                let group = match group {
-                    Some(group) => Some(cx.bind_group(group)?),
-                    None => None,
-                };
-                draw_tiles(
-                    cx,
-                    rp,
-                    scene,
-                    &scene.shadows.tiles,
-                    group,
-                    (false, by_shader),
-                )
+                draw_tiles(cx, rp, scene, &scene.shadows.tiles, false)
             });
         }
         graph.set_slot::<ShadowAtlas>(atlas);
@@ -2156,7 +2188,10 @@ fn look(
 
 /// Says where the shadow of a lamp should look from and how large it should be.
 fn aim(unit: &mut Unit, candidate: &Candidate, settings: &ShadowSettings) {
-    unit.wanted = Some((candidate.fit, candidate.layers));
+    let same = unit
+        .drawn
+        .filter(|drawn| candidate.fit.turned_only(drawn, candidate.tiles > 1));
+    unit.wanted = Some((same.unwrap_or(candidate.fit), candidate.layers));
     unit.score = candidate.score;
     unit.aside = candidate.aside;
     unit.reach = candidate.lamp.reach;
@@ -2187,6 +2222,33 @@ const fn mix(n: u64) -> u64 {
     n ^ (n >> 31)
 }
 
+/// What an object looks like in a shadow map, by its entry in a list: a number that is another one after a change.
+fn sign((visible, materials): (&Shared, &Materials), batch: &Batch, word: u32) -> u64 {
+    let slot = slot_of(word);
+    // The holes are in the material.
+    let holes = match visible.holed(slot) {
+        Some(material) if batch.key.cut.holed() => materials.holes_of(material),
+        _ => 0,
+    };
+    let own = mix(u64::from(word).wrapping_add(0x9e37_79b9_7f4a_7c15));
+    mix(own ^ mix(visible.changed(slot) ^ mix(holes)))
+}
+
+/// Where the frame of the object in `slot` is; 0 in the world itself.
+fn stand(cx: &PrepareContext<'_>, visible: &Shared, slot: u32) -> u64 {
+    let frame = visible.ball(slot).and_then(|(frame, ..)| frame);
+    let pose = frame.and_then(|frame| cx.frame_pose(Some(frame)));
+    pose.map_or(0, |pose| pose_bits(&pose))
+}
+
+fn pose_bits(pose: &DIsometry3) -> u64 {
+    let place = pose.translation.to_array().into_iter();
+    let turn = pose.rotation.to_array();
+    place
+        .chain(turn)
+        .fold(0u64, |all, n| mix(all ^ n.to_bits()))
+}
+
 /// What the view at `at` shows. The order of its list does not matter.
 fn content(
     cx: &PrepareContext<'_>,
@@ -2207,17 +2269,10 @@ fn content(
         let entries = run.first as usize..run.first.saturating_add(run.count) as usize;
         let (mut standing, mut moving) = ((0u64, 0u32), (0u64, 0u32));
         for [word, _] in state.list.get(entries).unwrap_or_default() {
-            let slot = crate::lod::slot_of(*word);
-            let changed = visible.changed(slot);
-            // The holes are in the material.
-            let holes = match visible.holed(slot) {
-                Some(material) if batch.key.cut.holed() => materials.holes_of(material),
-                _ => 0,
-            };
-            let own = mix(u64::from(*word).wrapping_add(0x9e37_79b9_7f4a_7c15));
+            let slot = slot_of(*word);
             let rests = still || frame.is_some_and(|frame| visible.rests(slot, frame));
             let (sum, count) = if rests { &mut standing } else { &mut moving };
-            *sum = sum.wrapping_add(mix(own ^ mix(changed ^ mix(holes))));
+            *sum = sum.wrapping_add(sign((visible, materials), batch, *word));
             *count = count.wrapping_add(1);
         }
         content.says |= still && standing.1 != 0;
@@ -2236,11 +2291,7 @@ fn content(
             continue;
         }
         if let Some(pose) = cx.frame_pose(Some(frame)) {
-            let place = pose.translation.to_array().into_iter();
-            let turn = pose.rotation.to_array();
-            let bits = place
-                .chain(turn)
-                .fold(0u64, |all, n| mix(all ^ n.to_bits()));
+            let bits = pose_bits(&pose);
             for (hash, count) in [
                 (&mut content.still, content.stills),
                 (&mut content.moving, content.movers),
@@ -2266,13 +2317,13 @@ fn still_first(list: &mut [[u32; 2]], still: impl Fn(&[u32; 2]) -> bool) -> u32 
     u32::try_from(stills).unwrap_or(u32::MAX)
 }
 
+/// Draws `tiles`; with `strips` only the parts of them that are new.
 fn draw_tiles(
     cx: &PassContext<'_>,
     rp: &mut RenderPass<'_>,
     scene: &SceneData,
     tiles: &[TileDraw],
-    cached: Option<BindGroup>,
-    (strips, by_shader): (bool, bool),
+    strips: bool,
 ) -> Result<(), RenderError> {
     let draws = &scene.shadows;
     let ready = |at: usize| draws.pipelines.get(at).copied().flatten();
@@ -2289,29 +2340,20 @@ fn draw_tiles(
             .parts
             .get(tile.parts[0]..tile.parts[1])
             .unwrap_or_default();
-        let copies = tile.from_cache && !strips;
-        let begin = if copies { ready(COPY) } else { ready(CLEAR) };
-        let there = copies && (tile.keeps || !by_shader || experiments::on("probe_shadow_copies"));
-        if let Some(pipeline) = begin.filter(|_| !there) {
+        let whole = [[0, 0, size, size]];
+        let parts = if strips { parts } else { &whole };
+        // What comes from the cache is there already.
+        if let Some(pipeline) = ready(CLEAR).filter(|_| !tile.from_cache) {
             rp.set_pipeline(pipeline);
-            if let Some(group) = cached.filter(|_| copies) {
-                rp.set_bind_group(0, group, &[]);
-            }
             for [px, py, wide, high] in parts {
-                {
-                    let [x, y] = corner(tile, *px, *py);
-                    rp.set_scissor_rect(x, y, *wide, *high);
-                }
+                let [x, y] = corner(tile, *px, *py);
+                rp.set_scissor_rect(x, y, *wide, *high);
                 rp.draw(0..3, 0..1);
             }
         }
-        // Each part of a strip in turn: two of them at the most, where a cascade moves on in both directions.
-        let whole = [[0, 0, size, size]];
-        for [px, py, wide, high] in if strips { parts } else { &whole } {
-            {
-                let [x, y] = corner(tile, *px, *py);
-                rp.set_scissor_rect(x, y, *wide, *high);
-            }
+        for [px, py, wide, high] in parts {
+            let [x, y] = corner(tile, *px, *py);
+            rp.set_scissor_rect(x, y, *wide, *high);
             let mut state = DrawState::new(cx);
             let (group, offset) = cx.view_bind_group_at(tile.view);
             state.bind_group(rp, 0, group, &[offset]);
@@ -2320,9 +2362,6 @@ fn draw_tiles(
             let runs = draws.runs.get(tile.drawn());
             let mut bound = false;
             for draw in scene.draws_of(runs.unwrap_or_default(), tile.list) {
-                if experiments::on("probe_shadow_draws") {
-                    continue;
-                }
                 let picture = draw.is_impostor();
                 let masked = draw.cut().holed();
                 let of = if picture {
@@ -2375,19 +2414,11 @@ fn copy_parts(
     }
 }
 
-fn map_usage() -> TextureUsages {
-    let copied = ["shadow_copy", "cascade_shift"];
-    if copied.into_iter().any(experiments::on) {
-        MAP_USAGE
-            .union(TextureUsages::COPY_SRC)
-            .union(TextureUsages::COPY_DST)
-    } else {
-        MAP_USAGE
-    }
-}
-
-const MAP_USAGE: TextureUsages =
-    TextureUsages::RENDER_ATTACHMENT.union(TextureUsages::TEXTURE_BINDING);
+/// The still part goes from one map into the other.
+const MAP_USAGE: TextureUsages = TextureUsages::RENDER_ATTACHMENT
+    .union(TextureUsages::TEXTURE_BINDING)
+    .union(TextureUsages::COPY_SRC)
+    .union(TextureUsages::COPY_DST);
 
 fn make_map(device: &mut Device, size: u32, label: &str) -> Result<Map, RenderError> {
     let most = device.limits().max_texture_dimension_2d;
@@ -2406,7 +2437,7 @@ fn make_map(device: &mut Device, size: u32, label: &str) -> Result<Map, RenderEr
             depth_or_array_layers: 1,
         },
         format: SCENE_DEPTH_FORMAT,
-        usage: map_usage(),
+        usage: MAP_USAGE,
         ..TextureDescriptor::default()
     })?;
     match device.create_texture_view(texture, &TextureViewDescriptor::default()) {
@@ -2460,7 +2491,6 @@ impl Fixed {
                 }],
             })
         };
-        let copy_group = group("3d shadow tile")?;
         let show_group = group("3d shadow atlas view (group 1)")?;
         let mut layout = |label, groups: &[BindGroupLayout]| {
             device.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -2469,12 +2499,9 @@ impl Fixed {
             })
         };
         let clear = layout("3d empty shadow tile", &[])?;
-        let copy = layout("3d shadow tile", &[copy_group])?;
         let show = layout("3d shadow atlas view", &[view, show_group])?;
         Ok(Self {
             clear,
-            copy_group,
-            copy,
             show_group,
             show,
         })

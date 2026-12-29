@@ -147,6 +147,8 @@ pub struct ShadowCounts {
     pub cached: u32,
     /// Shadow views whose part of the cache was drawn.
     pub cache_draws: u32,
+    /// Of those, the cascades of the sun that moved on: only what is new in them was drawn (DECISIONS.md #225).
+    pub moved_on: u32,
     /// Draw calls in all shadow views.
     pub draws: u32,
     /// Instances in them.

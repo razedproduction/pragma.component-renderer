@@ -877,6 +877,132 @@ fn what_rests_is_kept_and_changes_no_picture() {
     }
 }
 
+/// A cascade that moves on takes along what it has. After hundreds of steps, there and back, the map is as one that is
+/// drawn anew but for rounding: with something that moves over what is new in it, with tiles of other sizes at other places meanwhile, and
+/// when something that rested comes, moves or goes in the same frame.
+#[test]
+fn cascades_that_move_on_are_as_drawn_anew() {
+    for adapter in adapters() {
+        let sizes = [2048, 1024, 512].map(|cascade_size| ShadowSettings {
+            cascade_size,
+            ..at_once()
+        });
+        let mut size = sizes[0];
+        let mut fair = Fair::new(&adapter, 1, size, false);
+        let place = |t: u32| {
+            // There and back, across and along, up and down: near cascades take a step in most frames.
+            let part = f64::from(t.abs_diff(240)) / 240.0;
+            DVec3::new(6.0 - 7.0 * part, 4.5 - part, 2.0 + 5.0 * part)
+        };
+        let look = |fair: &mut Fair, t: u32| {
+            let camera = fair.camera;
+            let from = place(t);
+            let desc = fair
+                .stage
+                .camera(from, looking(DVec3::new(2.5, 4.5, 6.0), DVec3::ZERO));
+            fair.stage.apply(|c| c.update_camera(camera, desc));
+            fair.step(t);
+        };
+        let one = block([0.0, 1.0, 3.0], [0.5, 2.0, 0.5]);
+        let mut others = vec![(fair.stage.spawn(&one), one)];
+        for _ in 0..80 {
+            fair.stage.input = fair.stage.input.next(1.0 / 60.0);
+            look(&mut fair, 0);
+            let _ = fair.stage.frame();
+            fair.step(1);
+            let _ = fair.stage.frame();
+        }
+        let (mut moved_on, mut whole) = (0, 0);
+        for t in 0..=480 {
+            look(&mut fair, t);
+            if t % 60 == 30 {
+                // What rested goes, moves or comes while the cascades move on.
+                let next = one.moved(DVec3::X * f64::from(t % 7) * 0.4 - DVec3::Z * 2.0);
+                match t / 60 % 3 {
+                    0 => {
+                        let (id, block) = &mut others[0];
+                        *block = next;
+                        fair.stage
+                            .apply(|c| c.set_mesh_transform(*id, next.transform()));
+                    }
+                    1 => others.push((fair.stage.spawn(&next), next)),
+                    _ => {
+                        let (id, _) = others.pop().unwrap();
+                        fair.stage.apply(|c| c.despawn_mesh(id));
+                    }
+                }
+            }
+            if t % 100 == 99 {
+                size = sizes[(t / 100 % 3) as usize];
+                fair.stage.set(size);
+            }
+            let compared = t % 60 == 30 || t % 48 == 0;
+            if !compared {
+                let counts = fair.stage.counts();
+                moved_on += counts.moved_on;
+                whole += counts.cache_draws - counts.moved_on;
+                continue;
+            }
+            let mut fresh = Fair::new(&adapter, 1, size, false);
+            for (_, block) in &others {
+                let _ = fresh.stage.spawn(block);
+            }
+            look(&mut fresh, t);
+            let (a, b) = (fair.stage.image(), fresh.stage.image());
+            let apart = a.iter().zip(&b).filter(|(a, b)| a != b).count();
+            // At the edges of shadows, where a texel that was drawn from a step farther on is rounded the other way. It
+            // does not add up: nothing is drawn from what was drawn before.
+            assert!(apart <= 20, "step {t}: {apart} pixels");
+        }
+        assert!(moved_on > 60 && moved_on > whole, "{moved_on} {whole}");
+    }
+}
+
+/// A lamp that turns has the same shadows: a point light in every way, a spot light about its own axis.
+#[test]
+fn lamps_that_turn_draw_nothing_anew() {
+    for adapter in adapters() {
+        let mut stage = Stage::new(&adapter, 1, at_once());
+        for block in yard() {
+            let _ = stage.spawn(&block);
+        }
+        let from = DVec3::new(2.5, 4.5, 6.0);
+        let camera = stage.camera(from, looking(from, DVec3::ZERO));
+        let wheel = stage.apply(|c| {
+            let _ = c.spawn_camera(camera);
+            let place = DVec3::new(0.4, 3.5, 0.3);
+            let wheel = c.add_spatial_frame(SpatialFrame::new(place, DQuat::IDENTITY));
+            let _ = c.spawn_light(Light::Point(PointLight {
+                frame: Some(wheel),
+                ..bulb(DVec3::ZERO)
+            }));
+            let axis = DVec3::new(0.3, -0.9, 0.1);
+            for angle in [0.5, 1.4] {
+                let _ = c.spawn_light(Light::Spot(SpotLight {
+                    frame: Some(wheel),
+                    ..beam(DVec3::ZERO, axis, angle)
+                }));
+            }
+            wheel
+        });
+        let before = stage.image();
+        let _ = stage.frame();
+        assert_eq!(stage.counts().lights, 3);
+        let axis = DVec3::new(0.3, -0.9, 0.1).normalize_or(DVec3::NEG_Y);
+        for i in 1..200 {
+            let turn = DQuat::from_axis_angle(axis, f64::from(i) * 0.37);
+            let place = DVec3::new(0.4, 3.5, 0.3);
+            stage.apply(|c| c.update_spatial_frame(wheel, SpatialFrame::new(place, turn)));
+            let counts = stage.counts();
+            assert_eq!((counts.drawn, counts.postponed), (0, 0), "turn {i}");
+        }
+        let after = stage.image();
+        let apart = before.iter().zip(&after);
+        let apart = apart.filter(|(a, b)| (*a - *b).abs() > 0.002).count();
+        assert_eq!(apart, 0);
+    }
+}
+
 /// One that moves now and then has to rest longer each time, so that the cache is not filled again and again for it.
 #[test]
 fn what_moves_now_and_then_does_not_fill_the_cache_each_time() {

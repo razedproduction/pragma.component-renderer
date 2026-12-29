@@ -192,7 +192,7 @@
     {
       "name": "pragma::shadow_tile",
       "path": "pragma/shadow_tile.slang",
-      "sha256": "d1a2570df4545acc97f19d870914746f0c6f0f4fc0836a65ae27022d6b2f9f56"
+      "sha256": "151090721221a691f08dad8c8fa2f904ec84ea092a075ddfa4cef73cff031e2d"
     },
     {
       "name": "pragma::shadow_view",
@@ -601,15 +601,13 @@
       "root": "pragma::shadow_tile",
       "defs": {},
       "modules": [
-        "pragma::numbers",
         "pragma::shadow_tile"
       ],
       "entry_points": [
-        "vertex vs",
-        "fragment fs_copy"
+        "vertex vs"
       ],
       "file": "compiled/pragma.shadow_tile.spv",
-      "sha256": "5a8b58f56fb6b1089b2c0e48cc0a1a9c32155ba9f0dec8d2e09ad5038f321e6a"
+      "sha256": "c2320b25d1e5ae45cdf6fc391a8d16222fef76642afa73a792110a14df4ea030"
     },
     {
       "root": "pragma::shadow_view",

@@ -2,7 +2,7 @@
 //! the atlas (#171). Nothing here knows the device.
 
 use pragma_math::{DQuat, DVec3, Mat4, Quat, Vec3};
-use pragma_renderer_core::{RenderTarget, ViewDesc, experiments};
+use pragma_renderer_core::{RenderTarget, ViewDesc};
 
 /// The smallest tile.
 pub(crate) const MIN_TILE: u32 = 128;
@@ -11,6 +11,9 @@ pub(crate) const MIN_TILE: u32 = 128;
 const GUARD: f32 = 1.0 + 4.0 / MIN_TILE as f32;
 /// A cascade moves in steps of this part of its width: in between it stays as it was drawn.
 const STEPS: f64 = 16.0;
+/// Its depths move in steps that are this many times as long, half its width. While they stay, what it shows can
+/// move with it (DECISIONS.md #225).
+const DEEP: f64 = STEPS / 2.0;
 /// A cone with a wider half angle than this, in radians, is drawn as a point light.
 const WIDEST: f32 = 1.0;
 /// Where the shadow map of a lamp begins, in metres, or at this part of its reach.
@@ -95,25 +98,17 @@ impl Fit {
         // With all its digits: the origin of the world may be far away.
         let axes = rotation.as_dquat().normalize_or(DQuat::IDENTITY);
         let own = axes.conjugate().mul_vec3(centre) / step;
-        // The depths stay for half the width of the cascade, which is half a width deeper then.
-        let (depths, deeper) = if experiments::on("cascade_shift") {
-            (STEPS / 2.0, 0.5)
-        } else {
-            (1.0, 0.0)
-        };
-        let own = DVec3::new(
-            own.x.round(),
-            own.y.round(),
-            (own.z / depths).round() * depths,
-        ) * step;
+        let own = DVec3::new(own.x.round(), own.y.round(), (own.z / DEEP).round() * DEEP) * step;
         let half = half as f32;
+        // Half a step of the depths more.
+        let deep = half * 1.5;
         Self {
             origin: axes.mul_vec3(own),
             rotation,
             shape: Shape::Sun {
                 half,
-                before: half + half * deeper + casters,
-                after: half + half * deeper,
+                before: deep + casters,
+                after: deep,
             },
         }
     }
@@ -173,6 +168,19 @@ impl Fit {
         };
         let to = |n: f32| (n * 0.5 + 0.5).clamp(0.0, 1.0);
         [to(x0), to(-y1), to(x1), to(-y0)]
+    }
+
+    /// Whether the maps of `old` show the same from the same place, whichever way this one is turned: a cube sees to
+    /// all sides, and the tile of a cone holds it however it is turned about its axis (DECISIONS.md #226).
+    pub(crate) fn turned_only(&self, old: &Self, cube: bool) -> bool {
+        let Shape::Lamp { near, .. } = self.shape else {
+            return false;
+        };
+        // What rounding does, far less than a texel; and it does not add up: `old` stays.
+        let axis = |fit: &Self| fit.rotation.mul_vec3(Vec3::NEG_Z);
+        self.shape == old.shape
+            && (self.origin - old.origin).length() < f64::from(near) * 1.0e-4
+            && (cube || (axis(self) - axis(old)).length() < 1.0e-5)
     }
 
     /// The view that draws the tile `at` with `size` texels a side.
