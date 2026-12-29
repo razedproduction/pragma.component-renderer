@@ -633,13 +633,17 @@ fn many_changes_leave_nothing_behind() {
     };
     // At the same place of the jitter, and with an eye that is used to the light.
     let settle = |stage: &mut Stage| {
-        let start = Instant::now();
+        let mut start = Instant::now();
         let mut quiet = 0;
         while quiet < 80 || !stage.input.frame().is_multiple_of(64) {
             let report = frame(stage, 0.5);
             let waits = stage.renderer.compiling_pipelines() > 0
                 || report.settings == SettingsState::Waiting;
-            quiet = if waits { 0 } else { quiet + 1 };
+            if waits {
+                quiet = 0;
+            } else {
+                (quiet, start) = (quiet + 1, Instant::now());
+            }
             let time = start.elapsed();
             assert!(time < Duration::from_secs(120), "it never rests");
         }
