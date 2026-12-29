@@ -24,9 +24,9 @@ pragma_renderer_vfx = { path = "crates/pragma_renderer_vfx", version = "=0.0.1" 
 
 # The hardware interface this component is built on (DECISIONS.md #2). pragma_core is reached
 # through `pragma_rhi::pragma_core`, so both are always the versions pragma_rhi is built with.
-# A git revision of its main branch until pragma_rhi 2.0 is published (DECISIONS.md #65, #107, #215).
+# A git revision until pragma_rhi 2.0 is published (DECISIONS.md #65, #107, #222).
 # Native Vulkan is the feature `native`; without it only the null backend is there.
-pragma_rhi = { git = "https://github.com/razedproduction/pragma.component-rhi", rev = "f9954b7a5f39769bac876d0b71f2e4a3cd7b445b", version = "=2.0.0", default-features = false }
+pragma_rhi = { git = "https://github.com/razedproduction/pragma.component-rhi", rev = "4481a2a7c0b835b378b8c4065125c8fa1e33adcc", version = "=2.0.0", default-features = false }
 
 # Unpublished siblings (public repositories): git dependencies pinned to a commit (`rev`), allowed
 # in `deny.toml` `[sources] allow-git` (DECISIONS.md #53, as pragma.engine DECISIONS #10-#12).

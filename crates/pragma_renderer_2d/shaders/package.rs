@@ -32,7 +32,7 @@ ShaderPackage::new(
             &[],
             &[
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
-                ("pragma::mask2d", 0x0cd2_dc8b_351b_a4ff),
+                ("pragma::mask2d", 0x9192_74f2_59d4_53d3),
                 ("pragma::numbers", 0xfe95_4013_1a51_1c58),
             ],
             include_bytes!("compiled/pragma.mask2d.spv"),

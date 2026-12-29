@@ -328,7 +328,7 @@ ShaderPackage::new(
             &[],
             &[
                 ("pragma::air", 0xd6b3_5ba2_6960_1f53),
-                ("pragma::sky_tables", 0x422e_d479_e7b4_3b3c),
+                ("pragma::sky_tables", 0xb9cd_7688_c2f2_f2e9),
             ],
             include_bytes!("compiled/pragma.sky_tables.spv"),
         ),

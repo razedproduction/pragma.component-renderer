@@ -227,7 +227,7 @@
     {
       "name": "pragma::sky_tables",
       "path": "pragma/sky_tables.slang",
-      "sha256": "f58e966d8c978b7725346eb82851f9a55c6f52c573cc86ebcbe6de9b8a54d73f"
+      "sha256": "411b3b8434c7533c1d86a2422db67943d06ca93f9ec78e2f881675eee5b14587"
     },
     {
       "name": "pragma::stars",
@@ -710,7 +710,7 @@
         "compute make_sky"
       ],
       "file": "compiled/pragma.sky_tables.spv",
-      "sha256": "3a8bb9b396b73850c35f2f8856281839d8c272fe55cacaf28f45a206b6835be0"
+      "sha256": "e985db8f81a60c4b85cf9f57d697e0c19b5659424961de839d4b3e014eb6bbfe"
     },
     {
       "root": "pragma::stars",

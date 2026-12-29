@@ -81,9 +81,9 @@ void make_through(uint3 id : SV_DispatchThreadID)
     uint steps = uint(air.ground.w);
     float3 depth = float3(0.0);
     float from = 0.0;
-    for (uint i = 1u; i <= steps; ++i)
+    for (uint i = 0u; i < steps; ++i)
     {
-        float part = float(i) / float(steps);
+        float part = float(i + 1u) / float(steps);
         float to = way * part * part;
         depth += air_at(along(height, up, 0.5 * (from + to), up, 1.0).x).lost * (to - from);
         from = to;
@@ -112,9 +112,9 @@ void make_around(uint3 id : SV_DispatchThreadID)
         float way = ground >= 0.0 ? ground : to_space(air, height, up);
         float3 left = float3(1.0);
         float from = 0.0;
-        for (uint i = 1u; i <= steps; ++i)
+        for (uint i = 0u; i < steps; ++i)
         {
-            float part = float(i) / float(steps);
+            float part = float(i + 1u) / float(steps);
             float to = way * part * part;
             float2 there = along(height, up, 0.5 * (from + to), sun, between);
             Air a = air_at(there.x);
@@ -155,9 +155,9 @@ void make_sky(uint3 id : SV_DispatchThreadID)
     float3 left = float3(1.0);
     float3 light = float3(0.0);
     float from = 0.0;
-    for (uint i = 1u; i <= steps; ++i)
+    for (uint i = 0u; i < steps; ++i)
     {
-        float part = float(i) / float(steps);
+        float part = float(i + 1u) / float(steps);
         float to = way * part * part;
         float2 there = along(height, d.x, 0.5 * (from + to), sun, between);
         Air a = air_at(there.x);

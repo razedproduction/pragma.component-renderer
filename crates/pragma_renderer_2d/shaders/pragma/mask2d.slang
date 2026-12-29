@@ -171,8 +171,13 @@ float4 fs_hits(Strip i) : SV_Target0
     bool within = before >= 0.5;
     float begins = t;
     float ends = end;
-    while (t < end)
+    // A number of turns that is known needs no counter of `pragma_rhi`; no picture is as large.
+    for (uint n = 0u; n < 65536u; ++n)
     {
+        if (!(t < end))
+        {
+            break;
+        }
         t += 1.0;
         float now = source.SampleLevel(linear_sampler, (from + way * t) * params[0].inverse, 0.0).r;
         if ((now >= 0.5) != within)
@@ -205,11 +210,12 @@ float4 fs_soft(Strip i) : SV_Target0
     float line = (light.kind.x + 0.5) * params[0].inverse.y;
     // The shader also runs beside the quad, for derivatives that nobody asks for.
     uint level = uint(to_whole(clamp(floor(i.clip.y) - light.kind.x * float(LEVELS), 0.0, float(LEVELS - 1u))));
-    float count = float(1u << level);
+    uint rays = 1u << level;
+    float count = float(rays);
     float2 sum = 0.0;
-    for (float n = 0.0; n < count; n += 1.0)
+    for (uint n = 0u; n < rays; ++n)
     {
-        float ray = onto(light, i.clip.x + n - 0.5 * (count - 1.0));
+        float ray = onto(light, i.clip.x + float(n) - 0.5 * (count - 1.0));
         sum += source.SampleLevel(linear_sampler, float2(ray * params[0].inverse.x, line), 0.0).xy;
     }
     float4 result = float4(sum / count, NONE, NONE);
@@ -226,8 +232,12 @@ float4 fs_soft(Strip i) : SV_Target0
     float least = depth_of(light, light.way.y);
     float aside = 1.0;
     float most = 0.25 * params[0].rays;
-    for (int n = 0; n < 64 && aside < most; n++)
+    for (uint n = 0u; n < 64u; ++n)
     {
+        if (!(aside < most))
+        {
+            break;
+        }
         float4 left = source.Load(int3(to_whole(floor(onto(light, i.clip.x - aside))), number, 0));
         float4 right = source.Load(int3(to_whole(floor(onto(light, i.clip.x + aside))), number, 0));
         // One that is `aside` hides something only where that is less than its part.
@@ -316,9 +326,9 @@ float fs_mask(Part i) : SV_Target0
     float level = clamp(log2(stride), 0.0, float(LEVELS - 1u));
     float line = (first + 0.5 + level) * params[0].inverse.y;
     float hidden = 0.0;
-    for (float n = -3.0; n < 3.5; n += 1.0)
+    for (int n = -3; n < 4; ++n)
     {
-        float aside = n * stride;
+        float aside = float(n) * stride;
         float at = onto(light, ray + aside) * params[0].inverse.x;
         float2 found = source.SampleLevel(linear_sampler, float2(at, line), 0.0).xy;
         float near = found.y / max(found.x, 1e-4);

@@ -39,7 +39,7 @@
     {
       "name": "pragma::mask2d",
       "path": "pragma/mask2d.slang",
-      "sha256": "a58bb2262ab24aab5f1172f949c78d7110a6f506991f8a55016069982848db89"
+      "sha256": "1214de8158aa564079023a93be32daab7728d6f6585938a3812af5682fdad0a4"
     },
     {
       "name": "pragma::numbers",
@@ -125,7 +125,7 @@
         "fragment fs_mask"
       ],
       "file": "compiled/pragma.mask2d.spv",
-      "sha256": "28cb85740716cd08bd427401f69ae2e44eb0d02f26a3268617d441c89a6789be"
+      "sha256": "ba226495e1621394659a5217505ad293a74bef1a1b4f1ca5cea3eadaae76138b"
     },
     {
       "root": "pragma::occluder2d",

@@ -106,8 +106,12 @@ Hit march(Varyings i, float2 pixel, uint kind)
     float t = max(max(near.x, max(near.y, near.z)), 0.0);
     Hit h;
     h.found = false;
-    for (uint step = 0u; step < 96u && t < end; ++step)
+    for (uint step = 0u; step < 96u; ++step)
     {
+        if (!(t < end))
+        {
+            break;
+        }
         float d = distance_to(kind, a + dir * t);
         if (d < 0.0005)
         {
