@@ -138,7 +138,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   - `pragma.engine`: a component for `InstanceGroup`, for scattered things and tiles of a level; `with_impostor(24.0)` for what stands far away in tens of thousands and has 64 triangles or more in its last level; weights of morph targets beside the joint palette.
   - `pragma.component-assets`: morph targets of glTF 2.0 become `MeshData::with_morphs`, sparse where they are; `EXT_mesh_gpu_instancing` becomes an `InstanceGroup`.
 - **A night in which the sky moves takes less time** (decision #197): what is made of the light of the Sun and the Moon is made anew only when it is seen.
-- `pragma_rhi` is pinned to `4a9f477` of its branch with arrays of cube maps, which is not merged yet (decision #199).
+- `pragma_rhi` is pinned to `f9954b7` of its main branch (decision #215). Programs that name a revision of it take the same one.
 - Small textures of the graph that are not in use wait for 240 frames and not for 8 before they are freed, at most eight of them.
 - **Finer materials and places, for those who do not use them yet.** To move:
   - New fields: `MaterialDesc::layers`, `SpotLight::pattern`. End literals with `..Default::default()`.
