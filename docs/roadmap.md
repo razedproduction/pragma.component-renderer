@@ -5636,7 +5636,7 @@ Looked at and left as it was, as it saves neither time, memory nor code:
 ### M5i — Speed without another picture
 
 - [x] First search through the whole renderer: four rounds of experiments, the shadows of lamps are closed
-- [ ] Second search, with what the first one taught
+- [ ] Second search, with what the first one taught: eight experiments wait for the GTX 650 ([round 5](speed.md#round-5-the-second-search-to-be-measured))
 
 #### M5i implementation review — 2026-12-29
 
@@ -5694,7 +5694,7 @@ Drivers may move textures out of a card that is too full, and the desktop has it
 
 #### Many changes at run time — 2026-12-29
 
-`many_changes_leave_nothing_behind` changes the level, the size of the window, the scene and the eye in turn while frames are on their way, with 600 MiB, and compares with a program that began with the last settings: at most one step of 255 after 60 changes. `PRAGMA_CHANGES` says how many; 8 without it. For a milestone:
+`many_changes_leave_nothing_behind` changes the level, the size of the window, the scene and the eye in turn while frames are on their way, with 600 MiB, and compares with a program that began with the last settings: at most one step of 255 after 300 changes, without a message of the validation layer. That took three to four hours on lavapipe. `PRAGMA_CHANGES` says how many; 8 without it. For a milestone:
 
 ```bash
 PRAGMA_CHANGES=300 python3 tools/validated.py --lavapipe -- cargo test --release --locked -p pragma_renderer --all-features --test settings many_changes -- --nocapture

@@ -28,6 +28,15 @@ const ENTRIES: [(&str, TextureFormat); 3] = [
     ("fs_spread", TextureFormat::R8Unorm),
 ];
 
+/// The experiment `contact` has the near shadows of the sun beside the occlusion.
+fn with_contact(format: TextureFormat) -> TextureFormat {
+    if format == TextureFormat::R8Unorm && pragma_renderer_core::experiments::on("contact") {
+        TextureFormat::Rg8Unorm
+    } else {
+        format
+    }
+}
+
 /// How many places [`AmbientOcclusion`] looks at for each pixel of the half resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
@@ -222,6 +231,7 @@ impl RenderFeature for AmbientOcclusion {
         })?;
         // They are compiled when it is on for the first time.
         let mut make = |(entry, format): (&str, TextureFormat)| {
+            let format = with_contact(format);
             cache.register(
                 ROOT,
                 &[],
@@ -328,6 +338,7 @@ impl RenderFeature for AmbientOcclusion {
         for (((name, (width, height)), (_, format)), pipeline) in
             steps.into_iter().zip(ENTRIES).zip(pipelines)
         {
+            let format = with_contact(format);
             let to = graph.create_texture(name, TextureDesc::new(width, height, format));
             let mut pass = graph.raster_pass(name);
             let group = pass.bind_group(

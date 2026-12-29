@@ -73,7 +73,13 @@ impl Default for LightSettings {
 
 impl LightSettings {
     pub(crate) fn of(settings: &RenderSettings) -> Self {
-        settings.get::<Self>().copied().unwrap_or_default()
+        let mut of = settings.get::<Self>().copied().unwrap_or_default();
+        for (name, cutoff) in [("cutoff_4", 4.0), ("cutoff_16", 16.0)] {
+            if pragma_renderer_core::experiments::on(name) {
+                of.light_cutoff = cutoff;
+            }
+        }
+        of
     }
 
     pub(crate) fn validate(&self) -> Result<(), RenderError> {

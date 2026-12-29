@@ -1,0 +1,70 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/impostor.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/impostor.slang
+@@ -70,14 +70,14 @@
+ struct ColorOut
+ {
+     float4 color : SV_Target0;
+-    float depth : SV_Depth;
++    float depth : SV_DepthLessEqual;
+ };
+ 
+ struct IdsOut
+ {
+     float4 color : SV_Target0;
+     uint object : SV_Target1;
+-    float depth : SV_Depth;
++    float depth : SV_DepthLessEqual;
+ };
+ 
+ [shader("fragment")]
+--- a/crates/pragma_renderer_3d/shaders/pragma/impostor_depth.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/impostor_depth.slang
+@@ -69,7 +69,7 @@
+ }
+ 
+ [shader("fragment")]
+-float fs(Placed i) : SV_Depth
++float fs(Placed i) : SV_DepthLessEqual
+ {
+     return behind(i, seen(i));
+ }
+@@ -77,7 +77,7 @@
+ // The pictures have few texels, so what is lit is not quite where its shadow is cast from: farther from the light
+ // by the width of a texel or two.
+ [shader("fragment")]
+-float fs_shadow(Placed i) : SV_Depth
++float fs_shadow(Placed i) : SV_DepthLessEqual
+ {
+     ImpostorHit hit = seen(i, true);
+     float3 position = i.ray.at + i.ray.along * (hit.way + impostor_step(i.ray));
+@@ -87,7 +87,7 @@
+ struct NormalsOut
+ {
+     float4 normal : SV_Target0;
+-    float depth : SV_Depth;
++    float depth : SV_DepthLessEqual;
+ };
+ 
+ [shader("fragment")]
+@@ -104,7 +104,7 @@
+ struct IdOut
+ {
+     uint object : SV_Target0;
+-    float depth : SV_Depth;
++    float depth : SV_DepthLessEqual;
+ };
+ 
+ [shader("fragment")]
+--- a/crates/pragma_renderer_3d/shaders/pragma/impostors.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/impostors.slang
+@@ -102,6 +102,10 @@
+     o.ray.at = axes.centre + axes.direction(o.point);
+     o.ray.along = parallel ? axes.direction(o.way) : o.ray.at;
+     o.clip = clip_position(o.ray.at);
++    float3 to_eye = parallel ? -forward : -axes.centre / max(length(axes.centre), 1e-12);
++    float size_there = radius * max(max(length(axes.x), length(axes.y)), length(axes.z));
++    float4 nearest = clip_position(axes.centre + to_eye * size_there);
++    o.clip.z = (nearest.w > 0.0 ? clamp(nearest.z / nearest.w, 0.0, 1.0) : 1.0) * o.clip.w;
+ 
+     // The three pictures around the direction, and how near each is.
+     float2 place = grid_place(facing.towards);

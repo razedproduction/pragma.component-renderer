@@ -203,7 +203,11 @@ impl Default for ProbeSettings {
 
 impl ProbeSettings {
     pub(crate) fn of(settings: &RenderSettings) -> Self {
-        settings.get().copied().unwrap_or_default()
+        let mut of: Self = settings.get().copied().unwrap_or_default();
+        if pragma_renderer_core::experiments::on("mirror_fine") {
+            of.size = 256;
+        }
+        of
     }
 
     /// The bytes of the maps, with the cube that they are made of.

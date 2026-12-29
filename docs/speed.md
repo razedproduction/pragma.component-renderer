@@ -8,7 +8,7 @@ lavapipe draws with the CPU and says nothing about the time of a GPU. Here it on
 
 ## How to measure
 
-An experiment is a change of the renderer that `frame_budget` can turn on, measured on `relief` and `court` at 1920 by 1080 with everything of `High`, between two runs without it, whose difference says what a result is worth. The tools for that are not part of the renderer: they come for a round and go after it. Those of the first four rounds are in `00e5ec0`: `tools/try.py`, `tools/experiments.py` and `frame_budget --try`.
+An experiment is a change of the renderer that `frame_budget` can turn on, measured on `relief` and `court` at 1920 by 1080 with everything of `High`, between two runs without it, whose difference says what a result is worth. The tools for that are not part of the renderer: they come for a round and go after it. Those of the first four rounds are in `00e5ec0`, those of the fifth are here now: `tools/try.py`, `tools/experiments.py` and `frame_budget --try`.
 
 A **remedy** is what could be built. A **probe** leaves something out to say what it costs, so its picture is wrong and its time is the most that any remedy could gain there.
 
@@ -140,6 +140,43 @@ GPU passes in ms against `00e5ec0`, whose `court` takes 43.93 and `lamps` 18.77.
 | `probe_lamp_coarse`: one compared read first | −0.51 | −0.11 | dropped: a coarse map costs more to make |
 
 By daylight the last picture of `court` differs by 1 at most when no lamp lights anything that has its shadow. So `lamp_rows` was compared in 65 dark pictures of `pass_images` on lavapipe: one byte differs, by 1.
+
+## Round 5: the second search, to be measured
+
+Lamps of a pixel, counted on lavapipe at 640 by 360 in the last picture, and what 1/512 of a pixel's light is for all faint lamps together:
+
+| | In its cluster | In reach | Turned to it | Shadows looked up | Together under 1/512 |
+|---|---|---|---|---|---|
+| `relief` | 7.95 | 7.95 | 7.37 | 2.98 | 5.65 |
+| `court` | 7.1 | 7.0 | 3.6 | 3.6 | 0 |
+| `lamps`, at night | 1.5 | 1.3 | 1.1 | 0.6 | 0.1 |
+
+*Tighter clusters* are dropped by this count: 32 by 18 by 48 take 0 lamps of `relief` and 0.1 of `court` from a pixel. By day the lamps are not too wide on the screen but reach too far.
+
+| Experiment | Picture on lavapipe |
+|---|---|
+| `cutoff_4`, `cutoff_16`: a lamp ends at 4 or 16 lux, not at 0.1. For a remedy that asks the exposure, as at night this is another picture: 2.0 lamps in `court` with 4 lux | 1 at most; with 16 lux 3 at most in `relief`, 31 bytes over 1 |
+| `lamp_skip`: no light model for a lamp behind the surface | same |
+| `material_flat`: the material read for each corner, not each pixel | same |
+| `impostor_near`: impostors say that they are not nearer than the front of their sphere, so hidden ones are left out early. Scene `impostors` | same |
+
+A better picture for `High`, 1 to 2 ms each, for the owner to choose by pictures. None is on:
+
+| Experiment | Scene | What is seen on lavapipe |
+|---|---|---|
+| `lamp_wide`: nine reads instead of four where a texel of a lamp's shadow is larger than a pixel | `lampyard` | steps at the edges are gone; the clearest of the three |
+| `contact`: near shadows of the sun, 8 steps in the depth, in the last pass of the occlusion | `yard` | small things stand on the ground; a little smear at the foot of thin ones |
+| `mirror_fine`: 256 texels for probes, 512 for the surroundings, with four times the memory | `mirroryard` | hardly anything: what makes a mirror here is that there is a probe |
+
+- *Softer shadows of the sun, the wider the farther the caster,* are **stopped**. They read a depth of the shadow map and compare with it in one shader. `pragma_rhi` refuses that: `Texture2D::Load` of a texture that a comparison sampler reads too fails with "Invalid access into expression" (naga 30.0.1 takes the result for one number). Needed there: such a load.
+- *More or wider cascades* have no room: three of 2048 texels leave a fourth of the map to the lamps, and a larger map is 256 MiB.
+
+```powershell
+python tools/try.py --scenes relief,court,lamps --times 3 --adapter any cutoff_4 cutoff_16 lamp_skip material_flat lamp_wide contact
+python tools/try.py --scenes impostors --times 3 --adapter any impostor_near -- --size 1920x1080
+python tools/try.py --scenes yard,mirroryard --times 3 --adapter any contact mirror_fine
+python tools/try.py --scenes lampyard --times 3 --adapter any lamp_wide -- --size 1920x1080 --quality high --shadows all --develop exposure,bloom,local
+```
 
 ## Findings
 

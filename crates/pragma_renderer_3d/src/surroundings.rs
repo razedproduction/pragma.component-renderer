@@ -99,7 +99,11 @@ impl Default for SurroundingsSettings {
 
 impl SurroundingsSettings {
     pub(crate) fn of(settings: &RenderSettings) -> Self {
-        settings.get().copied().unwrap_or_default()
+        let mut of: Self = settings.get().copied().unwrap_or_default();
+        if pragma_renderer_core::experiments::on("mirror_fine") {
+            of.size = 512;
+        }
+        of
     }
 
     pub(crate) fn validate(&self) -> Result<(), RenderError> {

@@ -1,0 +1,69 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/ambient_occlusion.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/ambient_occlusion.slang
+@@ -290,6 +290,38 @@
+     return float4(whole > 0.0 ? sum / whole : centre.x, centre.yzw);
+ }
+ 
++// Eight steps of 0.2 m to the sun.
++float sun_contact(int2 pixel, float depth)
++{
++    float3 to_sun = mul((float3x3)view.view, normalize(float3(0.4, 1.0, 0.3)));
++    float3 from = view_position(float2(pixel) + 0.5, depth);
++    float far = -from.z;
++    float length_ = 0.2;
++    float noise = frac(52.9829189 * frac(dot(float2(pixel) + 5.588238 * float(view.frame & 63u),
++        float2(0.06711056, 0.00583715))));
++    from += to_sun * (0.0015 * far);
++    float lit = 1.0;
++    for (uint i = 0u; i < 8u; ++i)
++    {
++        float part = (float(i) + noise + 0.1) / 8.0;
++        float3 p = from + to_sun * (length_ * part * part);
++        float4 clip = mul(view.projection, float4(p, 1.0));
++        float2 at = (clip.xy / clip.w * float2(0.5, -0.5) + 0.5) * view.viewport.zw;
++        int2 there = pixel_at(at);
++        if (all(there >= int2(0)) && all(there <= last_pixel()) && any(there != pixel))
++        {
++            float d = depth_target.Load(int3(there, 0));
++            // In front of the ray, but not so far that the ray may go behind it.
++            float before = d > 0.0 ? -p.z - distance_of(d) : 0.0;
++            if (before > 0.002 * far && before < 0.08)
++            {
++                lit = min(lit, saturate(part * 2.0 - 1.0));
++            }
++        }
++    }
++    return lit;
++}
++
+ [shader("fragment")]
+ float4 fs_spread(VertexOut i) : SV_Target0
+ {
+@@ -299,6 +331,7 @@
+     {
+         return float4(1.0);
+     }
++    float lit = sun_contact(pixel, depth);
+     float2 gradient = float2(
+         slope(depth_at(pixel - int2(1, 0)), depth, depth_at(pixel + int2(1, 0))),
+         slope(depth_at(pixel - int2(0, 1)), depth, depth_at(pixel + int2(0, 1))));
+@@ -331,5 +364,5 @@
+         }
+     }
+     float seen = whole > 0.01 ? sum / whole : instead;
+-    return float4(pow(max(seen, 1e-4), params.power));
++    return float4(pow(max(seen, 1e-4), params.power), lit, 1.0, 1.0);
+ }
+--- a/crates/pragma_renderer_3d/shaders/pragma/shading.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/shading.slang
+@@ -112,6 +112,10 @@
+     {
+         uint cascade;
+         o.illuminance *= sun_shadow_at(s.position, s.shadow_normal, o.direction, cascade);
++        if ((input_flags.x & 4u) != 0u)
++        {
++            o.illuminance *= input_at(ambient_occlusion, pixel).g;
++        }
+     }
+ #endif
+     return o;
