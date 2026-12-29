@@ -5608,7 +5608,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 #### M5h implementation review — 2026-12-29
 
-[Pull request 18 of `pragma_rhi`](https://github.com/razedproduction/pragma.component-rhi/pull/18) has to be merged before this part; the pin is its head, `94504ab`. Decisions #227 and #229 to #231.
+[Pull request 18 of `pragma_rhi`](https://github.com/razedproduction/pragma.component-rhi/pull/18) has to be merged before this part, and after it the branch `claude/depth-read-and-compare`: the pin is its `e7c6ad5`, on top of `94504ab` (#237). Decisions #227 and #229 to #231.
 
 | Was gone around | Now | What it saves |
 |---|---|---|

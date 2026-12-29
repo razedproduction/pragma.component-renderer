@@ -151,7 +151,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   - `pragma.component-assets`: morph targets of glTF 2.0 become `MeshData::with_morphs`, sparse where they are; `EXT_mesh_gpu_instancing` becomes an `InstanceGroup`.
 - **A night in which the sky moves takes less time** (decision #197): what is made of the light of the Sun and the Moon is made anew only when it is seen.
 - For extensions: `TransferPass::record` gives a `CopyPass` of `pragma_rhi` and no longer a `CommandEncoder` (decision #227). Its copies are called as before, and have a time beside the other passes.
-- `pragma_rhi` is pinned to `94504ab` of its pull request 18, which makes shaders cheaper (decisions #222, #227). Programs that name a revision of it take the same one.
+- `pragma_rhi` is pinned to `e7c6ad5`, on top of its pull request 18, which makes shaders cheaper (decisions #222, #227, #237). Programs that name a revision of it take the same one.
 - Small textures of the graph that are not in use wait for 240 frames and not for 8 before they are freed, at most eight of them.
 - **Finer materials and places, for those who do not use them yet.** To move:
   - New fields: `MaterialDesc::layers`, `SpotLight::pattern`. End literals with `..Default::default()`.
