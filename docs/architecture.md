@@ -442,6 +442,7 @@ them, one in a frame, and until then the object is drawn as in `Medium`.
   batches with a shader that has only positions; materials with holes also read their alpha. Transparent ones cast nothing. Sides without a caster have no tile.
 - **What it costs without shadows:** nothing. Lights ask for them (`shadows`, off by default). A view with shadows is drawn with variants of the shaders of their own
   (`SHADOWS`), only for objects that receive them.
+- **Lamps that nobody sees** at the exposure of the view are left out for a pixel, with their shadows (#234); their maps are kept. `wide_lamps` reads four texels more at the edges close to a lamp (#235).
 
 #### Budget and caches (DECISIONS #21, #47, #171)
 
@@ -455,7 +456,7 @@ them, one in a frame, and until then the object is drawn as in `Medium`.
    together with the matrix that it was drawn with.
 5. **Still things**: `MeshInstance::is_static`, and what did not change for 30 frames, longer for what moves now and then (#223). When a tile is drawn again and its still casters are the
    same as before, they go into a second texture, at the same place. From then on the tile begins as a copy of it, and only what moves is drawn. The copy is of the blocks, 16 by 16 in a tile, that something moves in or did the last time. Where that was of use the last time, a tile that shows
-   something else gets its still part into that texture at once. A cascade that moves on takes its still part along: a copy at the new place, with only the new blocks drawn (#225). A lamp that only turns has no new view (#226). The texture comes only while memory is to spare (#233); without it tiles are drawn whole.
+   something else gets its still part into that texture at once. A cascade that moves on takes its still part along: a copy at the new place, with only the new blocks drawn (#225). A lamp that only turns has no new view (#226). The texture comes only while memory is to spare (#233), beside what other programs have of the card (#236); without it tiles are drawn whole.
 
 `FrameCounters::shadows` has lights, tiles, those drawn, postponed and begun from the cache, draws and instances. `DebugView::Shadows` shows the cascades in colors, `DebugView::ShadowAtlas` the atlas.
 

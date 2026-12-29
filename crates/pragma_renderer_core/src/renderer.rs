@@ -809,7 +809,9 @@ impl Renderer {
 
     /// `level`, or the best one below it whose large textures the device has room for now, beside what it holds
     /// (DECISIONS.md #230). So a level that cannot be is not tried: to try costs a frame that waits for the GPU, and on
-    /// Windows memory over the budget may be granted and then stall the frames.
+    /// Windows memory over the budget may be granted and then stall the frames. Of a card, 512 MiB count as those of
+    /// other programs, and a quarter of the rest is left for what comes later ([`spare_memory`](crate::spare_memory)):
+    /// a card of 1 GiB does not get `Ultra` in a window of 1920 by 1080.
     ///
     /// It is a guess before the textures are made, and other programs come and go. So what
     /// [`apply_settings`](Self::apply_settings) says about a refusal still holds.
@@ -845,6 +847,7 @@ impl Renderer {
         } else {
             0
         };
+        let spare = crate::spare_memory(&now);
         let mut level = level;
         while let Some(lower) = level.lower() {
             let settings = self.quality_settings(level);
@@ -852,7 +855,8 @@ impl Renderer {
             let more = self.features.iter().fold(new, |sum, slot| {
                 sum.saturating_add(slot.feature.memory_change(&settings))
             });
-            if u64::try_from(more).unwrap_or(0) <= now.available() {
+            let more = u64::try_from(more).unwrap_or(0);
+            if more == 0 || more.saturating_add(spare.later) <= spare.free {
                 break;
             }
             level = lower;
@@ -884,9 +888,9 @@ impl Renderer {
         let Ok(now) = self.device.memory_budget() else {
             return false;
         };
-        let free = now.limit.min(now.budget) >> 3;
+        let spare = crate::spare_memory(&now);
         let comes = now.allocated.saturating_add_signed(more);
-        now.available() < comes.saturating_add(free)
+        spare.free < comes.saturating_add(spare.all >> 3)
     }
 
     /// The threads for work in the background: with them [`apply_settings`](Self::apply_settings) stops no

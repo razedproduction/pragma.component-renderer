@@ -7,6 +7,7 @@ module pragma_shadows;
 import pragma.draw3d;
 import pragma.numbers;
 import pragma.scene3d;
+import pragma.view;
 
 #ifndef TIER_LOW
 #define TIER_LOW 0
@@ -26,6 +27,9 @@ struct ShadowTable
 // each lamp: where it is, how it is turned, and its tiles; for a spot light one tile and three more rows.
 static const uint LAMPS = 17u;
 static const uint LAMP_ROWS = 8u;
+
+// In the first number of the table, on top of how many cascades there are.
+static const float WIDE_LAMPS = 8.0;
 
 /// Whether anything in the view may be in shadow.
 public bool has_shadows()
@@ -66,6 +70,29 @@ float atlas_light(float2 low, float2 high, float2 uv, float depth, float texel)
 #endif
 }
 
+#if !TIER_LOW
+// The same for a lamp whose texels are larger than a pixel, where the steps of the map are seen (DECISIONS.md #235).
+// Four more reads farther out, and only where the first ones do not agree: at an edge. What they add goes to
+// nothing where all of those are lit or none is, so there is no line, and the middle of a thin shadow stays dark.
+float wide_light(float2 low, float2 high, float2 uv, float depth, float texel)
+{
+    float light = atlas_light(low, high, uv, depth, texel);
+    float edge = 4.0 * light * (1.0 - light);
+    if (edge > 0.0)
+    {
+        low += 0.5 * texel;
+        high -= 0.5 * texel;
+        float far = 1.75 * texel;
+        float sum = shadow_atlas.SampleCmpLevelZero(shadow_sampler, clamp(uv + float2(-far, 0.0), low, high), depth);
+        sum += shadow_atlas.SampleCmpLevelZero(shadow_sampler, clamp(uv + float2(far, 0.0), low, high), depth);
+        sum += shadow_atlas.SampleCmpLevelZero(shadow_sampler, clamp(uv + float2(0.0, -far), low, high), depth);
+        sum += shadow_atlas.SampleCmpLevelZero(shadow_sampler, clamp(uv + float2(0.0, far), low, high), depth);
+        light = lerp(light, sum * 0.25, 0.6 * edge);
+    }
+    return light;
+}
+#endif
+
 // How far a point is moved for each world unit of a texel: along the normal the more the flatter the light
 // comes in, and a little towards the light.
 float3 shadow_offset(float4 head, float3 normal, float3 to_light)
@@ -80,7 +107,7 @@ float3 shadow_offset(float4 head, float3 normal, float3 to_light)
 public float sun_shadow_at(float3 position, float3 normal, float3 to_sun, out uint cascade)
 {
     float4 head = shadow_table.rows[0];
-    uint count = uint(to_whole(head.x));
+    uint count = uint(to_whole(head.x)) & 7u;
     float3 offset = shadow_offset(head, normal, to_sun);
     float light = 0.0;
     float left = 1.0;
@@ -140,7 +167,8 @@ public float lamp_shadow(float4 head, uint number, float3 position, float3 norma
     // The turn into the axes of the lamp, a quaternion whose w is not negative; the size of a texel in 1 m.
     float4 turn = shadow_table.rows[row + 1u];
     float3 v = position - place.xyz;
-    v += shadow_offset(head, normal, to_light) * (turn.w * length(v));
+    float across = turn.w * length(v);
+    v += shadow_offset(head, normal, to_light) * across;
     float2 low;
     float2 high;
     float2 uv;
@@ -203,6 +231,18 @@ public float lamp_shadow(float4 head, uint number, float3 position, float3 norma
         high = rect.xy + rect.z;
         depth = rect.w / ahead;
     }
-    float light = atlas_light(low, high, uv, depth, head.y);
+    float light;
+#if !TIER_LOW
+    // A texel of the map against a pixel, both in metres.
+    float away = view.projection[3].w > 0.5 ? 1.0 : length(position);
+    if (head.x >= WIDE_LAMPS && across * view.projection[1].y * view.viewport.w * 0.5 > away)
+    {
+        light = wide_light(low, high, uv, depth, head.y);
+    }
+    else
+#endif
+    {
+        light = atlas_light(low, high, uv, depth, head.y);
+    }
     return lerp(1.0, light, abs(place.w));
 }

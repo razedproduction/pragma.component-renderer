@@ -141,6 +141,8 @@ mod groups;
 mod kinds;
 #[path = "support/lamps.rs"]
 mod lamps;
+#[path = "support/lampyard.rs"]
+mod lampyard;
 #[path = "support/lit.rs"]
 mod lit;
 #[path = "support/models/mod.rs"]
@@ -165,8 +167,6 @@ mod surfaces;
 mod surround;
 #[path = "support/worlds.rs"]
 mod worlds;
-#[path = "support/yard.rs"]
-mod yard;
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -720,7 +720,7 @@ impl Crowd {
 }
 
 /// The experiments that change no shader.
-const NO_SHADERS: [&str; 3] = ["cutoff_4", "cutoff_16", "mirror_fine"];
+const NO_SHADERS: [&str; 2] = ["faint_off", "wide_off"];
 
 /// Turns the experiments of `--try` on, with their shaders.
 fn start_experiments(names: &str) -> Res<()> {
@@ -907,8 +907,6 @@ fn run() -> Res<()> {
             "batches",
             "parade",
             "relief",
-            "yard",
-            "mirroryard",
             "lampyard",
             "moonlight",
             "rooms",
@@ -978,14 +976,8 @@ fn run() -> Res<()> {
     if wanted("relief") {
         relief::measure(&setup)?;
     }
-    for (name, kind) in [
-        ("yard", yard::Kind::Sun),
-        ("mirroryard", yard::Kind::Mirrors),
-        ("lampyard", yard::Kind::Lamp),
-    ] {
-        if scene.as_deref() == Some(name) {
-            yard::measure(&setup, name, kind)?;
-        }
+    if scene.as_deref() == Some("lampyard") {
+        lampyard::measure(&setup)?;
     }
     if scene.as_deref() == Some("moonlight") {
         moonlight::measure(&setup)?;

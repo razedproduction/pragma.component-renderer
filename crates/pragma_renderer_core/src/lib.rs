@@ -76,6 +76,7 @@ mod frame;
 pub mod gpu;
 mod graph;
 mod ids;
+mod memory;
 mod mesh_pool;
 pub use mesh_pool::{VertexPool, VertexRegion};
 mod modules;
@@ -116,7 +117,7 @@ pub use cull::{
 };
 pub use draw_state::DrawState;
 pub use error::RenderError;
-pub use exposure::{AutoExposure, ExposureCurve};
+pub use exposure::{AutoExposure, ExposureCurve, ExposurePlaces};
 pub use feature::{
     BuildStage, Criticality, ExtractContext, InitContext, OffscreenView, OverlayTarget,
     PrepareContext, RenderFeature,
@@ -137,6 +138,7 @@ pub use graph::{
     TransferPass, ViewExposure,
 };
 pub use ids::{IdSpace, IdTable, MaterialId, MeshId, ObjectId, RawId, SurfaceId, TextureId};
+pub use memory::{SpareMemory, spare_memory};
 pub use pick::{OBJECT_ID_FORMAT, PickRequest, PickResult};
 /// The transform of every positioned object (DECISIONS.md #29): `pragma_math`'s.
 pub use pragma_math::LargeTransform;

@@ -16,11 +16,11 @@ use pragma_renderer_core::pragma_rhi::{
 };
 use pragma_renderer_core::{
     AntiAliasing, BuildStage, ByteWriter, ColorLoad, Criticality, DepthLoad, DrawState,
-    ExtractContext, GpuMesh, GraphBindGroup, GraphBinding, GraphTexture, IdTable, InitContext,
-    LinearRgba, MaterialId, MeshId, ObjectId, PassContext, PrepareContext, QualityLevel,
-    RasterPass, RenderError, RenderFeature, RenderGraphBuilder, RenderResolution, RenderSettings,
-    RingUse, SCENE_NORMALS_FORMAT, SceneColor, SceneDepth, SceneMotion, SceneNormals,
-    SceneObjectIds, TextureDesc, ViewDesc, ViewIndex,
+    ExposurePlaces, ExtractContext, GpuMesh, GraphBindGroup, GraphBinding, GraphTexture, IdTable,
+    InitContext, LinearRgba, MaterialId, MeshId, ObjectId, PassContext, PrepareContext,
+    QualityLevel, RasterPass, RenderError, RenderFeature, RenderGraphBuilder, RenderResolution,
+    RenderSettings, RingUse, SCENE_NORMALS_FORMAT, SceneColor, SceneDepth, SceneMotion,
+    SceneNormals, SceneObjectIds, TextureDesc, ViewDesc, ViewIndex,
 };
 
 use crate::QualityMode;
@@ -28,7 +28,8 @@ use crate::ambient_occlusion::AmbientOcclusionSettings;
 use crate::atmosphere::{Aerial, Atmosphere, Daylight};
 use crate::batch::{Batch, BatchTable, Casting, Key};
 use crate::data::{
-    Draw, LAMPS_AT, SCENE_SIZE, SCENE_STRIDE, SceneData, SceneLayouts, SceneSlot, ViewDraws,
+    Draw, LAMPS_AT, SCENE_SIZE, SCENE_STRIDE, SHOWN_AT, SceneData, SceneLayouts, SceneSlot,
+    ViewDraws,
 };
 use crate::extras::{Extra, ExtraOf, Extras, Lighting, MaterialValue, NormalsCut, When};
 use crate::geometry::{GeometryPassKind, Meshes, PassShape, draw_geometry};
@@ -335,6 +336,8 @@ struct ViewEntry {
     air: Option<Aerial>,
     /// [`ViewDesc::pre_exposure`].
     pre_exposure: f32,
+    /// From scene color to display values, 0 where that is not known yet.
+    shown: f32,
     /// What the camera wants to be drawn in, and what it is drawn in.
     wanted: Mode,
     drawn: Mode,
@@ -1136,6 +1139,9 @@ impl Scene3d {
         let mut shown = cx.table().take::<SceneLights>();
         let mut bytes = std::mem::take(&mut self.scene_bytes);
         bytes.clear();
+        let faint = LightSettings::of(cx.settings()).leaves_faint();
+        let mut places = cx.table().take::<ExposurePlaces>();
+        places.clear();
         for (i, (view, draws)) in self.views.iter_mut().zip(draws.iter_mut()).enumerate() {
             let clusters = match self.lights.write(cx, view.index, i) {
                 Ok(clusters) => clusters,
@@ -1175,18 +1181,26 @@ impl Scene3d {
             bytes.clear();
             bytes.resize((LAMPS_AT as usize).saturating_add(lamps), 0);
             let clusters = clusters.unwrap_or_default();
+            let faint = faint && !view.capture && view.mode == DebugView::None;
+            if !faint {
+                view.shown = 0.0;
+            }
             write_scene(&mut bytes, sun.as_ref(), &environment, view, &clusters);
             if let Some(rows) = bytes.get_mut(LAMPS_AT as usize..) {
                 self.lights.write_near(i, view.pre_exposure, rows);
             }
             let start = (i as u64).saturating_mul(SCENE_STRIDE);
             cx.device().write_buffer(slot.buffer, start, &bytes)?;
+            if faint && draws.lights != 0 {
+                places.add(view.index, slot.buffer, start.saturating_add(SHOWN_AT));
+            }
             let counters = cx.counters();
             counters.upload_bytes = counters.upload_bytes.saturating_add(bytes.len() as u64);
             cx.capture(&bytes);
         }
         shown.finish();
         cx.table().put(shown);
+        cx.table().put(places);
         self.scene_bytes = bytes;
         for (view, draws) in self.views.iter().zip(draws.iter()) {
             let table = view
@@ -1685,6 +1699,7 @@ impl Scene3d {
             fog,
             air,
             pre_exposure: view.pre_exposure(),
+            shown: 0.0,
             wanted: Mode::DEFAULT,
             drawn: Mode::DEFAULT,
             high: false,
@@ -2163,6 +2178,11 @@ impl Scene3d {
                     fog,
                     air,
                     pre_exposure: desc.pre_exposure(),
+                    shown: if desc.auto_exposure().is_none() {
+                        desc.exposure() / desc.pre_exposure()
+                    } else {
+                        0.0
+                    },
                     wanted,
                     drawn: Mode::DEFAULT,
                     high: tier == PbrTier::High && camera.debug_view == DebugView::None,
@@ -3798,6 +3818,7 @@ fn write_scene(
         }
         None => w.f32s(&[0.0; 12]),
     }
+    w.f32s(&[view.shown, 0.0, 0.0, 0.0]);
 }
 
 /// Every value the shaders read is where the Rust side writes it, by the offsets and matrix
@@ -3876,6 +3897,7 @@ fn shader_structs_match_the_uploads() {
             around: [37.0, 38.0, 39.0],
         }),
         pre_exposure: 0.5,
+        shown: 40.0,
         wanted: Mode::DEFAULT,
         drawn: Mode::DEFAULT,
         high: false,
@@ -3897,7 +3919,7 @@ fn shader_structs_match_the_uploads() {
         .unwrap();
     for spirv in [lit, sky_spirv] {
         let layout = members(spirv, "Scene");
-        assert_eq!(layout.len(), 16);
+        assert_eq!(layout.len(), 17);
         assert_eq!(layout.last().map(|last| last.offset as u64), Some(LAMPS_AT));
         let scene = |name, lane| read(&bytes, &layout, name, lane);
         assert_eq!(
@@ -3923,6 +3945,7 @@ fn shader_structs_match_the_uploads() {
             ("air_rayleigh", [29.0, 30.0, 31.0, 32.0]),
             ("air_mie", [33.0, 34.0, 35.0, 36.0]),
             ("air_around", [18.5, 19.0, 19.5, 1.0]),
+            ("shown", [40.0, 0.0, 0.0, 0.0]),
         ] {
             assert_eq!([0, 1, 2, 3].map(|i| scene(name, i)), expected);
         }

@@ -134,6 +134,7 @@ fn shadows_of(level: QualityLevel) -> ShadowSettings {
         QualityLevel::High => ShadowSettings {
             cascades: 3,
             cascade_size: 2048,
+            wide_lamps: true,
             ..medium
         },
         // 256 MB.
@@ -144,6 +145,7 @@ fn shadows_of(level: QualityLevel) -> ShadowSettings {
             sun_distance: 200.0,
             lamp_size: 2048,
             max_views_per_frame: 32,
+            wide_lamps: true,
             ..medium
         },
     }

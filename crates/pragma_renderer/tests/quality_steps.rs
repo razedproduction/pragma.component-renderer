@@ -396,6 +396,25 @@ fn a_gpu_with_little_memory() {
     }
 }
 
+/// On a card of 1 GiB, of which others hold a half, `Ultra` is not what fits, and `High` has all of its own, the cache of
+/// its shadows too (DECISIONS.md #236).
+#[test]
+fn a_card_that_others_use_too() {
+    let card = |heap: u64| with(heap).with_memory_limit(heap - (heap >> 3));
+    for (heap, best) in [(984 << 20, Quality::High), (4 << 30, Quality::Ultra)] {
+        let mut stage = Stage::sized(&card(heap), Quality::Low, WINDOW);
+        assert_eq!(step_down(&mut stage, Quality::Low), [Quality::Low]);
+        let fits = |stage: &Stage, level| stage.renderer.fitting_quality(level).unwrap();
+        assert_eq!(fits(&stage, Quality::Ultra), best);
+        assert_eq!(fits(&stage, Quality::High), Quality::High);
+        assert_eq!(step_down(&mut stage, best), [best]);
+        assert_eq!(fits(&stage, Quality::Ultra), best);
+        let spare =
+            pragma_renderer::core::spare_memory(&stage.renderer.device().memory_budget().unwrap());
+        assert!(spare.free >= spare.all >> 3, "{spare:?}");
+    }
+}
+
 /// A device with room for the maps of a quality, but not beside those of the one before: it waits until these are gone, and
 /// nobody hears of a refusal.
 #[test]

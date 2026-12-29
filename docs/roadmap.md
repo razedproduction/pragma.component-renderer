@@ -5625,7 +5625,7 @@ Looked at and left as it was, as it saves neither time, memory nor code:
 - *`GetDimensions` for layers.* The four bytes in the uniform stand between others, and the size of a texture is a question to the card for each pixel.
 - *`unpackHalf2x16ToFloat` in the 2D shaders.* Tried: light that is too large for a half float becomes infinite and its pixels lose their color (`no_light_is_infinite`). Ours gives 65536.
 - *Half floats for morph targets.* It halves their memory, but moves vertices: a question for the owner once a program has many.
-- *`SV_DepthLessEqual` for impostors* could save time: it is an experiment of the second search in [M5i](#m5i--speed-without-another-picture).
+- *`SV_DepthLessEqual` for impostors* saves 0.04 ms on the GTX 650: dropped.
 
 **Evidence.** `a_level_without_room_is_not_tried` on Null, `a_gpu_with_little_memory` with a real driver and 240 MiB, `a_depth_that_is_only_read_may_be_sampled`, and the tests of recordings, of types that come at run time and of hot reload, which found two errors in the first version: a replay had pipelines in another order than its recording, and a scene that waits for its smaller resolution was refused memory for good.
 
@@ -5636,7 +5636,7 @@ Looked at and left as it was, as it saves neither time, memory nor code:
 ### M5i — Speed without another picture
 
 - [x] First search through the whole renderer: four rounds of experiments, the shadows of lamps are closed
-- [ ] Second search, with what the first one taught: eight experiments wait for the GTX 650 ([round 5](speed.md#round-5-the-second-search-to-be-measured))
+- [ ] Second search, with what the first one taught: eight experiments measured, two built (#234, #235) and waiting for the GTX 650 ([round 5](speed.md#round-5-the-second-search))
 
 #### M5i implementation review — 2026-12-29
 
@@ -5690,7 +5690,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 | loops with a bound from a buffer | the counter that is gone ended a loop after 2^64 turns: it never helped against a wrong bound |
 | memory given back too soon | everything waits for the last submission that uses it |
 
-Drivers may move textures out of a card that is too full, and the desktop has its part of it. That fits both what was seen and when, but it is **an assumption**. A broken value can no longer stay in the picture (#232), whatever makes it.
+Drivers may move textures out of a card that is too full, and the desktop has its part of it. That fits both what was seen and when, but it is **an assumption**. Windows and the owner's programs hold about 480 of the 1024 MiB all the time, so 829 could never fit; that supports it, and is no proof. A level and the cache of shadows leave that part to them now (#236): `High` is what a card of 1 GB gets. A broken value can no longer stay in the picture (#232), whatever makes it.
 
 #### Many changes at run time — 2026-12-29
 

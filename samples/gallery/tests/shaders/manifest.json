@@ -19,7 +19,7 @@
     },
     {
       "name": "pragma::lights",
-      "sha256": "7714f5e559dd3ca99128364c181e67b430e0959b9da920d0db818bc19cc897e7"
+      "sha256": "59324f648c8cbff3dc3128e57f82511e5e1b8da8be0b3fc85f2186174c68abd4"
     },
     {
       "name": "pragma::numbers",
@@ -27,7 +27,7 @@
     },
     {
       "name": "pragma::scene3d",
-      "sha256": "a0dc79be97e891e95b966ca20fcb3c50db17abcb375a62f447694295d1e2e1d5"
+      "sha256": "322d15b0bdbd682a7b51df2ecf4b34c8028e9ff85c799ac547a1bbba2b66121e"
     },
     {
       "name": "pragma::screen",
@@ -78,7 +78,7 @@
         "compute read_scene"
       ],
       "file": "compiled/probe.scene.spv",
-      "sha256": "1243d3aa16bbf7f3ae261260d99104b7f967265aafb0e94cfdac75851e894cbd"
+      "sha256": "74072108da94c0295fe8122136c61aa9c04d08d0758179584eb417b8d97665f6"
     }
   ]
 }

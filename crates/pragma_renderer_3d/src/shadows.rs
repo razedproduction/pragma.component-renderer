@@ -102,6 +102,10 @@ pub struct ShadowSettings {
     pub normal_bias: f32,
     /// The same towards the light.
     pub light_bias: f32,
+    /// Whether the edges of the shadows of lamps are softened farther where a texel of their map is larger than a
+    /// pixel, so that its steps are not seen (DECISIONS.md #235). For four more reads at such an edge. Off by default,
+    /// and in the tier `Low`.
+    pub wide_lamps: bool,
 }
 
 impl Default for ShadowSettings {
@@ -118,6 +122,7 @@ impl Default for ShadowSettings {
             fade: 0.25,
             normal_bias: 1.5,
             light_bias: 0.5,
+            wide_lamps: false,
         }
     }
 }
@@ -782,8 +787,9 @@ impl Shadows {
         // that once the cache is there (DECISIONS.md #233).
         let early = has && std::mem::take(&mut self.room.early);
         let share = if has && !early { 3 } else { 2 };
-        self.room.least = (now.limit.min(now.budget) >> share).saturating_add(map);
-        self.room.free = now.available();
+        let spare = pragma_renderer_core::spare_memory(&now);
+        self.room.least = (spare.all >> share).saturating_add(map);
+        self.room.free = spare.free;
         self.room.is = self.room.free >= self.room.least;
         // What was replaced will have given its memory back soon.
         let soon = !self.room.is && !self.old.is_empty();
@@ -2033,6 +2039,7 @@ impl Shadows {
         self.rows.push([0.0; 4]);
         let mut cascades = 0usize;
         let mut any = false;
+        let wide = self.settings.wide_lamps && !pragma_renderer_core::experiments::on("wide_off");
         let suns = self.units.iter().skip(LAMPS).flatten();
         let own = suns.filter_map(|unit| match unit.owner {
             Owner::Sun {
@@ -2094,7 +2101,8 @@ impl Shadows {
         }
         if let Some(head) = self.rows.first_mut() {
             *head = [
-                cascades as f32,
+                // `WIDE_LAMPS` in `shadows.slang`.
+                if wide { 8.0 } else { 0.0 } + cascades as f32,
                 across,
                 self.settings.normal_bias,
                 self.settings.light_bias,

@@ -960,7 +960,7 @@ fn material_layout_entries(maps: bool) -> Vec<BindGroupLayoutEntry> {
     };
     let textures = if maps { TEXTURE_BINDINGS.len() } else { 1 };
     let mut data = entry(0, buffer);
-    if maps || pragma_renderer_core::experiments::on("material_flat") {
+    if maps {
         // What an impostor knows of its pictures, which are in the places of maps: once for a corner of its quad.
         data.visibility |= ShaderStages::VERTEX;
     }

@@ -23,10 +23,11 @@ use pragma_renderer::core::{
 };
 use pragma_renderer::d3::{
     Atmosphere, Background, Camera, CameraId, DirectionalLight, Environment, Exposure, Light,
-    MeshInstance, Projection, QualityStates, Scene3d, Scene3dCommands, Sky, Surroundings,
+    LightSettings, MeshInstance, PointLight, Projection, QualityStates, Scene3d, Scene3dCommands,
+    Sky, SpotLight, Surroundings,
 };
 use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Upscale};
-use pragma_renderer::pragma_math::{DVec3, Quat, Vec2, Vec3};
+use pragma_renderer::pragma_math::{DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{self as rhi, Adapter, Backend, Instance, InstanceDescriptor};
@@ -837,6 +838,114 @@ fn a_cut_forgets_the_light() {
         for (frame, (a, b)) in dark.iter().zip(bright).enumerate() {
             let differ = a.iter().zip(b).filter(|(a, b)| a != b).count();
             assert_eq!(differ, 0, "values of frame {frame} after the cut");
+        }
+    }
+}
+
+/// Lamps that nobody sees are left out, by what each view shows (DECISIONS.md #234): two views of one place, in one
+/// of which the exposure follows a sky that gets darker by day and by night, and in the other it is fixed at that of
+/// the night. No picture is more than a step from the one with all lamps, also with local exposure and after a cut.
+#[test]
+fn lamps_that_nobody_sees() {
+    let run = |adapter: &Adapter, all: bool, local: bool| {
+        let mut stage = Stage::new(adapter, 2, true);
+        let mut settings = RenderSettings::default();
+        settings.set(LightSettings {
+            // So little that no lamp ends earlier by it.
+            light_cutoff: if all { 0.0 } else { 1e-9 },
+            ..LightSettings::default()
+        });
+        settings.set(LocalExposureSettings {
+            enabled: local,
+            ..LocalExposureSettings::default()
+        });
+        stage.renderer.apply_settings(settings).unwrap();
+        let view = |from: f32| Rect::from_min_max(Vec2::new(from, 0.0), Vec2::new(from + 0.5, 1.0));
+        stage.look(|camera| {
+            camera.position = DVec3::new(0.0, 5.0, 12.0);
+            camera.rotation = Quat::from_rotation_x(-0.4);
+            camera.projection = Projection::default();
+            camera.exposure = Exposure::Auto(AutoExposure::default());
+            camera.exposure_compensation = 0.0;
+            camera.viewport = Some(view(0.0));
+        });
+        let night = Camera {
+            exposure: Exposure::Ev100(1.0),
+            viewport: Some(view(0.5)),
+            ..stage.camera.1
+        };
+        stage.apply(|c| {
+            let _ = c.spawn_camera(night);
+            let ball = c.add_mesh(MeshData::sphere(1.0, 32, 16).unwrap());
+            let cube = c.add_mesh(MeshData::cuboid(Vec3::new(40.0, 0.2, 40.0)).unwrap());
+            for i in 0..10u8 {
+                let material = c.add_material(MaterialDesc {
+                    base_color: LinearRgba::rgb(0.7, 0.5, 0.3),
+                    metallic: f32::from(i % 2),
+                    roughness: 0.1 * f32::from(i),
+                    ..MaterialDesc::default()
+                });
+                let at = DVec3::new(f64::from(i) * 1.2 - 5.4, 0.8, f64::from(i % 3) * 2.0);
+                let mesh = if i == 9 { cube } else { ball };
+                let at = if i == 9 { DVec3::ZERO } else { at };
+                let _ = c.spawn_mesh(MeshInstance::new(
+                    mesh,
+                    material,
+                    LargeTransform::new(at, Quat::IDENTITY, Vec3::splat(1.0)),
+                ));
+            }
+            for i in 0..12u8 {
+                let position = DVec3::new(
+                    f64::from(i) - 6.0,
+                    3.0 + f64::from(i % 4),
+                    f64::from(i % 5) * 2.0 - 3.0,
+                );
+                let lumens = 3.0f32.powi(i32::from(i));
+                let _ = c.spawn_light(if i % 2 == 0 {
+                    Light::Point(PointLight {
+                        position,
+                        lumens,
+                        range: 30.0,
+                        ..PointLight::default()
+                    })
+                } else {
+                    Light::Spot(SpotLight {
+                        position,
+                        lumens,
+                        range: 30.0,
+                        direction: Vec3::NEG_Y,
+                        shadows: Some(0.1),
+                        ..SpotLight::default()
+                    })
+                });
+            }
+        });
+        (0..48u8)
+            .map(|frame| {
+                stage.light(3_000.0 * 0.75f32.powi(i32::from(frame)));
+                stage.look(|camera| {
+                    camera.position.x += 0.02;
+                    camera.cuts = u32::from(frame / 20);
+                });
+                stage.frame();
+                stage.renderer.read_surface(stage.surface).unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    for adapter in gpu::gpu_adapters() {
+        for local in [false, true] {
+            let [some, all] = [false, true].map(|all| run(&adapter, all, local));
+            let mut differ = [0; 2];
+            for (frame, (some, all)) in some.iter().zip(&all).enumerate() {
+                for (i, (a, b)) in some.iter().zip(all).enumerate() {
+                    assert!(a.abs_diff(*b) <= 1, "value {i} of frame {frame}: {a}, {b}");
+                    let right = i / 4 % SIZE as usize >= SIZE as usize / 2;
+                    differ[usize::from(right)] += usize::from(a != b);
+                }
+            }
+            // By rounding: so some are left out.
+            assert!(differ.iter().all(|n| *n > 0), "{differ:?}");
+            println!("{differ:?}");
         }
     }
 }

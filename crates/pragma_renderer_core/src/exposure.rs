@@ -129,6 +129,39 @@ impl Default for AutoExposure {
     }
 }
 
+/// Where shaders of a view have the [`ViewExposure`](crate::ViewExposure) of the frame before, in the
+/// [`FrameTable`](crate::FrameTable) (DECISIONS.md #234). The feature that draws the scene says it in `prepare`; the
+/// one that sets the exposure, after it, has its first texel copied there on the GPU before the scene is drawn.
+/// So no frame waits for a number to come back.
+///
+/// ```
+/// use pragma_renderer_core::{ExposurePlaces, ViewIndex};
+///
+/// let places = ExposurePlaces::default();
+/// assert_eq!(places.of(ViewIndex(0)), None);
+/// ```
+#[derive(Debug, Default)]
+pub struct ExposurePlaces(Vec<(crate::ViewIndex, pragma_rhi::Buffer, u64)>);
+
+impl ExposurePlaces {
+    /// Forgets those of the frame before.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// 16 bytes at `offset`, a multiple of 16, in a buffer that can be copied to.
+    pub fn add(&mut self, view: crate::ViewIndex, buffer: pragma_rhi::Buffer, offset: u64) {
+        self.0.push((view, buffer, offset));
+    }
+
+    /// The place for a view.
+    #[must_use]
+    pub fn of(&self, view: crate::ViewIndex) -> Option<(pragma_rhi::Buffer, u64)> {
+        let place = self.0.iter().find(|place| place.0 == view);
+        place.map(|&(_, buffer, offset)| (buffer, offset))
+    }
+}
+
 impl AutoExposure {
     /// The exposure value in the middle between the two ends. What a view gives its light in is found from it
     /// ([`ViewDesc::pre_exposure`](crate::ViewDesc::pre_exposure)), and it is what is shown where nothing measures.

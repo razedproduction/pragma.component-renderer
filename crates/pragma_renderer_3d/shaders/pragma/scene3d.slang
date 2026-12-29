@@ -48,6 +48,10 @@ public struct Scene
     // rgb: what the air gets from all sides; w: 1 if there is some. The view has a fog then, of nothing if of
     // no more.
     internal float4 air_around;
+    // How the view is shown, for the lamps that nobody sees (DECISIONS.md #234): the first texel of `ViewExposure` of
+    // the frame before. The factor from scene color to display values, 0 where nobody knows it; how much bloom; and
+    // how much darker and brighter places are brought to the middle.
+    public float4 shown;
     // Three for each of the first `LAMPS_HERE` lights of the view (DECISIONS.md #217): where it is from the camera
     // and one over the square of its reach; its light in scene units and the numbers of its shadow and, from bit
     // 16 on, of its pattern; its axis as in `LightData`, but in the world of the camera.

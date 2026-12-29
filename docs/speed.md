@@ -141,42 +141,39 @@ GPU passes in ms against `00e5ec0`, whose `court` takes 43.93 and `lamps` 18.77.
 
 By daylight the last picture of `court` differs by 1 at most when no lamp lights anything that has its shadow. So `lamp_rows` was compared in 65 dark pictures of `pass_images` on lavapipe: one byte differs, by 1.
 
-## Round 5: the second search, to be measured
+## Round 5: the second search
 
-Lamps of a pixel, counted on lavapipe at 640 by 360 in the last picture, and what 1/512 of a pixel's light is for all faint lamps together:
+GPU ms on the GTX 650 against 49.14, 43.87 and 18.81 of `e36a0f9`.
 
-| | In its cluster | In reach | Turned to it | Shadows looked up | Together under 1/512 |
+| Experiment | `relief` | `court` | `lamps` | |
+|---|---|---|---|---|
+| `cutoff_4`: a lamp ends at 4 lux | -4.21 | -13.53 | -2.71 | **another picture**, up to 78 steps in `court`; built by the exposure instead, #234 |
+| `cutoff_16` | -17.50 | -16.17 | -3.35 | the same |
+| `lamp_skip` | +1.30 | -1.21 | -0.16 | dropped |
+| `material_flat` | +1.21 | +0.48 | +0.03 | dropped |
+| `impostor_near`, scene `impostors` | | | | -0.04: dropped |
+| `lamp_wide`, nine reads | +6.05 | +0.26 | +0.14 | chosen by the owner; built with four reads more only at edges, #235 |
+| `contact` | +3.93 | +3.47 | +2.03 | dropped: over its budget, and a false wedge at thin things |
+| `mirror_fine`, `yard` | | | | +0.06 for four times the memory: dropped |
+
+Tighter clusters take 0 lamps of `relief` and 0.1 of `court` from a pixel: dropped by that count. *Softer shadows of the sun, the wider the farther the caster,* waited for `pragma_rhi` to read a depth that is also compared.
+
+**Built, waits for the GTX 650.** Lamps of a pixel on lavapipe, 640 by 360, before and now; and 18 pictures of a moving run at 1920 by 1080 against the program without #234:
+
+| | In its cluster | Lamps weighed | Shadows looked up | Bytes that differ | By more than a step |
 |---|---|---|---|---|---|
-| `relief` | 7.95 | 7.95 | 7.37 | 2.98 | 5.65 |
-| `court` | 7.1 | 7.0 | 3.6 | 3.6 | 0 |
-| `lamps`, at night | 1.5 | 1.3 | 1.1 | 0.6 | 0.1 |
+| `relief` | 7.95 | 7.37, now 3.55 | 2.98, now 1.89 | 4.0 to 4.5 % | 4 bytes of 149 million, by 2 |
+| `court` | 7.1 | 3.6, now 3.6 | 3.6, now 3.6 | 0.4 to 0.9 % | 11 bytes, by 2 |
+| `lamps` | 1.7 | 1.4, now 1.4 | 1.2, now 1.2 | 0.3 to 0.5 % | up to 151 bytes in a picture, by up to 76 |
 
-*Tighter clusters* are dropped by this count: 32 by 18 by 48 take 0 lamps of `relief` and 0.1 of `court` from a pixel. By day the lamps are not too wide on the screen but reach too far.
-
-| Experiment | Picture on lavapipe |
-|---|---|
-| `cutoff_4`, `cutoff_16`: a lamp ends at 4 or 16 lux, not at 0.1. For a remedy that asks the exposure, as at night this is another picture: 2.0 lamps in `court` with 4 lux | 1 at most; with 16 lux 3 at most in `relief`, 31 bytes over 1 |
-| `lamp_skip`: no light model for a lamp behind the surface | same |
-| `material_flat`: the material read for each corner, not each pixel | same |
-| `impostor_near`: impostors say that they are not nearer than the front of their sphere, so hidden ones are left out early. Scene `impostors` | same |
-
-A better picture for `High`, 1 to 2 ms each, for the owner to choose by pictures. None is on:
-
-| Experiment | Scene | What is seen on lavapipe |
-|---|---|---|
-| `lamp_wide`: nine reads instead of four where a texel of a lamp's shadow is larger than a pixel | `lampyard` | steps at the edges are gone; the clearest of the three |
-| `contact`: near shadows of the sun, 8 steps in the depth, in the last pass of the occlusion | `yard` | small things stand on the ground; a little smear at the foot of thin ones |
-| `mirror_fine`: 256 texels for probes, 512 for the surroundings, with four times the memory | `mirroryard` | hardly anything: what makes a mirror here is that there is a probe |
-
-- *Softer shadows of the sun, the wider the farther the caster,* are **stopped**. They read a depth of the shadow map and compare with it in one shader. `pragma_rhi` refuses that: `Texture2D::Load` of a texture that a comparison sampler reads too fails with "Invalid access into expression" (naga 30.0.1 takes the result for one number). Needed there: such a load.
-- *More or wider cascades* have no room: three of 2048 texels leave a fourth of the map to the lamps, and a larger map is 256 MiB.
+In `court` only lamps go that are turned away: what `cutoff_4` saved there was light that is seen. In `lamps` the larger steps are the edges of the bulbs, which are thousands of times brighter than white and smoothed over time: a change of 0.05 % in the weights of the meter moves as many by up to 31. Without the exposure that follows the light it is a step at most.
 
 ```powershell
-python tools/try.py --scenes relief,court,lamps --times 3 --adapter any cutoff_4 cutoff_16 lamp_skip material_flat lamp_wide contact
-python tools/try.py --scenes impostors --times 3 --adapter any impostor_near -- --size 1920x1080
-python tools/try.py --scenes yard,mirroryard --times 3 --adapter any contact mirror_fine
-python tools/try.py --scenes lampyard --times 3 --adapter any lamp_wide -- --size 1920x1080 --quality high --shadows all --develop exposure,bloom,local
+python tools/try.py --scenes relief,court,lamps --times 3 --adapter any faint_off wide_off faint_off,wide_off
+python tools/try.py --scenes lampyard --times 3 --adapter any wide_off faint_off -- --size 1920x1080 --quality high --shadows all --develop exposure,bloom,local
 ```
+
+Each says what the program saves or costs without the one that it names: `wide_off` in the minus is what `wide_lamps` costs.
 
 ## Findings
 
