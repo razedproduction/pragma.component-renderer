@@ -277,6 +277,8 @@ public struct LocalLights
 #if SHADOWS
     internal float3 normal;
     internal float4 shadow_head;
+    // The number of the shadow of the lamp that `lamp_for` was asked for last, if its light arrives; else 0.
+    internal uint shadow;
 #endif
 };
 
@@ -297,6 +299,7 @@ public LocalLights lights_at(float3 position, float2 pixel)
 #if SHADOWS
     lights.normal = float3(0.0);
     lights.shadow_head = float4(0.0);
+    lights.shadow = 0u;
 #endif
     lights.count = 0u;
     lights.position = position;
@@ -343,15 +346,38 @@ public bool cluster_is_full(uint count)
     return count >= scene.light_lists.w;
 }
 
+// The slot of a light by its number in the view; its cell is in `lights` then.
+uint light_item(inout LocalLights lights, uint number)
+{
+    uint2 item = frame_words(scene.light_grid.w + number);
+    if (item.y != lights.row)
+    {
+        lights.row = item.y;
+        lights.cell = cell_place(item.y);
+    }
+    return item.x;
+}
+
 /// The light `i` of `lights`, less than their count. Ask in ascending order: it is faster.
 public LocalLight local_light(inout LocalLights lights, uint i)
 #if SHADOWS
 {
-    return lamp_for(lights, i, float3(0.0), -1.0);
+    LocalLight light = lamp_for(lights, i, float3(0.0), -1.0);
+    if (lights.shadow != 0u)
+    {
+        light.illuminance *= shadow_of(lights, light);
+    }
+    return light;
 }
 
-// The same for a surface that takes no light from where the cosine to its normal is not above `least`: such a
-// light is not asked for its shadow. What is lit from behind as well takes all.
+// How much of a light arrives that has a shadow.
+float shadow_of(LocalLights lights, LocalLight light)
+{
+    return lamp_shadow(lights.shadow_head, lights.shadow, lights.position, lights.normal, light.direction);
+}
+
+// The same without the shadow, whose number is in `lights` then: 0 for a surface that takes no light from where
+// the cosine to its normal is not above `least`. What is lit from behind as well takes all.
 LocalLight lamp_for(inout LocalLights lights, uint i, float3 normal, float least)
 #endif
 {
@@ -360,15 +386,27 @@ LocalLight lamp_for(inout LocalLights lights, uint i, float3 normal, float least
     uint2 four = frame_words(scene.light_lists.y + (at >> 2u));
     uint two = (at & 2u) != 0u ? four.y : four.x;
     uint number = (at & 1u) != 0u ? two >> 16u : two & 0xffffu;
-    // The slot of the light and the row of its cell.
-    uint2 item = frame_words(scene.light_grid.w + number);
-    if (item.y != lights.row)
+    LightData light;
+    float3 to;
+    // Of its shadow and its pattern.
+    uint numbers;
+    if (number < LAMPS_HERE)
     {
-        lights.row = item.y;
-        lights.cell = cell_place(item.y);
+        light.position = scene.lamps[3u * number];
+        light.intensity = scene.lamps[3u * number + 1u];
+        light.axis = scene.lamps[3u * number + 2u];
+        to = light.position.xyz - lights.position;
+        numbers = asuint(light.intensity.w);
     }
-    LightData light = light_data(item.x);
-    float3 to = from_cell(lights.cell, light.position.xyz) - lights.position;
+    else
+    {
+        uint slot = light_item(lights, number);
+        light = light_data(slot);
+        to = from_cell(lights.cell, light.position.xyz) - lights.position;
+        light.intensity.rgb *= view.pre_exposure;
+        light.axis.xyz = turn_from_cell(lights.cell, light.axis.xyz);
+        numbers = light_shadow(slot) | light_pattern(slot) << 16u;
+    }
     float square = dot(to, to);
     LocalLight o;
     o.direction = to * rsqrt(max(square, 1e-12));
@@ -376,30 +414,26 @@ LocalLight lamp_for(inout LocalLights lights, uint i, float3 normal, float least
     float part = square * light.position.w;
     float window = saturate(1.0 - part * part);
     // A point light has no axis, and 1 in w.
-    float cone = saturate(dot(turn_from_cell(lights.cell, light.axis.xyz), o.direction)
-        + light.axis.w);
-    o.illuminance = light.intensity.rgb
-        * (window * window * cone * cone / max(square, 1e-4) * view.pre_exposure);
+    float cone = saturate(dot(light.axis.xyz, o.direction) + light.axis.w);
+    o.illuminance = light.intensity.rgb * (window * window * cone * cone / max(square, 1e-4));
 #if PATTERNS
-    uint pattern = light_pattern(item.x);
+    uint pattern = numbers >> 16u;
     if (pattern != 0u && window * cone > 0.0)
     {
-        o.illuminance *= pattern_light(light_pattern(item.x, pattern, lights.cell), lights.position, -o.direction,
+        uint slot = light_item(lights, number);
+        o.illuminance *= pattern_light(light_pattern(slot, pattern, lights.cell), lights.position, -o.direction,
             sqrt(square));
     }
 #endif
 #if SHADOWS
-    uint shadow = light_shadow(item.x);
+    uint shadow = numbers & 0xffffu;
 #if SURROUNDINGS
     if (!takes_shadows())
     {
         shadow = 0u;
     }
 #endif
-    if (shadow != 0u && window * cone > 0.0 && dot(normal, o.direction) > least)
-    {
-        o.illuminance *= lamp_shadow(lights.shadow_head, shadow, lights.position, lights.normal, o.direction);
-    }
+    lights.shadow = window * cone > 0.0 && dot(normal, o.direction) > least ? shadow : 0u;
 #endif
     return o;
 }
@@ -438,20 +472,50 @@ public uint view_light_count()
     return scene.light_lists.z;
 }
 
+// The part of a pixel's light that may be wrong because the shadows of faint lamps were not looked up, all of them
+// together. An eighth of the least step that a screen with 8 bits shows, which is some 0.9 % of the light at the
+// bright end of sRGB and more below it. So what is shown is the same but for its rounding (DECISIONS.md #219).
+static const float SHADOWS_UNSEEN = 1.0 / 1024.0;
+
 /// What the surface sends to the camera of all point and spot lights, in scene units.
 public float3 local_lights(Surface s, float2 pixel)
 {
+    return local_lights(s, pixel, float3(0.0));
+}
+
+/// The same for a surface that sends `before` already, of all else that lights it: it is not in the result. Next
+/// to it a lamp may be so faint that nobody sees whether its light arrives. Then its shadow is not looked up.
+public float3 local_lights(Surface s, float2 pixel, float3 before)
+{
     LocalLights lights = lights_at(s, pixel);
     float3 color = float3(0.0);
+#if SHADOWS
+    // The light of the lamps whose shadows were not looked up.
+    float3 unsure = float3(0.0);
+#endif
     for (uint i = 0u; i < lights.count; ++i)
     {
 #if SHADOWS
         // `direct_light` has nothing for a surface that is turned away.
         LocalLight light = lamp_for(lights, i, s.normal, 0.0);
+        float3 more = direct_light(s, light.direction, light.illuminance);
+        if (lights.shadow != 0u)
+        {
+            // Of what is sure so far, which only grows.
+            if (all(unsure + more <= (before + color - unsure) * SHADOWS_UNSEEN))
+            {
+                unsure += more;
+            }
+            else
+            {
+                more *= shadow_of(lights, light);
+            }
+        }
+        color += more;
 #else
         LocalLight light = local_light(lights, i);
-#endif
         color += direct_light(s, light.direction, light.illuminance);
+#endif
     }
     return color;
 }

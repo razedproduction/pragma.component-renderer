@@ -26,7 +26,7 @@ struct Lit : IMaterialShader
         float3 color = far_light(s, p.material, p.pixel);
         if (LIGHTS)
         {
-            color += local_lights(s, p.pixel);
+            color += local_lights(s, p.pixel, color);
         }
         return color;
     }

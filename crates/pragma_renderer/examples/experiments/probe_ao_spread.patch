@@ -1,0 +1,22 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/ambient_occlusion.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/ambient_occlusion.slang
+@@ -260,10 +260,8 @@
+     {
+         return float4(1.0);
+     }
+-    float2 gradient = float2(
+-        slope(depth_at(pixel - int2(1, 0)), depth, depth_at(pixel + int2(1, 0))),
+-        slope(depth_at(pixel - int2(0, 1)), depth, depth_at(pixel + int2(0, 1))));
+-    float scale = 1.0 / tolerance(depth);
++    float2 gradient = float2(0.0);
++    float scale = 1.0;
+     int2 first = pixel / 2;
+     // The blur has moved the values by half a texel to the lower right: that of `first` is of its upper
+     // left pixel now.
+@@ -292,5 +290,5 @@
+         }
+     }
+     float seen = whole > 0.01 ? sum / whole : instead;
+-    return float4(pow(max(seen, 1e-4), params.power));
++    return float4(seen);
+ }

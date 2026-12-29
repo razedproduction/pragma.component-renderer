@@ -8,7 +8,7 @@ page is for code that reads the bytes in another way: a tool, or a shader in ano
 
 ## Version
 
-This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **5**.
+This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **6**.
 
 - The number changes whenever a layout on this page does, in any release, also a patch release.
 - Compare it in code that relies on this page, and refuse to run with another number.
@@ -18,6 +18,7 @@ This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **5**.
   through `sample_color`: SPIR-V from before would draw wrong colors in views with several samples.
 - Version 4 (DECISIONS #177, #178): the scene uniform ends with the air between the camera and what it sees. A view with air and
   without a fog has a fog of nothing: `fog_color.w` is 0 or more.
+- Version 6 (DECISIONS #217): the scene uniform ends with the first 256 lights of the view.
 - A test compares the tables below with the compiled shaders, and the tables with the number.
 
 ## Where it is
@@ -101,7 +102,7 @@ The second half of a slot. The first half is there for a spot light with a patte
 
 ## The scene uniform
 
-`Scene`, 240 bytes. Light is in scene units.
+`Scene`, 12,528 bytes. Light is in scene units.
 
 | Offset | Member | Content |
 |---|---|---|
@@ -120,6 +121,7 @@ The second half of a slot. The first half is there for a spot light with a patte
 | 192 | `air_rayleigh` | What the molecules of the air scatter at the camera for each metre; `w`: one over the height in which their density falls to 1/e |
 | 208 | `air_mie` | What the dust scatters there, and what it takes from the light; one over its height; its anisotropy |
 | 224 | `air_around` | The light that the air gets from all sides, in scene units; `w`: 1 if the view has air |
+| 240 | `lamps` | Three for each of the first 256 lights of the view's list: where it is from the camera, and one over the square of its reach; its light in scene units, and in the bits of `w` the number of its shadow and, from bit 16 on, that of its pattern; its axis as in a light's slot, but in the world of the camera. What is behind the last light is not written |
 
 The last three places count pairs of `uint` at binding 0:
 

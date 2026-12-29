@@ -153,7 +153,7 @@ pub struct Budget {
     last: Option<Instant>,
     counters: Option<pragma_renderer::core::FrameCounters>,
     /// Of buffers and textures, after the first half.
-    memory: Option<u64>,
+    memory: Option<(u64, u64, u64)>,
     /// What the views are to be drawn in.
     pub mode: QualityMode,
 }
@@ -258,7 +258,10 @@ impl Budget {
         }
         self.counters = Some(report.counters);
         if self.frames == WARMUP + self.half {
-            self.memory = renderer.device().memory_report().map(|m| m.allocated);
+            self.memory = renderer
+                .device()
+                .memory_report()
+                .map(|m| (m.allocated, m.allocations, m.blocks));
         }
         Ok(report)
     }
@@ -407,20 +410,24 @@ impl Budget {
             if s.views > 0 {
                 println!(
                     "{name:12} shadows: {} lights, {} starved; {} views, {} drawn, {} postponed, {} from the \
-                     cache; {} draws, {} instances",
+                     cache, {} into it; {} draws, {} instances",
                     s.lights,
                     s.starved,
                     s.views,
                     s.drawn,
                     s.postponed,
                     s.cached,
+                    s.cache_draws,
                     s.draws,
                     s.instances
                 );
             }
         }
-        if let Some(bytes) = self.memory {
-            println!("{name:12} GPU memory: {:.1} MiB", bytes as f64 / 1048576.0);
+        if let Some((bytes, allocations, blocks)) = self.memory {
+            println!(
+                "{name:12} GPU memory: {:.1} MiB in {allocations} allocations of {blocks} blocks",
+                bytes as f64 / 1048576.0
+            );
         }
         self.cpu.line(name, "CPU render()");
         let [culling, lights, sprites, shadows] = &mut self.scopes;

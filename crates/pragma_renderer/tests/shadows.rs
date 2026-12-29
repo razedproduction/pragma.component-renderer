@@ -1552,3 +1552,67 @@ fn a_pattern_leaves_the_surface_alone() {
         }
     }
 }
+
+/// Shadows of lamps that are too faint next to the sun are not looked up. Even of many such lamps together no
+/// more light arrives by that than a thousandth of the pixel's, though it would be 40 times as much without shadows.
+#[test]
+fn faint_lamps_together_keep_their_shadows() {
+    const LAMPS: usize = 48;
+    let from = DVec3::new(0.0, 6.0, 0.01);
+    let floor = block([0.0, -0.5, 0.0], [60.0, 1.0, 60.0]);
+    // Between the lamps and the floor, out of the way of the sun and the camera.
+    let roof = block([0.0, 9.0, 0.0], [8.0, 0.2, 8.0]);
+    for adapter in adapters() {
+        let look = |lamps: Option<bool>| {
+            let mut stage = Stage::new(&adapter, 1, at_once());
+            let _ = stage.spawn(&floor);
+            let _ = stage.spawn(&roof);
+            let camera = Camera {
+                exposure: Exposure::Linear(0.001),
+                ..stage.camera(from, looking(from, DVec3::ZERO))
+            };
+            stage.apply(|c| {
+                let _ = c.spawn_camera(camera);
+                let _ = c.spawn_light(Light::Directional(DirectionalLight {
+                    direction: Vec3::NEG_Y,
+                    illuminance: 3000.0,
+                    ..DirectionalLight::default()
+                }));
+                for _ in 0..lamps.map_or(0, |_| LAMPS) {
+                    let lamp = beam(DVec3::Y * 12.0, DVec3::ZERO, 0.5);
+                    let lamp = Light::Spot(SpotLight {
+                        // Each a little less than a thousandth of the sun.
+                        lumens: 2.7 * 144.0 * 4.0 * std::f32::consts::PI,
+                        ..lamp
+                    });
+                    let _ = c.spawn_light(if lamps == Some(true) {
+                        lamp
+                    } else {
+                        without(lamp)
+                    });
+                }
+            });
+            loop {
+                let counts = stage.counts();
+                if counts.postponed == 0 && counts.drawn == 0 {
+                    break;
+                }
+            }
+            stage.image()
+        };
+        let alone = look(None);
+        let shadowed = look(Some(true));
+        let open = look(Some(false));
+        let (mut most, mut without) = (0.0f32, 0.0f32);
+        for ((alone, shadowed), open) in alone.iter().zip(&shadowed).zip(&open) {
+            most = most.max((shadowed - alone) / alone);
+            without = without.max((open - alone) / alone);
+        }
+        println!("{most} {without}");
+        if adapter.info().backend != Backend::Null {
+            assert!(without > 0.03, "{without}");
+            // The colors of the picture are half floats.
+            assert!(most <= 1.0 / 1024.0 + 1.0 / 1024.0, "{most}");
+        }
+    }
+}

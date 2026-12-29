@@ -226,8 +226,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The tests of all extensions together take the longest, so they are in two halves.
-        half: [first, second]
+        # The tests of all extensions together take the longest, so they are in three parts.
+        part: [first, second, third]
     defaults:
       run:
         working-directory: samples
@@ -254,12 +254,15 @@ jobs:
           ulimit -c unlimited
           first=(an_idle_extension_costs_nothing debug_views_work_with_extensions each_extension_shows_and_is_picked
             each_lighting_input_does_what_it_says every_view_gets_the_extensions)
-          if [ "${{ matrix.half }}" = first ]; then
-            cargo test --locked --release -p gallery --test extensions -- --exact "${first[@]}"
-          else
-            skip=(); for name in "${first[@]}"; do skip+=(--skip "$name"); done
-            cargo test --locked --release -- "${skip[@]}"
-          fi
+          second=(the_prepass_changes_nothing the_smallest_device_takes_all_extensions extensions_are_in_the_fog
+            light_of_extensions_goes_with_the_exposure)
+          case "${{ matrix.part }}" in
+            first) cargo test --locked --release -p gallery --test extensions -- --exact "${first[@]}" ;;
+            second) cargo test --locked --release -p gallery --test extensions -- --exact "${second[@]}" ;;
+            third)
+              skip=(); for name in "${first[@]}" "${second[@]}"; do skip+=(--skip "$name"); done
+              cargo test --locked --release -- "${skip[@]}" ;;
+          esac
       - name: backtrace of a crash
         if: failure()
         run: |

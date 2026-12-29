@@ -2,7 +2,6 @@
 
 use std::num::NonZeroU64;
 
-use pragma_renderer_core::experiments;
 use pragma_renderer_core::pragma_rhi::{
     AddressMode, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
     Buffer, BufferBinding, BufferBindingType, BufferDescriptor, BufferUsages, ColorTargetState,
@@ -313,8 +312,7 @@ impl Smooth {
         };
         let (width, height) = view.extent();
         let desc = TextureDesc::new(width, height, SCENE_COLOR_FORMAT);
-        let one = experiments::on("temporal_one_target");
-        let color = (!one).then(|| graph.create_texture("smooth color", desc));
+        let color = graph.create_texture("smooth color", desc);
         let mut pass = graph.raster_pass("temporal");
         let group = match known {
             Some((((before, counted), motion), depth)) => {
@@ -335,10 +333,8 @@ impl Smooth {
             }
             None => pass.bind_group(fixed.first, &common),
         };
-        let to = pass.write_color(to, ColorLoad::Clear(LinearRgba::TRANSPARENT));
-        let color = color.map_or(to, |color| {
-            pass.write_color(color, ColorLoad::Clear(LinearRgba::TRANSPARENT))
-        });
+        pass.write_color(to, ColorLoad::Clear(LinearRgba::TRANSPARENT));
+        let color = pass.write_color(color, ColorLoad::Clear(LinearRgba::TRANSPARENT));
         pass.write_color(counts, ColorLoad::Clear(LinearRgba::TRANSPARENT));
         pass.record(move |cx, rp| {
             let (view, offset) = cx.view_bind_group();
@@ -434,13 +430,7 @@ impl RenderFeature for Smooth {
         let temporal = layout("temporal", &temporal)?;
         // They are compiled when a view wants one for the first time.
         let color = Some(ColorTargetState::from(SCENE_COLOR_FORMAT));
-        let known = Some(ColorTargetState::from(KNOWN_FORMAT));
-        let (one, two) = ([color, known], [color, color, known]);
-        let pictures: &[_] = if experiments::on("temporal_one_target") {
-            &one
-        } else {
-            &two
-        };
+        let pictures = [color, color, Some(ColorTargetState::from(KNOWN_FORMAT))];
         let mut make = |root, entry, layout, targets: &[_]| {
             cache.register(
                 root,
@@ -465,8 +455,8 @@ impl RenderFeature for Smooth {
             )
         };
         let keys = [
-            make("pragma::temporal", "fs_first", first.1, pictures)?,
-            make("pragma::temporal", "fs", temporal.1, pictures)?,
+            make("pragma::temporal", "fs_first", first.1, &pictures)?,
+            make("pragma::temporal", "fs", temporal.1, &pictures)?,
         ];
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("smooth"),

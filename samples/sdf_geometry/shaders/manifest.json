@@ -19,11 +19,11 @@
     },
     {
       "name": "pragma::lights",
-      "sha256": "93140c8713b21bd6d2b904342b51507cffdb5b6317ab9594c398289df097615d"
+      "sha256": "ea7128efedb4f9e280edb352cbe6c9c27d4faa89b00595940b7599ede86401e2"
     },
     {
       "name": "pragma::scene3d",
-      "sha256": "c2445cf6213eec7a05c3605fe958c0e7d66597133559e1c21ec003a4d7f43b2a"
+      "sha256": "a0dc79be97e891e95b966ca20fcb3c50db17abcb375a62f447694295d1e2e1d5"
     },
     {
       "name": "pragma::screen",
@@ -31,7 +31,7 @@
     },
     {
       "name": "pragma::shading",
-      "sha256": "086b0dbafbcb1193bb103ee427762584012d05a58f1e9bfe8668e08b207cc034"
+      "sha256": "1c85b5100af8174517078da83e72f25e49213b6a7ce3c55b031135ba51bf6ee9"
     },
     {
       "name": "pragma::shadows",
@@ -69,7 +69,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/sdf.shape.spv",
-      "sha256": "38e87058ea9001694eb32b90fca19b4ba424dab36baee72ea8a88cb263e52c04"
+      "sha256": "830973f037308a2f00ef0e4135ff2b782b6bba3418e887255e8b726935dafe1e"
     },
     {
       "root": "sdf::shape",
@@ -94,7 +94,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/sdf.shape-INPUTS_1.spv",
-      "sha256": "0bda37212afc813c0e4088488c0c1a5a36ebed198a619635d836aba435f8ff32"
+      "sha256": "398094310369e168fbdfe2b7567429de6d574d59654bc6372d7ea2f88080a79e"
     },
     {
       "root": "sdf::shape",
@@ -120,7 +120,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/sdf.shape-SHADOWS_1.spv",
-      "sha256": "f742f48166f7c812b71fb063ff51aaa7dde6cee3d43e6fad876a59e7dc0c4685"
+      "sha256": "a7d739464845eddd901858b4e057079c35a2fc2b332086c858286b0a63ee2e7d"
     }
   ]
 }

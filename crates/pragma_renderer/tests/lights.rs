@@ -638,8 +638,10 @@ fn a_light_that_does_not_change_uploads_nothing() {
         }
         let (still, picture) = (stage.frame(), stage.picture());
         assert_eq!(still.counters.lights.visible, 200);
-        // The uniforms of the view.
-        assert!(still.counters.upload_bytes < 1_024, "{:?}", still.counters);
+        // The uniforms of the view, with where each light is from the camera.
+        let lamps = 200 * 48;
+        let bytes = still.counters.upload_bytes;
+        assert!(bytes < lamps + 1_024, "{:?}", still.counters);
         for t in 1..6 {
             stage.apply(|c| {
                 let at = DVec3::new(f64::from(t) * 1.0e6, 5.0, 0.0);
@@ -647,7 +649,8 @@ fn a_light_that_does_not_change_uploads_nothing() {
                 c.update_spatial_frame(ship, pose);
             });
             let moved = stage.frame();
-            assert!(moved.counters.upload_bytes < 1_536, "{:?}", moved.counters);
+            let bytes = moved.counters.upload_bytes;
+            assert!(bytes < lamps + 1_536, "{:?}", moved.counters);
             let (step, _) = apart(&stage.picture(), &picture);
             assert!(step <= 1, "{step}");
         }
@@ -1067,5 +1070,67 @@ fn a_lamp_in_view_turns_the_depth_prepass_on() {
         assert_eq!(stage.frame().counters.passes, behind + 1);
         stage.apply(|c| c.despawn_light(id));
         assert_eq!(stage.frame().counters.passes, behind);
+    }
+}
+
+/// The first lights of a view are read from another place than those after them: a lamp looks the same as the
+/// first one and as the last of 300, also in a spatial frame of its own that is turned.
+#[test]
+fn a_lamp_looks_the_same_whatever_its_number() {
+    for adapter in adapters() {
+        let pictures = [0u32, 255, 256, 299].map(|others| {
+            let mut stage = Stage::new(&adapter, 1, LightSettings::default());
+            let camera = stage.camera();
+            stage.apply(|c| {
+                let mesh = c.add_mesh(MeshData::cube(1.0).unwrap());
+                let material = c.add_material(MaterialDesc {
+                    base_color: LinearRgba::WHITE,
+                    roughness: 0.4,
+                    ..MaterialDesc::default()
+                });
+                let mut at = LargeTransform::from_translation(DVec3::Z * -6.0);
+                at.scale = Vec3::new(40.0, 40.0, 1.0);
+                let _ = c.spawn_mesh(MeshInstance::new(mesh, material, at));
+                let _ = c.spawn_camera(camera);
+                for i in 0..others {
+                    // In front of the camera, and too weak to reach the wall.
+                    let _ = c.spawn_light(Light::Point(PointLight {
+                        position: DVec3::new(f64::from(i % 20) * 0.01, 0.0, -2.0),
+                        lumens: 10.0,
+                        range: 0.5,
+                        ..PointLight::default()
+                    }));
+                }
+                let turn = DQuat::from_rotation_y(0.7);
+                let place = DVec3::new(0.5, 0.2, -3.0);
+                let frame = c.add_spatial_frame(SpatialFrame::new(place, turn));
+                let _ = c.spawn_light(Light::Spot(SpotLight {
+                    frame: Some(frame),
+                    position: DVec3::new(0.1, 0.2, 0.3),
+                    direction: Vec3::new(0.5, -0.2, -1.0),
+                    lumens: 60.0,
+                    color: LinearRgba::rgb(1.0, 0.6, 0.3),
+                    inner_angle: 0.2,
+                    outer_angle: 0.8,
+                    ..SpotLight::default()
+                }));
+            });
+            let mut report = stage.frame();
+            for _ in 0..3 {
+                report = stage.frame();
+            }
+            assert_eq!(report.counters.lights.visible, others + 1);
+            stage.picture()
+        });
+        let [first, rest @ ..] = &pictures;
+        if draws(&adapter) {
+            assert!(first.chunks(4).any(|texel| texel[0] > 60));
+        }
+        for picture in rest {
+            // The place is rounded in the space of the cell or of the view.
+            let (steps, pixels) = apart(first, picture);
+            println!("{steps} in {pixels}");
+            assert!(steps <= 1, "{steps} in {pixels}");
+        }
     }
 }

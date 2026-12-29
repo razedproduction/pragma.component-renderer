@@ -25,7 +25,7 @@ struct Params
 [[vk::binding(0, 1)]] ConstantBuffer<Params> params;
 [[vk::binding(1, 1)]] Texture2D<float> depth_target;
 [[vk::binding(2, 1)]] Texture2D<float4> normals;
-// The result of the pass before: the visibility, and the depth in the other 24 bits.
+// The result of the pass before: the visibility, and the depth in the rest.
 [[vk::binding(3, 1)]] Texture2D<float4> occlusion;
 
 struct VertexOut
@@ -70,16 +70,18 @@ float3 view_position(float2 pixel, float depth)
     return float3((ndc * w - shift) / float2(view.projection[0].x, view.projection[1].y), z);
 }
 
+// The visibility, and the depth in the other 24 bits.
 float4 pack(float visibility, float depth)
 {
     uint bits = uint(round(saturate(depth) * 16777215.0));
     return float4(visibility, float3(uint3(bits & 255u, bits >> 8u & 255u, bits >> 16u)) / 255.0);
 }
 
+// One product for all three bytes: neither integers nor roundings, as this is done for each texel of the filters
+// (DECISIONS.md #218). A float has 24 bits as well, so no more than the last one is off.
 float unpack_depth(float4 texel)
 {
-    uint3 bytes = uint3(round(texel.yzw * 255.0));
-    return float(bytes.x | bytes.y << 8u | bytes.z << 16u) / 16777215.0;
+    return dot(texel.yzw, float3(255.0, 65280.0, 16711680.0) / 16777215.0);
 }
 
 // The pixel that stands for one of the half resolution.

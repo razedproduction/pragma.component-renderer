@@ -5,12 +5,12 @@ use pragma_math::{DVec3, Vec3};
 use pragma_renderer_core::clusters::{
     Cone, Grid, Item, Lists, MAX_CLUSTERS, MAX_ITEMS, MAX_PER_CLUSTER, SeenLight, ViewLights,
 };
-use pragma_renderer_core::experiments;
 use pragma_renderer_core::{
     ByteWriter, Cell, IdTable, PrepareContext, RenderError, RenderLayers, RenderSettings, RingUse,
     SpatialFrameId, TextureId, ViewDesc, ViewIndex,
 };
 
+use crate::data::{LAMP_BYTES, LAMPS_HERE};
 use crate::inputs::MAX_PROBES;
 use crate::probes::Shown;
 use crate::scene::{DirectionalLight, Light, LightId, PointLight, SpotLight};
@@ -634,11 +634,17 @@ impl Lights {
         out.lists = Some([table, numbers]);
     }
 
-    /// The rows of the lamps of the view at `at`, for the experiment `lamps_uniform`.
-    pub(crate) fn rows(&self, at: usize, pre_exposure: f32, out: &mut [u8]) {
+    /// How many bytes [`write_near`](Self::write_near) has for the view at `at`.
+    pub(crate) fn near_bytes(&self, at: usize) -> usize {
+        let view = self.views.get(..self.count).and_then(|views| views.get(at));
+        view.map_or(0, |view| view.near.len().saturating_mul(LAMP_BYTES))
+    }
+
+    /// Writes the lights of the view at `at` that have their place in the scene uniform.
+    pub(crate) fn write_near(&self, at: usize, pre_exposure: f32, out: &mut [u8]) {
         let view = self.views.get(..self.count).and_then(|views| views.get(at));
         let near = view.map_or(&[][..], |view| &view.near);
-        for (out, (id, rows)) in out.as_chunks_mut::<48>().0.iter_mut().zip(near) {
+        for (out, (id, rows)) in out.as_chunks_mut::<LAMP_BYTES>().0.iter_mut().zip(near) {
             let numbers = self
                 .entries
                 .get(*id)
@@ -877,7 +883,8 @@ struct LightView {
     list: Vec<[u32; 2]>,
     cells: Vec<u32>,
     lists: Lists,
-    /// For the experiment `lamps_uniform`: the light, and its three rows without the exposure.
+    /// The first [`LAMPS_HERE`] of them as the scene uniform has them, but for the exposure and the numbers of the
+    /// shadow and the pattern, which change without this view.
     near: Vec<(LightId, [[f32; 4]; 3])>,
     /// The probes, for the lists of those, and by their places in the table.
     spheres: Vec<Item>,
@@ -898,7 +905,6 @@ impl LightView {
         self.list.clear();
         self.cells.clear();
         self.beyond = 0;
-        let rows = experiments::on("lamps_uniform");
         let volume = cx.view_volume(&key.view);
         let to_view = key.view.rotation().conjugate();
         for lights in placed.chunk_by(|a, b| a.frame == b.frame) {
@@ -928,7 +934,7 @@ impl LightView {
                 let at = to_view.mul_vec3(frame.relative(light.position));
                 self.items
                     .push(Item::new(at, light.reach, light.color.max_element(), cone));
-                if rows {
+                if self.near.len() < LAMPS_HERE {
                     let at = frame.relative(light.position);
                     let axis = light.cone.map_or(Vec3::ZERO, |cone| {
                         frame.direction(cone.direction) * -light.fade.0

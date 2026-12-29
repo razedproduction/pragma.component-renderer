@@ -2,7 +2,7 @@
 
 use pragma_rhi::{Adapter, Device, DeviceDescriptor, DeviceFeatures, Limits};
 
-use crate::{BindingBudget, DRAW_WINDOW, RenderError, RendererDescriptor, VIEW_UNIFORM_SIZE};
+use crate::{BindingBudget, DRAW_WINDOW, RenderError, RendererDescriptor};
 
 /// A device limit below WebGPU's default, in [`RenderWarning::LimitsReduced`].
 ///
@@ -54,7 +54,8 @@ macro_rules! for_each_limit {
             max_storage_textures_per_shader_stage: max 0,
             // The view and the scene; the wire view's mesh.
             max_uniform_buffers_per_shader_stage: max 3,
-            max_uniform_buffer_binding_size: max VIEW_UNIFORM_SIZE,
+            // What Vulkan has at least; the scene uniform of the 3D path needs 12,528 of it.
+            max_uniform_buffer_binding_size: max 16_384,
             max_storage_buffer_binding_size: max DRAW_WINDOW,
             // The stride of the scene's uniforms.
             min_uniform_buffer_offset_alignment: min 256,

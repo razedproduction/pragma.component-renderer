@@ -717,12 +717,15 @@ impl Crowd {
     }
 }
 
+/// The experiments that change no shader.
+const NO_SHADERS: [&str; 3] = ["shadow_rank", "shadow_still", "probe_shadow_draws"];
+
 /// Turns the experiments of `--try` on, with their shaders.
 fn start_experiments(names: &str) -> Res<()> {
     let place = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/experiments");
     let names: Vec<&str> = names.split(',').collect();
     let mut shaders: Vec<(String, Vec<u8>)> = Vec::new();
-    for name in &names {
+    for name in names.iter().filter(|name| !NO_SHADERS.contains(name)) {
         if !place.join(name).with_extension("patch").is_file() {
             return Err(format!("there is no experiment `{name}` in {}", place.display()).into());
         }

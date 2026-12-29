@@ -28,11 +28,11 @@
     },
     {
       "name": "pragma::lights",
-      "sha256": "93140c8713b21bd6d2b904342b51507cffdb5b6317ab9594c398289df097615d"
+      "sha256": "ea7128efedb4f9e280edb352cbe6c9c27d4faa89b00595940b7599ede86401e2"
     },
     {
       "name": "pragma::scene3d",
-      "sha256": "c2445cf6213eec7a05c3605fe958c0e7d66597133559e1c21ec003a4d7f43b2a"
+      "sha256": "a0dc79be97e891e95b966ca20fcb3c50db17abcb375a62f447694295d1e2e1d5"
     },
     {
       "name": "pragma::screen",
@@ -40,7 +40,7 @@
     },
     {
       "name": "pragma::shading",
-      "sha256": "086b0dbafbcb1193bb103ee427762584012d05a58f1e9bfe8668e08b207cc034"
+      "sha256": "1c85b5100af8174517078da83e72f25e49213b6a7ce3c55b031135ba51bf6ee9"
     },
     {
       "name": "pragma::view",
@@ -66,7 +66,7 @@
         "fragment fs"
       ],
       "file": "compiled/bounce.gather.spv",
-      "sha256": "dc5e8bf8963f617825681b225910b3a9e508e835278e357af63d1f5b8b78c0d6"
+      "sha256": "a49f471ae3e5beadbc90b355edfb32ee3e39038597eb6d927db426a500137cf0"
     }
   ]
 }

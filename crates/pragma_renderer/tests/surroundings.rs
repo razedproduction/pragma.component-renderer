@@ -1283,3 +1283,76 @@ fn colorful_surroundings() -> Environment {
         ..Environment::default()
     }
 }
+
+/// Nothing hides the sky from a flat floor, however far one sees and whatever the projection: its depths are as
+/// exact in the passes of the occlusion as these need them.
+#[test]
+fn a_flat_floor_hides_nothing_from_itself() {
+    let perspective = |near| Projection::Perspective { fov_y: 0.8, near };
+    let parallel = Projection::Orthographic {
+        height: 40.0,
+        near: 0.1,
+        far: 10_000.0,
+    };
+    for adapter in adapters() {
+        for (projection, height, down) in [
+            (perspective(0.1), 2.0, 0.3),
+            (perspective(0.01), 40.0, 0.2),
+            (perspective(0.1), 1000.0, 0.2),
+            (parallel, 100.0, 0.5),
+        ] {
+            let images =
+                [AmbientOcclusionQuality::Off, AmbientOcclusionQuality::High].map(|quality| {
+                    let mut stage = Stage::new(&adapter, 1);
+                    stage.set(|settings| {
+                        settings.set(AmbientOcclusionSettings {
+                            quality,
+                            // Some pixels wide everywhere.
+                            radius: (height as f32 * 0.25).min(100.0),
+                            ..AmbientOcclusionSettings::default()
+                        });
+                    });
+                    stage.environment(even(100.0));
+                    let camera = Camera {
+                        projection,
+                        ..stage.camera(DVec3::Y * height, Quat::from_rotation_x(-down))
+                    };
+                    stage.apply(|c| {
+                        let mesh = c.add_mesh(MeshData::cube(1.0).unwrap());
+                        let material = c.add_material(MaterialDesc {
+                            roughness: 1.0,
+                            ..MaterialDesc::default()
+                        });
+                        let size = Vec3::new(1e6, 1.0, 1e6);
+                        let place = LargeTransform::new(DVec3::Y * -0.5, Quat::IDENTITY, size);
+                        let _ = c.spawn_mesh(MeshInstance::new(mesh, material, place));
+                        let _ = c.spawn_camera(camera);
+                    });
+                    stage.image()
+                });
+            let [without, with] = &images;
+            let (mut least, mut seen) = (1.0f64, 0);
+            for y in 0..if with.is_empty() { 0 } else { SIZE } {
+                // Not the horizon, where a pixel is wider than what is looked at.
+                let below = f64::from(y) / f64::from(SIZE) - 0.5;
+                if matches!(projection, Projection::Perspective { .. })
+                    && below * 0.8 < 0.05 - f64::from(down)
+                {
+                    continue;
+                }
+                for x in 0..SIZE {
+                    let at = (y * SIZE + x) as usize;
+                    least = least.min(with[at].y / without[at].y);
+                    seen += 1;
+                }
+            }
+            if !with.is_empty() {
+                println!("{projection:?}: {least} of {seen}");
+                assert!(
+                    seen > SIZE * SIZE / 2 && least > 0.94,
+                    "{projection:?}: {least}"
+                );
+            }
+        }
+    }
+}

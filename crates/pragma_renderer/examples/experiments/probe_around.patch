@@ -1,0 +1,10 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/shading.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/shading.slang
+@@ -244,6 +244,7 @@
+ // light from everywhere. `occlusion` is that of the material.
+ float3 surrounding_light(Surface s, float2 pixel, float occlusion)
+ {
++    if (true) { return s.diffuse * occlusion; }
+ #if !PATTERNS
+     float3 around = hemisphere(s.normal);
+ #endif

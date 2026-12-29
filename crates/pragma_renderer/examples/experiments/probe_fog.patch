@@ -1,0 +1,11 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/material_entries.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/material_entries.slang
+@@ -214,7 +214,7 @@
+     // The largest number of the target: next to a lamp there is more light.
+     color = LIGHTS ? min(color, 65504.0) : color;
+     // An unlit material is shown as given, so the tone curve is not for it (DECISIONS.md #113).
+-    return sample_color(fogged(float4(color, p.material.unlit ? 0.0 : 1.0), i.position));
++    return sample_color(float4(color, p.material.unlit ? 0.0 : 1.0));
+ }
+ 
+ struct IdsOut

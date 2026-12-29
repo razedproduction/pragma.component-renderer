@@ -2,6 +2,7 @@
 //! drawn again in a frame.
 
 use pragma_math::{DVec3, Vec3};
+use pragma_renderer_core::experiments;
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
     CompareFunction, Device, Extent3d, FragmentState, MultisampleState, PipelineLayout,
@@ -181,6 +182,12 @@ impl Content {
     const fn is_empty(&self) -> bool {
         self.stills == 0 && self.movers == 0
     }
+
+    /// Whether both look the same: whatever of it stands still.
+    const fn shows(&self, other: &Self) -> bool {
+        self.still.wrapping_add(self.moving) == other.still.wrapping_add(other.moving)
+            && self.stills.wrapping_add(self.movers) == other.stills.wrapping_add(other.movers)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -234,6 +241,8 @@ struct Unit {
     leaves: bool,
     /// It is for a probe alone: none of the others makes room for it.
     aside: bool,
+    /// Of the experiment `shadow_rank`: this frame does not look at it.
+    later: bool,
 }
 
 impl Unit {
@@ -272,6 +281,7 @@ impl Unit {
             strength: 1.0,
             leaves: false,
             aside: false,
+            later: false,
         }
     }
 
@@ -332,8 +342,8 @@ pub(crate) struct TileDraw {
     view: OffscreenView,
     place: Place,
     list: u32,
-    /// In [`ShadowDraws::runs`].
-    runs: (usize, usize),
+    /// In [`ShadowDraws::runs`]: what stands still, up to the second one, and what moves after that.
+    runs: [usize; 3],
     casters: Casters,
     /// Whether it begins with what the cache has, and not empty.
     from_cache: bool,
@@ -347,6 +357,18 @@ pub(crate) struct ShadowDraws {
     tiles: Vec<TileDraw>,
     runs: Vec<Run>,
     pipelines: Ready,
+}
+
+impl TileDraw {
+    /// What of its runs is drawn.
+    const fn drawn(&self) -> std::ops::Range<usize> {
+        let [from, middle, to] = self.runs;
+        match self.casters {
+            Casters::All => from..to,
+            Casters::Still => from..middle,
+            Casters::Moving => middle..to,
+        }
+    }
 }
 
 impl ShadowDraws {
@@ -459,7 +481,18 @@ pub(crate) struct Shadows {
     pending: Option<(u64, ShadowWork)>,
     volumes: Vec<Seen>,
     rows: Vec<[f32; 4]>,
+    /// Of the experiment `shadow_still`: the revisions of the last frames, and which comes next.
+    revisions: [u64; CALM],
+    next: usize,
+    /// What did not change since this revision counts as what stands still.
+    calm: u64,
+    /// The list of a tile, and the runs of what moves in it.
+    list: Vec<[u32; 2]>,
+    movers: Vec<Run>,
 }
+
+/// After so many frames without a change an object counts as one that stands still.
+const CALM: usize = 30;
 
 /// The widest cascade of a probe, in texels.
 const EYE_SIZE: u32 = 512;
@@ -594,8 +627,14 @@ impl Shadows {
         self.plan_sun(sun, frame)?;
         self.plan_lamps(cx, lights, frame)?;
         self.choose_sizes();
+        if experiments::on("shadow_rank") {
+            self.choose_first()?;
+        }
         for (number, unit) in (0u32..).zip(&mut self.units) {
             let Some(unit) = unit else { continue };
+            if unit.later {
+                continue;
+            }
             let Some((fit, layers)) = unit.wanted else {
                 continue;
             };
@@ -625,6 +664,47 @@ impl Shadows {
             }
         }
         Ok(())
+    }
+
+    /// The experiment `shadow_rank`: only as many are looked at as may have room in the frame, twice.
+    fn choose_first(&mut self) -> Result<(), RenderError> {
+        self.work.clear();
+        for at in 0..self.units.len() {
+            if let Some(Some(unit)) = self.units.get(at)
+                && unit.wanted.is_some()
+            {
+                let matters = self.matters(unit);
+                self.work
+                    .try_reserve(1)
+                    .map_err(|_| RenderError::out_of_memory(1))?;
+                self.work.push((matters, at));
+            }
+        }
+        self.work
+            .sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut room = self.settings.max_views_per_frame.saturating_mul(2);
+        for (_, at) in &self.work {
+            if let Some(Some(unit)) = self.units.get_mut(*at) {
+                unit.later = room == 0;
+                room = room.saturating_sub(unit.count as u32);
+            }
+        }
+        Ok(())
+    }
+
+    /// Lamps by their order: how bright they are is in no relation to a cascade.
+    fn matters(&self, unit: &Unit) -> f32 {
+        let base = match unit.owner {
+            Owner::Sun { .. } => unit.score,
+            Owner::Lamp(id) => {
+                let mut all = self.candidates.iter();
+                let rank = all.position(|c| c.lamp.id == id).unwrap_or(LAMPS);
+                2.0 / (rank as f32 + 1.0)
+            }
+        };
+        // What is for a probe waits for all others.
+        let base = if unit.aside { base * EYE_SCORE } else { base };
+        base * (unit.waited as f32 + 1.0)
     }
 
     /// No light has a shadow any more.
@@ -911,7 +991,7 @@ impl Shadows {
             let empty = unit.tiles().iter().all(|tile| tile.now.is_empty());
             unit.wanted.is_none()
                 || unit.leaves
-                || empty
+                || empty && !unit.later
                 || unit.drawn.is_some() && unit.strength >= 1.0
         })
     }
@@ -941,6 +1021,13 @@ impl Shadows {
         } else {
             1.0
         };
+        if experiments::on("shadow_still")
+            && let Some(oldest) = self.revisions.get_mut(self.next)
+        {
+            self.calm = std::mem::replace(oldest, visible.revision());
+            self.next = self.next.wrapping_add(1) % CALM;
+        }
+        let calm = self.calm;
         self.work.clear();
         let sources = Sources {
             list: (0, 0),
@@ -952,20 +1039,29 @@ impl Shadows {
             let Some((fit, _)) = unit.wanted else {
                 continue;
             };
+            if unit.later {
+                unit.waited = unit.waited.saturating_add(1);
+                let counts = &mut cx.counters().shadows;
+                counts.postponed = counts.postponed.saturating_add(unit.count as u32);
+                continue;
+            }
             for tile in unit.tiles_mut() {
                 let sources = Sources {
                     list: visible.state_of(tile.view),
                     ..sources
                 };
                 if tile.of != Some(sources) {
-                    tile.now = content(cx, (visible, materials), batches, tile.view);
+                    tile.now = content(cx, (visible, materials), batches, tile.view, calm);
                     tile.of = Some(sources);
                 }
             }
             let same = unit.drawn == Some(fit)
                 && unit.resized(&self.squares).is_none()
-                && unit.tiles().iter().all(|tile| tile.now == tile.drawn);
+                && unit.tiles().iter().all(|tile| tile.now.shows(&tile.drawn));
             if same || unit.leaves {
+                if experiments::on("shadow_rank") {
+                    unit.waited = 0;
+                }
                 continue;
             }
             self.work
@@ -973,23 +1069,13 @@ impl Shadows {
                 .map_err(|_| RenderError::out_of_memory(1))?;
             self.work.push((0.0, at));
         }
-        // Lamps by their order: how bright they are is in no relation to a cascade.
-        for (matters, at) in &mut self.work {
-            let Some(Some(unit)) = self.units.get(*at) else {
-                continue;
-            };
-            let base = match unit.owner {
-                Owner::Sun { .. } => unit.score,
-                Owner::Lamp(id) => {
-                    let mut all = self.candidates.iter();
-                    let rank = all.position(|c| c.lamp.id == id).unwrap_or(LAMPS);
-                    2.0 / (rank as f32 + 1.0)
-                }
-            };
-            // What is for a probe waits for all others.
-            let base = if unit.aside { base * EYE_SCORE } else { base };
-            *matters = base * (unit.waited as f32 + 1.0);
+        let mut work = std::mem::take(&mut self.work);
+        for (matters, at) in &mut work {
+            if let Some(Some(unit)) = self.units.get(*at) {
+                *matters = self.matters(unit);
+            }
         }
+        self.work = work;
         self.work
             .sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         let mut budget = self.settings.max_views_per_frame;
@@ -1041,7 +1127,7 @@ impl Shadows {
         let resize = unit.resized(&self.squares).is_some();
         let moved = unit.drawn != Some(fit);
         let again =
-            |tile: &Tile, all: bool| !tile.now.is_empty() && (all || tile.now != tile.drawn);
+            |tile: &Tile, all: bool| !tile.now.is_empty() && (all || !tile.now.shows(&tile.drawn));
         let cost = |all: bool| {
             let tiles = unit.tiles().iter().filter(|tile| again(tile, all));
             u32::try_from(tiles.count()).unwrap_or(u32::MAX)
@@ -1077,7 +1163,7 @@ impl Shadows {
             return Ok(());
         };
         for tile in unit.tiles.iter_mut().take(unit.count) {
-            let again = !tile.now.is_empty() && (all || tile.now != tile.drawn);
+            let again = !tile.now.is_empty() && (all || !tile.now.shows(&tile.drawn));
             if all {
                 tile.cached = None;
             }
@@ -1090,9 +1176,41 @@ impl Shadows {
                 else {
                     continue;
                 };
+                let from = out.runs.len();
+                let calm = |slot| visible.changed(slot) <= self.calm;
+                self.list.clear();
+                self.movers.clear();
+                self.list.extend_from_slice(&state.list);
+                for run in &state.runs {
+                    let Some(still) = casts(batches, run) else {
+                        continue;
+                    };
+                    let entries = run.first as usize..run.first.saturating_add(run.count) as usize;
+                    let list = self.list.get_mut(entries).unwrap_or_default();
+                    let stills = if still {
+                        run.count
+                    } else {
+                        still_first(list, |[word, _]| calm(crate::lod::slot_of(*word)))
+                    };
+                    if stills != 0 {
+                        out.runs.push(Run {
+                            count: stills,
+                            ..*run
+                        });
+                    }
+                    if stills != run.count {
+                        self.movers.push(Run {
+                            first: run.first.saturating_add(stills),
+                            count: run.count.saturating_sub(stills),
+                            ..*run
+                        });
+                    }
+                }
+                let middle = out.runs.len();
+                out.runs.append(&mut self.movers);
                 let written = cx
                     .write_view(view, &state.cells)
-                    .and_then(|view| Ok((view, cx.ring().write_list(&state.list, 0)?)));
+                    .and_then(|view| Ok((view, cx.ring().write_list(&self.list, 0)?)));
                 let (view, list) = match written {
                     Ok(written) => written,
                     Err(error @ RenderError::LimitExceeded { .. }) => {
@@ -1103,17 +1221,11 @@ impl Shadows {
                     }
                     Err(error) => return Err(error),
                 };
-                let from = out.runs.len();
-                let casters = state
-                    .runs
-                    .iter()
-                    .filter(|run| casts(batches, run).is_some());
-                out.runs.extend(casters);
                 let draw = TileDraw {
                     view,
                     place,
                     list: list.start,
-                    runs: (from, out.runs.len()),
+                    runs: [from, middle, out.runs.len()],
                     casters: Casters::All,
                     from_cache,
                 };
@@ -1303,10 +1415,8 @@ impl Shadows {
         }
         let (mut draws, mut instances) = (0u32, 0u32);
         for tile in out.cache.iter().chain(&out.tiles) {
-            let runs = out.runs.get(tile.runs.0..tile.runs.1).unwrap_or_default();
-            for run in runs {
-                let batch = batches.get(run.batch as usize).and_then(Option::as_ref);
-                if let Some(batch) = batch.filter(|batch| tile.casters.has(batch)) {
+            for run in out.runs.get(tile.drawn()).unwrap_or_default() {
+                if let Some(batch) = batches.get(run.batch as usize).and_then(Option::as_ref) {
                     let layout = (batch.gpu.compact, batch.skinned());
                     want(if batch.is_impostor(run.level) {
                         PICTURES
@@ -1799,6 +1909,7 @@ fn content(
     (visible, materials): (&Shared, &Materials),
     batches: &[Option<Batch>],
     at: usize,
+    calm: u64,
 ) -> Content {
     let mut content = Content::default();
     let Some(state) = visible.view(at) else {
@@ -1810,7 +1921,7 @@ fn content(
             continue;
         };
         let entries = run.first as usize..run.first.saturating_add(run.count) as usize;
-        let mut sum = 0u64;
+        let (mut standing, mut moving) = ((0u64, 0u32), (0u64, 0u32));
         for [word, _] in state.list.get(entries).unwrap_or_default() {
             let slot = crate::lod::slot_of(*word);
             let changed = visible.changed(slot);
@@ -1820,15 +1931,18 @@ fn content(
                 _ => 0,
             };
             let own = mix(u64::from(*word).wrapping_add(0x9e37_79b9_7f4a_7c15));
-            sum = sum.wrapping_add(mix(own ^ mix(changed ^ mix(holes))));
+            let (sum, count) = if still || changed <= calm {
+                &mut standing
+            } else {
+                &mut moving
+            };
+            *sum = sum.wrapping_add(mix(own ^ mix(changed ^ mix(holes))));
+            *count = count.wrapping_add(1);
         }
-        let (hash, count) = if still {
-            (&mut content.still, &mut content.stills)
-        } else {
-            (&mut content.moving, &mut content.movers)
-        };
-        *hash = hash.wrapping_add(sum);
-        *count = count.saturating_add(run.count);
+        content.still = content.still.wrapping_add(standing.0);
+        content.stills = content.stills.saturating_add(standing.1);
+        content.moving = content.moving.wrapping_add(moving.0);
+        content.movers = content.movers.saturating_add(moving.1);
     }
     // What stands still in a frame moves with it.
     let mut last: Option<SpatialFrameId> = None;
@@ -1858,15 +1972,16 @@ fn content(
     content
 }
 
-impl Casters {
-    fn has(self, batch: &Batch) -> bool {
-        match (self, batch.casts()) {
-            (_, None) => false,
-            (Self::All, _) => true,
-            (Self::Still, Some(still)) => still,
-            (Self::Moving, Some(still)) => !still,
+/// Puts what stands still to the front, and says how much that is.
+fn still_first(list: &mut [[u32; 2]], still: impl Fn(&[u32; 2]) -> bool) -> u32 {
+    let mut stills = 0usize;
+    for at in 0..list.len() {
+        if list.get(at).is_some_and(&still) {
+            list.swap(stills, at);
+            stills = stills.saturating_add(1);
         }
     }
+    u32::try_from(stills).unwrap_or(u32::MAX)
 }
 
 fn draw_tiles(
@@ -1900,10 +2015,10 @@ fn draw_tiles(
         state.bind_group(rp, 0, group, &[offset]);
         state.bind_group(rp, 1, group_1, &[offset_1]);
         state.bind_group(rp, 3, cx.instance_bind_group(), &[0]);
-        let runs = draws.runs.get(tile.runs.0..tile.runs.1);
+        let runs = draws.runs.get(tile.drawn());
         let mut bound = false;
         for draw in scene.draws_of(runs.unwrap_or_default(), tile.list) {
-            if !tile.casters.has(draw.batch) {
+            if experiments::on("probe_shadow_draws") {
                 continue;
             }
             let picture = draw.is_impostor();

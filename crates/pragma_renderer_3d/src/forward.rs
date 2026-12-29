@@ -28,7 +28,7 @@ use crate::ambient_occlusion::AmbientOcclusionSettings;
 use crate::atmosphere::{Aerial, Atmosphere, Daylight};
 use crate::batch::{Batch, BatchTable, Casting, Key};
 use crate::data::{
-    Draw, SCENE_SIZE, SceneData, SceneLayouts, SceneSlot, ViewDraws, scene_size, scene_stride,
+    Draw, LAMPS_AT, SCENE_SIZE, SCENE_STRIDE, SceneData, SceneLayouts, SceneSlot, ViewDraws,
 };
 use crate::extras::{Extra, ExtraOf, Extras, Lighting, MaterialValue, NormalsCut, When};
 use crate::geometry::{GeometryPassKind, Meshes, PassShape, draw_geometry};
@@ -1170,24 +1170,23 @@ impl Scene3d {
                 DepthPrepass::Off => false,
                 DepthPrepass::On => true,
             };
-            let start = (i as u64).saturating_mul(scene_stride()) as usize;
-            bytes.resize(start.saturating_add(scene_size() as usize), 0);
-            if let Some(chunk) = bytes.get_mut(start..) {
-                let clusters = clusters.unwrap_or_default();
-                write_scene(chunk, sun.as_ref(), &environment, view, &clusters);
-                if let Some(rows) = chunk.get_mut(SCENE_SIZE as usize..) {
-                    self.lights.rows(i, view.pre_exposure, rows);
-                }
+            // Only the lamps that there are.
+            let lamps = self.lights.near_bytes(i);
+            bytes.clear();
+            bytes.resize((LAMPS_AT as usize).saturating_add(lamps), 0);
+            let clusters = clusters.unwrap_or_default();
+            write_scene(&mut bytes, sun.as_ref(), &environment, view, &clusters);
+            if let Some(rows) = bytes.get_mut(LAMPS_AT as usize..) {
+                self.lights.write_near(i, view.pre_exposure, rows);
             }
-        }
-        shown.finish();
-        cx.table().put(shown);
-        if !bytes.is_empty() {
-            cx.device().write_buffer(slot.buffer, 0, &bytes)?;
+            let start = (i as u64).saturating_mul(SCENE_STRIDE);
+            cx.device().write_buffer(slot.buffer, start, &bytes)?;
             let counters = cx.counters();
             counters.upload_bytes = counters.upload_bytes.saturating_add(bytes.len() as u64);
             cx.capture(&bytes);
         }
+        shown.finish();
+        cx.table().put(shown);
         self.scene_bytes = bytes;
         for (view, draws) in self.views.iter().zip(draws.iter()) {
             let table = view
@@ -1672,7 +1671,7 @@ impl Scene3d {
             let air = of.air?;
             air.aerial(day, air.height(shot.origin.y))
         });
-        let before = (self.views.len() as u64).saturating_mul(scene_stride());
+        let before = (self.views.len() as u64).saturating_mul(SCENE_STRIDE);
         self.views.push(ViewEntry {
             index,
             offset: u32::try_from(before).unwrap_or(0),
@@ -2150,7 +2149,7 @@ impl Scene3d {
                         },
                     ));
                 }
-                let before = (self.views.len() as u64).saturating_mul(scene_stride());
+                let before = (self.views.len() as u64).saturating_mul(SCENE_STRIDE);
                 self.views.push(ViewEntry {
                     index,
                     offset: u32::try_from(before).unwrap_or(0),
@@ -2839,7 +2838,7 @@ fn make_scene_slot(
                 resource: BindingResource::Buffer(BufferBinding {
                     buffer,
                     offset: 0,
-                    size: NonZeroU64::new(scene_size()),
+                    size: NonZeroU64::new(SCENE_SIZE),
                 }),
             }],
         },
@@ -3894,7 +3893,8 @@ fn shader_structs_match_the_uploads() {
         .unwrap();
     for spirv in [lit, sky_spirv] {
         let layout = members(spirv, "Scene");
-        assert_eq!(layout.len(), 15);
+        assert_eq!(layout.len(), 16);
+        assert_eq!(layout.last().map(|last| last.offset as u64), Some(LAMPS_AT));
         let scene = |name, lane| read(&bytes, &layout, name, lane);
         assert_eq!(
             [0, 1, 2, 3].map(|i| scene("light_direction", i)),

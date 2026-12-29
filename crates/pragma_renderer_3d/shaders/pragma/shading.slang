@@ -415,7 +415,8 @@ public float3 shade_surface(Surface s, Material m, float2 pixel)
         return display_referred(m.base_color.rgb);
     }
     // The largest number of the target: next to a lamp there is more light.
-    return min(far_light(s, m, pixel) + local_lights(s, pixel), 65504.0);
+    float3 color = far_light(s, m, pixel);
+    return min(color + local_lights(s, pixel, color), 65504.0);
 }
 
 /// A whole texel of scene color for a surface with the built-in material model: what `shade_surface`

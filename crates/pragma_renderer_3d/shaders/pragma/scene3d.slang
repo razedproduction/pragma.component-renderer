@@ -8,6 +8,10 @@ module pragma_scene3d;
 
 import pragma.view;
 
+/// How many lights of a view have their place in the scene uniform: with them it is smaller than the 16 KiB that
+/// every device takes.
+public static const uint LAMPS_HERE = 256u;
+
 /// `Scene3d` writes it for each view.
 public struct Scene
 {
@@ -44,6 +48,10 @@ public struct Scene
     // rgb: what the air gets from all sides; w: 1 if there is some. The view has a fog then, of nothing if of
     // no more.
     internal float4 air_around;
+    // Three for each of the first `LAMPS_HERE` lights of the view (DECISIONS.md #217): where it is from the camera
+    // and one over the square of its reach; its light in scene units and the numbers of its shadow and, from bit
+    // 16 on, of its pattern; its axis as in `LightData`, but in the world of the camera.
+    public float4 lamps[3 * LAMPS_HERE];
 };
 
 [[vk::binding(0, 1)]] public ConstantBuffer<Scene> scene;

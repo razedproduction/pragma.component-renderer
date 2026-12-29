@@ -61,7 +61,8 @@ float4 impostor_color(Placed i, out float depth)
         // What casts the shadow has been seen from the light: the two are not in the same place to a texel or two.
         s.position += facing * (length(i.ray.along) * impostor_step(i.ray));
 #endif
-        color = min(far_light(s, m, i.clip.xy, m.base_color.a) + local_lights(s, i.clip.xy), 65504.0);
+        color = far_light(s, m, i.clip.xy, m.base_color.a);
+        color = min(color + local_lights(s, i.clip.xy, color), 65504.0);
     }
     return sample_color(fogged(float4(color, m.unlit ? 0.0 : 1.0), position));
 }

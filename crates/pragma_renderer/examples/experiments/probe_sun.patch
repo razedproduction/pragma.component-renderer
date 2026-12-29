@@ -1,0 +1,20 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/shading.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/shading.slang
+@@ -377,7 +377,7 @@
+     m.emissive *= 1.0 - s.layers.coat_share;
+ #endif
+     float3 color = float3(0.0);
+-    if (has_sun())
++    if (false)
+     {
+         LocalLight sun = sun_light(s, pixel);
+         color = direct_light(s, sun.direction, sun.illuminance);
+@@ -393,7 +393,7 @@
+     m.emissive *= 1.0 - s.layers.coat_share;
+ #endif
+     float3 color = float3(0.0);
+-    if (has_sun())
++    if (false)
+     {
+         LocalLight sun = sun_light(s, pixel);
+         color = direct_light(s, sun.direction, sun.illuminance);

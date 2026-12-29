@@ -2210,6 +2210,11 @@ impl Shared {
         self.set.holed.get(slot as usize)?.checked_sub(1)
     }
 
+    /// The revision of the last change of any object.
+    pub(crate) const fn revision(&self) -> u64 {
+        self.set.revision
+    }
+
     /// The revision that changed the object in `slot` last.
     pub(crate) fn changed(&self, slot: u32) -> u64 {
         self.set.changed.get(slot as usize).copied().unwrap_or(0)

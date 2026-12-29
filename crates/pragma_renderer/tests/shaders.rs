@@ -173,6 +173,13 @@ fn no_shader_indexes_an_array_in_its_own_memory_with_what_it_learns_while_runnin
 fn no_shader_takes_derivatives_where_only_some_pixels_come_by() {
     let mut bad = Vec::new();
     for file in all_compiled() {
+        // Of the shaders above with a change, without the names of their functions, and for `frame_budget` alone.
+        if file
+            .components()
+            .any(|part| part.as_os_str() == "experiments")
+        {
+            continue;
+        }
         let mut functions = BTreeMap::new();
         for function in spirv::torn_derivatives(&std::fs::read(&file).unwrap()) {
             *functions.entry(function).or_insert(0) += 1;

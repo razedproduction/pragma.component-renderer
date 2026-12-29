@@ -131,9 +131,13 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- **Lamps and their shadows take less time, and so does ambient occlusion** (decisions #217 to #219). Pictures with them differ by one step of 8 bits at most, but for a pixel here and there.
+  - The first 256 lights of a view are in its uniform block. `SCENE_DATA_VERSION` is 6: build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are.
+  - `DeviceRequirements::minimum` asks for uniform buffers of 16 KiB, which every Vulkan device has.
+  - In shaders `local_lights(surface, pixel, before)`, for those that know the other light of the surface: shadows of lamps that nobody can see next to it are not looked up.
 - **Many and moving things, for those who do not use them yet.** To move:
   - Own implementations of `Scene3dCommands` need the new methods. Matches of `AssetError` need the errors of morph targets and groups.
-  - `SCENE_DATA_VERSION` is 5: the last word of an object's slot, which was free, has the look of an instance. Build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are.
+  - The last word of an object's slot, which was free, has the look of an instance. Build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are.
   - A level that `VisibleInView::level` gives may be one more than the mesh has in `GpuMesh::lods`: it is then a picture. That is only so for meshes with `with_impostor`.
   - `pragma.engine`: a component for `InstanceGroup`, for scattered things and tiles of a level; `with_impostor(24.0)` for what stands far away in tens of thousands and has 64 triangles or more in its last level; weights of morph targets beside the joint palette.
   - `pragma.component-assets`: morph targets of glTF 2.0 become `MeshData::with_morphs`, sparse where they are; `EXT_mesh_gpu_instancing` becomes an `InstanceGroup`.

@@ -106,7 +106,7 @@ more fields.
 | `pragma.color` | core | `srgb_to_linear`, `linear_to_srgb` |
 | `pragma.screen` | core | `screen_position`, `screen_normal` |
 | `pragma.scene3d` | 3d | `Scene`, `scene`, `sky_radiance`, `has_fog`, `fogged`, `fog_amount`, `fog_along`, `background_color` |
-| `pragma.lights` | 3d | `Surface`, `lit_surface`, `direct_light`, `LocalLights`, `lights_at`, `LocalLight`, `local_light`, `local_lights`, `cluster_is_full`, `ViewLight`, `view_light`, `view_light_count` |
+| `pragma.lights` | 3d | `Surface`, `lit_surface`, `direct_light`, `LocalLights`, `lights_at`, `LocalLight`, `local_light`, `local_lights` (also for a surface that sends other light already), `cluster_is_full`, `ViewLight`, `view_light`, `view_light_count` |
 | `pragma.normals` | core | `encode_normal`, `has_normal`, `decode_normal`: what `SceneNormals` holds |
 | `pragma.shading` | 3d | `surface_color`, `shade_surface`, `far_light`, `has_sun`, `sun_light`, `ambient_light`, `ambient_radiance` |
 | `pragma.material` | 3d | `IMaterialShader`, `ShadingPoint`; with it all modules a material type needs |

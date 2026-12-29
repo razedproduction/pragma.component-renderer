@@ -1,0 +1,11 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/material_entries.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/material_entries.slang
+@@ -210,7 +210,7 @@
+         discard;
+     }
+ #endif
+-    float3 color = MATERIAL::shade<LIGHTS>(p);
++    float3 color = i.normal * view.pre_exposure;
+     // The largest number of the target: next to a lamp there is more light.
+     color = LIGHTS ? min(color, 65504.0) : color;
+     // An unlit material is shown as given, so the tone curve is not for it (DECISIONS.md #113).
