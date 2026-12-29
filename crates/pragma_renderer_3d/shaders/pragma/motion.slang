@@ -14,6 +14,7 @@ import pragma.impostors;
 #endif
 import pragma.draw3d;
 import pragma.fullscreen;
+import pragma.numbers;
 import pragma.view;
 #if ALPHA
 import pragma.materials;
@@ -71,7 +72,7 @@ float4 vs_screen(uint vertex : SV_VulkanVertexID) : SV_Position
 [shader("fragment")]
 float4 fs_screen(float4 pixel : SV_Position) : SV_Target0
 {
-    float d = depth.Load(int3(int2(pixel.xy), 0));
+    float d = depth.Load(int3(pixel_at(pixel.xy), 0));
     float2 now = place_now(pixel.xy);
     float4 clip = float4(now.x * 2.0 - 1.0, 1.0 - now.y * 2.0, d, 1.0);
     float4 before = d > 0.0 ? mul(params.surfaces, clip) : mul(params.behind, clip);

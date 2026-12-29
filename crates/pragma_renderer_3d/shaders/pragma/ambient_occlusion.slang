@@ -6,6 +6,7 @@
 // surface from another by it, however flat it is seen.
 import pragma.fullscreen;
 import pragma.normals;
+import pragma.numbers;
 import pragma.screen;
 import pragma.view;
 
@@ -43,7 +44,7 @@ VertexOut vs(uint vertex : SV_VulkanVertexID)
 
 int2 last_pixel()
 {
-    return int2(view.viewport.zw) - 1;
+    return view.size - 1;
 }
 
 float depth_at(int2 pixel)
@@ -73,8 +74,12 @@ float3 view_position(float2 pixel, float depth)
 // The visibility, and the depth in the other 24 bits.
 float4 pack(float visibility, float depth)
 {
-    uint bits = uint(round(saturate(depth) * 16777215.0));
-    return float4(visibility, float3(uint3(bits & 255u, bits >> 8u & 255u, bits >> 16u)) / 255.0);
+    // Floats are exact in all of this: whole numbers of 24 bits, divided by powers of two.
+    float bits = round(saturate(depth) * 16777215.0);
+    float high = floor(bits / 65536.0);
+    float middle = floor((bits - high * 65536.0) / 256.0);
+    float low = bits - high * 65536.0 - middle * 256.0;
+    return float4(visibility, float3(low, middle, high) / 255.0);
 }
 
 // One product for all three bytes: neither integers nor roundings, as this is done for each texel of the filters
@@ -92,7 +97,7 @@ int2 full_pixel(int2 half)
 
 float4 half_texel(int2 half)
 {
-    return occlusion.Load(int3(clamp(half, int2(0), (last_pixel() + 2) / 2 - 1), 0));
+    return occlusion.Load(int3(clamp(half, int2(0), (view.size + 1 >> 1) - 1), 0));
 }
 
 // Four by four directions, each once in every square of four by four pixels.
@@ -120,7 +125,7 @@ float side_horizon(int2 pixel, float2 along, float3 position, float3 to_camera, 
         float part = (float(i) + noise) / float(params.steps);
         // More of them near the point, and none on it.
         float2 offset = along * (part * sqrt(part)) + normalize(along);
-        int2 at = pixel + int2(round(offset));
+        int2 at = pixel + to_whole(round(offset));
         float depth = depth_at(at);
         if (depth > 0.0 && all(at >= int2(0)) && all(at <= last_pixel()))
         {
@@ -138,7 +143,7 @@ float side_horizon(int2 pixel, float2 along, float3 position, float3 to_camera, 
 [shader("fragment")]
 float4 fs_horizons(VertexOut i) : SV_Target0
 {
-    int2 half = int2(i.clip.xy);
+    int2 half = pixel_at(i.clip.xy);
     int2 pixel = full_pixel(half);
     float depth = depth_at(pixel);
     if (depth <= 0.0)
@@ -224,7 +229,7 @@ float slope(float before, float here, float after)
 [shader("fragment")]
 float4 fs_blur(VertexOut i) : SV_Target0
 {
-    int2 half = int2(i.clip.xy);
+    int2 half = pixel_at(i.clip.xy);
     float4 centre = half_texel(half);
     float depth = unpack_depth(centre);
     if (depth <= 0.0)
@@ -254,7 +259,7 @@ float4 fs_blur(VertexOut i) : SV_Target0
 [shader("fragment")]
 float4 fs_spread(VertexOut i) : SV_Target0
 {
-    int2 pixel = int2(i.clip.xy);
+    int2 pixel = pixel_at(i.clip.xy);
     float depth = depth_at(pixel);
     if (depth <= 0.0)
     {

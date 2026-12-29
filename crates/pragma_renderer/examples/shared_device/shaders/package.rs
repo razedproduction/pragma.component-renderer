@@ -21,7 +21,7 @@ ShaderPackage::new(
             &[
                 ("demo::heights", 0x4bc0_b059_de2b_95c5),
                 ("demo::surface", 0x8a40_f424_032f_60a3),
-                ("pragma::view", 0xcc67_0574_0b4f_5a97),
+                ("pragma::view", 0xbfa4_2f6f_06da_32fa),
             ],
             include_bytes!("compiled/demo.surface.spv"),
         ),

@@ -2,6 +2,7 @@
 // how bright it is around each place, and the light that a lens scatters. All of it in raster passes, each into
 // a texture of its own; the output pass puts it together.
 import pragma.fullscreen;
+import pragma.numbers;
 
 // `Params` in `develop.rs`.
 struct Params
@@ -62,7 +63,7 @@ float4 meter(float4 position : SV_Position) : SV_Target0
 {
     float2 step = params.sizes.zw / params.sizes.xy;
     float2 corner = floor(position.xy) * step;
-    int2 last = int2(params.sizes.zw) - 1;
+    int2 last = to_whole(params.sizes.zw) - 1;
     float2 sum = float2(0.0);
     [ForceUnroll]
     for (int y = 0; y < 4; y++)
@@ -70,7 +71,7 @@ float4 meter(float4 position : SV_Position) : SV_Target0
         [ForceUnroll]
         for (int x = 0; x < 4; x++)
         {
-            int2 at = int2(corner + (float2(float(x), float(y)) + 0.5) * 0.25 * step);
+            int2 at = to_whole(floor(corner + (float2(float(x), float(y)) + 0.5) * 0.25 * step));
             float4 texel = scene.Load(int3(clamp(at, int2(0), last), 0));
             float weight = saturate(texel.a);
             float light = clamp(luminance(max(texel.rgb, 0.0)) * params.light.x, 6.103515625e-5, 262144.0);
@@ -87,8 +88,8 @@ float4 meter(float4 position : SV_Position) : SV_Target0
 float4 histogram_rows(float4 position : SV_Position) : SV_Target0
 {
     float4 bins = floor(position.x) * 4.0 + float4(0.0, 1.0, 2.0, 3.0);
-    int width = int(params.sizes.x);
-    int y = int(position.y);
+    int width = to_whole(params.sizes.x);
+    int y = to_whole(floor(position.y));
     float down = position.y / params.sizes.y * 2.0 - 1.0;
     float4 sum = float4(0.0);
     for (int x = 0; x < width; x++)
@@ -106,8 +107,8 @@ float4 histogram_rows(float4 position : SV_Position) : SV_Target0
 [shader("fragment")]
 float4 histogram(float4 position : SV_Position) : SV_Target0
 {
-    int x = int(position.x);
-    int height = int(params.sizes.y);
+    int x = to_whole(floor(position.x));
+    int height = to_whole(params.sizes.y);
     float4 sum = float4(0.0);
     for (int y = 0; y < height; y++)
     {
@@ -120,7 +121,7 @@ float4 histogram(float4 position : SV_Position) : SV_Target0
 float2 measured()
 {
     float4 four = float4(0.0);
-    int texels = int(params.around.w) / 4;
+    int texels = to_whole(params.around.w) / 4;
     for (int i = 0; i < texels; i++)
     {
         four += state.Load(int3(i, 0, 0));
@@ -167,7 +168,7 @@ float2 measured()
 [shader("fragment")]
 float4 expose(float4 position : SV_Position) : SV_Target0
 {
-    int texel = int(position.x);
+    int texel = to_whole(floor(position.x));
     bool has_meter = params.light.w > 0.5;
     float2 found = float2(0.0);
     if (has_meter)
@@ -208,8 +209,8 @@ float4 surrounding(float4 position : SV_Position) : SV_Target0
     float2 cell = float2(floor(position.x) - part * across, floor(position.y)) + 0.5;
     float2 cells = float2(across, 9.0);
     float2 each = params.sizes.xy / cells;
-    int2 from = int2(max(floor((cell - 1.0) * each), 0.0));
-    int2 to = int2(min(ceil((cell + 1.0) * each), params.sizes.xy));
+    int2 from = to_whole(max(floor((cell - 1.0) * each), 0.0));
+    int2 to = to_whole(min(ceil((cell + 1.0) * each), params.sizes.xy));
     float2 sum = float2(0.0);
     for (int y = from.y; y < to.y; y++)
     {
@@ -278,7 +279,7 @@ float4 bloom_down(float4 position : SV_Position) : SV_Target0
 [shader("fragment")]
 float4 bloom_up(float4 position : SV_Position) : SV_Target0
 {
-    float3 here = scene.Load(int3(int2(position.xy), 0)).rgb;
+    float3 here = scene.Load(int3(pixel_at(position.xy), 0)).rgb;
     uint2 own;
     scene.GetDimensions(own.x, own.y);
     uint2 size;

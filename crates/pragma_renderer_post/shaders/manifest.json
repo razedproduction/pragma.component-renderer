@@ -16,25 +16,29 @@
     {
       "name": "pragma::develop",
       "path": "pragma/develop.slang",
-      "sha256": "3dd8220022d666315c7196b0b33717a75b854b7a0f8a9cb0a2ec83887fabfe0b"
+      "sha256": "ed98853528fa60a735a70765f1ae96abb9713effe0155c089cbf3d4c6a8d70ef"
     },
     {
       "name": "pragma::fullscreen",
       "sha256": "eb43dc966ad6960202a221f1d9ed65f08d278b73e14216ae313824d5e0c5aeb9"
     },
     {
+      "name": "pragma::numbers",
+      "sha256": "8f8c00cbfae1524691504f39b0cb4a9796a23d6e108a57441b1c991c00ee5627"
+    },
+    {
       "name": "pragma::temporal",
       "path": "pragma/temporal.slang",
-      "sha256": "1aad48f90251a5c5f1e0e08754b5dee7ba934d8eb24ad728fc24eb503af207f2"
+      "sha256": "d99a33eaae3a3a4b36cc76b1f2571dbb3c43b1be2de03fc11b6bd4817ebcaacf"
     },
     {
       "name": "pragma::upscale",
       "path": "pragma/upscale.slang",
-      "sha256": "4f790e21f3d107424b909b16f35a39dfc69e211993c1a2db537fc447879032c8"
+      "sha256": "0e941b137465cdf1b2ad55496647431cd96a41abf06ceae774664eac1634a315"
     },
     {
       "name": "pragma::view",
-      "sha256": "22ef9148f44e51a77a3281e0e3b4ea7ebdff73828a35efa934f2f9749e24a523"
+      "sha256": "d4770011679de4db2fbfb9737e07ddb8fcaf83fce9b6bfa0e611b089402ad530"
     }
   ],
   "variants": [
@@ -43,7 +47,8 @@
       "defs": {},
       "modules": [
         "pragma::develop",
-        "pragma::fullscreen"
+        "pragma::fullscreen",
+        "pragma::numbers"
       ],
       "entry_points": [
         "vertex vs",
@@ -57,13 +62,14 @@
         "fragment bloom_up"
       ],
       "file": "compiled/pragma.develop.spv",
-      "sha256": "d7922bda1a99f52539bcfaa968a170c2be275a74b60ac30fc68921a3f0a4d0a3"
+      "sha256": "592b2c131b831331a0a17ba50351145e1404479fcc0a6edb347b9d3fbd863975"
     },
     {
       "root": "pragma::temporal",
       "defs": {},
       "modules": [
         "pragma::fullscreen",
+        "pragma::numbers",
         "pragma::temporal",
         "pragma::view"
       ],
@@ -73,13 +79,14 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.temporal.spv",
-      "sha256": "97015d9f4e1a637b7a942683451c0a995153c7afeaa1b16a6bd0e2882407bfaa"
+      "sha256": "2c2778e17b625647dfa13ab69e49d7ff5a832939700a97c42161ada6f5c1eef7"
     },
     {
       "root": "pragma::upscale",
       "defs": {},
       "modules": [
         "pragma::fullscreen",
+        "pragma::numbers",
         "pragma::upscale",
         "pragma::view"
       ],
@@ -89,7 +96,7 @@
         "fragment fs_sharpen"
       ],
       "file": "compiled/pragma.upscale.spv",
-      "sha256": "65a0ec19bd6ff1e93c99b7740f3ecfe356c3d6880d0df18a4e39312abc050a6b"
+      "sha256": "f457d48e6e8138814b126d74852166b042afef7a983f640ac983e06e8d07ca52"
     }
   ]
 }

@@ -6,6 +6,7 @@
 // Every loop here is unrolled: an array with an index that is known while compiling is registers, any other
 // is memory, and on some GPUs slow memory (DECISIONS.md #137, docs/shaders.md).
 import pragma.fullscreen;
+import pragma.numbers;
 import pragma.view;
 
 [[vk::binding(0, 1)]] Texture2D<float4> scene;
@@ -75,9 +76,9 @@ static const float FLAT = 1.0 / 64.0;
 float4 fs(Place place) : SV_Target0
 {
     float2 at = place.pixel - 0.5;
-    int2 corner = int2(floor(at));
+    int2 corner = to_whole(floor(at));
     float2 part = at - floor(at);
-    int2 last = int2(view.viewport.zw) - 1;
+    int2 last = view.size - 1;
 
     float4 c[12];
     [ForceUnroll]
@@ -142,7 +143,7 @@ float4 fs(Place place) : SV_Target0
 float4 fs_sharpen(Place place) : SV_Target0
 {
     static const int2 NEXT[4] = { int2(0, -1), int2(-1, 0), int2(1, 0), int2(0, 1) };
-    int2 pixel = int2(place.position.xy);
+    int2 pixel = pixel_at(place.position.xy);
     uint width, height;
     scene.GetDimensions(width, height);
     int2 last = int2(int(width), int(height)) - 1;

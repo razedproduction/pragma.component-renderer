@@ -40,6 +40,8 @@ public struct View
     /// resolution become one picture (DECISIONS.md #185). `load_material` and `sample_map` do it; for a texture
     /// of your own use `SampleBias`.
     public float texture_bias;
+    /// The width and the height in `viewport`, as whole numbers.
+    public int2 size;
 };
 
 [[vk::binding(0, 0)]] public ConstantBuffer<View> view;

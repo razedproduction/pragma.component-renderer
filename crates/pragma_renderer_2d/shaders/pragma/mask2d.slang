@@ -4,6 +4,7 @@
 // for each texel of a row, and keep where the first thing begins and where it ends. What is behind its end is dark;
 // what is before that is lit, the thing itself too. From these rows comes the part of the mask that a lamp has.
 import pragma.fullscreen;
+import pragma.numbers;
 
 /// `Params` in `scene/masks.rs`.
 struct Params
@@ -203,7 +204,7 @@ float4 fs_soft(Strip i) : SV_Target0
     Light light = i.light;
     float line = (light.kind.x + 0.5) * params[0].inverse.y;
     // The shader also runs beside the quad, for derivatives that nobody asks for.
-    uint level = uint(clamp(floor(i.clip.y) - light.kind.x * float(LEVELS), 0.0, float(LEVELS - 1u)));
+    uint level = uint(to_whole(clamp(floor(i.clip.y) - light.kind.x * float(LEVELS), 0.0, float(LEVELS - 1u))));
     float count = float(1u << level);
     float2 sum = 0.0;
     for (float n = 0.0; n < count; n += 1.0)
@@ -216,8 +217,8 @@ float4 fs_soft(Strip i) : SV_Target0
     {
         return result;
     }
-    int number = int(light.kind.x);
-    float4 own = source.Load(int3(int(i.clip.x), number, 0));
+    int number = to_whole(light.kind.x);
+    float4 own = source.Load(int3(to_whole(floor(i.clip.x)), number, 0));
     if (own.x > 0.5)
     {
         result.zw = own.yz;
@@ -227,8 +228,8 @@ float4 fs_soft(Strip i) : SV_Target0
     float most = 0.25 * params[0].rays;
     for (int n = 0; n < 64 && aside < most; n++)
     {
-        float4 left = source.Load(int3(int(onto(light, i.clip.x - aside)), number, 0));
-        float4 right = source.Load(int3(int(onto(light, i.clip.x + aside)), number, 0));
+        float4 left = source.Load(int3(to_whole(floor(onto(light, i.clip.x - aside))), number, 0));
+        float4 right = source.Load(int3(to_whole(floor(onto(light, i.clip.x + aside))), number, 0));
         // One that is `aside` hides something only where that is less than its part.
         float need = aside / max(light.depth.z, 1e-9) + least;
         float a = left.x > 0.5 && left.y > need ? left.y : NONE;
@@ -292,7 +293,7 @@ float fs_mask(Part i) : SV_Target0
     float texel = i.rest.y;
     ray = onto(light, ray);
     float first = light.kind.x * float(LEVELS);
-    float4 own = source.Load(int3(int(ray), int(first), 0));
+    float4 own = source.Load(int3(to_whole(floor(ray)), to_whole(first), 0));
     float depth = depth_of(light, far);
     // Nothing within a lamp is in its way.
     if (own.z <= depth || far <= light.way.x)

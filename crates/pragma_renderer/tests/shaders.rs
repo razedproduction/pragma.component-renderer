@@ -205,3 +205,43 @@ fn no_shader_takes_derivatives_where_only_some_pixels_come_by() {
         "docs/shaders.md, rules for shaders: {bad:#?}"
     );
 }
+
+/// How many instructions of a module make an integer of a float.
+fn conversions(bytes: &[u8]) -> usize {
+    let words = bytes.as_chunks::<4>().0.iter();
+    let words: Vec<_> = words.map(|word| u32::from_le_bytes(*word)).collect();
+    let (mut at, mut found) = (5, 0);
+    while let Some(&word) = words.get(at) {
+        // OpConvertFToU and OpConvertFToS.
+        found += usize::from(matches!(word & 0xffff, 109 | 110));
+        at += (word >> 16).max(1) as usize;
+    }
+    found
+}
+
+/// Each has a test and a clamp around it in `pragma_rhi`: 2 ms of a frame on a GTX 650 (DECISIONS.md #220).
+#[test]
+fn what_every_pixel_goes_through_converts_no_float_to_an_integer() {
+    let hot = [
+        "pragma::lit",
+        "pragma::depth",
+        "pragma::ambient_occlusion",
+        "pragma::develop",
+        "pragma::temporal",
+        "pragma::upscale",
+        "pragma::output",
+    ];
+    let mut seen = 0;
+    for package in [&core::SHADERS, &d2::SHADERS, &d3::SHADERS, &post::SHADERS] {
+        for (root, defs, code) in package.variants() {
+            // Without the views of what a material has.
+            let views = defs.iter().any(|(name, _)| *name == "VIEWS");
+            let flat = std::ptr::eq(package, &raw const d2::SHADERS);
+            if (hot.contains(&root) || flat) && !views {
+                seen += 1;
+                assert_eq!(conversions(code), 0, "{root} {defs:?}");
+            }
+        }
+    }
+    assert!(seen > hot.len());
+}

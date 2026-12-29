@@ -5,6 +5,7 @@
 module pragma_shadows;
 
 import pragma.draw3d;
+import pragma.numbers;
 import pragma.scene3d;
 
 #ifndef TIER_LOW
@@ -74,7 +75,7 @@ float3 shadow_offset(float4 head, float3 normal, float3 to_light)
 public float sun_shadow_at(float3 position, float3 normal, float3 to_sun, out uint cascade)
 {
     float4 head = shadow_table.rows[0];
-    uint count = uint(head.x);
+    uint count = uint(to_whole(head.x));
     float3 offset = shadow_offset(head, normal, to_sun);
     float light = 0.0;
     float left = 1.0;

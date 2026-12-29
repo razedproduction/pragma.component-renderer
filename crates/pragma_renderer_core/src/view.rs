@@ -776,6 +776,8 @@ pub(crate) fn view_uniform(
         0.0
     };
     cursor.f32s(&[bias]);
+    cursor.u32(w);
+    cursor.u32(h);
     bytes
 }
 
@@ -805,8 +807,8 @@ fn the_view_struct_matches_the_upload() {
         .find_map(|(root, _, spirv)| (root == "pragma::output").then_some(spirv))
         .unwrap();
     let layout = members(output, "View");
-    // The last word, and two to the next multiple of 16.
-    let end = layout.last().map(|m| m.offset + 12);
+    // The last two words.
+    let end = layout.last().map(|m| m.offset + 8);
     assert_eq!(end, Some(VIEW_UNIFORM_SIZE as usize));
     let matrix = |name| core::array::from_fn(|lane| read(&bytes, &layout, name, lane));
     assert_eq!(matrix("projection"), view.projection.to_cols_array());

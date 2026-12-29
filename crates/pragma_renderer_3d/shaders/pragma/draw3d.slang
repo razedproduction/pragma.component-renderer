@@ -8,6 +8,7 @@
 /// It binds group 3 and nothing else: groups 1 and 2 are free for who imports it.
 module pragma_draw3d;
 
+import pragma.numbers;
 import pragma.view;
 
 // ---- Objects: group 3 (DECISIONS.md #73, #74). ----
@@ -124,7 +125,7 @@ public uint pattern(uint2 pixel)
 /// one of the two, so all passes that draw an object have to ask.
 public bool faded_out(uint detail, float2 pixel)
 {
-    uint order = pattern(uint2(pixel));
+    uint order = pattern(uint2(to_whole(floor(pixel))));
     // The new level has the pixels below the step, the old one the rest.
     uint step = detail & 63u;
     bool old = (detail & 64u) != 0u;

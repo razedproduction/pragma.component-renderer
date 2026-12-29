@@ -6,6 +6,7 @@ module pragma_impostors;
 
 import pragma.draw3d;
 import pragma.impostor_grid;
+import pragma.numbers;
 import pragma.view;
 
 // `ImpostorData::bytes` in `impostors.rs`.
@@ -224,7 +225,7 @@ public ImpostorHit impostor_hit(ImpostorRay i, float2 pixel)
     h.level = i.choice.z;
     float border = i.choice.w;
     // Turned, so that it has nothing to do with that of `faded_out`.
-    float order = float(pattern(uint2(pixel).yx ^ uint2(5u, 2u))) + 0.5;
+    float order = float(pattern(uint2(pixel_at(pixel)).yx ^ uint2(5u, 2u))) + 0.5;
     bool fine = (i.pictures.x & 1u << 18u) != 0u;
     h.light = (i.pictures.x & 1u << 19u) != 0u;
     h.unlit = (i.pictures.x & 1u << 20u) != 0u;

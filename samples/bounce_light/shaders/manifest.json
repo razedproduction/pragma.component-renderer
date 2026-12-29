@@ -20,7 +20,7 @@
     },
     {
       "name": "pragma::draw3d",
-      "sha256": "3bd31527f4b6bdb60754fe4e5aa5073ff7877b1e748f93fd7ec533c321f829d8"
+      "sha256": "22b8e129958de7734e4916a787352888e7489f285966cd28e7a0a4d70b432ac9"
     },
     {
       "name": "pragma::fullscreen",
@@ -28,7 +28,11 @@
     },
     {
       "name": "pragma::lights",
-      "sha256": "ea7128efedb4f9e280edb352cbe6c9c27d4faa89b00595940b7599ede86401e2"
+      "sha256": "7714f5e559dd3ca99128364c181e67b430e0959b9da920d0db818bc19cc897e7"
+    },
+    {
+      "name": "pragma::numbers",
+      "sha256": "8f8c00cbfae1524691504f39b0cb4a9796a23d6e108a57441b1c991c00ee5627"
     },
     {
       "name": "pragma::scene3d",
@@ -36,7 +40,7 @@
     },
     {
       "name": "pragma::screen",
-      "sha256": "309d96ae426dd9856aa8e5e18199a501d24aed50692fac4931dcab7a1d235779"
+      "sha256": "92e3f4c4be90ebb8820c284cf123af47c530d0664e90d8e3faa579d62b771ad5"
     },
     {
       "name": "pragma::shading",
@@ -44,7 +48,7 @@
     },
     {
       "name": "pragma::view",
-      "sha256": "22ef9148f44e51a77a3281e0e3b4ea7ebdff73828a35efa934f2f9749e24a523"
+      "sha256": "d4770011679de4db2fbfb9737e07ddb8fcaf83fce9b6bfa0e611b089402ad530"
     }
   ],
   "variants": [
@@ -56,6 +60,7 @@
         "pragma::draw3d",
         "pragma::fullscreen",
         "pragma::lights",
+        "pragma::numbers",
         "pragma::scene3d",
         "pragma::screen",
         "pragma::shading",
@@ -66,7 +71,7 @@
         "fragment fs"
       ],
       "file": "compiled/bounce.gather.spv",
-      "sha256": "a49f471ae3e5beadbc90b355edfb32ee3e39038597eb6d927db426a500137cf0"
+      "sha256": "e09626a69a5dfa83d9fa00988816aa00c0d802d493d4a059051e49eb5b4abcef"
     }
   ]
 }

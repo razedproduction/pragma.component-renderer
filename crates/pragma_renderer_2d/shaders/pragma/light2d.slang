@@ -3,6 +3,7 @@
 module pragma_light2d;
 
 import pragma.flat;
+import pragma.numbers;
 import pragma.view;
 
 #ifndef LIT
@@ -156,7 +157,7 @@ float4 of_map(Texture2D<float4> map, Spot spot)
     float2 ratio = size * spot.texel;
     if (spot.nearest)
     {
-        return map.Load(int3(int2((spot.at + 0.5) * ratio), 0));
+        return map.Load(int3(to_whole(floor((spot.at + 0.5) * ratio)), 0));
     }
     float more = log2(max(ratio.x, ratio.y));
     float level = clamp(spot.level + more, 0.0, max(spot.most + more, 0.0));
@@ -248,16 +249,13 @@ float3 light_at(Lit i, float2 pixel, float3 normal)
 {
 #if FLAT
     uint2 grid = uint2(i.grid.x & 0xFFFFu, i.grid.x >> 16u) + 1u;
-    uint three = uint(i.up.w);
+    uint three = uint(to_whole(i.up.w));
     uint suns = (three >> 1u) & 31u;
     bool any_lamp = (three & 1u) != 0u;
     uint mask = i.grid.y;
     uint4 lists = i.lists;
     float2 tiles = i.tiles.xy;
     float4 how = i.how;
-    float3 light = i.everywhere.rgb;
-    // The pixel of the view that a pixel of a pixel-perfect picture is in.
-    float2 of_view = (pixel - asfloat(i.grid.zw)) * float(three >> 6u);
 #else
     uint head = layer[0].lights;
     uint mask = layer[0].light_layers;
@@ -270,13 +268,16 @@ float3 light_at(Lit i, float2 pixel, float3 normal)
 #if LIT == 1
 #if !FLAT
     uint suns = grid.w;
-    float3 light = layer[0].everywhere.rgb;
-    float2 of_view = layer[0].size.x > 0.0 ? (pixel - layer[0].picture.zw) / layer[0].picture.xy : pixel;
 #endif
     float3 place = float3(how.xy + how.zw * pixel, 0.0);
 #if SHADOWS
     masked = pixel * i.everywhere.w;
     masks_inverse = i.tiles.zw;
+#endif
+#if FLAT
+    float3 light = i.everywhere.rgb;
+#else
+    float3 light = layer[0].everywhere.rgb;
 #endif
     for (uint n = 0u; n < suns; n++)
     {
@@ -293,6 +294,13 @@ float3 light_at(Lit i, float2 pixel, float3 normal)
             light += asfloat(rows[at + 1u]).rgb * much;
         }
     }
+    // The pixel of the view that a pixel of a pixel-perfect picture is in. After the loop: made before it, it is one more
+    // value that the loop has to keep, and tile maps were 3 to 5 % dearer (GTX 650, DECISIONS.md #221).
+#if FLAT
+    float2 of_view = (pixel - asfloat(i.grid.zw)) * float(three >> 6u);
+#else
+    float2 of_view = layer[0].size.x > 0.0 ? (pixel - layer[0].picture.zw) / layer[0].picture.xy : pixel;
+#endif
     uint across = 0u;
 #else
     float3 place = i.place;
@@ -304,14 +312,14 @@ float3 light_at(Lit i, float2 pixel, float3 normal)
     float2 of_view = pixel;
     float depth = -place.z;
     float along = asfloat(rows[head + 2u]).w > 0.5 ? log2(max(depth, 1e-20)) : depth;
-    uint slice = uint(clamp(floor(along * how.x + how.y), 0.0, float(max(grid.z, 1u) - 1u)));
+    uint slice = uint(to_whole(clamp(floor(along * how.x + how.y), 0.0, float(max(grid.z, 1u) - 1u))));
     uint across = grid.y * slice;
 #endif
     if (!any_lamp)
     {
         return light;
     }
-    uint2 tile = min(uint2(max(of_view, 0.0) * tiles), grid.xy - 1u);
+    uint2 tile = min(uint2(to_whole(floor(max(of_view, 0.0) * tiles))), grid.xy - 1u);
     uint cluster = tile.x + grid.x * (tile.y + across);
     uint4 two = rows[lists.x + (cluster >> 1u)];
     uint2 entry = (cluster & 1u) != 0u ? two.zw : two.xy;

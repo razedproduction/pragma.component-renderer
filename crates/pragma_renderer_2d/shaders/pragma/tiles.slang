@@ -2,6 +2,7 @@
 // for each pixel, so there is nothing between two tiles that could show.
 import pragma.flat;
 import pragma.light2d;
+import pragma.numbers;
 
 #ifndef LIT
 #define LIT 0
@@ -84,7 +85,7 @@ float4 texel(VertexOut i)
     // A border of tiles or texels in the middle of a pixel: the same way on every driver.
     float2 at = clamp(i.at + (1.0 / 256.0) / size, 0.0, i.part);
     float2 tile = min(floor(at), i.part - 1.0);
-    uint index = i.start + 32u * uint(tile.y) + uint(tile.x);
+    uint index = i.start + 32u * uint(to_whole(tile.y)) + uint(to_whole(tile.x));
     uint t = (map[index >> 1u] >> (16u * (index & 1u))) & 0xFFFFu;
     uint number = t & 0x1FFFu;
     if (i.first.z > 0.0)
@@ -117,7 +118,7 @@ float4 texel(VertexOut i)
         spot.nearest = true;
         spot.turn = t;
 #endif
-        return image.Load(int3(int2(from + texel), 0));
+        return image.Load(int3(to_whole(from + texel), 0));
     }
     float level = settled_level_of(dx * size, dy * size, i.shared.w);
     float2 from_here = inside(from + within * size, float4(from, from + size), level);

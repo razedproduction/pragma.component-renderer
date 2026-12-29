@@ -1,6 +1,6 @@
 --- a/crates/pragma_renderer_3d/shaders/pragma/ambient_occlusion.slang
 +++ b/crates/pragma_renderer_3d/shaders/pragma/ambient_occlusion.slang
-@@ -106,31 +106,51 @@
+@@ -111,31 +111,51 @@
      return float(((pixel.y - pixel.x) & 3) + 1) * 0.25;
  }
  
@@ -49,7 +49,7 @@
 -        float part = (float(i) + noise) / float(params.steps);
 -        // More of them near the point, and none on it.
 -        float2 offset = along * (part * sqrt(part)) + normalize(along);
--        int2 at = pixel + int2(round(offset));
+-        int2 at = pixel + to_whole(round(offset));
 -        float depth = depth_at(at);
 -        if (depth > 0.0 && all(at >= int2(0)) && all(at <= last_pixel()))
 -        {
@@ -73,7 +73,7 @@
      }
      return horizon;
  }
-@@ -170,32 +190,46 @@
+@@ -175,32 +195,46 @@
      {
          return pack(1.0, depth);
      }
@@ -120,7 +120,7 @@
 +        for (uint i = 0u; i < params.steps; ++i)
 +        {
 +            // More of them near the point, and none on it.
-+            int2 offset = int2(round(along * (reach * part * sqrt(part) + 1.0)));
++            int2 offset = to_whole(round(along * (reach * part * sqrt(part) + 1.0)));
 +            after = raised(after, u, pixel + offset, position, to_camera, -sine, inverse);
 +            before = raised(before, u, pixel - offset, position, to_camera, sine, inverse);
 +            part += every;

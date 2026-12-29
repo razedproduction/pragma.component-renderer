@@ -1,6 +1,6 @@
 --- a/crates/pragma_renderer_3d/shaders/pragma/ambient_occlusion.slang
 +++ b/crates/pragma_renderer_3d/shaders/pragma/ambient_occlusion.slang
-@@ -243,7 +243,7 @@
+@@ -248,7 +248,7 @@
          {
              float4 texel = half_texel(half + int2(x, y));
              float expected = depth + dot(gradient, float2(float(x), float(y)));

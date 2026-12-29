@@ -2,6 +2,7 @@
 // (DECISIONS.md #113). One entry for each curve, and each once more for targets that do not encode sRGB.
 import pragma.color;
 import pragma.fullscreen;
+import pragma.numbers;
 import pragma.view;
 
 #ifndef DEVELOPED
@@ -152,7 +153,7 @@ struct AgX : ICurve
 
 float4 scene_texel(float4 position)
 {
-    int2 pixel = int2(position.xy - view.viewport.xy);
+    int2 pixel = pixel_at(position.xy - view.viewport.xy);
     return scene.Load(int3(pixel, 0));
 }
 

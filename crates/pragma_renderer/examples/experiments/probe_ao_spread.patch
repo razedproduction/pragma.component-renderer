@@ -1,6 +1,6 @@
 --- a/crates/pragma_renderer_3d/shaders/pragma/ambient_occlusion.slang
 +++ b/crates/pragma_renderer_3d/shaders/pragma/ambient_occlusion.slang
-@@ -260,10 +260,8 @@
+@@ -265,10 +265,8 @@
      {
          return float4(1.0);
      }
@@ -13,7 +13,7 @@
      int2 first = pixel / 2;
      // The blur has moved the values by half a texel to the lower right: that of `first` is of its upper
      // left pixel now.
-@@ -292,5 +290,5 @@
+@@ -297,5 +295,5 @@
          }
      }
      float seen = whole > 0.01 ? sum / whole : instead;

@@ -102,6 +102,7 @@ more fields.
 | Module | Crate | Public |
 |---|---|---|
 | `pragma.view` | core | `View`, `view`, `clip_position`, `view_ray`, `display_color`, `display_referred`, `sample_color`, `sample_brightness` |
+| `pragma.numbers` | core | `to_whole`, `pixel_at`: a float that is a whole number as an integer, for what a pixel does often |
 | `pragma.fullscreen` | core | `fullscreen_position` |
 | `pragma.color` | core | `srgb_to_linear`, `linear_to_srgb` |
 | `pragma.screen` | core | `screen_position`, `screen_normal` |

@@ -29,17 +29,21 @@
     {
       "name": "pragma::glyphs",
       "path": "pragma/glyphs.slang",
-      "sha256": "882a251d5ee302a7a56b958045259eb4fe8d4bd991ea5fbaf6a43ddc49284508"
+      "sha256": "5f2b822614d37041fa284642b0942b9f2024ac3d93e38302bc5753e5fed36745"
     },
     {
       "name": "pragma::light2d",
       "path": "pragma/light2d.slang",
-      "sha256": "198dc6704dcd57265ea3bdfd0d821b082006e010f83073b399e1d6682ab958bb"
+      "sha256": "75df0027751552a2d35b58d7c560c9728d27829838064534466480f86e9350e2"
     },
     {
       "name": "pragma::mask2d",
       "path": "pragma/mask2d.slang",
-      "sha256": "398e94f5b1c0dd9cc1b54b9c80c1b52f4727ba66350630817b9ef71be76b5c67"
+      "sha256": "a58bb2262ab24aab5f1172f949c78d7110a6f506991f8a55016069982848db89"
+    },
+    {
+      "name": "pragma::numbers",
+      "sha256": "8f8c00cbfae1524691504f39b0cb4a9796a23d6e108a57441b1c991c00ee5627"
     },
     {
       "name": "pragma::occluder2d",
@@ -49,7 +53,7 @@
     {
       "name": "pragma::pixels",
       "path": "pragma/pixels.slang",
-      "sha256": "ad6a5b06506fad42a760179341b50a68feff8928cc13d49588bd5734d6384926"
+      "sha256": "e6fe78831b864e20425b34e7494e9edc01e22c158258059d846ae14f8c75c315"
     },
     {
       "name": "pragma::shapes",
@@ -59,17 +63,17 @@
     {
       "name": "pragma::slices",
       "path": "pragma/slices.slang",
-      "sha256": "88b778cfb9bc42d44232e0dc37e4858d9a72cf5429bee723143d1330add0b02f"
+      "sha256": "2ac047f7a1309a5b455589d5d6c56adef2ee93c0d8c7ba0de592de6224ccec66"
     },
     {
       "name": "pragma::sprite",
       "path": "pragma/sprite.slang",
-      "sha256": "79dcc465ef7ba7b160b4716a94dd86e3d7e95044542c040331e6357dae14c0f5"
+      "sha256": "64ea6a3f1b50c881f349e99921b1fca168fbe9e35598fbf0f06f59b131fa8b7a"
     },
     {
       "name": "pragma::tiles",
       "path": "pragma/tiles.slang",
-      "sha256": "0ec1f454c317481598ea7817bf42135ddb6c8f861bbabaa6e88386ea801e3c88"
+      "sha256": "234923cd64a141a97bf4a51adb7c041a29bea6e9aee219c367840140594eea3f"
     },
     {
       "name": "pragma::ui",
@@ -78,7 +82,7 @@
     },
     {
       "name": "pragma::view",
-      "sha256": "22ef9148f44e51a77a3281e0e3b4ea7ebdff73828a35efa934f2f9749e24a523"
+      "sha256": "d4770011679de4db2fbfb9737e07ddb8fcaf83fce9b6bfa0e611b089402ad530"
     }
   ],
   "variants": [
@@ -90,6 +94,7 @@
         "pragma::flat",
         "pragma::glyphs",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::view"
       ],
       "entry_points": [
@@ -99,14 +104,15 @@
         "fragment fs_id"
       ],
       "file": "compiled/pragma.glyphs.spv",
-      "sha256": "9a049a167e4e249c0ce1c904fbf8befca445d9f2a64e9f6e7e951560f06eeb93"
+      "sha256": "9167db2b52b60d1543f2336e24dd0b259f556693353378680d253099cea55403"
     },
     {
       "root": "pragma::mask2d",
       "defs": {},
       "modules": [
         "pragma::fullscreen",
-        "pragma::mask2d"
+        "pragma::mask2d",
+        "pragma::numbers"
       ],
       "entry_points": [
         "vertex vs",
@@ -119,7 +125,7 @@
         "fragment fs_mask"
       ],
       "file": "compiled/pragma.mask2d.spv",
-      "sha256": "0da2c30f48da5b0a03cb0605ddf85649c622db80bc15b9b52fd4ba309442fe71"
+      "sha256": "28cb85740716cd08bd427401f69ae2e44eb0d02f26a3268617d441c89a6789be"
     },
     {
       "root": "pragma::occluder2d",
@@ -139,6 +145,7 @@
       "defs": {},
       "modules": [
         "pragma::fullscreen",
+        "pragma::numbers",
         "pragma::pixels"
       ],
       "entry_points": [
@@ -147,7 +154,7 @@
         "fragment fs_id"
       ],
       "file": "compiled/pragma.pixels.spv",
-      "sha256": "76d80c86e4a62b364541fe6d6bbdcb31767a06c1ed700aa61cf428092e1dc777"
+      "sha256": "67101c0cf5240640564f85c7f923166be6cb1ff08d93afb960fe5ab101dcc219"
     },
     {
       "root": "pragma::shapes",
@@ -156,6 +163,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::shapes",
         "pragma::view"
       ],
@@ -166,7 +174,7 @@
         "fragment fs_id"
       ],
       "file": "compiled/pragma.shapes.spv",
-      "sha256": "1bd1780a64e0865f1fbdd45e6a9784518bf1b582fb624ef02e325629804d2fb1"
+      "sha256": "fd7f0c60ef988d1f0c70cf58e5746f68290b5481be39bf80ad67adca9c0581af"
     },
     {
       "root": "pragma::slices",
@@ -175,6 +183,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::slices",
         "pragma::view"
       ],
@@ -185,7 +194,7 @@
         "fragment fs_id"
       ],
       "file": "compiled/pragma.slices.spv",
-      "sha256": "21a63c1fdef7ac5703050f8205ced2c61dabcd2ffb09ca2892d0758c5b481c4e"
+      "sha256": "8d031bff90e3194fb30f650ed46916c1658551404fe6f1d9245590df87ff6325"
     },
     {
       "root": "pragma::sprite",
@@ -194,6 +203,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::sprite",
         "pragma::view"
       ],
@@ -204,7 +214,7 @@
         "fragment fs_id"
       ],
       "file": "compiled/pragma.sprite.spv",
-      "sha256": "10810a79f47c3fba6d0763f43882614f82980883ee1ba447b44e45e1f5542c5e"
+      "sha256": "c386d214be1c5eccaae1f50b196a9cab512fc9f944afb45df7f4985c914dea66"
     },
     {
       "root": "pragma::tiles",
@@ -213,6 +223,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::tiles",
         "pragma::view"
       ],
@@ -223,7 +234,7 @@
         "fragment fs_id"
       ],
       "file": "compiled/pragma.tiles.spv",
-      "sha256": "3a73815c7a3438db5aa3187a43538b7c10d2fa955c25b244f5774e68517d7bb8"
+      "sha256": "db906eea980ca017b8611882b045d5630760f1441a663abab2b3d47ea241afdf"
     },
     {
       "root": "pragma::ui",
@@ -256,6 +267,7 @@
         "pragma::flat",
         "pragma::glyphs",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::view"
       ],
       "entry_points": [
@@ -264,7 +276,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.glyphs-LIT_1.spv",
-      "sha256": "2416251dd869384972910694f00dc3651ab88519254c01503b904f1b838d4c39"
+      "sha256": "7370ece0a2efbabcf6bedee17cc56e3a76f311200fdc62bef224efbe2afa07e6"
     },
     {
       "root": "pragma::glyphs",
@@ -276,6 +288,7 @@
         "pragma::flat",
         "pragma::glyphs",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::view"
       ],
       "entry_points": [
@@ -284,7 +297,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.glyphs-LIT_2.spv",
-      "sha256": "fb46cdb3fa36048e4bdcfa168127570cd24427b98280163a808c956f5c622234"
+      "sha256": "a10a4e9ff18f223147b51f0eef7358d8a933f2891dcca13e1f1bd4be1fc7ac61"
     },
     {
       "root": "pragma::shapes",
@@ -295,6 +308,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::shapes",
         "pragma::view"
       ],
@@ -304,7 +318,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.shapes-LIT_1.spv",
-      "sha256": "7bb4ebde17fa5c6d389e9115910e2235db5da0453d780cceec75c7701f617e1a"
+      "sha256": "cdb9e58a1f9ea3f00580b74419a73030b617d604790fe82dbe1e8f5fec33ee45"
     },
     {
       "root": "pragma::shapes",
@@ -315,6 +329,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::shapes",
         "pragma::view"
       ],
@@ -324,7 +339,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.shapes-LIT_2.spv",
-      "sha256": "b7362c005d134045e0204c6a999ffee12d5eaff91b683bdc912ad5eb201c869b"
+      "sha256": "eabfe1957a827e1cd64ac0afc282924ca8e7202c476255c4c25afbecf95364e0"
     },
     {
       "root": "pragma::slices",
@@ -335,6 +350,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::slices",
         "pragma::view"
       ],
@@ -344,7 +360,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.slices-LIT_1.spv",
-      "sha256": "99c0062d1b102db44fae707ea1790d6cd00e9707e858019776f5bcb5bfa62adb"
+      "sha256": "1633c0d824d0cfb923e1b3415e579b00378ee49d733bb5d9d9089f271846db18"
     },
     {
       "root": "pragma::slices",
@@ -355,6 +371,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::slices",
         "pragma::view"
       ],
@@ -364,7 +381,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.slices-LIT_2.spv",
-      "sha256": "77d6ed24911e7d2ceb99065dcf2aa2cfd92a2f7969675c89924d361b4b59ec31"
+      "sha256": "277e42a3c4fa38c942c1f5a4926aaee634caa4982a2e8faa09e5089d8ba01382"
     },
     {
       "root": "pragma::sprite",
@@ -375,6 +392,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::sprite",
         "pragma::view"
       ],
@@ -384,7 +402,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.sprite-LIT_1.spv",
-      "sha256": "5ae7278d855f0af3d804660b95b52870ae357dbcd61cfd1ae58a50decb6254df"
+      "sha256": "ab2828879716551e5500e1933082f7c26ae056332c347e18e6d09a54960bfc86"
     },
     {
       "root": "pragma::sprite",
@@ -395,6 +413,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::sprite",
         "pragma::view"
       ],
@@ -404,7 +423,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.sprite-LIT_2.spv",
-      "sha256": "d2ba36d0bdf200a86ad199cc78ce481b1a036ad4f4146a3d17f2beb5343885bb"
+      "sha256": "ec7dca144f09b395f9c798ad5df5739b65af15b656bfba035f4eb326bfc66512"
     },
     {
       "root": "pragma::tiles",
@@ -416,6 +435,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::tiles",
         "pragma::view"
       ],
@@ -425,7 +445,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.tiles-FLAT_1-LIT_1.spv",
-      "sha256": "21a9d21361ed6684b03923509d23710d766c3f20674910f6366842785b6eab09"
+      "sha256": "0857c89756e32e5a0b049e8c99d1de40ce923b65808ba751de32671b6aef57da"
     },
     {
       "root": "pragma::tiles",
@@ -436,6 +456,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::tiles",
         "pragma::view"
       ],
@@ -445,7 +466,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.tiles-LIT_2.spv",
-      "sha256": "22bafaa4f0f8b77e631071aa41e974166a236230b54d79ef9796ee9fab6de360"
+      "sha256": "0d4623cfc03c3300444d10a7e140ee0e8e570622c2a40054d470b88e863662e9"
     },
     {
       "root": "pragma::glyphs",
@@ -458,6 +479,7 @@
         "pragma::flat",
         "pragma::glyphs",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::view"
       ],
       "entry_points": [
@@ -466,7 +488,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.glyphs-LIT_1-SHADOWS_1.spv",
-      "sha256": "f3feb6a1f67cafe4546554840894e97bb783075ac867a81ce6e582568ce068e1"
+      "sha256": "566f4a6c168ddc1c579f70c46d2372b8d3e1a2648fed66a6195b97a566218815"
     },
     {
       "root": "pragma::shapes",
@@ -478,6 +500,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::shapes",
         "pragma::view"
       ],
@@ -487,7 +510,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.shapes-LIT_1-SHADOWS_1.spv",
-      "sha256": "c993a64b42762108a0a1f618c3ffabc7f38c3f726fd7ef9d80e3fb5edf6ef51c"
+      "sha256": "f681fb171b370f0727eda0d6b27cccca707b273522f2a6d031c6cb129c459b74"
     },
     {
       "root": "pragma::slices",
@@ -499,6 +522,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::slices",
         "pragma::view"
       ],
@@ -508,7 +532,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.slices-LIT_1-SHADOWS_1.spv",
-      "sha256": "36b0904b4b948bf8b87b009b29f2d8dc6267bee6c95a3116e8b3996ea50003b1"
+      "sha256": "1f60f8bb03b68c6f1f4158d117ee6df89a5f36873d5efa251aa6955e10dd24fa"
     },
     {
       "root": "pragma::sprite",
@@ -520,6 +544,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::sprite",
         "pragma::view"
       ],
@@ -529,7 +554,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.sprite-LIT_1-SHADOWS_1.spv",
-      "sha256": "e810ae84784edbf80abff0bc35e55ef92fa4b54b809fca6d1e2830e3313cbfee"
+      "sha256": "ce382d8068cc99c55fc0e117847c63947af0bff39143aaf9d6b3c330aab8b165"
     },
     {
       "root": "pragma::tiles",
@@ -541,6 +566,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::tiles",
         "pragma::view"
       ],
@@ -550,7 +576,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.tiles-LIT_1-SHADOWS_1.spv",
-      "sha256": "c33b1a75de794ae13f607fb28285132dfc02cfdf45825c2ae7ad24a58038e675"
+      "sha256": "55265713af03d1f2de4aa8d83292d44f7c0ccb990e72f7ccc47302f09db438be"
     }
   ]
 }

@@ -7,6 +7,7 @@
 //
 // No loop here reads an array by an index that is not known while compiling (DECISIONS.md #137).
 import pragma.fullscreen;
+import pragma.numbers;
 import pragma.view;
 
 // `TemporalParams` in `smooth.rs` is the Rust side.
@@ -86,7 +87,7 @@ float4 expand(float4 color, float factor)
 
 int3 texel(int2 at)
 {
-    return int3(clamp(at, int2(0), int2(view.viewport.zw) - 1), 0);
+    return int3(clamp(at, int2(0), view.size - 1), 0);
 }
 
 struct Around
@@ -103,7 +104,7 @@ struct Around
 /// narrower than those pixels the filter is.
 Around look(float2 at, float factor, float narrow)
 {
-    int2 middle = int2(floor(at));
+    int2 middle = to_whole(floor(at));
     Around o;
     float4 sum = float4(0.0);
     float weights = 0.0;
@@ -179,7 +180,7 @@ Pictures fs(Place place)
 {
     float2 uv = place.position.xy * params.size.zw;
     float2 at = uv * view.viewport.zw + params.jitter;
-    int2 middle = int2(floor(at));
+    int2 middle = to_whole(floor(at));
 
     // The motion of what is nearest around the pixel, so that the edge of something goes with it.
     static const int2 NEXT[4] = { int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1) };

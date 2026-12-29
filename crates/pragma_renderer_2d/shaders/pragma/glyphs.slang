@@ -2,6 +2,7 @@
 // or of colors.
 import pragma.flat;
 import pragma.light2d;
+import pragma.numbers;
 
 #ifndef LIT
 #define LIT 0
@@ -123,7 +124,7 @@ float4 glyph(VertexOut i)
     if ((flags & FLAG_NEAREST) != 0u)
     {
         float2 at = clamp(floor(i.texel + 1.0 / 256.0), i.rect.xy, i.rect.zw - 1.0);
-        t = image.Load(int3(int2(at), 0));
+        t = image.Load(int3(to_whole(at), 0));
     }
     else
     {

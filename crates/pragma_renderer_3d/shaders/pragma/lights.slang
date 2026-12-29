@@ -7,6 +7,7 @@
 module pragma_lights;
 
 import pragma.draw3d;
+import pragma.numbers;
 import pragma.scene3d;
 import pragma.view;
 
@@ -314,9 +315,9 @@ public LocalLights lights_at(float3 position, float2 pixel)
         float along = scene.light_forward.w > 0.5 ? log2(max(depth, 1e-20)) : depth;
         float slice = clamp(floor(along * scene.light_tiles.z + scene.light_tiles.w), 0.0,
             float(grid.z - 1u));
-        uint2 tile = min(uint2(pixel * scene.light_tiles.xy), grid.xy - 1u);
+        uint2 tile = min(uint2(to_whole(floor(pixel * scene.light_tiles.xy))), grid.xy - 1u);
         uint2 entry = frame_words(
-            scene.light_lists.x + tile.x + grid.x * (tile.y + grid.y * uint(slice)));
+            scene.light_lists.x + tile.x + grid.x * (tile.y + grid.y * uint(to_whole(slice))));
         lights.first = entry.x;
         // The other bytes are for the counts of other things in clusters.
         lights.count = entry.y & 255u;

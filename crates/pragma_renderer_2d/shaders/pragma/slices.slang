@@ -2,6 +2,7 @@
 // each pixel.
 import pragma.flat;
 import pragma.light2d;
+import pragma.numbers;
 
 #ifndef LIT
 #define LIT 0
@@ -126,7 +127,7 @@ float4 texel(VertexOut i)
         spot.nearest = true;
         spot.turn = turn_of(i.flags_object_repeat.x);
 #endif
-        return image.Load(int3(int2(at), 0));
+        return image.Load(int3(to_whole(floor(at)), 0));
     }
     float2 step = float2(x.step, y.step);
     float level = settled_level_of(ddx(i.at) * step, ddy(i.at) * step, i.shared.w);

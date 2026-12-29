@@ -1,6 +1,7 @@
 // Sprites (DECISIONS.md #144 to #151): instanced quads in the plane of their spatial frame.
 import pragma.flat;
 import pragma.light2d;
+import pragma.numbers;
 
 #ifndef LIT
 #define LIT 0
@@ -68,7 +69,7 @@ float4 texel(VertexOut i)
         spot.nearest = true;
         spot.turn = turn_of(i.flags_object.x);
 #endif
-        return image.Load(int3(int2(at), 0));
+        return image.Load(int3(to_whole(at), 0));
     }
     float level = level_of(ddx(i.texel), ddy(i.texel), i.shared.w);
     float2 at = inside(i.texel, i.rect, level);

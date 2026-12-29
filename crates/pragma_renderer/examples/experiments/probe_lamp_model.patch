@@ -1,6 +1,6 @@
 --- a/crates/pragma_renderer_3d/shaders/pragma/lights.slang
 +++ b/crates/pragma_renderer_3d/shaders/pragma/lights.slang
-@@ -498,7 +498,7 @@
+@@ -499,7 +499,7 @@
  #if SHADOWS
          // `direct_light` has nothing for a surface that is turned away.
          LocalLight light = lamp_for(lights, i, s.normal, 0.0);
@@ -9,7 +9,7 @@
          if (lights.shadow != 0u)
          {
              // Of what is sure so far, which only grows.
-@@ -514,7 +514,7 @@
+@@ -515,7 +515,7 @@
          color += more;
  #else
          LocalLight light = local_light(lights, i);

@@ -1,6 +1,7 @@
 // The scene at its internal resolution brought to the size of the view (DECISIONS.md #131): depth and object
 // ids, and color where no feature does it better. Group 0 is the view as the scene had it.
 import pragma.fullscreen;
+import pragma.numbers;
 import pragma.view;
 
 [[vk::binding(0, 1)]] Texture2D<float4> color;
@@ -26,7 +27,7 @@ Place vs(uint vertex : SV_VulkanVertexID)
 
 int3 texel(int2 pixel)
 {
-    return int3(clamp(pixel, int2(0), int2(view.viewport.zw) - 1), 0);
+    return int3(clamp(pixel, int2(0), view.size - 1), 0);
 }
 
 /// Bilinear, by light as the tone curve will show it: a lamp has no halo of its own size.
@@ -34,7 +35,7 @@ int3 texel(int2 pixel)
 float4 fs_color(Place place) : SV_Target0
 {
     float2 at = place.pixel - 0.5;
-    int2 corner = int2(floor(at));
+    int2 corner = to_whole(floor(at));
     float2 part = at - floor(at);
     float4 sum = float4(0.0);
     float weights = 0.0;
@@ -54,11 +55,11 @@ float4 fs_color(Place place) : SV_Target0
 [shader("fragment")]
 float fs_depth(Place place) : SV_Depth
 {
-    return depth.Load(texel(int2(place.pixel)));
+    return depth.Load(texel(to_whole(floor(place.pixel))));
 }
 
 [shader("fragment")]
 uint fs_ids(Place place) : SV_Target0
 {
-    return ids.Load(texel(int2(place.pixel)));
+    return ids.Load(texel(to_whole(floor(place.pixel))));
 }

@@ -11,8 +11,9 @@ ShaderPackage::new(
             &[
                 ("game::hologram", 0xd990_9c2d_eca3_a37e),
                 ("game::rim", 0x6890_3371_0531_cfe3),
-                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
-                ("pragma::view", 0xcc67_0574_0b4f_5a97),
+                ("pragma::draw3d", 0x44db_857e_ee3e_53c9),
+                ("pragma::numbers", 0xfe95_4013_1a51_1c58),
+                ("pragma::view", 0xbfa4_2f6f_06da_32fa),
             ],
             include_bytes!("compiled/game.hologram.spv"),
         ),
@@ -22,8 +23,9 @@ ShaderPackage::new(
             &[
                 ("game::hologram", 0xd990_9c2d_eca3_a37e),
                 ("game::rim", 0x6890_3371_0531_cfe3),
-                ("pragma::draw3d", 0x5975_0d02_e786_efc6),
-                ("pragma::view", 0xcc67_0574_0b4f_5a97),
+                ("pragma::draw3d", 0x44db_857e_ee3e_53c9),
+                ("pragma::numbers", 0xfe95_4013_1a51_1c58),
+                ("pragma::view", 0xbfa4_2f6f_06da_32fa),
             ],
             include_bytes!("compiled/game.hologram-SCANLINES_1.spv"),
         ),
