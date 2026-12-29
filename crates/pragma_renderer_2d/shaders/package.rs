@@ -21,7 +21,7 @@ ShaderPackage::new(
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
                 ("pragma::glyphs", 0x42d0_368c_63a0_91d6),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
             include_bytes!("compiled/pragma.glyphs.spv"),
@@ -58,7 +58,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::shapes", 0x9a44_8c94_307b_3327),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
@@ -70,7 +70,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::slices", 0x205b_aa42_4982_c635),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
@@ -82,7 +82,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::sprite", 0x80e1_77d8_ded3_ea7c),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
@@ -94,7 +94,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::tiles", 0x9c63_9ce1_8515_9cc5),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
@@ -116,7 +116,7 @@ ShaderPackage::new(
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
                 ("pragma::glyphs", 0x42d0_368c_63a0_91d6),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
             include_bytes!("compiled/pragma.glyphs-LIT_1.spv"),
@@ -128,7 +128,7 @@ ShaderPackage::new(
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
                 ("pragma::glyphs", 0x42d0_368c_63a0_91d6),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
             include_bytes!("compiled/pragma.glyphs-LIT_2.spv"),
@@ -139,7 +139,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::shapes", 0x9a44_8c94_307b_3327),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
@@ -151,7 +151,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::shapes", 0x9a44_8c94_307b_3327),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
@@ -163,7 +163,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::slices", 0x205b_aa42_4982_c635),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
@@ -175,7 +175,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::slices", 0x205b_aa42_4982_c635),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
@@ -187,7 +187,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::sprite", 0x80e1_77d8_ded3_ea7c),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
@@ -199,7 +199,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::sprite", 0x80e1_77d8_ded3_ea7c),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
@@ -207,15 +207,15 @@ ShaderPackage::new(
         ),
         ShaderPackage::variant(
             "pragma::tiles",
-            &[("LIT", ShaderPackage::int(1))],
+            &[("FLAT", ShaderPackage::int(1)), ("LIT", ShaderPackage::int(1))],
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::tiles", 0x9c63_9ce1_8515_9cc5),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
-            include_bytes!("compiled/pragma.tiles-LIT_1.spv"),
+            include_bytes!("compiled/pragma.tiles-FLAT_1-LIT_1.spv"),
         ),
         ShaderPackage::variant(
             "pragma::tiles",
@@ -223,7 +223,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::tiles", 0x9c63_9ce1_8515_9cc5),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
@@ -236,7 +236,7 @@ ShaderPackage::new(
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
                 ("pragma::glyphs", 0x42d0_368c_63a0_91d6),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
             include_bytes!("compiled/pragma.glyphs-LIT_1-SHADOWS_1.spv"),
@@ -247,7 +247,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::shapes", 0x9a44_8c94_307b_3327),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
@@ -259,7 +259,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::slices", 0x205b_aa42_4982_c635),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
@@ -271,7 +271,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::sprite", 0x80e1_77d8_ded3_ea7c),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],
@@ -283,7 +283,7 @@ ShaderPackage::new(
             &[
                 ("pragma::color", 0x0145_2a49_eb54_a3c2),
                 ("pragma::flat", 0xffe5_d7a8_da16_3c82),
-                ("pragma::light2d", 0x9616_33a4_ef5b_5be6),
+                ("pragma::light2d", 0x5774_94fb_91fb_ef05),
                 ("pragma::tiles", 0x9c63_9ce1_8515_9cc5),
                 ("pragma::view", 0xcc67_0574_0b4f_5a97),
             ],

@@ -66,7 +66,7 @@ impl RenderFeature for Fails {
 
     fn build(&self, _: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
         if self.0.load(Ordering::Relaxed) {
-            return Err(RenderError::out_of_memory(1));
+            return Err(RenderError::invalid("frame", "the test fails it"));
         }
         Ok(())
     }

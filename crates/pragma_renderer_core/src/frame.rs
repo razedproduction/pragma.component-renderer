@@ -118,6 +118,8 @@ pub enum SkipReason {
     Minimized,
     /// An optional feature failed while recording; it is quarantined from the next frame.
     FeatureFailed,
+    /// The device had too little memory for the frame; see [`FrameReport::makes_room`].
+    MakesRoom,
     /// The window no longer exists. The surface is left alone until
     /// [`Renderer::replace_surface`](crate::Renderer::replace_surface) gives it one of a living
     /// window, or [`Renderer::remove_surface`](crate::Renderer::remove_surface).
@@ -338,6 +340,12 @@ pub struct FrameReport {
     pub picks: Vec<crate::PickResult>,
     /// What became of the last [`Renderer::apply_settings`](crate::Renderer::apply_settings).
     pub settings: SettingsState,
+    /// The device had too little memory for the first time since other settings came or a surface changed its size.
+    /// Perhaps what was there before had it: the next frame waits for the GPU, gives back all that can be made again and
+    /// tries once more. Only what is refused then [counts](Self::is_out_of_memory).
+    pub makes_room: bool,
+    /// A feature is quarantined because the device had too little memory for it, in this frame or an earlier one.
+    pub(crate) lacks_feature: bool,
 }
 
 /// Whether a frame has the settings that the program wants (DECISIONS.md #34, #207).
@@ -355,15 +363,26 @@ pub enum SettingsState {
 
 impl FrameReport {
     /// Whether something is not drawn because the device or the program has no memory for it: then a lower
-    /// [`QualityLevel`](crate::QualityLevel) helps. What only takes longer without its cache does not count.
+    /// [`QualityLevel`](crate::QualityLevel) helps. What only takes longer without its cache does not count, nor does a
+    /// frame that [makes room](Self::makes_room).
     #[must_use]
     pub fn is_out_of_memory(&self) -> bool {
-        self.warnings.iter().any(|warning| match warning {
-            RenderWarning::ContentSkipped { kind, .. } if kind.ends_with("cache") => false,
-            RenderWarning::ContentSkipped { error, .. }
-            | RenderWarning::FeatureQuarantined { error, .. } => error.is_out_of_memory(),
+        let skipped = |warning: &RenderWarning| match warning {
+            RenderWarning::ContentSkipped { kind, error, .. } => {
+                !kind.ends_with("cache") && error.is_out_of_memory()
+            }
             _ => false,
-        })
+        };
+        !self.makes_room && (self.lacks_feature || self.warnings.iter().any(skipped))
+    }
+
+    /// Whether the device had too little memory for anything, a cache too.
+    pub(crate) fn was_refused(&self) -> bool {
+        let skipped = |warning: &RenderWarning| match warning {
+            RenderWarning::ContentSkipped { error, .. } => error.is_out_of_memory(),
+            _ => false,
+        };
+        self.lacks_feature || self.warnings.iter().any(skipped)
     }
 
     pub(crate) fn new(frame: u64) -> Self {
@@ -380,6 +399,8 @@ impl FrameReport {
             capture_hash: 0,
             picks: Vec::new(),
             settings: SettingsState::Current,
+            makes_room: false,
+            lacks_feature: false,
         }
     }
 
@@ -396,6 +417,8 @@ impl FrameReport {
         self.reload.clear();
         self.picks.clear();
         self.settings = SettingsState::Current;
+        self.makes_room = false;
+        self.lacks_feature = false;
     }
 
     pub(crate) fn warn(&mut self, warning: RenderWarning) {

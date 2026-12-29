@@ -81,7 +81,7 @@ impl RenderFeature for Fails {
 
     fn build(&self, _: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
         if self.0.load(Ordering::Relaxed) {
-            return Err(RenderError::out_of_memory(1));
+            return Err(RenderError::invalid("frame", "the test fails it"));
         }
         Ok(())
     }
@@ -840,19 +840,26 @@ fn no_room_for_the_cache_takes_no_shadow_away() {
         let report = stage.renderer.render(&stage.pool, &stage.input).unwrap();
         stage.input = stage.input.next(1.0 / 60.0);
         assert!(report.quarantined.is_empty(), "{:?}", report.quarantined);
-        (report.counters.shadows, report.warnings.len())
+        let makes_room = report.makes_room;
+        (report.counters.shadows, report.warnings.len(), makes_room)
     };
     // An atlas of 4096 has 64 MiB.
     let mut plain = Fair::new(&adapter(1 << 30), 1, sized(4096), false);
     let mut poor = Fair::new(&adapter(110 << 20), 1, sized(4096), true);
     let mut refused = 0;
+    let mut anew = false;
     for t in 0..8 {
         plain.step(t);
         poor.step(t);
-        let ((a, _), (b, warnings)) = (render(&mut plain), render(&mut poor));
+        let ((a, ..), (b, warnings, makes_room)) = (render(&mut plain), render(&mut poor));
         assert!(a.drawn > 0 && b.lights == 2, "step {t}: {b:?}");
         assert_eq!((b.cached, b.cache_draws), (0, 0), "step {t}");
-        assert_eq!((a.drawn, a.instances), (b.drawn, b.instances), "step {t}");
+        // The first refusal gives back the atlas too, and the frame after it draws it anew.
+        if !anew {
+            assert_eq!((a.drawn, a.instances), (b.drawn, b.instances), "step {t}");
+        }
+        assert!(!makes_room || t < 3, "step {t}");
+        anew = makes_room;
         refused += usize::from(warnings != 0);
     }
     assert!(refused > 4, "warned in {refused} frames");
@@ -860,7 +867,7 @@ fn no_room_for_the_cache_takes_no_shadow_away() {
     let mut from_cache = 0;
     for t in 8..14 {
         poor.step(t);
-        let (counts, warnings) = render(&mut poor);
+        let (counts, warnings, _) = render(&mut poor);
         assert_eq!(warnings, 0, "step {t}");
         from_cache += counts.cached;
     }
@@ -880,9 +887,10 @@ fn no_room_for_the_cache_takes_no_shadow_away() {
     for t in 14..20 {
         plain.step(t);
         poor.step(t);
-        let ((a, _), (b, warnings)) = (render(&mut plain), render(&mut poor));
+        let ((a, ..), (b, warnings, makes_room)) = (render(&mut plain), render(&mut poor));
         assert_eq!((b.cached, b.cache_draws), (0, 0));
-        assert!(t == 14 || a.instances == b.instances, "{a:?} {b:?}");
+        assert!(t == 14 || anew || a.instances == b.instances, "{a:?} {b:?}");
+        anew = makes_room;
         assert!(t < 17 || warnings != 0);
     }
 }

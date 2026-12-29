@@ -3,7 +3,9 @@
 use pragma_math::{DQuat, DVec2, DVec3, Quat, Vec3};
 use pragma_renderer_core::clusters::SceneLights;
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{Grain, ThreadPool};
-use pragma_renderer_core::pragma_rhi::{BindGroup, Buffer, Limits, RenderPass, RenderPipeline};
+use pragma_renderer_core::pragma_rhi::{
+    BindGroup, Buffer, Device, Limits, RenderPass, RenderPipeline,
+};
 use pragma_renderer_core::{
     ByteWriter, ColorLoad, Criticality, DrawState, ExtractContext, GraphBinding, GraphTexture,
     IdTable, InitContext, LinearRgba, OBJECT_ID_FORMAT, ObjectId, Output, PassContext,
@@ -945,6 +947,11 @@ impl RenderFeature for Scene2d {
     fn validate_settings(&self, settings: &RenderSettings) -> Result<(), RenderError> {
         Light2dSettings::of(settings).validate()?;
         Shadow2dSettings::of(settings).validate()
+    }
+
+    fn make_room(&mut self, device: &mut Device) {
+        self.shades.begin(device, 0, false);
+        self.masks.begin(device, 0);
     }
 
     fn quality(&self, level: QualityLevel, _: &Limits, settings: &mut RenderSettings) {

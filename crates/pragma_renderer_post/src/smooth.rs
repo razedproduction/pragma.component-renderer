@@ -362,6 +362,15 @@ impl RenderFeature for Smooth {
         mode == AntiAliasing::Temporal && !self.narrow
     }
 
+    fn make_room(&mut self, device: &mut Device) {
+        while let Some(old) = self.memories.pop() {
+            self.forget(old);
+        }
+        let (views, textures) = &mut self.gone;
+        views.retain(|view| device.destroy_texture_view(*view).is_err());
+        textures.retain(|texture| device.destroy_texture(*texture).is_err());
+    }
+
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
         *self = Self::default();
         self.narrow = cx.device().limits().max_color_attachments < TARGETS;

@@ -12,7 +12,7 @@ use pragma_renderer::core::{
     BindingBudget, DeviceRequirements, FrameInput, FrameReport, ProfileSink, RenderFeature,
     RenderSettings, RenderWarning, Renderer, RendererDescriptor, ReplayEvent,
 };
-use pragma_renderer::d3::{QualityMode, QualityStates};
+use pragma_renderer::d3::{PbrTier, QualityMode, QualityStates};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::ThreadPool;
 use pragma_renderer::pragma_rhi::{
     Adapter, DeviceFeatures, DeviceType, PassTime, PassTimes, PassTimingDescriptor,
@@ -271,12 +271,23 @@ impl Budget {
         input: &FrameInput,
     ) -> Result<(), Box<dyn Error>> {
         let start = Instant::now();
+        let mut lower = 0;
         loop {
             let states = renderer.frame_data::<QualityStates>();
-            if states.is_some_and(|states| {
-                states.modes().iter().all(|state| state.waiting == 0)
-                    && states.cameras().all(|(_, drawn)| drawn.mode == self.mode)
-            }) {
+            let drawn = |mode| {
+                states.is_some_and(|states| {
+                    states.modes().iter().all(|state| state.waiting == 0)
+                        && states.cameras().all(|(_, drawn)| drawn.mode == mode)
+                })
+            };
+            if drawn(self.mode) {
+                return Ok(());
+            }
+            // Without surroundings and probes `High` is `Medium`, whatever the frames wait for.
+            let medium = QualityMode::new(PbrTier::Medium, self.mode.anti_aliasing);
+            lower = if drawn(medium) { lower + 1 } else { 0 };
+            if self.mode.tier == PbrTier::High && lower > 60 {
+                println!("nothing for the tier high here (see --around): drawn as medium");
                 return Ok(());
             }
             if start.elapsed().as_secs() > 60 {

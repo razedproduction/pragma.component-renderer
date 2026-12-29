@@ -441,11 +441,6 @@ pub(crate) struct Shadows {
     /// atlas.
     no_cache: Option<RenderError>,
     keys: [Option<PipelineKey>; PIPELINES],
-    /// The device refused, perhaps because it still had what was replaced, here or by other features: so many frames after
-    /// that is gone it is asked once more. 0: its answer stands.
-    crowded: u32,
-    /// An atlas of this size was refused: the next time is the last one.
-    asked: Option<u32>,
     /// What was replaced, until the graph forgets it.
     old: Vec<(Texture, TextureView)>,
     squares: Squares,
@@ -478,13 +473,22 @@ impl Shadows {
         self.on_device = None;
         self.refused = None;
         self.no_cache = None;
-        self.crowded = 0;
-        self.asked = None;
         self.keys = [None; PIPELINES];
         self.old.clear();
         self.pending = None;
         self.active = false;
         self.forget_tiles();
+    }
+
+    /// The device has too little memory: the maps go, and are asked for again.
+    pub(crate) fn make_room(&mut self, device: &mut Device) {
+        if let Some(gone) = self.on_device.take() {
+            self.give_back(&gone);
+            self.forget_tiles();
+        }
+        self.old
+            .retain(|(texture, view)| !destroyed(device, *texture, *view));
+        (self.refused, self.no_cache) = (None, None);
     }
 
     /// Whether what the last frame was to draw is there now.
@@ -532,12 +536,6 @@ impl Shadows {
         self.old
             .retain(|(texture, view)| !destroyed(cx.device(), *texture, *view));
         self.check_last(cx.submitted_frames());
-        if self.crowded != 0 && self.old.is_empty() {
-            self.crowded = self.crowded.saturating_sub(1);
-            if self.crowded == 0 {
-                (self.refused, self.no_cache) = (None, None);
-            }
-        }
         let settings = ShadowSettings::of(cx.settings());
         let layout = layouts.scene_with_shadows;
         let before = std::mem::replace(&mut self.settings, settings);
@@ -575,23 +573,17 @@ impl Shadows {
                 match OnDevice::new(cx.device(), settings.atlas_size, layout) {
                     Ok(made) => {
                         self.on_device = Some(made);
-                        (self.refused, self.asked) = (None, None);
+                        self.refused = None;
                     }
                     Err(error) if error.is_device_lost() => return Err(error),
                     Err(error) => {
                         self.refused = Some((settings.atlas_size, error));
-                        let first =
-                            self.asked.replace(settings.atlas_size) != Some(settings.atlas_size);
-                        self.crowded = if first { ASK_AGAIN } else { 0 };
                     }
                 }
             }
         }
         if let Some((_, error)) = &self.refused {
-            // Until the last answer there is nothing to say: a few frames are without shadows.
-            if self.crowded == 0 {
-                cx.skipped("shadow", 1, error.clone());
-            }
+            cx.skipped("shadow", 1, error.clone());
             self.drop_all(cx, lights);
             return Ok(());
         }
@@ -1289,7 +1281,6 @@ impl Shadows {
                     for tile in self.units.iter_mut().flatten().flat_map(Unit::tiles_mut) {
                         tile.cached = None;
                     }
-                    self.crowded = if self.old.is_empty() { 0 } else { ASK_AGAIN };
                     out.cache.clear();
                     for tile in &mut out.tiles {
                         tile.from_cache = false;
@@ -1936,9 +1927,6 @@ fn draw_tiles(
     }
     Ok(())
 }
-
-/// The frames until the device has the memory of a destroyed texture back: more than there are in flight.
-const ASK_AGAIN: u32 = 4;
 
 const MAP_USAGE: TextureUsages =
     TextureUsages::RENDER_ATTACHMENT.union(TextureUsages::TEXTURE_BINDING);

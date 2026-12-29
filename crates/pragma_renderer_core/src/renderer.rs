@@ -460,6 +460,12 @@ pub struct Renderer {
     budget_warning: bool,
     /// A view of the last frame wants an exposure that nothing measured.
     unmeasured: bool,
+    /// The device had too little memory for something of the last frame.
+    short: bool,
+    /// Before the next frame all goes that can be made again.
+    make_room: bool,
+    /// That was done for these settings and surfaces: a refusal is one now.
+    tried: bool,
     /// Limits below WebGPU's, until the first frame reports them.
     reduced_limits: Vec<crate::ReducedLimit>,
     /// Counts devices, from 0.
@@ -826,6 +832,11 @@ impl Renderer {
     /// the new ones come at once. [`FrameReport::settings`] says when. A second call takes the place of settings
     /// that still wait. A replay needs an executor where the recording had one.
     ///
+    /// After a frame for which the device had too little memory ([`FrameReport::is_out_of_memory`] or
+    /// [`RenderError::is_out_of_memory`]) they come at once: the next frame waits for the GPU, gives back what
+    /// the ones before had, starts the features again that were quarantined for it, and only then makes what the new ones
+    /// need. So a lower [`QualityLevel`](crate::QualityLevel) is all that a program has to answer.
+    ///
     /// # Errors
     /// Any feature can reject the update. The previous settings remain active.
     pub fn apply_settings(&mut self, settings: crate::RenderSettings) -> Result<(), RenderError> {
@@ -838,7 +849,9 @@ impl Renderer {
         if let Some(r) = &mut self.recording {
             r.events.push(crate::ReplayEvent::Settings);
         }
-        if self.executor.is_some() && self.frames > 0 {
+        self.make_room |= self.short;
+        self.tried = false;
+        if self.executor.is_some() && self.frames > 0 && !self.short {
             self.coming = Some((settings, false));
         } else {
             self.coming = None;
@@ -960,6 +973,9 @@ impl Renderer {
             requested,
             base_limits: desc.required_limits,
             unmeasured: false,
+            short: false,
+            make_room: false,
+            tried: false,
             budget_warning: budget.local_probes != requested.local_probes
                 || budget.material_extensions != requested.material_extensions,
             reduced_limits: crate::requirements::reduced(device.limits()),
@@ -1516,6 +1532,7 @@ impl Renderer {
             entry.config.width = width;
             entry.config.height = height;
             entry.dirty = true;
+            self.tried = false;
         }
         Ok(())
     }
@@ -2184,7 +2201,39 @@ impl Renderer {
         report: &mut FrameReport,
     ) -> Result<(), RenderError> {
         let _frame = Scope::new(&self.sink, "frame");
+        let drawn = self.render_frame(pool, input, report);
+        report.lacks_feature = self.features.iter().any(|slot| {
+            let error = slot.quarantine.as_ref();
+            error.is_some_and(RenderError::is_out_of_memory)
+        });
+        let refused = match &drawn {
+            Ok(()) => report.was_refused(),
+            Err(error) => error.is_out_of_memory(),
+        };
+        self.short = refused && std::mem::replace(&mut self.tried, true);
+        if !refused || self.short {
+            // A feature that had too little for its cache alone goes on without it.
+            return drawn;
+        }
+        // Perhaps what was there before had the memory.
+        self.make_room = true;
+        report.makes_room = true;
+        if drawn.is_err() {
+            report.outcome = FrameOutcome::Skipped(SkipReason::MakesRoom);
+        }
+        Ok(())
+    }
+
+    fn render_frame(
+        &mut self,
+        pool: &ThreadPool,
+        input: &FrameInput,
+        report: &mut FrameReport,
+    ) -> Result<(), RenderError> {
         report.reset(input.frame());
+        if std::mem::take(&mut self.make_room) {
+            self.make_room()?;
+        }
         let mut capture = Fnv::new();
         capture.u64(input.frame());
         capture.u64(input.time().to_bits());
@@ -3524,7 +3573,7 @@ impl Renderer {
         let viewable = TextureUsages::TEXTURE_BINDING
             | TextureUsages::STORAGE_BINDING
             | TextureUsages::RENDER_ATTACHMENT;
-        let texture = self.device.create_texture(&TextureDescriptor {
+        let desc_of = TextureDescriptor {
             label: Some(name),
             size: Extent3d {
                 width: desc.width,
@@ -3539,7 +3588,8 @@ impl Renderer {
                 usage | TextureUsages::TEXTURE_BINDING
             },
             ..TextureDescriptor::default()
-        })?;
+        };
+        let texture = self.device.create_texture(&desc_of)?;
         let view = match self
             .device
             .create_texture_view(texture, &TextureViewDescriptor::default())
@@ -3580,11 +3630,12 @@ impl Renderer {
         self.pooled_buffers
             .try_reserve(1)
             .map_err(|_| RenderError::out_of_memory(1))?;
-        let buffer = self.device.create_buffer(&BufferDescriptor {
+        let desc = BufferDescriptor {
             label: Some(name),
             size,
             usage,
-        })?;
+        };
+        let buffer = self.device.create_buffer(&desc)?;
         self.pooled_buffers.push(PooledBuffer {
             size,
             usage,
@@ -3653,6 +3704,47 @@ impl Renderer {
             last_used: now,
         });
         Ok(group)
+    }
+
+    /// The device had too little memory for the settings before: gives back all that can be made again, once the GPU is
+    /// done with it, and starts the features again that were quarantined for it.
+    fn make_room(&mut self) -> Result<(), RenderError> {
+        let _room = Scope::new(&self.sink, "make room");
+        self.device.wait_idle()?;
+        self.drop_pools();
+        for slot in &mut self.features {
+            slot.feature.make_room(&mut self.device);
+        }
+        self.assets.collect_retired(&mut self.device)?;
+        // Destroying sends the uploads of a frame that failed, and what is destroyed waits for them.
+        self.device.wait_idle()?;
+        for index in 0..self.features.len() {
+            let name = self.features.get(index).and_then(|slot| {
+                let error = slot.quarantine.as_ref()?;
+                error.is_out_of_memory().then_some(slot.name)
+            });
+            if let Some(name) = name {
+                match self.retry_feature(name) {
+                    Err(error) if error.is_device_lost() => return Err(error),
+                    // It stays as it was, and the reports go on naming it.
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives back what the graph keeps from frame to frame.
+    fn drop_pools(&mut self) {
+        let device = &mut self.device;
+        self.bind_groups
+            .retain(|cached| device.destroy_bind_group(cached.group).is_err());
+        self.pooled_textures.retain(|pooled| {
+            let _ = device.destroy_texture_view(pooled.view);
+            device.destroy_texture(pooled.texture).is_err()
+        });
+        self.pooled_buffers
+            .retain(|pooled| device.destroy_buffer(pooled.buffer).is_err());
     }
 
     /// Destroys transient resources and bind groups unused for a while, dependents first.

@@ -2863,6 +2863,17 @@ impl RenderFeature for Scene3d {
         true
     }
 
+    fn make_room(&mut self, device: &mut Device) {
+        self.shadows.make_room(device);
+        self.receivers = None;
+        self.surroundings.ask_again();
+        self.sky_tables.ask_again();
+        self.night.ask_again();
+        self.probes.ask_again();
+        self.patterns.ask_again();
+        self.rich.ask_again();
+    }
+
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
         let pipelines = Pipelines::new(cx, self.with_inputs)?;
         self.inputs = match pipelines.scene.scene_with_inputs {

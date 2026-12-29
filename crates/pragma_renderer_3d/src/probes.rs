@@ -385,6 +385,11 @@ pub(crate) struct Probes {
 }
 
 impl Probes {
+    /// What the device refused is asked for again at once.
+    pub(crate) fn ask_again(&mut self) {
+        self.refused = None;
+    }
+
     /// Forgets a lost device.
     pub(crate) fn reset(&mut self) {
         self.maps = None;

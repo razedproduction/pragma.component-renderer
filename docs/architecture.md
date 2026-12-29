@@ -991,6 +991,7 @@ it, or a *degradation* recorded in the `FrameReport`. The policy, from the frame
 | shader or pipeline compilation fails | the previous variant stays, or the material's fallback; a warning |
 | asset decoding or upload fails | the asset is *Failed*, fallbacks render; a warning |
 | an optional feature fails (error, panic in a pass caught by `pragma_core`, `RhiError::InvalidCommand` naming its pass) | the frame is skipped, the feature is **quarantined**: its slots fall back, the graph is rebuilt without it, the report says why. `Renderer::retry_feature` re-enables it |
+| the device has too little memory | the first time after other settings or another size the renderer gives back what it can make again, waits for the GPU and tries once more (DECISIONS #213). What is refused then is left out and reported, or fails the frame: `is_out_of_memory`. A lower `QualityLevel` is the answer; it comes at once and has all the room there is |
 | an essential feature fails | the frame's `RenderError`, naming the feature and the pass |
 | out of memory | transient pool trimmed and the allocation retried once; otherwise the typed error, the renderer stays usable |
 

@@ -180,6 +180,11 @@ pub(crate) struct RichViews {
 }
 
 impl RichViews {
+    /// What the device refused is asked for again at once.
+    pub(crate) fn ask_again(&mut self) {
+        self.refused = None;
+    }
+
     /// Forgets a lost device.
     pub(crate) fn reset(&mut self) {
         *self = Self::default();

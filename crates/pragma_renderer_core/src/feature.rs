@@ -161,6 +161,14 @@ pub trait RenderFeature: Send + 'static {
     /// Whether a failure fails the frame or quarantines the feature.
     fn criticality(&self) -> Criticality;
 
+    /// Gives back the textures and buffers that cost much and can be made again, and forgets what the device refused.
+    /// Called before a frame when the device had too little memory and the program then asked for other settings
+    /// (DECISIONS.md #213): the GPU is done with all of it and the graph holds none of it, so what is destroyed here is
+    /// free at once. Nothing by default.
+    fn make_room(&mut self, device: &mut pragma_rhi::Device) {
+        let _ = device;
+    }
+
     /// Shaders, layouts, pipelines, persistent GPU data. Called once with the device, and again
     /// when the device is recovered.
     ///

@@ -1,7 +1,13 @@
 //! The four levels of quality (DECISIONS.md #34, #207): going from one to another while running, and devices that have no room
 //! for one.
 #![cfg(feature = "3d")]
-#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic
+)]
 
 #[path = "../../pragma_renderer_core/tests/support/gpu.rs"]
 mod gpu;
@@ -21,7 +27,8 @@ use pragma_renderer::pragma_math::{DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{
-    self as rhi, Adapter, Instance, InstanceDescriptor, Limits, NullConfig,
+    self as rhi, Adapter, BufferDescriptor, BufferUsages, Instance, InstanceDescriptor, Limits,
+    NullConfig,
 };
 
 const SIZE: u32 = 96;
@@ -39,6 +46,10 @@ struct Stage {
 
 impl Stage {
     fn new(adapter: &Adapter, quality: Quality) -> Self {
+        Self::sized(adapter, quality, (SIZE, SIZE))
+    }
+
+    fn sized(adapter: &Adapter, quality: Quality, (width, height): (u32, u32)) -> Self {
         let pool = ThreadPool::new(PoolConfig::default().with_workers(2)).unwrap();
         let executor = Executor::new(&pool, AsyncConfig::default()).unwrap();
         let features: Vec<Box<dyn RenderFeature>> = vec![
@@ -51,8 +62,8 @@ impl Stage {
             Renderer::new(adapter, &RendererDescriptor::default(), features).unwrap();
         let surface = renderer
             .add_offscreen_surface(&SurfaceDesc {
-                width: SIZE,
-                height: SIZE,
+                width,
+                height,
                 ..SurfaceDesc::default()
             })
             .unwrap();
@@ -202,21 +213,117 @@ fn small_devices() {
     assert_eq!(with(Quality::Ultra, 2048), (2048, 1024, 2));
 }
 
+/// A device with this much memory.
+fn with(budget: u64) -> Adapter {
+    let instance = Instance::new(&InstanceDescriptor {
+        null: NullConfig {
+            memory_budget: budget,
+            ..NullConfig::default()
+        },
+        ..InstanceDescriptor::null()
+    });
+    instance.adapters().remove(0)
+}
+
+fn used(stage: &Stage) -> u64 {
+    stage.renderer.device().allocated_bytes().unwrap()
+}
+
+/// As large as a window: what a frame draws into takes memory too.
+const WINDOW: (u32, u32) = (1920, 1080);
+
+/// What a program does that knows nothing of frames on their way: a level lower for each refusal. The levels it asked for,
+/// once 60 frames in a row had all that belongs to theirs.
+fn step_down(stage: &mut Stage, from: Quality) -> Vec<Quality> {
+    let mut asked = vec![from];
+    stage.set(from);
+    let mut good = 0;
+    while good < 60 {
+        let refused = match stage.renderer.render(&stage.pool, &stage.input) {
+            Ok(report) => {
+                let shadows = report.counters.shadows;
+                good = if shadows.views > 0 && shadows.starved == 0 {
+                    good + 1
+                } else {
+                    0
+                };
+                let refused = report.is_out_of_memory();
+                assert!(refused || report.makes_room || report.quarantined.is_empty());
+                refused
+            }
+            Err(error) if error.is_out_of_memory() => true,
+            Err(error) => panic!("{error}"),
+        };
+        stage.input = stage.input.next(1.0 / 60.0);
+        if refused {
+            let lower = asked.last().unwrap().lower().expect("low has room");
+            asked.push(lower);
+            stage.set(lower);
+            good = 0;
+        }
+    }
+    asked
+}
+
+/// One refusal costs one level: the program ends with the best that the device has room for, whichever that is, and gets
+/// a better one as soon as there is room.
+#[test]
+fn a_refusal_costs_one_level() {
+    let alone = Quality::ALL.map(|quality| {
+        let mut stage = Stage::sized(&with(4 << 30), quality, WINDOW);
+        // Until all of the level is there, and nothing of what it was drawn with before.
+        let (mut same, mut before) = (0, 0);
+        while same < 150 {
+            stage.frame();
+            let now = used(&stage);
+            let arrived = stage.renderer.coming_settings().is_none() && now == before;
+            same = if arrived { same + 1 } else { 0 };
+            before = now;
+        }
+        before
+    });
+    println!("{:?}", alone.map(|bytes| bytes >> 20));
+    let room = 24 << 20;
+    for (best, &bytes) in alone.iter().enumerate() {
+        let mut stage = Stage::sized(&with(bytes + room), Quality::Low, WINDOW);
+        for _ in 0..30 {
+            stage.frame();
+        }
+        let mut expected = Quality::ALL[best..].to_vec();
+        expected.reverse();
+        assert_eq!(step_down(&mut stage, Quality::Ultra), expected);
+    }
+    // With room for the larger of two, going from one to the other is never refused.
+    for from in 0..4 {
+        for to in (0..4).filter(|to| *to != from) {
+            let bytes = alone[from].max(alone[to]) + room;
+            let mut stage = Stage::sized(&with(bytes), Quality::ALL[from], WINDOW);
+            assert_eq!(step_down(&mut stage, Quality::ALL[from]).len(), 1);
+            let to = Quality::ALL[to];
+            assert_eq!(step_down(&mut stage, to), [to], "from {from}");
+        }
+    }
+    // Something else has the memory for a while.
+    let mut stage = Stage::sized(&with(alone[3] + room), Quality::Low, WINDOW);
+    let other = stage
+        .renderer
+        .device_mut()
+        .create_buffer(&BufferDescriptor {
+            label: Some("something else"),
+            size: alone[3] - alone[2],
+            usage: BufferUsages::COPY_DST,
+        });
+    let down = step_down(&mut stage, Quality::Ultra);
+    assert_eq!(down, [Quality::Ultra, Quality::High]);
+    let device = stage.renderer.device_mut();
+    device.destroy_buffer(other.unwrap()).unwrap();
+    assert_eq!(step_down(&mut stage, Quality::Ultra), [Quality::Ultra]);
+}
+
 /// A device with room for the maps of a quality, but not beside those of the one before: it waits until these are gone, and
 /// nobody hears of a refusal.
 #[test]
 fn room_for_one_at_a_time() {
-    let with = |budget| {
-        let instance = Instance::new(&InstanceDescriptor {
-            null: NullConfig {
-                memory_budget: budget,
-                ..NullConfig::default()
-            },
-            ..InstanceDescriptor::null()
-        });
-        instance.adapters().remove(0)
-    };
-    let used = |stage: &Stage| stage.renderer.device().allocated_bytes().unwrap();
     let mut alone = Stage::new(&with(4 << 30), Quality::Ultra);
     for _ in 0..30 {
         alone.frame();

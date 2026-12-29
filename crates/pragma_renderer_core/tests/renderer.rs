@@ -288,6 +288,65 @@ fn an_essential_feature_failing_fails_the_frame() {
     assert!(matches!(world.frame(), Err(RenderError::Feature { .. })));
 }
 
+/// Has no memory at the quality that the settings name with 9, and counts how often it had to give back what it has.
+struct Hungry(Arc<AtomicU32>);
+
+impl RenderFeature for Hungry {
+    fn name(&self) -> &'static str {
+        "hungry"
+    }
+    fn criticality(&self) -> Criticality {
+        Criticality::Essential
+    }
+    fn make_room(&mut self, _device: &mut pragma_rhi::Device) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+    fn init(&mut self, _cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        match cx.settings().get::<u32>() {
+            Some(9) => Err(RenderError::out_of_memory(1)),
+            _ => Ok(()),
+        }
+    }
+    fn build(&self, _graph: &mut RenderGraphBuilder, _view: &ViewDesc) -> Result<(), RenderError> {
+        Ok(())
+    }
+}
+
+/// The first refusal gives everything back and costs a frame, the second one is an error, and after settings that
+/// need less nothing is left of both (DECISIONS.md #213).
+#[test]
+fn a_refusal_counts_only_after_room_was_made() {
+    let given = Arc::new(AtomicU32::new(0));
+    let hungry = Hungry(Arc::clone(&given));
+    let mut world = World::new(vec![Box::new(Viewer(None)), Box::new(hungry)]).unwrap();
+    world.surface(16, 8);
+    assert!(world.frame().unwrap().presented());
+    for round in 0..2 {
+        let settings = |quality: u32| {
+            let mut settings = pragma_renderer_core::RenderSettings::default();
+            settings.set(quality);
+            settings
+        };
+        world.renderer.apply_settings(settings(9)).unwrap();
+        let report = world.frame().unwrap();
+        assert_eq!(report.outcome, FrameOutcome::Skipped(SkipReason::MakesRoom));
+        assert!(report.makes_room && !report.is_out_of_memory());
+        assert_eq!(given.load(Ordering::SeqCst), 2 * round);
+        for _ in 0..3 {
+            assert!(world.frame().unwrap_err().is_out_of_memory());
+            assert_eq!(given.load(Ordering::SeqCst), 2 * round + 1);
+        }
+        world.renderer.apply_settings(settings(1)).unwrap();
+        let report = world.frame().unwrap();
+        assert!(report.presented() && !report.makes_room);
+        assert_eq!(given.load(Ordering::SeqCst), 2 * round + 2);
+        assert!(world.frame().unwrap().presented());
+    }
+}
+
 #[test]
 fn a_missing_shader_fails_its_feature_with_the_module_name() {
     let (probe, _) = Probe::new(Criticality::Essential, Fault::BadShader);

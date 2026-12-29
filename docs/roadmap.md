@@ -5273,7 +5273,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 ### M5g — Shadows in 2D and presets
 
 - [x] 2D shadows (DECISIONS #25, #206, #209): occluders from polygons or sprite alpha, rays from each lamp and a mask
-      that are rebuilt on change, soft shadows, a budget of shadowed 2D lights. Its times are to be measured again
+      that are rebuilt on change, soft shadows, a budget of shadowed 2D lights. Measured on the GTX 650: 0.9 to 4.5 ms for 8 lamps
 - [x] Quality presets `Low` … `Ultra` and `apply_settings` without a stall (DECISIONS #34, #207). The window, `frame_budget` and `pass_images` use the presets of the library, and `examples/support/quality.rs` is gone
 - [x] On the GTX 650 `medium` took twice as long as `low` (M5d): the step should become smaller. Measured there: 1.17 times in
       `relief` and 1.39 in `court`, with two thirds of each side and `Temporal` (DECISIONS #210)
@@ -5396,27 +5396,28 @@ The coordinator measured `ada622a` on the GTX 650 at 1920 by 1080 and accepted a
 Where the march spent its time, by changes to the shaders (`walls8shade` / `walls8shadewalk`): never entering the loop 15.19 / 32.26, at most 4 steps 21.14 / 38.20, `Load` for `SampleLevel` 41.5 / 58.5, no branches and nothing read from the ring in the loop 35.95 / 52.95, no light for a pixel that covers nothing 29.96 / 47.0 and `walls8` 8.15 in place of 10.33, the last two and a cheaper flood 28.35 / 41.2.
 
 **What was built.**
-1. *Another shape for the shadows* (#209): rays from each lamp, a row for each, then a mask that is kept; the scene reads one texel for a lamp. The march, the flood and the picture of distances are gone. Of the three experiments that helped, two are in for all lit 2D scenes, whose pictures stay the same byte for byte: no light for a pixel that covers nothing, and values that are the same for a layer are flat and not read from the ring. The third was a part of the flood.
+1. *Another shape for the shadows* (#209): rays from each lamp, a row for each, then a mask that is kept; the scene reads one texel for a lamp. The march, the flood and the picture of distances are gone. Of the three experiments that helped, two are in for tile maps and for all lamps with shadows, whose pictures stay the same byte for byte: no light for a pixel that covers nothing, and values that are the same for a layer are flat and not read from the ring. The third was a part of the flood. On the GTX 650 both together made `tilelamps4` 10.55 → 8.21 and `tilelamps400` 20.92 → 15.06 ms, but `lamps4` 6.72 → 7.03 and `lamps400` 13.43 → 14.49: 10,000 small sprites with seven more values each. No sprite paid for the mask, which only views with a shadow have in their shaders. Sprites, slices, text and shapes without shadows have the steps of the M5f shader again (`FLAT` in `light2d.slang`); to be measured once more.
 2. *`--quality` in the scenes of sprites.* It was the program: it gave the level to the 3D scene alone. Now it goes to `Scene2d`, and the program compares the lamps with shadows that a frame counts with what the level lets. `levels_of_quality_change_the_shadows` does the same for the library, with a picture for each.
 3. *`Medium`* draws two thirds of each side and smooths over time (#210).
-4. *The window* asks for a refused quality again when `Q` comes to it, and says in its corner and its title why the quality is another one. Shadow maps of another size wait until the old ones are gone before anything is refused (#211).
+4. *The window* asks for a refused quality again when `Q` comes to it, and says in its corner and its title why the quality is another one (#211).
+   *Memory.* The way to `Ultra` could end the program on the GTX 650: each refusal took the next level with it. Now the renderer gives back what was there, waits for the GPU and tries once more before it reports anything, so one refusal costs one level (#213).
 5. *The warning about automatic exposure* was new in M5g and right: in the two steps that turn the eye on, 1 to 4 frames were shown with the middle of the range. Repaired (#212).
 
 **Evidence.**
 - `tests/shadows_2d.rs` (10 tests). Hard shadows are where a line from each pixel to the lamp says, with a mask of all pixels but for 0.4 pixels at the edges, with one of half of them but for 1.6. Soft ones are 0.015 off on average from 64 lines to every part of the lamp, 0.38 at worst where two things hide it from both sides. `only_what_changed_is_made_again` counts masks too: none in a scene that stands still, only masks when the camera moves within the margin or a lamp comes.
-- `room_for_one_at_a_time`: a device with 32 MB more than `Ultra` takes goes from `Medium` to `Ultra` and back twice without a message. `exposure_does_not_wait_for_settings`: no frame without a measured exposure. Two tests of the window, which CI now runs.
-- Pictures against M5f on lavapipe at 960 by 540: of 474 files only `quality_sun_medium`, `quality_lamps_medium` and `quality_sun_ultra` differ, as before; all lit 2D pictures without shadows are the same byte for byte. With a depth prepass, without one, and with the least limits and one worker, 0 differ. `lit_2d_*_shadows` were looked at: nothing darkens itself, no bright rim but the blur of two texels.
+- `a_refusal_costs_one_level`, at 1920 by 1080 on the Null device: with the memory of each level and 24 MB more, a program that asks for `Ultra` ends at just that level, one step for each refusal, with all of it drawn and nothing quarantined; between any two levels that both fit nothing is refused; and once something else gives its memory back, `Ultra` comes. Before, a device with room for `Low` was refused `Low` too. `room_for_one_at_a_time`: a device with 32 MB more than `Ultra` takes goes from `Medium` to `Ultra` and back twice without a message, and is without shadows for one frame. `exposure_does_not_wait_for_settings`: no frame without a measured exposure. Two tests of the window, which CI now runs.
+- Pictures against M5f on lavapipe at 960 by 540: of 474 files only `quality_sun_medium`, `quality_lamps_medium` and `quality_sun_ultra` differ, as before. `quality_sun_ultra` does so by 28 of 255 at most, and by more than 8 in 0.5 % of its values: `Ultra` lights with the tier `High` since M5g, whose metals give back the light that their bumps catch, and whose reflections are hidden by a cone and not by one number. All lit 2D pictures without shadows are the same byte for byte. With a depth prepass, without one, and with the least limits and one worker, 0 differ. `lit_2d_*_shadows` were looked at: nothing darkens itself, no bright rim but the blur of two texels.
 - On lavapipe, which is no guide, `walls8shadewalk` at 960 by 540 spends 13.7 ms in drawing what stops light, 1.9 in making it smaller, 1.3 and 4.4 in the rays and their averages, 3.5 in the masks. `walls8shade` has no pass but those of `walls8`. At 1920 by 1080, medians: `walls8` 54.9 and with shadows 59.9 (180 for 80 with the march), walking 54.3 and 89.1, with a moving camera 54.7 and 70.0; `walls32` 83.4 and 81.1.
-- 739 tests passed, 0 failed, 7 ignored. `shadows_2d`, `lights_2d`, `quality_steps` and the window under synchronization validation: no message. **CI is not green yet:** on `cb044d6` 13 of 15 jobs passed; the two that compare pictures failed, as `tests/expected` still has the pictures of before for `lit_2d_{figures,mixed,pixels}_shadows` and `quality_{sun,lamps}_medium`, which are meant to be others. They are to be renewed.
+- 741 tests passed, 0 failed, 7 ignored, with the repair of the memory. `shadows_2d`, `lights_2d`, `quality_steps` and the window under synchronization validation: no message. On the GTX 650 all tests of `1795394` passed. The pictures of `tests/expected` that are meant to be others are renewed: `lit_2d_{figures,mixed,pixels}_shadows` and `quality_{sun,lamps}_medium`.
 
-**Goals,** over the same scene without shadows, not measured yet:
+**Goals,** over the same scene without shadows, and the GTX 650 with `1795394` (2026-12-29, medians in ms of 2 runs): all are met.
 
-| | Goal |
-|---|---|
-| `walls8shade` over `walls8`, nothing changes | 3 ms |
-| `walls8shadewalk` over `walls8walk`, all is made in each frame | 6 ms |
-| `walls32shade` over `walls32` | 4 ms |
-| `walls8shadepan` over `walls8pan`, only the masks are made in each frame | none was set; 3 ms would be fair |
+| | Goal | With | Without | Over it |
+|---|---|---|---|---|
+| `walls8shade` over `walls8`, nothing changes | 3 ms | 9.05 | 8.19 | **0.86** |
+| `walls8shadewalk` over `walls8walk`, all is made in each frame | 6 ms | 12.70 | 8.19 | **4.51** |
+| `walls32shade` over `walls32` | 4 ms | 14.90 | 13.49 | **1.41** |
+| `walls8shadepan` over `walls8pan`, only the masks are made in each frame | about 3 ms | 10.41 | 8.20 | **2.21** |
 
 `--shade-field`, `--shade-rays` and `--shade-mask` of `frame_budget` change what the shadows are made of, so one run decides between them. If the walk is too dear, a picture of 512 texels takes a quarter of the pass that was the dearest on lavapipe, the drawing of what stops light at twice the size.
 
@@ -5584,7 +5585,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ### The end of M5 — 2026-12-28
 
-M5 has no list of exit criteria of its own. What it promised are the boxes of its parts, the goals for the time that were set in M5d2 to M5g, and the acceptance of each part by the coordinator on the GTX 650. **M5a to M5f are accepted there, and M5g but for its shadows in 2D, which were built anew after the measurement and are to be measured again.**
+M5 has no list of exit criteria of its own. What it promised are the boxes of its parts, the goals for the time that were set in M5d2 to M5g, and the acceptance of each part by the coordinator on the GTX 650. **M5a to M5f are accepted there, and M5g with the times of its shadows in 2D; its pictures and tests of the second round are still being checked there.**
 
 **The boxes.** "Tests" run on lavapipe and Null in CI; all pictures were compared on the GTX 650 as well.
 
@@ -5611,7 +5612,7 @@ M5 has no list of exit criteria of its own. What it promised are the boxes of it
 | M5f | skinning, groups, morph targets | proven | their tests; goals met |
 | M5f | impostors | **open** | built and proven; 0.63 and 1.07 where 0.6 and 1.05 were the goal: the owner accepts that or not |
 | M5g | levels, registration | proven | above |
-| M5g | 2D shadows | proven, times **open** | second round of M5g |
+| M5g | 2D shadows | proven | second round of M5g |
 | M5g | a smaller step from low to medium | proven | 1.17 and 1.39 times on the GTX 650 |
 | M5g | `pragma_rhi`: stencil reference, blend constant | there | used in M6 |
 
@@ -5639,7 +5640,7 @@ M5 has no list of exit criteria of its own. What it promised are the boxes of it
 | 18 / 180 faces that move | `faces` 0.6 / 2.9 | | | M5f |
 | Impostors for meshes, 100,000 / 10,000 things | 12.1 for 19.3 / 6.0 for 5.6 | | | M5f |
 | Groups for single objects, 100,000, CPU | 1.8 for 2.7 | | | M5f |
-| 2D shadows, 8 lamps | | not measured since #209 | | M5g |
+| 2D shadows, 8 lamps | | 0.86 at rest, 2.21 with a moving camera, 4.51 when all moves | | M5g |
 
 The four levels of now, with all lights, a sky, exposure, bloom and local exposure: `relief` 31.8 / 37.1 / 71.8 / 82.5 ms, `court` 30.1 / 41.8 / 67.9 / 93.0. Those of before M5g with all lights, a sky, exposure, bloom and local exposure: `relief` 31.7 / 63.0 / 72.1 / 74.1 ms with 116 / 158 / 240 / 456 MiB, `court` 30.2 / 56.9 / 68.4 / 88.3 with 99 / 141 / 223 / 439.
 

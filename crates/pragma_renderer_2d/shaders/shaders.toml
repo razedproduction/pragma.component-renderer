@@ -36,7 +36,7 @@ defs = { LIT = 2 }
 
 [[variant]]
 root = "pragma::tiles"
-defs = { LIT = 1 }
+defs = { LIT = 1, FLAT = 1 }
 
 [[variant]]
 root = "pragma::tiles"

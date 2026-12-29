@@ -14,6 +14,12 @@ import pragma.view;
 #define SHADOWS 0
 #endif
 
+// With LIT 1: what is the same for a whole layer comes from the vertices. That is cheaper than reading it for each pixel for the
+// few large quads of tile maps. With it 10,000 sprites without shadows were 5 to 8 % dearer (GTX 650), so they read.
+#ifndef FLAT
+#define FLAT SHADOWS
+#endif
+
 #if LIT
 #if SHADOWS
 // How much of a lamp reaches a place of the view, a part of it for each lamp with shadows.
@@ -31,12 +37,11 @@ public struct Lit
 #endif
     // Where right and up of the picture are in the space of the view; how much it shines of itself.
     nointerpolation float4 right : LIT_RIGHT;
-    // And, with LIT 1, a number of three: 64 times the pixels of the view for one that is drawn to, twice how many directional
+    // And, with FLAT, a number of three: 64 times the pixels of the view for one that is drawn to, twice how many directional
     // lights there are, and 1 if there are lamps.
     nointerpolation float4 up : LIT_UP;
-#if LIT == 1
-    // What is the same for every pixel of a layer (`Header` in `scene/lamps.rs`): a flat value costs a pixel less than a
-    // read of a buffer. A stage has 15 places for them (`pragma_rhi`), and tile maps need 8 of their own, so they are packed.
+#if FLAT
+    // What is the same for every pixel of a layer (`Header` in `scene/lamps.rs`). A stage has 15 places for them (`pragma_rhi`), and tile maps need 8 of their own, so they are packed.
     // The upper left corner in units, and from pixel to pixel.
     nointerpolation float4 how : LIT_HOW;
     // Columns and lines of tiles less 1, 16 bits each; which lights reach the layer; where the picture of a pixel-perfect
@@ -116,7 +121,7 @@ public Lit lit(Sprite s, uint row, float2 corner)
     float2 along = corner - s.pivot;
     float3 at = s.position + float3(r0.w, r1.w, r2.w) + a * along.x + b * along.y;
     o.place = mul(turn, float3(dot(r0.xyz, at), dot(r1.xyz, at), dot(r2.xyz, at)));
-#else
+#elif FLAT
     uint4 grid = rows[head + 4u];
     float2 begins = 0.0;
     float whole = 1.0;
@@ -241,7 +246,7 @@ float3 of_lamp(uint at, uint mask, float3 place, float3 normal)
 /// back, in scene color.
 float3 light_at(Lit i, float2 pixel, float3 normal)
 {
-#if LIT == 1
+#if FLAT
     uint2 grid = uint2(i.grid.x & 0xFFFFu, i.grid.x >> 16u) + 1u;
     uint three = uint(i.up.w);
     uint suns = (three >> 1u) & 31u;
@@ -249,12 +254,30 @@ float3 light_at(Lit i, float2 pixel, float3 normal)
     uint mask = i.grid.y;
     uint4 lists = i.lists;
     float2 tiles = i.tiles.xy;
-    float3 place = float3(i.how.xy + i.how.zw * pixel, 0.0);
+    float4 how = i.how;
+    float3 light = i.everywhere.rgb;
+    // The pixel of the view that a pixel of a pixel-perfect picture is in.
+    float2 of_view = (pixel - asfloat(i.grid.zw)) * float(three >> 6u);
+#else
+    uint head = layer[0].lights;
+    uint mask = layer[0].light_layers;
+    float2 tiles = float2(asfloat(rows[head]).w, asfloat(rows[head + 1u]).w);
+    float4 how = asfloat(rows[head + 3u]);
+    uint4 grid = rows[head + 4u];
+    uint4 lists = rows[head + 5u];
+    bool any_lamp = grid.x != 0u;
+#endif
+#if LIT == 1
+#if !FLAT
+    uint suns = grid.w;
+    float3 light = layer[0].everywhere.rgb;
+    float2 of_view = layer[0].size.x > 0.0 ? (pixel - layer[0].picture.zw) / layer[0].picture.xy : pixel;
+#endif
+    float3 place = float3(how.xy + how.zw * pixel, 0.0);
 #if SHADOWS
     masked = pixel * i.everywhere.w;
     masks_inverse = i.tiles.zw;
 #endif
-    float3 light = i.everywhere.rgb;
     for (uint n = 0u; n < suns; n++)
     {
         uint at = lists.z + 3u * n;
@@ -270,18 +293,9 @@ float3 light_at(Lit i, float2 pixel, float3 normal)
             light += asfloat(rows[at + 1u]).rgb * much;
         }
     }
-    // The pixel of the view that a pixel of a pixel-perfect picture is in.
-    float2 of_view = (pixel - asfloat(i.grid.zw)) * float(three >> 6u);
     uint across = 0u;
 #else
-    uint head = layer[0].lights;
-    uint mask = layer[0].light_layers;
-    float2 tiles = float2(asfloat(rows[head]).w, asfloat(rows[head + 1u]).w);
-    float4 how = asfloat(rows[head + 3u]);
-    uint4 grid = rows[head + 4u];
-    uint4 lists = rows[head + 5u];
     float3 place = i.place;
-    bool any_lamp = grid.x != 0u;
     static const float INVERSE_PI = 0.318309886;
     float up = dot(normal, asfloat(rows[head + 8u]).xyz);
     float3 light = lerp(asfloat(rows[head + 10u]).rgb, asfloat(rows[head + 9u]).rgb, up * 0.5 + 0.5);
@@ -326,11 +340,13 @@ public float4 blended_in_light(uint flags, float4 color, float luminance, Lit i,
     {
         return blended(flags, color, luminance);
     }
+#if FLAT
     // Holes: nothing is there that could be lit, and it does not shine either.
     if (all(color == 0.0))
     {
         return blended(flags, color, 1.0);
     }
+#endif
     float3 light = light_at(i, pixel, normal_of(i, flags, spot));
 #if LIT == 1
     light *= luminance;

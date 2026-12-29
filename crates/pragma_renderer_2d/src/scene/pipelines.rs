@@ -47,8 +47,13 @@ pub(super) enum Lit {
 }
 
 impl Lit {
-    const fn defs(self) -> &'static [(&'static str, ShaderDef)] {
+    const fn defs(self, family: Family) -> &'static [(&'static str, ShaderDef)] {
         const PLANE: [(&str, ShaderDef); 1] = [("LIT", ShaderPackage::int(1))];
+        // A few large quads: see `pragma/light2d.slang`.
+        const TILES: [(&str, ShaderDef); 2] = [
+            ("LIT", ShaderPackage::int(1)),
+            ("FLAT", ShaderPackage::int(1)),
+        ];
         const SHADOWED: [(&str, ShaderDef); 2] = [
             ("LIT", ShaderPackage::int(1)),
             ("SHADOWS", ShaderPackage::int(1)),
@@ -56,7 +61,10 @@ impl Lit {
         const SCENE: [(&str, ShaderDef); 1] = [("LIT", ShaderPackage::int(2))];
         match self {
             Self::No => &[],
-            Self::Plane => &PLANE,
+            Self::Plane => match family {
+                Family::Tiles => &TILES,
+                _ => &PLANE,
+            },
             Self::Shadowed => &SHADOWED,
             Self::Scene => &SCENE,
         }
@@ -416,8 +424,8 @@ impl Pipelines {
                             lit,
                         };
                         let root = self.shader(family).root;
-                        let made =
-                            self.describe(key, |desc| cache.register(root, lit.defs(), desc))?;
+                        let made = self
+                            .describe(key, |desc| cache.register(root, lit.defs(family), desc))?;
                         self.made.push((key, made));
                     }
                 }
@@ -580,7 +588,9 @@ impl Pipelines {
         }
         self.made.try_reserve(1).map_err(oom)?;
         let root = self.shader(key.family).root;
-        let new = self.describe(key, |desc| cx.register_pipeline(root, key.lit.defs(), desc))?;
+        let new = self.describe(key, |desc| {
+            cx.register_pipeline(root, key.lit.defs(key.family), desc)
+        })?;
         self.made.push((key, new));
         Ok(new)
     }

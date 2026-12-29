@@ -216,8 +216,10 @@ impl Around {
     }
 }
 
-/// So many frames may be without what the device has no memory for before the quality is a lower one.
-const PATIENCE: u32 = 12;
+/// So many tries in a row may lack the memory for the lowest quality before the program gives up, with a pause after each:
+/// another program may give some back.
+const PATIENCE: u32 = 60;
+const PAUSE: Duration = Duration::from_millis(50);
 
 /// The scale follows the times of the frames.
 pub const DYNAMIC: RenderResolution = RenderResolution::Dynamic {
@@ -289,7 +291,6 @@ pub struct View {
     surface: SurfaceId,
     pool: ThreadPool,
     // Pipelines of other tiers and sample counts are made beside the frames.
-    executor: Executor,
     waits: Arc<Waits>,
     report: FrameReport,
     input: FrameInput,
@@ -363,7 +364,7 @@ impl View {
         )?;
         let waits = Arc::new(Waits::default());
         // Other settings come when all that they need is there.
-        renderer.set_executor(Some(executor.clone()));
+        renderer.set_executor(Some(executor));
         renderer.set_profile_sink(Some(waits.clone()));
         let surface = renderer.add_surface(surface, desc)?;
         let input = FrameInput::fixed(0, 1.0 / 60.0);
@@ -378,7 +379,6 @@ impl View {
             adapter,
             surface,
             pool,
-            executor,
             waits,
             input,
             look,
@@ -561,26 +561,26 @@ impl View {
                 self.recover()?;
                 return Ok(Shown::Recovered);
             }
-            Err(err) if err.is_out_of_memory() && self.look.quality != Quality::Low => {
-                self.lower()?;
-                return Ok(Shown::Skipped(SkipReason::Occluded));
+            Err(err) if err.is_out_of_memory() => {
+                self.lower(&err.to_string())?;
+                return Ok(Shown::Skipped(SkipReason::MakesRoom));
             }
             Err(err) => return Err(err.into()),
         }
         for warning in &self.report.warnings {
             eprintln!("warning: {warning:?}");
         }
-        // While the maps of the quality before are still on their way out this passes by itself.
-        self.poor = if self.report.is_out_of_memory() {
-            self.poor + 1
-        } else {
-            0
-        };
-        let broken = self.poor > 0 && !self.report.quarantined.is_empty();
-        if (self.poor > PATIENCE || broken) && self.look.quality != Quality::Low {
-            self.lower()?;
-        } else if let Some(name) = self.report.quarantined.first() {
-            return Err(format!("the feature `{name}` failed").into());
+        // The renderer tries once more by itself in a frame that makes room: until then nothing is decided.
+        if !self.report.makes_room {
+            let broken = self.report.quarantined.first().copied();
+            let refused = self.report.is_out_of_memory();
+            if refused && (self.look.quality != Quality::Low || broken.is_some()) {
+                self.lower(broken.unwrap_or("something was left out"))?;
+            } else if let Some(name) = broken {
+                return Err(format!("the feature `{name}` failed").into());
+            } else {
+                self.poor = 0;
+            }
         }
         match self.report.outcome {
             FrameOutcome::Presented => {
@@ -604,23 +604,29 @@ impl View {
         }
     }
 
-    /// The device has too little memory for this quality: the next lower one.
-    fn lower(&mut self) -> Result<(), Box<dyn Error>> {
+    /// The device has too little memory for this quality: the next lower one. For the lowest it is asked again for a while.
+    fn lower(&mut self, what: &str) -> Result<(), Box<dyn Error>> {
         let quality = self.look.quality;
-        let lower = quality.lower().unwrap_or(Quality::Low);
+        let Some(lower) = quality.lower() else {
+            self.poor += 1;
+            if self.poor > PATIENCE {
+                let low = quality.name();
+                return Err(format!(
+                    "the GPU has too little free memory even for the quality `{low}`: {what}. \
+                     Close other programs that use it, or make the window smaller"
+                )
+                .into());
+            }
+            std::thread::sleep(PAUSE);
+            return Ok(self.settle()?);
+        };
         let (asked, had) = (quality.name(), lower.name());
         eprintln!("warning: the GPU has too little memory for `{asked}`; `{had}` it is");
         self.poor = 0;
         self.show(self.look.with_quality(lower))?;
         self.refused = Some(quality);
-        // At once: what is there now does not fit.
-        self.renderer.set_executor(None);
-        self.settle()?;
-        self.renderer.set_executor(Some(self.executor.clone()));
-        for name in self.report.quarantined.clone() {
-            self.renderer.retry_feature(name)?;
-        }
-        Ok(())
+        // The renderer gives back what there is before it makes anything of the lower one.
+        Ok(self.settle()?)
     }
 
     /// The stars of the nights.
