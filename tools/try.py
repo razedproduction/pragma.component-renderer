@@ -21,8 +21,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 HERE = ROOT / "crates" / "pragma_renderer" / "examples" / "experiments"
 OPTIONS = ("--size 1920x1080 --quality high --shadows all --around sky --develop exposure,bloom,local "
            "--passes").split()
-NO_SHADERS = ["probe_shadow_draws"]
-LINE = re.compile(r"^\S+ +(\S.*?) +median +([0-9.]+) ms")
+NO_SHADERS = ["probe_shadow_copies", "probe_shadow_draws", "shadow_copy", "shadow_touched", "shadow_copy,shadow_touched",
+              "cascade_one", "cascade_shift", "cascade_one,cascade_shift"]
+LINE = re.compile(r"^\S+ +(\S.*?) +median +([0-9.]+) ms +p95 +([0-9.]+) ms")
 
 
 def program():
@@ -46,7 +47,10 @@ def run(exe, scene, name, options, times):
             for line in done.stdout.splitlines():
                 if match := LINE.match(line):
                     # Passes of some frames only say of how many.
-                    found.setdefault(re.sub(r" \(.*\)$", "", match[1]), []).append(float(match[2]))
+                    key = re.sub(r" \(.*\)$", "", match[1])
+                    found.setdefault(key, []).append(float(match[2]))
+                    if "3d shadow" in key or key in ("GPU passes", "frame to frame"):
+                        found.setdefault(key + " p95", []).append(float(match[3]))
             for file in pathlib.Path(out).glob("*.rgba8"):
                 picture = file.read_bytes()
     return {key: statistics.median(times) for key, times in found.items()}, picture

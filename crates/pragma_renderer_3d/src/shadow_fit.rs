@@ -2,7 +2,7 @@
 //! the atlas (#171). Nothing here knows the device.
 
 use pragma_math::{DQuat, DVec3, Mat4, Quat, Vec3};
-use pragma_renderer_core::{RenderTarget, ViewDesc};
+use pragma_renderer_core::{RenderTarget, ViewDesc, experiments};
 
 /// The smallest tile.
 pub(crate) const MIN_TILE: u32 = 128;
@@ -95,17 +95,84 @@ impl Fit {
         // With all its digits: the origin of the world may be far away.
         let axes = rotation.as_dquat().normalize_or(DQuat::IDENTITY);
         let own = axes.conjugate().mul_vec3(centre) / step;
-        let own = DVec3::new(own.x.round(), own.y.round(), own.z.round()) * step;
+        // The depths stay for half the width of the cascade, which is half a width deeper then.
+        let (depths, deeper) = if experiments::on("cascade_shift") {
+            (STEPS / 2.0, 0.5)
+        } else {
+            (1.0, 0.0)
+        };
+        let own = DVec3::new(
+            own.x.round(),
+            own.y.round(),
+            (own.z / depths).round() * depths,
+        ) * step;
         let half = half as f32;
         Self {
             origin: axes.mul_vec3(own),
             rotation,
             shape: Shape::Sun {
                 half,
-                before: half + casters,
-                after: half,
+                before: half + half * deeper + casters,
+                after: half + half * deeper,
             },
         }
+    }
+
+    /// Where in the map of `old`, with `size` texels a side, the first texel of this one is; only if all that both
+    /// have is the same.
+    pub(crate) fn shifted(&self, old: &Self, size: u32) -> Option<[i32; 2]> {
+        let Shape::Sun { half, .. } = self.shape else {
+            return None;
+        };
+        if self.shape != old.shape || self.rotation != old.rotation {
+            return None;
+        }
+        let axes = self.rotation.as_dquat().normalize_or(DQuat::IDENTITY);
+        let step = 2.0 * f64::from(half) / STEPS;
+        let moved = axes.conjugate().mul_vec3(self.origin - old.origin) / step;
+        let near = |n: f64| (n - n.round()).abs() < 0.01;
+        if !(near(moved.x) && near(moved.y) && moved.z.abs() < 0.01)
+            || moved.x.abs().max(moved.y.abs()) > STEPS / 2.0
+        {
+            return None;
+        }
+        let texels = f64::from(size) / STEPS;
+        let whole = |n: f64| (n.round() * texels) as i32;
+        // Up is where the texels have the lower numbers.
+        Some([whole(moved.x), whole(-moved.y)])
+    }
+
+    /// The part of the tile `at` that may show something in a sphere: the least and the greatest x and y, from 0 to 1.
+    pub(crate) fn covers(&self, at: usize, centre: DVec3, radius: f32) -> [f32; 4] {
+        const ALL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+        let turn = match self.shape {
+            Shape::Lamp { .. } => self.rotation * face(at),
+            Shape::Sun { .. } => self.rotation,
+        };
+        let p = turn.conjugate().mul_vec3((centre - self.origin).as_vec3());
+        let ([x0, x1], [y0, y1]) = match self.shape {
+            Shape::Sun { half, .. } => (
+                [(p.x - radius) / half, (p.x + radius) / half],
+                [(p.y - radius) / half, (p.y + radius) / half],
+            ),
+            Shape::Lamp { near, tangent } => {
+                let (front, back) = (-p.z - radius, -p.z + radius);
+                if front <= near {
+                    return ALL;
+                }
+                let ends = |n: f32| {
+                    let (lo, hi) = (n - radius, n + radius);
+                    let scale = 1.0 / tangent;
+                    [
+                        (lo / front).min(lo / back) * scale,
+                        (hi / front).max(hi / back) * scale,
+                    ]
+                };
+                (ends(p.x), ends(p.y))
+            }
+        };
+        let to = |n: f32| (n * 0.5 + 0.5).clamp(0.0, 1.0);
+        [to(x0), to(-y1), to(x1), to(-y0)]
     }
 
     /// The view that draws the tile `at` with `size` texels a side.

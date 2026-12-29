@@ -48,6 +48,9 @@ struct Scope {
     sum: AtomicU64,
 }
 
+/// Passes of experiments that only copy.
+const COPIES: [&str; 3] = ["3d shadow copies", "3d shadow shift", "3d shadow shifted"];
+
 impl Scope {
     fn new(name: &'static str) -> Self {
         Self {
@@ -357,6 +360,8 @@ impl Budget {
                 ReplayEvent::Pass(name) => Some(name.as_str()),
                 _ => None,
             });
+            // Nobody measures copies: `frame to frame` has them.
+            let names = names.filter(|name| !COPIES.contains(name));
             if names.clone().count() != times.len() {
                 return Err("a frame has other passes than its recording".into());
             }

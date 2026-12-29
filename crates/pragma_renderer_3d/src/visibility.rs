@@ -2264,6 +2264,19 @@ impl Shared {
         self.set.holed.get(slot as usize)?.checked_sub(1)
     }
 
+    /// The frame of the object in `slot`, and a sphere around it there.
+    pub(crate) fn ball(&self, slot: u32) -> Option<(Option<SpatialFrameId>, DVec3, f32)> {
+        let place = self.set.place(slot)?;
+        let group = self.set.group(place.group)?;
+        let item = group.get(place.at as usize)?;
+        let home = self.set.homes.get(group.home as usize)?;
+        Some((
+            home.frame,
+            group.centre + item.centre.as_dvec3(),
+            item.radius,
+        ))
+    }
+
     /// The number of this frame, for [`Self::rests`].
     pub(crate) const fn frame(&self) -> u64 {
         self.set.frame

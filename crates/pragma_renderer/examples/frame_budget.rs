@@ -718,7 +718,14 @@ impl Crowd {
 }
 
 /// The experiments that change no shader.
-const NO_SHADERS: [&str; 1] = ["probe_shadow_draws"];
+const NO_SHADERS: [&str; 6] = [
+    "cascade_one",
+    "cascade_shift",
+    "probe_shadow_copies",
+    "probe_shadow_draws",
+    "shadow_copy",
+    "shadow_touched",
+];
 
 /// Turns the experiments of `--try` on, with their shaders.
 fn start_experiments(names: &str) -> Res<()> {

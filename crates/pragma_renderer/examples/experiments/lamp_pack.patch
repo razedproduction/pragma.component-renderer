@@ -1,0 +1,61 @@
+--- a/crates/pragma_renderer_3d/shaders/pragma/lights.slang
++++ b/crates/pragma_renderer_3d/shaders/pragma/lights.slang
+@@ -494,29 +494,47 @@
+     // The light of the lamps whose shadows were not looked up.
+     float3 unsure = float3(0.0);
+ #endif
+-    for (uint i = 0u; i < lights.count; ++i)
+-    {
+ #if SHADOWS
+-        // `direct_light` has nothing for a surface that is turned away.
+-        LocalLight light = lamp_for(lights, i, s.normal, 0.0);
+-        float3 more = direct_light(s, light.direction, light.illuminance);
+-        if (lights.shadow != 0u)
++    uint next = 0u;
++    while (next < lights.count)
++    {
++        LocalLight held;
++        held.direction = float3(0.0);
++        held.illuminance = float3(0.0);
++        float3 waits = float3(0.0);
++        uint shadow = 0u;
++        while (next < lights.count && shadow == 0u)
+         {
++            // `direct_light` has nothing for a surface that is turned away.
++            LocalLight light = lamp_for(lights, next, s.normal, 0.0);
++            float3 more = direct_light(s, light.direction, light.illuminance);
+             // Of what is sure so far, which only grows.
+-            if (all(unsure + more <= (before + color - unsure) * SHADOWS_UNSEEN))
++            bool faint = all(unsure + more <= (before + color - unsure) * SHADOWS_UNSEEN);
++            if (lights.shadow != 0u && !faint)
+             {
+-                unsure += more;
++                shadow = lights.shadow;
++                waits = more;
++                held.direction = light.direction;
+             }
+             else
+             {
+-                more *= shadow_of(lights, light);
++                unsure += lights.shadow != 0u ? more : float3(0.0);
++                color += more;
+             }
++            ++next;
++        }
++        if (shadow != 0u)
++        {
++            lights.shadow = shadow;
++            color += waits * shadow_of(lights, held);
+         }
+-        color += more;
++    }
+ #else
++    for (uint i = 0u; i < lights.count; ++i)
++    {
+         LocalLight light = local_light(lights, i);
+         color += direct_light(s, light.direction, light.illuminance);
+-#endif
+     }
++#endif
+     return color;
+ }
