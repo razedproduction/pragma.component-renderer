@@ -814,6 +814,158 @@ fn the_cache_of_what_does_not_move_changes_no_picture() {
     }
 }
 
+/// What rests has its part of the maps kept without having said that it never moves: the pictures are those of a scene
+/// where nothing had the time for that, also after something that rested moves, comes or goes.
+#[test]
+fn what_rests_is_kept_and_changes_no_picture() {
+    for adapter in adapters() {
+        let mut fair = Fair::new(&adapter, 1, at_once(), false);
+        let mut t = 0;
+        // Until the cache is used, whenever that is, and then what is drawn once more from the start.
+        let rests = |fair: &mut Fair, t: &mut u32| {
+            let found = (0..2000).find(|_| {
+                *t += 1;
+                fair.step(*t);
+                let counts = fair.stage.counts();
+                counts.cached > 0 && counts.cache_draws == 0
+            });
+            assert!(found.is_some(), "nothing comes from the cache");
+        };
+        let same = |fair: &mut Fair, others: &[Block], t: u32, what: &str| {
+            fair.step(t);
+            let mut fresh = Fair::new(&adapter, 1, at_once(), false);
+            for other in others {
+                let _ = fresh.stage.spawn(other);
+            }
+            fresh.step(t);
+            assert!(fair.stage.image() == fresh.stage.image(), "{what}");
+        };
+        let one = block([0.0, 1.0, 3.0], [0.5, 2.0, 0.5]);
+        let id = fair.stage.spawn(&one);
+        rests(&mut fair, &mut t);
+        same(&mut fair, &[one], t, "resting");
+        same(&mut fair, &[one], t + 5, "the place where the rider was");
+        // It rested, and is somewhere else now.
+        let there = one.moved(DVec3::X);
+        fair.stage
+            .apply(|c| c.set_mesh_transform(id, there.transform()));
+        for i in 0..4 {
+            t += 1;
+            same(&mut fair, &[there], t, &format!("moved {i}"));
+        }
+        rests(&mut fair, &mut t);
+        same(&mut fair, &[there], t, "resting again");
+        fair.stage.apply(|c| c.despawn_mesh(id));
+        for i in 0..4 {
+            t += 1;
+            same(&mut fair, &[], t, &format!("gone {i}"));
+        }
+        // The one that moves leaves, and nothing of it stays in the maps.
+        rests(&mut fair, &mut t);
+        let away = LargeTransform::new(DVec3::new(0.0, -500.0, 0.0), Quat::IDENTITY, Vec3::ONE);
+        let mut fresh = Fair::new(&adapter, 1, at_once(), false);
+        for fair in [&mut fair, &mut fresh] {
+            let rider = fair.rider;
+            fair.stage.apply(|c| c.set_mesh_transform(rider, away));
+        }
+        assert!(
+            fair.stage.image() == fresh.stage.image(),
+            "the rider is gone"
+        );
+    }
+}
+
+/// One that moves now and then has to rest longer each time, so that the cache is not filled again and again for it.
+#[test]
+fn what_moves_now_and_then_does_not_fill_the_cache_each_time() {
+    let adapter = Instance::new(&InstanceDescriptor::null())
+        .adapters()
+        .remove(0);
+    let mut fair = Fair::new(&adapter, 1, at_once(), false);
+    let one = block([0.0, 1.0, 3.0], [0.5, 2.0, 0.5]);
+    let id = fair.stage.spawn(&one);
+    let mut fills = Vec::new();
+    for t in 0..2400u32 {
+        fair.step(t);
+        if t % 40 == 0 {
+            let there = one.moved(DVec3::X * f64::from(t / 40 % 2));
+            fair.stage
+                .apply(|c| c.set_mesh_transform(id, there.transform()));
+        }
+        fills.push(fair.stage.counts().cache_draws);
+    }
+    let of = |from: usize| fills[from..from + 800].iter().sum::<u32>();
+    assert!(of(0) > 0, "the cache is never filled");
+    // It never rests for the 60 frames that it needs now.
+    assert_eq!(of(1600), 0, "{fills:?}");
+    fair.step(2400);
+    assert!(fair.stage.counts().cached > 0);
+}
+
+/// The cache for what rests takes memory that can be spared, says nothing where there is none, goes when others need it
+/// and comes again.
+#[test]
+fn the_cache_of_what_rests_leaves_memory_to_others() {
+    let with = |memory_budget| {
+        let null = NullConfig {
+            memory_budget,
+            ..NullConfig::default()
+        };
+        let desc = InstanceDescriptor {
+            null,
+            ..InstanceDescriptor::null()
+        };
+        Instance::new(&desc).adapters().remove(0)
+    };
+    let settings = ShadowSettings {
+        atlas_size: 4096,
+        ..at_once()
+    };
+    // `Stage::frame` fails at any warning.
+    let mut poor = Fair::new(&with(110 << 20), 1, settings, false);
+    for t in 0..200 {
+        poor.step(t);
+        let counts = poor.stage.counts();
+        assert_eq!((counts.cached, counts.cache_draws), (0, 0), "step {t}");
+        assert!(counts.lights == 2 && counts.drawn > 0);
+    }
+    let mut rich = Fair::new(&with(320 << 20), 1, settings, false);
+    let mut t = 0;
+    let until_cached = |fair: &mut Fair, t: &mut u32| {
+        let found = (0..2000).find(|_| {
+            *t += 1;
+            fair.step(*t);
+            fair.stage.counts().cached > 0
+        });
+        assert!(found.is_some(), "nothing comes from the cache");
+    };
+    until_cached(&mut rich, &mut t);
+    // More and more comes, 5 MiB each time, until the cache makes room for it: nothing is refused.
+    let bytes = vec![0u8; 1024 * 1024 * 4];
+    let mut ballast = Vec::new();
+    loop {
+        t += 1;
+        rich.step(t);
+        if rich.stage.counts().cached == 0 {
+            break;
+        }
+        let image = ImageData::new(ImageFormat::Rgba8Unorm, 1024, 1024, bytes.clone()).unwrap();
+        ballast.push(rich.stage.apply(|c| c.add_texture(image)));
+        assert!(ballast.len() < 64, "the cache never goes");
+        for _ in 0..61 {
+            t += 1;
+            rich.step(t);
+            let _ = rich.stage.frame();
+        }
+    }
+    rich.stage.apply(|c| {
+        for texture in ballast {
+            c.remove_texture(texture);
+        }
+    });
+    until_cached(&mut rich, &mut t);
+}
+
 /// Without memory for the cache everything is drawn anew, in every frame and not only in the first: what
 /// stands still keeps its shadow. A smaller atlas, for which there is room, has a cache again.
 #[test]

@@ -78,25 +78,37 @@ What it says: the light of the surroundings is not in its reads nor in its polyn
 
 The repairs of `pragma_rhi` on its own branch take 13 to 17 % off whole frames with the same picture. What is built here is to be measured again with them.
 
-## Round 2: what is asked now
+## Round 2: what was built and what was not
 
-| Experiment | Kind | What it is | Picture on lavapipe |
-|---|---|---|---|
-| `shadow_still` | remedy | what did not change for 30 frames is kept in the cache of the shadow maps, whatever the program says | same |
-| `ao_math` | remedy | the integral of the horizons without crosses, normalisations and seven of twelve sines, cosines and arc cosines for each slice | 137 of 130,560 bytes by 1; 120 of 57,600 by 1 |
-| `lamp_face` | remedy | the side of a lamp's cube without branches, its distance from the light instead of a root | same; 52 bytes by 1 |
-| `shadow_rank` | remedy, CPU | which shadow maps come first, before they are culled | the order of new shadows |
-| `probe_shadow_draws` | probe | shadow maps without what is in them: what clearing and copying costs | |
-| `probe_lamp_shadow`, `probe_sun_shadow` | probe | no shadow of lamps, none of the sun: math and reads | |
-| `probe_flat` | probe | the triangles, what the vertices send, the fog and the write: no material and no light | |
-| `probe_lamps`, `probe_lamp_model` | probe | no lamps at all; lamps without a highlight | |
-| `probe_sun`, `probe_around`, `probe_fog` | probe | without one of them | |
-| `probe_material_reads`, `probe_material_maps` | probe | the numbers of the material from nowhere, its textures from nowhere | |
-| `probe_ao_blur`, `probe_ao_spread` | probe | the two filters without telling surfaces apart | |
+GTX 650, `a1b3d0a` with the repairs of `pragma_rhi`, the change of a whole frame in ms. `relief` takes 52.39 there and `court` 59.11, for 72.5 and 68.7 at the end of M5g with the `pragma_rhi` of then.
+
+| Experiment | `relief` | `court` | Picture | |
+|---|---|---|---|---|
+| `shadow_still` | 0 | −9.49 | same | **built** (#223): what rests is kept in the cache of the shadow maps |
+| `ao_math` | −2.12 | −1.35 | 3,002 by 1; 28,690 by 1 | **built** (#224) |
+| `shadow_rank` | 0 | −1.63 | by 1 | not built. 16 maps are drawn with it as without, but others: it counts how long a map waits before it knows whether anything in it changed, so maps with nothing new push back those that have. The time was the difference between those maps; on the CPU it saves 0.15 ms |
+| `lamp_face` | +0.35 | +0.78 | same; 52 bytes by 1 | dropped |
+
+| Probe | `relief` | `court` |
+|---|---|---|
+| `probe_flat`: triangles, vertices, fog and the write alone | −34.09 | −20.56 |
+| `probe_lamps`: no lamps | −27.02 | −17.79 |
+| `probe_lamp_shadow`: lamps without shadows, neither math nor reads | −15.89 | −8.74 |
+| `probe_lamp_model`: lamps without a highlight | −4.09 | −4.97 |
+| `probe_sun`, `probe_sun_shadow` | −3.48, −1.52 | −1.80, −0.67 |
+| `probe_around`: no light of the surroundings | +5.95 | −2.86 |
+| `probe_material_maps`, `probe_material_reads` | −4.70, −1.44 | −0.08, −1.43 |
+| `probe_ao_blur`, `probe_ao_spread` | −0.26, −0.53 | −0.36, −0.56 |
+| `probe_fog` | +0.10 | −0.04 |
+| `probe_shadow_draws`: shadow maps with nothing in them | −0.13 | −16.07 |
+
+Without the light of the surroundings `relief` gets *slower*, as that light is what a faint lamp is compared with (#219): in the dark the shadow of every lamp is asked for.
+
+`shadow_still` had 3.87 ms in the pass `3d shadow cache`. That is not the copying, which is in `3d shadows`: it is what stands still being drawn into the cache, in about half of the frames, for the cascades of the sun. The camera of `court` walks, so every few frames a cascade moves on. It was drawn whole then, and its still part once more into the cache in the next frame. Now a map whose cache was of use the last time has its still part drawn into the cache at once, and takes it from there: once instead of twice.
+
+What was asked before the round:
 
 **a. Shadow maps of `court`.** 123 views have shadows there; in each frame 16 are drawn, which is the most that `High` allows, and 82 wait. No object says that it stands still, so each of the 16 is drawn whole: 1,653 instances of the statues in 99 draws, of which 40 walk. With `shadow_still` it is 95 instances in 25 draws, and the 16 begin with a copy from the cache. So 94 % of what is drawn is what did not move. While a lamp or the camera's cascade is new, its views are drawn whole as before. When the program does say it, `--shadows still`, the numbers are the same.
-
-If it is built, two things come with it. An object that moves now and then must not fill the cache each time: the longer wait of finding 6. And a program that says nothing gets the second map, 64 MB at `Medium`, as soon as something has stood still. The renderer goes on without where there is no room for it, as it does today.
 
 **b. Occlusion.** For each slice the shader made an axis with a cross product and a normalisation, the projected normal and its length, the angle of the normal, two cosines of angles that are sines of it, and two integrals with a sine and a cosine each. In the plane of a slice the normal has two coordinates, and one of them, along the direction to the camera, is the same for all slices. What is left is a sine and a cosine for the direction, three arc cosines and four roots. The steps to both sides share their root and their offset. The formula was compared with the old one for 20,000 random surfaces and horizons: 2 in 10^13 at most.
 
@@ -144,7 +156,7 @@ Not in an experiment: *what is off still costs a question.* Fog, the sun, layers
 
 The cache of shadow maps (#170) keeps what stands still apart from what moves. But an object only stands still for it if the program says so, `MeshInstance::is_static`. In `court --shadows all` no object says so, and in each frame 7 to 16 views are drawn whole: 14.5 ms. With `--shadows still`, where the same objects say it, 2.8.
 
-*Remedy:* the renderer sees it itself. It has the frame in which each slot changed. An object that did not change for 30 frames goes to those that stand still; one that moves goes back at once, and the still part of the maps that show it is drawn once more. So that one that moves now and then does not do that each time, it would wait twice as long after each return, up to 1,000 frames; the experiment `shadow_still` does not do that yet. The pictures are the same, as the map with the cache already is.
+*Remedy:* the renderer sees it itself. It has the frame in which each slot changed. An object that did not change for 30 frames goes to those that stand still; one that moves goes back at once, and the still part of the maps that show it is drawn once more. So that one that moves now and then does not do that each time, it waits twice as long after each return, up to 960 frames. The pictures are the same, as the map with the cache already is.
 
 ### 7. Views of shadow maps are culled and then postponed
 
@@ -215,4 +227,4 @@ At the same level, once the time is there. Each can be measured today with a swi
 
 ## Questions
 
-1. *Objects that stand still by themselves (6)?* A program that says nothing gets the cache's 64 MB of memory at `Medium` then. Proposal: only if there is room for it, as now with `is_static`.
+1. *Memory for the cache of what rests (#223).* A program that says nothing gets a second shadow map now, 64 MB at `Medium`, while an eighth of the memory stays free beside it. It goes when that falls to a sixteenth. Is that the right share?

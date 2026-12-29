@@ -51,7 +51,7 @@ ShaderPackage::new(
             "pragma::ambient_occlusion",
             &[],
             &[
-                ("pragma::ambient_occlusion", 0x5534_ea44_80a3_e034),
+                ("pragma::ambient_occlusion", 0x0c6e_b932_00f9_fed4),
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
                 ("pragma::normals", 0x7fa6_adde_cbfc_0e2c),
                 ("pragma::numbers", 0xfe95_4013_1a51_1c58),

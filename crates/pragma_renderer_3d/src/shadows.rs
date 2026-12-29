@@ -78,7 +78,8 @@ pub struct ShadowSettings {
     /// Off: nothing has a shadow, and the atlas is given back.
     pub enabled: bool,
     /// The width and height of the atlas, a power of two from 1024 to 8192. 4096 takes 64 MB, and the same
-    /// again once there are [static](crate::MeshInstance::is_static) casters next to others.
+    /// again once some casters rest while others move: if they are [static](crate::MeshInstance::is_static), or
+    /// otherwise where the device has memory to spare (DECISIONS.md #223).
     pub atlas_size: u32,
     /// The most tiles that are drawn in a frame, at least 1. A light whose tiles alone are more is drawn
     /// all the same.
@@ -176,6 +177,8 @@ struct Content {
     /// How many objects.
     stills: u32,
     movers: u32,
+    /// Some of them said that they never move.
+    says: bool,
 }
 
 impl Content {
@@ -202,6 +205,10 @@ struct Tile {
     drawn: Content,
     /// What the cache has for it.
     cached: Option<u64>,
+    /// It was drawn from the cache again after that was filled: worth filling the next time, too.
+    pays: bool,
+    /// When `now` was found out, for [`Shared::rests`]; `None` where nothing is looked for that rests.
+    at: Option<u64>,
 }
 
 /// What a [`Content`] depends on.
@@ -241,8 +248,6 @@ struct Unit {
     leaves: bool,
     /// It is for a probe alone: none of the others makes room for it.
     aside: bool,
-    /// Of the experiment `shadow_rank`: this frame does not look at it.
-    later: bool,
 }
 
 impl Unit {
@@ -255,6 +260,7 @@ impl Unit {
                 moving: 0,
                 stills: 0,
                 movers: 0,
+                says: false,
             },
             of: None,
             drawn: Content {
@@ -262,8 +268,11 @@ impl Unit {
                 moving: 0,
                 stills: 0,
                 movers: 0,
+                says: false,
             },
             cached: None,
+            pays: false,
+            at: None,
         };
         Self {
             owner,
@@ -281,7 +290,6 @@ impl Unit {
             strength: 1.0,
             leaves: false,
             aside: false,
-            later: false,
         }
     }
 
@@ -481,18 +489,26 @@ pub(crate) struct Shadows {
     pending: Option<(u64, ShadowWork)>,
     volumes: Vec<Seen>,
     rows: Vec<[f32; 4]>,
-    /// Of the experiment `shadow_still`: the revisions of the last frames, and which comes next.
-    revisions: [u64; CALM],
-    next: usize,
-    /// What did not change since this revision counts as what stands still.
-    calm: u64,
+    /// Whether there is memory for a cache of what rests without having said so.
+    room: Room,
+    /// Some objects said that they never move, so that there is a cache without regard to that.
+    says: bool,
     /// The list of a tile, and the runs of what moves in it.
     list: Vec<[u32; 2]>,
     movers: Vec<Run>,
 }
 
-/// After so many frames without a change an object counts as one that stands still.
-const CALM: usize = 30;
+/// Whether the cache may be there for what rests (DECISIONS.md #223).
+#[derive(Debug, Clone, Copy, Default)]
+struct Room {
+    is: bool,
+    /// The frames until the device is asked again.
+    asks: u32,
+}
+
+/// The device is asked for its memory after so many frames, and after so many where it was short of it.
+const ASKS: u32 = 60;
+const ASKS_AGAIN: u32 = 600;
 
 /// The widest cascade of a probe, in texels.
 const EYE_SIZE: u32 = 512;
@@ -510,6 +526,8 @@ impl Shadows {
         self.old.clear();
         self.pending = None;
         self.active = false;
+        self.room = Room::default();
+        self.says = false;
         self.forget_tiles();
     }
 
@@ -522,6 +540,48 @@ impl Shadows {
         self.old
             .retain(|(texture, view)| !destroyed(device, *texture, *view));
         (self.refused, self.no_cache) = (None, None);
+        self.room = Room {
+            is: false,
+            asks: ASKS_AGAIN,
+        };
+    }
+
+    /// Asks now and then whether the memory for the cache can be spared, and gives it back where not. What said that it
+    /// never moves has it as long as the device does not refuse it.
+    fn ask_for_room(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        if self.room.asks > 0 {
+            self.room.asks = self.room.asks.saturating_sub(1);
+            return Ok(());
+        }
+        let Some(on_device) = &mut self.on_device else {
+            return Ok(());
+        };
+        let now = cx.device().memory_budget()?;
+        let size = u64::from(on_device.size);
+        let map = if on_device.cache.is_some() {
+            0
+        } else {
+            size.saturating_mul(size).saturating_mul(4)
+        };
+        // For all that comes later: an eighth of what there is, half of that once the cache is there.
+        let share = if on_device.cache.is_some() { 4 } else { 3 };
+        let least = now.limit.min(now.budget) >> share;
+        self.room.is = now.available() >= least.saturating_add(map);
+        self.room.asks = if self.room.is { ASKS } else { ASKS_AGAIN };
+        if !self.room.is
+            && !self.says
+            && let Some(gone) = on_device.cache.take()
+        {
+            self.old.push((gone.texture, gone.view));
+            self.forget_cache();
+        }
+        Ok(())
+    }
+
+    fn forget_cache(&mut self) {
+        for tile in self.units.iter_mut().flatten().flat_map(Unit::tiles_mut) {
+            tile.cached = None;
+        }
     }
 
     /// Whether what the last frame was to draw is there now.
@@ -627,14 +687,8 @@ impl Shadows {
         self.plan_sun(sun, frame)?;
         self.plan_lamps(cx, lights, frame)?;
         self.choose_sizes();
-        if experiments::on("shadow_rank") {
-            self.choose_first()?;
-        }
         for (number, unit) in (0u32..).zip(&mut self.units) {
             let Some(unit) = unit else { continue };
-            if unit.later {
-                continue;
-            }
             let Some((fit, layers)) = unit.wanted else {
                 continue;
             };
@@ -661,32 +715,6 @@ impl Shadows {
                     .saturating_mul(TILES as u32)
                     .saturating_add(at as u32);
                 tile.view = visible.ask_shadow(number, tile.view, query)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// The experiment `shadow_rank`: only as many are looked at as may have room in the frame, twice.
-    fn choose_first(&mut self) -> Result<(), RenderError> {
-        self.work.clear();
-        for at in 0..self.units.len() {
-            if let Some(Some(unit)) = self.units.get(at)
-                && unit.wanted.is_some()
-            {
-                let matters = self.matters(unit);
-                self.work
-                    .try_reserve(1)
-                    .map_err(|_| RenderError::out_of_memory(1))?;
-                self.work.push((matters, at));
-            }
-        }
-        self.work
-            .sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        let mut room = self.settings.max_views_per_frame.saturating_mul(2);
-        for (_, at) in &self.work {
-            if let Some(Some(unit)) = self.units.get_mut(*at) {
-                unit.later = room == 0;
-                room = room.saturating_sub(unit.count as u32);
             }
         }
         Ok(())
@@ -991,7 +1019,7 @@ impl Shadows {
             let empty = unit.tiles().iter().all(|tile| tile.now.is_empty());
             unit.wanted.is_none()
                 || unit.leaves
-                || empty && !unit.later
+                || empty
                 || unit.drawn.is_some() && unit.strength >= 1.0
         })
     }
@@ -1021,13 +1049,8 @@ impl Shadows {
         } else {
             1.0
         };
-        if experiments::on("shadow_still")
-            && let Some(oldest) = self.revisions.get_mut(self.next)
-        {
-            self.calm = std::mem::replace(oldest, visible.revision());
-            self.next = self.next.wrapping_add(1) % CALM;
-        }
-        let calm = self.calm;
+        self.ask_for_room(cx)?;
+        let frame = self.room.is.then(|| visible.frame());
         self.work.clear();
         let sources = Sources {
             list: (0, 0),
@@ -1039,29 +1062,28 @@ impl Shadows {
             let Some((fit, _)) = unit.wanted else {
                 continue;
             };
-            if unit.later {
-                unit.waited = unit.waited.saturating_add(1);
-                let counts = &mut cx.counters().shadows;
-                counts.postponed = counts.postponed.saturating_add(unit.count as u32);
-                continue;
-            }
             for tile in unit.tiles_mut() {
                 let sources = Sources {
                     list: visible.state_of(tile.view),
                     ..sources
                 };
                 if tile.of != Some(sources) {
-                    tile.now = content(cx, (visible, materials), batches, tile.view, calm);
+                    tile.now = content(cx, (visible, materials), batches, tile.view, frame);
                     tile.of = Some(sources);
+                    tile.at = frame;
+                    self.says |= tile.now.says;
                 }
             }
             let same = unit.drawn == Some(fit)
                 && unit.resized(&self.squares).is_none()
                 && unit.tiles().iter().all(|tile| tile.now.shows(&tile.drawn));
-            if same || unit.leaves {
-                if experiments::on("shadow_rank") {
-                    unit.waited = 0;
+            if same {
+                // The same picture, perhaps with more of it at rest.
+                for tile in unit.tiles_mut() {
+                    tile.drawn = tile.now;
                 }
+            }
+            if same || unit.leaves {
                 continue;
             }
             self.work
@@ -1169,15 +1191,18 @@ impl Shadows {
             }
             if again && let Some(place) = tile.place {
                 let still = tile.now.still == tile.drawn.still;
-                // Only when the same things stand there for the second time is it worth it.
-                let from_cache = caches && !all && still && tile.now.stills != 0;
+                // Only when the same things stand there for the second time is it worth it, or where it was the last time.
+                let from_cache = caches
+                    && tile.now.stills != 0
+                    && (!all && still || tile.pays && tile.now.movers != 0);
                 let state = visible.view(tile.view);
                 let Some((state, view)) = state.and_then(|state| Some((state, state.desc()?)))
                 else {
                     continue;
                 };
                 let from = out.runs.len();
-                let calm = |slot| visible.changed(slot) <= self.calm;
+                // As it was found out: what rests by now is not in the number of the cache.
+                let rests = |slot| tile.at.is_some_and(|at| visible.rests(slot, at));
                 self.list.clear();
                 self.movers.clear();
                 self.list.extend_from_slice(&state.list);
@@ -1190,7 +1215,7 @@ impl Shadows {
                     let stills = if still {
                         run.count
                     } else {
-                        still_first(list, |[word, _]| calm(crate::lod::slot_of(*word)))
+                        still_first(list, |[word, _]| rests(crate::lod::slot_of(*word)))
                     };
                     if stills != 0 {
                         out.runs.push(Run {
@@ -1229,7 +1254,10 @@ impl Shadows {
                     casters: Casters::All,
                     from_cache,
                 };
-                if from_cache && tile.cached != Some(tile.now.still) {
+                if from_cache {
+                    tile.pays = tile.cached == Some(tile.now.still);
+                }
+                if from_cache && !tile.pays {
                     tile.cached = Some(tile.now.still);
                     out.cache.push(TileDraw {
                         casters: Casters::Still,
@@ -1248,7 +1276,7 @@ impl Shadows {
                 *budget = budget.saturating_sub(1);
                 let mut key = [0u8; 16];
                 let mut w = ByteWriter::new(&mut key);
-                for word in [place.x, place.y, place.size, u32::from(from_cache)] {
+                for word in [place.x, place.y, place.size, 0] {
                     w.u32(word);
                 }
                 cx.capture(&key);
@@ -1387,12 +1415,16 @@ impl Shadows {
                 Ok(map) => on_device.cache = Some(map),
                 Err(error) if error.is_device_lost() => return Err(error),
                 Err(error) => {
-                    // Everything is drawn anew from now on.
-                    cx.skipped("shadow cache", 1, error.clone());
-                    self.no_cache = Some(error);
-                    for tile in self.units.iter_mut().flatten().flat_map(Unit::tiles_mut) {
-                        tile.cached = None;
+                    // Everything is drawn anew from now on. Who did not ask for it hears nothing of it.
+                    if self.says {
+                        cx.skipped("shadow cache", 1, error.clone());
+                        self.no_cache = Some(error);
                     }
+                    self.room = Room {
+                        is: false,
+                        asks: ASKS_AGAIN,
+                    };
+                    self.forget_cache();
                     out.cache.clear();
                     for tile in &mut out.tiles {
                         tile.from_cache = false;
@@ -1909,7 +1941,7 @@ fn content(
     (visible, materials): (&Shared, &Materials),
     batches: &[Option<Batch>],
     at: usize,
-    calm: u64,
+    frame: Option<u64>,
 ) -> Content {
     let mut content = Content::default();
     let Some(state) = visible.view(at) else {
@@ -1931,14 +1963,12 @@ fn content(
                 _ => 0,
             };
             let own = mix(u64::from(*word).wrapping_add(0x9e37_79b9_7f4a_7c15));
-            let (sum, count) = if still || changed <= calm {
-                &mut standing
-            } else {
-                &mut moving
-            };
+            let rests = still || frame.is_some_and(|frame| visible.rests(slot, frame));
+            let (sum, count) = if rests { &mut standing } else { &mut moving };
             *sum = sum.wrapping_add(mix(own ^ mix(changed ^ mix(holes))));
             *count = count.wrapping_add(1);
         }
+        content.says |= still && standing.1 != 0;
         content.still = content.still.wrapping_add(standing.0);
         content.stills = content.stills.saturating_add(standing.1);
         content.moving = content.moving.wrapping_add(moving.0);

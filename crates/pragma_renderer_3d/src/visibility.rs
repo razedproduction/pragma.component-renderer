@@ -537,6 +537,10 @@ pub(crate) struct CullSet {
     slots: Vec<Option<(MeshInstanceId, u32)>>,
     /// The revision that changed an object last, by its slot.
     changed: Vec<u64>,
+    /// When it was changed last, and how long it has to rest after that.
+    rests: Vec<Rest>,
+    /// The number of the frame.
+    frame: u64,
     /// Whether shadow maps draw an object of theirs, by its slot.
     casters: Vec<bool>,
     /// The slot of its material plus one, if that has holes; else 0. By its slot.
@@ -549,6 +553,43 @@ pub(crate) struct CullSet {
     revision: u64,
     /// The revision that was measured.
     measured: u64,
+}
+
+/// After so many frames without a change an object counts as one that rests.
+const RESTS: u32 = 30;
+/// At the most, for one that moves again and again after it rested.
+const RESTS_MOST: u32 = 960;
+
+/// When an object counts as one that rests: what it shows is then worth keeping (DECISIONS.md #223).
+#[derive(Debug, Clone, Copy)]
+struct Rest {
+    since: u64,
+    /// The frames that it has to stay as it is.
+    needs: u32,
+}
+
+impl Rest {
+    const NEW: Self = Self {
+        since: 0,
+        needs: RESTS,
+    };
+
+    const fn at(&self, frame: u64) -> bool {
+        frame.saturating_sub(self.since) >= self.needs as u64
+    }
+
+    /// It changed. One that rested for no longer than it had to waits twice as long the next time, one that rested for much
+    /// longer half as long.
+    fn end(&mut self, frame: u64) {
+        let rested = frame.saturating_sub(self.since);
+        let needs = u64::from(self.needs);
+        if rested >= needs.saturating_mul(4) {
+            self.needs = (self.needs / 2).max(RESTS);
+        } else if rested >= needs {
+            self.needs = self.needs.saturating_mul(2).min(RESTS_MOST);
+        }
+        self.since = frame;
+    }
 }
 
 fn grow<T: Clone>(list: &mut Vec<T>, index: usize, empty: T) -> Result<(), RenderError> {
@@ -689,11 +730,23 @@ impl CullSet {
             grow(&mut self.slots, id.raw().index() as usize, None)?;
         }
         grow(&mut self.changed, item.slot as usize, 0)?;
+        grow(&mut self.rests, item.slot as usize, Rest::NEW)?;
         grow(&mut self.casters, item.slot as usize, false)?;
         grow(&mut self.holed, item.slot as usize, 0)?;
         self.revision = self.revision.wrapping_add(1);
         if let Some(changed) = self.changed.get_mut(item.slot as usize) {
             *changed = self.revision;
+        }
+        if let Some(rest) = self.rests.get_mut(item.slot as usize) {
+            match old {
+                Some(old) if old.owner == owner => rest.end(self.frame),
+                _ => {
+                    *rest = Rest {
+                        since: self.frame,
+                        ..Rest::NEW
+                    }
+                }
+            }
         }
         if let Some(place) = old
             && place.group == group
@@ -2030,6 +2083,7 @@ impl Shared {
 
     pub(crate) fn begin_views(&mut self) {
         self.set.measure();
+        self.set.frame = self.set.frame.wrapping_add(1);
         for view in &mut self.views {
             view.away |= !view.asked;
             view.asked = false;
@@ -2210,9 +2264,17 @@ impl Shared {
         self.set.holed.get(slot as usize)?.checked_sub(1)
     }
 
-    /// The revision of the last change of any object.
-    pub(crate) const fn revision(&self) -> u64 {
-        self.set.revision
+    /// The number of this frame, for [`Self::rests`].
+    pub(crate) const fn frame(&self) -> u64 {
+        self.set.frame
+    }
+
+    /// Whether the object in `slot` had not changed for long in `frame`, or a later one if nothing changed since.
+    pub(crate) fn rests(&self, slot: u32, frame: u64) -> bool {
+        self.set
+            .rests
+            .get(slot as usize)
+            .is_some_and(|rest| rest.at(frame))
     }
 
     /// The revision that changed the object in `slot` last.

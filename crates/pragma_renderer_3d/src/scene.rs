@@ -80,8 +80,8 @@ pub struct MeshInstance {
     /// Whether shadows fall on it.
     pub receive_shadows: bool,
     /// A promise that it hardly ever changes, neither its place nor its mesh or material: shadow maps then
-    /// keep what it casts while other things move (DECISIONS.md #171). When it does change it is
-    /// still right, but costs more.
+    /// keep what it casts while other things move, from the first frame on and with memory of its own
+    /// (DECISIONS.md #171, #223). When it does change it is still right, but costs more.
     pub is_static: bool,
 }
 

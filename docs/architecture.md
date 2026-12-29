@@ -453,8 +453,9 @@ them, one in a frame, and until then the object is drawn as in `Medium`.
    that is the same is not looked at again.
 4. **How many:** `max_views_per_frame`, 16 by default. The order is the weight of the light times the frames that it waits, so none waits forever. What waits shows what it had,
    together with the matrix that it was drawn with.
-5. **Still things** (`MeshInstance::is_static`): when a tile is drawn again and its still casters are the same as before, they go into a second texture, at the same place. From then on the tile begins as
-   a copy of it, and only what moves is drawn. Without memory for that texture tiles are drawn whole.
+5. **Still things**: `MeshInstance::is_static`, and what did not change for 30 frames, longer for what moves now and then (#223). When a tile is drawn again and its still casters are the
+   same as before, they go into a second texture, at the same place. From then on the tile begins as a copy of it, and only what moves is drawn. Where that was of use the last time, a tile that shows
+   something else gets its still part into that texture at once. Without memory for the texture tiles are drawn whole; for what did not say that it stands still, it is there only while memory is to spare.
 
 `FrameCounters::shadows` has lights, tiles, those drawn, postponed and begun from the cache, draws and instances. `DebugView::Shadows` shows the cascades in colors, `DebugView::ShadowAtlas` the atlas.
 
