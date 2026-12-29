@@ -154,6 +154,8 @@ pub struct Budget {
     counters: Option<pragma_renderer::core::FrameCounters>,
     /// Of buffers and textures, after the first half.
     memory: Option<(u64, u64, u64)>,
+    /// What the card has in all.
+    card: u64,
     /// What the views are to be drawn in.
     pub mode: QualityMode,
 }
@@ -199,6 +201,7 @@ impl Budget {
             last: None,
             counters: None,
             memory: None,
+            card: renderer.device().memory_budget()?.heap,
             mode: QualityMode::default(),
         };
         Ok((budget, renderer))
@@ -426,8 +429,9 @@ impl Budget {
         }
         if let Some((bytes, allocations, blocks)) = self.memory {
             println!(
-                "{name:12} GPU memory: {:.1} MiB in {allocations} allocations of {blocks} blocks",
-                bytes as f64 / 1048576.0
+                "{name:12} GPU memory: {:.1} MiB in {allocations} allocations of {blocks} blocks, of {} MiB",
+                bytes as f64 / 1048576.0,
+                self.card >> 20
             );
         }
         self.cpu.line(name, "CPU render()");

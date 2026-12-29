@@ -11,6 +11,8 @@
 
 #[path = "../examples/support/faces.rs"]
 mod faces;
+#[path = "../examples/support/field.rs"]
+mod field;
 #[path = "../../pragma_renderer_core/tests/support/gpu.rs"]
 mod gpu;
 #[path = "../examples/support/kinds.rs"]
@@ -31,8 +33,8 @@ use std::time::{Duration, Instant};
 use pragma_renderer::core::{
     AlphaMode, AntiAliasing, AutoExposure, FrameInput, FrameReport, LargeTransform, LinearRgba,
     MaterialDesc, MeshData, QualityLevel, RenderFeature, RenderResolution, RenderSettings,
-    RenderTarget, Renderer, RendererDescriptor, SceneCommands, SettingsState, SurfaceDesc,
-    SurfaceId,
+    RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands, SettingsState,
+    SurfaceDesc, SurfaceId,
 };
 use pragma_renderer::d2::{Scene2d, Shadow2dSettings};
 use pragma_renderer::d3::{
@@ -552,5 +554,183 @@ fn no_picture_breaks_when_the_maps_grow() {
             println!("picture {at}: {mean:.3}");
             assert!(mean < 4.0, "picture {at} is another one: {mean}");
         }
+    }
+}
+
+/// What stands in the light: things that change their shapes, or groups of things, far ones as pictures.
+enum Things {
+    Faces(faces::Faces),
+    Field(field::Field),
+}
+
+impl Things {
+    fn new(c: &mut SceneCommands, number: usize) -> Res<Self> {
+        Ok(match number {
+            0 => Self::Faces(faces::Faces::new(c, 6)?),
+            1 => Self::Field(field::Field::plant(c, 60, field::Made::Groups, true, true)?),
+            _ => Self::Faces(faces::Faces::new(c, 2)?),
+        })
+    }
+
+    fn pose(&mut self, c: &mut SceneCommands, time: f32) {
+        match self {
+            Self::Faces(faces) => faces.pose(c, time).unwrap(),
+            Self::Field(field) => field.hop(c, 4, time).unwrap(),
+        }
+    }
+
+    fn remove(self, c: &mut SceneCommands) {
+        match self {
+            Self::Faces(faces) => faces.remove(c),
+            Self::Field(field) => field.remove(c),
+        }
+    }
+}
+
+/// Levels of quality, sizes of the window and scenes that change in any order while frames are on their way, with the eye
+/// and without, on a device with little memory: nothing is refused, and at the end the picture is the one of a program
+/// that began with these settings. `PRAGMA_CHANGES` says how many; each milestone ends with hundreds of them, under
+/// `tools/validated.py`.
+#[test]
+fn many_changes_leave_nothing_behind() {
+    const LEVELS: [QualityLevel; 4] = [
+        QualityLevel::High,
+        QualityLevel::Ultra,
+        QualityLevel::Low,
+        QualityLevel::Medium,
+    ];
+    const SIZES: [(u32, u32); 3] = [(120, 68), (200, 112), (64, 96)];
+    // Enough for `Ultra`, and too little for its shadow maps beside those of another level.
+    const MEMORY: u64 = 600 << 20;
+    let changes = std::env::var("PRAGMA_CHANGES").map_or(8, |n| n.parse().unwrap());
+    let settings = |renderer: &Renderer, level: QualityLevel, eye: bool| {
+        let mut settings = renderer.quality_settings(level);
+        settings.change::<BloomSettings>(|bloom| bloom.enabled = eye);
+        settings.change::<LocalExposureSettings>(|local| local.enabled = eye);
+        settings
+    };
+    let look = |target, eye, at: u32| Camera {
+        position: DVec3::new(f64::from(at % 60) * 0.1, 4.2, 8.0),
+        exposure: if eye {
+            Exposure::Auto(AutoExposure::default())
+        } else {
+            Exposure::Ev100(14.0)
+        },
+        ..faces::camera(target)
+    };
+    // The cache of the shadow maps may be missing: that is said, and is no refusal.
+    let frame = |stage: &mut Stage, delta: f32| {
+        stage.input = stage.input.next(delta);
+        let report = stage.renderer.render(&stage.pool, &stage.input).unwrap();
+        assert!(report.presented());
+        assert!(!report.makes_room, "{:?}", report.warnings);
+        assert!(!report.is_out_of_memory(), "{:?}", report.warnings);
+        let only_the_cache = report.warnings.iter().all(|warning| {
+            matches!(warning, RenderWarning::ContentSkipped { kind, .. } if *kind == "shadow cache")
+        });
+        assert!(only_the_cache, "{:?}", report.warnings);
+        report
+    };
+    // At the same place of the jitter, and with an eye that is used to the light.
+    let settle = |stage: &mut Stage| {
+        let start = Instant::now();
+        let mut quiet = 0;
+        while quiet < 80 || !stage.input.frame().is_multiple_of(64) {
+            let report = frame(stage, 0.5);
+            let waits = stage.renderer.compiling_pipelines() > 0
+                || report.settings == SettingsState::Waiting;
+            quiet = if waits { 0 } else { quiet + 1 };
+            let time = start.elapsed();
+            assert!(time < Duration::from_secs(120), "it never rests");
+        }
+    };
+    // What nearly has the size for another level of detail keeps the one that it had: so all is out of sight once.
+    let rest = |stage: &mut Stage, camera, here: Camera| {
+        let mut away = here;
+        away.position.z = -9000.0;
+        for at in [here, away, here] {
+            let mut commands = stage.renderer.commands();
+            commands.update_camera(camera, at);
+            stage.renderer.apply(commands).unwrap();
+            settle(stage);
+        }
+        stage.picture()
+    };
+    let begin = |adapter: &Adapter, size, scene, eye, at| {
+        let mut made = None;
+        let stage = Stage::sized(adapter, 2, RenderSettings::default(), size, |c, target| {
+            faces::light(c);
+            let camera = c.spawn_camera(look(target, eye, at));
+            made = Some((Things::new(c, scene)?, camera));
+            Ok(())
+        });
+        (stage, made.unwrap())
+    };
+    for adapter in adapters() {
+        let adapter = adapter.with_memory_limit(MEMORY);
+        let (mut stage, (mut things, camera)) = begin(&adapter, SIZES[0], 0, true, 0);
+        let target = RenderTarget::Surface(stage.surface);
+        let (mut time, mut most) = (0u32, 0);
+        for at in 0..=changes {
+            // Every pair of levels, and each with other sizes and scenes than the last time.
+            let level = LEVELS[(at + at / 4 * (at / 16 % 3)) % 4];
+            let size = SIZES[at / 2 % 3];
+            let (eye, scene) = (at / 3 % 2 == 0, (at + 2) / 5 % 3);
+            stage
+                .renderer
+                .resize_surface(stage.surface, size.0, size.1)
+                .unwrap();
+            let new = settings(&stage.renderer, level, eye);
+            stage.renderer.apply_settings(new).unwrap();
+            if at % 5 == 3 {
+                let mut commands = stage.renderer.commands();
+                let new = Things::new(&mut commands, scene).unwrap();
+                std::mem::replace(&mut things, new).remove(&mut commands);
+                stage.renderer.apply(commands).unwrap();
+            }
+            let mut left = 4;
+            while left > 0 {
+                time += 1;
+                let mut commands = stage.renderer.commands();
+                things.pose(&mut commands, time as f32 / 60.0);
+                commands.update_camera(camera, look(target, eye, time));
+                stage.renderer.apply(commands).unwrap();
+                let report = frame(&mut stage, 1.0 / 60.0);
+                let now = stage.renderer.device().memory_budget().unwrap();
+                most = most.max(now.allocated);
+                if report.settings == SettingsState::Waiting {
+                    std::thread::sleep(Duration::from_millis(1));
+                } else {
+                    left -= 1;
+                }
+            }
+            if at % 100 != 0 && at != changes {
+                continue;
+            }
+            let picture = rest(&mut stage, camera, look(target, eye, time));
+            let (mut fresh, (mut others, viewer)) = begin(&adapter, size, scene, eye, time);
+            let new = settings(&fresh.renderer, level, eye);
+            fresh.renderer.apply_settings(new).unwrap();
+            let mut commands = fresh.renderer.commands();
+            others.pose(&mut commands, time as f32 / 60.0);
+            fresh.renderer.apply(commands).unwrap();
+            let here = look(RenderTarget::Surface(fresh.surface), eye, time);
+            let wanted = rest(&mut fresh, viewer, here);
+            if draws(&adapter) {
+                assert_eq!(picture.len(), wanted.len());
+                let away = picture.iter().zip(&wanted).map(|(a, b)| a.abs_diff(*b));
+                let largest = away.clone().max().unwrap();
+                let mean = away.map(f64::from).sum::<f64>() / picture.len() as f64;
+                println!(
+                    "{at} changes, {}: {mean:.4}, at most {largest}",
+                    level.name()
+                );
+                assert!(
+                    largest < 10 && mean < 0.1,
+                    "after {at} changes another picture: {mean}, {largest}"
+                );
+            }
+        }
+        println!("at most {} MiB", most >> 20);
     }
 }

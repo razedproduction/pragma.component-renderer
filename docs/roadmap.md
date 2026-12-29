@@ -5692,6 +5692,29 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 Drivers may move textures out of a card that is too full, and the desktop has its part of it. That fits both what was seen and when, but it is **an assumption**. A broken value can no longer stay in the picture (#232), whatever makes it.
 
+#### Many changes at run time — 2026-12-29
+
+`many_changes_leave_nothing_behind` changes the level, the size of the window, the scene and the eye in turn while frames are on their way, with 600 MiB, and compares with a program that began with the last settings: at most one step of 255 after 60 changes. `PRAGMA_CHANGES` says how many; 8 without it. For a milestone:
+
+```bash
+PRAGMA_CHANGES=300 python3 tools/validated.py --lavapipe -- cargo test --release --locked -p pragma_renderer --all-features --test settings many_changes -- --nocapture
+```
+
+On `3d2f244` it fails, as the second shadow map is refused (#233). **The broken picture itself cannot be shown on lavapipe:** with memory to spare that commit draws the right one there after 60 changes, so the test does not prove that the cause is gone.
+
+#### A newer card, on Linux
+
+One command, once the repairs are merged. It takes the NVIDIA card also beside another GPU, or stops and names what there is. The first scene comes again at the end, for the clocks. `pragma_rhi` does not tell the version of the driver; `nvidia-smi` does.
+
+```bash
+cargo build --release --locked -p pragma_renderer --all-features --example frame_budget && (
+  for scene in court relief lamps statues court; do
+    nvidia-smi --query-gpu=name,driver_version,memory.total,memory.used,clocks.gr,temperature.gpu,power.draw --format=csv
+    target/release/examples/frame_budget --adapter nvidia --size 1920x1080 --scene $scene --shadows all --around sky --develop exposure,bloom,local --quality high --passes || break
+  done
+) 2>&1 | tee measured.txt
+```
+
 ### The end of M5 — 2026-12-28
 
 M5 has no list of exit criteria of its own. What it promised are the boxes of its parts, the goals for the time that were set in M5d2 to M5g, and the acceptance of each part by the coordinator on the GTX 650. **M5a to M5g are accepted there. Open are the four boxes below, and what M5h and M5i wait for:** the memory of #213, the levels and modules of M5h, impostors once more, and the second search of M5i.

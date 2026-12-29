@@ -15,7 +15,7 @@ use pragma_renderer::pragma_rhi::{
 /// What the command line asked for.
 #[derive(Debug, Clone)]
 pub struct Choice {
-    /// `null`, `any` or `lavapipe`.
+    /// `null`, `any`, `lavapipe`, or `nvidia`: a card of theirs beside whatever else the machine has.
     pub adapter: String,
     /// Views draw what they can see; not with `--no-culling`.
     pub culling: bool,
@@ -108,11 +108,21 @@ impl Choice {
             ..InstanceDescriptor::default()
         };
         let instance = Instance::new(&desc);
-        let adapter = instance
-            .try_adapters()?
-            .into_iter()
-            .find(|adapter| self.adapter == "any" || software_name(adapter) == Some(&self.adapter))
-            .ok_or_else(|| format!("no `{}` adapter", self.adapter))?;
+        let mut adapters = instance.try_adapters()?;
+        let fits = |adapter: &Adapter| match self.adapter.as_str() {
+            "any" => true,
+            "nvidia" => {
+                let info = adapter.info();
+                info.vendor == 0x10de && info.device_type == DeviceType::DiscreteGpu
+            }
+            name => software_name(adapter) == Some(name),
+        };
+        let Some(at) = adapters.iter().position(fits) else {
+            let names: Vec<_> = adapters.iter().map(|a| a.info().name.clone()).collect();
+            let there = names.join(", ");
+            return Err(format!("no `{}` adapter, only: {there}", self.adapter).into());
+        };
+        let adapter = adapters.swap_remove(at);
         Ok((instance, adapter))
     }
 
