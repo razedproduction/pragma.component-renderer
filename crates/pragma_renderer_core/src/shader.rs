@@ -727,6 +727,7 @@ mod tests {
             [
                 "pragma::color",
                 "pragma::fullscreen",
+                "pragma::numbers",
                 "pragma::output",
                 "pragma::view"
             ]

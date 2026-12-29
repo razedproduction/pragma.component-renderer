@@ -27,9 +27,9 @@ use pragma_renderer::core::{
     SpatialFrame, SurfaceDesc, SurfaceId, Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d3::{
-    Background, Camera, DirectionalLight, Environment, Exposure, Light, LightId, MaterialShading,
-    MaterialType, MeshInstance, MeshInstanceId, PointLight, Projection, Scene3d, Scene3dCommands,
-    ShadowSettings, Sky, SpotLight, VisibleObjects,
+    Background, Camera, CameraId, DirectionalLight, Environment, Exposure, Light, LightId,
+    MaterialShading, MaterialType, MeshInstance, MeshInstanceId, PointLight, Projection, Scene3d,
+    Scene3dCommands, ShadowSettings, Sky, SpotLight, VisibleObjects,
 };
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -720,6 +720,7 @@ struct Fair {
     stage: Stage,
     rider: MeshInstanceId,
     lights: Vec<LightId>,
+    camera: CameraId,
 }
 
 impl Fair {
@@ -735,8 +736,8 @@ impl Fair {
         let rider = stage.spawn(&ride(0));
         let from = DVec3::new(2.5, 4.5, 6.0);
         let camera = stage.camera(from, looking(from, DVec3::ZERO));
+        let camera = stage.apply(|c| c.spawn_camera(camera));
         let lights = stage.apply(|c| {
-            let _ = c.spawn_camera(camera);
             vec![
                 c.spawn_light(sun(Vec3::new(-0.5, -1.0, -0.35), true)),
                 c.spawn_light(Light::Point(bulb(DVec3::new(0.4, 3.5, 0.3)))),
@@ -751,6 +752,7 @@ impl Fair {
             stage,
             rider,
             lights,
+            camera,
         }
     }
 
@@ -940,23 +942,37 @@ fn the_cache_of_what_rests_leaves_memory_to_others() {
         assert!(found.is_some(), "nothing comes from the cache");
     };
     until_cached(&mut rich, &mut t);
-    // More and more comes, 5 MiB each time, until the cache makes room for it: nothing is refused.
+    // Of use more than once, so that the shadow maps fill it at once where something else comes into view.
+    for _ in 0..4 {
+        t += 1;
+        rich.step(t);
+        assert!(rich.stage.counts().cached > 0);
+    }
+    // More and more comes, 5 MiB each time, until the cache makes room for it: nothing is refused. Nothing moves
+    // meanwhile, so that what the shadow maps show was found out while there was room.
+    let used = |fair: &Fair| fair.stage.renderer.device().memory_budget().unwrap().used;
     let bytes = vec![0u8; 1024 * 1024 * 4];
     let mut ballast = Vec::new();
     loop {
-        t += 1;
-        rich.step(t);
-        if rich.stage.counts().cached == 0 {
-            break;
-        }
+        let before = used(&rich);
         let image = ImageData::new(ImageFormat::Rgba8Unorm, 1024, 1024, bytes.clone()).unwrap();
         ballast.push(rich.stage.apply(|c| c.add_texture(image)));
         assert!(ballast.len() < 64, "the cache never goes");
         for _ in 0..61 {
-            t += 1;
-            rich.step(t);
             let _ = rich.stage.frame();
         }
+        if used(&rich) + (32 << 20) < before {
+            break;
+        }
+    }
+    // Nothing changes, and the cascades of the sun move on with the camera: what was known to rest asks for no cache.
+    for i in 0..200 {
+        let camera = rich.camera;
+        let from = DVec3::new(2.5 + f64::from(i) * 0.1, 4.5, 6.0);
+        let moved = rich.stage.camera(from, looking(from, DVec3::ZERO));
+        rich.stage.apply(|c| c.update_camera(camera, moved));
+        let counts = rich.stage.counts();
+        assert_eq!((counts.cached, counts.cache_draws), (0, 0), "camera {i}");
     }
     rich.stage.apply(|c| {
         for texture in ballast {

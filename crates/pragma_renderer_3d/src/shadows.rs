@@ -536,6 +536,7 @@ impl Shadows {
         if let Some(gone) = self.on_device.take() {
             self.give_back(&gone);
             self.forget_tiles();
+            self.forget_cache();
         }
         self.old
             .retain(|(texture, view)| !destroyed(device, *texture, *view));
@@ -566,6 +567,7 @@ impl Shadows {
         // For all that comes later: an eighth of what there is, half of that once the cache is there.
         let share = if on_device.cache.is_some() { 4 } else { 3 };
         let least = now.limit.min(now.budget) >> share;
+        let was = self.room.is;
         self.room.is = now.available() >= least.saturating_add(map);
         self.room.asks = if self.room.is { ASKS } else { ASKS_AGAIN };
         if !self.room.is
@@ -573,14 +575,21 @@ impl Shadows {
             && let Some(gone) = on_device.cache.take()
         {
             self.old.push((gone.texture, gone.view));
+        }
+        if was && !self.room.is {
             self.forget_cache();
         }
         Ok(())
     }
 
+    /// After the room for the cache, or the cache itself, went: what merely rests counts as moving from now on, also
+    /// in tiles whose lists stay the same. Or one of them would ask for the memory again.
     fn forget_cache(&mut self) {
         for tile in self.units.iter_mut().flatten().flat_map(Unit::tiles_mut) {
             tile.cached = None;
+            tile.pays = false;
+            tile.of = None;
+            tile.at = None;
         }
     }
 
