@@ -48,9 +48,6 @@ struct Scope {
     sum: AtomicU64,
 }
 
-/// Passes that only copy.
-const COPIES: [&str; 3] = ["3d shadow copies", "3d shadow shift", "3d shadow shifted"];
-
 impl Scope {
     fn new(name: &'static str) -> Self {
         Self {
@@ -181,7 +178,7 @@ impl Budget {
         renderer.set_profile_sink(Some(sink.clone()));
         let support = renderer
             .device_mut()
-            .enable_pass_timing(&PassTimingDescriptor::new(64, 8))?;
+            .enable_pass_timing(&PassTimingDescriptor::new(96, 8))?;
         let budget = Self {
             name,
             support,
@@ -360,8 +357,6 @@ impl Budget {
                 ReplayEvent::Pass(name) => Some(name.as_str()),
                 _ => None,
             });
-            // Nobody measures copies: `frame to frame` has them.
-            let names = names.filter(|name| !COPIES.contains(name));
             if names.clone().count() != times.len() {
                 return Err("a frame has other passes than its recording".into());
             }
@@ -379,8 +374,8 @@ impl Budget {
         Ok(())
     }
 
-    /// Prints the lines to compare. The GPU time is the sum of the passes: copies between them
-    /// and waits for the previous one are not in it.
+    /// Prints the lines to compare. The GPU time is the sum of the passes, also of those that
+    /// copy; waits between them are not in it.
     pub fn print(mut self) {
         let name = self.name;
         if let Some(c) = self.counters {

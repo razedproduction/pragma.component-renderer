@@ -113,13 +113,20 @@ impl Fit {
         }
     }
 
+    /// Whether it is a cascade that only stands at another place than `old`.
+    pub(crate) fn follows(&self, old: &Self) -> bool {
+        matches!(self.shape, Shape::Sun { .. })
+            && self.shape == old.shape
+            && self.rotation == old.rotation
+    }
+
     /// Where in the map of `old`, with `size` texels a side, the first texel of this one is; only if all that both
     /// have is the same.
     pub(crate) fn shifted(&self, old: &Self, size: u32) -> Option<[i32; 2]> {
         let Shape::Sun { half, .. } = self.shape else {
             return None;
         };
-        if self.shape != old.shape || self.rotation != old.rotation {
+        if !self.follows(old) {
             return None;
         }
         let axes = self.rotation.as_dquat().normalize_or(DQuat::IDENTITY);
@@ -137,19 +144,34 @@ impl Fit {
         Some([whole(moved.x), whole(-moved.y)])
     }
 
-    /// The part of the tile `at` that may show something in a sphere: the least and the greatest x and y, from 0 to 1.
-    pub(crate) fn covers(&self, at: usize, centre: DVec3, radius: f32) -> [f32; 4] {
+    /// The part of the tile `at` that may show something in a box and a sphere: the least and the greatest x and y. The
+    /// tile is from 0 to 1. The box has the axes of `frame`; `half` is half its size.
+    pub(crate) fn covers(
+        &self,
+        at: usize,
+        (centre, frame): (DVec3, DQuat),
+        half: Vec3,
+        radius: f32,
+    ) -> [f32; 4] {
         const ALL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
         let turn = match self.shape {
             Shape::Lamp { .. } => self.rotation * face(at),
             Shape::Sun { .. } => self.rotation,
         };
         let p = turn.conjugate().mul_vec3((centre - self.origin).as_vec3());
+        // As far as the box reaches along an axis of the tile: what the planes at its sides go by.
+        let reach = |axis: Vec3| {
+            let axis = frame.conjugate().mul_vec3(turn.mul_vec3(axis).as_dvec3());
+            axis.as_vec3().abs().dot(half)
+        };
         let ([x0, x1], [y0, y1]) = match self.shape {
-            Shape::Sun { half, .. } => (
-                [(p.x - radius) / half, (p.x + radius) / half],
-                [(p.y - radius) / half, (p.y + radius) / half],
-            ),
+            Shape::Sun { half, .. } => {
+                let (x, y) = (reach(Vec3::X), reach(Vec3::Y));
+                (
+                    [(p.x - x) / half, (p.x + x) / half],
+                    [(p.y - y) / half, (p.y + y) / half],
+                )
+            }
             Shape::Lamp { near, tangent } => {
                 let (front, back) = (-p.z - radius, -p.z + radius);
                 if front <= near {
@@ -166,7 +188,7 @@ impl Fit {
                 (ends(p.x), ends(p.y))
             }
         };
-        let to = |n: f32| (n * 0.5 + 0.5).clamp(0.0, 1.0);
+        let to = |n: f32| n * 0.5 + 0.5;
         [to(x0), to(-y1), to(x1), to(-y0)]
     }
 

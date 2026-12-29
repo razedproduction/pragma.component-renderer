@@ -2264,17 +2264,21 @@ impl Shared {
         self.set.holed.get(slot as usize)?.checked_sub(1)
     }
 
-    /// The frame of the object in `slot`, and a sphere around it there.
-    pub(crate) fn ball(&self, slot: u32) -> Option<(Option<SpatialFrameId>, DVec3, f32)> {
+    /// The frame of the object in `slot`, and the box and the sphere there by which it is left out of views. None if
+    /// it is in all of them.
+    pub(crate) fn bounds(&self, slot: u32) -> Option<(Option<SpatialFrameId>, DVec3, Vec3, f32)> {
         let place = self.set.place(slot)?;
         let group = self.set.group(place.group)?;
         let item = group.get(place.at as usize)?;
         let home = self.set.homes.get(group.home as usize)?;
-        Some((
-            home.frame,
-            group.centre + item.centre.as_dvec3(),
-            item.radius,
-        ))
+        let centre = group.centre + item.centre.as_dvec3();
+        (!item.always).then_some((home.frame, centre, item.half, item.radius))
+    }
+
+    /// The frame of the object in `slot`.
+    pub(crate) fn home(&self, slot: u32) -> Option<SpatialFrameId> {
+        let group = self.set.group(self.set.place(slot)?.group)?;
+        self.set.homes.get(group.home as usize)?.frame
     }
 
     /// The number of this frame, for [`Self::rests`].

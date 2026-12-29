@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use pragma_rhi::{
-    BindGroup, BindGroupLayout, Buffer, BufferBinding, BufferUsages, CommandEncoder, ComputePass,
+    BindGroup, BindGroupLayout, Buffer, BufferBinding, BufferUsages, ComputePass, CopyPass,
     RenderPass, Sampler, TextureFormat, TextureUsages, TextureView,
 };
 
@@ -352,7 +352,7 @@ type RasterFn =
 type ComputeFn =
     dyn Fn(&PassContext<'_>, &mut ComputePass<'_>) -> Result<(), RenderError> + Send + Sync;
 type TransferFn =
-    dyn Fn(&PassContext<'_>, &mut CommandEncoder) -> Result<(), RenderError> + Send + Sync;
+    dyn Fn(&PassContext<'_>, &mut CopyPass<'_>) -> Result<(), RenderError> + Send + Sync;
 
 pub(crate) enum Recorder {
     None,
@@ -1605,7 +1605,7 @@ impl TransferPass<'_> {
     /// Finishes the declaration with the recording.
     pub fn record<F>(mut self, record: F)
     where
-        F: Fn(&PassContext<'_>, &mut CommandEncoder) -> Result<(), RenderError>
+        F: Fn(&PassContext<'_>, &mut CopyPass<'_>) -> Result<(), RenderError>
             + Send
             + Sync
             + 'static,

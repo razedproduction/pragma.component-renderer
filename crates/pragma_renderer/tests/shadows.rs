@@ -877,6 +877,21 @@ fn what_rests_is_kept_and_changes_no_picture() {
     }
 }
 
+/// A pixel of `a` that is another light than in `b`, and not just that of a pixel up to two farther on: so it is not at
+/// the edge of a shadow.
+fn off_edges(a: &[f32], b: &[f32]) -> Option<usize> {
+    let side = SIZE as usize;
+    (0..a.len()).find(|&at| {
+        let (x, y) = (at % side, at / side);
+        let rows = y.saturating_sub(2)..(y + 3).min(side);
+        let around = rows.flat_map(|y| &b[y * side..][x.saturating_sub(2)..(x + 3).min(side)]);
+        let (least, most) = around.fold((f32::MAX, 0.0f32), |(least, most), n| {
+            (least.min(*n), most.max(*n))
+        });
+        a[at] < least - 0.002 || a[at] > most + 0.002
+    })
+}
+
 /// A cascade that moves on takes along what it has. After hundreds of steps, there and back, the map is as one that is
 /// drawn anew but for rounding: with something that moves over what is new in it, with tiles of other sizes at other places meanwhile, and
 /// when something that rested comes, moves or goes in the same frame.
@@ -950,12 +965,63 @@ fn cascades_that_move_on_are_as_drawn_anew() {
             look(&mut fresh, t);
             let (a, b) = (fair.stage.image(), fresh.stage.image());
             let apart = a.iter().zip(&b).filter(|(a, b)| a != b).count();
-            // At the edges of shadows, where a texel that was drawn from a step farther on is rounded the other way. It
-            // does not add up: nothing is drawn from what was drawn before.
-            assert!(apart <= 20, "step {t}: {apart} pixels");
+            // At the edges of shadows a texel that was drawn from a step farther on may be rounded the other way; how
+            // many are is up to the device. It does not add up: nothing is drawn from what was drawn before.
+            assert!(apart * 200 <= a.len(), "step {t}: {apart} pixels");
+            if let Some(at) = off_edges(&a, &b) {
+                panic!("step {t}: pixel {at} is {} and not {}", a[at], b[at]);
+            }
         }
         assert!(moved_on > 60 && moved_on > whole, "{moved_on} {whole}");
     }
+}
+
+/// Of a field of things that stand still, a cascade that moves on draws those at its new edge, and not the ones that it
+/// leaves behind.
+#[test]
+fn a_cascade_that_moves_on_draws_its_edge() {
+    let adapter = Instance::new(&InstanceDescriptor::null())
+        .adapters()
+        .remove(0);
+    let settings = ShadowSettings {
+        cascades: 1,
+        ..at_once()
+    };
+    let mut stage = Stage::new(&adapter, 1, settings);
+    for i in 0..900 {
+        let place = [f64::from(i % 30) - 15.0, 0.0, f64::from(i / 30) - 15.0];
+        let _ = stage.spawn(&block(place.map(|n| n * 2.0), [1.8; 3]));
+    }
+    let look = |x: f64| {
+        let from = DVec3::new(x, 4.0, 6.0);
+        (from, looking(from, from - DVec3::new(0.0, 4.0, 6.0)))
+    };
+    let (from, turn) = look(0.0);
+    let desc = stage.camera(from, turn);
+    let camera = stage.apply(|c| {
+        let _ = c.spawn_light(sun(Vec3::new(0.0, -1.0, 0.0), true));
+        c.spawn_camera(desc)
+    });
+    let whole = stage.counts().instances;
+    let (mut moved_on, mut most) = (0, 0);
+    for t in 0..400 {
+        // First in a small circle, until what stands still is known to.
+        let x = if t < 100 {
+            f64::from(t % 2) * 8.0
+        } else {
+            f64::from(t - 100) * 0.1
+        };
+        let (from, turn) = look(x);
+        let desc = stage.camera(from, turn);
+        stage.apply(|c| c.update_camera(camera, desc));
+        let counts = stage.counts();
+        if t > 100 && counts.moved_on > 0 {
+            moved_on += counts.moved_on;
+            most = most.max(counts.instances);
+        }
+    }
+    assert!(whole > 100 && moved_on > 3, "{whole} {moved_on}");
+    assert!(most * 7 < whole, "{most} of {whole}");
 }
 
 /// A lamp that turns has the same shadows: a point light in every way, a spot light about its own axis.

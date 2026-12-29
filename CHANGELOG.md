@@ -131,7 +131,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
-- **Lamps and their shadows take less time, and so does ambient occlusion** (decisions #217 to #221, #223 to #226). Pictures with them differ by one step of 8 bits at most, but for a pixel here and there. Shadows of the sun differ by one step at their edges. `FrameCounters::shadows` has `moved_on`: cascades that took along what they had.
+- **Lamps and their shadows take less time, and so does ambient occlusion** (decisions #217 to #221, #223 to #226). Pictures with them differ by one step of 8 bits at most, but for a pixel here and there. Those of the sun are sharper in places, up to 179 steps at an edge: a finer cascade reaches farther than before. `FrameCounters::shadows` has `moved_on`: cascades that took along what they had.
   - Shadow maps find out by themselves what stands still, and draw only what moves. That needs a second shadow atlas, 64 MB at 4096 texels; it is there only while an eighth of the memory stays free, and goes when others need it. `is_static` still helps from the first frame on.
   - The first 256 lights of a view are in its uniform block. `SCENE_DATA_VERSION` is 6: build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are.
   - `DeviceRequirements::minimum` asks for uniform buffers of 16 KiB, which every Vulkan device has.
@@ -144,7 +144,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   - `pragma.engine`: a component for `InstanceGroup`, for scattered things and tiles of a level; `with_impostor(24.0)` for what stands far away in tens of thousands and has 64 triangles or more in its last level; weights of morph targets beside the joint palette.
   - `pragma.component-assets`: morph targets of glTF 2.0 become `MeshData::with_morphs`, sparse where they are; `EXT_mesh_gpu_instancing` becomes an `InstanceGroup`.
 - **A night in which the sky moves takes less time** (decision #197): what is made of the light of the Sun and the Moon is made anew only when it is seen.
-- `pragma_rhi` is pinned to `4481a2a` of its pull request 18, which makes shaders cheaper (decision #222). Programs that name a revision of it take the same one.
+- For extensions: `TransferPass::record` gives a `CopyPass` of `pragma_rhi` and no longer a `CommandEncoder` (decision #227). Its copies are called as before, and have a time beside the other passes.
+- `pragma_rhi` is pinned to `94504ab` of its pull request 18, which makes shaders cheaper (decisions #222, #227). Programs that name a revision of it take the same one.
 - Small textures of the graph that are not in use wait for 240 frames and not for 8 before they are freed, at most eight of them.
 - **Finer materials and places, for those who do not use them yet.** To move:
   - New fields: `MaterialDesc::layers`, `SpotLight::pattern`. End literals with `..Default::default()`.

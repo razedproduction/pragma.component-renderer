@@ -3956,7 +3956,8 @@ fn record_pass(
             });
             record(ctx, &mut compute)
         }
-        (Recorder::Transfer(record), _) => record(ctx, encoder),
+        // The RHI times it as one, beside the other passes.
+        (Recorder::Transfer(record), _) => record(ctx, &mut encoder.begin_copy_pass()),
         (Recorder::None, PassKind::Compute | PassKind::Transfer) => Ok(()),
         (recorder @ (Recorder::Raster(_) | Recorder::None), _) => {
             let missing = || RenderError::invalid("render pass", "attachment not live");
