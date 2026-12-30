@@ -5915,9 +5915,22 @@ Two reviews in the cloud and one by reading looked at the renderer after M5. Thi
 
 **API.** Four breaks: `RenderSettings::set` and `change` ask for `Clone + PartialEq`; `PrewarmProgress` is `#[non_exhaustive]`; two features of one name are refused; `IdTable::insert` refuses removed ids. `RenderFeature::extract` now also runs in quarantine, and `init` no longer at every retry. All else is new, and named in the changelog.
 
-**Tests that changed.** `levels_of_quality_change_the_shadows` waits until the work of a level is done, which is now spread, and one exact count became a least: a lamp that comes later moves the masks of others, so there are as many masks drawn as lamps **or more**. `a_frame_keeps_to_its_budget`, `shadows_fade_when_lights_change_places`, `a_setting_that_does_nothing_is_said_once` and `global_light_has_no_shadow_and_layers_count` have shadows without room, or an occluder that is nowhere, and now expect the warning about it. No expected picture changed.
+**Tests that changed.** `levels_of_quality_change_the_shadows` waits until the work of a level is done, which is now spread, and one exact count became a least: a lamp that comes later moves the masks of others, so there are as many masks drawn as lamps **or more**. `a_frame_keeps_to_its_budget`, `shadows_fade_when_lights_change_places`, `a_setting_that_does_nothing_is_said_once` and `global_light_has_no_shadow_and_layers_count` have shadows without room, or an occluder that is nowhere, and now expect the warning about it. No expected picture changed. The example `pass_images` gives 2D scenes no settings of 3D any more, which nothing read.
 
-**Checks.** Still running; the results come here.
+**Checks,** on Linux with four threads, lavapipe and the null backend. Code of `602a6f1`, where no other is named.
+
+| What | Result |
+|---|---|
+| all tests, release, all features, with doc tests | 829 passed, 0 failed |
+| the same with Rust 1.88, debug | 829 passed, 0 failed |
+| default features, debug (code of `d33a285`) | 820 passed, 0 failed |
+| fmt, clippy, docs with `-D warnings`; audit; `cargo deny` in the three workspaces; SPIR-V compiled again to the same bytes | clean |
+| each feature by itself; samples: clippy, tests, validated pictures; window: clippy, tests (code of `d33a285`) | clean |
+| CI's validated tests, `ui_path`, `views_pick`, `custom_shader`, `shared_device`, `frame_budget` (code of `d33a285`); `pass_images`; the window with 13 lost devices, twice | no message with synchronization validation |
+| 253 expected pictures; with a prepass, without, and with the least limits | equal |
+| all pictures of `pass_images` against `3a06362`, Teapot and Suzanne among them | the same bytes, the same picks |
+| a steady frame on the CPU, null backend, 65 scenes against `3a06362` | median ratio 1.007, single scenes scatter by 15 %. Seven of the slowest again, by turns: 0.98 to 1.06. Six with the real release profile: 0.976 to 0.997 |
+| allocations | all `alloc` tests pass as they were: a steady frame allocates nothing |
 
 **Gaps.**
 
