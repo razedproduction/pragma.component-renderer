@@ -9,17 +9,24 @@
     clippy::panic
 )]
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
 use pragma_renderer::core::{
-    FrameInput, FrameReport, ImageData, ImageFormat, RenderError, RenderFeature, RenderTarget,
-    RenderWarning, Renderer, RendererDescriptor, SceneCommands, SurfaceDesc, SurfaceId,
+    Criticality, FrameInput, FrameReport, ImageData, ImageFormat, InitContext, PrepareContext,
+    QualityLevel, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RenderTarget,
+    RenderWarning, Renderer, RendererDescriptor, SceneCommands, SurfaceDesc, SurfaceId, ViewDesc,
 };
 use pragma_renderer::d2::{
     Camera2d, Drawable, Scene2d, Scene2dCommands, Sprite, SpriteId, Tile, TileMap, TileSet, Tiles,
     UiCommands, UiFrame, UiRenderer, UiTexture, UiTextureDesc, UiTextureFormat, UiVertex,
 };
+use pragma_renderer::d3::{Camera, DirectionalLight, Light, Scene3d, Scene3dCommands};
 use pragma_renderer::pragma_math::Vec2;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
-use pragma_renderer::pragma_rhi::{Adapter, Instance, InstanceDescriptor, NullConfig};
+use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
+use pragma_renderer::pragma_rhi::{Adapter, Device, Instance, InstanceDescriptor, NullConfig};
 
 const MIB: u64 = 1 << 20;
 
@@ -98,6 +105,91 @@ fn map(c: &mut SceneCommands, side: u32) -> Drawable {
 fn spawn_map(c: &mut SceneCommands, side: u32) -> SpriteId {
     let map = map(c, side);
     c.spawn_sprite(map)
+}
+
+/// Counts how often the renderer made room.
+struct Rooms(Arc<AtomicU32>);
+
+impl RenderFeature for Rooms {
+    fn name(&self) -> &'static str {
+        "rooms"
+    }
+    fn criticality(&self) -> Criticality {
+        Criticality::Optional
+    }
+    fn init(&mut self, _: &mut InitContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn prepare(&mut self, _: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn build(&self, _: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn make_room(&mut self, _: &mut Device) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The GPU is waited for once when settings are given that do not fit, not again and again.
+#[test]
+fn the_same_settings_make_room_once() {
+    let rooms = Arc::new(AtomicU32::new(0));
+    let mut stage = Stage::new(
+        &with(64 * MIB),
+        vec![
+            Box::new(Scene2d::new().unwrap()),
+            Box::new(Rooms(Arc::clone(&rooms))),
+        ],
+    );
+    let target = stage.target();
+    stage.apply(|c| {
+        let _ = c.spawn_camera_2d(Camera2d::new(target));
+        spawn_map(c, 6000)
+    });
+    for _ in 0..50 {
+        stage
+            .renderer
+            .apply_settings(RenderSettings::default())
+            .unwrap();
+        stage.frame();
+    }
+    // By itself, and for the program's word.
+    assert_eq!(rooms.load(Ordering::Relaxed), 2);
+}
+
+/// The device is lost at the moment at which new settings come: they are what the program wants on the next one.
+#[test]
+fn settings_outlive_a_device_that_is_lost_as_they_come() {
+    for frames in 1..12 {
+        let adapter = with(256 * MIB);
+        let mut stage = Stage::new(&adapter, vec![Box::new(Scene3d::new())]);
+        let low = stage.renderer.quality_settings(QualityLevel::Low);
+        stage.renderer.apply_settings(low).unwrap();
+        let executor = Executor::new(&stage.pool, AsyncConfig::default()).unwrap();
+        stage.renderer.set_executor(Some(executor));
+        let target = stage.target();
+        stage.apply(|c| {
+            let _ = c.spawn_camera(Camera::new(target));
+            c.spawn_light(Light::Directional(DirectionalLight {
+                shadows: true,
+                ..DirectionalLight::default()
+            }))
+        });
+        for _ in 0..5 {
+            stage.frame();
+        }
+        let best = stage.renderer.quality_settings(QualityLevel::Ultra);
+        stage.renderer.apply_settings(best.clone()).unwrap();
+        for _ in 0..frames {
+            stage.frame();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stage.renderer.simulate_device_loss();
+        assert!(stage.try_frame().unwrap_err().is_device_lost());
+        stage.renderer.recover(&with(2048 * MIB)).unwrap();
+        assert!(*stage.renderer.settings() == best, "after {frames}");
+    }
 }
 
 /// The program takes away what did not fit and adds something else while the feature is left out.

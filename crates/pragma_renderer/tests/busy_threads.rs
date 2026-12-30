@@ -15,11 +15,13 @@ use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 
 use pragma_renderer::core::{
-    FrameInput, FrameReport, LargeTransform, MaterialDesc, MeshData, RenderFeature, RenderTarget,
-    Renderer, RendererDescriptor, SceneCommands, SurfaceDesc,
+    FrameInput, FrameReport, LargeTransform, MaterialDesc, MeshData, QualityLevel, RenderFeature,
+    RenderSettings, RenderTarget, Renderer, RendererDescriptor, SceneCommands, SettingsState,
+    SurfaceDesc,
 };
 use pragma_renderer::d3::{
-    Atmosphere, Camera, Environment, MeshInstance, Scene3d, Scene3dCommands,
+    Atmosphere, Camera, Environment, MeshInstance, PbrSettings, Scene3d, Scene3dCommands,
+    ShadowSettings,
 };
 use pragma_renderer::pragma_math::Vec3;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -153,4 +155,110 @@ fn a_frame_does_not_wait_for_threads_that_do_something_else() {
     }
     let progress = stage.renderer.prewarm_progress(&keys);
     assert_eq!((progress.pending, progress.failed), (0, 0));
+}
+
+/// A program may say in every frame what it wants: that is no reason for it never to come.
+#[test]
+fn settings_that_are_given_in_every_frame_arrive() {
+    let mut stage = Stage::new();
+    let executor = Executor::new(&stage.pool, AsyncConfig::default()).unwrap();
+    stage.renderer.set_executor(Some(executor));
+    stage.frame();
+    let mut arrived = 0;
+    for _ in 0..3000 {
+        let settings = stage.renderer.quality_settings(QualityLevel::High);
+        stage.renderer.apply_settings(settings).unwrap();
+        arrived += u32::from(stage.frame().settings == SettingsState::Changed);
+        if arrived > 0 && stage.renderer.coming_settings().is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(arrived, 1);
+    // They are there: to say it again begins nothing.
+    let settings = stage.renderer.quality_settings(QualityLevel::High);
+    stage.renderer.apply_settings(settings).unwrap();
+    assert_eq!(stage.frame().settings, SettingsState::Current);
+}
+
+/// What waits comes, then what was said last, and nothing of what was said in between.
+#[test]
+fn the_newest_settings_wait_behind_those_that_are_on_their_way() {
+    let mut stage = Stage::new();
+    let executor = Executor::new(&stage.pool, AsyncConfig::default()).unwrap();
+    stage.renderer.set_executor(Some(executor));
+    stage.frame();
+    let tier = |stage: &Stage| {
+        let settings = stage.renderer.settings().get::<PbrSettings>().cloned();
+        settings.unwrap_or_default().tier
+    };
+    let of = |stage: &Stage, level| {
+        let settings = stage.renderer.quality_settings(level);
+        settings.get::<PbrSettings>().unwrap().tier
+    };
+    let levels = [QualityLevel::High, QualityLevel::Medium, QualityLevel::Low];
+    let [first, between, last] = levels.map(|level| of(&stage, level));
+    assert!(first != last && between != last, "they differ in the tier");
+    for level in levels {
+        let settings = stage.renderer.quality_settings(level);
+        stage.renderer.apply_settings(settings).unwrap();
+        stage.frame();
+    }
+    let mut seen = Vec::new();
+    for _ in 0..5000 {
+        if stage.frame().settings == SettingsState::Changed {
+            seen.push(tier(&stage));
+        }
+        if stage.renderer.coming_settings().is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(seen, [first, last]);
+}
+
+/// Who goes back to what is shown waits for nothing.
+#[test]
+fn going_back_is_done_at_once() {
+    let mut stage = Stage::new();
+    let executor = Executor::new(&stage.pool, AsyncConfig::default()).unwrap();
+    stage.renderer.set_executor(Some(executor));
+    stage.frame();
+    let settings = stage.renderer.quality_settings(QualityLevel::High);
+    stage.renderer.apply_settings(settings).unwrap();
+    assert_eq!(stage.frame().settings, SettingsState::Waiting);
+    let now = stage.renderer.settings().clone();
+    stage.renderer.apply_settings(now).unwrap();
+    assert!(stage.renderer.coming_settings().is_none());
+    assert_eq!(stage.frame().settings, SettingsState::Current);
+}
+
+/// One thing is changed in what was given last, also while that still waits.
+#[test]
+fn a_change_keeps_the_rest() {
+    let mut stage = Stage::new();
+    let executor = Executor::new(&stage.pool, AsyncConfig::default()).unwrap();
+    stage.renderer.set_executor(Some(executor));
+    stage.frame();
+    let best = stage.renderer.quality_settings(QualityLevel::High);
+    stage.renderer.apply_settings(best.clone()).unwrap();
+    stage.frame();
+    let shadows = |settings: &mut RenderSettings| {
+        settings.change(|shadows: &mut ShadowSettings| shadows.soft_sun = true);
+    };
+    stage.renderer.change_settings(shadows).unwrap();
+    let mut wanted = best.clone();
+    shadows(&mut wanted);
+    assert!(wanted != best);
+    assert!(*stage.renderer.coming_settings().unwrap() == wanted);
+    for _ in 0..3000 {
+        stage.frame();
+        if stage.renderer.coming_settings().is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(*stage.renderer.settings() == wanted);
+    wanted.remove::<ShadowSettings>();
+    assert!(wanted.get::<ShadowSettings>().is_none() && wanted != best);
 }

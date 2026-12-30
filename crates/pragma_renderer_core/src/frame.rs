@@ -1,5 +1,9 @@
 //! A frame's inputs and its report (DECISIONS.md #15, #42).
 
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use crate::SurfaceId;
 
 /// Everything about time a frame depends on — passed in, never read from a clock inside the
@@ -502,42 +506,94 @@ impl FrameInput {
 
 /// Feature-specific settings, keyed by their concrete type.
 ///
+/// They are values: cheap to copy, and equal when they hold equal settings of the same types.
+///
 /// ```
 /// use pragma_renderer_core::RenderSettings;
+/// #[derive(Clone, PartialEq)]
 /// struct Shadows(u32);
-/// let mut settings=RenderSettings::default();
+/// let mut settings = RenderSettings::default();
 /// settings.set(Shadows(4));
-/// assert_eq!(settings.get::<Shadows>().unwrap().0,4);
+/// assert_eq!(settings.get::<Shadows>().unwrap().0, 4);
+///
+/// // One thing is another, and the rest stays.
+/// let before = settings.clone();
+/// settings.set(Shadows(2));
+/// assert!(settings != before);
+/// settings.set(Shadows(4));
+/// assert!(settings == before);
 /// ```
 ///
 /// [`Renderer::quality_settings`](crate::Renderer::quality_settings) makes some for a
-/// [`QualityLevel`](crate::QualityLevel).
-#[derive(Default, Debug)]
-pub struct RenderSettings(crate::FrameTable);
+/// [`QualityLevel`](crate::QualityLevel), and [`Renderer::change_settings`](crate::Renderer::change_settings) changes
+/// what the renderer has.
+#[derive(Default, Clone, PartialEq)]
+pub struct RenderSettings(HashMap<TypeId, Held>);
+
+/// The settings of one feature.
+#[derive(Clone)]
+struct Held(Arc<dyn Setting>);
+
+trait Setting: Any + Send + Sync {
+    fn same(&self, other: &dyn Setting) -> bool;
+    fn name(&self) -> &'static str;
+}
+
+impl<T: Clone + PartialEq + Send + Sync + 'static> Setting for T {
+    fn same(&self, other: &dyn Setting) -> bool {
+        (other as &dyn Any).downcast_ref::<T>() == Some(self)
+    }
+    fn name(&self) -> &'static str {
+        std::any::type_name::<T>()
+    }
+}
+
+impl PartialEq for Held {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0.same(&*other.0)
+    }
+}
+
+impl std::fmt::Debug for RenderSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut names: Vec<_> = self.0.values().map(|held| held.0.name()).collect();
+        names.sort_unstable();
+        f.debug_set().entries(names).finish()
+    }
+}
+
 impl RenderSettings {
     /// Replaces the settings of one feature. Use a distinct type per feature.
-    pub fn set<T: Send + Sync + 'static>(&mut self, value: T) {
-        self.0.insert(value);
+    pub fn set<T: Clone + PartialEq + Send + Sync + 'static>(&mut self, value: T) {
+        self.0.insert(TypeId::of::<T>(), Held(Arc::new(value)));
     }
     /// Changes some of the settings of one feature, from its defaults where there are none.
     ///
     /// ```
     /// use pragma_renderer_core::RenderSettings;
-    /// #[derive(Default)]
+    /// #[derive(Clone, PartialEq, Default)]
     /// struct Shadows { size: u32, soft: bool }
     /// let mut settings = RenderSettings::default();
     /// settings.change(|shadows: &mut Shadows| shadows.size = 2048);
     /// assert_eq!(settings.get::<Shadows>().unwrap().size, 2048);
     /// ```
-    pub fn change<T: Send + Sync + Default + 'static>(&mut self, change: impl FnOnce(&mut T)) {
-        let mut value = self.0.take::<T>();
+    pub fn change<T: Clone + PartialEq + Send + Sync + Default + 'static>(
+        &mut self,
+        change: impl FnOnce(&mut T),
+    ) {
+        let mut value = self.get::<T>().cloned().unwrap_or_default();
         change(&mut value);
-        self.0.put(value);
+        self.set(value);
     }
     /// Returns the configured value, or None to use the feature default.
     #[must_use]
-    pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
-        self.0.get()
+    pub fn get<T: 'static>(&self) -> Option<&T> {
+        let held = self.0.get(&TypeId::of::<T>())?;
+        (&*held.0 as &dyn Any).downcast_ref()
+    }
+    /// Takes the settings of one feature away: it has its defaults then.
+    pub fn remove<T: 'static>(&mut self) {
+        self.0.remove(&TypeId::of::<T>());
     }
 }
 

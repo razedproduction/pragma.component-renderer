@@ -468,6 +468,8 @@ pub struct Renderer {
     make_room: bool,
     /// That was done for these settings and surfaces: a refusal is one now.
     tried: bool,
+    /// And once more when the program gave the same settings again.
+    insisted: bool,
     /// Limits below WebGPU's, until the first frame reports them.
     reduced_limits: Vec<crate::ReducedLimit>,
     /// Counts devices, from 0.
@@ -489,6 +491,8 @@ pub struct Renderer {
     settings: crate::RenderSettings,
     /// Those that wait for their pipelines, and whether a frame found all of them.
     coming: Option<(crate::RenderSettings, bool)>,
+    /// The newest that were given while others waited: they begin when those are there.
+    next: Option<crate::RenderSettings>,
     executor: Option<Executor>,
     sink: Sink,
     history: Vec<([TextureView; 2], TextureView)>,
@@ -907,23 +911,49 @@ impl Renderer {
         &self.settings
     }
 
-    /// Settings that wait for their pipelines: those of the last [`apply_settings`](Self::apply_settings).
+    /// Settings that wait: those of the last [`apply_settings`](Self::apply_settings).
     #[must_use]
     pub fn coming_settings(&self) -> Option<&crate::RenderSettings> {
-        self.coming.as_ref().map(|(settings, _)| settings)
+        let coming = self.coming.as_ref().map(|(settings, _)| settings);
+        self.next.as_ref().or(coming)
+    }
+
+    /// Changes the settings that the program gave last, whether they are there or still wait, and
+    /// [applies](Self::apply_settings) the result: what `change` does not name stays.
+    ///
+    /// ```
+    /// # use pragma_renderer_core::{Renderer, RenderError, RenderResolution};
+    /// # fn smaller(renderer: &mut Renderer) -> Result<(), RenderError> {
+    /// renderer.change_settings(|settings| settings.set(RenderResolution::Scale(0.75)))
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`apply_settings`](Self::apply_settings).
+    pub fn change_settings(
+        &mut self,
+        change: impl FnOnce(&mut crate::RenderSettings),
+    ) -> Result<(), RenderError> {
+        let mut settings = self.coming_settings().unwrap_or(&self.settings).clone();
+        change(&mut settings);
+        self.apply_settings(settings)
     }
 
     /// Installs a settings snapshot for subsequent frames.
     ///
     /// With an [executor](Self::set_executor), and after the first frame, the frames go on with the settings
     /// from before while the pipelines for the new ones are compiled in the background, and then all of
-    /// the new ones come at once. [`FrameReport::settings`] says when. A second call takes the place of settings
-    /// that still wait. A replay needs an executor where the recording had one.
+    /// the new ones come at once. [`FrameReport::settings`] says when. Settings that wait are not held up by a second
+    /// call: they come, and after them the newest that were given in the meantime. The settings that are shown take
+    /// the place of all that wait, and those that were given last change nothing, so a program may call
+    /// this in every frame. A replay needs an executor where the recording had one.
     ///
     /// After a frame for which the device had too little memory ([`FrameReport::is_out_of_memory`] or
     /// [`RenderError::is_out_of_memory`]) they come at once: the next frame waits for the GPU, gives back what
     /// the ones before had, starts the features again that were quarantined for it, and only then makes what the new ones
-    /// need. So a lower [`QualityLevel`](crate::QualityLevel) is all that a program has to answer.
+    /// need. So a lower [`QualityLevel`](crate::QualityLevel) is all that a program has to answer. The same settings
+    /// again do so once; after that [`retry_feature`](Self::retry_feature) is for a program that took something away.
     ///
     /// # Errors
     /// Any feature can reject the update. The previous settings remain active.
@@ -937,14 +967,23 @@ impl Renderer {
         if let Some(r) = &mut self.recording {
             r.events.push(crate::ReplayEvent::Settings);
         }
-        self.make_room |= self.short;
-        self.tried = false;
         if self.executor.is_some() && self.frames > 0 && !self.short {
-            self.coming = Some((settings, false));
-        } else {
-            self.coming = None;
-            self.make_room |= self.crowds(&settings);
+            if settings == self.settings {
+                (self.coming, self.next) = (None, None);
+            } else if let Some((coming, _)) = &self.coming {
+                self.next = (settings != *coming).then_some(settings);
+            } else {
+                self.coming = Some((settings, false));
+            }
+            return Ok(());
+        }
+        (self.coming, self.next) = (None, None);
+        if settings != self.settings {
+            self.make_room |= self.short || self.crowds(&settings);
             self.settings = settings;
+            (self.tried, self.insisted) = (false, false);
+        } else if self.short && !std::mem::replace(&mut self.insisted, true) {
+            self.make_room = true;
         }
         Ok(())
     }
@@ -1065,6 +1104,7 @@ impl Renderer {
             short: false,
             make_room: false,
             tried: false,
+            insisted: false,
             budget_warning: budget.local_probes != requested.local_probes
                 || budget.material_extensions != requested.material_extensions,
             reduced_limits: crate::requirements::reduced(device.limits()),
@@ -1083,6 +1123,7 @@ impl Renderer {
             surfaces: IdTable::new(),
             settings: Default::default(),
             coming: None,
+            next: None,
             executor: None,
             sink: None,
             history: Vec::new(),
@@ -1288,8 +1329,9 @@ impl Renderer {
             }
         }
         // On the new device nothing is there for either.
-        next.settings = match self.coming.take() {
-            Some((coming, _)) => coming,
+        let coming = self.coming.take().map(|(coming, _)| coming);
+        next.settings = match self.next.take().or(coming) {
+            Some(newest) => newest,
             None => std::mem::take(&mut self.settings),
         };
         next.executor = self.executor.take();
@@ -1622,7 +1664,7 @@ impl Renderer {
             entry.config.width = width;
             entry.config.height = height;
             entry.dirty = true;
-            self.tried = false;
+            (self.tried, self.insisted) = (false, false);
         }
         Ok(())
     }
@@ -2304,6 +2346,7 @@ impl Renderer {
         // settings will.
         let settled = self.pipelines.runtime.waiting() == 0;
         self.short = refused && std::mem::replace(&mut self.tried, true) && settled;
+        self.insisted &= refused;
         if !refused || self.short {
             // A feature that had too little for its cache alone goes on without it.
             return drawn;
@@ -2352,21 +2395,21 @@ impl Renderer {
             self.recording.as_mut(),
             self.replay.as_ref(),
         )?;
-        report.settings = match self.coming.take() {
+        report.settings = match &self.coming {
             Some((settings, true)) => {
-                if self.crowds(&settings) {
+                // While they still wait: a device that is lost here must not take them with it.
+                if self.crowds(settings) {
                     self.make_room()?;
                 }
-                self.settings = settings;
+                let next = self.next.take().map(|next| (next, false));
+                if let Some((settings, _)) = std::mem::replace(&mut self.coming, next) {
+                    self.settings = settings;
+                    (self.tried, self.insisted) = (false, false);
+                }
                 crate::SettingsState::Changed
             }
-            waiting => {
-                self.coming = waiting;
-                match self.coming {
-                    Some(_) => crate::SettingsState::Waiting,
-                    None => crate::SettingsState::Current,
-                }
-            }
+            Some(_) => crate::SettingsState::Waiting,
+            None => crate::SettingsState::Current,
         };
         let frame = {
             // Blocks until the oldest frame on its way is done.

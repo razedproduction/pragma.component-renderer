@@ -135,6 +135,7 @@ pub trait RenderFeature: Send + 'static {
     /// use pragma_renderer_core::pragma_rhi::Limits;
     /// use pragma_renderer_core::{QualityLevel, RenderSettings};
     ///
+    /// #[derive(Clone, PartialEq)]
     /// struct Steps(u32);
     ///
     /// // In `impl RenderFeature for ...`:
@@ -662,6 +663,7 @@ impl PrepareContext<'_> {
     /// ```
     /// use pragma_renderer_core::{PipelineKey, PrepareContext, RenderError};
     ///
+    /// #[derive(Clone, PartialEq)]
     /// struct Glow(bool);
     ///
     /// fn prepare(cx: &mut PrepareContext<'_>, key: PipelineKey) -> Result<(), RenderError> {
