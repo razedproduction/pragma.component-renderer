@@ -117,6 +117,8 @@ fn waiting() -> Res<()> {
     let (mut renderer, surface) =
         renderer(vec![Box::new(Scene3d::new().with_executor(&executor))])?;
     let mut time = pool;
+    // The scene has the threads already; the settings want them once more.
+    renderer.set_executor(Some(executor.clone()));
     scene(&mut renderer, surface)?;
     time.frames(&mut renderer, 3)?;
     let mut settings = RenderSettings::default();
