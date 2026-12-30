@@ -298,6 +298,15 @@ struct Seen {
 }
 
 impl DrawList {
+    /// While nothing is prepared: forgets what came and went without ever being on the device.
+    fn tidy(&mut self, instances: &IdTable<MeshInstanceId, Entry>) {
+        self.dirty.retain(|id| instances.contains(*id));
+        self.posed.retain(|id| instances.contains(*id));
+        self.gone.retain(|entry| {
+            entry.draw.slot().is_some() || entry.material.is_some() || entry.batch.is_some()
+        });
+    }
+
     fn touch(&mut self, id: MeshInstanceId, entry: &mut Entry) {
         if !std::mem::replace(&mut entry.dirty, true) {
             self.dirty.push(id);
@@ -2983,6 +2992,116 @@ fn make_scene_slot(
     }
 }
 
+impl Scene3d {
+    /// Takes over a command. Counts in `stale` what is about something that is gone.
+    fn take(
+        &mut self,
+        command: Command3d,
+        stale: &mut u32,
+        no_type: &mut u32,
+    ) -> Result<(), RenderError> {
+        match command {
+            Command3d::Mesh(id, instance) => {
+                if let Some(entry) = self.instances.get_mut(id) {
+                    entry.note(id, &mut self.motion);
+                    entry.instance = instance;
+                    self.draws.touch(id, entry);
+                } else if !self.instances.admits(id) {
+                    *stale = stale.saturating_add(1);
+                } else {
+                    self.instances.insert(
+                        id,
+                        Entry {
+                            instance,
+                            draw: DrawObject::new(),
+                            material: None,
+                            batch: None,
+                            state: State::Hidden,
+                            joints: 0,
+                            first_joint: 0,
+                            mesh: 0,
+                            dirty: true,
+                            posed: false,
+                            aside: false,
+                        },
+                    )?;
+                    self.draws.dirty.push(id);
+                }
+            }
+            Command3d::MeshTransform(id, transform) => match self.instances.get_mut(id) {
+                Some(entry) => {
+                    entry.note(id, &mut self.motion);
+                    entry.instance.transform = transform;
+                    self.draws.touch(id, entry);
+                }
+                None => *stale = stale.saturating_add(1),
+            },
+            Command3d::DespawnMesh(id) => {
+                self.palettes.remove(&id);
+                self.morphs.remove(id);
+                if let Some(entry) = self.instances.remove(id) {
+                    self.draws.gone.push(entry);
+                    self.despawned.push(Despawned::Mesh(id));
+                } else {
+                    *stale = stale.saturating_add(1);
+                }
+            }
+            Command3d::Camera(id, camera) => {
+                if self.cameras.admits(id) {
+                    self.cameras.insert(id, camera)?;
+                } else {
+                    *stale = stale.saturating_add(1);
+                }
+            }
+            Command3d::DespawnCamera(id) => {
+                if self.cameras.remove(id).is_some() {
+                    self.gone_cameras.push(id);
+                    self.despawned.push(Despawned::Camera(id));
+                } else {
+                    *stale = stale.saturating_add(1);
+                }
+            }
+            Command3d::Light(id, light) => {
+                let known = self.lights.set(id, light)?;
+                *stale = stale.saturating_add(u32::from(!known));
+            }
+            Command3d::DespawnLight(id) => {
+                if self.lights.remove(id) {
+                    self.despawned.push(Despawned::Light(id));
+                } else {
+                    *stale = stale.saturating_add(1);
+                }
+            }
+            Command3d::Probe(id, probe) => {
+                let known = self.probes.set(id, probe)?;
+                *stale = stale.saturating_add(u32::from(!known));
+            }
+            Command3d::CaptureProbe(id) => {
+                *stale = stale.saturating_add(u32::from(!self.probes.again(id)));
+            }
+            Command3d::DespawnProbe(id) => {
+                if self.probes.remove(id) {
+                    self.despawned.push(Despawned::Probe(id));
+                } else {
+                    *stale = stale.saturating_add(1);
+                }
+            }
+            Command3d::Environment(environment) => self.environment = environment,
+            Command3d::MaterialShading(material, shading) => {
+                let known = shading.and_then(|shading| {
+                    let order = self.types.order(shading.kind)?;
+                    Some(Shaded { order, shading })
+                });
+                if known.is_none() && shading.is_some() {
+                    *no_type = no_type.saturating_add(1);
+                }
+                self.materials.shade(material, known)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl RenderFeature for Scene3d {
     fn name(&self) -> &'static str {
         "3d"
@@ -3085,10 +3204,14 @@ impl RenderFeature for Scene3d {
         self.despawned.clear();
         self.motion.begin_frame();
         let (ids, mut stale_types, mut untyped) = (cx.ids().clone(), 0u32, 0u32);
+        // A command that fails is no reason to lose the others: the first error is told at the end.
+        let mut result = Ok(());
         for command in cx.commands::<MaterialTypeCommand>() {
             let materials = &mut self.materials;
-            if !self.types.command(command, materials, &ids, &mut untyped)? {
-                stale_types = stale_types.saturating_add(1);
+            match self.types.command(command, materials, &ids, &mut untyped) {
+                Ok(true) => {}
+                Ok(false) => stale_types = stale_types.saturating_add(1),
+                Err(error) => result = result.and(Err(error)),
             }
         }
         cx.stale_ids(MaterialTypeId::KIND, stale_types);
@@ -3101,99 +3224,14 @@ impl RenderFeature for Scene3d {
             self.stars = stars;
         }
         for command in cx.commands::<Command3d>() {
-            match command {
-                Command3d::Mesh(id, instance) => {
-                    if let Some(entry) = self.instances.get_mut(id) {
-                        entry.note(id, &mut self.motion);
-                        entry.instance = instance;
-                        self.draws.touch(id, entry);
-                    } else {
-                        self.instances.insert(
-                            id,
-                            Entry {
-                                instance,
-                                draw: DrawObject::new(),
-                                material: None,
-                                batch: None,
-                                state: State::Hidden,
-                                joints: 0,
-                                first_joint: 0,
-                                mesh: 0,
-                                dirty: true,
-                                posed: false,
-                                aside: false,
-                            },
-                        )?;
-                        self.draws.dirty.push(id);
-                    }
-                }
-                Command3d::MeshTransform(id, transform) => match self.instances.get_mut(id) {
-                    Some(entry) => {
-                        entry.note(id, &mut self.motion);
-                        entry.instance.transform = transform;
-                        self.draws.touch(id, entry);
-                    }
-                    None => stale = stale.saturating_add(1),
-                },
-                Command3d::DespawnMesh(id) => {
-                    self.palettes.remove(&id);
-                    self.morphs.remove(id);
-                    if let Some(entry) = self.instances.remove(id) {
-                        self.draws.gone.push(entry);
-                        self.despawned.push(Despawned::Mesh(id));
-                    } else {
-                        stale = stale.saturating_add(1);
-                    }
-                }
-                Command3d::Camera(id, camera) => {
-                    self.cameras.insert(id, camera)?;
-                }
-                Command3d::DespawnCamera(id) => {
-                    if self.cameras.remove(id).is_some() {
-                        self.gone_cameras.push(id);
-                        self.despawned.push(Despawned::Camera(id));
-                    } else {
-                        stale = stale.saturating_add(1);
-                    }
-                }
-                Command3d::Light(id, light) => {
-                    self.lights.set(id, light)?;
-                }
-                Command3d::DespawnLight(id) => {
-                    if self.lights.remove(id) {
-                        self.despawned.push(Despawned::Light(id));
-                    } else {
-                        stale = stale.saturating_add(1);
-                    }
-                }
-                Command3d::Probe(id, probe) => self.probes.set(id, probe)?,
-                Command3d::CaptureProbe(id) => {
-                    stale = stale.saturating_add(u32::from(!self.probes.again(id)));
-                }
-                Command3d::DespawnProbe(id) => {
-                    if self.probes.remove(id) {
-                        self.despawned.push(Despawned::Probe(id));
-                    } else {
-                        stale = stale.saturating_add(1);
-                    }
-                }
-                Command3d::Environment(environment) => self.environment = environment,
-                Command3d::MaterialShading(material, shading) => {
-                    let known = shading.and_then(|shading| {
-                        let order = self.types.order(shading.kind)?;
-                        Some(Shaded { order, shading })
-                    });
-                    if known.is_none() && shading.is_some() {
-                        no_type = no_type.saturating_add(1);
-                    }
-                    self.materials.shade(material, known)?;
-                }
-            }
+            result = result.and(self.take(command, &mut stale, &mut no_type));
         }
         let mut lost = Lost::default();
         for command in cx.commands::<GroupCommand>() {
-            if let Some(id) = self.groups.command(command, &mut self.motion, &mut lost)? {
-                self.despawned.push(Despawned::Group(id));
+            match self.groups.command(command, &mut self.motion, &mut lost) {
+                Ok(Some(id)) => self.despawned.push(Despawned::Group(id)),
+                Ok(None) => {}
+                Err(error) => result = result.and(Err(error)),
             }
         }
         stale = stale.saturating_add(lost.stale);
@@ -3219,10 +3257,10 @@ impl RenderFeature for Scene3d {
                     pending = None;
                     if self.instances.get(id).is_some() {
                         self.pending_palette.clear();
-                        self.pending_palette
-                            .try_reserve(count)
-                            .map_err(|_| RenderError::out_of_memory(count))?;
-                        pending = Some((id, count));
+                        match self.pending_palette.try_reserve(count) {
+                            Ok(()) => pending = Some((id, count)),
+                            Err(_) => result = result.and(Err(RenderError::out_of_memory(count))),
+                        }
                     } else {
                         stale = stale.saturating_add(1);
                     }
@@ -3263,11 +3301,16 @@ impl RenderFeature for Scene3d {
         for command in cx.commands::<MorphCommand>() {
             let instances = &mut self.instances;
             let known = |id| instances.contains(id);
-            if let Some(id) = self.morphs.command(command, known, &mut stale)?
-                && let Some(entry) = instances.get_mut(id)
-                && entry.batch.is_some()
-            {
-                self.draws.touch(id, entry);
+            match self.morphs.command(command, known, &mut stale) {
+                Ok(Some(id)) => {
+                    if let Some(entry) = instances.get_mut(id)
+                        && entry.batch.is_some()
+                    {
+                        self.draws.touch(id, entry);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => result = result.and(Err(error)),
             }
         }
         stale = stale.saturating_add(self.materials.settle(cx.assets()));
@@ -3277,7 +3320,12 @@ impl RenderFeature for Scene3d {
                 "{no_type} materials got a material type that this scene does not have"
             ));
         }
-        Ok(())
+        if !cx.is_active() {
+            self.draws.tidy(&self.instances);
+            self.lights.tidy();
+            self.groups.tidy();
+        }
+        result
     }
 
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {

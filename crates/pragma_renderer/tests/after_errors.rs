@@ -1,0 +1,219 @@
+//! What a program finds after something went wrong: a feature that was left out, memory that ran out, a lost device.
+//! All on the null backend, which has as much memory as a test says.
+#![cfg(all(feature = "2d", feature = "3d", feature = "post"))]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic
+)]
+
+use pragma_renderer::core::{
+    FrameInput, FrameReport, ImageData, ImageFormat, RenderError, RenderFeature, RenderTarget,
+    RenderWarning, Renderer, RendererDescriptor, SceneCommands, SurfaceDesc, SurfaceId,
+};
+use pragma_renderer::d2::{
+    Camera2d, Drawable, Scene2d, Scene2dCommands, Sprite, SpriteId, Tile, TileMap, TileSet, Tiles,
+    UiCommands, UiFrame, UiRenderer, UiTexture, UiTextureDesc, UiTextureFormat, UiVertex,
+};
+use pragma_renderer::pragma_math::Vec2;
+use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+use pragma_renderer::pragma_rhi::{Adapter, Instance, InstanceDescriptor, NullConfig};
+
+const MIB: u64 = 1 << 20;
+
+/// A device with this much memory.
+fn with(memory: u64) -> Adapter {
+    let instance = Instance::new(&InstanceDescriptor {
+        null: NullConfig {
+            memory_budget: memory,
+            ..NullConfig::default()
+        },
+        ..InstanceDescriptor::null()
+    });
+    instance.adapters().remove(0)
+}
+
+struct Stage {
+    renderer: Renderer,
+    surface: SurfaceId,
+    pool: ThreadPool,
+    input: FrameInput,
+}
+
+impl Stage {
+    fn new(adapter: &Adapter, features: Vec<Box<dyn RenderFeature>>) -> Self {
+        let mut renderer =
+            Renderer::new(adapter, &RendererDescriptor::default(), features).unwrap();
+        let surface = renderer
+            .add_offscreen_surface(&SurfaceDesc {
+                width: 64,
+                height: 64,
+                ..SurfaceDesc::default()
+            })
+            .unwrap();
+        Self {
+            renderer,
+            surface,
+            pool: ThreadPool::new(PoolConfig::default().with_workers(2)).unwrap(),
+            input: FrameInput::fixed(0, 1.0 / 60.0),
+        }
+    }
+
+    fn try_frame(&mut self) -> Result<FrameReport, RenderError> {
+        self.input = self.input.next(1.0 / 60.0);
+        self.renderer.render(&self.pool, &self.input)
+    }
+
+    fn frame(&mut self) -> FrameReport {
+        self.try_frame().unwrap()
+    }
+
+    fn apply<T>(&mut self, f: impl FnOnce(&mut SceneCommands) -> T) -> T {
+        let mut commands = self.renderer.commands();
+        let made = f(&mut commands);
+        self.renderer.apply(commands).unwrap();
+        made
+    }
+
+    fn target(&self) -> RenderTarget {
+        RenderTarget::Surface(self.surface)
+    }
+
+    #[expect(dead_code)]
+    fn used(&self) -> u64 {
+        self.renderer.device().allocated_bytes().unwrap()
+    }
+}
+
+/// A tile map of so many tiles each way: 4 bytes or more for each on the device.
+fn map(c: &mut SceneCommands, side: u32) -> Drawable {
+    let image = ImageData::new(ImageFormat::Rgba8Unorm, 8, 8, vec![255; 256]).unwrap();
+    let texture = c.add_texture(image);
+    let tiles = Tiles::new(side, side, vec![Tile::new(0); (side * side) as usize]).unwrap();
+    TileMap::new(texture, TileSet::new((8, 8), 1), tiles, Vec2::ONE).into()
+}
+
+fn spawn_map(c: &mut SceneCommands, side: u32) -> SpriteId {
+    let map = map(c, side);
+    c.spawn_sprite(map)
+}
+
+/// The program takes away what did not fit and adds something else while the feature is left out.
+#[test]
+fn a_feature_that_is_left_out_still_takes_its_commands() {
+    let mut stage = Stage::new(&with(64 * MIB), vec![Box::new(Scene2d::new().unwrap())]);
+    let target = stage.target();
+    let first = stage.apply(|c| {
+        let _ = c.spawn_camera_2d(Camera2d::new(target));
+        c.spawn_sprite(Sprite::new(None, Vec2::ONE))
+    });
+    assert_eq!(stage.frame().counters.sprites, 1);
+    let large = stage.apply(|c| spawn_map(c, 6000));
+    let mut out = Vec::new();
+    for _ in 0..4 {
+        out = stage.frame().quarantined;
+    }
+    assert_eq!(out, ["2d"], "it does not fit");
+    stage.apply(|c| {
+        c.despawn_sprite(large);
+        c.despawn_sprite(first);
+        let _ = c.spawn_sprite(Sprite::new(None, Vec2::splat(0.5)));
+        let _ = c.spawn_sprite(Sprite::new(None, Vec2::splat(0.25)));
+    });
+    let report = stage.frame();
+    assert_eq!(report.warnings, []);
+    assert!(stage.renderer.retry_feature("2d").unwrap());
+    let report = stage.frame();
+    assert_eq!(report.quarantined, [""; 0]);
+    assert_eq!(report.counters.sprites, 2);
+    assert_eq!(report.warnings, []);
+}
+
+/// Things come and go while the feature is left out: that is no reason to need more and more memory.
+#[test]
+fn sprites_that_come_and_go_in_the_meantime_take_no_memory() {
+    let mut stage = Stage::new(&with(64 * MIB), vec![Box::new(Scene2d::new().unwrap())]);
+    let target = stage.target();
+    let _ = stage.apply(|c| {
+        let _ = c.spawn_camera_2d(Camera2d::new(target));
+        spawn_map(c, 6000)
+    });
+    for _ in 0..4 {
+        stage.frame();
+    }
+    let mut last = Vec::new();
+    for _ in 0..50 {
+        stage.apply(|c| {
+            for id in last.drain(..) {
+                c.despawn_sprite(id);
+            }
+            last.extend((0..100).map(|_| c.spawn_sprite(Sprite::new(None, Vec2::ONE))));
+        });
+        assert_eq!(stage.frame().quarantined, ["2d"]);
+    }
+    let shown = last.iter().map(|id| {
+        use pragma_renderer::core::ObjectId;
+        id.raw().index()
+    });
+    assert!(shown.max().unwrap() < 300);
+}
+
+fn quad(target: RenderTarget, texture: UiTexture, copies: u32) -> UiFrame {
+    let quad = [(0.0, 0.0), (32.0, 0.0), (32.0, 32.0), (0.0, 32.0)]
+        .map(|(x, y)| UiVertex::new(Vec2::new(x, y), Vec2::ZERO, [255; 4]));
+    let mut frame = UiFrame::new(target);
+    let vertices: Vec<_> = (0..copies).flat_map(|_| quad).collect();
+    frame
+        .push_mesh(texture, None, &vertices, &[0, 1, 2, 0, 2, 3])
+        .unwrap();
+    frame
+}
+
+/// Pages that are made, changed and freed while the UI is left out are as the program wants them afterwards.
+#[test]
+fn the_ui_takes_its_pages_while_it_is_left_out() {
+    let mut stage = Stage::new(&with(256 * MIB), vec![Box::new(UiRenderer::new())]);
+    let target = stage.target();
+    // More vertices than the ring can have.
+    let page = UiTextureDesc::new(UiTextureFormat::Rgba8Linear, 256, 256);
+    let old = stage.apply(|c| {
+        c.set_ui(quad(target, UiTexture::White, 3_400_000));
+        c.create_ui_texture(page, None)
+    });
+    let mut out = Vec::new();
+    for _ in 0..4 {
+        out = stage.frame().quarantined;
+    }
+    assert_eq!(out, ["ui"]);
+    let new = stage.apply(|c| {
+        c.free_ui_texture(old);
+        let new = c.create_ui_texture(page, None);
+        c.set_ui(quad(target, UiTexture::Page(new), 1));
+        new
+    });
+    assert_eq!(stage.frame().warnings, []);
+    assert!(stage.renderer.retry_feature("ui").unwrap());
+    let report = stage.frame();
+    assert_eq!(
+        (report.quarantined.len(), &report.warnings[..]),
+        (0, &[][..])
+    );
+    assert_eq!(report.counters.ui_batches, 1);
+    let _ = new;
+}
+
+/// Commands that no feature knows are said to be lost, as before.
+#[test]
+fn commands_for_nobody_are_reported() {
+    let mut stage = Stage::new(&with(64 * MIB), vec![Box::new(UiRenderer::new())]);
+    stage.apply(|c| {
+        let _ = c.spawn_sprite(Sprite::new(None, Vec2::ONE));
+    });
+    let report = stage.frame();
+    assert_eq!(
+        report.warnings,
+        [RenderWarning::CommandsDropped { count: 1 }]
+    );
+}

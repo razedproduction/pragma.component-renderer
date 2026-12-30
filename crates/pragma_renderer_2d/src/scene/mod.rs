@@ -8,7 +8,7 @@ use pragma_renderer_core::pragma_rhi::{
 };
 use pragma_renderer_core::{
     ByteWriter, ColorLoad, Criticality, DrawState, ExtractContext, GraphBinding, GraphTexture,
-    IdTable, InitContext, LinearRgba, OBJECT_ID_FORMAT, ObjectId, Output, PassContext,
+    IdSpace, IdTable, InitContext, LinearRgba, OBJECT_ID_FORMAT, ObjectId, Output, PassContext,
     PrepareContext, QualityLevel, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings,
     RingUse, SCENE_COLOR_FORMAT, SceneColor, SceneCommands, SceneDepth, SceneObjectIds,
     SpatialFrameId, TextureDesc, ViewDesc, ViewIndex, pragma_rhi::TextureFormat,
@@ -354,6 +354,25 @@ pub struct Scene2d {
     offsets: Vec<u32>,
 }
 
+/// Commands of a frame that could not be carried out.
+#[derive(Debug, Default)]
+struct Late {
+    sprites: u32,
+    cameras: u32,
+    lights: u32,
+    occluders: u32,
+    /// Tiles outside of their map.
+    misfits: u32,
+}
+
+/// Gives the id of something back that was `found` and removed.
+fn release<I: ObjectId>(ids: &IdSpace, id: I, found: bool) -> bool {
+    if found {
+        ids.release(id);
+    }
+    found
+}
+
 fn oom(_: std::collections::TryReserveError) -> RenderError {
     RenderError::out_of_memory(64)
 }
@@ -401,6 +420,59 @@ impl Scene2d {
     pub const fn with_prewarmed_lights(mut self) -> Self {
         self.prewarmed_lights = true;
         self
+    }
+
+    /// Takes over a command, and counts in `late` what is about something that is gone.
+    fn take(
+        &mut self,
+        command: Command2d,
+        ids: &IdSpace,
+        late: &mut Late,
+    ) -> Result<(), RenderError> {
+        let store = &mut self.store;
+        let (count, known) = match command {
+            Command2d::Sprite(id, sprite) => (&mut late.sprites, store.set(id, sprite.into())?),
+            Command2d::Other(id, other) => (&mut late.sprites, store.set(id, *other)?),
+            Command2d::DrawOther(other) => return store.draw(*other),
+            Command2d::Draw(sprite) => return store.draw(sprite.into()),
+            Command2d::Tiles(id, region, tiles) => match store.set_tiles(id, region, &tiles) {
+                Some(fits) => (&mut late.misfits, fits),
+                None => (&mut late.sprites, false),
+            },
+            Command2d::Transform(id, transform) => {
+                (&mut late.sprites, store.set_transform(id, transform))
+            }
+            Command2d::Despawn(id) => (&mut late.sprites, release(ids, id, store.remove(id))),
+            Command2d::Camera(id, camera) => {
+                let known = self.cameras.admits(id);
+                if known {
+                    self.cameras.insert(id, camera)?;
+                }
+                (&mut late.cameras, known)
+            }
+            Command2d::DespawnCamera(id) => {
+                let found = self.cameras.remove(id).is_some();
+                (&mut late.cameras, release(ids, id, found))
+            }
+            Command2d::Layer(layer, desc) => return store.set_layer(layer, desc),
+            Command2d::Light(id, light) => (&mut late.lights, self.lamps.set(id, light)?),
+            Command2d::DespawnLight(id) => {
+                (&mut late.lights, release(ids, id, self.lamps.remove(id)))
+            }
+            Command2d::Occluder(id, occluder) => {
+                (&mut late.occluders, self.shades.set(id, occluder)?)
+            }
+            Command2d::OccluderTransform(id, transform) => (
+                &mut late.occluders,
+                self.shades.set_transform(id, transform),
+            ),
+            Command2d::DespawnOccluder(id) => (
+                &mut late.occluders,
+                release(ids, id, self.shades.remove(id)),
+            ),
+        };
+        *count = count.saturating_add(u32::from(!known));
+        Ok(())
     }
 
     /// Adds the views of the cameras.
@@ -979,84 +1051,30 @@ impl RenderFeature for Scene2d {
     }
 
     fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
-        let (mut sprites, mut cameras, mut misfits) = (0u32, 0u32, 0u32);
-        let (mut lights, mut occluders) = (0u32, 0u32);
         let ids = cx.ids().clone();
-        let store = &mut self.store;
-        store.begin_frame();
+        self.store.begin_frame();
+        let (mut late, mut result) = (Late::default(), Ok(()));
         for command in cx.commands::<Command2d>() {
-            match command {
-                Command2d::Sprite(id, sprite) => store.set(id, sprite.into())?,
-                Command2d::Other(id, other) => store.set(id, *other)?,
-                Command2d::DrawOther(other) => store.draw(*other)?,
-                Command2d::Tiles(id, region, tiles) => match store.set_tiles(id, region, &tiles) {
-                    Some(true) => {}
-                    Some(false) => misfits = misfits.saturating_add(1),
-                    None => sprites = sprites.saturating_add(1),
-                },
-                Command2d::Transform(id, transform) => {
-                    if !store.set_transform(id, transform) {
-                        sprites = sprites.saturating_add(1);
-                    }
-                }
-                Command2d::Despawn(id) => {
-                    if store.remove(id) {
-                        ids.release(id);
-                    } else {
-                        sprites = sprites.saturating_add(1);
-                    }
-                }
-                Command2d::Draw(sprite) => store.draw(sprite.into())?,
-                Command2d::Camera(id, camera) => {
-                    self.cameras.insert(id, camera)?;
-                }
-                Command2d::DespawnCamera(id) => {
-                    if self.cameras.remove(id).is_some() {
-                        ids.release(id);
-                    } else {
-                        cameras = cameras.saturating_add(1);
-                    }
-                }
-                Command2d::Layer(layer, desc) => store.set_layer(layer, desc)?,
-                Command2d::Light(id, light) => self.lamps.set(id, light)?,
-                Command2d::DespawnLight(id) => {
-                    if self.lamps.remove(id) {
-                        ids.release(id);
-                    } else {
-                        lights = lights.saturating_add(1);
-                    }
-                }
-                Command2d::Occluder(id, occluder) => self.shades.set(id, occluder)?,
-                Command2d::OccluderTransform(id, transform) => {
-                    if !self.shades.set_transform(id, transform) {
-                        occluders = occluders.saturating_add(1);
-                    }
-                }
-                Command2d::DespawnOccluder(id) => {
-                    if self.shades.remove(id) {
-                        ids.release(id);
-                    } else {
-                        occluders = occluders.saturating_add(1);
-                    }
-                }
-            }
+            // One that fails is no reason to lose the others.
+            result = result.and(self.take(command, &ids, &mut late));
         }
-        store.end_frame();
-        if misfits > 0 {
+        self.store.end_frame();
+        if late.misfits > 0 {
             cx.warn(format!(
-                "{misfits} changes of tiles do not fit into their maps"
+                "{} changes of tiles do not fit into their maps",
+                late.misfits
             ));
         }
-        cx.stale_ids(SpriteId::KIND, sprites);
-        cx.stale_ids(Camera2dId::KIND, cameras);
-        cx.stale_ids(Light2dId::KIND, lights);
-        cx.stale_ids(Occluder2dId::KIND, occluders);
-        if self.store.wants_scene_lights() {
+        cx.stale_ids(SpriteId::KIND, late.sprites);
+        cx.stale_ids(Camera2dId::KIND, late.cameras);
+        cx.stale_ids(Light2dId::KIND, late.lights);
+        cx.stale_ids(Occluder2dId::KIND, late.occluders);
+        if cx.is_active() && self.store.wants_scene_lights() {
             let mut lights = cx.table().take::<SceneLights>();
             lights.ask();
             cx.table().put(lights);
         }
-        Ok(())
+        result
     }
 
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {

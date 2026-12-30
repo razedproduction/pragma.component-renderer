@@ -189,6 +189,10 @@ pub trait RenderFeature: Send + 'static {
 
     /// Applies this feature's commands to its persistent state (stage 1).
     ///
+    /// While the feature is quarantined it is called in each frame too, and nothing else is (DECISIONS.md #245):
+    /// so its state is what the program wants when it comes back, and the program can take away what
+    /// was too much for it. [`ExtractContext::is_active`] tells. An error is then said once and changes nothing.
+    ///
     /// # Errors
     ///
     /// Any [`RenderError`].
@@ -479,9 +483,17 @@ pub struct ExtractContext<'a> {
     pub(crate) capture: &'a mut Fnv,
     pub(crate) table: &'a mut FrameTable,
     pub(crate) feature: &'static str,
+    pub(crate) active: bool,
 }
 
 impl ExtractContext<'_> {
+    /// Whether the feature is part of this frame. If not, it is quarantined: it takes its commands, and `init` comes
+    /// before the next [`prepare`](RenderFeature::prepare). What it keeps for `prepare` alone, it need not keep.
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.active
+    }
+
     /// Drains the applied commands of type `C`, in recording order.
     pub fn commands<C: Send + Sync + 'static>(&mut self) -> impl Iterator<Item = C> + '_ {
         self.queues.drain::<C>()

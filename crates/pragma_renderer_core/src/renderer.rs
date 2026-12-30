@@ -215,6 +215,8 @@ struct FeatureSlot {
     name: &'static str,
     criticality: Criticality,
     quarantine: Option<RenderError>,
+    /// Whether it was said that it fails in `extract` while it is quarantined.
+    deaf: bool,
 }
 
 #[derive(Debug)]
@@ -1167,6 +1169,7 @@ impl Renderer {
             name,
             criticality,
             quarantine,
+            deaf: false,
         });
         Ok(())
     }
@@ -2651,6 +2654,7 @@ impl Renderer {
             error: failure.error.clone(),
         });
         slot.quarantine = Some(failure.error);
+        slot.deaf = false;
         Ok(())
     }
 
@@ -2711,11 +2715,12 @@ impl Renderer {
             let Some(slot) = self.features.get_mut(index) else {
                 continue;
             };
-            if slot.quarantine.is_some() {
-                continue;
-            }
+            // A quarantined one too: it draws nothing, but what is in it is up to date when it comes back, and
+            // what was too much for it can be taken away (DECISIONS.md #245).
+            let active = slot.quarantine.is_none();
             let result = {
                 let mut cx = ExtractContext {
+                    active,
                     queues: &mut self.pending,
                     ids: &self.ids,
                     assets: &self.assets,
@@ -2728,7 +2733,22 @@ impl Renderer {
                 let feature = &mut slot.feature;
                 guarded(|| feature.extract(&mut cx))
             };
-            if let Err(error) = result {
+            if !active {
+                match result {
+                    Ok(()) => {}
+                    Err(error) if error.is_device_lost() => return Err(error),
+                    Err(_) if slot.deaf => {}
+                    Err(error) => {
+                        slot.deaf = true;
+                        report.warn(RenderWarning::Feature {
+                            feature: slot.name,
+                            message: format!(
+                                "while it is quarantined, changes of its content are lost: {error}"
+                            ),
+                        });
+                    }
+                }
+            } else if let Err(error) = result {
                 self.fail_feature(
                     FeatureFailure {
                         feature: index,
@@ -2739,7 +2759,7 @@ impl Renderer {
                 )?;
             }
         }
-        // Commands of types no active feature drains are dropped, not kept forever.
+        // Commands of types that no feature drains are dropped, not kept forever.
         let undrained = self.pending.clear();
         if undrained > 0 {
             report.warn(RenderWarning::CommandsDropped { count: undrained });
@@ -2754,6 +2774,9 @@ impl Renderer {
         for command in self.pending.drain::<SpatialCommand>() {
             any = true;
             match command {
+                SpatialCommand::Set(id, _) if !self.spatial.admits(id) => {
+                    stale = stale.saturating_add(1);
+                }
                 SpatialCommand::Set(id, frame) => {
                     if let Err(error) = self.spatial.set(id, frame) {
                         let (count, _) = bad.get_or_insert((0, error));

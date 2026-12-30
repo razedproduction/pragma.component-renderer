@@ -322,12 +322,16 @@ fn size(count: usize, each: usize) -> u32 {
 }
 
 impl Lamps {
-    pub(super) fn set(&mut self, id: Light2dId, light: Light2d) -> Result<(), RenderError> {
+    /// Adds or replaces a light: `false` when it is one that was removed.
+    pub(super) fn set(&mut self, id: Light2dId, light: Light2d) -> Result<bool, RenderError> {
+        if !self.lights.admits(id) {
+            return Ok(false);
+        }
         if self.lights.get(id) != Some(&light) {
             self.lights.insert(id, light)?;
             self.stale = true;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// `false` when there is no such light.

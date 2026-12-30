@@ -258,12 +258,23 @@ impl IdSpace {
 /// let b: MeshId = ids.reserve(); // the same slot, the next generation
 /// assert_eq!(table.get(a), None);
 /// assert_eq!(table.get(b), None);
+/// // A late change of `a` neither brings it back nor touches `b`.
+/// assert!(!table.admits(a) && table.insert(a, "late").is_err());
+/// assert!(table.admits(b));
 /// ```
 #[derive(Debug, Clone)]
 pub struct IdTable<I, T> {
-    slots: Vec<Option<(RawId, T)>>,
+    slots: Vec<Slot<T>>,
     len: usize,
     _id: std::marker::PhantomData<fn() -> I>,
+}
+
+/// A place of a table.
+#[derive(Debug, Clone)]
+enum Slot<T> {
+    /// The first generation that may come here: later than that of what was removed.
+    Free(u32),
+    Live(RawId, T),
 }
 
 impl<I, T> Default for IdTable<I, T> {
@@ -295,16 +306,31 @@ impl<I: ObjectId, T> IdTable<I, T> {
         self.len == 0
     }
 
+    /// Whether [`insert`](Self::insert) takes `id`: it is no id of an object that was [removed](Self::remove), nor
+    /// older than the one that has its place now, and not [`RawId::INVALID`]. What a feature does with a
+    /// command that creates or replaces an object: if not, the command is late, and counts as a
+    /// [stale id](crate::ExtractContext::stale_ids).
+    #[must_use]
+    pub fn admits(&self, id: I) -> bool {
+        let raw = id.raw();
+        raw != RawId::INVALID
+            && match self.slots.get(raw.index() as usize) {
+                Some(Slot::Free(least)) => raw.generation() >= *least,
+                Some(Slot::Live(live, _)) => raw.generation() >= live.generation(),
+                None => true,
+            }
+    }
+
     /// Inserts or replaces the object of `id`; returns the replaced value of the same id.
     ///
     /// # Errors
     ///
     /// [`RenderError::OutOfMemory`](crate::RenderError::OutOfMemory) when the table cannot
-    /// grow, [`RenderError::InvalidId`](crate::RenderError::InvalidId) for
-    /// [`RawId::INVALID`].
+    /// grow, [`RenderError::InvalidId`](crate::RenderError::InvalidId) for an id that the table does not
+    /// [admit](Self::admits): it stays as it was.
     pub fn insert(&mut self, id: I, value: T) -> Result<Option<T>, crate::RenderError> {
         let raw = id.raw();
-        if raw == RawId::INVALID {
+        if !self.admits(id) {
             return Err(crate::RenderError::InvalidId { kind: I::KIND });
         }
         let index = raw.index() as usize;
@@ -313,16 +339,17 @@ impl<I: ObjectId, T> IdTable<I, T> {
             self.slots
                 .try_reserve(grow)
                 .map_err(|_| crate::RenderError::out_of_memory(grow))?;
-            self.slots.resize_with(index.saturating_add(1), || None);
+            let slots = index.saturating_add(1);
+            self.slots.resize_with(slots, || Slot::Free(0));
         }
         let slot = self
             .slots
             .get_mut(index)
             .ok_or(crate::RenderError::InvalidId { kind: I::KIND })?;
-        match slot.replace((raw, value)) {
-            Some((old, value)) if old == raw => Ok(Some(value)),
-            Some(_) => Ok(None),
-            None => {
+        match std::mem::replace(slot, Slot::Live(raw, value)) {
+            Slot::Live(old, value) if old == raw => Ok(Some(value)),
+            Slot::Live(..) => Ok(None),
+            Slot::Free(_) => {
                 self.len = self.len.saturating_add(1);
                 Ok(None)
             }
@@ -334,7 +361,7 @@ impl<I: ObjectId, T> IdTable<I, T> {
     pub fn get(&self, id: I) -> Option<&T> {
         let raw = id.raw();
         match self.slots.get(raw.index() as usize) {
-            Some(Some((live, value))) if *live == raw => Some(value),
+            Some(Slot::Live(live, value)) if *live == raw => Some(value),
             _ => None,
         }
     }
@@ -343,7 +370,7 @@ impl<I: ObjectId, T> IdTable<I, T> {
     pub fn get_mut(&mut self, id: I) -> Option<&mut T> {
         let raw = id.raw();
         match self.slots.get_mut(raw.index() as usize) {
-            Some(Some((live, value))) if *live == raw => Some(value),
+            Some(Slot::Live(live, value)) if *live == raw => Some(value),
             _ => None,
         }
     }
@@ -354,30 +381,42 @@ impl<I: ObjectId, T> IdTable<I, T> {
         self.get(id).is_some()
     }
 
-    /// Removes the object of `id`.
+    /// Removes the object of `id` for good: the table takes this id no more.
     pub fn remove(&mut self, id: I) -> Option<T> {
-        let raw = id.raw();
-        let slot = self.slots.get_mut(raw.index() as usize)?;
-        match slot {
-            Some((live, _)) if *live == raw => {
-                self.len = self.len.saturating_sub(1);
-                slot.take().map(|(_, value)| value)
-            }
-            _ => None,
+        self.vacate(id, id.raw().generation().saturating_add(1))
+    }
+
+    /// Takes out what the table has for `id`, which may come back: for a table of something that an object has now and
+    /// then, and not of the objects themselves.
+    pub fn take(&mut self, id: I) -> Option<T> {
+        self.vacate(id, id.raw().generation())
+    }
+
+    fn vacate(&mut self, id: I, least: u32) -> Option<T> {
+        let slot = self.slots.get_mut(id.raw().index() as usize)?;
+        if !matches!(slot, Slot::Live(live, _) if *live == id.raw()) {
+            return None;
+        }
+        self.len = self.len.saturating_sub(1);
+        match std::mem::replace(slot, Slot::Free(least)) {
+            Slot::Live(_, value) => Some(value),
+            Slot::Free(_) => None,
         }
     }
 
     /// The live objects in slot (index) order: deterministic, independent of insertion order.
     pub fn iter(&self) -> impl Iterator<Item = (I, &T)> {
-        self.slots
-            .iter()
-            .filter_map(|slot| slot.as_ref().map(|(raw, value)| (I::from_raw(*raw), value)))
+        self.slots.iter().filter_map(|slot| match slot {
+            Slot::Live(raw, value) => Some((I::from_raw(*raw), value)),
+            Slot::Free(_) => None,
+        })
     }
 
     /// The live objects in slot order, mutably.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (I, &mut T)> {
-        self.slots
-            .iter_mut()
-            .filter_map(|slot| slot.as_mut().map(|(raw, value)| (I::from_raw(*raw), value)))
+        self.slots.iter_mut().filter_map(|slot| match slot {
+            Slot::Live(raw, value) => Some((I::from_raw(*raw), value)),
+            Slot::Free(_) => None,
+        })
     }
 }

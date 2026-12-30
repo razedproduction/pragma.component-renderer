@@ -635,6 +635,12 @@ impl Extra {
         self.kind.parts().flat_map(of_part)
     }
 
+    /// Whether something of it may be on the device.
+    pub(super) fn on_device(&self) -> bool {
+        let map = matches!(&self.kind.more, More::Map(map) if map.on_device());
+        map || self.slot.is_some() || !self.glyphs.is_empty()
+    }
+
     /// Gives all of it back.
     pub(super) fn release(self, details: &mut ResidentBuffer, device: &mut Device) {
         for slot in self.glyphs.into_iter().chain(self.slot) {

@@ -86,7 +86,8 @@ pub enum RenderError {
     /// A surface id that the renderer does not know (removed, or of another renderer).
     #[error("unknown surface {0:?}")]
     UnknownSurface(crate::SurfaceId),
-    /// An id over [`RawId::INVALID`](crate::RawId::INVALID): its kind ran out of ids.
+    /// An id over [`RawId::INVALID`](crate::RawId::INVALID), as its kind ran out of ids, or one that was removed and
+    /// that an [`IdTable`](crate::IdTable) takes no more.
     #[error("invalid {kind} id")]
     #[non_exhaustive]
     InvalidId {

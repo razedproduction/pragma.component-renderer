@@ -259,7 +259,8 @@ pub enum RenderWarning {
         /// What happened.
         reason: SkipReason,
     },
-    /// Commands dropped because a queue could not grow.
+    /// Commands that had no effect: the program had no memory to keep them, or no feature of the renderer reads
+    /// commands of their type.
     CommandsDropped {
         /// How many.
         count: usize,

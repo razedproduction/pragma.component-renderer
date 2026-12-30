@@ -236,11 +236,17 @@ fn key(frame: Option<SpatialFrameId>, centre: DVec3) -> CellKey {
 
 impl Spatial {
     /// Applies a command; the error of a pose that is not finite.
+    /// Whether `id` is one that was not removed.
+    pub(crate) fn admits(&self, id: SpatialFrameId) -> bool {
+        self.nodes.admits(id)
+    }
+
     pub(crate) fn set(
         &mut self,
         id: SpatialFrameId,
         frame: SpatialFrame,
     ) -> Result<(), RenderError> {
+        debug_assert!(self.nodes.admits(id));
         let finite = frame.translation.is_finite() && frame.rotation.is_finite();
         let rotation = frame.rotation.normalize_or(DQuat::IDENTITY);
         let pose = if finite {

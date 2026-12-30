@@ -308,16 +308,20 @@ impl Area {
 }
 
 impl Shades {
+    /// Adds or replaces an occluder: `false` when it is one that was removed.
     pub(super) fn set(
         &mut self,
         id: Occluder2dId,
         occluder: Occluder2d,
-    ) -> Result<(), RenderError> {
+    ) -> Result<bool, RenderError> {
+        if !self.occluders.admits(id) {
+            return Ok(false);
+        }
         if self.occluders.get(id) != Some(&occluder) {
             self.occluders.insert(id, occluder)?;
             self.revision = self.revision.wrapping_add(1);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// `false` when there is no such occluder.
