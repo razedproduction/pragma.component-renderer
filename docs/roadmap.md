@@ -28,6 +28,19 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 The renderer's part is the [editor slice](#editor-slice) R1–R3 and E4, pulled ahead of the milestone
 order: the designed public API with simpler internals, and none of the breadth of M3–M6.
 
+## Rules for each milestone
+
+Decided by the owner on 2026-12-29, the last one a day later. They hold for what is left of M5 and for each milestone after it, beside its own criteria.
+
+1. **A budget in milliseconds for each effect.** The design of an effect names what it may cost on the GPU: at which size, quality and scene, and on which card. It is accepted with a measurement on real hardware beside that number;
+   a software renderer such as lavapipe does not count. An effect over its budget is made faster first. If that fails, the owner decides on a new budget, and the review record says why.
+2. **Changes are tested, not only pictures at rest.** Each milestone goes through hundreds of changes of quality, window size and scene while the program runs, in both directions and with the effects on,
+   under the validation layer with synchronization validation. No message, no lost device, and after each change the picture is that of a program which started with those settings, once what builds up over frames has settled.
+3. **More than one card.** The GTX 650 is the floor and the only card measured so far. What is fast there can be slow on a newer one, and the other way round. Before M6 starts there is at least one measurement on a newer card.
+   Nobody else's computer is asked for it before the changes of rule 2 pass.
+4. **A believable picture is a ready choice, not a duty** (2026-12-30). A developer can make a simple or stylized picture just as well. Whatever a milestone adds can be left out or replaced by the developer's own
+   light, materials, passes or treatment of the picture, through the public API alone. Where that takes a change inside of the renderer, it is a fault of ours.
+
 ---
 
 ## M0 — Foundation and design ✅
@@ -5872,17 +5885,22 @@ The four levels of now, with all lights, a sky, exposure, bloom and local exposu
 
 ## M6 — Effects (0.6.0)
 
+Starts when M5 meets the [rules for each milestone](#rules-for-each-milestone), with a measurement on a card newer than the GTX 650.
+
 Done in four parts (proposal of 2026-12-26; the owner asked to give the optional subjects a milestone):
 
 | Part | What | Needs |
 |---|---|---|
 | M6a | Particles, decals, distortion, outlines, effect materials | transparency (M5a), indirect draws |
 | M6b | What is hidden and what mirrors: occlusion culling, screen-space reflections, one depth pyramid for both | motion vectors (M5d), probes (M5e) |
-| M6c | Light through glass, mirrors, lamps with a size: area lights, patterns made by themselves, colored shadows, planar reflections, baked probes | shadows (M5a), light patterns and probes (M5e) |
+| M6c | Light through glass and air, mirrors, lamps with a size: volumetric light, area lights, patterns made by themselves, colored shadows, planar reflections, baked probes | shadows (M5a), light patterns and probes (M5e) |
 | M6d | Color and camera: grading, white balance, depth of field, photo mode, HDR displays | exposure (M5c) |
 
 - [ ] `pragma_rhi`: `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect`
       (DECISIONS #28), before this milestone
+- [ ] Material types that move vertices with their own code (2026-12-30; first in M6a): the same in the picture, depth, shadows, motion and object ids, with bounds that culling can rely on.
+      For stylized shapes as well as for wind, flags and waves. `docs/extensions.md` calls it not possible yet
+- [ ] A low internal resolution enlarged with sharp pixels, also by whole numbers only, as a choice beside the smooth way (2026-12-30; first in M6a)
 - [ ] `pragma_renderer_vfx` (layer 1, facade feature `vfx`): effect assets as data (emitters and
       modules), `spawn_effect` / parameters / stop through scene commands, hot reload (DECISIONS
       #26)
@@ -5911,6 +5929,8 @@ Done in four parts (proposal of 2026-12-26; the owner asked to give the optional
       highlights of their shape. In the clusters like other lamps, in physical units; proposed by linearly transformed
       cosines, whose tables are computed here or taken only after a check of their licence. A program without one pays
       nothing. Shadows are approximate: those of a spot or point light at the same place (M6c)
+- [ ] Volumetric light (owner, 2026-12-30): shafts of the sun, cones of lamps and shadows in fog. A feature of its own, off by default, that costs
+      nothing where it is not added. Its budget on the GTX 650 is proposed as 2 to 3 ms at 1920 by 1080 in `High` and fixed with the design (M6c)
 - [ ] Planar reflections for one or two mirrors in view (M6c)
 - [ ] Baked light probes: a grid of spherical harmonics from a tool, with the harmonics of the probes of M5e; no direct
       light of lamps that also shine at run time (M6c)
@@ -5927,7 +5947,7 @@ table replaces the milestones that the notes under "Decided, not yet broken down
 
 | Stage | Module | With it |
 |---|---|---|
-| C1 | Terrain from a height map | shadows of terrain far away |
+| C1 | Terrain from a height map | shadows of terrain far away. The ground for more (2026-12-30): heights and layers of a tile come from a source that the developer can replace, also at run time and in parts, as a brush needs it; where a tile lies comes from its spatial frame, so that nothing assumes a flat world. Planets are not made by the renderer |
 | C1b | Planets: the tiles of C1 on a sphere | the horizon hides what is behind it, the shadow of a planet in its air, a sky for each planet |
 | C2 | Distance fields and SDF terrain | fields of meshes, the clipmap around the camera, **soft shadows from it as a setting**, for the far part of the sun and for chosen lamps |
 | C2b | Prototype of cheap global illumination, in `samples/` | see "Decided, not yet broken down"; it becomes an official extension or ends with a record of why not |
@@ -6130,15 +6150,17 @@ and costs a program that does not use it nothing.
 | SDF | supported by the renderer in general | one brick format shared with Physis; fields of meshes and simple shapes; 2D shapes. The field around the camera is a clipmap (2026-12-26): nested cubes, each coarser than the one inside, renewed at the edges as the camera moves and where something changed, so its memory does not grow with the world. Shadows from it are a setting (2026-12-26), since they can win where our scenes and our GPU do not show it: much geometry far away, a sun that moves fast, many lamps with soft shadows, newer GPUs. Measured in an empty field, a town, a wood, a quick sunset and among many lamps, with strong and weak sides written down; the numbers choose what is on by default in each tier. Only if they are worse in all of these they become an extension. Mountains use the height map |
 | Clouds, driven by weather | in the base | crate `pragma_renderer_clouds` in M6: a flat layer for weak GPUs, volumetric above |
 | Cheap global illumination | a prototype after C2; never a part of the base (2026-12-26) | probes in nested grids around the camera; rays through the clipmap of distances, so no ray tracing hardware; light kept on surfaces, which gives later bounces almost for nothing; **only probes near a change are worked out anew**, so a scene at rest costs close to nothing; a fixed number of rays for a frame, so too much work delays light instead of frames. It comes in through the lighting inputs (DECISIONS #98). Judged on a room with a window, a door and a lamp, and on a town, against a path traced reference on the CPU: difference of the picture, milliseconds, delay of light, leaks through thin walls. The parts are known techniques, the combination is what is tried |
+| Volumetric light | in M6c instead of after 1.0, optional (2026-12-30) | a coarse grid of cells in the view, as the clusters of the lamps: in each the light that the air scatters, of the sun with its shadow map and of the lamps that ask for it, then summed along the view and laid over opaque and transparent surfaces, particles and the sky. Smoothed over time, so its cost hardly grows with the size of the picture. The developer gives the fog: one for the scene, and places with their own, such as smoke in a room; reach, fineness and the lamps are settings, and an own source can fill the cells, such as the smoke of Physis. It continues the height fog and the air of the sky without a step. To know: shafts at thin things and in fast movement may smear a little |
 | Baked light probes | optional, in M6c | a grid of spherical harmonics baked by a tool; the one exception to "no offline baking" (DECISIONS #39) |
 | HDR displays | together with the tone curve of Gran Turismo 7, in M6d | needs surface formats in `pragma_rhi`, the range of the display from `pragma_platform`, a paper white for the UI; source and licence of the curve are checked first |
+| Settings that a project owns | we make the renderer reliable and adjustable, the developer tunes quality and speed for the project (2026-12-30) | levels with names: `Low` … `Ultra` and any number of the project's own, each only what differs from the level it is based on, in a form that the engine can save in one file and compare in git; it survives settings that are added later. How a picture looks (exposure, bloom, colors, fog) stays apart from what it costs, so that the engine can blend it by places in the scene, for each camera. Every setting can be changed while the program runs, without a stall. The developer chooses the hardware that a project is for, and the renderer never lowers a chosen setting by itself: where a device cannot do it, or has no memory for it, the program gets an error that says what is missing, and goes on with what it had; `fitting_quality` stays advice that a program may ask for. What does not fit because of the project is the project's to solve. What does not fit because of a fault or waste of the renderer is ours: it is a bug, with a scene that shows it and a measurement, and is repaired here. What each setting does and what it costs is written in the book of the engine, which is made when the engine goes gold; until then rustdoc says it. The time of each pass stays in the profiler. The saved form and the names before 1.0; the file, the platforms and the places belong to the engine, the window to the editor. It does not hold up M5 |
 | Weak GPUs | a GTX 650 has to run stably; a strict 60 fps there is not a goal, and no technique is dropped for it alone | every technique of M5 and later can be turned off or down |
 
 ## After 1.0
 
 The growth paths of `docs/architecture.md` §13: fully GPU-driven culling with
 multi-draw-indirect, visibility buffer / deferred, contact shadows, motion blur, bindless
-materials, GI and volumetrics, 2D GI, ray tracing, texture streaming; variable-rate shading and
+materials, GI, 2D GI, ray tracing, texture streaming; variable-rate shading and
 mesh shaders — each a feature, with the `pragma_rhi` additions it needs.
 
 ## Out of scope
