@@ -22,7 +22,7 @@ use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Smoot
 use pragma_renderer::pragma_math::{DVec3, Quat};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
-use pragma_renderer::pragma_rhi::{Adapter, RhiError, Surface};
+use pragma_renderer::pragma_rhi::{Adapter, Surface};
 
 use crate::flat::{Flat, Textures};
 use crate::many::Many;
@@ -559,7 +559,7 @@ impl View {
         let (end, waits) = (Instant::now(), self.waits.take());
         match drawn {
             Ok(()) => {}
-            Err(RenderError::Rhi(RhiError::DeviceLost)) => {
+            Err(err) if err.is_device_lost() => {
                 self.recover()?;
                 return Ok(Shown::Recovered);
             }

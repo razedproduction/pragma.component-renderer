@@ -1274,6 +1274,9 @@ impl Renderer {
     /// settings and feature instances survive. Readbacks from the old device
     /// cannot complete. Picks are rescheduled and pending screenshots fail.
     ///
+    /// A GPU that hung is not waited for again, and the new device gets the
+    /// [wait limit](Device::set_wait_limit) of the old one (DECISIONS.md #261).
+    ///
     /// # Errors
     /// Returns an error for a healthy device, unsupported limits, failed restoration
     /// or an essential feature that fails to initialize. Recovery may be retried.
@@ -1296,8 +1299,9 @@ impl Renderer {
             required_limits: self.base_limits,
             ..Default::default()
         };
-        let device = crate::DeviceRequirements::renderer(adapter, &desc, self.requested)?
+        let mut device = crate::DeviceRequirements::renderer(adapter, &desc, self.requested)?
             .request(adapter, &desc)?;
+        device.set_wait_limit(self.device.wait_limit());
         self.recover_with_device(device)
     }
 
@@ -2354,7 +2358,7 @@ impl Renderer {
     ///
     /// # Errors
     ///
-    /// [`RenderError::Rhi`] with [`RhiError::DeviceLost`] after a device loss,
+    /// One of which [`RenderError::is_device_lost`] says so after a device loss, also when the GPU hangs,
     /// [`RenderError::Feature`] when an essential feature fails, other device errors.
     pub fn render(
         &mut self,

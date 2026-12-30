@@ -139,6 +139,14 @@ pub enum RenderError {
     },
 }
 
+/// Whether the device is gone with `error`: the one place that says so.
+pub(crate) const fn is_loss(error: &RhiError) -> bool {
+    matches!(
+        error,
+        RhiError::DeviceLost | RhiError::GpuHung { .. } | RhiError::NativeQueueWait(_)
+    )
+}
+
 /// What to do about a limit of the device.
 fn more(limit: &str) -> &'static str {
     if limit.starts_with("max_") {
@@ -149,12 +157,14 @@ fn more(limit: &str) -> &'static str {
 }
 
 impl RenderError {
-    /// Whether the GPU device was lost. The renderer is then recovered on a new device
-    /// (DECISIONS.md #14); its own ids stay valid.
+    /// Whether the GPU device was lost: by the driver, or because the GPU hung and a wait came to its limit
+    /// ([`Device::set_wait_limit`](pragma_rhi::Device::set_wait_limit)). The renderer is then recovered on a new device
+    /// (DECISIONS.md #14); its own ids stay valid. Ask here and match no error of the RHI: there is more than one
+    /// (DECISIONS.md #261).
     #[must_use]
     pub fn is_device_lost(&self) -> bool {
         match self {
-            Self::Rhi(RhiError::DeviceLost) => true,
+            Self::Rhi(error) => is_loss(error),
             Self::Feature { source, .. } => source.is_device_lost(),
             _ => false,
         }

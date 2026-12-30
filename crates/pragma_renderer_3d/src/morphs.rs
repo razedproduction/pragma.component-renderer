@@ -406,7 +406,7 @@ impl Morphs {
                 });
                 match made {
                     Ok(()) => {}
-                    Err(error) if lost(&error) => return Err(error),
+                    Err(error) if error.is_device_lost() => return Err(error),
                     Err(error) => {
                         for region in morph.now.take().into_iter().chain(morph.before.take()) {
                             self.pool.release(region);
@@ -437,7 +437,7 @@ impl Morphs {
             Ok(()) => {
                 self.pending_since = (!self.jobs.is_empty()).then(|| cx.submitted_frames());
             }
-            Err(error) if lost(&error) => return Err(error),
+            Err(error) if error.is_device_lost() => return Err(error),
             Err(error) => {
                 out.steps.clear();
                 let lost = || self.jobs.iter().filter(|job| !job.last);
@@ -703,11 +703,6 @@ fn targets_of<'a>(states: &'a IdTable<MeshInstanceId, Morph>, job: &Job) -> &'a 
     let used = weights.iter().rposition(|weight| *weight != 0.0);
     let used = used.map_or(0, |last| last.saturating_add(1));
     weights.get(..used).unwrap_or_default()
-}
-
-fn lost(error: &RenderError) -> bool {
-    use pragma_renderer_core::pragma_rhi::RhiError;
-    matches!(error, RenderError::Rhi(RhiError::DeviceLost))
 }
 
 /// What `weights` add to the bounds of a mesh whose targets add `reach` at the most.

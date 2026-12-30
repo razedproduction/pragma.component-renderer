@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use pragma_rhi::pragma_core::tasks::Executor;
 use pragma_rhi::{
-    Device, PendingRenderPipeline, RenderPipeline, RenderPipelineDescriptor, RhiError, ShaderModule,
+    Device, PendingRenderPipeline, RenderPipeline, RenderPipelineDescriptor, ShaderModule,
 };
 
 use crate::later::{Later, is_overloaded, passes};
@@ -484,7 +484,7 @@ impl RuntimePipelines {
         mut recording: Option<&mut crate::FrameRecorder>,
     ) -> Result<(), RenderError> {
         let mut compiling = std::mem::take(&mut self.compiling);
-        let (mut lost, mut again) = (false, Vec::new());
+        let (mut lost, mut again) = (None, Vec::new());
         compiling.retain(|&id| {
             let Some(entry) = self.entry_mut(id) else {
                 return false;
@@ -495,8 +495,13 @@ impl RuntimePipelines {
             let Some(result) = device.poll_render_pipeline(job) else {
                 return true;
             };
-            lost |= matches!(result, Err(RhiError::DeviceLost));
-            if !entry.settle(result.map_err(RenderError::from), report) {
+            let result = result.map_err(RenderError::from);
+            if let Err(error) = &result
+                && error.is_device_lost()
+            {
+                lost = Some(error.clone());
+            }
+            if !entry.settle(result, report) {
                 again.push(id);
                 return false;
             }
@@ -510,10 +515,7 @@ impl RuntimePipelines {
         for id in again.into_iter().rev() {
             self.queue.push_front(id);
         }
-        if lost {
-            return Err(RhiError::DeviceLost.into());
-        }
-        Ok(())
+        lost.map_or(Ok(()), Err)
     }
 
     /// Has the pipeline in a slot now, whatever is still to do for it: on this thread, where the executor does not

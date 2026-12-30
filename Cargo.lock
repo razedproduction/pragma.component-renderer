@@ -629,7 +629,7 @@ dependencies = [
 [[package]]
 name = "pragma_rhi"
 version = "2.0.0"
-source = "git+https://github.com/razedproduction/pragma.component-rhi?rev=e7c6ad5737cabdcb559964953219d268735a010a#e7c6ad5737cabdcb559964953219d268735a010a"
+source = "git+https://github.com/razedproduction/pragma.component-rhi?rev=ac33a27b3b8888596e5dc1f67419a2960a34eb7b#ac33a27b3b8888596e5dc1f67419a2960a34eb7b"
 dependencies = [
  "bitflags",
  "naga",
@@ -643,7 +643,7 @@ dependencies = [
 [[package]]
 name = "pragma_rhi_vk"
 version = "2.0.0"
-source = "git+https://github.com/razedproduction/pragma.component-rhi?rev=e7c6ad5737cabdcb559964953219d268735a010a#e7c6ad5737cabdcb559964953219d268735a010a"
+source = "git+https://github.com/razedproduction/pragma.component-rhi?rev=ac33a27b3b8888596e5dc1f67419a2960a34eb7b#ac33a27b3b8888596e5dc1f67419a2960a34eb7b"
 dependencies = [
  "ash",
  "naga",

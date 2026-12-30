@@ -1984,7 +1984,7 @@ impl Assets {
     ) -> Result<Option<T>, RenderError> {
         match made {
             Ok(made) => Ok(Some(made)),
-            Err(error) if is_fatal(&error) => Err(error),
+            Err(error) if error.is_device_lost() => Err(error),
             Err(error) => {
                 self.failures
                     .try_reserve(1)
@@ -2221,7 +2221,7 @@ impl Assets {
                             stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
                             (AssetState::Ready, Some(gpu), None)
                         }
-                        Err(err) if is_fatal(&err) => {
+                        Err(err) if err.is_device_lost() => {
                             self.undone = Some(AssetCommand::Mesh(id, data));
                             return Err(err);
                         }
@@ -2277,7 +2277,7 @@ impl Assets {
                             stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
                             (AssetState::Ready, Some(gpu), None)
                         }
-                        Err(err) if is_fatal(&err) => {
+                        Err(err) if err.is_device_lost() => {
                             self.undone = Some(AssetCommand::Texture(id, data));
                             return Err(err);
                         }
@@ -2330,7 +2330,7 @@ impl Assets {
                 } else {
                     match create_render_texture(device, desc, revision) {
                         Ok(gpu) => (AssetState::Ready, Some(gpu), None),
-                        Err(err) if is_fatal(&err) => {
+                        Err(err) if err.is_device_lost() => {
                             self.undone = Some(AssetCommand::RenderTexture(id, desc));
                             return Err(err);
                         }
@@ -2456,12 +2456,6 @@ pub(crate) struct ApplyStats {
 /// Whether it may work when there is more memory.
 fn short(failure: &Option<RenderError>) -> bool {
     failure.as_ref().is_some_and(RenderError::is_out_of_memory)
-}
-
-/// Errors after which the device or the renderer cannot go on: they fail the frame instead of
-/// one asset.
-fn is_fatal(err: &RenderError) -> bool {
-    matches!(err, RenderError::Rhi(pragma_rhi::RhiError::DeviceLost))
 }
 
 fn upload_mesh(
