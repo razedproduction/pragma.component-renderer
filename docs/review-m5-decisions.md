@@ -38,7 +38,7 @@ Size: S is up to a day, M some days, L a week or more. These are guesses. "Befor
 | **Medium** | | | | | | | | |
 | F6 | A queue that is full for a moment makes a pipeline fail for good | `core/src/pipeline.rs:679`, `:724`, `:951`; #15 | a prewarm of 304 pipelines and a queue of 4: 240 fail; an atmosphere is then left out in every frame although nothing is wrong with it | crutch | "overloaded" means "later", not "failed" | S | yes | run |
 | F7 | A pipeline can stay pending for ever, and nobody says so | `core/src/pipeline.rs:603`, `core/src/runtime.rs:30`; #15, #207 | busy threads: a loading screen that waits for `pending == 0` never ends; `FrameReport::settings` stays `Waiting`; no warning in 3,729 frames | crutch | a warning after some frames without progress; begun and never begun counted apart | S | yes | run |
-| F8 | A mesh has one of two vertex layouts, and the steps for a feature name one | `core/src/assets.rs:1305`, `:1372`; `docs/shaders.md` "A feature with shaders"; #45 | a ball of radius 1 is drawn as rubbish by a feature written after the page, without an error | crutch | say it in the steps and at `GpuMesh`; a call that gives the layout of a mesh | S | yes | run |
+| F8 | A mesh has one of two vertex layouts, and the steps for a feature name one | `core/src/assets.rs:1305`, `:1372`; `docs/shaders.md` "A feature with shaders"; #44 | a ball of radius 1 is drawn as rubbish by a feature written after the page, without an error | crutch | say it in the steps and at `GpuMesh`; a call that gives the layout of a mesh | S | yes | run |
 | F9 | Some choices are still changed or ignored in silence | see [the list](#f9-choices-that-disappear); #242 | `Camera::resolution = Scale(0.3)` is drawn at full size; the same value in the settings is an error | crutch, small ones | finish what #242 began | M | yes | run, partly read |
 | F10 | Shadows that do not fit are left out, and only a counter knows | `3d/src/shadows.rs:34`, `:1237`, `:1445`; #21 | defaults and a fifth camera: its sun has no shadow; the 65th lamp has none on any card and with any settings | compromise | smaller cascades before none; the number of lamps as a setting; a warning | M | the warning | run, lamps read |
 | F11 | The list of features is fixed when the renderer is made, and two of a kind are not refused | `core/src/renderer.rs:1147`, `:1421`; #13 | two `Scene3d` are accepted, then every frame is an error that names neither cause nor remedy | compromise | refuse equal names; add and remove at run time | S; M | equal names | run, the rest read |
@@ -226,7 +226,7 @@ The choices that rest on times (a depth prepass only with lamps, clusters on the
 - **The program chooses the adapter** (#68), and refusal below a stated minimum (#69).
 - **Errors with a count and a reason**: `LimitExceeded { limit, required, available }` told at once what was wrong in every case that is reported.
 - **Compiled shaders in the crate, one tool for extensions** (#66, #67): my shaders built at the first try.
-- **Time as an input** (#42): two runs and any number of workers have the same hash.
+- **Time as an input** (#42): one and four workers have the same hash.
 - **Making room before giving up** (#213) and **settings that wait** (#207), apart from F7. Read only.
 
 ## The three programs
@@ -245,7 +245,7 @@ A tile map, a hero, a torch with shadows, a HUD, a minimap, 200 bullets for each
 
 - **Worked:** all of it, with 6 draws, a minimap from a second camera without any 3D, and a change of quality at run time.
 - **Stuck:** the HUD did not appear (F16). `Camera2d::over` was the answer, found by reading the source.
-- **Not said by the docs:** how to begin. There is no example of a game in 2D, only tests and `render_sim`.
+- **Not said by the docs:** how to begin. No example is a game in 2D; sprites are only in the programs that measure.
 - **By hand:** changing the level means keeping and removing each id. There is no way to clear a scene or to remove a group of things.
 
 ### (b) `far_world`: an enormous world
@@ -260,7 +260,7 @@ A planet in a frame that turns, a ship in a frame of its own, a landing, a cockp
 
 No `Scene3d`: objects, camera, sun, sky and tone curve are of the program, with Slang shaders of its own. `Scene2d` draws into the same picture.
 
-- **Worked:** depth between my cube and a sprite, precision at 10⁹ m, a lost device, 1 and 4 workers with the same hash and pixels. About 400 lines, a third of them descriptions of pipelines.
+- **Worked:** depth between my cube and a sprite, precision at 10⁹ m, a lost device, 1 and 4 workers with the same hash and pixels. About 460 lines, many of them descriptions of pipelines.
 - **Stuck:** the vertex layout (F8), which cost the most time of all.
 - **By hand:** `DrawObject` wants a `MeshInstance` with a `MaterialId`, also in a scene without materials. After a lost device the feature has to forget its `DrawObject`s itself.
 - **Not said:** how a feature writes `Output` in code. `docs/extensions.md` has one sentence; there is no sample.
