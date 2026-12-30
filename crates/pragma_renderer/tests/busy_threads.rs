@@ -26,7 +26,7 @@ use pragma_renderer::d3::{
 use pragma_renderer::pragma_math::Vec3;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
-use pragma_renderer::pragma_rhi::{Instance, InstanceDescriptor};
+use pragma_renderer::pragma_rhi::{Instance, InstanceDescriptor, SimulatedFailure};
 
 /// An executor with one thread, which a job of the program holds.
 struct Busy {
@@ -345,4 +345,31 @@ fn pipelines_that_do_not_get_on_are_named() {
         std::thread::sleep(Duration::from_millis(1));
     }
     panic!("they do not come");
+}
+
+/// The driver cannot compile what a frame needs at once: that is reported, the rest is drawn, and it is there after a
+/// new try.
+#[test]
+fn a_pipeline_that_the_driver_refuses_is_reported() {
+    let mut stage = Stage::new();
+    stage.frame();
+    let device = stage.renderer.device_mut();
+    device.simulate_failure(SimulatedFailure::Pipeline);
+    stage.apply(|c| {
+        c.set_environment(Environment {
+            atmosphere: Some(Atmosphere::default()),
+            ..Environment::default()
+        });
+    });
+    let report = stage.frame();
+    assert!(
+        !report.warnings.is_empty() || !report.quarantined.is_empty(),
+        "{report:?}"
+    );
+    for name in report.quarantined {
+        stage.renderer.retry_feature(name).unwrap();
+    }
+    let report = stage.frame();
+    assert_eq!(report.quarantined, [""; 0]);
+    assert_eq!(report.counters.instances, 1);
 }

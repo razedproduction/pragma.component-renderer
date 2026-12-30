@@ -4128,6 +4128,8 @@ impl Renderer {
         }
         // Destroying sends the uploads of a frame that failed, and what is destroyed waits for them.
         self.device.wait_idle()?;
+        // Now nothing reads what the uploads went through.
+        self.device.trim_uploads()?;
         self.assets.retry(&mut self.device)?;
         self.pipelines.hurry();
         for index in 0..self.features.len() {
@@ -5070,6 +5072,7 @@ mod tests {
         assert!(used(&renderer) > before + large);
         renderer.make_room().unwrap();
         assert_eq!(used(&renderer), before);
+        assert_eq!(renderer.device().upload_stats().allocated, 0);
         frame(&mut renderer);
     }
 

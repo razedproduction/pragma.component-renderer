@@ -352,7 +352,7 @@ impl Entry {
     /// Goes on with what compiles, and has the result once: `None` while there is none. With `now` there is one if
     /// anything was pending: what the executor does not have ready is made on this thread, and its job is dropped.
     /// The executor's threads belong to the program and may be at work on something else without end
-    /// (DECISIONS.md #247).
+    /// (DECISIONS.md #247). One that has begun is not compiled twice: the device shares its result (DECISIONS.md #263).
     fn arrive(
         &mut self,
         device: &mut Device,

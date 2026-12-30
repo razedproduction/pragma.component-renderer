@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use pragma_rhi::pragma_core::tasks::Executor;
-use pragma_rhi::{Device, PendingShaderModule, ShaderModule};
+use pragma_rhi::{Device, PendingShaderModule, RhiError, ShaderModule};
 
 use crate::later::is_overloaded;
 use crate::shader::{Compiled, Defs, begin_module, create_module, refused};
@@ -60,9 +60,10 @@ impl Shared {
 }
 
 impl State {
-    /// The module `root`, or `None` while it is checked. With `now`, its words, there is always an answer: what is
-    /// not there yet is checked on this thread, and the job is dropped. Nobody waits for the other thread, which
-    /// may be at work on something else for as long as it likes (DECISIONS.md #247).
+    /// The module `root`, or `None` while it is checked. With `now`, its words, there is always an answer. A check
+    /// that no thread has begun is taken back and done on this one: the threads may be at work on something else for as
+    /// long as they like (DECISIONS.md #247). One that has begun is waited for, as it ends sooner than a second one
+    /// (DECISIONS.md #263).
     pub(crate) fn arrive(
         &mut self,
         device: &mut Device,
@@ -77,7 +78,16 @@ impl State {
             }
         }
         if let (Self::Checking(_) | Self::Refused, Some(words)) = (&*self, now) {
-            *self = Self::of(create_module(device, root, words));
+            let begun = match std::mem::replace(self, Self::Refused) {
+                Self::Checking(mut job) => (!job.cancel()).then_some(job),
+                _ => None,
+            };
+            let made = begun.map(|job| device.wait_shader_module(job));
+            *self = Self::of(match made {
+                // The executor did not take it, or this thread may not wait.
+                None | Some(Err(RhiError::Task(_))) => create_module(device, root, words),
+                Some(made) => made.map_err(|error| refused(root, error)),
+            });
         }
         match self {
             Self::Ready(module) => Some(Ok(*module)),
@@ -291,7 +301,7 @@ impl ShaderModules {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
     use super::*;
     use pragma_rhi::{Instance, InstanceDescriptor, ResourceKind};
 
@@ -332,5 +342,50 @@ mod tests {
                 .release(&mut device, b, Some("a"), |_, _| false)
                 .is_err()
         );
+    }
+
+    /// Who needs a module at once has it, and only one, however far its check is on the other thread.
+    #[test]
+    fn a_module_that_is_checked_is_there_when_it_is_needed() {
+        use pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+        use pragma_rhi::pragma_core::tasks::AsyncConfig;
+        let adapter = Instance::new(&InstanceDescriptor::null())
+            .adapters()
+            .remove(0);
+        let pool = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+        let config = AsyncConfig::default().with_blocking_threads(1);
+        let executor = Executor::new(&pool, config).unwrap();
+        let library = ShaderLibrary::new();
+        let words = library
+            .variant("pragma::output", &[])
+            .unwrap()
+            .spirv
+            .clone();
+        for stage in ["waiting", "begun", "ready"] {
+            let mut device = adapter.request_device(&Default::default()).unwrap();
+            let (gate, open) = std::sync::mpsc::channel::<()>();
+            if stage == "waiting" {
+                executor.unblock(move || open.recv()).detach();
+            }
+            let mut state = State::begin(&mut device, "it", &words, &executor, &mut false).unwrap();
+            loop {
+                let State::Checking(job) = &state else {
+                    panic!("{state:?}");
+                };
+                if match stage {
+                    "waiting" => true,
+                    "begun" => job.has_begun(),
+                    _ => job.is_ready(),
+                } {
+                    break;
+                }
+                std::thread::yield_now();
+            }
+            let module = state.arrive(&mut device, "it", Some(&words)).unwrap();
+            let again = state.arrive(&mut device, "it", None).unwrap();
+            assert_eq!(module.unwrap(), again.unwrap(), "{stage}");
+            assert_eq!(device.live(ResourceKind::ShaderModule), 1, "{stage}");
+            drop(gate);
+        }
     }
 }

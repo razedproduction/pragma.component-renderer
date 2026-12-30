@@ -31,6 +31,7 @@ use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{
     self as rhi, Adapter, Backend, Instance, InstanceDescriptor, Limits, ResourceKind,
+    SimulatedFailure,
 };
 
 static TOON: ShaderPackage = include!("../../../samples/toon_material/shaders/package.rs");
@@ -451,6 +452,35 @@ fn a_bad_program_is_an_error_and_the_old_one_stays() {
         assert_eq!(stage.settle(bad).len(), 1);
         let state = stage.state(bad).unwrap();
         assert!(state.drawn.is_none() && state.error.is_some());
+    }
+}
+
+/// A driver that cannot compile a good program: it is told once, the version before goes on, and the same program again
+/// is a new try.
+#[test]
+fn a_driver_that_fails_is_an_error_and_the_old_one_stays() {
+    for adapter in adapters() {
+        let mut stage = Stage::new(&adapter);
+        let material = stage.material;
+        let id = stage.apply(|c| {
+            let id = c.add_material_type(program(SOLID));
+            c.set_material_shading(material, Some(shading(id)));
+            id
+        });
+        assert_eq!(stage.settle(id), []);
+        let good = stage.picture();
+        let device = stage.renderer.device_mut();
+        device.simulate_failure(SimulatedFailure::Pipeline);
+        stage.apply(|c| c.replace_material_type(id, program(SHEET)));
+        assert_eq!(stage.settle(id).len(), 1);
+        let state = stage.state(id).unwrap();
+        assert_eq!((state.drawn, state.newest), (Some(0), 1));
+        assert!(state.error.is_some());
+        assert_eq!(stage.picture(), good);
+        stage.apply(|c| c.replace_material_type(id, program(SHEET)));
+        assert_eq!(stage.settle(id), []);
+        assert_eq!(stage.state(id).unwrap().drawn, Some(2));
+        assert_eq!(stage.picture(), packaged(&adapter, SHEET));
     }
 }
 
