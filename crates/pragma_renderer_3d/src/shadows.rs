@@ -609,7 +609,6 @@ struct OnDevice {
     size: u32,
     atlas: Map,
     cache: Option<Map>,
-    receivers: ShadowBindings,
 }
 
 /// What the pipelines are made of.
@@ -655,6 +654,7 @@ pub(crate) struct Shadows {
     settings: ShadowSettings,
     fixed: Option<Fixed>,
     on_device: Option<OnDevice>,
+    receivers: Option<ShadowBindings>,
     /// The device had no room for an atlas of this size.
     refused: Option<(u32, RenderError)>,
     /// It had none for a cache beside this atlas. Everything is drawn anew then, until there is another
@@ -721,6 +721,7 @@ impl Shadows {
     pub(crate) fn reset(&mut self) {
         self.fixed = None;
         self.on_device = None;
+        self.receivers = None;
         self.refused = None;
         self.no_cache = None;
         self.keys = [None; PIPELINES];
@@ -872,9 +873,7 @@ impl Shadows {
     }
 
     pub(crate) fn receivers(&self) -> Option<ShadowBindings> {
-        self.on_device
-            .filter(|_| self.active)
-            .map(|on_device| on_device.receivers)
+        self.on_device.filter(|_| self.active).and(self.receivers)
     }
 
     /// Decides which lights have shadows and where they look from, and asks what is in them.
@@ -923,7 +922,15 @@ impl Shadows {
                 .as_ref()
                 .is_none_or(|(size, _)| *size != settings.atlas_size)
             {
-                match OnDevice::new(cx.device(), settings.atlas_size, layout) {
+                let device = cx.device();
+                // They are the same for each atlas.
+                let receivers = match self.receivers {
+                    Some(_) => Ok(()),
+                    None => {
+                        ShadowBindings::new(device, layout).map(|made| self.receivers = Some(made))
+                    }
+                };
+                match receivers.and_then(|()| OnDevice::new(device, settings.atlas_size)) {
                     Ok(made) => {
                         self.on_device = Some(made);
                         self.refused = None;
@@ -2691,16 +2698,11 @@ fn destroyed(device: &mut Device, texture: Texture, view: TextureView) -> bool {
 }
 
 impl OnDevice {
-    fn new(
-        device: &mut Device,
-        size: u32,
-        layout_with_shadows: BindGroupLayout,
-    ) -> Result<Self, RenderError> {
+    fn new(device: &mut Device, size: u32) -> Result<Self, RenderError> {
         Ok(Self {
             size,
             atlas: make_map(device, size, "3d shadow atlas")?,
             cache: None,
-            receivers: ShadowBindings::new(device, layout_with_shadows)?,
         })
     }
 }

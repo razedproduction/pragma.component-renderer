@@ -13,8 +13,9 @@ use pragma_renderer_core::pragma_rhi::{
     ComputePipeline, Device, Extent3d, FilterMode, FragmentState, MultisampleState, PipelineLayout,
     PipelineLayoutDescriptor, PrimitiveState, RenderPipeline, RenderPipelineDescriptor, Sampler,
     SamplerBindingType, SamplerDescriptor, ShaderModule, ShaderStages, StorageTextureAccess,
-    Texture, TextureDescriptor, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-    TextureViewDescriptor, TextureViewDimension, VertexState,
+    TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureDescriptor, TextureFormat,
+    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
+    VertexState,
 };
 use pragma_renderer_core::{
     AssetState, ByteWriter, InitContext, LinearRgba, PipelineKey, PrepareContext, RenderError,
@@ -297,14 +298,67 @@ pub(crate) struct Owned {
     views: Vec<TextureView>,
     textures: Vec<Texture>,
     buffers: Vec<Buffer>,
+    samplers: Vec<Sampler>,
 }
 
 impl Owned {
+    /// Calls `make`, and destroys what it had made when it fails.
+    pub(crate) fn all_or_nothing<T>(
+        device: &mut Device,
+        make: impl FnOnce(&mut Device, &mut Self) -> Result<T, RenderError>,
+    ) -> Result<(T, Self), RenderError> {
+        let mut owned = Self::default();
+        match make(device, &mut owned) {
+            Ok(made) => Ok((made, owned)),
+            Err(error) => {
+                let _ = owned.destroy(device);
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn sampler(
+        &mut self,
+        device: &mut Device,
+        desc: &SamplerDescriptor<'_>,
+    ) -> Result<Sampler, RenderError> {
+        let sampler = device.create_sampler(desc)?;
+        self.samplers.push(sampler);
+        Ok(sampler)
+    }
+
+    /// A texture of one texel.
+    pub(crate) fn texel(
+        &mut self,
+        device: &mut Device,
+        rgba: [u8; 4],
+    ) -> Result<TextureView, RenderError> {
+        let texture = self.texture(
+            device,
+            "3d neutral input",
+            ((1, 1), 1, 1),
+            TextureFormat::Rgba8Unorm,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        )?;
+        device.upload_texture(
+            TexelCopyTextureInfo::new(texture),
+            &rgba,
+            TexelCopyBufferLayout::default(),
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        )?;
+        self.view(device, texture, TextureViewDimension::D2, None)
+    }
+
     pub(crate) fn take(&mut self, other: Self) {
         self.groups.extend(other.groups);
         self.views.extend(other.views);
         self.textures.extend(other.textures);
         self.buffers.extend(other.buffers);
+        self.samplers.extend(other.samplers);
     }
 
     pub(crate) fn keep_buffer(&mut self, buffer: Buffer) {
@@ -321,7 +375,10 @@ impl Owned {
             .retain(|texture| device.destroy_texture(*texture).is_err());
         self.buffers
             .retain(|buffer| device.destroy_buffer(*buffer).is_err());
-        self.groups.is_empty()
+        self.samplers
+            .retain(|sampler| device.destroy_sampler(*sampler).is_err());
+        self.samplers.is_empty()
+            && self.groups.is_empty()
             && self.views.is_empty()
             && self.textures.is_empty()
             && self.buffers.is_empty()
@@ -1241,24 +1298,28 @@ impl Kit {
         fixed: &Fixed,
         pipelines: Steps<ComputePipeline>,
     ) -> Result<Self, RenderError> {
-        let device = cx.device();
-        let mut smooth = |around| {
-            device.create_sampler(&SamplerDescriptor {
-                label: Some("3d surroundings"),
-                address_mode_u: around,
-                address_mode_v: AddressMode::ClampToEdge,
-                address_mode_w: AddressMode::ClampToEdge,
-                mag_filter: FilterMode::Linear,
-                min_filter: FilterMode::Linear,
-                mipmap_filter: FilterMode::Linear,
-                ..SamplerDescriptor::default()
-            })
-        };
-        let (sampler, wrap) = (
-            smooth(AddressMode::ClampToEdge)?,
-            smooth(AddressMode::Repeat)?,
-        );
-        let shadows = ShadowBindings::new(device, layout)?;
+        // They stay as long as the device.
+        let ((sampler, wrap, shadows), _) = Owned::all_or_nothing(cx.device(), |device, owned| {
+            let mut smooth = |around| {
+                let desc = SamplerDescriptor {
+                    label: Some("3d surroundings"),
+                    address_mode_u: around,
+                    address_mode_v: AddressMode::ClampToEdge,
+                    address_mode_w: AddressMode::ClampToEdge,
+                    mag_filter: FilterMode::Linear,
+                    min_filter: FilterMode::Linear,
+                    mipmap_filter: FilterMode::Linear,
+                    ..SamplerDescriptor::default()
+                };
+                owned.sampler(device, &desc)
+            };
+            let (sampler, wrap) = (
+                smooth(AddressMode::ClampToEdge)?,
+                smooth(AddressMode::Repeat)?,
+            );
+            let shadows = ShadowBindings::fill(device, layout, owned)?;
+            Ok((sampler, wrap, shadows))
+        })?;
         Ok(Self {
             layouts: fixed.layouts,
             pipelines,

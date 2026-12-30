@@ -442,7 +442,7 @@ pub(crate) struct ModePipelines {
 /// Two pipelines for the background, without and with object ids.
 #[derive(Debug, Default)]
 struct Skies {
-    asked: Option<[RuntimePipeline; 2]>,
+    asked: [Option<RuntimePipeline>; 2],
     ready: [Option<RenderPipeline>; 2],
 }
 
@@ -540,7 +540,7 @@ impl Modes {
             for version in [self.lit.take(), self.maps.take()].iter_mut().flatten() {
                 version.release(cx)?;
             }
-            for sky in self.sky.asked.take().into_iter().flatten() {
+            for sky in std::mem::take(&mut self.sky.asked).into_iter().flatten() {
                 cx.release_pipeline(sky)?;
             }
             self.sky.ready = Default::default();
@@ -750,13 +750,14 @@ impl Skies {
         pipelines: &Pipelines,
         executor: &Executor,
     ) -> Result<(), RenderError> {
-        let [without, with] = match self.asked {
-            Some(asked) => asked,
-            None => *self.asked.insert([
-                pipelines.request_sky(cx, executor, false)?,
-                pipelines.request_sky(cx, executor, true)?,
-            ]),
+        let [without, with] = &mut self.asked;
+        let mut ask = |asked: &mut Option<RuntimePipeline>, ids| match *asked {
+            Some(asked) => Ok(asked),
+            None => pipelines
+                .request_sky(cx, executor, ids)
+                .map(|new| *asked.insert(new)),
         };
+        let (without, with) = (ask(without, false)?, ask(with, true)?);
         if self.ready.contains(&None) {
             self.ready = [cx.runtime_pipeline(without)?, cx.runtime_pipeline(with)?];
         }

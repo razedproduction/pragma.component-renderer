@@ -2367,6 +2367,15 @@ impl Assets {
 
     /// Destroys retired GPU objects that nothing pins any more (features rebuild their bind
     /// groups over replaced textures in `prepare`).
+    /// Gives back the mesh pages that are empty: all of them `now`, or one that was so for a while.
+    pub(crate) fn trim(&mut self, device: &mut Device, now: bool) -> Result<(), RenderError> {
+        if now {
+            self.pool.clear(device)
+        } else {
+            self.pool.trim(device).map(|_| ())
+        }
+    }
+
     pub(crate) fn collect_retired(&mut self, device: &mut Device) -> Result<(), RenderError> {
         let mut index = 0;
         while let Some(&retired) = self.retired.get(index) {

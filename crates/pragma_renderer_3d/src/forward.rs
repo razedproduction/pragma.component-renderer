@@ -3118,6 +3118,7 @@ impl RenderFeature for Scene3d {
 
     fn make_room(&mut self, device: &mut Device) {
         self.shadows.make_room(device);
+        self.impostors.give_back(device);
         self.receivers = None;
         self.surroundings.ask_again();
         self.sky_tables.ask_again();

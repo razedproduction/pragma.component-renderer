@@ -359,8 +359,13 @@ impl OutputPipelines {
             min_filter: FilterMode::Linear,
             ..SamplerDescriptor::default()
         })?;
-        let shader = OutputShader::new(device, shaders, layouts, modules, true)?;
-        Ok(*self.developed.insert((shader, sampler)))
+        match OutputShader::new(device, shaders, layouts, modules, true) {
+            Ok(shader) => Ok(*self.developed.insert((shader, sampler))),
+            Err(error) => {
+                let _ = device.destroy_sampler(sampler);
+                Err(error)
+            }
+        }
     }
 
     fn pipeline(
@@ -462,6 +467,8 @@ pub struct Renderer {
     budget: BindingBudget,
     requested: BindingBudget,
     base_limits: Option<Limits>,
+    /// The least size of a slot of the ring.
+    ring_size: u64,
     budget_warning: bool,
     /// A view of the last frame wants an exposure that nothing measured.
     unmeasured: bool,
@@ -518,6 +525,8 @@ pub struct Renderer {
     objects: ObjectTable,
     /// The resident objects of every feature.
     residents: crate::ResidentBuffer,
+    /// Object buffers that were replaced and that a slot of the ring still named.
+    old_objects: Vec<pragma_rhi::Buffer>,
     spatial: Spatial,
     view_cells: ViewCells,
     /// The slots that features read early in this frame.
@@ -1109,6 +1118,7 @@ impl Renderer {
             budget,
             requested,
             base_limits: desc.required_limits,
+            ring_size: desc.ring_size,
             unmeasured: false,
             short: false,
             make_room: false,
@@ -1152,6 +1162,7 @@ impl Renderer {
             frames: 0,
             objects: ObjectTable::default(),
             residents,
+            old_objects: Vec::new(),
             spatial: Spatial::default(),
             view_cells: ViewCells::default(),
             asks: Vec::new(),
@@ -1296,10 +1307,7 @@ impl Renderer {
         }
         let desc = RendererDescriptor {
             required_limits: self.base_limits,
-            ring_size: self
-                .ring_slots
-                .first()
-                .map_or(crate::DRAW_WINDOW, |slot| slot.capacity),
+            ring_size: self.ring_size,
             ..Default::default()
         };
         let mut next = Self::from_device(device, &desc, Vec::new(), self.requested)?;
@@ -2960,12 +2968,21 @@ impl Renderer {
                 capture.u64(at);
                 capture.bytes(bytes);
             })?;
+        if let Some(old) = done.replaced {
+            self.old_objects
+                .try_reserve(1)
+                .map_err(|_| RenderError::out_of_memory(1))?;
+            self.old_objects.push(old);
+        }
         for slot in &mut self.ring_slots {
             slot.use_objects(&mut self.device, &self.layouts, done.buffer)?;
         }
-        if let Some(old) = done.replaced {
-            self.device.destroy_buffer(old)?;
-        }
+        // Also those of a frame in which a slot could not change over.
+        let device = &mut self.device;
+        self.old_objects.retain(|old| {
+            let gone = device.destroy_buffer(*old);
+            matches!(gone, Err(RhiError::ResourceInUse { .. }))
+        });
         let counters = &mut report.counters;
         counters.upload_bytes = counters.upload_bytes.saturating_add(done.uploaded);
         Ok(())
@@ -3084,16 +3101,19 @@ impl Renderer {
             .ring_slots
             .get_mut(frame.slot)
             .ok_or(RenderError::invalid("frame", "slot out of range"))?;
-        if let Some(capacity) =
-            slot.ensure(&mut self.device, &self.layouts, self.ring.required())?
-        {
+        let required = self.ring.required();
+        if let Some(capacity) = slot.ensure(&mut self.device, &self.layouts, required)? {
             report.warn(RenderWarning::RingGrew { bytes: capacity });
+        } else {
+            let sizes = (required, self.ring_size);
+            slot.trim(&mut self.device, &self.layouts, sizes, false)?;
         }
         let uploaded = slot.sync(&mut self.device, self.ring.bytes())?;
         capture.bytes(self.ring.bytes());
         report.counters.ring_bytes = self.ring.used();
         report.counters.upload_bytes = report.counters.upload_bytes.saturating_add(uploaded);
         self.assets.collect_retired(&mut self.device)?;
+        self.assets.trim(&mut self.device, false)?;
         Ok(())
     }
 
@@ -3920,6 +3940,11 @@ impl Renderer {
             slot.feature.make_room(&mut self.device);
         }
         self.assets.collect_retired(&mut self.device)?;
+        self.assets.trim(&mut self.device, true)?;
+        // The frame that failed may have needed much; the next one makes them as large as it must.
+        for slot in &mut self.ring_slots {
+            slot.trim(&mut self.device, &self.layouts, (0, self.ring_size), true)?;
+        }
         // Destroying sends the uploads of a frame that failed, and what is destroyed waits for them.
         self.device.wait_idle()?;
         self.assets.retry(&mut self.device)?;
@@ -4819,5 +4844,48 @@ mod tests {
         assert_eq!(state(&renderer, second), Some(AssetState::Ready));
         input = input.next(0.1);
         assert_eq!(renderer.render(&pool, &input).unwrap().warnings, []);
+    }
+
+    /// The pages of meshes that are gone, and a ring that one frame made large, go at once when memory is short.
+    #[test]
+    fn making_room_gives_back_what_is_empty() {
+        let adapter = Instance::new(&InstanceDescriptor::null())
+            .adapters()
+            .remove(0);
+        let pool = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+        let mut renderer =
+            Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new()).unwrap();
+        let mut input = FrameInput::fixed(0, 0.1);
+        let mut frame = |renderer: &mut Renderer| {
+            input = input.next(0.1);
+            renderer.render(&pool, &input).unwrap();
+        };
+        let used = |renderer: &Renderer| {
+            let device = renderer.device();
+            device.allocated_bytes().unwrap() - device.upload_stats().allocated
+        };
+        frame(&mut renderer);
+        let before = used(&renderer);
+        let count = 30_000u32;
+        let corners = (0..count).map(|i| Vec3::new((i % 7) as f32, (i % 5) as f32, i as f32));
+        let mesh = MeshData::new(corners.collect(), (0..count).collect()).unwrap();
+        let mut commands = renderer.commands();
+        let mesh = commands.add_mesh(mesh);
+        renderer.apply(commands).unwrap();
+        frame(&mut renderer);
+        assert!(used(&renderer) > before + (1 << 20));
+        let mut commands = renderer.commands();
+        commands.remove_mesh(mesh);
+        renderer.apply(commands).unwrap();
+        frame(&mut renderer);
+        let large = 64 << 20;
+        for slot in &mut renderer.ring_slots {
+            slot.ensure(&mut renderer.device, &renderer.layouts, large)
+                .unwrap();
+        }
+        assert!(used(&renderer) > before + large);
+        renderer.make_room().unwrap();
+        assert_eq!(used(&renderer), before);
+        frame(&mut renderer);
     }
 }

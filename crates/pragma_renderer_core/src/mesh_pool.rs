@@ -57,12 +57,63 @@ struct Page {
     capacity: u64,
     stride: u64,
     offsets: Offsets,
+    /// How many [`trim`](MeshPool::trim)s found it empty.
+    idle: u32,
 }
+
+/// How many trims an empty page outlasts: what is removed often comes back.
+const IDLE: u32 = 120;
 
 #[derive(Debug, Default)]
 pub(crate) struct MeshPool(Vec<Page>);
 
 impl MeshPool {
+    /// Once per frame: destroys a page that was empty for a while. Returns whether it did.
+    pub(crate) fn trim(&mut self, device: &mut Device) -> Result<bool, RenderError> {
+        let mut found = None;
+        for (at, page) in self.0.iter_mut().enumerate() {
+            page.idle = if page.offsets.0.is_empty() {
+                page.idle.saturating_add(1)
+            } else {
+                0
+            };
+            if page.idle > IDLE {
+                found = Some(at);
+            }
+        }
+        found.map_or(Ok(false), |at| self.destroy(device, at))
+    }
+
+    /// Destroys all empty pages that nothing uses, now.
+    pub(crate) fn clear(&mut self, device: &mut Device) -> Result<(), RenderError> {
+        for at in (0..self.0.len()).rev() {
+            let empty = |page: &Page| page.offsets.0.is_empty();
+            if self.0.get(at).is_some_and(empty) {
+                self.destroy(device, at)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn destroy(&mut self, device: &mut Device, at: usize) -> Result<bool, RenderError> {
+        let Some(page) = self.0.get(at) else {
+            return Ok(false);
+        };
+        match device.destroy_buffer(page.buffer) {
+            Err(pragma_rhi::RhiError::ResourceInUse { .. }) => {
+                // Still in a bind group: the others come first.
+                if let Some(page) = self.0.get_mut(at) {
+                    page.idle = 0;
+                }
+                return Ok(false);
+            }
+            Ok(()) | Err(pragma_rhi::RhiError::StaleHandle { .. }) => {}
+            Err(error) => return Err(error.into()),
+        }
+        self.0.swap_remove(at);
+        Ok(true)
+    }
+
     pub(crate) fn claim(
         &mut self,
         device: &mut Device,
@@ -105,6 +156,7 @@ impl MeshPool {
             capacity,
             stride,
             offsets,
+            idle: 0,
         });
         Ok((buffer, 0))
     }
@@ -137,8 +189,6 @@ impl MeshPool {
 #[derive(Debug, Default)]
 pub struct VertexPool {
     pages: MeshPool,
-    /// How many [`trim`](Self::trim)s found each page empty.
-    idle: Vec<u32>,
 }
 
 /// Vertices in a [`VertexPool`].
@@ -164,9 +214,6 @@ impl VertexRegion {
 }
 
 impl VertexPool {
-    /// How many trims an empty page outlasts.
-    const IDLE: u32 = 120;
-
     /// Room for `vertices` of `stride` bytes; what is in it is undefined.
     ///
     /// # Errors
@@ -209,33 +256,7 @@ impl VertexPool {
     ///
     /// Those of the device.
     pub fn trim(&mut self, device: &mut Device) -> Result<bool, RenderError> {
-        let pages = &mut self.pages.0;
-        self.idle
-            .try_reserve(pages.len().saturating_sub(self.idle.len()))
-            .map_err(|_| RenderError::out_of_memory(pages.len()))?;
-        self.idle.resize(pages.len(), 0);
-        for (page, idle) in pages.iter().zip(&mut self.idle) {
-            *idle = if page.offsets.0.is_empty() {
-                idle.saturating_add(1)
-            } else {
-                0
-            };
-        }
-        let Some(at) = self.idle.iter().position(|&idle| idle > Self::IDLE) else {
-            return Ok(false);
-        };
-        let Some(page) = pages.get(at) else {
-            return Ok(false);
-        };
-        match device.destroy_buffer(page.buffer) {
-            // Still in a bind group or a frame.
-            Err(pragma_rhi::RhiError::ResourceInUse { .. }) => return Ok(false),
-            Ok(()) | Err(pragma_rhi::RhiError::StaleHandle { .. }) => {}
-            Err(error) => return Err(error.into()),
-        }
-        pages.swap_remove(at);
-        self.idle.swap_remove(at);
-        Ok(true)
+        self.pages.trim(device)
     }
 
     /// Whether `buffer` is one of its pages.

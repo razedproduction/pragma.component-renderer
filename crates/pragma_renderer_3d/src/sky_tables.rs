@@ -19,7 +19,6 @@ use pragma_renderer_core::{
 
 use crate::atmosphere::{Atmosphere, Daylight};
 use crate::data::SceneLayouts;
-use crate::inputs::texel;
 use crate::registry::{Registry, optional};
 use crate::scene::DirectionalLight;
 use crate::surroundings::{
@@ -496,7 +495,7 @@ impl Kit {
     ) -> Result<Self, RenderError> {
         let (compute, fragment) = (fixed.compute, fixed.fragment);
         let device = cx.device();
-        let sampler: Sampler = device.create_sampler(&SamplerDescriptor {
+        let desc = SamplerDescriptor {
             label: Some("3d sky tables"),
             address_mode_u: AddressMode::ClampToEdge,
             address_mode_v: AddressMode::ClampToEdge,
@@ -504,8 +503,9 @@ impl Kit {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
             ..SamplerDescriptor::default()
-        })?;
-        let nothing = texel(device, [0; 4])?;
+        };
+        let sampler: Sampler = owned.sampler(device, &desc)?;
+        let nothing = owned.texel(device, [0; 4])?;
         let params = owned.buffer(
             device,
             "3d atmosphere",

@@ -3,16 +3,15 @@
 use std::num::NonZeroU64;
 
 use pragma_renderer_core::pragma_rhi::{
-    AddressMode, BindGroupLayout, Buffer, BufferBinding, BufferDescriptor, BufferUsages,
-    CompareFunction, Device, Extent3d, FilterMode, Sampler, SamplerDescriptor,
-    TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor, TextureFormat, TextureUsages,
-    TextureView, TextureViewDescriptor,
+    AddressMode, BindGroupLayout, Buffer, BufferBinding, BufferUsages, CompareFunction, Device,
+    FilterMode, Sampler, SamplerDescriptor, TextureFormat, TextureView,
 };
 use pragma_renderer_core::{
     GraphBindGroup, GraphBinding, GraphTexture, RasterPass, RenderError, RenderGraphBuilder, Slot,
 };
 
 use crate::data::{SCENE_SIZE, SCENE_STRIDE, SHADOW_TABLE_SIZE, ViewBuffer};
+use crate::surroundings::Owned;
 
 /// How many inputs there are.
 const COUNT: usize = 4;
@@ -207,8 +206,18 @@ pub(crate) struct InputBindings {
 }
 
 impl InputBindings {
+    /// They stay as long as the device.
     pub(crate) fn new(device: &mut Device, layout: BindGroupLayout) -> Result<Self, RenderError> {
-        let sampler = device.create_sampler(&SamplerDescriptor {
+        let made = Owned::all_or_nothing(device, |device, owned| Self::fill(device, layout, owned));
+        made.map(|(made, _)| made)
+    }
+
+    fn fill(
+        device: &mut Device,
+        layout: BindGroupLayout,
+        owned: &mut Owned,
+    ) -> Result<Self, RenderError> {
+        let desc = SamplerDescriptor {
             label: Some("3d lighting inputs"),
             address_mode_u: AddressMode::ClampToEdge,
             address_mode_v: AddressMode::ClampToEdge,
@@ -216,12 +225,12 @@ impl InputBindings {
             mag_filter: FilterMode::Nearest,
             min_filter: FilterMode::Nearest,
             ..SamplerDescriptor::default()
-        })?;
+        };
         Ok(Self {
             layout,
-            sampler,
-            nothing: texel(device, [0; 4])?,
-            one: texel(device, [255; 4])?,
+            sampler: owned.sampler(device, &desc)?,
+            nothing: owned.texel(device, [0; 4])?,
+            one: owned.texel(device, [255; 4])?,
         })
     }
 
@@ -289,8 +298,18 @@ pub(crate) struct ShadowBindings {
 }
 
 impl ShadowBindings {
+    /// They stay as long as the device.
     pub(crate) fn new(device: &mut Device, layout: BindGroupLayout) -> Result<Self, RenderError> {
-        let compare = device.create_sampler(&SamplerDescriptor {
+        let made = Owned::all_or_nothing(device, |device, owned| Self::fill(device, layout, owned));
+        made.map(|(made, _)| made)
+    }
+
+    pub(crate) fn fill(
+        device: &mut Device,
+        layout: BindGroupLayout,
+        owned: &mut Owned,
+    ) -> Result<Self, RenderError> {
+        let desc = SamplerDescriptor {
             label: Some("3d shadows"),
             address_mode_u: AddressMode::ClampToEdge,
             address_mode_v: AddressMode::ClampToEdge,
@@ -300,21 +319,23 @@ impl ShadowBindings {
             // Lit where it is as near to the light as what is stored: depth is reversed.
             compare: Some(CompareFunction::GreaterEqual),
             ..SamplerDescriptor::default()
-        })?;
+        };
+        let compare = owned.sampler(device, &desc)?;
         let mut bytes = [0u8; FLAGS_STRIDE as usize * 32];
         for (flags, place) in (0u8..).zip(bytes.chunks_mut(FLAGS_STRIDE as usize)) {
             if let Some(first) = place.first_mut() {
                 *first = flags;
             }
         }
-        let flags = device.create_buffer(&BufferDescriptor {
-            label: Some("3d input flags"),
-            size: bytes.len() as u64,
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-        })?;
+        let flags = owned.buffer(
+            device,
+            "3d input flags",
+            bytes.len() as u64,
+            BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        )?;
         device.write_buffer(flags, 0, &bytes)?;
         Ok(Self {
-            inputs: InputBindings::new(device, layout)?,
+            inputs: InputBindings::fill(device, layout, owned)?,
             compare,
             flags,
         })
@@ -560,23 +581,5 @@ impl RichBindings {
 
 /// A texture of one texel.
 pub(crate) fn texel(device: &mut Device, rgba: [u8; 4]) -> Result<TextureView, RenderError> {
-    let size = Extent3d {
-        width: 1,
-        height: 1,
-        depth_or_array_layers: 1,
-    };
-    let texture = device.create_texture(&TextureDescriptor {
-        label: Some("3d neutral input"),
-        size,
-        format: TextureFormat::Rgba8Unorm,
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-        ..TextureDescriptor::default()
-    })?;
-    device.upload_texture(
-        TexelCopyTextureInfo::new(texture),
-        &rgba,
-        TexelCopyBufferLayout::default(),
-        size,
-    )?;
-    Ok(device.create_texture_view(texture, &TextureViewDescriptor::default())?)
+    Owned::all_or_nothing(device, |device, owned| owned.texel(device, rgba)).map(|(view, _)| view)
 }
