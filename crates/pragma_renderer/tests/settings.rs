@@ -31,10 +31,10 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{
-    AlphaMode, AntiAliasing, AutoExposure, FrameInput, FrameReport, LargeTransform, LinearRgba,
-    MaterialDesc, MeshData, QualityLevel, RenderFeature, RenderResolution, RenderSettings,
-    RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands, SettingsState,
-    SurfaceDesc, SurfaceId,
+    AlphaMode, AntiAliasing, AutoExposure, DeviceRequirements, FrameInput, FrameReport,
+    LargeTransform, LinearRgba, MaterialDesc, MeshData, QualityLevel, RenderFeature,
+    RenderResolution, RenderSettings, RenderTarget, RenderWarning, Renderer, RendererDescriptor,
+    SceneCommands, SettingsState, SurfaceDesc, SurfaceId,
 };
 use pragma_renderer::d2::{Scene2d, Shadow2dSettings};
 use pragma_renderer::d3::{
@@ -86,6 +86,18 @@ impl Stage {
         adapter: &Adapter,
         workers: usize,
         settings: RenderSettings,
+        size: (u32, u32),
+        setup: impl FnOnce(&mut SceneCommands, RenderTarget) -> Res<()>,
+    ) -> Self {
+        let desc = RendererDescriptor::default();
+        Self::described(adapter, &desc, workers, settings, size, setup)
+    }
+
+    fn described(
+        adapter: &Adapter,
+        desc: &RendererDescriptor<'_>,
+        workers: usize,
+        settings: RenderSettings,
         (width, height): (u32, u32),
         setup: impl FnOnce(&mut SceneCommands, RenderTarget) -> Res<()>,
     ) -> Self {
@@ -99,8 +111,7 @@ impl Stage {
             Box::new(Develop::new()),
             Box::new(Smooth::new()),
         ];
-        let mut renderer =
-            Renderer::new(adapter, &RendererDescriptor::default(), features).unwrap();
+        let mut renderer = Renderer::new(adapter, desc, features).unwrap();
         renderer.set_executor(Some(executor.clone()));
         renderer.apply_settings(settings).unwrap();
         let surface = renderer
@@ -132,7 +143,9 @@ impl Stage {
         self.input = self.input.next(delta);
         let report = self.renderer.render(&self.pool, &self.input).unwrap();
         assert!(report.presented());
-        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        // Only a test that asks for less than usual has those.
+        let bad = |w: &&RenderWarning| !matches!(w, RenderWarning::LimitsReduced { .. });
+        assert_eq!(report.warnings.iter().find(bad), None);
         report
     }
 
@@ -684,6 +697,30 @@ fn the_sun_gets_soft_and_sharp() {
                 let (fresh, lost) = (largest(&last, &wanted), largest(&last, &again));
                 assert!(fresh <= 2, "another picture than of a new program: {fresh}");
                 assert!(lost <= 2, "another picture after a lost device: {lost}");
+            }
+            // And with the least that the renderer needs of a device.
+            let mut limits = DeviceRequirements::minimum().limits;
+            // The meshes, what smooths over time, and the maps of `High`.
+            limits.max_storage_buffer_binding_size = 1 << 20;
+            limits.max_buffer_size = 16 << 20;
+            limits.max_color_attachments = 3;
+            limits.max_texture_dimension_2d = 4096;
+            // As few places for a shader as shadows need.
+            limits.max_sampled_textures_per_shader_stage = 12;
+            limits.max_samplers_per_shader_stage = 3;
+            limits.max_uniform_buffers_per_shader_stage = 4;
+            let desc = RendererDescriptor {
+                required_limits: Some(limits),
+                ..RendererDescriptor::default()
+            };
+            let first = RenderSettings::default();
+            let mut least = Stage::described(&adapter, &desc, workers, first, (160, 120), low_sun);
+            let settings = end(&least.renderer);
+            least.renderer.apply_settings(settings).unwrap();
+            let least = settle(&mut least);
+            if draws {
+                let least = largest(&last, &least);
+                assert!(least <= 2, "another picture with the least limits: {least}");
             }
         }
     }
