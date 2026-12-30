@@ -266,7 +266,7 @@ pub enum RenderWarning {
         /// What happened.
         reason: SkipReason,
     },
-    /// Commands that had no effect: the program had no memory to keep them, or no feature of the renderer reads
+    /// Commands that had no effect: the program had no memory to keep them (when they were recorded or applied), or no feature of the renderer reads
     /// commands of their type.
     CommandsDropped {
         /// How many.

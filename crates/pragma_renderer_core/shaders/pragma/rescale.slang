@@ -42,7 +42,8 @@ float4 fs_color(Place place) : SV_Target0
     for (int i = 0; i < 4; i++)
     {
         int2 step = int2(i & 1, i >> 1);
-        float4 c = color.Load(texel(corner + step));
+        // Lights that add up can be infinite there, and 0 times that is no number.
+        float4 c = min(color.Load(texel(corner + step)), 65504.0);
         float light = max(c.r, max(c.g, c.b)) * view.exposure * saturate(c.a);
         float weight = lerp(1.0 - part.x, part.x, float(step.x)) * lerp(1.0 - part.y, part.y, float(step.y))
             / (1.0 + max(light, 0.0));

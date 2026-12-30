@@ -467,8 +467,12 @@ impl Form {
                     kind: TRIANGLE,
                     p: [a.x, a.y, b.x, b.y],
                     q: [c.x, c.y],
-                    // The radius of the circle within.
-                    thin: area.abs() / around,
+                    // The radius of the circle within; not 0 / 0 for three corners in one place.
+                    thin: if around == 0.0 {
+                        0.0
+                    } else {
+                        area.abs() / around
+                    },
                     bounds: (a.min(b).min(c), a.max(b).max(c)),
                 }
             }
@@ -652,5 +656,23 @@ impl Extra {
         if let More::Map(map) = self.kind.more {
             map.release(device);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Nothing to draw, like a circle without a radius, and no error; a corner that is no number is one.
+    #[test]
+    fn a_triangle_in_one_point_is_nothing() {
+        let triangle = |c| {
+            Form::of(ShapeForm::Triangle {
+                corners: [Vec2::ONE, Vec2::ONE, c],
+            })
+        };
+        assert!(triangle(Vec2::ONE).is_none());
+        assert!(triangle(Vec2::NAN).unwrap().thin.is_nan());
     }
 }

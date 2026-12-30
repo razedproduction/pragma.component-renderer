@@ -474,7 +474,7 @@ impl PipelineCache {
     }
 
     /// Registers a cold variant for [`crate::Renderer::prewarm`]: at most 8192 in all, the
-    /// number of render pipelines a device keeps alive, and 128 of one shader root.
+    /// number of render pipelines a device keeps alive, and 512 of one shader root.
     ///
     /// # Errors
     /// Invalid stage combination, duplicate definitions or capacity exhausted.

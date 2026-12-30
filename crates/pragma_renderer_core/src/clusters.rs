@@ -537,9 +537,11 @@ impl Crowd {
 
     /// Leaves the strongest `room` lights.
     fn shrink(&mut self, room: usize) {
-        if self.lights.len() > room
-            && let Some(last) = room.checked_sub(1)
-        {
+        let Some(last) = room.checked_sub(1) else {
+            self.lights.clear();
+            return;
+        };
+        if self.lights.len() > room {
             let (_, last, _) = self
                 .lights
                 .select_nth_unstable_by(last, |a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -985,6 +987,23 @@ mod tests {
         let around = Item::new(spot.centre, spot.radius, 1.0, None);
         lists.assign(&mut grid, &[around], 64);
         assert!(narrow * 2 < lists.items.len(), "{narrow}");
+    }
+
+    /// A cap of none is one that is reached at once.
+    #[test]
+    fn a_cluster_that_takes_none_has_none() {
+        let projection = Mat4::orthographic_rh(-10.0, 10.0, -10.0, 10.0, 20.0, 0.0);
+        let items = [Item::new(Vec3::new(0.0, 0.0, -10.0), 30.0, 1.0, None); 3];
+        let (mut grid, mut lists) = (Grid::default(), Lists::default());
+        grid.fit(projection, [2, 2, 2], 40.0, 1.0e4);
+        lists.assign(&mut grid, &items, 0);
+        assert!(lists.items.is_empty());
+        assert_eq!((lists.overflow, lists.most), (3 * 8, 3));
+        assert!(
+            lists.table.iter().all(|entry| entry[1] == 0),
+            "{:?}",
+            lists.table
+        );
     }
 
     #[test]

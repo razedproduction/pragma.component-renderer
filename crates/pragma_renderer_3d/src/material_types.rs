@@ -1066,6 +1066,11 @@ impl MaterialTypes {
                 }
             }
             match next.advance(cx, &mut work, &needed) {
+                // Not its fault: the next device makes it.
+                Err(error) if error.is_device_lost() => {
+                    slot.next = Some(next);
+                    return Err(error);
+                }
                 Err(error) => {
                     slot.fail(cx, next.program.name(), next.revision, error)?;
                     next.release(cx)?;

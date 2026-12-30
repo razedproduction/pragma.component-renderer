@@ -9,7 +9,7 @@ use crate::{
     TextureId,
 };
 
-type Append = fn(&mut (dyn Any + Send + Sync), Box<dyn Any + Send + Sync>);
+type Append = fn(&mut (dyn Any + Send + Sync), Box<dyn Any + Send + Sync>) -> bool;
 
 struct Queue {
     type_id: TypeId,
@@ -23,12 +23,14 @@ struct Queue {
 fn append_vec<C: Send + Sync + 'static>(
     dst: &mut (dyn Any + Send + Sync),
     src: Box<dyn Any + Send + Sync>,
-) {
+) -> bool {
     if let (Some(dst), Ok(mut src)) = (dst.downcast_mut::<Vec<C>>(), src.downcast::<Vec<C>>())
         && dst.try_reserve(src.len()).is_ok()
     {
         dst.append(&mut src);
+        return true;
     }
+    false
 }
 
 fn len_vec<C: Send + Sync + 'static>(items: &(dyn Any + Send + Sync)) -> usize {
@@ -127,18 +129,26 @@ impl Queues {
         true
     }
 
-    /// Moves every queue of `other` behind the matching one here.
-    pub(crate) fn append(&mut self, other: Self) {
+    /// Moves every queue of `other` behind the matching one here. Returns how many commands found no memory.
+    pub(crate) fn append(&mut self, other: Self) -> usize {
+        let mut lost = 0usize;
         for queue in other.queues {
-            match self.queues.iter_mut().find(|q| q.type_id == queue.type_id) {
+            let len = (queue.len)(queue.items.as_ref());
+            let kept = match self.queues.iter_mut().find(|q| q.type_id == queue.type_id) {
                 Some(mine) => (mine.append)(mine.items.as_mut(), queue.items),
                 None => {
-                    if self.queues.try_reserve(1).is_ok() {
+                    let room = self.queues.try_reserve(1).is_ok();
+                    if room {
                         self.queues.push(queue);
                     }
+                    room
                 }
+            };
+            if !kept {
+                lost = lost.saturating_add(len);
             }
         }
+        lost
     }
 
     /// Drains the commands of type `C`, keeping the queue's memory.
@@ -463,5 +473,30 @@ impl SceneCommands {
     /// Removes `material`; objects still using it are not drawn.
     pub fn remove_material(&mut self, material: MaterialId) {
         self.push(AssetCommand::RemoveMaterial(material));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What cannot be kept is counted, and what was there stays.
+    #[test]
+    fn commands_without_memory_are_counted() {
+        struct Big;
+        let with = |count: usize| {
+            let mut queues = Queues::default();
+            assert!(queues.extend(std::iter::repeat_with(|| Big).take(count)));
+            queues
+        };
+        let mut queues = with(2);
+        assert_eq!(queues.append(with(3)), 0);
+        assert_eq!(queues.len(), 5);
+        // As when the allocator refuses.
+        for queue in &mut queues.queues {
+            queue.append = |_, _| false;
+        }
+        assert_eq!(queues.append(with(4)), 4);
+        assert_eq!(queues.len(), 5);
     }
 }

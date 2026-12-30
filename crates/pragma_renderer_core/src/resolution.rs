@@ -190,7 +190,7 @@ pub struct DynamicResolutionSettings {
     pub target: Duration,
     /// How much longer a frame may take before it counts as late, as a part of `target`: 0.1 by default.
     pub tolerance: f32,
-    /// The least scale.
+    /// The least scale; no more than `most`, which holds if they are the wrong way round.
     pub least: ResolutionScale,
     /// The most.
     pub most: ResolutionScale,
@@ -328,7 +328,8 @@ impl DynamicResolution {
             } else {
                 1
             };
-            self.change(self.scale.lower(steps, self.settings.least));
+            let least = self.settings.least.0.min(self.settings.most.0);
+            self.change(self.scale.lower(steps, ResolutionScale(least)));
         } else if self.tried.is_some_and(|tried| tried >= TRIAL) {
             // It holds.
             self.tried = None;
@@ -495,5 +496,20 @@ mod tests {
             }
         }
         assert_eq!(ResolutionScale::nearest(f32::NAN), ResolutionScale::FULL);
+    }
+
+    /// Limits the wrong way round: the most holds, and late frames never raise the scale.
+    #[test]
+    fn a_least_over_the_most_does_not_raise_the_scale() {
+        let half = ResolutionScale::HALF;
+        let mut resolution = DynamicResolution::new(DynamicResolutionSettings {
+            least: ResolutionScale::FULL,
+            most: half,
+            ..DynamicResolutionSettings::default()
+        });
+        for _ in 0..200 {
+            let scale = resolution.update(Duration::from_millis(3), Duration::from_millis(40));
+            assert_eq!(scale, half);
+        }
     }
 }

@@ -70,6 +70,8 @@ struct Stage {
     pool: ThreadPool,
     executor: Executor,
     input: FrameInput,
+    /// Whether the test has more shadows than there is room for.
+    starves: bool,
 }
 
 impl Stage {
@@ -131,6 +133,7 @@ impl Stage {
             pool,
             executor,
             input: FrameInput::fixed(0, 1.0 / 60.0),
+            starves: false,
         }
     }
 
@@ -145,8 +148,9 @@ impl Stage {
         assert!(report.presented());
         // Only a test that asks for less than usual has the first, and for what a view cannot have the second.
         let bad = |w: &&RenderWarning| {
-            use RenderWarning::{LimitsReduced, SettingIgnored};
-            !matches!(w, LimitsReduced { .. } | SettingIgnored { .. })
+            use RenderWarning::{ContentSkipped, LimitsReduced, SettingIgnored};
+            let starved = matches!(w, ContentSkipped { kind: "shadow", .. });
+            !matches!(w, LimitsReduced { .. } | SettingIgnored { .. }) && !(self.starves && starved)
         };
         assert_eq!(report.warnings.iter().find(bad), None);
         report
@@ -782,6 +786,8 @@ fn a_setting_that_does_nothing_is_said_once() {
             cameras = Some([first, second, third]);
             Ok(())
         });
+        // Four suns with four cascades fill the atlas: nothing is left for the lamp below, and that is said.
+        stage.starves = true;
         let target = RenderTarget::Surface(stage.surface);
         let [low, sharp, fine] = cameras.unwrap();
         // The camera of the scene has the defaults: neither `Low` nor smoothed over time.

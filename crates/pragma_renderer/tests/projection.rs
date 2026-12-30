@@ -123,7 +123,7 @@ fn a_wall_of_screens_shows_one_picture() {
                 let own = part(whole, left, left + 2.0 / 3.0);
                 let (picture, report) = shot(&adapter, (EDGE, EDGE), own, smooths);
                 assert!(report.warnings.is_empty(), "{:?}", report.warnings);
-                let rows = wide.chunks_exact(4 * 3 * EDGE as usize);
+                let rows = wide.chunks(4 * 3 * EDGE as usize);
                 let from = (4 * EDGE * screen) as usize;
                 let expected = rows.flat_map(|row| &row[from..from + 4 * EDGE as usize]);
                 let far = picture

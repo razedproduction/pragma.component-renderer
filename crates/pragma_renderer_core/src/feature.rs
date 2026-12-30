@@ -113,6 +113,13 @@ impl BuildStage {
 ///     }
 /// }
 /// ```
+///
+/// # A feature around another
+///
+/// Most methods have a default that does nothing, and later versions add more of them. A type that wraps a feature has to
+/// pass on **every** method: the compiler says nothing about one that is left out, and the feature within quietly does
+/// without it. After an update of the renderer compare the wrapper with this list. Where it is possible, put a feature of
+/// your own before or after the other in place of a wrapper: features meet in slots, frame data and settings.
 pub trait RenderFeature: Send + 'static {
     /// The feature's stable name (diagnostics, quarantine, [`Renderer::retry_feature`]).
     ///

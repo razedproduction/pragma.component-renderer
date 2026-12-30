@@ -1552,7 +1552,8 @@ impl Renderer {
         if !ids.same_space(&self.ids) {
             return Err(RenderError::ForeignCommands);
         }
-        self.pending.append(queues);
+        let lost = self.pending.append(queues);
+        let dropped = dropped.saturating_add(lost);
         self.pending_dropped = self.pending_dropped.saturating_add(dropped);
         Ok(())
     }

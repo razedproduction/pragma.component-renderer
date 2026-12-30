@@ -46,7 +46,7 @@
     {
       "name": "pragma::rescale",
       "path": "pragma/rescale.slang",
-      "sha256": "b4f941edcdece61740a1e04892b58dde1ffe06f73d058df1c421c733fdaf7aa4"
+      "sha256": "68ebdf6dc9c8c2e3895a1dfa55865de5981971c3bb2e5b42fb3c17eb12ee42ef"
     },
     {
       "name": "pragma::resolve",
@@ -127,7 +127,7 @@
         "fragment fs_ids"
       ],
       "file": "compiled/pragma.rescale.spv",
-      "sha256": "6f572616c3b64062388af6836579bdd1fb4bcc3863a1e15d0b983cb2a70ba738"
+      "sha256": "0382235f3fd278d3af9e45c6fffae1bc5093737c3f4735b850a4d1b09e44f3da"
     },
     {
       "root": "pragma::resolve",

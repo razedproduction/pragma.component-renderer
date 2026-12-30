@@ -891,8 +891,7 @@ fn levels_of_quality_change_the_shadows() {
     }
 }
 
-/// A view whose picture of what stops light would be larger than the device allows has light without shadows and says so, and a
-/// global light has none.
+/// A global light has no shadow, nor have occluders on other layers. One whose place is not finite is named.
 #[test]
 fn global_light_has_no_shadow_and_layers_count() {
     for adapter in adapters() {
@@ -913,7 +912,10 @@ fn global_light_has_no_shadow_and_layers_count() {
         });
         let report = stage.any_frame();
         assert_eq!(report.counters.shadows, ShadowCounts::default());
-        let skipped = |w: &RenderWarning| matches!(w, RenderWarning::ContentSkipped { .. });
-        assert!(!report.warnings.iter().any(skipped));
+        let skipped = report.warnings.iter().filter_map(|warning| match warning {
+            RenderWarning::ContentSkipped { kind, count, .. } => Some((*kind, *count)),
+            _ => None,
+        });
+        assert_eq!(skipped.collect::<Vec<_>>(), [("2D occluders", 1)]);
     }
 }
