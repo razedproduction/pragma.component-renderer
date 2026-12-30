@@ -5892,6 +5892,50 @@ The four levels of now, with all lights, a sky, exposure, bloom and local exposu
 - Still open in M5 are history and morphs. Review whether larger skins should
   use a separate storage binding. The current limit rejects them at import.
 
+### Fixes before M6: review record — 2026-12-30
+
+Two reviews in the cloud and one by reading looked at the renderer after M5. This is what was done about their findings, on `claude/fixes-before-m6` from `3a06362`. Decisions #245 to #260. No work on speed.
+
+| # | Finding | State | By |
+|---|---|---|---|
+| 1, 4 | commands of a quarantined feature; removed ids that come back | fixed | #245, #246, `after_errors.rs` and `late_updates.rs` in `tests` |
+| 2 | a frame waits for a busy executor | fixed | #247, `busy_threads.rs` |
+| 3, 10, 18 | settings that never come, are forgotten, or lose the rest | fixed; a file for them is a proposal | #248, #249 |
+| 5, 6 | `recover` with too little memory; asset commands at a lost device | fixed | #250 |
+| 7, 8 | pipelines that fail for good, or never come without a word | fixed; **why the gallery stopped in CI at `1aa0105` was not found** | #251, #252 |
+| 9 | features that begin again keep what they had | fixed; for the pipelines of `Scene3d` refuted: it is essential, and only a new device calls its `init` | #253 |
+| 11 | ghosts and lost shadows in 2D | fixed | `shadows_2d.rs` |
+| 12 | all work of a change in one frame | fixed as far as the renderer can | #254 |
+| 13, 15, 16, 17 | memory that stays | fixed | #256, `memory.rs` |
+| 14 | 65,536 cells in a world | the limit is gone | #255, `worlds.rs` |
+| 19, 20, 21, 22 | choices without effect, broken light, a full recording, a skipped bind group | fixed; the number of lamps with shadows and UI on render textures are proposals | #257, `choices.rs` |
+| 23 | scenes in one renderer | proposal | #259 |
+| 24 | projections as a matrix, vertices of a mesh | fixed; no slanted near plane | #258, `projection.rs` |
+| low | | most fixed | #260 |
+
+**API.** Four breaks: `RenderSettings::set` and `change` ask for `Clone + PartialEq`; `PrewarmProgress` is `#[non_exhaustive]`; two features of one name are refused; `IdTable::insert` refuses removed ids. `RenderFeature::extract` now also runs in quarantine, and `init` no longer at every retry. All else is new, and named in the changelog.
+
+**Tests that changed.** `levels_of_quality_change_the_shadows` waits until the work of a level is done, which is now spread, and one exact count became a least: a lamp that comes later moves the masks of others, so there are as many masks drawn as lamps **or more**. `a_frame_keeps_to_its_budget`, `shadows_fade_when_lights_change_places`, `a_setting_that_does_nothing_is_said_once` and `global_light_has_no_shadow_and_layers_count` have shadows without room, or an occluder that is nowhere, and now expect the warning about it. No expected picture changed.
+
+**Checks.** Still running; the results come here.
+
+**Gaps.**
+
+- The freeze of the GTX 650 with `Ultra` is **not proven to be solved**. The work after a change is bounded in texels, not in time (#254 has the list of what is not bounded).
+- Nothing here ran on a real GPU or on Windows.
+- By reading only, without a test that fails before: infinite light in the two filters for a smaller scene (lavapipe shows it as white either way), a material type that was coming when the device was lost.
+- Not done: old compute pipelines during a hot reload, hashing sources at each variant, mips of 16,384 x 16,384 texels in bands (#260).
+
+**For the owners of the RHI and the core.** Waits for the GPU have no end (`u64::MAX`); no time of the GPU for each submit, and one submit for a frame; no way to see whether a pipeline job has begun, or to take it back; no name for the limit of samplers, it is out of memory with 0 bytes; the null backend cannot make a pipeline fail; the belt for uploads keeps up to 64 MiB until memory runs out.
+
+**What a run on the GTX 650 must check.**
+
+1. The change to `Ultra`, from each level, first in a small window, then at 1920 by 1080, with nothing of value open. Watch `FrameCounters::work.waiting` go to 0, and the longest frame. If a frame is still long, lower `WorkSettings::texels_per_frame` to 8 million and compare.
+2. The same after a lost device, and after memory was short: `window` with its script of four lost devices.
+3. `frame_budget` against `3a06362`: the GPU times have to be the same; only shaders of the two filters for smaller scenes changed.
+4. The tests on the GPU with validation, first without those that use `Ultra`.
+5. Teapot, Suzanne and all other pictures against `3a06362`.
+
 ## M6 — Effects (0.6.0)
 
 Starts when M5 meets the [rules for each milestone](#rules-for-each-milestone), with a measurement on a card newer than the GTX 650.
