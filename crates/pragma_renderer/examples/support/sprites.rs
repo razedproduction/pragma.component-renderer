@@ -517,10 +517,6 @@ pub fn pixels(c: &mut SceneCommands, target: RenderTarget, fit: PixelFit, over: 
         (SpriteBlend::Additive, 1.6, rgba(1.0, 0.7, 0.2, 0.8)),
         (SpriteBlend::Multiply, 5.2, rgba(0.1, 0.1, 0.4, 0.9)),
     ] {
-        // An overlay has nothing behind it to multiply: it would be left out with a warning.
-        if over && blend == SpriteBlend::Multiply {
-            continue;
-        }
         let _ = c.spawn_sprite(Sprite {
             layer,
             blend,

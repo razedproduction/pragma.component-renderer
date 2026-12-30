@@ -773,6 +773,8 @@ impl Scene2d {
                 pipelines.prepare_masks(cx, self.store.looks())?;
             }
             out.draws.try_reserve(list.runs.len()).map_err(oom)?;
+            // Whether something of the picture is there that others can multiply.
+            let mut below = false;
             for run in &list.runs {
                 let (Some(look), Some(common), Some(&params_of_all)) = (
                     self.store.look(run.look),
@@ -818,7 +820,9 @@ impl Scene2d {
                     Family::Tiles => params(cx, common, run.row)?,
                     _ => params_of_all,
                 };
-                if look.mix == store::Mix::Multiply && picture.is_some() && view.is_overlay() {
+                if look.mix != store::Mix::Multiply {
+                    below = true;
+                } else if !below && picture.is_some() && view.is_overlay() {
                     nothing = nothing.saturating_add(run.count);
                 }
                 out.draws.push(Draw {

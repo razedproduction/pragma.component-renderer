@@ -313,7 +313,7 @@ fn broken_numbers_in_2d_are_told() {
     ));
 }
 
-/// The picture of a pixel-perfect camera in an overlay has nothing behind it that a sprite could multiply.
+/// The picture of a pixel-perfect camera in an overlay has nothing behind its first sprites that they could multiply.
 #[test]
 fn sprites_that_multiply_nothing_are_told() {
     let mut stage = Stage::new(vec![Box::new(Scene2d::new().unwrap())]);
@@ -341,6 +341,15 @@ fn sprites_that_multiply_nothing_are_told() {
         stage.skipped("sprites that multiply"),
         Some((1, RenderError::Invalid { .. }))
     ));
+    // Over another sprite of the overlay it does what it says.
+    stage.apply(|c| {
+        c.spawn_sprite(Sprite {
+            layer: Layer(1),
+            transform: SpriteTransform::at(0.0, 0.0).with_z(-1.0),
+            ..Sprite::new(None, Vec2::ONE)
+        })
+    });
+    assert_eq!(stage.skipped("sprites that multiply"), None);
 }
 
 /// A sun, a sky or a ground that is not a number leaves the light as it was, and the surroundings come to rest.

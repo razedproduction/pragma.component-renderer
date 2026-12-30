@@ -70,7 +70,9 @@ pub enum SpriteBlend {
     Alpha,
     /// `c·a + below`: light, fire.
     Additive,
-    /// `below · (c·a + 1 − a)`: shadows, stains. White changes nothing.
+    /// `below · (c·a + 1 − a)`: shadows, stains. White changes nothing. In the overlay of a pixel-perfect camera `below` is
+    /// what the overlay itself has there, not what the target shows: its picture is made by itself. One with nothing of
+    /// the overlay below it is not seen, and those before all others are named by a warning.
     Multiply,
     /// `c`, whatever the alpha: the cheapest, and what is behind a sprite that fills a 2D view is not
     /// drawn at all.
