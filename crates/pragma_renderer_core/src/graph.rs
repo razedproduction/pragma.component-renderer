@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use pragma_rhi::{
-    BindGroup, BindGroupLayout, Buffer, BufferBinding, BufferUsages, CommandEncoder, ComputePass,
+    BindGroup, BindGroupLayout, Buffer, BufferBinding, BufferUsages, ComputePass, CopyPass,
     RenderPass, Sampler, TextureFormat, TextureUsages, TextureView,
 };
 
@@ -237,6 +237,35 @@ impl Slot for SceneColor {
     const NAME: &'static str = "SceneColor";
 }
 
+/// What the output pass shows a view with, in place of its [exposure](crate::ViewDesc::exposure)
+/// (DECISIONS.md #180): two texels of `Rgba32Float`, from a feature that wrote it before the output pass.
+///
+/// The first: the factor from [`SceneColor`] to display values, then how much of [`SceneBloom`] is mixed in, and
+/// how much darker and brighter places are brought to the middle by [`SurroundingLight`], from 0 to 1. The second:
+/// the logarithm to base 2 of the nits that are shown as 0.18, and that of the nits for each 1 of the scene color.
+/// Colors that are shown as given keep the exposure of the view.
+#[derive(Debug)]
+pub struct ViewExposure;
+impl Slot for ViewExposure {
+    const NAME: &'static str = "ViewExposure";
+}
+
+/// The light of [`SceneColor`] as it is scattered in a lens, in a texture of any size, for [`ViewExposure`].
+#[derive(Debug)]
+pub struct SceneBloom;
+impl Slot for SceneBloom {
+    const NAME: &'static str = "SceneBloom";
+}
+
+/// How bright it is around each place of the picture, for [`ViewExposure`]: 16 pictures side by side, one for
+/// each part of the range from 2^-14 to 2^18 nits, with the sum of the logarithms to base 2 of what is as bright
+/// as that, and the sum of the weights.
+#[derive(Debug)]
+pub struct SurroundingLight;
+impl Slot for SurroundingLight {
+    const NAME: &'static str = "SurroundingLight";
+}
+
 /// The view's depth (`Depth32Float`, reversed-Z).
 #[derive(Debug)]
 pub struct SceneDepth;
@@ -252,6 +281,30 @@ impl Slot for SceneDepth {
 pub struct SceneNormals;
 impl Slot for SceneNormals {
     const NAME: &'static str = "SceneNormals";
+}
+
+/// Where the surfaces in [`SceneDepth`] were in the frame before (DECISIONS.md #184), in
+/// [`SCENE_MOTION_FORMAT`](crate::SCENE_MOTION_FORMAT): red and green have how far a point came since then, as
+/// parts of the width and the height of the picture, to the right and down, and blue has how much of a texel is
+/// something that the motion says nothing about, such as glass, from 0 to 1. Without the
+/// [jitter](ViewDesc::jitter) of either frame.
+///
+/// `Scene3d` of `pragma_renderer_3d` makes it in [`BuildStage::AfterScene`](crate::BuildStage::AfterScene), in
+/// [temporal](ViewDesc::is_temporal) views and for who [asks](crate::PrepareContext::ask). It is not set where
+/// there is no frame before: in the first one, and after a cut. A feature with surfaces of its own that move draws
+/// them over it in the same stage, where [`SceneDepth`] has them.
+#[derive(Debug)]
+pub struct SceneMotion;
+impl Slot for SceneMotion {
+    const NAME: &'static str = "SceneMotion";
+}
+
+/// The [`ViewExposure`] of the frame before, for what weighs light before this frame's is known. Set from
+/// [`BuildStage::AfterScene`](crate::BuildStage::AfterScene) on, in views with an automatic exposure.
+#[derive(Debug)]
+pub struct LastExposure;
+impl Slot for LastExposure {
+    const NAME: &'static str = "LastExposure";
 }
 
 /// The view's **object-id target** (DECISIONS.md #36, #57): [`OBJECT_ID_FORMAT`](crate::OBJECT_ID_FORMAT)
@@ -299,7 +352,7 @@ type RasterFn =
 type ComputeFn =
     dyn Fn(&PassContext<'_>, &mut ComputePass<'_>) -> Result<(), RenderError> + Send + Sync;
 type TransferFn =
-    dyn Fn(&PassContext<'_>, &mut CommandEncoder) -> Result<(), RenderError> + Send + Sync;
+    dyn Fn(&PassContext<'_>, &mut CopyPass<'_>) -> Result<(), RenderError> + Send + Sync;
 
 pub(crate) enum Recorder {
     None,
@@ -1228,16 +1281,18 @@ impl PassBuilder<'_> {
 
     /// One resource, one role per pass: a resource is either written once (with its load as
     /// part of the write) or read in one way, possibly several times. Sampling an attachment
-    /// or writing a texture twice is a conflict (WebGPU forbids both).
+    /// or writing a texture twice is a conflict (WebGPU forbids both), but for a depth attachment that is only read.
     fn conflict_check(&mut self, res: Res, usage: Use, writing: bool) -> bool {
         let Some(decl) = self.decl.as_ref() else {
             return false;
         };
+        let depth = |usage| matches!(usage, Use::DepthRead | Use::Sampled);
+        let together = |other| other == usage || (depth(other) && depth(usage));
         let conflict = decl.writes.iter().any(|a| a.res == res)
             || decl
                 .reads
                 .iter()
-                .any(|a| a.res == res && (writing || a.usage != usage));
+                .any(|a| a.res == res && (writing || !together(a.usage)));
         if conflict {
             let (pass, resource) = (self.label(), self.graph.res_name(res));
             self.graph
@@ -1368,7 +1423,13 @@ impl RasterPass<'_> {
         }
     }
 
-    /// Uses `texture` as a read-only depth attachment (depth test without writes).
+    /// Uses `texture` as a read-only depth attachment (depth test without writes). The pipelines of the pass must
+    /// not write depth.
+    ///
+    /// The pass may [bind](Self::bind_group) or [sample](Self::sample) the same texture, as soft particles do, but a
+    /// fragment may read only its own texel: that of another one is guaranteed only with
+    /// [`DeviceFeatures::READ_ONLY_DEPTH_ANY_TEXEL`](pragma_rhi::DeviceFeatures::READ_ONLY_DEPTH_ANY_TEXEL), which
+    /// many cards do not have (DECISIONS.md #231).
     pub fn read_depth(&mut self, texture: GraphTexture) {
         self.pass
             .read(Res::Texture(texture.index), texture.version, Use::DepthRead);
@@ -1552,7 +1613,7 @@ impl TransferPass<'_> {
     /// Finishes the declaration with the recording.
     pub fn record<F>(mut self, record: F)
     where
-        F: Fn(&PassContext<'_>, &mut CommandEncoder) -> Result<(), RenderError>
+        F: Fn(&PassContext<'_>, &mut CopyPass<'_>) -> Result<(), RenderError>
             + Send
             + Sync
             + 'static,

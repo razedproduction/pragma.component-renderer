@@ -31,8 +31,8 @@ of the core's pool and frame graph, so one engine has one scheduler.
 
 **0.0.1 (unpublished) — M2 in review, including editor slices R1–R3 and E4.** The render core (renderer, render graph, features,
 commands, assets, shaders, offscreen surfaces, views on render textures, the object-id target and
-asynchronous picking and HDR screenshots), the 3D slice (scene, cameras, culling for each view, a directional light, point and spot lights in clusters, a depth prepass where lamps shine, a simple lit material with the maps of glTF 2.0 (normal, metallic and roughness, occlusion, emission), materials with holes and transparent ones, shadows of the sun and of lamps in one atlas with a budget, reflections and light of the sky or of an image, light of the ground, ambient occlusion,
-the sky, exposure by EV100 or a physical camera, tone curves for each view, exponential height fog, extension points for light, geometry, materials and scene data, debug lines and shapes, the infinite grid, primitive meshes, selection outlines, the
+asynchronous picking, screenshots of windows and of HDR scenes), the 3D slice (scene, cameras, culling for each view, a directional light, point and spot lights in clusters, a depth prepass where lamps shine, a simple lit material with the maps of glTF 2.0 (normal, metallic and roughness, occlusion, emission), materials with holes and transparent ones, shadows of the sun and of lamps in one atlas with a budget, also of glass, reflections and light of the sky or of an image, light of the ground, reflection probes for rooms, pictures in front of spot lights, clear coat, brushed metal and cloth in the highest tier, ambient occlusion,
+the sky, also that of an atmosphere with the color of its sun and haze in the distance, a night with stars, a Milky Way and the Moon with its phases, places of Sun, Moon and stars by date and time, exposure by EV100, a physical camera or the light of the picture, local exposure, bloom, smooth edges over time also from a smaller scene, or with four samples, tone curves for each view, exponential height fog, extension points for light, geometry, materials and scene data, debug lines and shapes, the infinite grid, primitive meshes, selection outlines, the
 object-id, normals, albedo, roughness, metallic, mip level, overdraw and wireframe debug views), sprites, tile maps, 9-slice panels, text from distance fields, shapes and 2D cameras (order by layer and by z or y, four blend modes, atlases that do not bleed, pixel-perfect pictures, layers in the 3D world or over it, 2D lights with normal maps, world sprites in the light of the 3D scene, 2D alone without anything of 3D) and the UI path (textured triangle lists with scissor rectangles after post,
 texture pages with partial updates) with their final API and simple internals, pulled ahead of
 M1–M4 for the editor (pragma.engine E1–E4). The headless `render_sim` example runs the whole frame
@@ -103,6 +103,20 @@ Attach four joint slots and weights per vertex with `MeshData::with_skin`. Send
 The [draw layout](docs/architecture.md#current-pose-skinning) covers spaces,
 limits and recovery. The sibling engine exercises this path in `tests/choreia`.
 
+### Shapes by weights
+
+`MeshData::with_morphs` gives a mesh shapes that it can take in part: faces, muscles, dents.
+`Scene3dCommands::set_morph_weights` sets the weights of an instance, together with a joint palette or without.
+
+### Many of one kind
+
+For grass, stones and props use an `InstanceGroup` in place of as many mesh instances:
+`Scene3dCommands::spawn_group`, then `set_group_instances` with all `GroupInstance`s or a range of them, each with a color
+if it wants one. Give the mesh levels with `MeshData::with_lods`, and for what is far away pictures that the renderer takes
+itself, with `with_impostor(pixels)`; `ImpostorSettings` says how much memory and work they may take.
+An impostor pays for tens of thousands of things below some 24 pixels whose last level still has 64 triangles or more; for a
+few hundred, for a last level of a dozen triangles, or for leaves and other things full of holes, keep the mesh.
+
 ### Writing shaders
 
 Shaders are [Slang](https://shader-slang.org) modules, and the crates ship the compiled SPIR-V:
@@ -142,7 +156,7 @@ program that shows them together.
   Kairos ([pragma.plugins-profiler](https://github.com/razedproduction/pragma.plugins-profiler)): the
   renderer exposes stable-named scopes, counters and GPU timings for it (DECISIONS #52).
 - **Runs on weak hardware.** The base fits WebGPU's default limits; levels of detail per view
-  (`MeshData::with_lods`), resolution scaling, quality presets and budgets for shadows, particles and
+  (`MeshData::with_lods`), resolution scaling, four levels of quality that change without a stall, and budgets for shadows, particles and
   probes keep frame time bounded.
 - **ECS-neutral.** The scene is fed by plain `SceneCommands`; an optional bridge crate connects
   [pragma_ecs](https://github.com/razedproduction/pragma.component-ecs).

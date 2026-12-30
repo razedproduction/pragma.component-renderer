@@ -12,7 +12,7 @@ use pragma_renderer_core::{
     GraphBindGroup, GraphBinding, GraphTexture, RasterPass, RenderError, RenderGraphBuilder, Slot,
 };
 
-use crate::data::SCENE_SIZE;
+use crate::data::{SCENE_SIZE, SCENE_STRIDE, SHADOW_TABLE_SIZE, ViewBuffer};
 
 /// How many inputs there are.
 const COUNT: usize = 4;
@@ -162,6 +162,38 @@ impl ViewInputs {
         let found = LightingInput::ALL.map(|input| input.get(graph));
         found.iter().any(Option::is_some).then_some(Self(found))
     }
+
+    /// In the places where `pragma::soft_sun` reads them: what a view shows, and what is set for the sun.
+    pub(crate) const fn of_surface(
+        depth: GraphTexture,
+        normals: GraphTexture,
+        sun: Option<GraphTexture>,
+    ) -> Self {
+        Self([Some(depth), Some(normals), None, sun])
+    }
+}
+
+/// The shadow of the sun as `pragma::soft_sun` drew it, and where the view's table without cascades is.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SoftShadow {
+    pub light: GraphTexture,
+    pub table: u64,
+}
+
+impl SoftShadow {
+    /// What surfaces that shadows fall on get: this in place of the cascades. Without one, `scene` and `inputs`.
+    pub(crate) fn receive(
+        soft: Option<Self>,
+        scene: ViewBuffer,
+        inputs: Option<&ViewInputs>,
+    ) -> (ViewBuffer, Option<ViewInputs>) {
+        let Some(Self { light, table }) = soft else {
+            return (scene, inputs.copied());
+        };
+        let [indirect, reflections, occlusion, _] = inputs.map_or([None; COUNT], |inputs| inputs.0);
+        let inputs = ViewInputs([indirect, reflections, occlusion, Some(light)]);
+        (ViewBuffer { table, ..scene }, Some(inputs))
+    }
 }
 
 /// What group 1 has with inputs, besides them.
@@ -236,6 +268,7 @@ impl InputBindings {
 pub(crate) const ATLAS_BINDING: u32 = 6;
 pub(crate) const COMPARE_BINDING: u32 = 7;
 pub(crate) const FLAGS_BINDING: u32 = 8;
+pub(crate) const SHADOW_TABLE_BINDING: u32 = 9;
 /// Which inputs a view has: four words.
 pub(crate) const FLAGS_SIZE: u64 = 16;
 /// Each combination of inputs has its place in the buffer, so that nothing is written in a frame.
@@ -291,7 +324,7 @@ impl ShadowBindings {
     pub(crate) fn bind(
         &self,
         pass: &mut RasterPass<'_>,
-        scene: Buffer,
+        scene: ViewBuffer,
         inputs: Option<&ViewInputs>,
         atlas: GraphTexture,
     ) -> GraphBindGroup {
@@ -302,11 +335,11 @@ impl ShadowBindings {
     /// `flags` come on top of those for the inputs.
     fn entries(
         &self,
-        scene: Buffer,
+        scene: ViewBuffer,
         inputs: Option<&ViewInputs>,
         atlas: GraphBinding,
         flags: u64,
-    ) -> [(u32, GraphBinding); COUNT + 5] {
+    ) -> [(u32, GraphBinding); COUNT + 6] {
         let more = flags;
         let inputs = inputs.copied().unwrap_or(ViewInputs([None; COUNT]));
         let set = (0u32..).zip(inputs.0).filter(|(_, input)| input.is_some());
@@ -316,12 +349,18 @@ impl ShadowBindings {
             offset: (flags | more).saturating_mul(FLAGS_STRIDE),
             size: NonZeroU64::new(FLAGS_SIZE),
         };
-        let first = self.inputs.entries(scene, &inputs);
-        let mut entries = [(0u32, GraphBinding::Sampler(self.compare)); COUNT + 5];
+        let table = BufferBinding {
+            buffer: scene.buffer,
+            offset: scene.table,
+            size: NonZeroU64::new(SHADOW_TABLE_SIZE),
+        };
+        let first = self.inputs.entries(scene.buffer, &inputs);
+        let mut entries = [(0u32, GraphBinding::Sampler(self.compare)); COUNT + 6];
         let last = [
             (ATLAS_BINDING, atlas),
             (COMPARE_BINDING, GraphBinding::Sampler(self.compare)),
             (FLAGS_BINDING, GraphBinding::ExternalBuffer(flags)),
+            (SHADOW_TABLE_BINDING, GraphBinding::ExternalBuffer(table)),
         ];
         for (entry, value) in entries.iter_mut().zip(first.into_iter().chain(last)) {
             *entry = value;
@@ -332,10 +371,10 @@ impl ShadowBindings {
 
 /// The bindings of [`SceneLayouts::scene_with_surroundings`](crate::SceneLayouts::scene_with_surroundings)
 /// after those for shadows.
-pub(crate) const LIGHT_BINDING: u32 = 9;
-pub(crate) const MAP_BINDING: u32 = 10;
-pub(crate) const TABLE_BINDING: u32 = 11;
-pub(crate) const MAP_SAMPLER_BINDING: u32 = 12;
+pub(crate) const LIGHT_BINDING: u32 = 10;
+pub(crate) const MAP_BINDING: u32 = 11;
+pub(crate) const TABLE_BINDING: u32 = 12;
+pub(crate) const MAP_SAMPLER_BINDING: u32 = 13;
 /// `SurroundingsLight` of `pragma::surroundings`.
 pub(crate) const LIGHT_SIZE: u64 = 160;
 /// `NO_SHADOWS` there.
@@ -359,14 +398,42 @@ impl SurroundingsBindings {
     pub(crate) fn bind(
         &self,
         pass: &mut RasterPass<'_>,
-        scene: Buffer,
+        scene: ViewBuffer,
         inputs: Option<&ViewInputs>,
         atlas: Option<GraphTexture>,
+        soft: Option<SoftShadow>,
     ) -> [GraphBindGroup; 2] {
-        let texture = atlas.map_or(
+        let texture = self.atlas(atlas);
+        let mut group = |flags, (scene, inputs): (ViewBuffer, Option<ViewInputs>)| {
+            let entries = self.entries(scene, inputs.as_ref(), texture, flags);
+            pass.bind_group(self.shadows.inputs.layout, &entries)
+        };
+        let taking = group(0, SoftShadow::receive(soft, scene, inputs));
+        // Without shadows there is nothing to leave out.
+        [
+            taking,
+            if atlas.is_some() {
+                group(NO_SHADOWS, (scene, inputs.copied()))
+            } else {
+                taking
+            },
+        ]
+    }
+
+    fn atlas(&self, atlas: Option<GraphTexture>) -> GraphBinding {
+        atlas.map_or(
             GraphBinding::ExternalTexture(self.no_atlas),
             GraphBinding::Texture,
-        );
+        )
+    }
+
+    fn entries(
+        &self,
+        scene: ViewBuffer,
+        inputs: Option<&ViewInputs>,
+        atlas: GraphBinding,
+        flags: u64,
+    ) -> [(u32, GraphBinding); COUNT + 10] {
         let light = BufferBinding {
             buffer: self.light,
             offset: 0,
@@ -378,24 +445,116 @@ impl SurroundingsBindings {
             (TABLE_BINDING, GraphBinding::ExternalTexture(self.table)),
             (MAP_SAMPLER_BINDING, GraphBinding::Sampler(self.sampler)),
         ];
-        let mut group = |flags| {
-            let first = self.shadows.entries(scene, inputs, texture, flags);
-            let mut entries = [(0u32, texture); COUNT + 9];
-            for (entry, value) in entries.iter_mut().zip(first.into_iter().chain(last)) {
-                *entry = value;
-            }
-            pass.bind_group(self.shadows.inputs.layout, &entries)
+        let first = self.shadows.entries(scene, inputs, atlas, flags);
+        let mut entries = [(0u32, atlas); COUNT + 10];
+        for (entry, value) in entries.iter_mut().zip(first.into_iter().chain(last)) {
+            *entry = value;
+        }
+        entries
+    }
+}
+
+/// The bindings of [`SceneLayouts::scene_with_probes`](crate::SceneLayouts::scene_with_probes) after those for
+/// the surroundings.
+pub(crate) const PROBES_BINDING: u32 = 14;
+pub(crate) const PATTERNS_BINDING: u32 = 15;
+pub(crate) const PROBE_TABLE_BINDING: u32 = 16;
+pub(crate) const PROBE_LIGHT_BINDING: u32 = 17;
+/// The most probes that a scene shows at once.
+pub(crate) const MAX_PROBES: usize = 32;
+/// `ProbeTable` of `pragma::probes`, and from one view to the next.
+pub(crate) const PROBE_TABLE_SIZE: u64 = 16 + 64 * MAX_PROBES as u64;
+pub(crate) const PROBE_TABLE_STRIDE: u64 = PROBE_TABLE_SIZE.next_multiple_of(256);
+/// The harmonics of a layer.
+pub(crate) const PROBE_LIGHT_STRIDE: u64 = 256;
+/// `ProbeLight` of `pragma::probes`: of the most probes and the spare layer, whatever the settings are.
+pub(crate) const PROBE_LIGHT_SIZE: u64 = PROBE_LIGHT_STRIDE * (MAX_PROBES as u64 + 1);
+
+/// What a view binds to draw with patterns of lights, and with probes as well.
+pub(crate) type Rich<T> = Option<(T, Option<T>)>;
+
+/// What group 1 has with patterns of lights, and with reflection probes, besides the surroundings.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RichBindings {
+    pub surroundings: SurroundingsBindings,
+    pub layout: BindGroupLayout,
+    pub patterns: TextureView,
+    /// A table for each view, one after the other.
+    pub tables: Buffer,
+    /// The layout, the maps and the harmonics of the probes.
+    pub probes: Option<(BindGroupLayout, TextureView, Buffer)>,
+}
+
+impl RichBindings {
+    /// As [`SurroundingsBindings::bind`], for the view whose scene uniform is at `offset`; `shows`: with the probes as
+    /// well.
+    pub(crate) fn bind(
+        &self,
+        pass: &mut RasterPass<'_>,
+        (scene, offset): (ViewBuffer, u32),
+        inputs: Option<&ViewInputs>,
+        (atlas, soft): (Option<GraphTexture>, Option<SoftShadow>),
+        shows: bool,
+    ) -> ([GraphBindGroup; 2], Option<[GraphBindGroup; 2]>) {
+        let texture = self.surroundings.atlas(atlas);
+        let table = BufferBinding {
+            buffer: self.tables,
+            offset: u64::from(offset)
+                .checked_div(SCENE_STRIDE)
+                .unwrap_or(0)
+                .saturating_mul(PROBE_TABLE_STRIDE),
+            size: NonZeroU64::new(PROBE_TABLE_SIZE),
         };
-        let taking = group(0);
-        // Without shadows there is nothing to leave out.
-        [
-            taking,
-            if atlas.is_some() {
-                group(NO_SHADOWS)
-            } else {
-                taking
-            },
-        ]
+        let patterns = [
+            (
+                PATTERNS_BINDING,
+                GraphBinding::ExternalTexture(self.patterns),
+            ),
+            (PROBE_TABLE_BINDING, GraphBinding::ExternalBuffer(table)),
+        ];
+        let mut group = |flags, probes: Option<(BindGroupLayout, TextureView, Buffer)>| {
+            const ROOM: usize = COUNT + 14;
+            let mut entries = [(0u32, texture); ROOM];
+            let (scene, inputs) = SoftShadow::receive(soft.filter(|_| flags == 0), scene, inputs);
+            let first = self
+                .surroundings
+                .entries(scene, inputs.as_ref(), texture, flags);
+            let probes = probes.map(|(layout, maps, buffer)| {
+                let light = BufferBinding {
+                    buffer,
+                    offset: 0,
+                    size: None,
+                };
+                let entries = [
+                    (PROBES_BINDING, GraphBinding::ExternalTexture(maps)),
+                    (PROBE_LIGHT_BINDING, GraphBinding::ExternalBuffer(light)),
+                ];
+                (layout, entries)
+            });
+            let layout = probes.map_or(self.layout, |(layout, _)| layout);
+            let last = probes.into_iter().flat_map(|(_, entries)| entries);
+            let mut count = 0usize;
+            let all = first.into_iter().chain(patterns).chain(last);
+            for (entry, value) in entries.iter_mut().zip(all) {
+                *entry = value;
+                count = count.saturating_add(1);
+            }
+            pass.bind_group(layout, entries.get(..count).unwrap_or_default())
+        };
+        let mut both = |probes| {
+            let taking = group(0, probes);
+            [
+                taking,
+                if atlas.is_some() {
+                    group(NO_SHADOWS, probes)
+                } else {
+                    taking
+                },
+            ]
+        };
+        let patterns = both(None);
+        let probes = self.probes.filter(|_| shows);
+        (patterns, probes.map(|probes| both(Some(probes))))
     }
 }
 

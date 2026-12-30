@@ -2,7 +2,7 @@
 
 use pragma_rhi::{Adapter, Device, DeviceDescriptor, DeviceFeatures, Limits};
 
-use crate::{BindingBudget, DRAW_WINDOW, RenderError, RendererDescriptor, VIEW_UNIFORM_SIZE};
+use crate::{BindingBudget, DRAW_WINDOW, RenderError, RendererDescriptor};
 
 /// A device limit below WebGPU's default, in [`RenderWarning::LimitsReduced`].
 ///
@@ -54,7 +54,8 @@ macro_rules! for_each_limit {
             max_storage_textures_per_shader_stage: max 0,
             // The view and the scene; the wire view's mesh.
             max_uniform_buffers_per_shader_stage: max 3,
-            max_uniform_buffer_binding_size: max VIEW_UNIFORM_SIZE,
+            // What Vulkan has at least; the scene uniform of the 3D path needs 12,528 of it.
+            max_uniform_buffer_binding_size: max 16_384,
             max_storage_buffer_binding_size: max DRAW_WINDOW,
             // The stride of the scene's uniforms.
             min_uniform_buffer_offset_alignment: min 256,
@@ -207,7 +208,8 @@ impl DeviceRequirements {
 
     /// What [`Renderer::new_with_budget`](crate::Renderer::new_with_budget) asks of `adapter`:
     /// the descriptor's limits, or without them WebGPU's defaults as far as the adapter has
-    /// them, and what of `budget` the adapter supports.
+    /// them, what of `budget` the adapter supports, and
+    /// [`CUBE_ARRAY_TEXTURES`](DeviceFeatures::CUBE_ARRAY_TEXTURES) if it has them: reflection probes need those.
     ///
     /// # Errors
     ///
@@ -224,7 +226,9 @@ impl DeviceRequirements {
         check_minimum(&limits)?;
         let budget = budget.negotiate(adapter.limits(), adapter.features());
         budget.raise(&mut limits);
-        Ok(Self::new(limits, budget.compression))
+        // For reflection probes. Costs nothing where there are none.
+        let cubes = adapter.features() & DeviceFeatures::CUBE_ARRAY_TEXTURES;
+        Ok(Self::new(limits, budget.compression | cubes))
     }
 
     /// The requirements of both: a device made with them serves either.

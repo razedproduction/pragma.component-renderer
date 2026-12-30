@@ -36,6 +36,8 @@ pub(super) struct Bounds {
     pub(super) half: Vec3,
     /// Whether nothing below it is seen.
     pub(super) opaque: bool,
+    /// Whether it stops the light of lamps with shadows.
+    pub(super) casts: bool,
 }
 
 /// A sprite worked out: relative to `centre`, that of its cell.
@@ -105,6 +107,8 @@ impl Shape {
             cell,
             half: LocalVolume::pad(centre, half),
             opaque: sprite.blend == SpriteBlend::Opaque,
+            casts: sprite.casts_shadow
+                && matches!(sprite.blend, SpriteBlend::Alpha | SpriteBlend::Opaque),
         }
     }
 

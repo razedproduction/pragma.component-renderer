@@ -73,37 +73,56 @@
 use pragma_renderer_core::ShaderPackage;
 
 mod ambient_occlusion;
+mod atmosphere;
 mod batch;
 mod data;
 mod debug;
 mod extras;
 mod forward;
 mod geometry;
+mod groups;
+mod heavens;
+mod impostors;
 mod inputs;
 mod lights;
 mod lod;
 mod material;
 mod material_type;
 mod material_types;
+mod morphs;
+mod motion;
+mod night;
+mod night_sky;
 mod object;
 mod outline;
+mod patterns;
 mod pipelines;
+mod probes;
 mod quality;
+mod registry;
+mod rich;
 mod scene;
 mod shadow_fit;
 mod shadows;
+mod sky_tables;
+mod soft_sun;
 #[cfg(test)]
 #[path = "../../pragma_renderer_core/tests/support/spirv.rs"]
 #[allow(clippy::arithmetic_side_effects)]
 mod spirv;
+mod stars;
 mod surroundings;
 mod visibility;
 
 pub use ambient_occlusion::{AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings};
+pub use atmosphere::Atmosphere;
 pub use data::{SCENE_DATA_VERSION, SceneData, SceneLayouts, SceneView};
 pub use debug::{DebugCommands, DebugDraw, DebugLines, DebugShape, Grid};
 pub use forward::{DepthPrepass, Scene3d};
 pub use geometry::{GeometryFeature, GeometryPass, GeometryPassKind, SceneGeometry};
+pub use groups::{GroupInstance, InstanceGroup, InstanceGroupId};
+pub use heavens::{Heavens, SkyPlace, SkyTime};
+pub use impostors::ImpostorSettings;
 pub use inputs::LightingInput;
 pub use lights::LightSettings;
 pub use lod::LodSettings;
@@ -111,18 +130,22 @@ pub use material_type::{
     MaterialProgram, MaterialShading, MaterialType, MaterialTypeError, MaterialTypeId,
     MaterialTypeState, MaterialTypeStates, MaterialVariant,
 };
+pub use night::{MilkyWay, Moon, NightSky, Stars};
 pub use object::DrawObject;
 pub use outline::{
     MAX_OUTLINE_WIDTH, OUTLINE_GROUPS, Outline, OutlineCommand, OutlineCommands, SelectionOutline,
 };
+pub use patterns::{LightPattern, PatternSettings};
+pub use probes::{ProbeId, ProbeRefresh, ProbeSettings, ReflectionProbe};
 pub use quality::{DrawnQuality, PbrSettings, PbrTier, QualityMode, QualityState, QualityStates};
 pub use scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
     Fog, FogColor, Light, LightId, MaterialTypeCommand, MeshInstance, MeshInstanceId,
-    PhysicalCamera, PointLight, Projection, Scene3dCommands, Sky, SpotLight, Surroundings,
-    SurroundingsImage,
+    PhysicalCamera, PointLight, Projection, Scene3dCommands, Sky, SpotLight, StarsCommand,
+    Surroundings, SurroundingsImage,
 };
 pub use shadows::ShadowSettings;
+pub use stars::{Star, StarCatalogue, generated_milky_way};
 pub use surroundings::SurroundingsSettings;
 pub use visibility::{CullSettings, VisibleInView, VisibleObjects};
 

@@ -6,14 +6,14 @@ use std::num::NonZeroU64;
 use pragma_renderer_core::pragma_rhi::{
     BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, Buffer,
     BufferBinding, BufferBindingType, BufferDescriptor, BufferUsages, ColorTargetState,
-    FragmentState, MultisampleState, PipelineLayoutDescriptor, PrimitiveState, RenderPipeline,
-    RenderPipelineDescriptor, ShaderStages, TextureFormat, TextureSampleType, TextureView,
-    TextureViewDimension, VertexState,
+    FragmentState, Limits, MultisampleState, PipelineLayoutDescriptor, PrimitiveState,
+    RenderPipeline, RenderPipelineDescriptor, ShaderStages, TextureFormat, TextureSampleType,
+    TextureView, TextureViewDimension, VertexState,
 };
 use pragma_renderer_core::{
     BuildStage, ByteWriter, ColorLoad, Criticality, GraphBinding, GraphTexture, InitContext,
-    LinearRgba, PipelineKey, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder,
-    RenderSettings, SceneDepth, SceneNormals, TextureDesc, ViewDesc,
+    LinearRgba, PipelineKey, PrepareContext, QualityLevel, RenderError, RenderFeature,
+    RenderGraphBuilder, RenderSettings, SceneDepth, SceneNormals, TextureDesc, ViewDesc,
 };
 
 use crate::inputs::{LightingInput, texel};
@@ -41,6 +41,17 @@ pub enum AmbientOcclusionQuality {
     Medium,
     /// 36 of them.
     High,
+}
+
+/// None in [`Low`](QualityLevel::Low).
+impl From<QualityLevel> for AmbientOcclusionQuality {
+    fn from(level: QualityLevel) -> Self {
+        match level {
+            QualityLevel::Low => Self::Off,
+            QualityLevel::Medium => Self::Low,
+            QualityLevel::High | QualityLevel::Ultra => Self::High,
+        }
+    }
 }
 
 /// How [`AmbientOcclusion`] works, in the renderer's settings. Without these settings it is off.
@@ -186,7 +197,7 @@ impl RenderFeature for AmbientOcclusion {
             },
         };
         let plain = TextureSampleType::Float { filterable: false };
-        let module = cx.shader_module(ROOT)?;
+        let module = cx.any_module();
         let (device, cache) = cx.pipeline_parts();
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("ambient occlusion (group 1)"),
@@ -242,15 +253,27 @@ impl RenderFeature for AmbientOcclusion {
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         })?);
         self.nothing = Some(texel(device, [0; 4])?);
-        cx.release_shader_module(module)
+        Ok(())
     }
 
     fn validate_settings(&self, settings: &RenderSettings) -> Result<(), RenderError> {
         AmbientOcclusionSettings::of(settings).validate()
     }
 
+    fn quality(&self, level: QualityLevel, _: &Limits, settings: &mut RenderSettings) {
+        settings.set(AmbientOcclusionSettings {
+            quality: level.into(),
+            ..AmbientOcclusionSettings::default()
+        });
+    }
+
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         self.current = None;
+        if let (Some(keys), Some(coming)) = (self.keys, cx.coming_settings())
+            && AmbientOcclusionSettings::of(coming).is_on()
+        {
+            cx.prepare_settings(keys)?;
+        }
         let settings = AmbientOcclusionSettings::of(cx.settings());
         let (Some(keys), Some(params), true) = (self.keys, self.params, settings.is_on()) else {
             return Ok(());

@@ -244,6 +244,10 @@ pub struct Sprite {
     /// [`texture`](Self::texture). Blue is not read, so two channels are enough. Flat until it is ready. Not for
     /// texts and shapes.
     pub normal_map: Option<TextureId>,
+    /// It stops the light of lamps with [`shadows`](crate::PointLight2d::shadows) where it covers at least half of
+    /// what is below, in the world layers of a view: walls and people, not the floor. It does not darken itself.
+    /// [`SpriteBlend::Additive`] and [`SpriteBlend::Multiply`] stop none. Off by default (DECISIONS.md #206).
+    pub casts_shadow: bool,
     /// For layers with [`SpriteOrder::Y`](crate::SpriteOrder::Y): the point whose height in the world
     /// counts, in units from the pivot in the axes of the frame. The feet of a character, say.
     pub sort_point: Vec2,
@@ -278,6 +282,7 @@ impl Sprite {
             emission: 0.0,
             emission_map: None,
             normal_map: None,
+            casts_shadow: false,
             sort_point: Vec2::ZERO,
             frame: None,
             object: 0,
@@ -316,6 +321,9 @@ pub enum SpriteError {
     /// [`premultiply`] takes 8-bit RGBA with one mip level.
     #[error("only an 8-bit RGBA image with one mip level can be premultiplied")]
     UnsupportedImage,
+    /// A [`Polygon2d`](crate::Polygon2d) that none can be made of.
+    #[error("not a polygon: {0}")]
+    Polygon(&'static str),
     /// [`Tiles`](crate::Tiles) have a tile for each place, and at least one.
     #[error("a map of {expected} places was given {found} tiles")]
     TileCount {

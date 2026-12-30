@@ -4,8 +4,10 @@ use pragma_math::{Vec2, Vec3};
 
 mod lod;
 mod mips;
+mod morph;
 mod packing;
 pub use lod::{GpuMeshLod, MeshLod};
+pub use morph::{GpuMorphs, MorphTarget};
 use pragma_rhi::{
     AddressMode, Buffer, Device, Extent3d, FilterMode, IndexFormat, Sampler, SamplerDescriptor,
     TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureDescriptor, TextureFormat,
@@ -86,6 +88,18 @@ pub enum AssetError {
         /// The vertex count.
         vertices: usize,
     },
+    /// More morph targets than [`MeshData::MAX_MORPHS`].
+    #[error("{0} morph targets, at most 256 are possible")]
+    TooManyMorphs(usize),
+    /// A morph target names a vertex twice.
+    #[error("morph target {target} has vertex {vertex} twice")]
+    #[non_exhaustive]
+    MorphVertexTwice {
+        /// The target.
+        target: usize,
+        /// The vertex.
+        vertex: u32,
+    },
     /// A per-vertex attribute has another length than the positions.
     #[error("{attribute} has {len} values for {vertices} vertices")]
     #[non_exhaustive]
@@ -103,6 +117,9 @@ pub enum AssetError {
     /// More vertices than 32-bit indices can name.
     #[error("{0} vertices exceed the 32-bit index range")]
     TooManyVertices(usize),
+    /// The last instance of a group would have a number beyond 32 bits.
+    #[error("{0} instances exceed the 32-bit index range")]
+    TooManyInstances(usize),
     /// A level of detail breaks a rule of [`MeshData::with_lods`]. Level 0 is the finest.
     #[error("level of detail {level}: {reason}")]
     #[non_exhaustive]
@@ -159,13 +176,14 @@ pub enum AssetError {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshData {
-    prepared: Option<(Vec<u8>, Vec<u8>)>,
+    prepared: Option<packing::Packed>,
     tangents: Option<Vec<[f32; 4]>>,
     position_tolerance: f32,
     uv_tolerance: f32,
     offline: bool,
     retention: Retention,
     skin: Option<Skin>,
+    morphs: Vec<MorphTarget>,
     positions: Vec<Vec3>,
     normals: Vec<Vec3>,
     uvs: Vec<Vec2>,
@@ -174,6 +192,8 @@ pub struct MeshData {
     max: Vec3,
     /// The levels after this one; all have the same bounds.
     lods: Vec<MeshLod>,
+    /// Below which size it is drawn as a picture.
+    impostor: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -246,6 +266,7 @@ impl MeshData {
             });
         }
         self.skin = Some(Skin { joints, weights });
+        self.check_still()?;
         Ok(self)
     }
 
@@ -288,6 +309,7 @@ impl MeshData {
             uv_tolerance: 1.0 / 8192.0,
             offline: false,
             skin: None,
+            morphs: Vec::new(),
             positions,
             normals,
             uvs,
@@ -295,6 +317,7 @@ impl MeshData {
             min,
             max,
             lods: Vec::new(),
+            impostor: None,
         })
     }
 
@@ -623,9 +646,18 @@ impl MeshData {
                 hash.f32s(weights);
             }
         }
+        if !self.morphs.is_empty() {
+            hash.u64(self.morphs.len() as u64);
+            for morph in &self.morphs {
+                morph.hash(&mut hash);
+            }
+        }
         for lod in &self.lods {
             hash.f32s(&[lod.below]);
             hash.u64(lod.mesh.content_hash());
+        }
+        if let Some(pixels) = self.impostor {
+            hash.f32s(&[pixels]);
         }
         hash.finish()
     }
@@ -955,6 +987,81 @@ pub struct MaterialDesc {
     pub sampler: TextureSampler,
     /// What the alpha of [`base_color`](Self::base_color) times that of its texture means.
     pub alpha: AlphaMode,
+    /// Whether a surface with [`AlphaMode::Blend`] casts a shadow, as a pattern of points that is as dense as
+    /// the surface is opaque (DECISIONS.md #188). Off by default: then it casts none. For others it does nothing.
+    ///
+    /// The filter of the shadows makes an even gray of it, in steps of a quarter exactly and with a weak pattern
+    /// of eight texels between those. The lowest tier filters less, so that the points show.
+    /// [`AntiAliasing::Temporal`](crate::AntiAliasing::Temporal) takes the pattern away in both. The shadow has
+    /// no color, and it falls on the surface itself as on any other.
+    pub pattern_shadow: bool,
+    /// A coat, sheen or grooves on top of the rest: none by default.
+    pub layers: MaterialLayers,
+}
+
+/// What some materials have on top of the usual ones (DECISIONS.md #198), as in the extensions of glTF 2.0:
+/// `KHR_materials_clearcoat`, `KHR_materials_anisotropy` and `KHR_materials_sheen`.
+///
+/// Only the highest tier shades them, and only where there are surroundings or reflection probes; elsewhere the material is drawn as
+/// without. A material with a type of its own, or an unlit one, has none. Those with one of them pay for all
+/// three, the others for none. Numbers outside of their range count as the nearer end, and one that is not a
+/// number as 0.
+///
+/// ```
+/// use pragma_renderer_core::{LinearRgba, MaterialDesc, MaterialLayers};
+///
+/// let car_paint = MaterialDesc {
+///     base_color: LinearRgba::rgb(0.5, 0.01, 0.01),
+///     metallic: 0.7,
+///     layers: MaterialLayers {
+///         clearcoat: 1.0,
+///         ..MaterialLayers::default()
+///     },
+///     ..MaterialDesc::default()
+/// };
+/// assert!(!car_paint.layers.is_empty());
+/// assert!(MaterialDesc::default().layers.is_empty());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MaterialLayers {
+    /// How much of the surface a clear coat covers, 0 to 1. It reflects as glass does, and follows the shape of
+    /// the mesh, not the normal map below it.
+    pub clearcoat: f32,
+    /// The perceptual roughness of the coat, 0 to 1.
+    pub clearcoat_roughness: f32,
+    /// How much longer highlights are in one direction than across, 0 to 1: brushed metal, hair, records.
+    pub anisotropy: f32,
+    /// The angle from the tangent of the mesh to that direction, in radians, counter-clockwise in the image of the
+    /// textures. Without tangents it follows the texture coordinates of each triangle, which shows its edges;
+    /// without coordinates there is no direction, and highlights are round.
+    pub anisotropy_rotation: f32,
+    /// The color of the light that the fibres of a cloth send back at grazing angles; black without.
+    pub sheen_color: LinearRgba,
+    /// Its perceptual roughness, 0 to 1: the smaller, the narrower the rim. Below 0.07 it stays as there.
+    pub sheen_roughness: f32,
+}
+
+impl Default for MaterialLayers {
+    fn default() -> Self {
+        Self {
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.03,
+            anisotropy: 0.0,
+            anisotropy_rotation: 0.0,
+            sheen_color: LinearRgba::BLACK,
+            sheen_roughness: 0.5,
+        }
+    }
+}
+
+impl MaterialLayers {
+    /// Whether there are none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        let LinearRgba { r, g, b, .. } = self.sheen_color;
+        let any = [self.clearcoat, self.anisotropy, r, g, b];
+        !any.iter().any(|some| *some > 0.0)
+    }
 }
 
 /// What the alpha of a material does (DECISIONS.md #169), as in glTF 2.0. It is that of
@@ -1121,6 +1228,8 @@ impl Default for MaterialDesc {
             emissive_texture: None,
             sampler: TextureSampler::default(),
             alpha: AlphaMode::Opaque,
+            pattern_shadow: false,
+            layers: MaterialLayers::default(),
         }
     }
 }
@@ -1164,7 +1273,18 @@ impl MaterialDesc {
         match self.alpha {
             AlphaMode::Opaque => {}
             AlphaMode::Mask { cutoff } => hash.f32s(&[cutoff]),
-            AlphaMode::Blend => hash.u32(1),
+            AlphaMode::Blend => hash.u32(if self.pattern_shadow { 2 } else { 1 }),
+        }
+        if self.layers != MaterialLayers::default() {
+            let layers = &self.layers;
+            hash.f32s(&[
+                layers.clearcoat,
+                layers.clearcoat_roughness,
+                layers.anisotropy,
+                layers.anisotropy_rotation,
+                layers.sheen_roughness,
+            ]);
+            hash.f32s(&layers.sheen_color.to_array());
         }
         hash.finish()
     }
@@ -1219,6 +1339,10 @@ pub struct GpuMesh {
     pub bounds: (Vec3, Vec3),
     /// Counts replacements of this mesh: changes when the data behind the id changes.
     pub revision: u64,
+    /// Its morph targets, if it has some ([`MeshData::with_morphs`]).
+    pub morphs: Option<GpuMorphs>,
+    /// Below how many pixels across it is drawn as a picture ([`MeshData::with_impostor`]).
+    pub impostor: Option<f32>,
     lods: lod::GpuLods,
 }
 
@@ -1394,6 +1518,8 @@ struct MeshEntry {
     gpu: Option<GpuMesh>,
     /// By joint: the bounds of the vertices that it moves. Empty without a skin.
     joints: Vec<Option<(Vec3, Vec3)>>,
+    /// By morph target: the least and the most that it adds to a position.
+    morphs: Vec<(Vec3, Vec3)>,
 }
 
 #[derive(Debug)]
@@ -1586,6 +1712,15 @@ impl Assets {
             .map_or(&[], |entry| entry.joints.as_slice())
     }
 
+    /// For every [morph target](MeshData::with_morphs) of `mesh` the least and the most that a weight of 1 adds to
+    /// a position, in the mesh's space, zero included.
+    #[must_use]
+    pub fn morph_bounds(&self, mesh: MeshId) -> &[(Vec3, Vec3)] {
+        self.meshes
+            .get(mesh)
+            .map_or(&[], |entry| entry.morphs.as_slice())
+    }
+
     /// The state of `mesh`; `None` for an id that was never added or was removed.
     #[must_use]
     pub fn mesh_state(&self, mesh: MeshId) -> Option<AssetState> {
@@ -1706,6 +1841,11 @@ impl Assets {
                         .source
                         .as_deref()
                         .map(MeshData::joint_bounds)
+                        .unwrap_or_default(),
+                    morphs: entry
+                        .source
+                        .as_deref()
+                        .map(MeshData::morph_bounds)
                         .unwrap_or_default(),
                     source: entry.source.clone(),
                     state,
@@ -1920,6 +2060,7 @@ impl Assets {
                                     state: AssetState::Pending,
                                     gpu: None,
                                     joints: Vec::new(),
+                                    morphs: Vec::new(),
                                     source: None,
                                 },
                             )?;
@@ -1982,6 +2123,7 @@ impl Assets {
                         state,
                         gpu,
                         joints: data.joint_bounds(),
+                        morphs: data.morph_bounds(),
                         source: (data.retention == Retention::KeepCpuCopy && gpu.is_some())
                             .then(|| std::sync::Arc::from(data)),
                     },
@@ -2127,6 +2269,10 @@ impl Assets {
     fn retire_buffers(&mut self, mesh: GpuMesh) {
         self.pool.release(mesh.vertices, mesh.vertex_offset);
         self.pool.release(mesh.indices, mesh.index_offset);
+        if let Some(morphs) = mesh.morphs {
+            let offset = u64::from(morphs.first_word).saturating_mul(4);
+            self.pool.release(morphs.buffer, offset);
+        }
     }
 
     fn retire(&mut self, retired: Retired) {
@@ -2200,12 +2346,19 @@ fn upload_mesh(
         return Err(RenderError::invalid("mesh", "stream exceeds page limit"));
     }
     let built;
-    let (vertex_bytes, index_bytes) = if let Some(streams) = &data.prepared {
+    let packed = if let Some(streams) = &data.prepared {
         streams
     } else {
         built = data.pack(compact, stride)?;
         &built
     };
+    let (vertex_bytes, index_bytes) = (&packed.vertices, &packed.indices);
+    if packed.morphs.len() as u64 > max {
+        return Err(RenderError::invalid(
+            "mesh",
+            "morph targets exceed page limit",
+        ));
+    }
     let (vertices, vertex_offset) = pool.claim(device, stride, vertex_len)?;
     let (indices, index_offset) = match pool.claim(device, 4, index_len) {
         Ok(pair) => pair,
@@ -2232,7 +2385,17 @@ fn upload_mesh(
         pool.release(indices, index_offset);
         return Err(err.into());
     }
-    let bytes = (vertex_bytes.len() as u64).saturating_add(index_bytes.len() as u64);
+    let morphs = match upload_morphs(pool, device, data, &packed.morphs) {
+        Ok(morphs) => morphs,
+        Err(err) => {
+            pool.release(vertices, vertex_offset);
+            pool.release(indices, index_offset);
+            return Err(err);
+        }
+    };
+    let bytes = (vertex_bytes.len() as u64)
+        .saturating_add(index_bytes.len() as u64)
+        .saturating_add(packed.morphs.len() as u64);
     Ok((
         GpuMesh {
             compact,
@@ -2250,10 +2413,38 @@ fn upload_mesh(
             index_count,
             bounds: data.bounds(),
             revision,
+            morphs,
+            impostor: data.impostor(),
             lods: lod::GpuLods::new(data, first_index),
         },
         bytes,
     ))
+}
+
+fn upload_morphs(
+    pool: &mut crate::mesh_pool::MeshPool,
+    device: &mut Device,
+    data: &MeshData,
+    bytes: &[u8],
+) -> Result<Option<GpuMorphs>, RenderError> {
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let len = bytes.len() as u64;
+    let words = |bytes: u64| u32::try_from(bytes / 4).unwrap_or(u32::MAX);
+    let (buffer, offset) = pool.claim(device, 4, len)?;
+    if let Err(err) = device.upload_buffer(buffer, offset, bytes) {
+        pool.release(buffer, offset);
+        return Err(err.into());
+    }
+    Ok(Some(GpuMorphs {
+        buffer,
+        first_word: words(offset),
+        words: words(len),
+        vertices: u32::try_from(data.totals().0).unwrap_or(u32::MAX),
+        targets: u32::try_from(data.morphs.len()).unwrap_or(u32::MAX),
+        entry_words: u32::try_from(data.morph_words()).unwrap_or(u32::MAX),
+    }))
 }
 
 fn upload_texture(

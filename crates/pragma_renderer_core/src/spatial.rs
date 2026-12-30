@@ -200,8 +200,26 @@ pub(crate) struct Spatial {
     revision: u64,
     /// Changes with every pose.
     moves: u64,
+    /// Whether what frames were before this frame's commands is kept, and whether it will be in the next one.
+    keeps: bool,
+    keep: bool,
+    /// The frames that this frame's commands changed, as they were.
+    before: HashMap<SpatialFrameId, Option<Node>>,
     removals: u64,
     seen: HashMap<Option<SpatialFrameId>, Option<(Mat3, DVec3)>>,
+}
+
+/// The centre of the cell that a position is in: what [`enter_cell`](crate::PrepareContext::enter_cell) returns, for
+/// tasks that prepare many objects.
+///
+/// ```
+/// use pragma_renderer_core::{cell_centre, pragma_math::DVec3};
+///
+/// assert_eq!(cell_centre(DVec3::new(500.0, -600.0, 2048.0)), DVec3::new(0.0, -1024.0, 2048.0));
+/// ```
+#[must_use]
+pub fn cell_centre(position: DVec3) -> DVec3 {
+    cell_of(position)
 }
 
 fn cell_of(position: DVec3) -> DVec3 {
@@ -239,6 +257,7 @@ impl Spatial {
         };
         self.moves = self.moves.wrapping_add(1);
         let old = self.nodes.get(id).copied();
+        self.note(id, old);
         let placed = old.is_some_and(|node| node.placed);
         let same = old.is_some_and(|node| {
             node.parent == frame.parent && node.pose.translation.is_finite() == finite
@@ -271,6 +290,43 @@ impl Spatial {
         }
     }
 
+    /// Keeps what a frame was. The first change of a frame knows it.
+    fn note(&mut self, id: SpatialFrameId, old: Option<Node>) {
+        // Without memory it counts as unmoved.
+        if self.keeps && self.before.try_reserve(1).is_ok() {
+            self.before.entry(id).or_insert(old);
+        }
+    }
+
+    /// Keeps the poses of this frame for the next one.
+    pub(crate) const fn keep_poses(&mut self) {
+        self.keep = true;
+    }
+
+    /// Whether the poses of the frame before are known, and whether any of them was another one.
+    pub(crate) fn moved(&self) -> (bool, bool) {
+        (self.keeps, !self.before.is_empty())
+    }
+
+    /// The pose of `frame` in the world of the frame before; `None` if it had no place there.
+    pub(crate) fn last_world_pose(&self, frame: Option<SpatialFrameId>) -> Option<DIsometry3> {
+        let mut pose = DIsometry3::IDENTITY;
+        let mut at = frame;
+        for _ in 0..=MAX_FRAME_DEPTH {
+            let Some(id) = at else {
+                return Some(pose);
+            };
+            let node = match self.before.get(&id) {
+                Some(before) => *before,
+                None => self.nodes.get(id).copied(),
+            };
+            let node = node.filter(|node| node.pose.translation.is_finite())?;
+            pose = node.pose * pose;
+            at = node.parent;
+        }
+        None
+    }
+
     /// Counts a frame less in `parent`.
     fn unhook(&mut self, parent: Option<SpatialFrameId>) {
         if let Some(parent) = parent
@@ -297,6 +353,7 @@ impl Spatial {
             return false;
         };
         self.moves = self.moves.wrapping_add(1);
+        self.note(id, Some(node));
         self.unhook(node.parent);
         self.unsettle(id);
         if node.placed {
@@ -369,6 +426,8 @@ impl Spatial {
 
     /// Forgets old changes. Call before the commands of a frame.
     pub(crate) fn trim_log(&mut self) {
+        self.before.clear();
+        self.keeps = std::mem::take(&mut self.keep);
         if self.log.len() > LOG {
             self.log.clear();
         }

@@ -15,11 +15,11 @@ use pragma_renderer_core::pragma_math::{DVec3, Mat4, Quat, Vec3};
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor, Surface};
 use pragma_renderer_core::{
-    AssetState, BuildStage, ColorLoad, Criticality, FrameInput, FrameOutcome, IdSpace, ImageData,
-    ImageFormat, InitContext, LinearRgba, MaterialDesc, MeshData, PrepareContext, RenderError,
-    RenderFeature, RenderGraphBuilder, RenderTarget, RenderWarning, Renderer, RendererDescriptor,
-    RingUse, SceneColor, SceneCommands, SceneDepth, ShaderError, ShaderPackage, SkipReason,
-    SurfaceDesc, SurfaceId, ViewDesc,
+    AntiAliasing, AssetState, BuildStage, ColorLoad, Criticality, FrameInput, FrameOutcome,
+    IdSpace, ImageData, ImageFormat, InitContext, LinearRgba, MaterialDesc, MeshData,
+    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderTarget, RenderWarning,
+    Renderer, RendererDescriptor, RingUse, SceneColor, SceneCommands, SceneDepth, SceneObjectIds,
+    ShaderError, ShaderPackage, SkipReason, SurfaceDesc, SurfaceId, ViewDesc,
 };
 
 /// What the test feature does wrong, and when.
@@ -286,6 +286,65 @@ fn an_essential_feature_failing_fails_the_frame() {
     ));
     // The renderer stays usable: the surface's frame was discarded.
     assert!(matches!(world.frame(), Err(RenderError::Feature { .. })));
+}
+
+/// Has no memory at the quality that the settings name with 9, and counts how often it had to give back what it has.
+struct Hungry(Arc<AtomicU32>);
+
+impl RenderFeature for Hungry {
+    fn name(&self) -> &'static str {
+        "hungry"
+    }
+    fn criticality(&self) -> Criticality {
+        Criticality::Essential
+    }
+    fn make_room(&mut self, _device: &mut pragma_rhi::Device) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+    fn init(&mut self, _cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        match cx.settings().get::<u32>() {
+            Some(9) => Err(RenderError::out_of_memory(1)),
+            _ => Ok(()),
+        }
+    }
+    fn build(&self, _graph: &mut RenderGraphBuilder, _view: &ViewDesc) -> Result<(), RenderError> {
+        Ok(())
+    }
+}
+
+/// The first refusal gives everything back and costs a frame, the second one is an error, and after settings that
+/// need less nothing is left of both (DECISIONS.md #213).
+#[test]
+fn a_refusal_counts_only_after_room_was_made() {
+    let given = Arc::new(AtomicU32::new(0));
+    let hungry = Hungry(Arc::clone(&given));
+    let mut world = World::new(vec![Box::new(Viewer(None)), Box::new(hungry)]).unwrap();
+    world.surface(16, 8);
+    assert!(world.frame().unwrap().presented());
+    for round in 0..2 {
+        let settings = |quality: u32| {
+            let mut settings = pragma_renderer_core::RenderSettings::default();
+            settings.set(quality);
+            settings
+        };
+        world.renderer.apply_settings(settings(9)).unwrap();
+        let report = world.frame().unwrap();
+        assert_eq!(report.outcome, FrameOutcome::Skipped(SkipReason::MakesRoom));
+        assert!(report.makes_room && !report.is_out_of_memory());
+        assert_eq!(given.load(Ordering::SeqCst), 2 * round);
+        for _ in 0..3 {
+            assert!(world.frame().unwrap_err().is_out_of_memory());
+            assert_eq!(given.load(Ordering::SeqCst), 2 * round + 1);
+        }
+        world.renderer.apply_settings(settings(1)).unwrap();
+        let report = world.frame().unwrap();
+        assert!(report.presented() && !report.makes_room);
+        assert_eq!(given.load(Ordering::SeqCst), 2 * round + 2);
+        assert!(world.frame().unwrap().presented());
+    }
 }
 
 #[test]
@@ -867,27 +926,31 @@ fn transient_intervals_reuse_only_after_last_use_and_evict_after_idle_frames() {
         assert!(report.presented());
         assert_eq!(report.counters.graph_cache_hit, hit);
     }
-    probe.active.store(false, Ordering::Relaxed);
-    for _ in 0..10 {
-        assert!(world.frame().unwrap().presented());
+    // A small texture waits longer than a buffer, but not for ever.
+    for idle in [10, 250] {
+        probe.active.store(false, Ordering::Relaxed);
+        for _ in 0..idle {
+            assert!(world.frame().unwrap().presented());
+        }
+        probe.active.store(true, Ordering::Relaxed);
+        assert!(world.frame().unwrap().counters.graph_cache_hit);
     }
-    probe.active.store(true, Ordering::Relaxed);
-    assert!(world.frame().unwrap().counters.graph_cache_hit);
     let mut samples = probe.seen.lock().unwrap();
     // Independent recorders may finish in either order. Compare by pass within each frame.
     for frame in samples.as_chunks_mut::<3>().0 {
         frame.sort_by_key(|sample| sample.0);
     }
     let seen: Vec<_> = samples.iter().map(|sample| sample.1).collect();
-    assert_eq!(seen.len(), 9);
+    assert_eq!(seen.len(), 12);
     for frame in seen.as_chunks::<3>().0 {
         assert_ne!(frame[0].0, frame[1].0);
         assert_ne!(frame[0].1, frame[1].1);
         assert_eq!(frame[0], frame[2]);
     }
     assert_eq!(seen[..3], seen[3..6]);
-    assert_ne!(seen[0].0, seen[6].0);
+    assert_eq!(seen[0].0, seen[6].0);
     assert_ne!(seen[0].1, seen[6].1);
+    assert_ne!(seen[0].0, seen[9].0);
 }
 
 #[test]
@@ -1567,6 +1630,7 @@ fn stages_run_one_after_the_other_and_know_what_is_asked_for() {
             Some(BuildStage::Lighting),
             Some(BuildStage::Opaque),
             Some(BuildStage::Transparent),
+            Some(BuildStage::AfterScene),
             None,
         ];
         let expected: Vec<_> = stages
@@ -1575,4 +1639,233 @@ fn stages_run_one_after_the_other_and_know_what_is_asked_for() {
             .collect();
         assert_eq!(*calls.lock().unwrap(), expected);
     }
+}
+
+/// Writes down the views that it is called for, and may add one of its own.
+struct Mirror {
+    name: &'static str,
+    /// The pixels of its own view.
+    own: Option<(u32, u32)>,
+    in_captures: bool,
+    calls: Arc<Mutex<Vec<MirrorCall>>>,
+}
+
+/// Who, whether for `build`, the number of the view, whether it is a capture, its pixels, and whether it has ids.
+type MirrorCall = (&'static str, bool, u32, bool, (u32, u32), bool);
+
+impl Mirror {
+    fn note(&self, stage: bool, graph: &RenderGraphBuilder, view: &ViewDesc) {
+        let ids = graph.slot::<SceneObjectIds>().is_ok();
+        let capture = view.is_capture();
+        let call = (
+            self.name,
+            stage,
+            view.index().0,
+            capture,
+            view.extent(),
+            ids,
+        );
+        self.calls.lock().unwrap().push(call);
+    }
+}
+
+impl RenderFeature for Mirror {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn criticality(&self) -> Criticality {
+        Criticality::Optional
+    }
+    fn in_captures(&self) -> bool {
+        self.in_captures
+    }
+    fn init(&mut self, _: &mut InitContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        if let Some(size) = self.own {
+            // It gets no ids, whatever it asks for.
+            let view = cx.views()[0].with_object_ids(true);
+            let index = cx.add_capture(view, size);
+            assert_eq!(index.is_some(), size.0 > 0);
+        }
+        Ok(())
+    }
+    fn build_stage(
+        &self,
+        stage: BuildStage,
+        graph: &mut RenderGraphBuilder,
+        view: &ViewDesc,
+    ) -> Result<(), RenderError> {
+        if stage == BuildStage::Opaque {
+            self.note(true, graph, view);
+        }
+        Ok(())
+    }
+    fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError> {
+        self.note(false, graph, view);
+        Ok(())
+    }
+}
+
+/// A view that a feature draws for itself is built first, by that feature and by those who are part of the scene,
+/// up to the last stage of the scene; those of the cameras know nothing of it (DECISIONS.md #199).
+#[test]
+fn captures_are_for_the_feature_and_the_scene_alone() {
+    for size in [(8, 8), (0, 8)] {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mirror = |name, own, in_captures| -> Box<dyn RenderFeature> {
+            let calls = Arc::clone(&calls);
+            Box::new(Mirror {
+                name,
+                own,
+                in_captures,
+                calls,
+            })
+        };
+        let mut world = World::new(vec![
+            Box::new(Viewer(None)),
+            mirror("scene", None, true),
+            mirror("owner", Some(size), false),
+            mirror("other", None, false),
+        ])
+        .unwrap();
+        world.surface(16, 4);
+        let report = world.frame().unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        assert!(report.quarantined.is_empty(), "{:?}", report.quarantined);
+        let calls = std::mem::take(&mut *calls.lock().unwrap());
+        let captured = size.0 > 0;
+        let (own, usual): (Vec<_>, Vec<_>) = calls.iter().copied().partition(|call| call.3);
+        if captured {
+            let of = |name| (name, true, 1, true, size, false);
+            assert_eq!(own, [of("scene"), of("owner")]);
+            assert!(calls[..2].iter().all(|call| call.3), "{calls:?}");
+        } else {
+            assert!(own.is_empty());
+        }
+        let expected: Vec<MirrorCall> = [true, false]
+            .into_iter()
+            .flat_map(|stage| {
+                ["scene", "owner", "other"].map(|name| (name, stage, 0, false, (16, 4), false))
+            })
+            .collect();
+        assert_eq!(usual, expected);
+    }
+}
+
+#[test]
+fn screenshots_of_windows_cost_one_frame_and_no_wait() {
+    let picture = |world: &mut World| {
+        for _ in 0..8 {
+            if let Some(picture) = world.renderer.poll_screenshot() {
+                return picture;
+            }
+            world.frame().unwrap();
+        }
+        panic!("no picture");
+    };
+    let (mut world, _) = with_probe(Fault::None, Criticality::Optional);
+    let (mut twin, _) = with_probe(Fault::None, Criticality::Optional);
+    let window = world.surface(16, 8);
+    twin.surface(16, 8);
+    assert!(world.renderer.poll_screenshot().is_none());
+    let usual = world.frame().unwrap().counters.passes;
+    twin.frame().unwrap();
+    world.renderer.screenshot(window).unwrap();
+    // One at a time.
+    assert!(world.renderer.screenshot(window).is_err());
+    let (with, without) = (world.frame().unwrap(), twin.frame().unwrap());
+    assert!(with.presented());
+    assert_eq!(with.counters.passes, usual + 2);
+    // Nothing in what the frame is.
+    assert_eq!(with.capture_hash, without.capture_hash);
+    assert_eq!(world.frame().unwrap().counters.passes, usual);
+    let shown = picture(&mut world).unwrap();
+    assert_eq!((shown.width, shown.height, shown.frame), (16, 8, 1));
+    assert_eq!(shown.pixels.len(), 16 * 8 * 4);
+    assert!(world.renderer.poll_screenshot().is_none());
+
+    // A minimized window keeps the request.
+    world.renderer.screenshot(window).unwrap();
+    world.renderer.resize_surface(window, 0, 0).unwrap();
+    world.frame().unwrap();
+    assert!(world.renderer.poll_screenshot().is_none());
+    world.renderer.resize_surface(window, 16, 8).unwrap();
+    assert_eq!(picture(&mut world).unwrap().width, 16);
+
+    // A lost device ends it with an error, and the next one works.
+    world.renderer.screenshot(window).unwrap();
+    let adapter = world.instance.adapters().remove(0);
+    world.renderer.simulate_device_loss();
+    world.renderer.recover(&adapter).unwrap();
+    assert!(picture(&mut world).unwrap_err().is_device_lost());
+    world.renderer.screenshot(window).unwrap();
+    assert!(picture(&mut world).is_ok());
+
+    // So does a window that is gone.
+    world.renderer.screenshot(window).unwrap();
+    world.renderer.remove_surface(window).unwrap();
+    assert!(matches!(
+        picture(&mut world),
+        Err(RenderError::UnknownSurface(id)) if id == window
+    ));
+    assert!(world.renderer.screenshot(window).is_err());
+}
+
+/// Adds two views that ask to be smoothed over time, with and without an identity, and notes what they got.
+struct Smoothed(Option<SurfaceId>, Arc<Mutex<Vec<AntiAliasing>>>);
+
+impl RenderFeature for Smoothed {
+    fn name(&self) -> &'static str {
+        "smoothed"
+    }
+    fn criticality(&self) -> Criticality {
+        Criticality::Essential
+    }
+    fn smooths(&self, mode: AntiAliasing) -> bool {
+        mode == AntiAliasing::Temporal
+    }
+    fn init(&mut self, _cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn extract(
+        &mut self,
+        cx: &mut pragma_renderer_core::ExtractContext<'_>,
+    ) -> Result<(), RenderError> {
+        self.0 = cx.commands::<Target>().last().map(|t| t.0).or(self.0);
+        Ok(())
+    }
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let Some(surface) = self.0 else {
+            return Ok(());
+        };
+        let target = RenderTarget::Surface(surface);
+        let view = ViewDesc::new(target, DVec3::ZERO, Quat::IDENTITY, Mat4::IDENTITY)
+            .with_anti_aliasing(AntiAliasing::Temporal);
+        for view in [view.with_identity(7, 0), view] {
+            let index = cx.add_view(view).unwrap();
+            let got = cx.views().get(index.0 as usize).unwrap();
+            assert_eq!(got.samples(), 1);
+            self.1.lock().unwrap().push(got.anti_aliasing());
+        }
+        Ok(())
+    }
+    fn build(&self, _: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
+        Ok(())
+    }
+}
+
+/// A view that nobody can tell from others cannot be smoothed over time. It says so, and does not take the
+/// memory of four samples instead (DECISIONS.md #201).
+#[test]
+fn a_view_without_an_identity_has_no_smooth_edges() {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let mut world = World::new(vec![Box::new(Smoothed(None, Arc::clone(&got)))]).unwrap();
+    world.surface(16, 8);
+    assert!(world.frame().unwrap().presented());
+    assert_eq!(
+        *got.lock().unwrap(),
+        [AntiAliasing::Temporal, AntiAliasing::Off]
+    );
 }

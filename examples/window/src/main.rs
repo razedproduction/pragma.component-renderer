@@ -11,6 +11,12 @@
 //!
 //! `README.md` beside the workspace has the keys.
 
+#[path = "../../../crates/pragma_renderer/examples/support/faces.rs"]
+#[allow(missing_docs, missing_debug_implementations)]
+mod faces;
+#[path = "../../../crates/pragma_renderer/examples/support/field.rs"]
+#[allow(missing_docs, missing_debug_implementations)]
+mod field;
 mod flat;
 #[path = "../../../crates/pragma_renderer/examples/support/kinds.rs"]
 #[allow(missing_docs)]
@@ -18,12 +24,17 @@ mod kinds;
 #[path = "../../../crates/pragma_renderer/examples/support/lit.rs"]
 #[allow(missing_docs)]
 mod lit;
+mod many;
+mod memory;
 #[path = "../../../crates/pragma_renderer/examples/support/models/mod.rs"]
 #[allow(missing_docs)]
 mod models;
 #[path = "../../../crates/pragma_renderer/examples/support/reference.rs"]
 #[allow(missing_docs, missing_debug_implementations)]
 mod reference;
+#[path = "../../../crates/pragma_renderer/examples/support/rooms.rs"]
+#[allow(missing_docs)]
+mod rooms;
 mod script;
 #[path = "../../../crates/pragma_renderer/examples/support/sprites.rs"]
 #[allow(missing_docs)]
@@ -38,13 +49,15 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pragma_renderer::core::{AntiAliasing, RenderResolution, SurfaceDesc, Tonemapping};
+use pragma_renderer::core::{
+    AntiAliasing, QualityLevel as Quality, RenderResolution, Screenshot, SurfaceDesc, Tonemapping,
+};
 use pragma_renderer::d2::PixelFit;
-use pragma_renderer::d3::PbrTier;
+use pragma_renderer::d3::StarCatalogue;
 use pragma_renderer::pragma_rhi::{Backends, Instance, InstanceDescriptor, PresentMode};
 use reference::Place;
 use script::{Script, Step};
-use view::{Around, DYNAMIC, Kind, Look, Shown, View};
+use view::{Around, DYNAMIC, Finer, Kind, Look, Shown, View};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
@@ -61,15 +74,23 @@ const KEYS: &str = "\
 8       a large tile map with a panel, text and shapes over it
 9       the world in pixel art at night, with lamps and relief
 0       sprites in the light of the street at night
+R       two rooms, as they are; again: with a picture in front of a lamp, with reflection probes too, and
+        with finer light, lacquer and velvet
+F       a field of 10,000 teapots and Suzannes, the far ones as impostors; again: some that change their shape
 P       pixel art: whole pixels with bars, whole pixels cut, smooth
 T       tone curve: AgX, ACES, Reinhard, none
 + -     exposure, half a stop (also up and down)
-Q       tier: Medium, Low
-M       samples: 1, 4
+Q       quality: low, medium, high, ultra; sets edges and scale too
+M       edges: as they are, 4 samples, smoothed over time
 S       scale: 1, 0.75, 0.5, dynamic
 H       shadows: none, of every light in 3D
-E       what surfaces mirror in 3D: nothing, the sky, an image, both with ambient occlusion
+O       shadows of the sun: as usual, softer with the distance (smoothed over time, not in low)
+E       what surfaces mirror in 3D: nothing, the sky, an image, the sky of air with a day of a minute,
+        and a night of a minute with stars and the Moon
+B       the eye: exposure that follows the light, local exposure, bloom
 Space   camera stops or moves
+V       a picture of the window, as window-1.bmp and so on
+U       the memory in use: shown or not
 N       minimize
 L       lose the device
 Esc     quit";
@@ -81,6 +102,11 @@ struct Options {
     /// What the dynamic scale aims at; the display's time when there is none.
     target: Option<Duration>,
     size: PhysicalSize<u32>,
+    /// The run without a hand writes its pictures, too.
+    pictures: bool,
+    quality: Quality,
+    /// For the night, in place of the generated ones: a file of `tools/stars.py`.
+    stars: Option<StarCatalogue>,
 }
 
 fn options() -> Res<Options> {
@@ -89,12 +115,23 @@ fn options() -> Res<Options> {
         vsync: true,
         target: None,
         size: PhysicalSize::new(1280, 720),
+        pictures: false,
+        quality: Quality::Medium,
+        stars: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
             "--frames" => options.frames = Some(value()?.parse()?),
+            "--pictures" => options.pictures = true,
+            "--quality" => {
+                options.quality = Quality::named(&value()?)
+                    .ok_or("--quality needs low, medium, high or ultra")?;
+            }
+            "--stars" => {
+                options.stars = Some(StarCatalogue::from_bytes(&std::fs::read(value()?)?)?)
+            }
             "--no-vsync" => options.vsync = false,
             "--target-ms" => {
                 let time: f64 = value()?.parse()?;
@@ -113,6 +150,9 @@ fn options() -> Res<Options> {
             other => return Err(format!("unknown argument `{other}`").into()),
         }
     }
+    if options.frames.is_some() && options.quality != Quality::Medium {
+        return Err("--frames goes through all qualities; leave --quality out".into());
+    }
     Ok(options)
 }
 
@@ -127,6 +167,8 @@ struct App {
     titled: Instant,
     frames: u32,
     cpu: Duration,
+    /// The pictures that were written.
+    pictures: u32,
     result: Res<()>,
 }
 
@@ -168,15 +210,23 @@ impl App {
             fit: Some(PixelFit::Letterbox),
             curve: Tonemapping::AgX,
             brighter: 0.0,
-            tier: PbrTier::Medium,
+            quality: Quality::Medium,
             samples: AntiAliasing::Off,
             resolution: RenderResolution::Native,
             shadows: false,
+            soft_sun: false,
             around: Around::Nothing,
-        };
+            eye: false,
+            finer: Finer::Nothing,
+        }
+        .with_quality(self.options.quality);
         let target = self.options.target;
         let target = target.unwrap_or(Duration::from_secs_f64(1.0 / hertz));
-        self.view = Some(View::new(adapter, surface, &desc, look, target)?);
+        let mut view = View::new(adapter, surface, &desc, look, target)?;
+        if let Some(stars) = self.options.stars.take() {
+            view.set_stars(stars)?;
+        }
+        self.view = Some(view);
         self.window = Some(window);
         self.last = Instant::now();
         self.titled = self.last;
@@ -207,6 +257,18 @@ impl App {
                 self.cpu,
             ));
             (self.titled, self.frames, self.cpu) = (Instant::now(), 0, Duration::ZERO);
+        }
+        // A lost device takes one away.
+        if let Some(Ok(picture)) = view.picture() {
+            if let Some(script) = &mut self.script {
+                script.picture(&picture)?;
+            }
+            if self.script.is_none() || self.options.pictures {
+                self.pictures += 1;
+                let name = format!("window-{}.bmp", self.pictures);
+                std::fs::write(&name, bmp(&picture)?)?;
+                println!("{name}: {}x{}", picture.width, picture.height);
+            }
         }
         let Some(script) = &mut self.script else {
             return Ok(false);
@@ -246,6 +308,7 @@ impl App {
                 }
             }
             Step::LoseDevice => view.lose_device(),
+            Step::Picture => view.take_picture()?,
         }
         Ok(())
     }
@@ -266,6 +329,10 @@ impl App {
             KeyCode::Digit8 => look.kind = Kind::Level,
             KeyCode::Digit9 => look.kind = Kind::Night,
             KeyCode::Digit0 => look.kind = Kind::Lit,
+            KeyCode::KeyF if look.kind == Kind::Field => look.kind = Kind::Faces,
+            KeyCode::KeyF => look.kind = Kind::Field,
+            KeyCode::KeyR if look.kind == Kind::Rooms => look.finer = look.finer.next(),
+            KeyCode::KeyR => look.kind = Kind::Rooms,
             KeyCode::KeyP => {
                 look.fit = match look.fit {
                     Some(PixelFit::Letterbox) => Some(PixelFit::Cut),
@@ -284,14 +351,12 @@ impl App {
             KeyCode::Equal | KeyCode::NumpadAdd | KeyCode::ArrowUp => look.brighter += 0.5,
             KeyCode::Minus | KeyCode::NumpadSubtract | KeyCode::ArrowDown => look.brighter -= 0.5,
             KeyCode::KeyQ => {
-                look.tier = match look.tier {
-                    PbrTier::Medium => PbrTier::Low,
-                    _ => PbrTier::Medium,
-                }
+                look = look.with_quality(view.next_quality());
             }
             KeyCode::KeyM => {
                 look.samples = match look.samples {
                     AntiAliasing::Off => AntiAliasing::Msaa4,
+                    AntiAliasing::Msaa4 => AntiAliasing::Temporal,
                     _ => AntiAliasing::Off,
                 }
             }
@@ -304,8 +369,12 @@ impl App {
                 }
             }
             KeyCode::KeyH => look.shadows = !look.shadows,
+            KeyCode::KeyO => look.soft_sun = !look.soft_sun,
             KeyCode::KeyE => look.around = look.around.next(),
+            KeyCode::KeyB => look.eye = !look.eye,
             KeyCode::Space => view.moving = !view.moving,
+            KeyCode::KeyU => view.counts = !view.counts,
+            KeyCode::KeyV => view.take_picture()?,
             KeyCode::KeyN => self.step(Step::Minimize)?,
             KeyCode::KeyL => self.step(Step::LoseDevice)?,
             KeyCode::Escape => events.exit(),
@@ -328,6 +397,30 @@ impl App {
     }
 }
 
+/// A picture as a file that every viewer opens: 32 bits for each pixel, the first row on top.
+fn bmp(picture: &Screenshot) -> Res<Vec<u8>> {
+    let size = u32::try_from(picture.pixels.len())?;
+    let mut file = b"BM".to_vec();
+    let rows = -i32::try_from(picture.height)?;
+    for word in [size + 54, 0, 54, 40, picture.width, rows.cast_unsigned()] {
+        file.extend(word.to_le_bytes());
+    }
+    // One plane of 32 bits, not compressed.
+    for word in [1 | 32 << 16, 0, size, 2835, 2835, 0, 0] {
+        file.extend(u32::to_le_bytes(word));
+    }
+    let blue_first = |rgba: &[u8; 4]| [rgba[2], rgba[1], rgba[0], 255];
+    file.extend(
+        picture
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(blue_first),
+    );
+    Ok(file)
+}
+
 /// What the title says.
 fn title(view: &View, rate: f64, cpu: Duration) -> String {
     let look = view.look();
@@ -337,19 +430,34 @@ fn title(view: &View, rate: f64, cpu: Duration) -> String {
         _ => format!("dynamic {:.2}", view.scale()),
     };
     let samples = match look.samples {
-        AntiAliasing::Msaa4 => 4,
-        _ => 1,
+        AntiAliasing::Msaa4 => "4 samples",
+        AntiAliasing::Temporal => "over time",
+        _ => "1 sample",
     };
     let (width, height) = view.scene_size();
+    let refused = view.refused().map_or_else(String::new, |refused| {
+        format!(" (too little memory for {})", refused.name())
+    });
     format!(
-        "{} | {:?} {:+.1} | {:?}{}{}{} | samples {samples} | scale {scale} ({width}x{height}) | {rate:.0} fps, CPU at most {:.2} ms",
+        "{} | {:?} {:+.1} | {}{refused}{}{}{}{} | {samples} | scale {scale} ({width}x{height}) | {rate:.0} fps, CPU at most {:.2} ms",
         look.kind.name(),
         look.curve,
         look.brighter,
-        look.tier,
+        look.quality.name(),
         if view.settled() { "" } else { " (on its way)" },
-        if look.shadows { ", shadows" } else { "" },
-        look.around.name(),
+        match (look.shadows, look.soft_sun) {
+            (true, true) => ", shadows, soft sun",
+            (true, false) => ", shadows",
+            _ => "",
+        },
+        if look.kind == Kind::Rooms {
+            look.finer.name()
+        } else if look.kind.is_many() {
+            ""
+        } else {
+            look.around.name()
+        },
+        if look.eye { ", eye" } else { "" },
         cpu.as_secs_f64() * 1e3,
     )
 }
@@ -419,6 +527,7 @@ fn run() -> Res<()> {
         titled: Instant::now(),
         frames: 0,
         cpu: Duration::ZERO,
+        pictures: 0,
         result: Ok(()),
     };
     events.run_app(&mut app)?;

@@ -1,7 +1,7 @@
 //! Levels of detail (DECISIONS.md #93 to #95): the rule that picks one, and the state of an object
 //! in a view. `visibility.rs` asks for the objects that a view draws.
 
-use pragma_renderer_core::{GpuMesh, MeshData, RenderError};
+use pragma_renderer_core::{GpuMeshLod, MeshData, RenderError};
 
 /// A finer level comes back at this many times the size at which the coarser one began.
 const RETURN: f32 = 1.25;
@@ -96,6 +96,12 @@ struct Levels {
     bucket: u32,
     /// How many levels it has after the finest.
     coarser: u8,
+    /// The coarsest that can be drawn: one less while the last is a picture that is not there.
+    drawable: u8,
+    /// Whether the last is a picture at all.
+    pictured: bool,
+    /// Whether it wants it while it is not there.
+    wanting: bool,
     /// The squares of the sizes below which they are drawn; 0 for those that it does not have. One
     /// more than there can be, which makes two whole vectors.
     below: [f32; MeshData::MAX_LODS],
@@ -106,6 +112,10 @@ struct Levels {
 pub(crate) struct LodTable {
     batches: Vec<Levels>,
     buckets: u32,
+    /// Changes when a batch can be drawn with other levels than before.
+    revision: u64,
+    /// Whether any batch wants a picture.
+    wanting: bool,
 }
 
 /// The objects that are drawn at once, in the order of the buckets.
@@ -116,20 +126,35 @@ pub(crate) struct Bucket {
 }
 
 impl LodTable {
-    /// Takes the meshes of the batches.
-    pub(crate) fn fill<'a>(&mut self, meshes: impl Iterator<Item = Option<&'a GpuMesh>>) {
+    /// Takes the levels of the batches' meshes, and below which size each is drawn as a picture. None of those is
+    /// there before [`set_pictures`](Self::set_pictures).
+    pub(crate) fn fill<'a>(
+        &mut self,
+        meshes: impl Iterator<Item = Option<(&'a [GpuMeshLod], Option<f32>)>>,
+    ) {
+        self.revision = self.revision.wrapping_add(1);
+        self.wanting = false;
         self.batches.clear();
         let mut bucket = 0u32;
         for mesh in meshes {
             let mut levels = Levels {
                 bucket,
                 coarser: 0,
+                drawable: 0,
+                pictured: false,
+                wanting: false,
                 below: [0.0; MeshData::MAX_LODS],
             };
-            let lods = mesh.map(GpuMesh::lods).unwrap_or_default();
-            for (below, lod) in levels.below.iter_mut().zip(lods) {
-                *below = lod.below * lod.below;
+            let (lods, picture) = mesh.unwrap_or_default();
+            let sizes = lods.iter().map(|lod| lod.below);
+            for (below, size) in levels.below.iter_mut().zip(sizes.chain(picture)) {
+                *below = size * size;
                 levels.coarser = levels.coarser.saturating_add(1);
+            }
+            levels.drawable = levels.coarser;
+            levels.pictured = picture.is_some();
+            if levels.pictured {
+                levels.drawable = levels.drawable.saturating_sub(1);
             }
             bucket = bucket.saturating_add(levels.buckets());
             self.batches.push(levels);
@@ -137,8 +162,50 @@ impl LodTable {
         self.buckets = bucket;
     }
 
+    /// Whether the pictures of a batch that has some for its last level are `there`, and otherwise `wanted`.
+    pub(crate) fn set_pictures(&mut self, batch: u32, there: bool, wanted: bool) {
+        let Some(levels) = self.batches.get_mut(batch as usize) else {
+            return;
+        };
+        let drawable = levels.coarser.saturating_sub(u8::from(!there));
+        let wanting = wanted && !there;
+        if (levels.drawable, levels.wanting) != (drawable, wanting) {
+            (levels.drawable, levels.wanting) = (drawable, wanting);
+            self.revision = self.revision.wrapping_add(1);
+            self.wanting = self.batches.iter().any(|levels| levels.wanting);
+        }
+    }
+
+    pub(crate) const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Whether [`wants`](Self::wants) is ever true.
+    pub(crate) const fn wanting(&self) -> bool {
+        self.wanting
+    }
+
+    /// Whether an object of this size would be drawn as a picture that is not there.
+    pub(crate) fn wants(&self, batch: u32, size: f32, clock: &Clock) -> bool {
+        clock.pictures
+            && self.of(batch).is_some_and(|levels| {
+                let level = clock.forced.unwrap_or_else(|| levels.at(size));
+                levels.wanting && level >= levels.coarser
+            })
+    }
+
+    /// Whether the level of a batch is drawn as a picture.
+    pub(crate) fn is_picture(&self, batch: u32, level: u8) -> bool {
+        self.of(batch)
+            .is_some_and(|levels| levels.pictured && level == levels.coarser)
+    }
+
     pub(crate) const fn buckets(&self) -> u32 {
         self.buckets
+    }
+
+    pub(crate) fn batches(&self) -> usize {
+        self.batches.len()
     }
 
     fn of(&self, batch: u32) -> Option<&Levels> {
@@ -193,10 +260,21 @@ impl Levels {
         level as u8 // At most 7.
     }
 
-    /// The level that follows on `old`.
-    fn next(&self, size: f32, old: u8) -> u8 {
+    /// The coarsest level for a view that shows pictures or not.
+    fn most(&self, clock: &Clock) -> u8 {
+        if clock.pictures {
+            self.drawable
+        } else {
+            // Without one the coarsest is a mesh.
+            self.drawable
+                .min(self.coarser.saturating_sub(u8::from(self.pictured)))
+        }
+    }
+
+    /// The level that follows on `old`, `most` at the most.
+    fn next(&self, size: f32, old: u8, most: u8) -> u8 {
         // Within the two an object stays what it was.
-        let (finest, coarsest) = (self.at(size), self.at(size * SHRINK));
+        let (finest, coarsest) = (self.at(size).min(most), self.at(size * SHRINK).min(most));
         old.clamp(finest, coarsest.max(finest))
     }
 }
@@ -220,6 +298,8 @@ pub(crate) struct Clock {
     pub now: u32,
     pub duration: u32,
     pub forced: Option<u8>,
+    /// Whether meshes may be drawn as pictures.
+    pub pictures: bool,
     /// Counts the passes; what was drawn in the one before has a past.
     pub pass: u32,
 }
@@ -254,11 +334,13 @@ impl Look {
         };
         let old = *self;
         let seen = std::mem::replace(&mut self.pass, clock.pass) == clock.pass.wrapping_sub(1);
+        let most = levels.most(clock);
         if let Some(level) = clock.forced {
-            self.level = level.min(levels.coarser);
+            self.level = level.min(most);
             self.from = self.level;
-        } else if !seen {
-            self.level = levels.at(size);
+        } else if !seen || self.level.max(self.from) > most {
+            // Also when the pictures that it was drawn with are gone.
+            self.level = levels.at(size).min(most);
             self.from = self.level;
         } else {
             if self.ended(clock) {
@@ -266,7 +348,7 @@ impl Look {
             }
             // One fade after the other: a pixel has two levels at the most.
             if self.leaves().is_none() {
-                self.level = levels.next(size, self.level);
+                self.level = levels.next(size, self.level, most);
                 self.start = clock.now;
                 if clock.duration == 0 {
                     self.from = self.level;

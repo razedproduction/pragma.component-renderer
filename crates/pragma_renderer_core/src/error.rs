@@ -145,6 +145,17 @@ impl RenderError {
         }
     }
 
+    /// Whether the device or the program ran out of memory: a lower [`QualityLevel`](crate::QualityLevel) may
+    /// help.
+    #[must_use]
+    pub fn is_out_of_memory(&self) -> bool {
+        match self {
+            Self::OutOfMemory { .. } | Self::Rhi(RhiError::OutOfMemory { .. }) => true,
+            Self::Feature { source, .. } => source.is_out_of_memory(),
+            _ => false,
+        }
+    }
+
     /// An out-of-memory error for a collection of `items` elements.
     #[must_use]
     pub fn out_of_memory(items: usize) -> Self {

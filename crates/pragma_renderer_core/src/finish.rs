@@ -4,10 +4,10 @@
 use pragma_rhi::pragma_core::tasks::Executor;
 use pragma_rhi::{
     BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
-    ColorTargetState, CompareFunction, DepthStencilState, Device, Extent3d, FragmentState,
-    MultisampleState, PipelineLayoutDescriptor, PrimitiveState, RenderPipeline,
-    RenderPipelineDescriptor, ShaderModule, ShaderStages, TextureDescriptor, TextureFormat,
-    TextureSampleType, TextureUsages, TextureViewDimension, VertexState,
+    ColorTargetState, CompareFunction, DepthStencilState, Device, FragmentState, MultisampleState,
+    PipelineLayoutDescriptor, PrimitiveState, RenderPipeline, RenderPipelineDescriptor,
+    ShaderModule, ShaderStages, TextureFormat, TextureSampleType, TextureViewDimension,
+    VertexState,
 };
 
 use crate::runtime::RuntimePipelines;
@@ -84,6 +84,10 @@ impl<const N: usize> Stage<N> {
             Self::Ready(passes) => Some(*passes),
             _ => None,
         }
+    }
+
+    const fn is_waiting(&self) -> bool {
+        matches!(self, Self::Waiting(..))
     }
 
     /// Goes on, and says whether the pipelines are there. `recipes` are the fragment entries of the root.
@@ -210,26 +214,12 @@ fn request<const N: usize>(
     Ok((made.map(|(group, _)| group), made.map(|(_, id)| id)))
 }
 
-/// Whether the device makes the targets of a scene with four samples. `pragma_rhi` has no other way to
-/// ask (DECISIONS.md #130).
-fn has_four_samples(device: &mut Device) -> Result<bool, RenderError> {
+/// Whether the device makes the targets of a scene with four samples.
+fn has_four_samples(device: &Device) -> Result<bool, RenderError> {
     for format in TARGETS {
-        let made = device.create_texture(&TextureDescriptor {
-            label: Some("multisampling probe"),
-            size: Extent3d {
-                width: 4,
-                height: 4,
-                depth_or_array_layers: 1,
-            },
-            sample_count: 4,
-            format,
-            usage: TextureUsages::RENDER_ATTACHMENT,
-            ..TextureDescriptor::default()
-        });
-        match made.map_err(RenderError::from) {
-            Ok(texture) => device.destroy_texture(texture)?,
-            Err(error) if error.is_device_lost() => return Err(error),
-            Err(_) => return Ok(false),
+        let can = device.format_capabilities(format)?;
+        if !can.sample_counts.contains(&4) {
+            return Ok(false);
         }
     }
     Ok(true)
@@ -242,6 +232,7 @@ impl Finish {
         maker: &mut Maker<'_>,
         executor: Option<&Executor>,
         wanted: AntiAliasing,
+        temporal: bool,
     ) -> Result<AntiAliasingState, RenderError> {
         if wanted == AntiAliasing::Off {
             return Ok(AntiAliasingState {
@@ -249,15 +240,17 @@ impl Finish {
                 ready: true,
             });
         }
-        let four = match self.four {
-            Some(four) => four,
-            None => *self.four.insert(has_four_samples(maker.device)?),
+        let four = match (wanted, self.four) {
+            (AntiAliasing::Temporal, _) => false,
+            (_, Some(four)) => four,
+            (_, None) => *self.four.insert(has_four_samples(maker.device)?),
         };
         let mut enabled = wanted;
         let has = |mode, failed: bool| match mode {
             AntiAliasing::Off => true,
             AntiAliasing::Msaa2 => false,
             AntiAliasing::Msaa4 => four && !failed,
+            AntiAliasing::Temporal => temporal,
         };
         let mut ready = true;
         while !has(enabled, matches!(self.resolve, Stage::Failed)) {
@@ -268,7 +261,7 @@ impl Finish {
                 .resolve
                 .advance(maker, executor, "pragma::resolve", ["fs"])?;
         }
-        let bit = 1u8 << (wanted.samples() & 7);
+        let bit = 1u8 << (wanted as u8 & 7);
         if enabled != wanted && self.reported & bit == 0 {
             self.reported |= bit;
             maker.report.warn(RenderWarning::AntiAliasingReduced {
@@ -291,6 +284,18 @@ impl Finish {
         let entries = ["fs_color", "fs_depth", "fs_ids"];
         self.rescale
             .advance(maker, executor, "pragma::rescale", entries)
+    }
+
+    /// Whether something that was asked for is still on its way: for settings that wait for it.
+    pub(crate) fn waits(&mut self, maker: &mut Maker<'_>) -> Result<bool, RenderError> {
+        if self.resolve.is_waiting() {
+            self.resolve
+                .advance(maker, None, "pragma::resolve", ["fs"])?;
+        }
+        if self.rescale.is_waiting() {
+            self.scaling(maker, None)?;
+        }
+        Ok(self.resolve.is_waiting() || self.rescale.is_waiting())
     }
 
     pub(crate) const fn can_resolve(&self) -> bool {

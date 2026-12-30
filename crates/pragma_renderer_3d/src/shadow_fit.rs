@@ -11,6 +11,9 @@ pub(crate) const MIN_TILE: u32 = 128;
 const GUARD: f32 = 1.0 + 4.0 / MIN_TILE as f32;
 /// A cascade moves in steps of this part of its width: in between it stays as it was drawn.
 const STEPS: f64 = 16.0;
+/// Its depths move in steps that are this many times as long, half its width. While they stay, what it shows can
+/// move with it (DECISIONS.md #225).
+const DEEP: f64 = STEPS / 2.0;
 /// A cone with a wider half angle than this, in radians, is drawn as a point light.
 const WIDEST: f32 = 1.0;
 /// Where the shadow map of a lamp begins, in metres, or at this part of its reach.
@@ -95,17 +98,115 @@ impl Fit {
         // With all its digits: the origin of the world may be far away.
         let axes = rotation.as_dquat().normalize_or(DQuat::IDENTITY);
         let own = axes.conjugate().mul_vec3(centre) / step;
-        let own = DVec3::new(own.x.round(), own.y.round(), own.z.round()) * step;
+        let own = DVec3::new(own.x.round(), own.y.round(), (own.z / DEEP).round() * DEEP) * step;
         let half = half as f32;
+        // Half a step of the depths more.
+        let deep = half * 1.5;
         Self {
             origin: axes.mul_vec3(own),
             rotation,
             shape: Shape::Sun {
                 half,
-                before: half + casters,
-                after: half,
+                before: deep + casters,
+                after: deep,
             },
         }
+    }
+
+    /// Whether it is a cascade that went a step from where `old` is, as one goes with a camera that walks: not a jump.
+    pub(crate) fn follows(&self, old: &Self) -> bool {
+        self.steps(old)
+            .is_some_and(|steps| steps.x.abs().max(steps.y.abs()) < STEPS / 4.0 + 0.5)
+    }
+
+    /// How many steps farther than `old` it is, along its axes, if it is the same cascade but for that.
+    fn steps(&self, old: &Self) -> Option<DVec3> {
+        let Shape::Sun { half, .. } = self.shape else {
+            return None;
+        };
+        if self.shape != old.shape || self.rotation != old.rotation {
+            return None;
+        }
+        let axes = self.rotation.as_dquat().normalize_or(DQuat::IDENTITY);
+        let step = 2.0 * f64::from(half) / STEPS;
+        Some(axes.conjugate().mul_vec3(self.origin - old.origin) / step)
+    }
+
+    /// Where in the map of `old`, with `size` texels a side, the first texel of this one is; only if all that both
+    /// have is the same.
+    pub(crate) fn shifted(&self, old: &Self, size: u32) -> Option<[i32; 2]> {
+        let moved = self.steps(old)?;
+        let near = |n: f64| (n - n.round()).abs() < 0.01;
+        if !(near(moved.x) && near(moved.y) && moved.z.abs() < 0.01)
+            || moved.x.abs().max(moved.y.abs()) > STEPS / 2.0
+        {
+            return None;
+        }
+        let texels = f64::from(size) / STEPS;
+        let whole = |n: f64| (n.round() * texels) as i32;
+        // Up is where the texels have the lower numbers.
+        Some([whole(moved.x), whole(-moved.y)])
+    }
+
+    /// The part of the tile `at` that may show something in a box and a sphere: the least and the greatest x and y. The
+    /// tile is from 0 to 1. The box has the axes of `frame`; `half` is half its size.
+    pub(crate) fn covers(
+        &self,
+        at: usize,
+        (centre, frame): (DVec3, DQuat),
+        half: Vec3,
+        radius: f32,
+    ) -> [f32; 4] {
+        const ALL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+        let turn = match self.shape {
+            Shape::Lamp { .. } => self.rotation * face(at),
+            Shape::Sun { .. } => self.rotation,
+        };
+        let p = turn.conjugate().mul_vec3((centre - self.origin).as_vec3());
+        // As far as the box reaches along an axis of the tile: what the planes at its sides go by.
+        let reach = |axis: Vec3| {
+            let axis = frame.conjugate().mul_vec3(turn.mul_vec3(axis).as_dvec3());
+            axis.as_vec3().abs().dot(half)
+        };
+        let ([x0, x1], [y0, y1]) = match self.shape {
+            Shape::Sun { half, .. } => {
+                let (x, y) = (reach(Vec3::X), reach(Vec3::Y));
+                (
+                    [(p.x - x) / half, (p.x + x) / half],
+                    [(p.y - y) / half, (p.y + y) / half],
+                )
+            }
+            Shape::Lamp { near, tangent } => {
+                let (front, back) = (-p.z - radius, -p.z + radius);
+                if front <= near {
+                    return ALL;
+                }
+                let ends = |n: f32| {
+                    let (lo, hi) = (n - radius, n + radius);
+                    let scale = 1.0 / tangent;
+                    [
+                        (lo / front).min(lo / back) * scale,
+                        (hi / front).max(hi / back) * scale,
+                    ]
+                };
+                (ends(p.x), ends(p.y))
+            }
+        };
+        let to = |n: f32| n * 0.5 + 0.5;
+        [to(x0), to(-y1), to(x1), to(-y0)]
+    }
+
+    /// Whether the maps of `old` show the same from the same place, whichever way this one is turned: a cube sees to
+    /// all sides, and the tile of a cone holds it however it is turned about its axis (DECISIONS.md #226).
+    pub(crate) fn turned_only(&self, old: &Self, cube: bool) -> bool {
+        let Shape::Lamp { near, .. } = self.shape else {
+            return false;
+        };
+        // What rounding does, far less than a texel; and it does not add up: `old` stays.
+        let axis = |fit: &Self| fit.rotation.mul_vec3(Vec3::NEG_Z);
+        self.shape == old.shape
+            && (self.origin - old.origin).length() < f64::from(near) * 1.0e-4
+            && (cube || (axis(self) - axis(old)).length() < 1.0e-5)
     }
 
     /// The view that draws the tile `at` with `size` texels a side.
@@ -168,22 +269,44 @@ impl Fit {
         ]
     }
 
-    /// The first four rows of a lamp for `lamp_shadow`, for tiles with `size` texels a side.
-    pub(crate) fn lamp_rows(&self, camera: DVec3, size: u32, strength: f32) -> [[f32; 4]; 4] {
+    /// Where the map of a lamp begins, in metres before it.
+    pub(crate) const fn near(&self) -> f32 {
+        match self.shape {
+            Shape::Lamp { near, .. } => near,
+            Shape::Sun { .. } => 0.0,
+        }
+    }
+
+    /// Rows 3 to 5 of a spot light for `lamp_shadow`: a point relative to the lamp
+    /// is right and down of the middle of its tile by the products with the first two, over that with the last
+    /// one, which is how far ahead it is as a multiple of the near plane. The last numbers are that middle and
+    /// half of the size of the tile, whose corner and size `rect` has.
+    pub(crate) fn spot_rows(&self, rect: [f32; 4]) -> [[f32; 4]; 3] {
         let Shape::Lamp { near, tangent } = self.shape else {
-            return [[0.0; 4]; 4];
+            return [[0.0; 4]; 3];
         };
-        let at = (self.origin - camera).as_vec3();
-        let row = |axis: Vec3, w: f32| {
-            let axis = self.rotation.mul_vec3(axis);
-            [axis.x, axis.y, axis.z, w]
+        let [x, y, size, _] = rect;
+        let half = size * 0.5;
+        let scale = half / (tangent * near);
+        let row = |axis: Vec3, scale: f32, last: f32| {
+            let axis = self.rotation.mul_vec3(axis) * scale;
+            [axis.x, axis.y, axis.z, last]
         };
         [
-            [at.x, at.y, at.z, strength],
-            row(Vec3::X, near),
-            row(Vec3::Y, 1.0 / tangent),
-            row(Vec3::Z, self.texel(size)),
+            row(Vec3::X, scale, x + half),
+            row(Vec3::NEG_Y, scale, y + half),
+            row(Vec3::NEG_Z, 1.0 / near, half),
         ]
+    }
+
+    /// The first two rows of a lamp for `lamp_shadow`, for tiles with `size` texels a side.
+    pub(crate) fn lamp_rows(&self, camera: DVec3, size: u32, strength: f32) -> [[f32; 4]; 2] {
+        let at = (self.origin - camera).as_vec3();
+        // From the world into its axes. Both signs are the same turn: the one whose w is not negative.
+        let turn = self.rotation.conjugate();
+        let sign = if turn.w < 0.0 { -1.0 } else { 1.0 };
+        let [x, y, z] = [turn.x, turn.y, turn.z].map(|n| n * sign);
+        [[at.x, at.y, at.z, strength], [x, y, z, self.texel(size)]]
     }
 }
 
@@ -365,9 +488,11 @@ mod tests {
 
     /// `lamp_shadow` in `shadows.slang`, but for the filter: the face, the place in it and the depth.
     fn found(fit: &Fit, camera: DVec3, point: DVec3, tiles: usize) -> (usize, Vec3) {
-        let [place, x, y, z] = fit.lamp_rows(camera, 256, 1.0);
+        let [place, [x, y, z, texel]] = fit.lamp_rows(camera, 256, 1.0);
         let v = (point - camera).as_vec3() - Vec3::new(place[0], place[1], place[2]);
-        let q = [x, y, z].map(|r| v.dot(Vec3::new(r[0], r[1], r[2])));
+        let w = pragma_math::scalar::sqrt((1.0 - (x * x + y * y + z * z)).max(0.0));
+        let q = Quat::from_xyzw(x, y, z, w).mul_vec3(v).to_array();
+        let scale = 2.0 / (texel * 256.0);
         let a = q.map(f32::abs);
         let (face, ahead, at) = if tiles == 1 {
             (0, -q[2], (q[0], q[1]))
@@ -395,7 +520,11 @@ mod tests {
         };
         (
             face,
-            Vec3::new(at.0 * y[3] / ahead, at.1 * y[3] / ahead, x[3] / ahead),
+            Vec3::new(
+                at.0 * scale / ahead,
+                at.1 * scale / ahead,
+                fit.near() / ahead,
+            ),
         )
     }
 

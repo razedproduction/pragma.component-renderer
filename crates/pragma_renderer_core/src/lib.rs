@@ -67,17 +67,22 @@ mod commands;
 mod cull;
 mod draw_state;
 mod error;
+mod exposure;
 mod feature;
 mod finish;
 mod frame;
 pub mod gpu;
 mod graph;
 mod ids;
+mod memory;
 mod mesh_pool;
+pub use mesh_pool::{VertexPool, VertexRegion};
 mod modules;
 mod pick;
 mod pipeline;
 pub use pipeline::{PipelineCache, PipelineKey, PrewarmProgress};
+mod quality;
+pub use quality::QualityLevel;
 mod renderer;
 mod replay;
 mod runtime;
@@ -97,18 +102,20 @@ mod spatial;
 mod view;
 
 pub use assets::{
-    AlphaMode, AssetChanges, AssetError, AssetState, Assets, GpuMesh, GpuMeshLod, GpuTexture,
-    ImageData, ImageFormat, MaterialDesc, MaterialEntry, MeshData, MeshLod, RENDER_TEXTURE_FORMAT,
-    ReloadAsset, RenderTextureDesc, Retention, TextureFilter, TextureSampler, TextureWrap,
+    AlphaMode, AssetChanges, AssetError, AssetState, Assets, GpuMesh, GpuMeshLod, GpuMorphs,
+    GpuTexture, ImageData, ImageFormat, MaterialDesc, MaterialEntry, MaterialLayers, MeshData,
+    MeshLod, MorphTarget, RENDER_TEXTURE_FORMAT, ReloadAsset, RenderTextureDesc, Retention,
+    TextureFilter, TextureSampler, TextureWrap,
 };
 pub use color::LinearRgba;
 pub use commands::SceneCommands;
 pub use cull::{
-    CullCounts, FrameVolume, LightCounts, LocalVolume, LodCounts, RenderLayers, ShadowCounts,
-    ViewVolume,
+    CullCounts, FrameVolume, ImpostorCounts, LightCounts, LocalVolume, LodCounts, RenderLayers,
+    ShadowCounts, ViewVolume,
 };
 pub use draw_state::DrawState;
 pub use error::RenderError;
+pub use exposure::{AutoExposure, ExposureCurve};
 pub use feature::{
     BuildStage, Criticality, ExtractContext, InitContext, OffscreenView, OverlayTarget,
     PrepareContext, RenderFeature,
@@ -116,24 +123,27 @@ pub use feature::{
 pub use finish::AntiAliasingState;
 pub use frame::{
     FrameCounters, FrameInput, FrameOutcome, FrameReport, MAX_WARNINGS, ProfileScope, ProfileSink,
-    RenderSettings, RenderWarning, SkipReason, SurfaceOutcome,
+    RenderSettings, RenderWarning, SettingNeeds, SettingsState, SkipReason, SurfaceOutcome,
 };
 pub use gpu::{
     BindLayouts, ByteWriter, DRAW_WINDOW, FrameTable, OBJECT_SIZE, Ring, RingAlloc, RingUse,
 };
 pub use graph::{
     BufferDesc, ColorLoad, ComputePassBuilder, DepthLoad, GraphBindGroup, GraphBinding,
-    GraphBuffer, GraphTexture, ImportedTexture, Output, PassContext, PassKind, RasterPass,
-    RenderGraph, RenderGraphBuilder, RenderGraphError, SceneColor, SceneDepth, SceneNormals,
-    SceneObjectIds, Slot, TextureDesc, TransferPass,
+    GraphBuffer, GraphTexture, ImportedTexture, LastExposure, Output, PassContext, PassKind,
+    RasterPass, RenderGraph, RenderGraphBuilder, RenderGraphError, SceneBloom, SceneColor,
+    SceneDepth, SceneMotion, SceneNormals, SceneObjectIds, Slot, SurroundingLight, TextureDesc,
+    TransferPass, ViewExposure,
 };
 pub use ids::{IdSpace, IdTable, MaterialId, MeshId, ObjectId, RawId, SurfaceId, TextureId};
+pub use memory::{SpareMemory, spare_memory};
 pub use pick::{OBJECT_ID_FORMAT, PickRequest, PickResult};
 /// The transform of every positioned object (DECISIONS.md #29): `pragma_math`'s.
 pub use pragma_math::LargeTransform;
 pub use renderer::{
     BindingBudget, DISPLAY_BLEND, HdrImage, OFFSCREEN_FORMAT, Renderer, RendererDescriptor,
-    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SCENE_NORMALS_FORMAT, SurfaceDesc,
+    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SCENE_MOTION_FORMAT, SCENE_NORMALS_FORMAT, Screenshot,
+    SurfaceDesc,
 };
 pub use requirements::{DeviceRequirements, ReducedLimit};
 pub use resident::{ResidentBuffer, ResidentPart, ResidentSync};
@@ -144,7 +154,9 @@ pub use shader::{
     SHADERS, SLANG_VERSION, ShaderDef, ShaderDiagnostic, ShaderError, ShaderLibrary, ShaderPackage,
     ShaderSeverity, ShaderVariant,
 };
-pub use spatial::{CELL_SIZE, Cell, Listed, MAX_FRAME_DEPTH, Places, SpatialFrame, SpatialFrameId};
+pub use spatial::{
+    CELL_SIZE, Cell, Listed, MAX_FRAME_DEPTH, Places, SpatialFrame, SpatialFrameId, cell_centre,
+};
 pub use view::{AntiAliasing, RenderTarget, Tonemapping, VIEW_UNIFORM_SIZE, ViewDesc, ViewIndex};
 
 /// The `pragma_rhi` this crate is built with; `pragma_rhi::pragma_core` is the matching

@@ -66,12 +66,18 @@ def main():
     parser.add_argument("new", type=pathlib.Path)
     parser.add_argument("--tolerance", type=float, default=1.0)
     parser.add_argument("--allow", action="append", default=[], metavar="NAME=PIXELS")
+    parser.add_argument("--without", action="append", default=[], metavar="NAME",
+                        help="a scene that only the reference has, as its limits are too small in the other")
     parser.add_argument("--markdown", action="store_true")
     options = parser.parse_args()
     allowed = dict(entry.split("=") for entry in options.allow)
     names = lambda d: {p.name for p in d.iterdir() if p.is_file()}
     reference, new = names(options.reference), names(options.new)
+    without = {name for name in reference - new if name.split(".")[0] in options.without}
+    reference -= without
     failures = [f"only in one directory: {name}" for name in sorted(reference ^ new)]
+    if len(without) < len(set(options.without)):
+        failures.append("a scene of --without is there, or in neither directory")
     if not reference & new:
         sys.exit("nothing to compare")
     if options.markdown:

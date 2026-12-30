@@ -8,7 +8,7 @@ page is for code that reads the bytes in another way: a tool, or a shader in ano
 
 ## Version
 
-This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **3**.
+This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **6**.
 
 - The number changes whenever a layout on this page does, in any release, also a patch release.
 - Compare it in code that relies on this page, and refuse to run with another number.
@@ -16,6 +16,9 @@ This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **3**.
   camera's color, and the scene uniform ends with the fog.
 - Version 3 (DECISIONS #135): the tables are those of version 2. The view's uniform has two values more, and shaders write scene color
   through `sample_color`: SPIR-V from before would draw wrong colors in views with several samples.
+- Version 4 (DECISIONS #177, #178): the scene uniform ends with the air between the camera and what it sees. A view with air and
+  without a fog has a fog of nothing: `fog_color.w` is 0 or more.
+- Version 6 (DECISIONS #217): the scene uniform ends with the first 256 lights of the view.
 - A test compares the tables below with the compiled shaders, and the tables with the number.
 
 ## Where it is
@@ -69,28 +72,37 @@ good only in its own view, because each view has its own table.
 | 64 | `normal_x` | First column of the normal matrix; `w`: x of the high corner |
 | 80 | `normal_y` | Second column; `w`: y of the high corner |
 | 96 | `normal_z` | Third column; `w`: z of the high corner |
-| 112 | `refs` | The object index, the first joint (0: no skin), the material, and nothing yet |
+| 112 | `refs` | The object index, the first joint (0: no skin), the material, and the color and variation of an [instance of a group](#the-look-of-an-instance); 0 for all other objects |
 
 With compact vertices and no skin the matrix starts from 0 to 1 within the bounds; `object_box` handles that.
 
 Slots hold other things as well: lights, below, and the eight rows of a material type's parameters. Only an entry
 of a list tells that a slot is an object.
 
+### The look of an instance
+
+The last number of `refs`: in the lowest 8 bits what the square root of the red part of the color is below 1, in
+255 steps; in the next ones that of green and of blue; and in the highest 8 the variation from 0 to 1. So 0 is
+white without a variation. `object_tint` and `object_variation` of `pragma.draw3d` read it; the base color that
+`load_material` gives has the tint already.
+
 ## A light's slot
 
-The second half of a slot; the first half is free.
+The second half of a slot. The first half is there for a spot light with a pattern only.
 
 | Offset | Content |
 |---|---|
+| 0, 16, 32 | To the right and up in its pattern, so long that its edges are at 1 where it is as far ahead, and where the light shines: the first three columns, in the space of the cell |
 | 64 | Its place in its cell; `w`: 1 over the square of its reach |
 | 80 | Its color times its intensity in candela, without the pre-exposure |
 | 96 | Against the direction of a spot light, scaled; `w`: the summand. (0, 0, 0, 1) for a point light |
 | 112 | 1 for a spot light, 0 for a point light |
 | 116 | The number of its shadow, from 1; 0 without one. The renderer's own: it changes when lights change places |
+| 120 | The number of its pattern, from 1; 0 without one. The renderer's own as well |
 
 ## The scene uniform
 
-`Scene`, 192 bytes. Light is in scene units.
+`Scene`, 12,528 bytes. Light is in scene units.
 
 | Offset | Member | Content |
 |---|---|---|
@@ -105,13 +117,17 @@ The second half of a slot; the first half is free.
 | 128 | `light_grid` | Columns, rows, slices; where the list of lights starts |
 | 144 | `light_lists` | Where the clusters and the numbers of lights start; how many lights; the most of a cluster |
 | 160 | `fog_axis` | Up in the world of the camera, times the falloff of the fog for each metre; `w`: the natural logarithm of the density at the camera |
-| 176 | `fog_color` | The light of dense fog; `w`: the distance where it starts, in metres; below 0: the view has no fog |
+| 176 | `fog_color` | The light of dense fog; `w`: the distance where it starts, in metres; below 0: the view has neither fog nor air |
+| 192 | `air_rayleigh` | What the molecules of the air scatter at the camera for each metre; `w`: one over the height in which their density falls to 1/e |
+| 208 | `air_mie` | What the dust scatters there, and what it takes from the light; one over its height; its anisotropy |
+| 224 | `air_around` | The light that the air gets from all sides, in scene units; `w`: 1 if the view has air |
+| 240 | `lamps` | Three for each of the first 256 lights of the view's list: where it is from the camera, and one over the square of its reach; its light in scene units, and in the bits of `w` the number of its shadow and, from bit 16 on, that of its pattern; its axis as in a light's slot, but in the world of the camera. What is behind the last light is not written |
 
 The last three places count pairs of `uint` at binding 0:
 
 - **Lights:** an entry is the light's slot and the row of its cell.
 - **Clusters:** one entry for each, first along x, then y, then the slices: where its numbers start, and
-  how many in the low 8 bits.
+  how many in the low 8 bits. In the next 8 bits: how many reflection probes stand behind the lights; their numbers are places in a table that is the renderer's own.
 - **Numbers:** 16 bits each, four in an entry: indices of the list of lights.
 
 The slice of a view depth `d` is `floor(l * factor + summand)`, with `l = log2(d)` for a perspective and

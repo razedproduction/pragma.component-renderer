@@ -128,7 +128,8 @@ pub struct LightCounts {
 }
 
 /// The shadows of a frame (DECISIONS.md #170, #171). A shadow view is a tile of the atlas: a cascade of the
-/// sun, a spot light, or one of the six sides of a point light. The draws of shadows are only here.
+/// sun, a spot light, or one of the six sides of a point light. With 2D lights it is the picture of what stops
+/// light in a view (DECISIONS.md #209), and a sun counts as a light. The draws of shadows are only here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[non_exhaustive]
 pub struct ShadowCounts {
@@ -146,10 +147,30 @@ pub struct ShadowCounts {
     pub cached: u32,
     /// Shadow views whose part of the cache was drawn.
     pub cache_draws: u32,
+    /// Of those, the cascades of the sun that moved on: only what is new in them was drawn (DECISIONS.md #225).
+    pub moved_on: u32,
     /// Draw calls in all shadow views.
     pub draws: u32,
     /// Instances in them.
     pub instances: u32,
+    /// Lamps of 2D, in each view, whose part of the mask was made again (DECISIONS.md #209).
+    pub masks: u32,
+}
+
+/// The impostors of a frame (DECISIONS.md #205).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[non_exhaustive]
+pub struct ImpostorCounts {
+    /// Meshes, each with one of its materials, whose pictures can be drawn.
+    pub ready: u32,
+    /// Those that a view would draw so, but whose pictures are not there yet.
+    pub waiting: u32,
+    /// Pictures that the frame takes, and the triangles drawn for them, which are only here.
+    pub pictures: u32,
+    /// See [`pictures`](Self::pictures).
+    pub triangles: u64,
+    /// Bytes of all pictures on the device.
+    pub bytes: u64,
 }
 
 /// The volume that a view sees, from
@@ -388,7 +409,7 @@ mod tests {
     fn volume(projection: Mat4) -> ViewVolume {
         let target = RenderTarget::Surface(IdSpace::new().reserve());
         let mut view = ViewDesc::new(target, DVec3::ZERO, Quat::IDENTITY, projection);
-        view.resolve(ViewIndex(0), (200, 100), None);
+        view.resolve(ViewIndex(0), (200, 100), None, 0);
         ViewVolume::new(&view, Around::new())
     }
 

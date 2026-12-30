@@ -155,6 +155,26 @@ impl ResidentBuffer {
         self.gpu.map(|(buffer, _, _)| buffer)
     }
 
+    /// How many more slots [`insert`](Self::insert) can take on a device with `limits`.
+    ///
+    /// ```
+    /// use pragma_renderer_core::{ResidentBuffer, pragma_rhi::Limits};
+    ///
+    /// let mut limits = Limits::default();
+    /// limits.max_storage_buffer_binding_size = 40;
+    /// let mut table = ResidentBuffer::new("weights", 16)?;
+    /// table.insert(&[], &limits)?;
+    /// assert_eq!(table.room(&limits), 1);
+    /// # Ok::<(), pragma_renderer_core::RenderError>(())
+    /// ```
+    #[must_use]
+    pub fn room(&self, limits: &Limits) -> u64 {
+        let (_, available) = reach(limits);
+        let slots = available.checked_div(self.stride as u64).unwrap_or(0);
+        let slots = slots.min(u64::from(u32::MAX));
+        slots.saturating_sub(self.len() as u64)
+    }
+
     /// How many slots were ever removed: when it grew, an insert that failed may work.
     #[must_use]
     pub const fn removals(&self) -> u64 {

@@ -7,9 +7,10 @@ use std::sync::Arc;
 
 use pragma_math::{DVec2, Vec2};
 use pragma_renderer_2d::{
-    Camera2d, CameraSize, Glyph, GlyphAtlas, Layer, LayerDesc, Light2d, PointLight2d, Scene2d,
-    Scene2dCommands, Shape, ShapeForm, Sprite, SpriteOrder, SpriteTransform, TexelRect, Text, Tile,
-    TileAnimation, TileFrame, TileMap, TileRegion, TileSet, Tiles,
+    Camera2d, CameraSize, Glyph, GlyphAtlas, Layer, LayerDesc, Light2d, Occluder2d, PointLight2d,
+    Polygon2d, Scene2d, Scene2dCommands, Shadow2d, Shape, ShapeForm, Sprite, SpriteOrder,
+    SpriteTransform, TexelRect, Text, Tile, TileAnimation, TileFrame, TileMap, TileRegion, TileSet,
+    Tiles,
 };
 use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
@@ -24,8 +25,9 @@ static ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::I
 /// Allocations inside 32 frames of `render`. A tenth of the sprites moves up and down past others, some
 /// are given anew for each frame, and the camera moves. Behind them is a map with animated tiles, some of
 /// which change, and among them are texts and shapes, which move too.
-/// With `lamps` all of it is lit; some of them move.
-fn allocations(sprites: u32, workers: usize, lamps: u32) -> usize {
+/// With `lamps` all of it is lit; some of them move. With `shadows` they have some, of the map, of a tenth of the
+/// sprites, which move, and of polygons.
+fn allocations(sprites: u32, workers: usize, lamps: u32, shadows: bool) -> usize {
     let adapter = Instance::new(&InstanceDescriptor::null())
         .adapters()
         .remove(0);
@@ -60,7 +62,10 @@ fn allocations(sprites: u32, workers: usize, lamps: u32) -> usize {
         let y = f64::from(i / 100) * 0.1 - 10.0 + f64::from(t % 5);
         SpriteTransform::at(f64::from(i % 100) - 50.0, y)
     };
-    let sprite = |i, t| Sprite::new(None, Vec2::ONE).with_transform(place(i, t));
+    let sprite = |i, t| Sprite {
+        casts_shadow: shadows && i % 10 == 0,
+        ..Sprite::new(None, Vec2::ONE).with_transform(place(i, t))
+    };
     let ids: Vec<_> = (0..sprites)
         .map(|i| commands.spawn_sprite(sprite(i, 0)))
         .collect();
@@ -83,6 +88,7 @@ fn allocations(sprites: u32, workers: usize, lamps: u32) -> usize {
     let tiles = Tiles::new(side, side, tiles).unwrap();
     let mut map = TileMap::new(texture, set, tiles, Vec2::ONE);
     map.sprite.layer = Layer(-1);
+    map.sprite.casts_shadow = shadows;
     map.sprite.transform = SpriteTransform::at(-40.0, -40.0);
     let map = commands.spawn_sprite(map);
     let others: Vec<_> = (0..sprites / 50)
@@ -111,12 +117,22 @@ fn allocations(sprites: u32, workers: usize, lamps: u32) -> usize {
         Light2d::Point(PointLight2d {
             position: place(i * 37 % 4000, t).position,
             range: 3.0,
+            shadows: shadows.then(Shadow2d::default),
             ..PointLight2d::default()
         })
     };
     let lights: Vec<_> = (0..lamps)
         .map(|i| commands.spawn_light_2d(lamp(i, 0)))
         .collect();
+    if shadows {
+        let wall = Occluder2d::new(Polygon2d::rectangle(Vec2::ONE).unwrap());
+        for i in 0..sprites / 10 {
+            commands.spawn_occluder_2d(Occluder2d {
+                transform: place(i * 3, 0),
+                ..wall.clone()
+            });
+        }
+    }
     renderer.apply(commands).unwrap();
     let config = PoolConfig::default().with_workers(workers);
     let pool = ThreadPool::new(config.with_watchdog(None)).unwrap();
@@ -167,7 +183,7 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
         let [few, many, lit, crowded] =
             [(500, 0), (40_000, 0), (500, 8), (500, 400)].map(|(sprites, lamps)| {
                 [0; 2]
-                    .map(|_| allocations(sprites, workers, lamps))
+                    .map(|_| allocations(sprites, workers, lamps, false))
                     .into_iter()
                     .min()
                     .unwrap()
@@ -176,5 +192,11 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
         assert!(many <= few + 8, "{many} instead of {few}");
         println!("{lit} with 8 lamps, {crowded} with 400");
         assert!(crowded <= lit + 8, "{crowded} instead of {lit}");
+        let [few, many] = [500, 20_000].map(|sprites| {
+            let twice = [0; 2].map(|_| allocations(sprites, workers, 40, true));
+            twice.into_iter().min().unwrap()
+        });
+        println!("{few} with shadows of 500 sprites, {many} with those of 20,000");
+        assert!(many <= few + 8, "{many} instead of {few}");
     }
 }

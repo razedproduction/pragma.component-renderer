@@ -26,10 +26,10 @@ public struct SurroundingsLight
     internal float4 image;
 };
 
-[[vk::binding(9, 1)]] ConstantBuffer<SurroundingsLight> surroundings;
-[[vk::binding(10, 1)]] TextureCube<float4> surroundings_map;
-[[vk::binding(11, 1)]] Texture2D<float4> reflectance_table;
-[[vk::binding(12, 1)]] SamplerState surroundings_sampler;
+[[vk::binding(10, 1)]] ConstantBuffer<SurroundingsLight> surroundings;
+[[vk::binding(11, 1)]] TextureCube<float4> surroundings_map;
+[[vk::binding(12, 1)]] Texture2D<float4> reflectance_table;
+[[vk::binding(13, 1)]] public SamplerState surroundings_sampler;
 
 // A bit for each lighting input that is there, in the order of their bindings, and NO_SHADOWS.
 [[vk::binding(8, 1)]] public ConstantBuffer<uint4> input_flags;
@@ -72,6 +72,12 @@ public float3 surroundings_from(float3 direction, float roughness)
 public float2 surroundings_reflectance(float cosine, float roughness)
 {
     return reflectance_table.SampleLevel(surroundings_sampler, float2(cosine, roughness), 0.0).rg;
+}
+
+/// How much of light from everywhere a white sheen sends back.
+public float sheen_reflectance(float cosine, float roughness)
+{
+    return reflectance_table.SampleLevel(surroundings_sampler, float2(cosine, roughness), 0.0).b;
 }
 
 /// Where the image of the surroundings has a normalized direction: its middle is at -z, where a camera looks

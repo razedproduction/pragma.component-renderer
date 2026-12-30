@@ -198,6 +198,15 @@ pub(crate) fn frame_box(
     }
 }
 
+/// The draw distance in an instance or a camera; infinite without one.
+pub(crate) const fn distance_limit(limit: Option<f32>) -> f32 {
+    match limit {
+        Some(limit) if limit < 0.0 => 0.0,
+        Some(limit) if !limit.is_nan() => limit,
+        _ => f32::INFINITY,
+    }
+}
+
 /// The radius of the sphere around the corners of a box in the space of the mesh. It does not depend
 /// on the rotation.
 pub(crate) fn sphere(transform: &LargeTransform, (lo, hi): (Vec3, Vec3)) -> f32 {
@@ -206,10 +215,11 @@ pub(crate) fn sphere(transform: &LargeTransform, (lo, hi): (Vec3, Vec3)) -> f32 
 
 /// The box around a skinned mesh in the pose of `palette`, in the mesh's space. A vertex is the
 /// weighted mean of its places by each of its joints, and `joints` has the bounds of the vertices
-/// that each joint moves.
+/// that each joint moves. `grown` is what a shape adds to those.
 pub(crate) fn posed_bounds(
     joints: &[Option<(Vec3, Vec3)>],
     palette: &[pragma_math::Affine3],
+    grown: (Vec3, Vec3),
 ) -> (Vec3, Vec3) {
     let mut bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
     for (joint, matrix) in joints.iter().zip(palette) {
@@ -222,7 +232,8 @@ pub(crate) fn posed_bounds(
             m.y_axis.truncate(),
             m.z_axis.truncate(),
         );
-        let (centre, half) = ((*lo + *hi) * 0.5, (*hi - *lo) * 0.5);
+        let (lo, hi) = (*lo + grown.0, *hi + grown.1);
+        let (centre, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
         let place = x * centre.x + y * centre.y + z * centre.z + m.w_axis.truncate();
         let reach = x.abs() * half.x + y.abs() * half.y + z.abs() * half.z;
         // Weights on the device are rounded to 16 bits, so their sum is not quite 1.
@@ -241,15 +252,17 @@ pub(crate) fn posed_bounds(
 }
 
 /// What a record holds of the mesh.
-struct Shape {
-    bounds: (Vec3, Vec3),
-    compact: bool,
-    skinned: bool,
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Shape {
+    pub bounds: (Vec3, Vec3),
+    pub compact: bool,
+    pub skinned: bool,
 }
 
 /// Writes `ObjectData` of `pragma::draw3d`: the model matrix inside the cell around `centre`, the
-/// normal matrix, the local bounds, and the object index, first joint, material and a free lane.
-fn write_object(
+/// normal matrix, the local bounds, and the object index, the first joint, the material and the look of an
+/// instance of a group.
+pub(crate) fn write_object(
     out: &mut [u8],
     transform: &LargeTransform,
     centre: DVec3,

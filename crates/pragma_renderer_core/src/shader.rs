@@ -5,7 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use pragma_rhi::{Device, RhiError, ShaderModule, ShaderModuleDescriptor, ShaderSource};
+use pragma_rhi::pragma_core::tasks::Executor;
+use pragma_rhi::{
+    Device, PendingShaderModule, RhiError, ShaderModule, ShaderModuleDescriptor, ShaderSource,
+};
 
 use crate::RenderError;
 
@@ -404,19 +407,37 @@ pub(crate) fn create_module(
     root: &str,
     spirv: &[u32],
 ) -> Result<ShaderModule, RenderError> {
-    device
-        .create_shader_module(&ShaderModuleDescriptor {
-            label: Some(root),
-            source: ShaderSource::SpirV(spirv),
-        })
-        .map_err(|err| match err {
-            RhiError::Shader { message, .. } => ShaderError::Rejected {
-                root: root.to_owned(),
-                message,
-            }
-            .into(),
-            other => other.into(),
-        })
+    let made = device.create_shader_module(&description(root, spirv));
+    made.map_err(|error| refused(root, error))
+}
+
+/// The same, validated on `executor`.
+pub(crate) fn begin_module(
+    device: &Device,
+    root: &str,
+    spirv: &[u32],
+    executor: &Executor,
+) -> Result<PendingShaderModule, RenderError> {
+    Ok(device.compile_shader_module(&description(root, spirv), executor)?)
+}
+
+const fn description<'a>(root: &'a str, spirv: &'a [u32]) -> ShaderModuleDescriptor<'a> {
+    ShaderModuleDescriptor {
+        label: Some(root),
+        source: ShaderSource::SpirV(spirv),
+    }
+}
+
+/// What the device has against the module `root`.
+pub(crate) fn refused(root: &str, error: RhiError) -> RenderError {
+    match error {
+        RhiError::Shader { message, .. } => ShaderError::Rejected {
+            root: root.to_owned(),
+            message,
+        }
+        .into(),
+        other => other.into(),
+    }
 }
 
 /// The first word of every SPIR-V module.
@@ -724,6 +745,7 @@ mod tests {
             [
                 "pragma::color",
                 "pragma::fullscreen",
+                "pragma::numbers",
                 "pragma::output",
                 "pragma::view"
             ]

@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{
     BindingBudget, DeviceRequirements, FrameInput, FrameReport, ProfileSink, RenderFeature,
-    RenderSettings, Renderer, RendererDescriptor,
+    RenderSettings, RenderWarning, Renderer, RendererDescriptor, ReplayEvent,
 };
-use pragma_renderer::d3::{QualityMode, QualityStates};
+use pragma_renderer::d3::{PbrTier, QualityMode, QualityStates};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::ThreadPool;
 use pragma_renderer::pragma_rhi::{
     Adapter, DeviceFeatures, DeviceType, PassTime, PassTimes, PassTimingDescriptor,
@@ -21,6 +21,25 @@ use pragma_renderer::pragma_rhi::{
 
 /// Frames before a measurement: pipelines, uploads and buffers have settled.
 const WARMUP: u64 = 30;
+/// The first frame that is recorded for the names of the passes.
+const RECORDED: u64 = WARMUP - 4;
+
+/// What has not drawn everything costs less than it should. A pipeline that failed is told once, in any frame, and what
+/// it would have drawn is missing from then on.
+pub fn check(report: &FrameReport) -> Result<(), Box<dyn Error>> {
+    let failed = report.warnings.iter().find(|warning| {
+        matches!(
+            warning,
+            RenderWarning::PipelineFailed { .. }
+                | RenderWarning::AssetFailed { .. }
+                | RenderWarning::FeatureQuarantined { .. }
+        )
+    });
+    match failed {
+        Some(warning) => Err(format!("the scene is not complete: {warning:?}").into()),
+        None => Ok(()),
+    }
+}
 
 /// How long the scopes of a frame with one name took, in nanoseconds.
 struct Scope {
@@ -125,9 +144,18 @@ pub struct Budget {
     record: Series,
     queue: Series,
     gpu: Series,
+    /// What the passes of each frame took, by their place in it, with the number of the frame; for `each_pass`.
+    passes: Vec<(u64, Vec<Duration>)>,
+    /// By name, in the order in which they came first.
+    named: Vec<(String, Series)>,
+    pub each_pass: bool,
     interval: Series,
     last: Option<Instant>,
     counters: Option<pragma_renderer::core::FrameCounters>,
+    /// Of buffers and textures, after the first half.
+    memory: Option<(u64, u64, u64)>,
+    /// What the card has in all.
+    card: u64,
     /// What the views are to be drawn in.
     pub mode: QualityMode,
 }
@@ -152,7 +180,7 @@ impl Budget {
         renderer.set_profile_sink(Some(sink.clone()));
         let support = renderer
             .device_mut()
-            .enable_pass_timing(&PassTimingDescriptor::new(64, 8))?;
+            .enable_pass_timing(&PassTimingDescriptor::new(96, 8))?;
         let budget = Self {
             name,
             support,
@@ -166,9 +194,14 @@ impl Budget {
             record: Series::default(),
             queue: Series::default(),
             gpu: Series::default(),
+            passes: Vec::new(),
+            named: Vec::new(),
+            each_pass: false,
             interval: Series::default(),
             last: None,
             counters: None,
+            memory: None,
+            card: renderer.device().memory_budget()?.heap,
             mode: QualityMode::default(),
         };
         Ok((budget, renderer))
@@ -194,6 +227,12 @@ impl Budget {
         let start = Instant::now();
         let report = renderer.render(pool, input)?;
         let end = Instant::now();
+        check(&report)?;
+        // A recording knows the passes of every frame in their order: not all frames have the same. Its first frame
+        // has none before it, so not the last ones of a view that is smoothed over time.
+        if self.each_pass && self.frames + 1 == RECORDED {
+            renderer.start_recording();
+        }
         // The first frames say what the mode has to have; then they wait for it.
         if self.frames + 8 == WARMUP && self.mode != QualityMode::default() {
             self.settle(renderer, pool, input)?;
@@ -215,7 +254,18 @@ impl Budget {
         }
         self.last = (!alone).then_some(end);
         self.frames += 1;
+        if self.each_pass && self.frames == WARMUP + self.half {
+            renderer.wait_idle()?;
+            self.collect(renderer)?;
+            self.name_passes(renderer)?;
+        }
         self.counters = Some(report.counters);
+        if self.frames == WARMUP + self.half {
+            self.memory = renderer
+                .device()
+                .memory_report()
+                .map(|m| (m.allocated, m.allocations, m.blocks));
+        }
         Ok(report)
     }
 
@@ -227,19 +277,30 @@ impl Budget {
         input: &FrameInput,
     ) -> Result<(), Box<dyn Error>> {
         let start = Instant::now();
+        let mut lower = 0;
         loop {
             let states = renderer.frame_data::<QualityStates>();
-            if states.is_some_and(|states| {
-                states.modes().iter().all(|state| state.waiting == 0)
-                    && states.cameras().all(|(_, drawn)| drawn.mode == self.mode)
-            }) {
+            let drawn = |mode| {
+                states.is_some_and(|states| {
+                    states.modes().iter().all(|state| state.waiting == 0)
+                        && states.cameras().all(|(_, drawn)| drawn.mode == mode)
+                })
+            };
+            if drawn(self.mode) {
+                return Ok(());
+            }
+            // Without surroundings and probes `High` is `Medium`, whatever the frames wait for.
+            let medium = QualityMode::new(PbrTier::Medium, self.mode.anti_aliasing);
+            lower = if drawn(medium) { lower + 1 } else { 0 };
+            if self.mode.tier == PbrTier::High && lower > 60 {
+                println!("nothing for the tier high here (see --around): drawn as medium");
                 return Ok(());
             }
             if start.elapsed().as_secs() > 60 {
                 return Err(format!("the mode is not ready: {states:?}").into());
             }
             std::thread::sleep(Duration::from_millis(1));
-            renderer.render(pool, input)?;
+            check(&renderer.render(pool, input)?)?;
         }
     }
 
@@ -268,13 +329,56 @@ impl Budget {
             });
             if complete && self.times.untimed_passes() == 0 {
                 self.gpu.push(sum);
+                if self.each_pass {
+                    self.collect_passes();
+                }
             }
         }
         Ok(())
     }
 
-    /// Prints the lines to compare. The GPU time is the sum of the passes: copies between them
-    /// and waits for the previous one are not in it.
+    /// The GPU was waited for before every frame: what comes now is of the last one.
+    fn collect_passes(&mut self) {
+        let times = self.times.passes().iter().map(|pass| match pass.time {
+            PassTime::Measured(time) => time,
+            _ => Duration::ZERO,
+        });
+        self.passes
+            .push((self.frames.saturating_sub(1), times.collect()));
+    }
+
+    /// Finds the names of the passes in the recording of their frames.
+    fn name_passes(&mut self, renderer: &mut Renderer) -> Result<(), Box<dyn Error>> {
+        let recording = renderer
+            .finish_recording()
+            .ok_or("nothing recorded the passes")?;
+        for (frame, times) in self.passes.drain(..) {
+            let at = frame.checked_sub(RECORDED).map(usize::try_from);
+            let recorded = at.transpose()?.and_then(|at| recording.frames().get(at));
+            let events = recorded.ok_or("a frame was not recorded")?.events.iter();
+            let names = events.filter_map(|event| match event {
+                ReplayEvent::Pass(name) => Some(name.as_str()),
+                _ => None,
+            });
+            if names.clone().count() != times.len() {
+                return Err("a frame has other passes than its recording".into());
+            }
+            for (name, time) in names.zip(times) {
+                let known = self.named.iter().position(|(known, _)| known == name);
+                let at = known.unwrap_or_else(|| {
+                    self.named.push((name.to_owned(), Series::default()));
+                    self.named.len() - 1
+                });
+                if let Some((_, series)) = self.named.get_mut(at) {
+                    series.push(time);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Prints the lines to compare. The GPU time is the sum of the passes, also of those that
+    /// copy; waits between them are not in it.
     pub fn print(mut self) {
         let name = self.name;
         if let Some(c) = self.counters {
@@ -309,17 +413,26 @@ impl Budget {
             if s.views > 0 {
                 println!(
                     "{name:12} shadows: {} lights, {} starved; {} views, {} drawn, {} postponed, {} from the \
-                     cache; {} draws, {} instances",
+                     cache, {} into it, {} moved on; {} draws, {} instances",
                     s.lights,
                     s.starved,
                     s.views,
                     s.drawn,
                     s.postponed,
                     s.cached,
+                    s.cache_draws,
+                    s.moved_on,
                     s.draws,
                     s.instances
                 );
             }
+        }
+        if let Some((bytes, allocations, blocks)) = self.memory {
+            println!(
+                "{name:12} GPU memory: {:.1} MiB in {allocations} allocations of {blocks} blocks, of {} MiB",
+                bytes as f64 / 1048576.0,
+                self.card >> 20
+            );
         }
         self.cpu.line(name, "CPU render()");
         let [culling, lights, sprites, shadows] = &mut self.scopes;
@@ -335,6 +448,15 @@ impl Budget {
         self.record.line(name, "    of it record");
         self.queue.line(name, "    of it queue");
         self.gpu.line(name, "GPU passes");
+        let frames = self.gpu.0.len();
+        for (pass, series) in &mut self.named {
+            // One that only some frames have: its times are of those.
+            let of = match series.0.len() {
+                count if count < frames => format!(" ({count} of {frames} frames)"),
+                _ => String::new(),
+            };
+            series.line(name, &format!("  {pass}{of}"));
+        }
         self.interval.line(name, "frame to frame");
     }
 }

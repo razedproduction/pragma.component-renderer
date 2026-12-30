@@ -7,16 +7,23 @@ use pragma_renderer_core::clusters::{
 };
 use pragma_renderer_core::{
     ByteWriter, Cell, IdTable, PrepareContext, RenderError, RenderLayers, RenderSettings, RingUse,
-    SpatialFrameId, ViewDesc, ViewIndex,
+    SpatialFrameId, TextureId, ViewDesc, ViewIndex,
 };
 
+use crate::data::{LAMP_BYTES, LAMPS_HERE};
+use crate::inputs::MAX_PROBES;
+use crate::probes::Shown;
 use crate::scene::{DirectionalLight, Light, LightId, PointLight, SpotLight};
 use crate::visibility::in_chunks;
 
-/// Where a light starts in its slot. What is before is free, for the matrix of a decal or a probe.
+/// Where a light starts in its slot. What is before has the axes of its pattern, or is free.
 const AT: usize = 64;
 /// The number of its shadow there.
 const SHADOW_AT: usize = AT + 52;
+/// The number of its pattern.
+const PATTERN_AT: usize = AT + 56;
+/// The widest half of a cone that a pattern is spread over, in radians: 80 degrees.
+const WIDEST: f32 = 1.396;
 /// The farthest that a light reaches, in metres.
 const FARTHEST: f32 = 1.0e9;
 /// Views are found side by side from this many lights times views on.
@@ -107,6 +114,27 @@ struct Shine {
     fade: (f32, f32),
     /// How much its shadow matters, if it wants one.
     shadows: Option<f32>,
+    /// `LightPattern` of `pragma::draw3d`: to the right and up, and where it shines.
+    pattern: Option<[Vec3; 3]>,
+}
+
+/// The axes of a pattern for a light that shines along `ahead`, normalized, in a cone of `outer`.
+fn pattern_axes(ahead: Vec3, outer: f32, rotation: f32) -> [Vec3; 3] {
+    let up = if ahead.y.abs() > 0.999 {
+        Vec3::NEG_Z
+    } else {
+        Vec3::Y
+    };
+    let right = ahead.cross(up).normalize_or(Vec3::X);
+    let up = right.cross(ahead);
+    let (sin, cos) = pragma_math::scalar::sin_cos(rotation);
+    let (s, c) = pragma_math::scalar::sin_cos(outer.clamp(1.0e-3, WIDEST));
+    let scale = c / s;
+    [
+        (right * cos + up * sin) * scale,
+        (up * cos - right * sin) * scale,
+        ahead,
+    ]
 }
 
 /// What a light wants of shadows. Not one that does not matter, or that is not a number.
@@ -137,11 +165,13 @@ impl Shine {
             cone: None,
             fade: (0.0, 1.0),
             shadows: wants(light.shadows),
+            pattern: None,
         })
     }
 
     fn spot(light: &SpotLight, cutoff: f32) -> Result<Self, RenderError> {
-        let angles = [light.inner_angle, light.outer_angle];
+        let turn = light.pattern.map_or(0.0, |pattern| pattern.rotation);
+        let angles = [light.inner_angle, light.outer_angle, turn];
         if !(light.direction.is_finite() && angles.iter().all(|angle| angle.is_finite())) {
             return Err(RenderError::invalid("light", "not finite"));
         }
@@ -168,6 +198,10 @@ impl Shine {
             cos: cos.max(0.0),
         });
         shine.fade = (scale, -cos * scale);
+        shine.pattern = light.pattern.map(|pattern| {
+            let ahead = light.direction.normalize_or(Vec3::NEG_Y);
+            pattern_axes(ahead, outer, pattern.rotation)
+        });
         if outer == 0.0 {
             shine.reach = 0.0;
         }
@@ -175,7 +209,7 @@ impl Shine {
     }
 
     /// Writes `LightData` of `pragma::draw3d`: the second half of a slot.
-    fn bytes(&self, centre: DVec3, shadow: u32) -> [u8; 64] {
+    fn bytes(&self, centre: DVec3, shadow: u32, pattern: u32) -> [u8; 64] {
         let mut bytes = [0; 64];
         let at = (self.position - centre).as_vec3();
         // Towards the light, as the shader has it.
@@ -188,6 +222,7 @@ impl Shine {
         w.f32s(&[axis.x, axis.y, axis.z, self.fade.1]);
         w.u32(u32::from(self.cone.is_some()));
         w.u32(shadow);
+        w.u32(pattern);
         bytes
     }
 }
@@ -244,6 +279,19 @@ struct Entry {
     refusal: Option<RenderError>,
     /// The number of its shadow in the tables of the views, plus one.
     shadow: u32,
+    /// The number of its pattern, plus one.
+    pattern: u32,
+    /// Whether it is in [`Lights::patterned`].
+    patterned: bool,
+}
+
+impl Entry {
+    fn texture(&self) -> Option<TextureId> {
+        match &self.light {
+            Light::Spot(light) => light.pattern.map(|pattern| pattern.texture),
+            _ => None,
+        }
+    }
 }
 
 /// What may change whether a light can shine, and how far.
@@ -260,6 +308,8 @@ pub(crate) struct Lights {
     entries: IdTable<LightId, Entry>,
     dirty: Vec<LightId>,
     gone: Vec<Entry>,
+    /// Those that have a pattern, or had one, in the order they came.
+    patterned: Vec<LightId>,
     placed: Vec<Placed>,
     /// `placed` has other lights now, or in another order.
     stale: bool,
@@ -282,8 +332,49 @@ impl Lights {
         self.entries.len()
     }
 
+    /// The textures of the patterns of all lights; one that several have as often.
+    pub(crate) fn patterns(&self) -> impl Iterator<Item = TextureId> + '_ {
+        let all = self.patterned.iter();
+        all.filter_map(|id| self.entries.get(*id)?.texture())
+    }
+
+    /// Gives each light with a pattern the number of it plus one, or 0, and forgets those that have none.
+    pub(crate) fn number_patterns(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        number: impl Fn(TextureId) -> u32,
+    ) {
+        let entries = &mut self.entries;
+        self.patterned.retain(|id| {
+            let Some(entry) = entries.get_mut(*id) else {
+                return false;
+            };
+            let texture = entry.texture();
+            let number = texture.map_or(0, &number);
+            if std::mem::replace(&mut entry.pattern, number) != number
+                && let Some(slot) = entry.slot
+            {
+                cx.objects().write(slot, PATTERN_AT, &number.to_le_bytes());
+            }
+            entry.patterned = texture.is_some();
+            entry.patterned
+        });
+    }
+
     /// Creates or replaces a light.
     pub(crate) fn set(&mut self, id: LightId, light: Light) -> Result<(), RenderError> {
+        self.put(id, light)?;
+        if let Some(entry) = self.entries.get_mut(id)
+            && !entry.patterned
+            && entry.texture().is_some()
+        {
+            entry.patterned = true;
+            self.patterned.push(id);
+        }
+        Ok(())
+    }
+
+    fn put(&mut self, id: LightId, light: Light) -> Result<(), RenderError> {
         if let Some(entry) = self.entries.get_mut(id) {
             if entry.light != light {
                 entry.light = light;
@@ -302,6 +393,8 @@ impl Lights {
             dirty: true,
             refusal: None,
             shadow: 0,
+            pattern: 0,
+            patterned: false,
         };
         self.entries.insert(id, entry)?;
         self.dirty.push(id);
@@ -475,16 +568,18 @@ impl Lights {
     }
 
     /// Finds the lights of each view, one of `queries` for each with the most lights for a cluster of
-    /// it, and their clusters.
+    /// it, and their clusters. The clusters have the `probes` as well, whose places changed so many times; not
+    /// those of a view that is a capture.
     pub(crate) fn look(
         &mut self,
         cx: &PrepareContext<'_>,
         settings: &LightSettings,
         shown: bool,
+        (probes, stands): (&[Shown], u64),
         queries: impl ExactSizeIterator<Item = (ViewDesc, RenderLayers, u32)>,
     ) -> Result<(), RenderError> {
         self.count = 0;
-        if self.placed.is_empty() {
+        if self.placed.is_empty() && probes.is_empty() {
             return Ok(());
         }
         self.count = queries.len();
@@ -494,10 +589,12 @@ impl Lights {
         let (revision, poses) = (self.revision, cx.poses_revision());
         let mut work = 0usize;
         for (view, (desc, layers, cap)) in self.views.iter_mut().zip(queries) {
+            let probed = !desc.is_capture() && !probes.is_empty();
             let key = Key {
                 view: desc,
                 layers,
                 revision,
+                probes: probed.then_some(stands),
                 poses,
                 shown,
                 settings: LightSettings {
@@ -512,7 +609,7 @@ impl Lights {
         let placed = &self.placed;
         let find = |_: usize, views: &mut [LightView]| {
             for view in views {
-                view.find(cx, placed);
+                view.find(cx, placed, probes);
             }
         };
         let views = self.views.get_mut(..self.count).unwrap_or_default();
@@ -537,7 +634,31 @@ impl Lights {
         out.lists = Some([table, numbers]);
     }
 
-    /// Writes the lists of the view that [`look`](Self::look) had at `at`. `None` when no light
+    /// How many bytes [`write_near`](Self::write_near) has for the view at `at`.
+    pub(crate) fn near_bytes(&self, at: usize) -> usize {
+        let view = self.views.get(..self.count).and_then(|views| views.get(at));
+        view.map_or(0, |view| view.near.len().saturating_mul(LAMP_BYTES))
+    }
+
+    /// Writes the lights of the view at `at` that have their place in the scene uniform.
+    pub(crate) fn write_near(&self, at: usize, pre_exposure: f32, out: &mut [u8]) {
+        let view = self.views.get(..self.count).and_then(|views| views.get(at));
+        let near = view.map_or(&[][..], |view| &view.near);
+        for (out, (id, rows)) in out.as_chunks_mut::<LAMP_BYTES>().0.iter_mut().zip(near) {
+            let numbers = self
+                .entries
+                .get(*id)
+                .map_or(0, |entry| entry.shadow | entry.pattern << 16);
+            let [place, [r, g, b, _], axis] = rows;
+            let mut w = ByteWriter::new(out);
+            w.f32s(place);
+            w.f32s(&[r * pre_exposure, g * pre_exposure, b * pre_exposure]);
+            w.u32(numbers);
+            w.f32s(axis);
+        }
+    }
+
+    /// Writes the lists of the view that [`look`](Self::look) had at `at`. `None` when no light and no probe
     /// reaches what it sees.
     pub(crate) fn write(
         &self,
@@ -576,35 +697,58 @@ impl Lights {
                 cap.into(),
             ),
         );
-        if view.lists.items.is_empty() {
+        let (lit, probed) = (!view.lists.items.is_empty(), !view.probes.items.is_empty());
+        if !lit && !probed {
             return Ok(None);
         }
-        let row = cx.add_cells(index, &view.cells)?;
-        let lights = cx.ring().write_list(&view.list, row)?.start;
+        let mut lights = 0;
+        if lit {
+            let row = cx.add_cells(index, &view.cells)?;
+            lights = cx.ring().write_list(&view.list, row)?.start;
+        }
         let size = |count: usize, each: usize| {
             u32::try_from(count.saturating_mul(each)).unwrap_or(u32::MAX)
         };
         let (table, bytes) = cx
             .ring()
             .alloc(size(view.lists.table.len(), WORDS), RingUse::Table)?;
-        for (out, &[first, count]) in bytes
-            .as_chunks_mut::<WORDS>()
-            .0
-            .iter_mut()
-            .zip(&view.lists.table)
-        {
-            *out = (u64::from(count) << 32 | u64::from(first)).to_le_bytes();
+        let entries = bytes.as_chunks_mut::<WORDS>().0.iter_mut();
+        let entries = entries.zip(&view.lists.table);
+        let count = view.lists.items.len();
+        if probed {
+            // Those of the probes come after the lights of each cluster.
+            for ((out, &[first, count]), &[own, probes]) in entries.zip(&view.probes.table) {
+                let first = first.saturating_add(own);
+                *out = (u64::from(probes << 8 | count) << 32 | u64::from(first)).to_le_bytes();
+            }
+        } else {
+            for (out, &[first, count]) in entries {
+                *out = (u64::from(count) << 32 | u64::from(first)).to_le_bytes();
+            }
         }
         // A whole number of the shader's words.
-        let len = view.lists.items.len().next_multiple_of(4);
+        let len = count.saturating_add(view.probes.items.len());
+        let len = len.next_multiple_of(4);
         let (numbers, bytes) = cx.ring().alloc(size(len, 2), RingUse::Table)?;
-        for (out, number) in bytes
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .zip(&view.lists.items)
-        {
-            *out = number.to_le_bytes();
+        let mut places = bytes.as_chunks_mut::<2>().0.iter_mut();
+        if probed {
+            let part = |lists: &Lists, &[first, count]: &[u32; 2]| {
+                let first = first as usize;
+                first..first.saturating_add(count as usize).min(lists.items.len())
+            };
+            for (lights, probes) in view.lists.table.iter().zip(&view.probes.table) {
+                let lights = view.lists.items.get(part(&view.lists, lights));
+                let probes = view.probes.items.get(part(&view.probes, probes));
+                let numbers = lights.into_iter().chain(probes).flatten();
+                // The numbers first: at their end no place is taken.
+                for (number, out) in numbers.zip(places.by_ref()) {
+                    *out = number.to_le_bytes();
+                }
+            }
+        } else {
+            for (out, number) in places.zip(&view.lists.items) {
+                *out = number.to_le_bytes();
+            }
         }
         // Of the scene, whose resolution may change from frame to frame.
         let seen = cx.views().get(index.0 as usize);
@@ -629,7 +773,12 @@ impl Lights {
                 slicing.bias,
             ],
             grid: [dims[0], dims[1], dims[2], lights],
-            lists: [table.offset / 8, numbers.offset / 8, visible, cap],
+            lists: [
+                table.offset / 8,
+                numbers.offset / 8,
+                if lit { visible } else { 0 },
+                cap,
+            ],
         }))
     }
 }
@@ -672,8 +821,16 @@ fn put(
         }
     };
     entry.slot = Some(slot);
-    cx.objects()
-        .write(slot, AT, &shine.bytes(centre, entry.shadow));
+    let bytes = shine.bytes(centre, entry.shadow, entry.pattern);
+    cx.objects().write(slot, AT, &bytes);
+    if let Some(axes) = shine.pattern {
+        let mut bytes = [0; 48];
+        let mut w = ByteWriter::new(&mut bytes);
+        for axis in axes {
+            w.f32s(&[axis.x, axis.y, axis.z, 0.0]);
+        }
+        cx.objects().write(slot, 0, &bytes);
+    }
     Ok(Placed {
         frame: shine.frame,
         cell: entry.cell.as_ref().map_or(0, Cell::index),
@@ -696,6 +853,8 @@ struct Key {
     layers: RenderLayers,
     revision: u64,
     poses: u64,
+    /// How often the places of the probes changed, in a view that shows some.
+    probes: Option<u64>,
     /// Whether another feature wants to see the lights.
     shown: bool,
     settings: LightSettings,
@@ -706,6 +865,7 @@ impl Key {
         self.view.sees_like(&other.view)
             && (self.layers, self.revision, self.poses, self.settings)
                 == (other.layers, other.revision, other.poses, other.settings)
+            && self.probes == other.probes
             && (self.shown || !other.shown)
     }
 }
@@ -723,18 +883,25 @@ struct LightView {
     list: Vec<[u32; 2]>,
     cells: Vec<u32>,
     lists: Lists,
+    /// The first [`LAMPS_HERE`] of them as the scene uniform has them, but for the exposure and the numbers of the
+    /// shadow and the pattern, which change without this view.
+    near: Vec<(LightId, [[f32; 4]; 3])>,
+    /// The probes, for the lists of those, and by their places in the table.
+    spheres: Vec<Item>,
+    probes: Lists,
     /// Lights that no longer fit in the list.
     beyond: u32,
 }
 
 impl LightView {
-    fn find(&mut self, cx: &PrepareContext<'_>, placed: &[Placed]) {
+    fn find(&mut self, cx: &PrepareContext<'_>, placed: &[Placed], probes: &[Shown]) {
         let Some(key) = self.key.filter(|_| self.stale) else {
             return;
         };
         self.stale = false;
         self.items.clear();
         self.seen.clear();
+        self.near.clear();
         self.list.clear();
         self.cells.clear();
         self.beyond = 0;
@@ -767,6 +934,22 @@ impl LightView {
                 let at = to_view.mul_vec3(frame.relative(light.position));
                 self.items
                     .push(Item::new(at, light.reach, light.color.max_element(), cone));
+                if self.near.len() < LAMPS_HERE {
+                    let at = frame.relative(light.position);
+                    let axis = light.cone.map_or(Vec3::ZERO, |cone| {
+                        frame.direction(cone.direction) * -light.fade.0
+                    });
+                    let color = light.color;
+                    let near = 1.0 / (light.reach * light.reach);
+                    self.near.push((
+                        light.id,
+                        [
+                            [at.x, at.y, at.z, near],
+                            [color.x, color.y, color.z, 0.0],
+                            [axis.x, axis.y, axis.z, light.fade.1],
+                        ],
+                    ));
+                }
                 if key.shown {
                     self.seen.push(SeenLight {
                         position: at,
@@ -783,9 +966,18 @@ impl LightView {
                 self.list.push([light.slot, row.saturating_sub(1)]);
             }
         }
+        self.spheres.clear();
+        if key.probes.is_some() {
+            // All of them, so that a number is the place in the table; the clusters leave out what is not seen.
+            self.spheres.extend(probes.iter().map(|probe| {
+                let at = (probe.origin - key.view.origin()).as_vec3();
+                Item::new(to_view.mul_vec3(at), probe.reach(), 1.0, None)
+            }));
+        }
         let reach = self
             .items
             .iter()
+            .chain(&self.spheres)
             .fold(0.0f32, |far, item| far.max(item.radius - item.centre.z));
         let settings = &key.settings;
         self.grid.fit(
@@ -796,5 +988,12 @@ impl LightView {
         );
         self.lists
             .assign(&mut self.grid, &self.items, settings.max_lights_per_cluster);
+        if self.spheres.is_empty() {
+            self.probes.table.clear();
+            self.probes.items.clear();
+        } else {
+            self.probes
+                .assign(&mut self.grid, &self.spheres, MAX_PROBES as u32);
+        }
     }
 }

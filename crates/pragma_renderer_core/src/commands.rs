@@ -80,6 +80,28 @@ impl Queues {
         self.queues.get_mut(index)?.items.downcast_mut::<Vec<C>>()
     }
 
+    /// Pushes all of `commands`, or none; `false` as [`push`](Self::push).
+    pub(crate) fn extend<C: Send + Sync + 'static>(
+        &mut self,
+        commands: impl Iterator<Item = C>,
+    ) -> bool {
+        let Some(queue) = self.queue_mut::<C>() else {
+            return false;
+        };
+        let before = queue.len();
+        if queue.try_reserve(commands.size_hint().0).is_err() {
+            return false;
+        }
+        for command in commands {
+            if queue.try_reserve(1).is_err() {
+                queue.truncate(before);
+                return false;
+            }
+            queue.push(command);
+        }
+        true
+    }
+
     /// Pushes `command`; returns `false` when the queue could not grow (out of memory).
     pub(crate) fn push<C: Send + Sync + 'static>(&mut self, command: C) -> bool {
         let Some(queue) = self.queue_mut::<C>() else {
@@ -211,6 +233,27 @@ impl SceneCommands {
         if !self.queues.push(command) {
             self.dropped = self.dropped.saturating_add(1);
         }
+    }
+
+    /// Records many commands of a feature at once, as for plain data in bulk: all of them, or none if there is no
+    /// memory. Returns whether they are recorded; if not, that counts as one that was [dropped](Self::dropped).
+    ///
+    /// ```
+    /// use pragma_renderer_core::{IdSpace, SceneCommands};
+    ///
+    /// let mut commands = SceneCommands::new(&IdSpace::new());
+    /// assert!(commands.extend((0..1000).map(|i| i as f32)));
+    /// assert_eq!(commands.len(), 1000);
+    /// ```
+    pub fn extend<C: Send + Sync + 'static>(
+        &mut self,
+        commands: impl IntoIterator<Item = C>,
+    ) -> bool {
+        let done = self.queues.extend(commands.into_iter());
+        if !done {
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        done
     }
 
     /// The number of recorded commands.

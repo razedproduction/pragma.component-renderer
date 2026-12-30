@@ -11,8 +11,8 @@ use pragma_renderer::core::{
     RenderTarget, SceneCommands, SpatialFrame, SpatialFrameId,
 };
 use pragma_renderer::d3::{
-    Camera, DirectionalLight, Environment, Exposure, Light, MeshInstance, PointLight,
-    Scene3dCommands, Sky, SpotLight,
+    Camera, DirectionalLight, Environment, Light, MeshInstance, PointLight, Scene3dCommands, Sky,
+    SpotLight,
 };
 use pragma_renderer::pragma_math::{DQuat, DVec3, Quat, Rect, Vec2, Vec3};
 
@@ -265,7 +265,7 @@ impl Night {
         Camera {
             position,
             rotation: Quat::from_rotation_y(turn + view as f32 * std::f32::consts::FRAC_PI_2),
-            exposure: Exposure::Ev100(4.0),
+            exposure: setup.exposure(4.0),
             viewport: (self.views > 1)
                 .then(|| Rect::from_min_max(half(view), half(view) + Vec2::splat(0.5))),
             ..setup.camera(target)

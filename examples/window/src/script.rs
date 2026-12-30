@@ -3,12 +3,13 @@
 use std::error::Error;
 use std::time::{Duration, Instant};
 
-use pragma_renderer::core::{AntiAliasing, RenderResolution, SkipReason, Tonemapping};
+use pragma_renderer::core::{
+    AntiAliasing, QualityLevel as Quality, RenderResolution, Screenshot, SkipReason, Tonemapping,
+};
 use pragma_renderer::d2::PixelFit;
-use pragma_renderer::d3::PbrTier;
 
 use crate::reference::Place;
-use crate::view::{Around, DYNAMIC, Kind, Look, Shown, Times, View};
+use crate::view::{Around, DYNAMIC, Finer, Kind, Look, Shown, Times, View};
 
 /// What happens to the window or to what it shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -23,6 +24,8 @@ pub enum Step {
     Restore,
     /// The device is lost.
     LoseDevice,
+    /// A picture of the window, as it is then.
+    Picture,
 }
 
 /// The steps with the number of frames that each is shown for.
@@ -36,6 +39,8 @@ pub struct Script {
     shown: u32,
     all: u32,
     recovered: u32,
+    /// The pictures of the window that came.
+    pictures: usize,
     was_minimized: bool,
     /// The window's size when the step began.
     size: (u32, u32),
@@ -61,20 +66,30 @@ impl Script {
             fit: Some(PixelFit::Letterbox),
             curve: Tonemapping::AgX,
             brighter: 0.0,
-            tier: PbrTier::Medium,
+            quality: Quality::Medium,
             samples: AntiAliasing::Off,
             resolution: RenderResolution::Native,
             shadows: false,
+            soft_sun: false,
             around: Around::Nothing,
+            eye: false,
+            finer: Finer::Nothing,
         };
         let shaded = Look {
             shadows: true,
+            soft_sun: true,
             ..plain
         };
         let low = Look {
             kind: Kind::Place(Place::Street),
-            tier: PbrTier::Low,
+            quality: Quality::Low,
             ..plain
+        };
+        let day = Look {
+            kind: Kind::Place(Place::Noon),
+            around: Around::Air,
+            eye: true,
+            ..shaded
         };
         let look = |place, curve, brighter| {
             Step::Look(Look {
@@ -152,7 +167,7 @@ impl Script {
             Step::Look(Look {
                 kind: Kind::Place(Place::Street),
                 samples: AntiAliasing::Msaa4,
-                tier: PbrTier::Low,
+                quality: Quality::Low,
                 ..shaded
             }),
             Step::Look(Look {
@@ -172,11 +187,121 @@ impl Script {
                 samples: AntiAliasing::Msaa4,
                 ..shaded
             }),
+            // The sky of air with a sun that moves, and an exposure that follows it, also on another device.
+            Step::Look(Look {
+                kind: Kind::Place(Place::Noon),
+                around: Around::Air,
+                eye: true,
+                ..shaded
+            }),
+            // Smoothed over time, with a history that a lost device and another size take away.
+            Step::Look(Look {
+                samples: AntiAliasing::Temporal,
+                ..shaded
+            }),
+            Step::Picture,
+            Step::Resize(width / 2, height / 2),
+            Step::LoseDevice,
+            Step::Look(Look {
+                kind: Kind::Place(Place::Noon),
+                around: Around::Air,
+                eye: true,
+                samples: AntiAliasing::Temporal,
+                resolution: RenderResolution::Scale(0.5),
+                ..shaded
+            }),
+            Step::Picture,
+            Step::Look(Look {
+                kind: Kind::Both,
+                samples: AntiAliasing::Msaa4,
+                ..plain
+            }),
+            Step::Picture,
+            Step::LoseDevice,
+            Step::Look(Look {
+                kind: Kind::Lit,
+                eye: true,
+                ..plain
+            }),
             Step::Look(Look {
                 kind: Kind::Both,
                 around: Around::Image,
                 ..plain
             }),
+            // A night, also on another device.
+            Step::Look(Look {
+                around: Around::Night,
+                ..day
+            }),
+            Step::Picture,
+            Step::LoseDevice,
+            // Two rooms with probes and patterns that another device has to make anew.
+            Step::Look(Look {
+                kind: Kind::Rooms,
+                ..shaded
+            }),
+            Step::Look(Look {
+                kind: Kind::Rooms,
+                finer: Finer::Pattern,
+                ..plain
+            }),
+            Step::Look(Look {
+                kind: Kind::Rooms,
+                finer: Finer::Probes,
+                ..shaded
+            }),
+            Step::Picture,
+            Step::LoseDevice,
+            Step::Look(Look {
+                kind: Kind::Rooms,
+                finer: Finer::High,
+                samples: AntiAliasing::Temporal,
+                ..shaded
+            }),
+            Step::Picture,
+            Step::LoseDevice,
+            // Groups with impostors, and morph targets, which another device has to have again.
+            Step::Look(Look {
+                kind: Kind::Field,
+                ..shaded
+            }),
+            Step::Picture,
+            Step::LoseDevice,
+            Step::Look(Look {
+                kind: Kind::Field,
+                samples: AntiAliasing::Temporal,
+                ..plain
+            }),
+            Step::Look(Look {
+                kind: Kind::Faces,
+                samples: AntiAliasing::Temporal,
+                ..shaded
+            }),
+            Step::Picture,
+            Step::LoseDevice,
+            Step::Look(Look {
+                kind: Kind::Faces,
+                quality: Quality::Low,
+                ..plain
+            }),
+            // The qualities, up and down again, also on another device.
+            Step::Look(day.with_quality(Quality::Low)),
+            Step::Picture,
+            Step::Look(day),
+            Step::Picture,
+            Step::Look(day.with_quality(Quality::High)),
+            Step::Picture,
+            Step::Look(day.with_quality(Quality::Ultra)),
+            Step::Picture,
+            Step::LoseDevice,
+            Step::Look(
+                Look {
+                    kind: Kind::Place(Place::Street),
+                    ..day
+                }
+                .with_quality(Quality::Ultra),
+            ),
+            Step::Look(day.with_quality(Quality::Low)),
             Step::Minimize,
             Step::Restore,
             Step::Look(Look {
@@ -194,6 +319,7 @@ impl Script {
             shown: 0,
             all: 0,
             recovered: 0,
+            pictures: 0,
             was_minimized: false,
             size: (width, height),
             target,
@@ -230,9 +356,11 @@ impl Script {
             Some(Step::Minimize) => time > AWAY && self.was_minimized,
             _ => {
                 // One new device for each that was lost so far.
-                let so_far = self.steps.iter().take(self.now.map_or(0, |now| now + 1));
-                let lost = so_far.filter(|step| **step == Step::LoseDevice).count();
-                let recovered = usize::try_from(self.recovered) == Ok(lost);
+                let count = |of: Step| {
+                    let so_far = self.steps.iter().take(self.now.map_or(0, |now| now + 1));
+                    so_far.filter(|step| **step == of).count()
+                };
+                let recovered = usize::try_from(self.recovered) == Ok(count(Step::LoseDevice));
                 // The picture is as large as the window, which has another size than before. That need not
                 // be the one that was asked for: the display may be too small.
                 let resized = !matches!(step, Some(Step::Resize(..))) || window != self.size;
@@ -241,6 +369,7 @@ impl Script {
                 self.shown >= self.each
                     && fits
                     && recovered
+                    && self.pictures == count(Step::Picture)
                     && view.settled()
                     && view.has_shadows() == view.look().shadows
                     && aims.is_none_or(|target| self.rests(target))
@@ -276,6 +405,17 @@ impl Script {
         self.size = window;
         self.since = Instant::now();
         Ok(self.steps.get(next).copied())
+    }
+
+    /// Takes in a picture of the window: as large as that, and not of one color.
+    pub fn picture(&mut self, picture: &Screenshot) -> Result<(), Box<dyn Error>> {
+        self.pictures += 1;
+        let texels = picture.pixels.as_chunks::<4>().0;
+        let size = (picture.width, picture.height);
+        if size != self.size || texels.iter().all(|texel| Some(texel) == texels.first()) {
+            return Err(format!("a picture of {size:?} with nothing on it").into());
+        }
+        Ok(())
     }
 
     /// Whether the scale has found its place: it moves by no more than the one step up that it tries again
@@ -328,8 +468,8 @@ impl Script {
             return Err("closed before the end".into());
         }
         println!(
-            "window: {} frames, all steps done, {} device lost",
-            self.all, self.recovered,
+            "window: {} frames, all steps done, {} device lost, {} pictures",
+            self.all, self.recovered, self.pictures,
         );
         Ok(())
     }

@@ -1,6 +1,7 @@
 //! Geometry from outside (DECISIONS.md #99): what draws into the passes of the scene, and the meshes of
 //! `Scene3d`, which are drawn the same way.
 
+use pragma_renderer_core::LinearRgba;
 use pragma_renderer_core::pragma_rhi::{BindGroup, RenderPass};
 use pragma_renderer_core::{
     BuildStage, ColorLoad, Criticality, DepthLoad, DrawState, ExtractContext, GraphBindGroup,
@@ -10,7 +11,9 @@ use pragma_renderer_core::{
 
 use crate::data::{Draw, SceneData, SceneLayouts, SceneSlot, SceneView};
 use crate::extras::{Extra, Lighting, NormalsCut};
-use crate::inputs::{InputBindings, ShadowAtlas, ShadowBindings, SurroundingsBindings, ViewInputs};
+use crate::inputs::{
+    InputBindings, Rich, ShadowAtlas, ShadowBindings, SurroundingsBindings, ViewInputs,
+};
 use crate::material::Cut;
 use crate::pipelines::ReadyPasses;
 use crate::quality::Mode;
@@ -52,6 +55,8 @@ pub struct GeometryPass<'a> {
     shadowed: Option<BindGroup>,
     /// In the light of the surroundings: where shadows fall, and where they do not.
     surrounded: Option<[BindGroup; 2]>,
+    /// The same with patterns of lights, and with probes.
+    rich: Rich<[BindGroup; 2]>,
     normals: bool,
     samples: u32,
 }
@@ -313,7 +318,7 @@ impl SceneGeometry for Meshes {
         let mode = scene.mode(of);
         // The built-in shading of another mode for a draw.
         let other = |draw: &Draw<'_>| {
-            let layout = (draw.batch.gpu.compact, draw.batch.skinned());
+            let layout = draw.layout();
             mode?.lit.pick_ref(layout.0, layout.1).as_ref()
         };
         match pass.kind {
@@ -321,7 +326,7 @@ impl SceneGeometry for Meshes {
                 let mut bound = false;
                 for draw in scene.draws(&view) {
                     if pass.normals {
-                        let cut = match draw.batch.key.cut {
+                        let cut = match draw.cut() {
                             Cut::Mask => NormalsCut::Mask,
                             _ if draw.fading => NormalsCut::Fade,
                             _ => NormalsCut::None,
@@ -331,17 +336,19 @@ impl SceneGeometry for Meshes {
                         let own = scene.extras.pick(look, Mode::DEFAULT, layout, extra);
                         if let Some((pipeline, _)) = own {
                             state.pipeline(rp, pipeline);
-                            state.bind_group(rp, 2, draw.batch.group, &[]);
+                            state.bind_group(rp, 2, draw.group(), &[]);
                             draw.draw(rp, state);
                         }
                         continue;
                     }
-                    if draw.batch.key.cut == Cut::Mask {
+                    if draw.cut() == Cut::Mask {
                         let (look, layout) = (draw.look(), draw.layout());
                         let own = scene.extras.pick(look, of, layout, Extra::MaskedDepth);
                         if let Some((pipeline, _)) = own {
                             state.pipeline(rp, pipeline);
-                            state.bind_group(rp, 2, draw.batch.group, &[]);
+                            state.bind_group(rp, 2, draw.group(), &[]);
+                            // That of a picture has another layout.
+                            bound &= !draw.is_impostor();
                             draw.draw(rp, state);
                         }
                         continue;
@@ -349,7 +356,7 @@ impl SceneGeometry for Meshes {
                     if !bound {
                         bound = true;
                         // The layout has materials, which nothing here reads: any will do.
-                        state.bind_group(rp, 2, draw.batch.group, &[]);
+                        state.bind_group(rp, 2, draw.group(), &[]);
                     }
                     let own = scene.passes(&draw, of).and_then(|own| own.sided.as_ref());
                     let own = own.or_else(|| other(&draw)?.sided.as_ref());
@@ -372,19 +379,20 @@ impl SceneGeometry for Meshes {
                 let whole = built_in.whole.pick(pass.object_ids, lights);
                 let fading = built_in.fading.pick(pass.object_ids, lights);
                 for draw in scene.draws(&view) {
-                    let mut group = draw.batch.group;
-                    if let Some([taking, other]) = pass.surrounded {
+                    let mut group = draw.group();
+                    if pass.surrounded.is_some() || pass.rich.is_some() {
                         let ids = pass.object_ids;
-                        let extra = if draw.batch.key.cut == Cut::Mask {
+                        let extra = if draw.cut() == Cut::Mask {
                             let lighting = Lighting::Surroundings;
                             Extra::Masked { lighting, ids }
                         } else {
                             let fade = draw.fading;
                             Extra::Surrounded { fade, ids }
                         };
-                        let own = scene.extras.own(draw.look(), of, draw.layout(), extra);
-                        if let Some((pipeline, maps)) = own {
-                            let own = draw.batch.maps.filter(|_| maps);
+                        let groups = (pass.surrounded, pass.rich);
+                        let own = scene.surrounded(&draw, (&view, of), extra, groups);
+                        if let Some((pipeline, maps, [taking, other])) = own {
+                            let own = draw.maps().filter(|_| maps);
                             let takes = draw.batch.key.shadows.receives;
                             state.pipeline(rp, pipeline);
                             state.bind_group(rp, 1, if takes { taking } else { other }, &offset);
@@ -397,7 +405,7 @@ impl SceneGeometry for Meshes {
                     let receives = shadowed.filter(|_| draw.batch.key.shadows.receives);
                     if let Some(shadowed) = receives {
                         let ids = pass.object_ids;
-                        let extra = if draw.batch.key.cut == Cut::Mask {
+                        let extra = if draw.cut() == Cut::Mask {
                             let lighting = Lighting::Shadows;
                             Extra::Masked { lighting, ids }
                         } else {
@@ -406,7 +414,7 @@ impl SceneGeometry for Meshes {
                         };
                         let own = scene.extras.own(draw.look(), of, draw.layout(), extra);
                         if let Some((pipeline, maps)) = own {
-                            let own = draw.batch.maps.filter(|_| maps);
+                            let own = draw.maps().filter(|_| maps);
                             state.pipeline(rp, pipeline);
                             state.bind_group(rp, 1, shadowed, &offset);
                             state.bind_group(rp, 2, own.unwrap_or(group), &[]);
@@ -415,7 +423,7 @@ impl SceneGeometry for Meshes {
                         }
                     }
                     state.bind_group(rp, 1, lit, &offset);
-                    if draw.batch.key.cut == Cut::Mask {
+                    if draw.cut() == Cut::Mask {
                         let extra = Extra::Masked {
                             lighting: if pass.inputs {
                                 Lighting::Inputs
@@ -426,7 +434,7 @@ impl SceneGeometry for Meshes {
                         };
                         let own = scene.extras.pick(draw.look(), of, draw.layout(), extra);
                         if let Some((pipeline, maps)) = own {
-                            let own = draw.batch.maps.filter(|_| maps);
+                            let own = draw.maps().filter(|_| maps);
                             state.pipeline(rp, pipeline);
                             state.bind_group(rp, 2, own.unwrap_or(group), &[]);
                             draw.draw(rp, state);
@@ -449,7 +457,7 @@ impl SceneGeometry for Meshes {
                     let pipeline = match own {
                         Some((pipeline, maps)) => {
                             if maps {
-                                group = draw.batch.maps.unwrap_or(group);
+                                group = draw.maps().unwrap_or(group);
                             }
                             pipeline
                         }
@@ -473,6 +481,8 @@ pub(crate) struct PassShape {
     pub inputs: Option<GraphBindGroup>,
     pub shadows: Option<GraphBindGroup>,
     pub surroundings: Option<[GraphBindGroup; 2]>,
+    /// The same with patterns of lights, and with probes.
+    pub rich: Rich<[GraphBindGroup; 2]>,
     /// Of the depth prepass.
     pub normals: bool,
     pub samples: u32,
@@ -486,6 +496,7 @@ impl PassShape {
             inputs: None,
             shadows: None,
             surroundings: None,
+            rich: None,
             normals,
             samples,
         }
@@ -506,6 +517,7 @@ pub(crate) fn draw_geometry<'a, G: SceneGeometry>(
         inputs,
         shadows,
         surroundings,
+        rich,
         normals,
         samples,
     } = shape;
@@ -521,8 +533,16 @@ pub(crate) fn draw_geometry<'a, G: SceneGeometry>(
         Some(shadows) => Some(context.bind_group(shadows)?),
         None => None,
     };
-    let surrounded = match surroundings {
-        Some([taking, other]) => Some([context.bind_group(taking)?, context.bind_group(other)?]),
+    let both = |groups: Option<[GraphBindGroup; 2]>| match groups {
+        Some([taking, other]) => Ok(Some([
+            context.bind_group(taking)?,
+            context.bind_group(other)?,
+        ])),
+        None => Ok::<_, RenderError>(None),
+    };
+    let surrounded = both(surroundings)?;
+    let rich = match rich {
+        Some((patterns, probes)) => both(Some(patterns))?.zip(Some(both(probes)?)),
         None => None,
     };
     let first = surrounded.map(|[taking, _]| taking);
@@ -539,6 +559,7 @@ pub(crate) fn draw_geometry<'a, G: SceneGeometry>(
         lit,
         shadowed,
         surrounded,
+        rich,
         normals,
         samples,
     };
@@ -553,8 +574,8 @@ pub struct GeometryFeature<G> {
     geometry: G,
     /// Of this frame, for the lighting inputs and the shadows.
     scene: Option<SceneBindings>,
-    /// The views that show it, and whether they have shadows.
-    views: Vec<(ViewIndex, bool)>,
+    /// The views that show it, whether they have shadows, and where their scene uniform is.
+    views: Vec<(ViewIndex, bool, u32)>,
 }
 
 /// What group 1 of the frame is made of.
@@ -606,6 +627,10 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
         G::MULTISAMPLED
     }
 
+    fn in_captures(&self) -> bool {
+        true
+    }
+
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
         self.scene = None;
         // What imports the modules of the scene needs them.
@@ -636,11 +661,15 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
             receivers: scene.receivers,
             surroundings: scene.surroundings.filter(|_| G::SURROUNDINGS),
         });
-        self.views
-            .extend(scene.views().map(|view| (view.index(), view.shadows())));
+        self.views.extend(
+            scene
+                .views()
+                .map(|view| (view.index(), view.shadows(), view.bind_group().1)),
+        );
         let mut draws = cx.table().take::<Kept<G>>();
         let prepared = self.geometry.prepare(cx, &mut draws.0);
-        self.views.retain(|(view, _)| !G::is_empty(&draws.0, *view));
+        self.views
+            .retain(|(view, ..)| !G::is_empty(&draws.0, *view));
         cx.table().put(draws);
         prepared
     }
@@ -652,7 +681,9 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
         view: &ViewDesc,
     ) -> Result<(), RenderError> {
         let (index, samples) = (view.index(), view.samples());
-        let Some((_, shadows)) = self.views.iter().find(|(view, _)| *view == index).copied() else {
+        let Some((_, shadows, offset)) =
+            self.views.iter().find(|(view, ..)| *view == index).copied()
+        else {
             return Ok(());
         };
         match stage {
@@ -677,15 +708,19 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
                 }
                 graph.set_slot::<SceneDepth>(depth);
             }
-            BuildStage::Opaque => {
-                let (Some(color), Some(depth)) = (
-                    graph.written_slot::<SceneColor>(),
-                    graph.written_slot::<SceneDepth>(),
-                ) else {
+            // For the ids it is drawn again, into colors that nobody sees.
+            BuildStage::Opaque | BuildStage::ObjectIds => {
+                let seen = stage == BuildStage::Opaque;
+                let color = if seen {
+                    graph.written_slot::<SceneColor>()
+                } else {
+                    graph.slot::<SceneColor>().ok()
+                };
+                let (Some(color), Some(depth)) = (color, graph.written_slot::<SceneDepth>()) else {
                     return Ok(());
                 };
                 let ids = graph.written_slot::<SceneObjectIds>();
-                let inputs = if G::LIGHTING_INPUTS {
+                let inputs = if G::LIGHTING_INPUTS && seen {
                     ViewInputs::find(graph)
                 } else {
                     None
@@ -698,19 +733,25 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
                 let mut shadowed = None;
                 let mut surrounded = None;
                 if let Some(scene) = self.scene {
-                    let buffer = scene.slot.buffer;
+                    let buffer = scene.slot.of_view(offset);
                     let receivers = scene.receivers.filter(|_| G::SHADOWS);
                     if let Some(surroundings) = scene.surroundings {
-                        let bound = surroundings.bind(&mut pass, buffer, inputs.as_ref(), atlas);
+                        let bound =
+                            surroundings.bind(&mut pass, buffer, inputs.as_ref(), atlas, None);
                         surrounded = Some(bound);
                     } else if let (Some(atlas), Some(receivers)) = (atlas, receivers) {
                         let bound = receivers.bind(&mut pass, buffer, inputs.as_ref(), atlas);
                         shadowed = Some(bound);
                     } else if let (Some(inputs), Some(bindings)) = (inputs, scene.inputs) {
-                        group = Some(bindings.bind(&mut pass, buffer, &inputs));
+                        group = Some(bindings.bind(&mut pass, scene.slot.buffer, &inputs));
                     }
                 }
-                let color = pass.write_color(color, ColorLoad::Load);
+                let load = if seen {
+                    ColorLoad::Load
+                } else {
+                    ColorLoad::Clear(LinearRgba::TRANSPARENT)
+                };
+                let color = pass.write_color(color, load);
                 let ids = ids.map(|ids| pass.write_color(ids, ColorLoad::Load));
                 let depth = pass.write_depth(depth, DepthLoad::Load);
                 let with_ids = ids.is_some();
@@ -725,6 +766,7 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
                             inputs: group,
                             shadows: shadowed,
                             surroundings: surrounded,
+                            rich: None,
                             normals: false,
                             samples,
                         },

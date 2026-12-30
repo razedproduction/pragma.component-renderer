@@ -20,7 +20,8 @@
 //! Each is a render feature of `pragma_renderer_core`; a program lists those that it needs. A game in
 //! 2D without `Scene3d` has no pipeline, buffer or pass of the 3D scene.
 //!
-//! Planned (roadmap M4c): light in 2D (`docs/architecture.md` §7).
+//! A [`Light2d`] lights the world layers of 2D views, with shadows ([`Shadow2d`]) of sprites, tile maps and
+//! [`Occluder2d`]s if it asks for them. (DECISIONS.md #162 to #168, #206)
 //!
 //! ```
 //! // Built on the renderer core, whose version it shares (lockstep, DECISIONS.md #4).
@@ -46,6 +47,7 @@ mod camera;
 mod drawable;
 mod layer;
 mod light;
+mod occluder;
 mod scene;
 mod shape;
 mod slice;
@@ -59,9 +61,10 @@ pub use camera::{Camera2d, Camera2dId, CameraSize, PixelFit, PixelPerfect};
 pub use drawable::Drawable;
 pub use layer::{Layer, LayerDesc, LayerSpace, SpriteOrder};
 pub use light::{
-    DirectionalLight2d, GlobalLight2d, Light2d, Light2dId, Light2dSettings, PointLight2d,
-    SpotLight2d,
+    DirectionalLight2d, GlobalLight2d, Light2d, Light2dId, Light2dSettings, PointLight2d, Shadow2d,
+    Shadow2dSettings, SpotLight2d,
 };
+pub use occluder::{Occluder2d, Occluder2dId, Polygon2d};
 pub use scene::{Scene2d, Scene2dCommands};
 pub use shape::{LineCap, Shape, ShapeBorder, ShapeForm};
 pub use slice::{Borders, NineSlice, SliceFill};

@@ -15,22 +15,23 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 #[path = "../../pragma_renderer_core/tests/support/gpu.rs"]
 mod gpu;
 
 use pragma_renderer::core::{
     AlphaMode, Criticality, DeviceRequirements, FrameInput, FrameReport, ImageData, ImageFormat,
-    InitContext, LargeTransform, LinearRgba, MaterialDesc, MaterialId, MeshData, PrepareContext,
-    RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RenderTarget, RenderWarning,
-    Renderer, RendererDescriptor, SceneCommands, ShaderPackage, SurfaceDesc, SurfaceId, TextureId,
-    Tonemapping, ViewDesc, ViewIndex,
+    InitContext, LargeTransform, LinearRgba, MaterialDesc, MaterialId, MaterialLayers, MeshData,
+    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RenderTarget,
+    RenderWarning, Renderer, RendererDescriptor, SceneCommands, ShaderPackage, SurfaceDesc,
+    SurfaceId, TextureId, Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d3::{
     AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Background, Camera,
-    DirectionalLight, Environment, Exposure, Light, MaterialShading, MaterialType, MeshInstance,
-    PbrSettings, PbrTier, Projection, Scene3d, Scene3dCommands, Sky, Surroundings,
-    SurroundingsImage, SurroundingsSettings,
+    DepthPrepass, DirectionalLight, Environment, Exposure, Light, MaterialShading, MaterialType,
+    MeshInstance, PbrSettings, PbrTier, Projection, QualityStates, Scene3d, Scene3dCommands, Sky,
+    Surroundings, SurroundingsImage, SurroundingsSettings,
 };
 use pragma_renderer::pragma_math::{DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -74,7 +75,7 @@ impl RenderFeature for Fails {
 
     fn build(&self, _: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
         if self.0.load(Ordering::Relaxed) {
-            return Err(RenderError::out_of_memory(1));
+            return Err(RenderError::invalid("frame", "the test fails it"));
         }
         Ok(())
     }
@@ -654,6 +655,54 @@ fn light_from_the_ground() {
     }
 }
 
+/// Views whose pixels cost much draw their depth first: those with shadows or surroundings, and no others.
+#[test]
+fn shadows_and_surroundings_turn_the_depth_prepass_on() {
+    for adapter in adapters() {
+        for (shadows, surroundings, first) in [
+            (false, Surroundings::None, false),
+            (true, Surroundings::None, true),
+            (false, Surroundings::Sky, true),
+        ] {
+            let mut stage = Stage::new(&adapter, 1);
+            stage.environment(Environment {
+                surroundings,
+                ..Environment::default()
+            });
+            let _ = stage.ball(MaterialDesc::default(), DVec3::new(0.0, 0.0, 3.0));
+            stage.apply(|c| {
+                c.spawn_light(Light::Directional(DirectionalLight {
+                    shadows,
+                    ..DirectionalLight::default()
+                }))
+            });
+            // The maps of the surroundings and of the shadows take passes of their own while they are made: until
+            // a frame has as many passes as the same one before.
+            let [auto, off, on] = loop {
+                let [off, auto, on, again] = [
+                    DepthPrepass::Off,
+                    DepthPrepass::Auto,
+                    DepthPrepass::On,
+                    DepthPrepass::Off,
+                ]
+                .map(|prepass| {
+                    stage.set(|settings| settings.set(prepass));
+                    stage.frame().counters.passes
+                });
+                if off == again {
+                    break [auto, off, on];
+                }
+            };
+            assert_eq!(on, off + 1);
+            assert_eq!(
+                auto,
+                if first { on } else { off },
+                "{shadows} {surroundings:?}"
+            );
+        }
+    }
+}
+
 /// Along the foot of a wall the part of the sky is missing that the wall covers. Between the places that are
 /// looked at the top of the wall is missed, so a little less is missing, the less the more there are.
 #[test]
@@ -749,6 +798,8 @@ fn made_when_needed() {
         let mut pictures = Vec::new();
         for (workers, trouble) in [(1, 0), (3, 0), (1, 1), (1, 2)] {
             let mut stage = Stage::new(&adapter, workers);
+            // Surroundings would turn it on.
+            stage.set(|settings| settings.set(DepthPrepass::Off));
             let _ = stage.ball(metal, FROM);
             let without = stage.frame().counters.passes;
             let sky = Environment {
@@ -781,6 +832,7 @@ fn made_when_needed() {
             assert_eq!(stage.frame().counters.passes, without + 1);
             // Turned off it is as if nobody had asked.
             stage.set(|settings| {
+                settings.set(DepthPrepass::Off);
                 settings.set(SurroundingsSettings {
                     enabled: false,
                     ..SurroundingsSettings::default()
@@ -812,10 +864,13 @@ fn without_memory() {
     };
     let adapter = Instance::new(&desc).adapters().remove(0);
     let mut stage = Stage::new(&adapter, 1);
+    // Surroundings would turn it on.
+    stage.set(|settings| settings.set(DepthPrepass::Off));
     let _ = stage.ball(MaterialDesc::default(), FROM);
     let plain = stage.frame().counters.passes;
     let sized = |size| {
         move |settings: &mut RenderSettings| {
+            settings.set(DepthPrepass::Off);
             settings.set(SurroundingsSettings {
                 size,
                 ..SurroundingsSettings::default()
@@ -942,9 +997,10 @@ fn with_few_bindings() {
     let mut shaders = least;
     shaders.max_sampled_textures_per_shader_stage = 14;
     shaders.max_samplers_per_shader_stage = 4;
-    shaders.max_bindings_per_bind_group = 13;
+    shaders.max_bindings_per_bind_group = 14;
+    shaders.max_uniform_buffer_binding_size = 16_384;
     let mut buffers = shaders;
-    buffers.max_uniform_buffers_per_shader_stage = 4;
+    buffers.max_uniform_buffers_per_shader_stage = 5;
     let mut enough = buffers;
     enough.max_storage_textures_per_shader_stage = 1;
     enough.max_texture_array_layers = 6;
@@ -967,6 +1023,335 @@ fn with_few_bindings() {
                     matches!(warning, RenderWarning::ContentSkipped { kind, .. } if *kind == "surroundings")
                 });
                 assert_eq!(said, !works, "{:?}", report.warnings);
+            }
+        }
+    }
+}
+
+fn tier(tier: PbrTier) -> impl FnOnce(&mut RenderSettings) {
+    move |settings| {
+        settings.set(PbrSettings {
+            tier,
+            ..PbrSettings::default()
+        });
+    }
+}
+
+impl Stage {
+    fn drawn(&self) -> PbrTier {
+        let states = self.renderer.frame_data::<QualityStates>().unwrap();
+        states.cameras().next().unwrap().1.mode.tier
+    }
+
+    /// Draws until the view has the tier `of`, and some frames more. How many frames a pipeline takes depends on the
+    /// device: a fast one draws many before its driver has made it.
+    fn finish(&mut self, of: PbrTier) {
+        let start = Instant::now();
+        let _ = self.frame();
+        while self.drawn() != of {
+            assert!(start.elapsed() < Duration::from_secs(30), "never in {of:?}");
+            let _ = self.frame();
+        }
+        for _ in 0..8 {
+            let _ = self.frame();
+        }
+        assert_eq!(self.drawn(), of);
+    }
+
+    /// Frames until everything of the tier `High` is there.
+    fn finish_high(&mut self) -> u32 {
+        for frames in 1..12 {
+            let _ = self.frame();
+            if self.drawn() == PbrTier::High {
+                return frames;
+            }
+        }
+        panic!("never in high");
+    }
+}
+
+fn metal(base_color: LinearRgba, roughness: f32) -> MaterialDesc {
+    MaterialDesc {
+        base_color,
+        metallic: 1.0,
+        roughness,
+        ..MaterialDesc::default()
+    }
+}
+
+/// White metal sends back all the light there is, however rough; colored metal gets more color from light that
+/// goes from bump to bump, never more light than white.
+#[test]
+fn high_loses_no_light() {
+    for adapter in adapters() {
+        for roughness in [0.1, 0.4, 0.7, 1.0] {
+            let mut stage = Stage::new(&adapter, 1);
+            stage.environment(even(100.0));
+            stage.set(tier(PbrTier::High));
+            let ball = stage.ball(metal(LinearRgba::WHITE, roughness), FROM);
+            let _ = stage.finish_high();
+            for (normal, _, light) in seen(&stage.image(), FROM) {
+                assert!(
+                    near(light, DVec3::splat(100.0), 0.01),
+                    "{roughness} {normal:?}: {light:?}"
+                );
+            }
+            let gold = LinearRgba::rgb(0.9, 0.5, 0.2);
+            stage.apply(|c| c.replace_material(ball, metal(gold, roughness)));
+            let image = stage.image();
+            for (normal, view, light) in seen(&image, FROM).iter().step_by(53) {
+                let cosine = normal.dot(*view);
+                let [none, all] = [0.0, 1.0].map(|f0| mirrored(cosine, f64::from(roughness), f0));
+                let f0 = vector(gold);
+                let once = f0 * (all - none) + DVec3::splat(none);
+                let more = DVec3::ONE + f0 * (1.0 / all - 1.0);
+                let expected = once * more * 100.0;
+                assert!(
+                    near(*light, expected, 0.03),
+                    "{roughness} {normal:?}: {light:?} for {expected:?}"
+                );
+            }
+        }
+    }
+}
+
+const COAT: MaterialLayers = MaterialLayers {
+    clearcoat: 1.0,
+    clearcoat_roughness: 0.1,
+    anisotropy: 0.0,
+    anisotropy_rotation: 0.0,
+    sheen_color: LinearRgba::BLACK,
+    sheen_roughness: 0.5,
+};
+const GROOVES: MaterialLayers = MaterialLayers {
+    clearcoat: 0.0,
+    anisotropy: 0.8,
+    ..COAT
+};
+const SHEEN: MaterialLayers = MaterialLayers {
+    clearcoat: 0.0,
+    sheen_color: LinearRgba::WHITE,
+    ..COAT
+};
+
+/// Layers send back a part of the light and leave the rest to what is below: together never more than there is.
+/// Lamps and the surroundings alike.
+#[test]
+fn layers_make_no_light() {
+    for adapter in adapters() {
+        for (name, layers) in [("coat", COAT), ("grooves", GROOVES), ("sheen", SHEEN)] {
+            for base in [LinearRgba::WHITE, LinearRgba::BLACK] {
+                let mut stage = Stage::new(&adapter, 1);
+                stage.environment(even(100.0));
+                stage.set(tier(PbrTier::High));
+                let desc = |layers| MaterialDesc {
+                    layers,
+                    ..metal(base, 0.6)
+                };
+                let ball = stage.ball(desc(layers), FROM);
+                let _ = stage.finish_high();
+                let with = stage.image();
+                stage.apply(|c| c.replace_material(ball, desc(MaterialLayers::default())));
+                let _ = stage.finish_high();
+                let without = stage.image();
+                let (with, without) = (seen(&with, FROM), seen(&without, FROM));
+                let mut most = 0.0f64;
+                for ((normal, view, a), (_, _, b)) in with.iter().zip(&without) {
+                    assert!(
+                        a.max_element() <= 101.0,
+                        "{name} {normal:?}: {a:?}, {b:?} without"
+                    );
+                    most = most.max((*a - *b).x);
+                    if name == "coat" && base == LinearRgba::BLACK {
+                        // Black metal still mirrors at its rim.
+                        let coat = mirrored(normal.dot(*view), 0.1, 0.04);
+                        let expected = DVec3::splat(coat * 100.0) + *b * (1.0 - coat);
+                        assert!(near(*a, expected, 0.05), "{normal:?}: {a:?}, {expected:?}");
+                    }
+                }
+                if stage.draws && base == LinearRgba::BLACK && name != "grooves" {
+                    assert!(most > 3.0, "{name}: {most}");
+                }
+            }
+        }
+    }
+}
+
+/// The tiers below know nothing of layers, and `High` without surroundings is `Medium`.
+#[test]
+fn layers_need_the_high_tier() {
+    for adapter in adapters() {
+        let mut pictures = Vec::new();
+        for of in [PbrTier::Low, PbrTier::Medium, PbrTier::High] {
+            let mut stage = Stage::new(&adapter, 1);
+            stage.set(tier(of));
+            stage.environment(Environment {
+                surroundings: Surroundings::None,
+                ..even(100.0)
+            });
+            let plain = metal(gray(0.5), 0.4);
+            let ball = stage.ball(plain, FROM);
+            stage.finish(of.min(PbrTier::Medium));
+            let without = stage.image();
+            let layers = SHEEN;
+            stage.apply(|c| c.replace_material(ball, MaterialDesc { layers, ..plain }));
+            stage.finish(of.min(PbrTier::Medium));
+            let with = stage.image();
+            // The shader with maps makes a surface rougher where its normals turn fast, at the rim.
+            let (a, b) = (seen(&with, FROM), seen(&without, FROM));
+            for ((normal, view, a), (_, _, b)) in a.iter().zip(&b) {
+                let rim = normal.dot(*view) < 0.6;
+                assert!(rim || near(*a, *b, 0.01), "{of:?}: {a:?}, {b:?}");
+            }
+            pictures.push(without);
+        }
+        assert!(pictures[1] == pictures[2]);
+    }
+}
+
+/// `High` is drawn as `Medium` until its pipelines are there, one in a frame, and is the same for every number of
+/// workers and after a lost device. Layers go in and out of a material while it is drawn.
+#[test]
+fn high_comes_without_a_stop() {
+    for adapter in adapters() {
+        let mut pictures = Vec::new();
+        for (workers, lost) in [(1, false), (4, false), (1, true)] {
+            let mut stage = Stage::new(&adapter, workers);
+            stage.environment(colorful_surroundings());
+            let plain = metal(gray(0.7), 0.5);
+            let ball = stage.ball(plain, FROM);
+            let cut = MaterialDesc {
+                alpha: AlphaMode::Mask { cutoff: 0.5 },
+                ..plain
+            };
+            stage.apply(|c| {
+                let mesh = c.add_mesh(MeshData::sphere(0.3, 24, 16).unwrap());
+                let of = c.add_material(cut);
+                let place = LargeTransform::from_translation(DVec3::new(0.0, 0.9, 1.0));
+                let _ = c.spawn_mesh(MeshInstance::new(mesh, of, place));
+            });
+            let medium = stage.image();
+            stage.set(tier(PbrTier::High));
+            // The ball and the one with holes: a frame for each.
+            assert_eq!(stage.finish_high(), 2);
+            assert!(!stage.draws || stage.image() != medium);
+            let layers = MaterialLayers {
+                anisotropy_rotation: 0.7,
+                anisotropy: 0.7,
+                ..COAT
+            };
+            stage.apply(|c| c.replace_material(ball, MaterialDesc { layers, ..plain }));
+            let _ = stage.finish_high();
+            if lost {
+                stage.renderer.simulate_device_loss();
+                let lost = stage.renderer.render(&stage.pool, &stage.input);
+                assert!(lost.unwrap_err().is_device_lost());
+                stage.renderer.recover(&adapter).unwrap();
+                let _ = stage.finish_high();
+            }
+            let layered = stage.image();
+            pictures.push(layered.clone());
+            // Other numbers of the same layers need no pipeline.
+            let coat = MaterialLayers {
+                anisotropy: f32::NAN,
+                ..layers
+            };
+            stage.apply(|c| {
+                c.replace_material(
+                    ball,
+                    MaterialDesc {
+                        layers: coat,
+                        ..plain
+                    },
+                )
+            });
+            let _ = stage.frame();
+            assert_eq!(stage.drawn(), PbrTier::High);
+            assert!(!stage.draws || stage.image() != layered);
+            stage.set(tier(PbrTier::Medium));
+            stage.apply(|c| c.replace_material(ball, plain));
+            assert!(stage.image() == medium);
+        }
+        assert!(pictures.windows(2).all(|pair| pair[0] == pair[1]));
+    }
+}
+
+fn colorful_surroundings() -> Environment {
+    Environment {
+        sky: colorful(),
+        surroundings: Surroundings::Sky,
+        ..Environment::default()
+    }
+}
+
+/// Nothing hides the sky from a flat floor, however far one sees and whatever the projection: its depths are as
+/// exact in the passes of the occlusion as these need them.
+#[test]
+fn a_flat_floor_hides_nothing_from_itself() {
+    let perspective = |near| Projection::Perspective { fov_y: 0.8, near };
+    let parallel = Projection::Orthographic {
+        height: 40.0,
+        near: 0.1,
+        far: 10_000.0,
+    };
+    for adapter in adapters() {
+        for (projection, height, down) in [
+            (perspective(0.1), 2.0, 0.3),
+            (perspective(0.01), 40.0, 0.2),
+            (perspective(0.1), 1000.0, 0.2),
+            (parallel, 100.0, 0.5),
+        ] {
+            let images =
+                [AmbientOcclusionQuality::Off, AmbientOcclusionQuality::High].map(|quality| {
+                    let mut stage = Stage::new(&adapter, 1);
+                    stage.set(|settings| {
+                        settings.set(AmbientOcclusionSettings {
+                            quality,
+                            // Some pixels wide everywhere.
+                            radius: (height as f32 * 0.25).min(100.0),
+                            ..AmbientOcclusionSettings::default()
+                        });
+                    });
+                    stage.environment(even(100.0));
+                    let camera = Camera {
+                        projection,
+                        ..stage.camera(DVec3::Y * height, Quat::from_rotation_x(-down))
+                    };
+                    stage.apply(|c| {
+                        let mesh = c.add_mesh(MeshData::cube(1.0).unwrap());
+                        let material = c.add_material(MaterialDesc {
+                            roughness: 1.0,
+                            ..MaterialDesc::default()
+                        });
+                        let size = Vec3::new(1e6, 1.0, 1e6);
+                        let place = LargeTransform::new(DVec3::Y * -0.5, Quat::IDENTITY, size);
+                        let _ = c.spawn_mesh(MeshInstance::new(mesh, material, place));
+                        let _ = c.spawn_camera(camera);
+                    });
+                    stage.image()
+                });
+            let [without, with] = &images;
+            let (mut least, mut seen) = (1.0f64, 0);
+            for y in 0..if with.is_empty() { 0 } else { SIZE } {
+                // Not the horizon, where a pixel is wider than what is looked at.
+                let below = f64::from(y) / f64::from(SIZE) - 0.5;
+                if matches!(projection, Projection::Perspective { .. })
+                    && below * 0.8 < 0.05 - f64::from(down)
+                {
+                    continue;
+                }
+                for x in 0..SIZE {
+                    let at = (y * SIZE + x) as usize;
+                    least = least.min(with[at].y / without[at].y);
+                    seen += 1;
+                }
+            }
+            if !with.is_empty() {
+                println!("{projection:?}: {least} of {seen}");
+                assert!(
+                    seen > SIZE * SIZE / 2 && least > 0.94,
+                    "{projection:?}: {least}"
+                );
             }
         }
     }

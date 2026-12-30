@@ -533,9 +533,11 @@ fn material_pipeline_count_and_recovery() {
     });
     assert_eq!(world.frame().counters.instances, 1);
     // Four layouts times two target sets, with and without lights, whole and between two levels of
-    // detail, and four diagnostic fragment entries.
-    assert_eq!(world.renderer.pipeline_variants("pragma::lit"), 48);
-    assert_eq!(world.renderer.pipeline_variants("pragma::depth"), 8);
+    // detail, and four diagnostic fragment entries. Then for each layout what waits at the start for things with holes or
+    // that one sees through, for shadows and for surroundings: 19. Nothing is compiled that is not drawn.
+    assert_eq!(world.renderer.pipeline_variants("pragma::lit"), 124);
+    // Four layouts times whole and fading, the same for shadow maps, and the one with holes.
+    assert_eq!(world.renderer.pipeline_variants("pragma::depth"), 20);
     let adapter = Instance::new(&InstanceDescriptor::null())
         .adapters()
         .remove(0);
@@ -544,5 +546,5 @@ fn material_pipeline_count_and_recovery() {
     let report = world.frame();
     assert!(report.warnings.is_empty());
     assert_eq!(report.counters.instances, 1);
-    assert_eq!(world.renderer.pipeline_variants("pragma::lit"), 48);
+    assert_eq!(world.renderer.pipeline_variants("pragma::lit"), 124);
 }

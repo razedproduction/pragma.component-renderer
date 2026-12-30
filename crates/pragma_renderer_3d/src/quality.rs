@@ -2,19 +2,26 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use pragma_renderer_core::pragma_rhi::RenderPipeline;
 use pragma_renderer_core::pragma_rhi::pragma_core::tasks::Executor;
-use pragma_renderer_core::{AntiAliasing, PrepareContext, RenderError, RuntimePipeline};
+use pragma_renderer_core::pragma_rhi::{Limits, RenderPipeline};
+use pragma_renderer_core::{
+    AntiAliasing, PrepareContext, QualityLevel, RenderError, RenderSettings, RuntimePipeline,
+};
 
+use crate::impostors::ImpostorSettings;
 use crate::material_type::{MaterialProgram, MaterialType};
 use crate::material_types::{MaterialTypes, Needs, Passes, Used, Version, Work, basic_only};
+use crate::patterns::PatternSettings;
 use crate::pipelines::{DEPTH_BIT, Pipelines, TypePipelines, pass_bit};
+use crate::probes::ProbeSettings;
 use crate::scene::CameraId;
+use crate::shadows::ShadowSettings;
+use crate::surroundings::SurroundingsSettings;
 
 /// How well surfaces are shaded, and what that costs (DECISIONS.md #128): for a camera with
 /// [`Camera::tier`](crate::Camera::tier), or for all of them with [`PbrSettings`].
 ///
-/// Materials, maps, lights, fog and object ids are the same in every tier. More tiers will come.
+/// Maps, lights, fog and object ids are the same in every tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[non_exhaustive]
 pub enum PbrTier {
@@ -22,9 +29,126 @@ pub enum PbrTier {
     /// flat mirror lights less, and only the strongest lights where many reach the same place
     /// ([`PbrSettings::low_lights_per_cluster`]). Ambient light is that of `Medium`.
     Low,
-    /// The full shading of this version.
+    /// All of the usual materials.
     #[default]
     Medium,
+    /// `Medium`, and in the light of [`Surroundings`](crate::Surroundings) or in a scene with a
+    /// [`ReflectionProbe`](crate::ReflectionProbe) what costs more (DECISIONS.md #198):
+    /// rough metal keeps the light that its bumps send to each other, the mirror image in a surface knows which
+    /// part of its surroundings [`AmbientOcclusionSettings`](crate::AmbientOcclusionSettings) and the bumps of
+    /// its normal map hide, and materials show their [layers](pragma_renderer_core::MaterialLayers).
+    ///
+    /// A view without both is drawn as with `Medium`. So is each object until its pipeline is there:
+    /// that is made when the object is seen first, one in a frame, so that no frame waits.
+    /// [`PbrSettings::prepare`] prepares only the pipelines of `Medium` for it.
+    High,
+}
+
+/// `High` is only for [`Ultra`](QualityLevel::Ultra), and `Low` for [`Low`](QualityLevel::Low).
+impl From<QualityLevel> for PbrTier {
+    fn from(level: QualityLevel) -> Self {
+        match level {
+            QualityLevel::Low => Self::Low,
+            QualityLevel::Medium | QualityLevel::High => Self::Medium,
+            QualityLevel::Ultra => Self::High,
+        }
+    }
+}
+
+/// What a level is for the scene (DECISIONS.md #207). What costs memory or fragments differs; triangles hardly
+/// cost anything on the weakest GPU that this was measured on, so levels of detail are the same in all.
+pub(crate) fn set_level(level: QualityLevel, limits: &Limits, settings: &mut RenderSettings) {
+    use QualityLevel::{High, Low, Medium, Ultra};
+    settings.set(PbrSettings {
+        tier: level.into(),
+        ..PbrSettings::default()
+    });
+    // The best of those from `level` down for whose map the device has textures.
+    let mut of = level;
+    let mut shadows = shadows_of(of);
+    while shadows.atlas_size > limits.max_texture_dimension_2d {
+        match of.lower() {
+            Some(lower) => of = lower,
+            None => break,
+        }
+        shadows = shadows_of(of);
+    }
+    settings.set(shadows);
+    let (size, samples) = match level {
+        // The tier takes two colors of them.
+        Low => (32, 32),
+        Medium => (128, 64),
+        High => (256, 64),
+        Ultra => (512, 128),
+    };
+    settings.set(SurroundingsSettings {
+        size,
+        samples,
+        ..SurroundingsSettings::default()
+    });
+    // How many there are at once is of the scene, and the same in all.
+    let (size, samples) = match level {
+        Low => (64, 32),
+        Medium | High => (128, 64),
+        Ultra => (256, 64),
+    };
+    settings.set(ProbeSettings {
+        size,
+        samples,
+        ..ProbeSettings::default()
+    });
+    settings.set(PatternSettings {
+        size: match level {
+            Low => 128,
+            Medium | High => 256,
+            Ultra => 512,
+        },
+        ..PatternSettings::default()
+    });
+    settings.set(ImpostorSettings {
+        memory: match level {
+            Low => 16 << 20,
+            Medium | High => 64 << 20,
+            Ultra => 128 << 20,
+        },
+        ..ImpostorSettings::default()
+    });
+}
+
+fn shadows_of(level: QualityLevel) -> ShadowSettings {
+    let medium = ShadowSettings::default();
+    match level {
+        // 16 MB for each map.
+        QualityLevel::Low => ShadowSettings {
+            atlas_size: 2048,
+            cascades: 2,
+            cascade_size: 1024,
+            sun_distance: 50.0,
+            lamp_size: 512,
+            max_views_per_frame: 8,
+            ..medium
+        },
+        // 64 MB.
+        QualityLevel::Medium => medium,
+        // As much: three cascades of 2048 leave a fourth of the map to the lamps.
+        QualityLevel::High => ShadowSettings {
+            cascades: 3,
+            cascade_size: 2048,
+            wide_lamps: true,
+            ..medium
+        },
+        // 256 MB.
+        QualityLevel::Ultra => ShadowSettings {
+            atlas_size: 8192,
+            cascades: 4,
+            cascade_size: 2048,
+            sun_distance: 200.0,
+            lamp_size: 2048,
+            max_views_per_frame: 32,
+            wide_lamps: true,
+            ..medium
+        },
+    }
 }
 
 /// A tier with a number of samples: what the pipelines of a view depend on.
@@ -336,6 +460,8 @@ pub(crate) struct Modes {
     /// And with lighting inputs.
     inputs: [bool; MODES],
     errors: [Option<RenderError>; MODES],
+    /// Those that have everything, or as much as they will.
+    settled: [bool; MODES],
     /// Of the shader library.
     library: u64,
 }
@@ -363,24 +489,29 @@ impl Modes {
     }
 
     /// What the passes of each mode are, from those that were `seen`. A mode that is not in `active` has
-    /// none but what it was drawn with; in one that is, object ids may come and go with a click.
+    /// none but what it was drawn with; in one that is, object ids may come and go with a click. Those in `ahead`
+    /// are wanted by settings that wait for them, and `true` beside them if they come with lighting inputs.
     pub(crate) fn passes(
         seen: [u8; MODES],
         active: [bool; MODES],
         prepared: [bool; MODES],
+        (ahead, inputs_ahead): ([bool; MODES], bool),
         with_inputs: bool,
         lamps: bool,
     ) -> [Passes; MODES] {
         let color = |inputs| pass_bit(inputs, false) | pass_bit(inputs, true);
         let mut passes = [Passes::default(); MODES];
         let all = passes.iter_mut().zip(seen).zip(active.iter().zip(prepared));
-        for (at, ((passes, seen), (active, prepared))) in all.enumerate() {
+        for ((at, ((passes, seen), (active, prepared))), ahead) in all.enumerate().zip(ahead) {
             passes.lamps = lamps || prepared;
-            passes.bits = if at == 0 {
+            let inputs = prepared || seen & color(true) != 0 || ahead && inputs_ahead;
+            passes.bits = if at == 0 && !ahead {
                 seen
-            } else if !active && !prepared {
+            } else if !active && !prepared && !ahead {
                 0
-            } else if with_inputs && (prepared || seen & color(true) != 0) {
+            } else if at == 0 && !(with_inputs && inputs) {
+                seen | color(false) | DEPTH_BIT
+            } else if with_inputs && inputs {
                 color(false) | color(true) | DEPTH_BIT
             } else {
                 color(false) | DEPTH_BIT
@@ -401,6 +532,7 @@ impl Modes {
         let busy = passes.iter().skip(1).any(|passes| passes.bits != 0);
         if !busy {
             (self.ready, self.inputs) = Default::default();
+            self.settled = [true; MODES];
             return Ok(());
         }
         let library = cx.shader_revision();
@@ -422,6 +554,7 @@ impl Modes {
             for (error, passes) in self.errors.iter_mut().zip(passes).skip(1) {
                 *error = (passes.bits != 0).then(|| missing.clone());
             }
+            self.settled = [true; MODES];
             return Ok(());
         };
         let [all, mapped] = self.used;
@@ -491,6 +624,9 @@ impl Modes {
                 *ready = least && (*ready || all);
                 *inputs = has(&lit_needs);
             }
+            if let Some(settled) = self.settled.get_mut(at) {
+                *settled = least && all || self.errors.get(at).is_some_and(Option::is_some);
+            }
         }
         Ok(())
     }
@@ -502,6 +638,11 @@ impl Modes {
         };
         let mut nearest = wanted.nearest().into_iter();
         nearest.find(fits).unwrap_or_default()
+    }
+
+    /// Whether nothing for `mode` is on its way any more, as far as the last [`advance`](Self::advance) knew of it.
+    pub(crate) fn settled(&self, mode: Mode) -> bool {
+        mode == Mode::DEFAULT || self.settled.get(mode.index()).copied().unwrap_or(true)
     }
 
     /// Whether a view in `mode` can have lighting inputs.
@@ -656,13 +797,25 @@ mod tests {
 
     #[test]
     fn a_mode_that_is_drawn_has_object_ids_and_depth_ready() {
+        let none = ([false; 4], false);
         let bits = |seen, prepared| {
             let active = [false, false, false, true];
-            Modes::passes(seen, active, prepared, true, false).map(|p| p.bits)
+            Modes::passes(seen, active, prepared, none, true, false).map(|p| p.bits)
         };
         assert_eq!(bits([5, 0, 0, 0], [false; 4]), [5, 0, 0, 1 | 2 | 16]);
         assert_eq!(bits([0, 0, 0, 4], [false; 4]), [0, 0, 0, 31]);
         let prepared = [false, true, false, false];
         assert_eq!(bits([0; 4], prepared), [0, 31, 0, 1 | 2 | 16]);
+        // What settings will want that wait for it: also of the mode that is there, for types with none of it.
+        let ahead = |of, inputs| {
+            let ahead = [0, 1, 2, 3].map(|at| at == of);
+            let none = [false; 4];
+            Modes::passes([4; 4], none, none, (ahead, inputs), true, false).map(|p| p.bits)
+        };
+        assert_eq!(ahead(0, true), [31, 0, 0, 0]);
+        assert_eq!(ahead(2, false), [4, 0, 31, 0]);
+        let ahead = ([true, true, false, false], true);
+        let bits = Modes::passes([0; 4], [false; 4], [false; 4], ahead, false, false);
+        assert_eq!(bits.map(|p| p.bits), [19, 19, 0, 0]);
     }
 }

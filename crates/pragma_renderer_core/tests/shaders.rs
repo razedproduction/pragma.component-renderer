@@ -238,6 +238,9 @@ mod reload {
     struct Halves {
         surface: Option<SurfaceId>,
         startup: Vec<RenderPipeline>,
+        /// A compute pipeline that depends on the same module, as each frame had it.
+        step: Option<pragma_renderer_core::PipelineKey>,
+        steps: std::sync::Arc<std::sync::Mutex<Vec<ComputePipeline>>>,
         current: Vec<RenderPipeline>,
     }
 
@@ -281,6 +284,25 @@ mod reload {
                 self.startup
                     .push(cache.startup_with(device, "test::surface", defs, &desc)?);
             }
+            let (device, cache) = cx.pipeline_parts();
+            let group = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: None,
+                entries: &[BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                }],
+            })?;
+            let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[group],
+            })?;
+            let step = cache.register_compute("test::steps", &[], layout, Some("fill"))?;
+            self.step = Some(step);
             Ok(())
         }
         fn extract(
@@ -298,6 +320,10 @@ mod reload {
                 .iter()
                 .map(|&p| cx.current_pipeline(p))
                 .collect();
+            if let Some(key) = self.step {
+                let [step] = cx.require_compute_pipelines([key])?;
+                self.steps.lock().unwrap().push(step);
+            }
             if let Some(surface) = self.surface {
                 cx.add_view(ViewDesc::new(
                     RenderTarget::Surface(surface),
@@ -332,11 +358,14 @@ mod reload {
         pool: ThreadPool,
         executor: Executor,
         input: FrameInput,
+        steps: std::sync::Arc<std::sync::Mutex<Vec<ComputePipeline>>>,
     }
 
     impl World {
         fn new(adapter: &Adapter) -> Self {
-            let features: Vec<Box<dyn RenderFeature>> = vec![Box::<Halves>::default()];
+            let halves = Halves::default();
+            let steps = halves.steps.clone();
+            let features: Vec<Box<dyn RenderFeature>> = vec![Box::new(halves)];
             let desc = RendererDescriptor::default();
             let mut renderer = Renderer::new(adapter, &desc, features).unwrap();
             let surface = renderer
@@ -357,6 +386,7 @@ mod reload {
                 pool,
                 executor,
                 input: FrameInput::fixed(0, 1.0 / 60.0),
+                steps,
             }
         }
 
@@ -514,6 +544,7 @@ mod reload {
                 other => panic!("{other:?}"),
             }
             assert_eq!(world.pixels(), old);
+            let live = world.renderer.device().live(ResourceKind::ComputePipeline);
 
             // A fixed one: both variants change, in the same frame.
             world.renderer.start_recording();
@@ -522,6 +553,14 @@ mod reload {
             world.frame();
             let recording = world.renderer.finish_recording().unwrap();
             let new = world.pixels();
+            {
+                // The compute pipeline is another one from that frame on, and the old one is gone.
+                let mut steps = world.steps.lock().unwrap().clone();
+                steps.dedup();
+                assert_eq!(steps.len(), 2, "{steps:?}");
+                let device = world.renderer.device();
+                assert_eq!(device.live(ResourceKind::ComputePipeline), live);
+            }
             if gpu {
                 assert!(new[0] != old[0] && new[1] != old[1], "{old:?} {new:?}");
                 assert_eq!(new[0], new[1]);

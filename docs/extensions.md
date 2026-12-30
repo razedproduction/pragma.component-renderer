@@ -57,7 +57,10 @@ the passes are declared in stages. Every feature is called for a stage before th
 | `Depth` | `Scene3d`, scene geometry | `SceneDepth`, if the view has a prepass |
 | `Lighting` | your light | what `LightingInput::set` was given |
 | `Opaque` | `Scene3d`, scene geometry | `SceneColor`, `SceneDepth`, `SceneObjectIds` if the view has ids |
-| `Upscale` | `Upscale` of the post crate, or yours | `SceneColor` in the size of the view; only in views with another [resolution](#quality-samples-and-resolution) |
+| `Transparent` | `Scene3d` | what lets light through, in `SceneColor` |
+| `AfterScene` | `Scene3d`, yours | `SceneMotion`, if somebody needs it |
+| `Upscale` | `Smooth`, `Upscale` of the post crate, or yours | `SceneColor` in the size of the view; only in views with another [resolution](#quality-samples-and-resolution), and in those that are smoothed over time |
+| `ObjectIds` | `Scene3d`, scene geometry | `SceneObjectIds`, only in views that are smoothed over time and only while somebody wants ids |
 | `build` | outlines, debug lines, post, your effects | `Output` |
 
 List `Scene3d` first and your features after it.
@@ -134,6 +137,17 @@ The depth texture is bound as `TextureSampleType::Float { filterable: false }`, 
 
 Transparent surfaces will not see these inputs: the textures hold one surface for each pixel.
 
+## Exposure, bloom and what is remembered
+
+A view that asks for [automatic exposure](architecture.md#exposure-m3-manual-m5-automatic-decisions-22) says so with `ViewDesc::auto_exposure`. `Develop` answers it, and so can a feature of yours, listed in its place: write
+the slot `ViewExposure` in `build`, and if you like `SceneBloom` and `SurroundingLight`; their documentation says what is in them. The output pass reads what was written. If nobody writes `ViewExposure`, the view is shown with the
+middle of its range and the next report has a warning.
+
+What you draw **before** `Develop` is measured and glows, what comes after it does not: list a feature that adds light to `SceneColor` ahead of it.
+
+To remember something of a view from one frame to the next, as an exposure or the picture itself, key it by `ViewDesc::identity`: the number of the camera, and its cuts. Another number of cuts means that what was before does not count. Views without an
+identity remember nothing. A view that a feature of yours adds gets one by `with_identity`. Take the time between frames from `FrameInput` and never from a clock, or replays differ.
+
 ## Quality, samples and resolution
 
 A camera or the settings choose a tier, a number of samples and a resolution for the scene. An extension that knows nothing of it keeps working:
@@ -151,6 +165,14 @@ to `shaders.toml`, each with and without `FADE` and `INPUTS`, as `samples/toon_m
 **Smooth edges for scene geometry.** Say `const MULTISAMPLED: bool = true`, and make a second set of pipelines whose `MultisampleState` has a count of 4; `pass.samples()` says
 which one a pass needs. The depth pass comes with both. End the color with `sample_color`: `surface_color` and `display_color` do that already,
 a color of your own does not. A feature that draws in `BuildStage::Opaque` itself does the same with `RenderFeature::multisampled` and `ViewDesc::samples`.
+
+**Views that are smoothed over time** (`AntiAliasing::Temporal`, `ViewDesc::is_temporal`). In the stages of the scene `pragma.view` has all matrices moved by a part of a pixel (`ViewDesc::jitter`), so a pass there has nothing to do. After
+`Upscale` nothing is moved: a pass in `build` that tests `SceneDepth` against lines of its own sees depth that shakes by less than a pixel of the scene. Three things are for you:
+
+- *Something of yours that moves* gets the motion of the camera alone and leaves a short trail. Draw it once more in `AfterScene` into the slot `SceneMotion`, with the depth test at equal: how far each point came since the last frame, as parts of the picture. `PrepareContext::last_view` is the view of the
+  frame before, and `last_frame_pose` a spatial frame's place then, once you asked with `keep_frame_poses`.
+- *Object ids*: there is no target for them in `Opaque`. Scene geometry is drawn once more for them by itself. A feature that draws in `Opaque` without it draws them in `ObjectIds`, where nothing is moved and everything has the size of the view.
+- *A smoothing of your own*: answer `RenderFeature::smooths` and write `SceneColor` in the stage. `cx.ask::<SceneMotion>(view)` gives you the motion in any view with one sample that has a frame before it.
 
 **A part of the targets.** With `RenderResolution::Dynamic` a frame uses the upper left part of its textures. The renderer sets the viewport of each raster pass in `Depth`, `Lighting` and
 `Opaque` to that part; a pass that draws no picture of the view, as a table or a shadow map, says `RasterPass::full_size`. `view.viewport` is the used part in pixels and
@@ -194,6 +216,8 @@ Rules that make it work everywhere:
 - For shadows on your surface compile it with `SHADOWS` too, make pipelines against `SceneLayouts::scene_with_shadows`, say `const SHADOWS: bool = true`, and use them
   where `pass.shadows()`. Your surface casts none yet.
 - For the light of `Environment::surroundings` the same with `SHADOWS` and `SURROUNDINGS`, `SceneLayouts::scene_with_surroundings`, `const SURROUNDINGS: bool = true` and `pass.surroundings()`. Without, it has the light of the `Sky` there.
+- **Mirrors show it:** reflection probes draw the scene from their place, as views of their own that `ViewDesc::is_capture` tells apart, and call your geometry for them. A feature that is not a
+  `SceneGeometry` says `fn in_captures(&self) -> bool { true }` if what it draws belongs into them; else its stages are not called there. They have no ids, no exposure of their own and no edges to smooth.
 - Write `object_id(...)` into the second target when the pass has ids: that is all picks and outlines need.
 - Say in `is_empty` when a view shows nothing of yours. It then gets no passes; an empty pass costs time too.
 - Leave out what a view cannot see: `cx.sees(view, frame, &bounds)`.
@@ -280,6 +304,9 @@ Each needs variants of the root:
 | `SHADOWS = true`, and with `FADE = true` | shadows on objects of the type, in views that have some | the type is drawn as ever, no shadow falls on it |
 | `ALPHA = true, SHADOWS = true` | both | no shadow falls on them |
 | `SHADOWS = true, SURROUNDINGS = true`, and with `FADE = true` or `ALPHA = true` | scenes with `Environment::surroundings` | the type has the light of the `Sky` there |
+| the same three with `TIER_HIGH = true` | `PbrTier::High` | the type is drawn as in `Medium` |
+| the same three with `PATTERNS = true` | scenes with a pattern in front of a spot light | the lamp shines on the type without it |
+| the same three with `PROBES = true`, and with both `PROBES` and `TIER_HIGH` | scenes with reflection probes | the type has the light of the surroundings, or of the `Sky`, in their boxes too |
 
 `SHADOWS` has the lighting inputs in it, so there is no variant with both. For the sun and the lamps the shader has to say where the surface is:
 
@@ -356,8 +383,7 @@ commands.remove_material_type(flat);
 | `MaterialProgram::from_slang` | the feature `hot-reload`, `slangc`, `Scene3d::with_shader_compiler` | editors |
 
 - **No frame waits for a compilation.** The version that works draws until every pipeline of the new one is there; then all of it changes in one frame. A type
-  without a working version is drawn as built in. A frame makes at most one shader module and starts four pipelines.
-  Making the module is work on the frame's thread: 5 to 9 ms for the types of the samples on a desktop CPU, up to 15 ms on the PC with the GTX 650. In a game, add types on a loading screen.
+  without a working version is drawn as built in. Shader modules are checked on the threads of the executor (#229), and a frame starts at most four pipelines.
 - **The newest wins.** A replacement drops the one that is on its way and stops its `slangc`.
 - **Materials keep** their parameters and textures when their type is replaced. Changing those never compiles anything. If the rows mean
   something else in the new program, set them again.
@@ -384,7 +410,7 @@ What a feature of your own meets when sprites are there (DECISIONS #149, #152):
 
 - `ViewDesc::is_overlay()`: a view over the finished picture, for overlay layers. It has no scene and no output pass. Skip it in `prepare` if you draw into `SceneColor`.
 - A view of a 2D camera has a `SceneColor` and no `SceneDepth`: its version in the graph is 0. Clear depth to 0 there, or do not ask for it.
-- `RasterPass::read_depth` tests against the scene without writing. The pass loads and stores the texture: `pragma_rhi` has no depth attachment for reading alone.
+- `RasterPass::read_depth` tests against the scene without writing: its pipelines must not write depth. The shaders of the pass may sample the same texture, but a fragment only its own texel (#231).
 - `ViewDesc::with_layers` and `RenderLayers` say what a view shows, for sprites and meshes alike.
 - Give ids only when `PrepareContext::may_have_object_ids(view)` says that somebody may ask.
 - `Assets::missing_texture()` is what to draw when a texture has failed or gone.
@@ -413,6 +439,7 @@ shader, go through the functions, not through the bytes:
 |---|---|---|
 | `object_box(instance)` | `pragma.draw3d` | the box of an object, camera-relative |
 | `object_id`, `object_material` | `pragma.draw3d` | what it is |
+| `object_tint`, `object_variation` | `pragma.draw3d` | the color and the number that an instance of a group has of its own; white and 0 for others |
 | `view_light_count()`, `view_light(i)` | `pragma.lights` | the lamps of the view |
 | `lights_at(position, pixel)` | `pragma.lights` | those of a cluster |
 
@@ -451,5 +478,7 @@ The samples' tests are a list to copy: `samples/gallery/tests/extensions.rs`. An
 Vulkan guarantees 16 sampled images and 4 storage buffers for a shader stage, and 4 bound groups. The scene uses
 all four groups. In a lit fragment shader it takes 3 storage buffers in group 3 and one in group 2, and with lighting
 inputs 5 textures, or 11 with the maps of a material (7 without lighting inputs): a provider with a shader of its own has one storage buffer left for itself, in group 2. A shader without resident objects takes
-`BindLayouts::draw_data` and `PassContext::draw_data_bind_group` for group 3, and has two left (decision #156). Do not rely on
+`BindLayouts::draw_data` and `PassContext::draw_data_bind_group` for group 3, and has two left (decision #156). Of the 12 uniform buffers that
+are guaranteed for a stage the lit shaders take 5 at most. Patterns of lights and `High` take one more of them and 15 textures; reflection probes 16 textures, 7 uniform and 7 storage
+buffers and `CUBE_ARRAY_TEXTURES`. `SceneLayouts::scene_with_patterns` and `scene_with_probes` are the layouts, `None` where the device has less. Do not rely on
 descriptor indexing or multi-draw indirect.

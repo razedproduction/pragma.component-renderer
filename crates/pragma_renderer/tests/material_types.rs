@@ -686,10 +686,7 @@ fn failed_programs_leave_nothing_behind() {
     let id = stage.apply(|c| c.add_material_type(bad()));
     for _ in 0..2100 {
         stage.apply(|c| c.replace_material_type(id, bad()));
-        for _ in 0..2 {
-            stage.frame();
-        }
-        assert!(!stage.state(id).unwrap().compiling);
+        stage.settle(id);
     }
     stage.apply(|c| c.replace_material_type(id, program(SOLID)));
     assert_eq!(stage.settle(id), []);

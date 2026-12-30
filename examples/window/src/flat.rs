@@ -3,7 +3,7 @@
 
 use std::error::Error;
 
-use pragma_renderer::core::{LinearRgba, RenderTarget, SceneCommands, TextureId};
+use pragma_renderer::core::{LinearRgba, RenderLayers, RenderTarget, SceneCommands, TextureId};
 use pragma_renderer::d2::{
     Camera2d, Camera2dId, CameraSize, DirectionalLight2d, GlyphAtlas, Layer, LayerDesc, LayerSpace,
     Light2d, Light2dId, LineCap, PixelFit, PixelPerfect, Scene2dCommands, Shape, ShapeBorder,
@@ -43,6 +43,9 @@ impl Textures {
 const GROUND: Layer = Layer(-10);
 const WORLD: Layer = Layer(0);
 const LIGHT: Layer = Layer(10);
+
+/// What this camera sees: not the line about the memory.
+const OWN: RenderLayers = RenderLayers::layer(0);
 
 /// Tiles of the large map to each side.
 const SIDE: f64 = 1024.0;
@@ -277,6 +280,7 @@ impl Flat {
         let settings = Camera2d {
             size: CameraSize::Height(11.25),
             order: 1,
+            layers: OWN,
             background: (!over).then_some(LinearRgba::BLACK),
             ..Camera2d::new(target)
         };
@@ -375,6 +379,7 @@ fn layers(c: &mut SceneCommands, luminance: f32, scene_lights: bool) {
         WORLD,
         LayerDesc {
             order: SpriteOrder::Y,
+            layers: OWN,
             luminance,
             scene_lights,
             ..LayerDesc::default()
@@ -384,6 +389,7 @@ fn layers(c: &mut SceneCommands, luminance: f32, scene_lights: bool) {
         sprites::HUD,
         LayerDesc {
             space: LayerSpace::Overlay,
+            layers: OWN,
             ..LayerDesc::default()
         },
     );

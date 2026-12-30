@@ -43,18 +43,32 @@ pub enum BuildStage {
     /// [`SceneColor`](crate::SceneColor), test [`SceneDepth`](crate::SceneDepth) and leave it as it is. In
     /// a view with several samples they have become one already, so there is one sample here in any view.
     Transparent,
+    /// The scene is whole, at its own size: who knows where its surfaces were writes
+    /// [`SceneMotion`](crate::SceneMotion), and what smooths edges in the picture works here. In every view.
+    AfterScene,
     /// Brings [`SceneColor`](crate::SceneColor) from the size of the scene to that of the view, which is
     /// the extent of the view that the feature gets: only in views whose scene has another
-    /// [resolution](crate::ViewDesc::with_resolution). A feature that does it writes a new texture and sets
+    /// [resolution](crate::ViewDesc::with_resolution), and in those that are
+    /// [temporal](crate::ViewDesc::is_temporal), where the frames are gathered here. A feature that does it writes a new texture and sets
     /// the slot; without one the renderer filters. `pragma.view` has the viewport of the scene here:
     /// texels outside of it are not of this frame.
     Upscale,
+    /// [`SceneObjectIds`](crate::SceneObjectIds) of a [temporal](crate::ViewDesc::is_temporal) view, in the view
+    /// at its own size and without its jitter (DECISIONS.md #186): only there, and only while somebody wants
+    /// them. The earlier stages of such a view have no slot for ids. [`SceneDepth`](crate::SceneDepth) is a
+    /// target for this stage alone, and so is [`SceneColor`](crate::SceneColor), whose colors nobody sees.
+    ObjectIds,
 }
 
 impl BuildStage {
     /// Those that draw the scene.
-    pub(crate) const SCENE: [Self; 4] =
-        [Self::Depth, Self::Lighting, Self::Opaque, Self::Transparent];
+    pub(crate) const SCENE: [Self; 5] = [
+        Self::Depth,
+        Self::Lighting,
+        Self::Opaque,
+        Self::Transparent,
+        Self::AfterScene,
+    ];
 }
 
 /// A rendering technique: the built-in 3D and debug paths and any third-party technique alike
@@ -113,8 +127,56 @@ pub trait RenderFeature: Send + 'static {
         Ok(())
     }
 
+    /// Sets what `level` means for this feature, for
+    /// [`Renderer::quality_settings`](crate::Renderer::quality_settings): all of its settings that cost
+    /// something, within the `limits` of the device. Nothing by default (DECISIONS.md #34, #207).
+    ///
+    /// ```
+    /// use pragma_renderer_core::pragma_rhi::Limits;
+    /// use pragma_renderer_core::{QualityLevel, RenderSettings};
+    ///
+    /// struct Steps(u32);
+    ///
+    /// // In `impl RenderFeature for ...`:
+    /// fn quality(level: QualityLevel, _limits: &Limits, settings: &mut RenderSettings) {
+    ///     settings.set(Steps(match level {
+    ///         QualityLevel::Low => 8,
+    ///         QualityLevel::Medium => 16,
+    ///         QualityLevel::High | QualityLevel::Ultra => 32,
+    ///     }));
+    /// }
+    /// # let mut settings = RenderSettings::default();
+    /// # quality(QualityLevel::Low, &Limits::default(), &mut settings);
+    /// # assert_eq!(settings.get::<Steps>().unwrap().0, 8);
+    /// ```
+    fn quality(
+        &self,
+        level: crate::QualityLevel,
+        limits: &pragma_rhi::Limits,
+        settings: &mut crate::RenderSettings,
+    ) {
+        let _ = (level, limits, settings);
+    }
+
+    /// How many bytes more of the device's memory the large textures of this feature take with `settings` than what
+    /// it holds now; less than 0 where it would give some back. For
+    /// [`Renderer::fitting_quality`](crate::Renderer::fitting_quality), so only what weighs in a choice between levels:
+    /// tens of megabytes. 0 by default (DECISIONS.md #230).
+    fn memory_change(&self, settings: &crate::RenderSettings) -> i64 {
+        let _ = settings;
+        0
+    }
+
     /// Whether a failure fails the frame or quarantines the feature.
     fn criticality(&self) -> Criticality;
+
+    /// Gives back the textures and buffers that cost much and can be made again, and forgets what the device refused.
+    /// Called before a frame when the device had too little memory and the program then asked for other settings
+    /// (DECISIONS.md #213): the GPU is done with all of it and the graph holds none of it, so what is destroyed here is
+    /// free at once. Nothing by default.
+    fn make_room(&mut self, device: &mut pragma_rhi::Device) {
+        let _ = device;
+    }
 
     /// Shaders, layouts, pipelines, persistent GPU data. Called once with the device, and again
     /// when the device is recovered.
@@ -207,6 +269,21 @@ pub trait RenderFeature: Send + 'static {
     /// that does not are called later in views with more than one: when the scene of the others has one
     /// sample again, so that it works with the pipelines that it has, without smooth edges.
     fn multisampled(&self) -> bool {
+        false
+    }
+
+    /// Whether its stages are also called for the [captures](PrepareContext::add_capture) of other features:
+    /// for one that draws things of the scene, which a mirror shows as well. Look at
+    /// [`ViewDesc::is_capture`] in there if something is not for them.
+    fn in_captures(&self) -> bool {
+        false
+    }
+
+    /// Whether the feature smooths the edges of views with `mode`, which is
+    /// [`Temporal`](crate::AntiAliasing::Temporal). While no feature
+    /// does, [`PrepareContext::anti_aliasing`] gives views a lower mode.
+    fn smooths(&self, mode: crate::AntiAliasing) -> bool {
+        let _ = mode;
         false
     }
 
@@ -308,6 +385,7 @@ pub struct InitContext<'a> {
     pub(crate) shaders: &'a mut ShaderLibrary,
     pub(crate) layouts: &'a BindLayouts,
     pub(crate) assets: &'a Assets,
+    pub(crate) any_module: ShaderModule,
     pub(crate) feature: &'static str,
 }
 
@@ -368,6 +446,14 @@ impl InitContext<'_> {
     pub fn release_shader_module(&mut self, module: ShaderModule) -> Result<(), RenderError> {
         self.pipelines
             .release_module(self.device, module, Some(self.feature))
+    }
+
+    /// A module that stands for any other in what [`PipelineCache::register`](crate::PipelineCache::register)
+    /// gets: that of the root is made when the pipeline compiles. A feature that is off then costs no time at the
+    /// start. There is nothing to give back.
+    #[must_use]
+    pub const fn any_module(&self) -> ShaderModule {
+        self.any_module
     }
 
     /// The layouts of the renderer-owned groups 0 and 3.
@@ -473,8 +559,16 @@ pub struct PrepareContext<'a> {
     pub(crate) feature: &'static str,
     pub(crate) asks: &'a mut Vec<Ask>,
     pub(crate) finish: &'a mut crate::finish::Finish,
+    /// Whether a feature gathers frames.
+    pub(crate) smooths: bool,
+    /// The views of the frame before.
+    pub(crate) last_views: &'a [ViewDesc],
     /// For descriptors that ignore it.
     pub(crate) any_module: ShaderModule,
+    pub(crate) executor: Option<&'a pragma_rhi::pragma_core::tasks::Executor>,
+    /// Settings that wait for their pipelines, and whether a feature is not ready for them.
+    pub(crate) coming: Option<&'a crate::RenderSettings>,
+    pub(crate) hold: &'a mut bool,
 }
 
 /// A view for passes without one ([`PrepareContext::write_view`]).
@@ -483,6 +577,15 @@ pub struct OffscreenView(pub(crate) u32);
 
 /// A slot that a feature reads before the opaque scene, in one view or in all.
 pub(crate) type Ask = (Option<ViewIndex>, std::any::TypeId);
+
+impl<'a> PrepareContext<'a> {
+    /// The threads that the program gave for work in the background:
+    /// [`Renderer::set_executor`](crate::Renderer::set_executor).
+    #[must_use]
+    pub const fn executor(&self) -> Option<&'a pragma_rhi::pragma_core::tasks::Executor> {
+        self.executor
+    }
+}
 
 impl PrepareContext<'_> {
     /// Says that the slot `S` of `view` is read in [`BuildStage::Lighting`], in this frame: who
@@ -510,6 +613,70 @@ impl PrepareContext<'_> {
         self.settings
     }
 
+    /// Settings that the program wants and that this frame does not have yet (DECISIONS.md #207): only where the
+    /// renderer has an [`executor`](Self::executor). They come with the next frame, unless a feature says
+    /// [`hold_settings`](Self::hold_settings) in this one: look at them in each `prepare`, start what they need
+    /// that is not there, and hold them until it is.
+    #[must_use]
+    pub const fn coming_settings(&self) -> Option<&crate::RenderSettings> {
+        self.coming
+    }
+
+    /// Keeps the settings of this frame for the next one too.
+    pub fn hold_settings(&mut self) {
+        *self.hold = true;
+    }
+
+    /// Compiles those of `keys` that are not there on `executor`, and says whether they all are. Call it in each
+    /// frame until it does: at most one new shader module is checked in a frame, which takes milliseconds
+    /// on the thread of the frame (DECISIONS.md #127). One that failed was reported and counts as there.
+    ///
+    /// # Errors
+    ///
+    /// Only a lost device.
+    pub fn start_pipelines(
+        &mut self,
+        keys: impl IntoIterator<Item = crate::PipelineKey>,
+        executor: &pragma_rhi::pragma_core::tasks::Executor,
+    ) -> Result<bool, RenderError> {
+        self.pipelines
+            .start(self.device, self.shaders, keys, executor, self.report)
+    }
+
+    /// For [`coming_settings`](Self::coming_settings): [starts](Self::start_pipelines) `keys` on the
+    /// renderer's [`executor`](Self::executor), and [holds](Self::hold_settings) the settings until they are
+    /// there.
+    ///
+    /// ```
+    /// use pragma_renderer_core::{PipelineKey, PrepareContext, RenderError};
+    ///
+    /// struct Glow(bool);
+    ///
+    /// fn prepare(cx: &mut PrepareContext<'_>, key: PipelineKey) -> Result<(), RenderError> {
+    ///     if cx.coming_settings().and_then(|new| new.get()).is_some_and(|Glow(on)| *on) {
+    ///         cx.prepare_settings([key])?;
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Only a lost device.
+    pub fn prepare_settings(
+        &mut self,
+        keys: impl IntoIterator<Item = crate::PipelineKey>,
+    ) -> Result<(), RenderError> {
+        if let Some(executor) = self.executor
+            && !self
+                .pipelines
+                .start(self.device, self.shaders, keys, executor, self.report)?
+        {
+            *self.hold = true;
+        }
+        Ok(())
+    }
+
     /// The engine's pool, for work on many things. Split it into chunks of a fixed size and give
     /// each result its own place, so that a frame is the same on any number of workers.
     #[must_use]
@@ -533,18 +700,22 @@ impl PrepareContext<'_> {
         self.pipelines.current(handle)
     }
 
-    /// Selects a prewarmed pipeline, a supplied fallback, or a skipped draw.
-    pub fn pipeline(
-        &mut self,
-        key: crate::PipelineKey,
-        fallback: Option<pragma_rhi::RenderPipeline>,
-    ) -> Option<pragma_rhi::RenderPipeline> {
+    fn note_request(&mut self, key: crate::PipelineKey) {
         if let Some(r) = self.recording.as_mut() {
             let event = crate::ReplayEvent::Requested(key.0 as u32);
             if !r.events.contains(&event) {
                 r.events.push(event);
             }
         }
+    }
+
+    /// Selects a prewarmed pipeline, a supplied fallback, or a skipped draw.
+    pub fn pipeline(
+        &mut self,
+        key: crate::PipelineKey,
+        fallback: Option<pragma_rhi::RenderPipeline>,
+    ) -> Option<pragma_rhi::RenderPipeline> {
+        self.note_request(key);
         if let Some(handle) = self.pipelines.ready(key) {
             return Some(handle);
         }
@@ -573,6 +744,68 @@ impl PrepareContext<'_> {
         self.pipelines.register(root, defs, desc)
     }
 
+    /// Registers a compute pipeline as [`PipelineCache::register_compute`](crate::PipelineCache::register_compute)
+    /// does in `init`.
+    ///
+    /// # Errors
+    ///
+    /// As there.
+    pub fn register_compute_pipeline(
+        &mut self,
+        root: &str,
+        defs: &[(&str, crate::ShaderDef)],
+        layout: pragma_rhi::PipelineLayout,
+        entry: Option<&str>,
+    ) -> Result<crate::PipelineKey, RenderError> {
+        self.pipelines.register_compute(root, defs, layout, entry)
+    }
+
+    /// The compute pipeline of `key` as the latest successful reload has it, if it is compiled. Take it anew
+    /// in every frame: a reload destroys the one before.
+    pub fn compute_pipeline(
+        &mut self,
+        key: crate::PipelineKey,
+    ) -> Option<pragma_rhi::ComputePipeline> {
+        self.note_request(key);
+        let found = self.pipelines.ready_compute(key);
+        if found.is_none() {
+            let skips = &mut self.report.counters.pipeline_skips;
+            *skips = skips.saturating_add(1);
+        }
+        found
+    }
+
+    /// The compute pipelines of `keys`, for work that this frame cannot do without: those that nobody
+    /// prewarmed compile here and now, and the frame waits for those that a prewarm is at work on.
+    ///
+    /// ```
+    /// use pragma_renderer_core::pragma_rhi::ComputePipeline;
+    /// use pragma_renderer_core::{PipelineKey, PrepareContext, RenderError};
+    ///
+    /// fn blur(
+    ///     cx: &mut PrepareContext<'_>,
+    ///     keys: [PipelineKey; 2],
+    /// ) -> Result<[ComputePipeline; 2], RenderError> {
+    ///     cx.require_compute_pipelines(keys)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// A lost device. [`RenderError::Invalid`] when one does not compile, which the report says once as
+    /// [`RenderWarning::PipelineFailed`](crate::RenderWarning::PipelineFailed), and while a hot reload is at
+    /// work before the first use.
+    pub fn require_compute_pipelines<const N: usize>(
+        &mut self,
+        keys: [crate::PipelineKey; N],
+    ) -> Result<[pragma_rhi::ComputePipeline; N], RenderError> {
+        for key in keys {
+            self.note_request(key);
+        }
+        self.pipelines
+            .require_compute(self.device, self.shaders, keys, self.report)
+    }
+
     /// Compiles those of `keys` that nobody prewarmed, here and now: the frame waits for it. For what
     /// must be right in the first frame that shows it; [`Renderer::prewarm`](crate::Renderer::prewarm)
     /// avoids the wait. Afterwards [`pipeline`](Self::pipeline) finds them, except those that failed,
@@ -588,6 +821,21 @@ impl PrepareContext<'_> {
     ) -> Result<(), RenderError> {
         self.pipelines
             .compile_now(self.device, self.shaders, keys, self.report)
+    }
+
+    /// As [`compile_now`](Self::compile_now), and waits for those that are being compiled in the background too, by
+    /// [`prepare_settings`](Self::prepare_settings) or a prewarm: for what is needed from this frame on, whether the new
+    /// settings are there yet or not.
+    ///
+    /// # Errors
+    ///
+    /// Only a lost device; the report has the others.
+    pub fn finish_now<const N: usize>(
+        &mut self,
+        keys: [crate::PipelineKey; N],
+    ) -> Result<(), RenderError> {
+        self.pipelines
+            .finish_now(self.device, self.shaders, keys, self.report)
     }
 
     /// Asks for a pipeline from shader code that came while the program runs: nothing here waits. It
@@ -865,6 +1113,26 @@ impl PrepareContext<'_> {
         self.spatial.world_pose(frame)
     }
 
+    /// Asks for the poses of this frame in the next one, for [`last_frame_pose`](Self::last_frame_pose). Ask in
+    /// every frame: otherwise they are not kept.
+    pub const fn keep_frame_poses(&mut self) {
+        self.spatial.keep_poses();
+    }
+
+    /// The pose of a spatial frame in the world as it was in the frame before, to find how far something in it
+    /// has moved: that of the world itself for `None`. `None` when it had no place there. Without
+    /// [`keep_frame_poses`](Self::keep_frame_poses) in the frame before it is what it is now.
+    #[must_use]
+    pub fn last_frame_pose(&self, frame: Option<SpatialFrameId>) -> Option<DIsometry3> {
+        self.spatial.last_world_pose(frame)
+    }
+
+    /// Whether the poses of the frame before were kept, and whether this frame's commands changed one.
+    #[must_use]
+    pub fn frame_poses_moved(&self) -> (bool, bool) {
+        self.spatial.moved()
+    }
+
     /// The frame and the centre of the cell with this [index](Cell::index), while an object is in
     /// it.
     #[must_use]
@@ -985,6 +1253,21 @@ impl PrepareContext<'_> {
             .wrapping_add(self.residents.removals())
     }
 
+    /// Reports that `setting` does nothing for `camera`, for want of what it `needs`:
+    /// [`RenderWarning::SettingIgnored`]. Say it once, not in every frame.
+    pub fn setting_ignored(
+        &mut self,
+        setting: &'static str,
+        camera: crate::RawId,
+        needs: crate::SettingNeeds,
+    ) {
+        self.report.warn(RenderWarning::SettingIgnored {
+            setting,
+            camera,
+            needs,
+        });
+    }
+
     /// Reports `count` things of a `kind` that are left out because of `error`.
     pub fn skipped(&mut self, kind: &'static str, count: u32, error: RenderError) {
         if count > 0 {
@@ -1007,19 +1290,63 @@ impl PrepareContext<'_> {
         if view.samples() != 4 || !self.finish.can_resolve() {
             view = view.with_samples(1);
         }
-        if view.is_overlay() {
+        if view.is_overlay() || view.is_temporal() {
             view = view.with_samples(1);
         }
         if !self.finish.can_rescale() || view.is_overlay() {
             view = view.with_resolution(crate::RenderResolution::Native);
         }
+        view = view.with_anti_aliasing(match view.anti_aliasing() {
+            _ if view.is_overlay() => crate::AntiAliasing::Off,
+            crate::AntiAliasing::Temporal if view.identity().is_none() => crate::AntiAliasing::Off,
+            mode => mode,
+        });
         let scale = self.input.resolution_scale();
-        view.resolve(index, size, scale.map(crate::ResolutionScale::get));
+        let scale = scale.map(crate::ResolutionScale::get);
+        view.resolve(index, size, scale, self.input.frame());
         if view.extent().0 == 0 || view.extent().1 == 0 || self.views.try_reserve(1).is_err() {
             return None;
         }
         self.views.push(view);
         Some(index)
+    }
+
+    /// Adds a view that the feature draws for itself, with `size` pixels: what a mirror or a probe sees. It is
+    /// on no target, so the one of `view` says nothing, and it has one sample, no object ids and nothing that
+    /// comes after the scene. It is drawn before all other views and after
+    /// [`build_frame`](RenderFeature::build_frame). Only the feature itself builds it, and those that are part
+    /// of the scene ([`RenderFeature::in_captures`]), all stages of the scene and not
+    /// [`build`](RenderFeature::build). In [`BuildStage::AfterScene`](crate::BuildStage::AfterScene) the
+    /// feature takes the picture from [`SceneColor`](crate::SceneColor), or nothing of it is drawn.
+    ///
+    /// `None` without pixels or memory. Add it after the views of cameras, whose numbers then stay.
+    pub fn add_capture(&mut self, view: ViewDesc, size: (u32, u32)) -> Option<ViewIndex> {
+        let index = ViewIndex(u32::try_from(self.views.len()).ok()?);
+        let mut view = view
+            .with_samples(1)
+            .with_object_ids(false)
+            .with_overlay(false)
+            .with_auto_exposure(None)
+            .with_anti_aliasing(crate::AntiAliasing::Off)
+            .with_resolution(crate::RenderResolution::Native);
+        view.owner = Some(self.feature);
+        view.resolve(index, size, None, self.input.frame());
+        if view.extent().0 == 0 || view.extent().1 == 0 || self.views.try_reserve(1).is_err() {
+            return None;
+        }
+        self.views.push(view);
+        Some(index)
+    }
+
+    /// The same view in the frame before, for what goes on from there: `None` without an
+    /// [identity](ViewDesc::with_identity), when the camera was not there or was cut, and when the view has
+    /// another size. Its [origin](ViewDesc::origin) is that in the world of the frame before. The device may still have lost what was drawn then.
+    #[must_use]
+    pub fn last_view(&self, view: &ViewDesc) -> Option<&ViewDesc> {
+        let identity = view.identity()?;
+        self.last_views
+            .iter()
+            .find(|last| last.identity() == Some(identity) && last.extent() == view.extent())
     }
 
     /// What a view with `wanted` can have in this frame (DECISIONS.md #130). The first call starts to
@@ -1035,8 +1362,9 @@ impl PrepareContext<'_> {
         wanted: crate::AntiAliasing,
         executor: Option<&pragma_rhi::pragma_core::tasks::Executor>,
     ) -> Result<crate::AntiAliasingState, RenderError> {
+        let smooths = self.smooths;
         let (finish, mut maker) = self.maker();
-        finish.samples(&mut maker, executor, wanted)
+        finish.samples(&mut maker, executor, wanted, smooths)
     }
 
     /// Takes the several samples of a view that was added away again: for a feature that finds out later
@@ -1077,7 +1405,7 @@ impl PrepareContext<'_> {
     /// for one, or a [pick](crate::Renderer::pick) waits. For pipelines that nothing else needs.
     #[must_use]
     pub const fn may_have_object_ids(&self, view: &ViewDesc) -> bool {
-        self.picking || view.object_ids()
+        self.picking && !view.is_capture() || view.object_ids()
     }
 
     /// The frame's views so far.

@@ -36,6 +36,10 @@
 
 #[path = "support/adapter.rs"]
 mod adapter;
+#[path = "support/faces.rs"]
+mod faces;
+#[path = "support/field.rs"]
+mod field;
 #[path = "support/kinds.rs"]
 mod kinds;
 #[path = "support/lit.rs"]
@@ -44,6 +48,8 @@ mod lit;
 mod models;
 #[path = "support/reference.rs"]
 mod reference;
+#[path = "support/rooms.rs"]
+mod rooms;
 #[path = "support/sprites.rs"]
 mod sprites;
 #[path = "support/surfaces.rs"]
@@ -51,31 +57,36 @@ mod surfaces;
 #[path = "support/surround.rs"]
 mod surround;
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
 use adapter::Choice;
+use faces::Faces;
+use field::{Field, Made};
 use pragma_renderer::core::FrameInput;
 use pragma_renderer::core::{
-    AlphaMode, AntiAliasing, Criticality, DeviceRequirements, ImageData, ImageFormat, InitContext,
-    LargeTransform, LinearRgba, MaterialDesc, MeshData, MeshLod, PrepareContext, RenderError,
-    RenderFeature, RenderGraphBuilder, RenderResolution, RenderTarget, RenderWarning, Renderer,
-    RendererDescriptor, SceneCommands, SpatialFrame, SurfaceDesc, Tonemapping, ViewDesc, ViewIndex,
+    AlphaMode, AntiAliasing, AutoExposure, Criticality, DeviceRequirements, ImageData, ImageFormat,
+    InitContext, LargeTransform, LinearRgba, MaterialDesc, MaterialLayers, MeshData, MeshLod,
+    PrepareContext, QualityLevel, RenderError, RenderFeature, RenderGraphBuilder, RenderResolution,
+    RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands, Screenshot,
+    SpatialFrame, SurfaceDesc, SurfaceId, Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d2::{
     PixelFit, Scene2d, UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc,
     UiTextureFormat, UiVertex,
 };
 use pragma_renderer::d3::{
-    AmbientOcclusion, AmbientOcclusionSettings, Background, Camera, DebugCommands, DebugDraw,
-    DebugLines, DebugShape, DebugView, DirectionalLight, Environment, Exposure, Fog, Grid, Light,
-    LodSettings, MeshInstance, MeshInstanceId, Outline, OutlineCommands, PbrSettings, PbrTier,
-    PhysicalCamera, PointLight, QualityMode, QualityStates, Scene3d, Scene3dCommands,
-    SelectionOutline, ShadowSettings, Sky, SpotLight, Surroundings, SurroundingsImage,
+    AmbientOcclusion, AmbientOcclusionSettings, Atmosphere, Background, Camera, DebugCommands,
+    DebugDraw, DebugLines, DebugShape, DebugView, DirectionalLight, Environment, Exposure, Fog,
+    Grid, Light, LodSettings, MeshInstance, MeshInstanceId, MilkyWay, Moon, NightSky, Outline,
+    OutlineCommands, PbrSettings, PbrTier, PhysicalCamera, PointLight, ProbeRefresh, Projection,
+    QualityMode, QualityStates, Scene3d, Scene3dCommands, SelectionOutline, ShadowSettings, Sky,
+    SpotLight, Surroundings, SurroundingsImage, generated_milky_way,
 };
-use pragma_renderer::post::Upscale;
+use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale};
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
@@ -654,6 +665,29 @@ fn camera(target: RenderTarget) -> Camera {
     }
 }
 
+/// What was said that changes no picture, each once for a scene.
+static NOTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Whether a warning says only that something takes longer, as where other programs have the memory for a cache. It is
+/// printed, and [`main`] says how many there were.
+fn keeps_the_picture(name: &str, warning: &RenderWarning) -> bool {
+    let RenderWarning::ContentSkipped { kind, error, .. } = warning else {
+        return false;
+    };
+    // As `FrameReport::is_out_of_memory` has it.
+    if !kind.ends_with("cache") {
+        return false;
+    }
+    let text = format!("{name}: no {kind}");
+    if NOTED
+        .lock()
+        .is_ok_and(|mut noted| noted.insert(text.clone()))
+    {
+        println!("{text}: {error}");
+    }
+    true
+}
+
 /// Where the images go.
 struct Output<'a> {
     gpu: &'a Choice,
@@ -680,6 +714,12 @@ struct Output<'a> {
     shadows: Option<ShadowSettings>,
     /// With the feature for it.
     occlusion: Option<AmbientOcclusionSettings>,
+    /// The same.
+    develop: Option<(BloomSettings, LocalExposureSettings)>,
+    /// The scene has reflection probes: frames until they are ready.
+    probes: bool,
+    /// It has impostors: frames until their pictures are taken.
+    pictures: bool,
 }
 
 impl Output<'_> {
@@ -759,8 +799,15 @@ fn shown_scene(
     if out.occlusion.is_some() {
         features.insert(1, Box::new(AmbientOcclusion::new()));
     }
+    if out.develop.is_some() {
+        features.push(Box::new(Develop::new()));
+    }
     let mut renderer = Renderer::new(adapter, &desc, features)?;
     let mut settings = out.gpu.settings();
+    if let Some((bloom, local)) = out.develop {
+        settings.set(bloom);
+        settings.set(local);
+    }
     if out.fade
         && let Some(lod) = settings.get::<LodSettings>().copied()
     {
@@ -779,6 +826,9 @@ fn shown_scene(
     }
     if let Some(occlusion) = out.occlusion {
         settings.set(occlusion);
+    }
+    if out.probes {
+        settings.set(rooms::settings());
     }
     renderer.apply_settings(settings)?;
     let size = out.size;
@@ -825,6 +875,30 @@ fn shown_scene(
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
+    // Until every probe has seen the rooms and faded in.
+    if out.probes {
+        for _ in 0..60 {
+            renderer.render(pool, &input)?;
+            input = input.next(0.05);
+        }
+    }
+    // Until the pictures of what is far away are taken, and the meshes have faded out.
+    let (mut still, begun) = (0, std::time::Instant::now());
+    while out.pictures && still < 12 {
+        let report = renderer.render(pool, &input)?;
+        // A failure is reported in the frame that has it.
+        let failed = report.warnings.iter().any(|warning| {
+            use RenderWarning::{ContentSkipped, PipelineFailed};
+            matches!(warning, ContentSkipped { .. } | PipelineFailed { .. })
+                && !keeps_the_picture(name, warning)
+        });
+        if failed || begun.elapsed().as_secs() > 60 {
+            let impostors = report.counters.impostors;
+            return Err(format!("{name}: {impostors:?}, {:?}", report.warnings).into());
+        }
+        still += u32::from(report.counters.impostors.waiting == 0);
+        input = input.next(0.05);
+    }
     let mut picks = Vec::new();
     let mut saved = false;
     renderer.capture(ViewIndex(0))?;
@@ -841,9 +915,11 @@ fn shown_scene(
             }
         }
         let report = renderer.render(pool, &input)?;
-        let reduced = |w: &RenderWarning| matches!(w, RenderWarning::LimitsReduced { .. });
-        let expected = out.limits.is_some() && report.warnings.iter().all(reduced);
-        if !(report.warnings.is_empty() || expected) || !report.quarantined.is_empty() {
+        let expected = |w: &RenderWarning| {
+            out.limits.is_some() && matches!(w, RenderWarning::LimitsReduced { .. })
+                || keeps_the_picture(name, w)
+        };
+        if !report.warnings.iter().all(expected) || !report.quarantined.is_empty() {
             return Err(format!("{name}: {:?} {:?}", report.warnings, report.quarantined).into());
         }
         picks.extend(
@@ -1490,6 +1566,11 @@ fn qualities(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<
 
 /// Panes, a glass monkey and a teapot with holes among the [`famous`] models (DECISIONS.md #169).
 fn alphas(commands: &mut SceneCommands) -> Res<()> {
+    alphas_with(commands, false)
+}
+
+/// As [`alphas`], also with shadows of what is transparent.
+fn alphas_with(commands: &mut SceneCommands, pattern_shadow: bool) -> Res<()> {
     famous(commands)?;
     let teapot = commands.add_mesh(models::teapot(12)?);
     let suzanne = commands.add_mesh(models::suzanne()?);
@@ -1509,6 +1590,7 @@ fn alphas(commands: &mut SceneCommands) -> Res<()> {
             roughness,
             base_color_texture: texture,
             alpha,
+            pattern_shadow,
             ..MaterialDesc::default()
         })
     };
@@ -1576,7 +1658,9 @@ fn shadow_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> 
     if let Some(limits) = &mut out.limits {
         limits.max_sampled_textures_per_shader_stage = 12;
         limits.max_samplers_per_shader_stage = 3;
-        limits.max_bindings_per_bind_group = limits.max_bindings_per_bind_group.max(9);
+        limits.max_uniform_buffers_per_shader_stage = 4;
+        limits.max_uniform_buffer_binding_size = 16_384;
+        limits.max_bindings_per_bind_group = limits.max_bindings_per_bind_group.max(10);
         limits.max_texture_dimension_2d = 4096;
     }
     // Every light in the first frame.
@@ -1642,10 +1726,11 @@ fn surrounding_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>
     if let Some(limits) = &mut out.limits {
         limits.max_sampled_textures_per_shader_stage = 14;
         limits.max_samplers_per_shader_stage = 4;
-        limits.max_uniform_buffers_per_shader_stage = 4;
+        limits.max_uniform_buffers_per_shader_stage = 5;
+        limits.max_uniform_buffer_binding_size = 16_384;
         limits.max_storage_textures_per_shader_stage = 1;
         limits.max_texture_array_layers = 6;
-        limits.max_bindings_per_bind_group = limits.max_bindings_per_bind_group.max(13);
+        limits.max_bindings_per_bind_group = limits.max_bindings_per_bind_group.max(14);
     }
     let meadow = LinearRgba::rgb(0.12, 0.2, 0.06);
     let sand = LinearRgba::rgb(0.5, 0.33, 0.16);
@@ -1765,6 +1850,908 @@ fn surrounding_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>
     Ok(())
 }
 
+/// Teapots and Suzannes with the layers of materials (DECISIONS.md #198): lacquer over metal and over a bumpy
+/// ground, metal brushed around and along, velvet and satin, and rough metal in the row behind.
+fn layered(commands: &mut SceneCommands) -> Res<()> {
+    let teapot = commands.add_mesh(surfaces::with_tangents(models::teapot(12)?)?);
+    let suzanne = commands.add_mesh(surfaces::with_tangents(models::suzanne()?)?);
+    let floor = commands.add_mesh(MeshData::cuboid(Vec3::new(60.0, 0.2, 60.0))?);
+    let bumps = surfaces::cloth(commands)?.material().normal_texture;
+    let none = MaterialLayers::default();
+    let mut material = |rgb: [f32; 3], metallic, roughness, layers, normal_texture| {
+        commands.add_material(MaterialDesc {
+            base_color: LinearRgba::rgb(rgb[0], rgb[1], rgb[2]),
+            metallic,
+            roughness,
+            layers,
+            normal_texture,
+            ..MaterialDesc::default()
+        })
+    };
+    let coat = MaterialLayers {
+        clearcoat: 1.0,
+        ..none
+    };
+    let brushed = |turn| MaterialLayers {
+        anisotropy: 0.85,
+        anisotropy_rotation: turn,
+        ..none
+    };
+    let sheen = |r, g, b, sheen_roughness| MaterialLayers {
+        sheen_color: LinearRgba::rgb(r, g, b),
+        sheen_roughness,
+        ..none
+    };
+    let ground = material([0.22, 0.21, 0.2], 0.0, 0.8, none, None);
+    let paint = material([0.55, 0.02, 0.03], 0.75, 0.45, coat, None);
+    let carbon = material([0.05, 0.05, 0.055], 0.2, 0.55, coat, bumps);
+    let around = material([0.9, 0.88, 0.85], 1.0, 0.35, brushed(0.0), None);
+    let along = material(
+        [0.95, 0.7, 0.45],
+        1.0,
+        0.35,
+        brushed(std::f32::consts::FRAC_PI_2),
+        None,
+    );
+    let velvet = material(
+        [0.12, 0.01, 0.06],
+        0.0,
+        0.9,
+        sheen(0.9, 0.35, 0.55, 0.35),
+        None,
+    );
+    let satin = material([0.03, 0.08, 0.2], 0.0, 0.8, sheen(0.3, 0.5, 0.9, 0.2), None);
+    let gold = material([1.0, 0.76, 0.33], 1.0, 0.9, none, None);
+    let steel = material([0.9, 0.9, 0.9], 1.0, 0.7, none, None);
+    let mut spawn = |mesh, material, at: [f64; 3], turn: f32, scale: f32| {
+        let place = LargeTransform::new(
+            DVec3::from_array(at),
+            Quat::from_rotation_y(turn),
+            Vec3::splat(scale),
+        );
+        let _ = commands.spawn_mesh(MeshInstance::new(mesh, material, place));
+    };
+    spawn(floor, ground, [0.0, -0.1, 0.0], 0.0, 1.0);
+    spawn(teapot, paint, [-4.4, 0.0, 1.4], -0.5, 0.9);
+    spawn(suzanne, velvet, [-1.4, 0.95, 1.8], 0.25, 1.0);
+    spawn(teapot, around, [1.6, 0.0, 1.5], 0.5, 0.9);
+    spawn(suzanne, carbon, [4.6, 0.95, 1.5], -0.35, 1.0);
+    spawn(suzanne, paint, [-5.9, 1.2, -2.6], 0.5, 1.25);
+    spawn(teapot, gold, [-2.6, 0.0, -2.6], 0.3, 1.1);
+    spawn(suzanne, along, [1.0, 1.2, -2.8], 0.1, 1.25);
+    spawn(teapot, satin, [4.2, 0.0, -2.6], -0.4, 1.1);
+    spawn(suzanne, steel, [7.6, 1.2, -2.8], -0.5, 1.25);
+    Ok(())
+}
+
+/// What the tier `High` adds to `Medium` in the light of the surroundings (DECISIONS.md #198).
+fn fine_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let limits = out.limits;
+    enough_for_high(out);
+    let of = |tier, samples| Some((tier, samples, RenderResolution::Native));
+    let (one, four) = (AntiAliasing::Off, AntiAliasing::Msaa4);
+    let (medium, high) = (PbrTier::Medium, PbrTier::High);
+    #[derive(Clone, Copy, PartialEq)]
+    enum What {
+        Layers,
+        Famous,
+        Alpha,
+    }
+    use What::{Alpha, Famous, Layers};
+    for (name, what, quality, occluded, sun) in [
+        ("fine_medium", Layers, of(medium, one), false, true),
+        ("fine_high", Layers, of(high, one), false, true),
+        ("fine_high_msaa4", Layers, of(high, four), false, true),
+        ("fine_shade_medium", Famous, of(medium, one), true, false),
+        ("fine_shade_high", Famous, of(high, one), true, false),
+        ("fine_alpha", Alpha, of(high, one), false, true),
+    ] {
+        out.quality = quality;
+        out.occlusion = occluded.then(|| AmbientOcclusionSettings {
+            radius: 1.0,
+            ..AmbientOcclusionSettings::default()
+        });
+        let setup = |c: &mut SceneCommands, target| {
+            match what {
+                Layers => layered(c)?,
+                Famous => famous(c)?,
+                Alpha => alphas(c)?,
+            }
+            let image = c.add_texture(surround::image()?);
+            c.set_environment(Environment {
+                ground: Some(LinearRgba::rgb(0.2, 0.19, 0.18)),
+                surroundings: Surroundings::Image(SurroundingsImage {
+                    intensity: 1000.0,
+                    ..SurroundingsImage::new(image)
+                }),
+                ..Environment::default()
+            });
+            if sun {
+                let _ = c.spawn_light(Light::Directional(DirectionalLight {
+                    direction: Vec3::new(-0.45, -0.7, -0.55),
+                    illuminance: 30_000.0,
+                    shadows: true,
+                    ..DirectionalLight::default()
+                }));
+            }
+            let _ = c.spawn_camera(Camera {
+                exposure: Exposure::Ev100(13.0),
+                tonemapping: Tonemapping::AgX,
+                ..famous_camera(target)
+            });
+            Ok(())
+        };
+        scene(adapter, pool, out, name, false, setup, |_| {})?;
+    }
+    (out.quality, out.occlusion, out.limits) = (None, None, limits);
+    Ok(())
+}
+
+/// The least with which there are probes, patterns and the tier `High`.
+fn enough_for_high(out: &mut Output<'_>) {
+    if let Some(limits) = &mut out.limits {
+        limits.max_sampled_textures_per_shader_stage = 16;
+        limits.max_uniform_buffers_per_shader_stage = 7;
+        limits.max_storage_buffers_per_shader_stage = 8;
+        // Three cubes; a pattern in each of eight layers.
+        limits.max_texture_array_layers = 18;
+        limits.max_bindings_per_bind_group = limits.max_bindings_per_bind_group.max(18);
+    }
+}
+
+/// Two rooms without and with reflection probes (DECISIONS.md #199), and a pattern in front of a lamp (#200).
+fn room_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let limits = out.limits;
+    enough_for_high(out);
+    let of = |tier, samples| Some((tier, samples, RenderResolution::Native));
+    let (one, four) = (AntiAliasing::Off, AntiAliasing::Msaa4);
+    let (low, high) = (of(PbrTier::Low, one), of(PbrTier::High, one));
+    let smooth = of(PbrTier::High, four);
+    for (name, probes, pattern, quality) in [
+        ("rooms", false, false, None),
+        ("rooms_pattern", false, true, None),
+        ("rooms_probes", true, true, None),
+        ("rooms_ball", true, false, None),
+        ("rooms_low", true, true, low),
+        ("rooms_high", true, true, high),
+        ("rooms_msaa4", true, true, smooth),
+    ] {
+        (out.quality, out.probes) = (quality, probes);
+        let setup = |c: &mut SceneCommands, target| {
+            let rooms = rooms::Rooms {
+                probes: probes.then_some(ProbeRefresh::Once),
+                pattern,
+                layers: quality == high || quality == smooth,
+                shadows: true,
+                ball: name == "rooms_ball",
+                still: false,
+            };
+            rooms::build(c, rooms)?;
+            let (position, rotation, fov_y) = rooms::view();
+            let _ = c.spawn_camera(Camera {
+                position,
+                rotation,
+                projection: Projection::Perspective { fov_y, near: 0.1 },
+                exposure: Exposure::Ev100(5.5),
+                tonemapping: Tonemapping::AgX,
+                ..Camera::new(target)
+            });
+            Ok(())
+        };
+        scene(adapter, pool, out, name, false, setup, |_| {})?;
+    }
+    (out.quality, out.probes, out.limits) = (None, false, limits);
+    Ok(())
+}
+
+/// Fields of teapots and Suzannes in instance groups, each in a color of its own (DECISIONS.md #203).
+fn field_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let native = RenderResolution::Native;
+    let smooth = Some((PbrTier::Low, AntiAliasing::Msaa4, native));
+    for (name, quality) in [("groups", None), ("groups_low_msaa4", smooth)] {
+        out.quality = quality;
+        let setup = |c: &mut SceneCommands, target| {
+            let _ = Field::plant(c, 3_000, Made::Groups, true, false)?;
+            field::light(c);
+            let _ = c.spawn_camera(field::camera(target));
+            Ok(())
+        };
+        scene(adapter, pool, out, name, name == "groups", setup, |_| {})?;
+    }
+    out.quality = None;
+    Ok(())
+}
+
+/// The field again, with impostors for what is farther away than some rows (DECISIONS.md #205).
+fn impostor_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let native = RenderResolution::Native;
+    let of = |tier, samples| Some((tier, samples, native));
+    let limits = out.limits;
+    enough_for_high(out);
+    if let Some(limits) = &mut out.limits {
+        limits.max_color_attachments = 4;
+    }
+    out.pictures = true;
+    for (name, quality, occlusion) in [
+        ("impostors", None, false),
+        ("impostors_occlusion", None, true),
+        (
+            "impostors_low_msaa4",
+            of(PbrTier::Low, AntiAliasing::Msaa4),
+            false,
+        ),
+        (
+            "impostors_high",
+            of(PbrTier::High, AntiAliasing::Off),
+            false,
+        ),
+    ] {
+        out.quality = quality;
+        out.occlusion = occlusion.then(AmbientOcclusionSettings::default);
+        let setup = |c: &mut SceneCommands, target| {
+            let _ = Field::plant(c, 3_000, Made::Groups, true, true)?;
+            field::light(c);
+            let _ = c.spawn_camera(field::camera(target));
+            Ok(())
+        };
+        scene(adapter, pool, out, name, name == "impostors", setup, |_| {})?;
+    }
+    (out.quality, out.occlusion, out.pictures, out.limits) = (None, None, false, limits);
+    Ok(())
+}
+
+/// Suzannes and teapots in other shapes, some with joints as well (DECISIONS.md #204).
+fn face_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let native = RenderResolution::Native;
+    let smooth = Some((PbrTier::Low, AntiAliasing::Msaa4, native));
+    for (name, quality, time) in [
+        ("faces", None, 0.4),
+        ("faces_later", None, 1.7),
+        ("faces_low_msaa4", smooth, 1.7),
+    ] {
+        out.quality = quality;
+        let setup = |c: &mut SceneCommands, target| {
+            Faces::new(c, 18)?.pose(c, time)?;
+            faces::light(c);
+            let _ = c.spawn_camera(faces::camera(target));
+            Ok(())
+        };
+        scene(adapter, pool, out, name, name == "faces", setup, |_| {})?;
+    }
+    out.quality = None;
+    Ok(())
+}
+
+/// The [`famous`] models under the sky of an atmosphere (DECISIONS.md #177, #178), with Suzannes as large as
+/// mountains up to 60 km away.
+fn sky_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let native = RenderResolution::Native;
+    let low = Some((PbrTier::Low, AntiAliasing::Off, native));
+    let smooth = Some((PbrTier::Medium, AntiAliasing::Msaa4, native));
+    // The height of the sun in degrees, how high the camera is, and the exposure.
+    for (name, sun, height, ev, quality) in [
+        ("air_noon", 50.0f32, 3.4, 14.5, None),
+        ("air_evening", 2.5, 3.4, 11.5, None),
+        ("air_dusk", -4.0, 3.4, 6.5, None),
+        ("air_high", 25.0, 9_000.0, 14.5, None),
+        ("air_low", 50.0, 3.4, 14.5, low),
+        ("air_msaa4", 2.5, 3.4, 11.5, smooth),
+    ] {
+        out.quality = quality;
+        let setup = |c: &mut SceneCommands, target| {
+            famous(c)?;
+            let suzanne = c.add_mesh(models::suzanne()?);
+            let rock = c.add_material(MaterialDesc {
+                base_color: LinearRgba::rgb(0.2, 0.19, 0.17),
+                roughness: 0.9,
+                ..MaterialDesc::default()
+            });
+            for (x, z, size) in [
+                (-4_000.0, -8_000.0, 1_000.0f32),
+                (9_000.0, -20_000.0, 2_200.0),
+                (-22_000.0, -38_000.0, 4_000.0),
+                (22_000.0, -60_000.0, 6_000.0),
+            ] {
+                let place = LargeTransform::new(
+                    DVec3::new(x, f64::from(size) * 0.3, z),
+                    Quat::IDENTITY,
+                    Vec3::splat(size),
+                );
+                let _ = c.spawn_mesh(MeshInstance::new(suzanne, rock, place));
+            }
+            c.set_environment(Environment {
+                atmosphere: Some(Atmosphere::default()),
+                surroundings: Surroundings::Sky,
+                ground: Some(LinearRgba::rgb(0.16, 0.15, 0.1)),
+                ..Environment::default()
+            });
+            // Before the camera.
+            let up = sun.to_radians();
+            let to_sun = Vec3::new(0.12 * up.cos(), up.sin(), -0.9928 * up.cos());
+            let _ = c.spawn_light(Light::Directional(DirectionalLight {
+                direction: -to_sun,
+                illuminance: Atmosphere::SUN,
+                shadows: true,
+                ..DirectionalLight::default()
+            }));
+            let near = famous_camera(target);
+            let _ = c.spawn_camera(Camera {
+                position: DVec3::new(near.position.x, height, near.position.z),
+                rotation: Quat::from_rotation_x(-0.08),
+                exposure: Exposure::Ev100(ev),
+                tonemapping: Tonemapping::AgX,
+                ..near
+            });
+            Ok(())
+        };
+        scene(adapter, pool, out, name, false, setup, |_| {})?;
+    }
+    out.quality = None;
+    Ok(())
+}
+
+/// The [`famous`] models as `Develop` shows them (DECISIONS.md #180 to #182): with an exposure from their own
+/// light, with bright and dark places nearer to each other, and with bloom.
+fn develop_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let auto = Exposure::Auto(AutoExposure::default());
+    let night = Exposure::Ev100(4.0);
+    // The sun, or lamps.
+    for (name, sun, exposure, bloom, local, tonemapping) in [
+        (
+            "develop_day",
+            Some(50.0f32),
+            auto,
+            false,
+            false,
+            Tonemapping::AgX,
+        ),
+        (
+            "develop_evening",
+            Some(4.0),
+            auto,
+            true,
+            false,
+            Tonemapping::AgX,
+        ),
+        ("develop_night", None, auto, true, false, Tonemapping::AgX),
+        ("develop_bloom", None, night, true, false, Tonemapping::Aces),
+        (
+            "develop_local",
+            Some(4.0),
+            auto,
+            false,
+            true,
+            Tonemapping::AgX,
+        ),
+        (
+            "develop_all",
+            Some(4.0),
+            auto,
+            true,
+            true,
+            Tonemapping::None,
+        ),
+    ] {
+        let mut settings = (BloomSettings::default(), LocalExposureSettings::default());
+        settings.0.enabled = bloom;
+        settings.1.enabled = local;
+        out.develop = Some(settings);
+        let setup = |c: &mut SceneCommands, target| {
+            famous(c)?;
+            match sun {
+                Some(height) => {
+                    c.set_environment(Environment {
+                        atmosphere: Some(Atmosphere::default()),
+                        surroundings: Surroundings::Sky,
+                        ground: Some(LinearRgba::rgb(0.16, 0.15, 0.1)),
+                        ..Environment::default()
+                    });
+                    let up = height.to_radians();
+                    let _ = c.spawn_light(Light::Directional(DirectionalLight {
+                        direction: -Vec3::new(0.12 * up.cos(), up.sin(), -0.9928 * up.cos()),
+                        illuminance: Atmosphere::SUN,
+                        shadows: true,
+                        ..DirectionalLight::default()
+                    }));
+                }
+                None => lit_night(c, None)?,
+            }
+            let _ = c.spawn_camera(Camera {
+                exposure,
+                tonemapping,
+                ..famous_camera(target)
+            });
+            Ok(())
+        };
+        scene(adapter, pool, out, name, false, setup, |_| {})?;
+    }
+    out.develop = None;
+    day_scenes(adapter, pool, out)?;
+    night_scenes(adapter, pool, out)
+}
+
+/// The [`famous`] models from noon to night with an exposure that follows the light, and with that of the noon
+/// (DECISIONS.md #190); then places with lamps, whose light is known from `docs/light-reference.md`.
+fn day_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let auto = Exposure::Auto(AutoExposure::default());
+    out.develop = Some(<_>::default());
+    for (name, fixed, height) in [
+        ("hours_1_noon", "hours_1_noon_fixed", 50.0f32),
+        ("hours_2_low_sun", "hours_2_low_sun_fixed", 8.0),
+        ("hours_3_sunset", "hours_3_sunset_fixed", 0.0),
+        ("hours_4_dusk", "hours_4_dusk_fixed", -6.0),
+        ("hours_5_night", "hours_5_night_fixed", -30.0),
+    ] {
+        for (name, exposure) in [(name, auto), (fixed, Exposure::Ev100(14.5))] {
+            let setup = |c: &mut SceneCommands, target| {
+                famous(c)?;
+                c.set_environment(Environment {
+                    atmosphere: Some(Atmosphere::default()),
+                    surroundings: Surroundings::Sky,
+                    ground: Some(LinearRgba::rgb(0.16, 0.15, 0.1)),
+                    ..Environment::default()
+                });
+                let up = height.to_radians();
+                // From the left, and a little from the front.
+                let _ = c.spawn_light(Light::Directional(DirectionalLight {
+                    direction: -Vec3::new(-0.8 * up.cos(), up.sin(), 0.6 * up.cos()),
+                    illuminance: Atmosphere::SUN,
+                    shadows: true,
+                    ..DirectionalLight::default()
+                }));
+                let _ = c.spawn_camera(Camera {
+                    exposure,
+                    tonemapping: Tonemapping::AgX,
+                    ..famous_camera(target)
+                });
+                Ok(())
+            };
+            scene(adapter, pool, out, name, false, setup, |_| {})?;
+        }
+    }
+    for (name, place) in [
+        ("eye_room", Place::Room),
+        ("eye_street", Place::Street),
+        ("eye_candle", Place::Candle),
+    ] {
+        let setup = |c: &mut SceneCommands, target| {
+            let known = place.scene();
+            let _ = known.spawn(c)?;
+            let _ = c.spawn_camera(Camera {
+                exposure: auto,
+                ..known.camera(target)
+            });
+            Ok(())
+        };
+        scene(adapter, pool, out, name, false, setup, |_| {})?;
+    }
+    out.develop = None;
+    Ok(())
+}
+
+/// The [`famous`] models under the sky of a night (DECISIONS.md #192 to #196): by a full moon, by the stars alone, with a
+/// young moon after sunset, on a planet of another star without air, and the sky alone as with a longer
+/// exposure. The stars and the Milky Way are generated ones.
+fn night_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let auto = Exposure::Auto(AutoExposure::default());
+    let towards = |height: f32, turn: f32| {
+        let (up, turn) = (height.to_radians(), turn.to_radians());
+        Vec3::new(up.cos() * turn.sin(), up.sin(), -up.cos() * turn.cos())
+    };
+    // From the left, and a little from the front, as the Sun of `day_scenes`.
+    let front = towards(42.0, -127.0);
+    out.develop = Some(<_>::default());
+    for (name, exposure, sun, moon) in [
+        ("night_full_moon", auto, -front, Some(front)),
+        ("night_stars", auto, towards(-40.0, 60.0), None),
+        (
+            "night_young_moon",
+            auto,
+            towards(-7.0, -28.0),
+            Some(towards(9.0, -16.0)),
+        ),
+        (
+            "night_other_planet",
+            auto,
+            towards(35.0, -110.0),
+            Some(towards(9.0, 12.0)),
+        ),
+        (
+            "night_sky",
+            Exposure::Ev100(-7.0),
+            towards(-40.0, 60.0),
+            None,
+        ),
+    ] {
+        let other = name == "night_other_planet";
+        let setup = |c: &mut SceneCommands, target| {
+            famous(c)?;
+            let milky_way = MilkyWay::new(c.add_texture(generated_milky_way(1)?));
+            let mut moon = moon.map(|direction| Moon {
+                direction,
+                ..Moon::default()
+            });
+            if other {
+                moon = moon.map(|moon| Moon {
+                    // As bright as ours, and as much more light as it is larger.
+                    size: 0.12,
+                    illuminance: 56.0,
+                    color: LinearRgba::rgb(1.5, 0.9, 0.6),
+                    ..moon
+                });
+            }
+            c.set_environment(Environment {
+                atmosphere: (!other).then(Atmosphere::default),
+                sky: if other {
+                    Sky {
+                        zenith: LinearRgba::BLACK,
+                        horizon: LinearRgba::BLACK,
+                        ground: LinearRgba::rgb(2_000.0, 1_500.0, 1_100.0),
+                    }
+                } else {
+                    Sky::default()
+                },
+                surroundings: Surroundings::Sky,
+                ground: Some(LinearRgba::rgb(0.16, 0.15, 0.1)),
+                night: Some(NightSky {
+                    // The middle of the galaxy is over the horizon, and its band goes up from there.
+                    turn: Quat::from_xyzw(0.287_14, 0.267_62, 0.837_86, 0.379_37),
+                    milky_way: Some(milky_way),
+                    moon,
+                    ..NightSky::default()
+                }),
+                ..Environment::default()
+            });
+            let _ = c.spawn_light(Light::Directional(DirectionalLight {
+                direction: -sun,
+                illuminance: Atmosphere::SUN,
+                shadows: true,
+                ..DirectionalLight::default()
+            }));
+            let mut camera = Camera {
+                exposure,
+                tonemapping: Tonemapping::AgX,
+                ..famous_camera(target)
+            };
+            if name == "night_sky" {
+                camera.rotation = Quat::from_rotation_x(0.45);
+            }
+            let _ = c.spawn_camera(camera);
+            Ok(())
+        };
+        scene(adapter, pool, out, name, false, setup, |_| {})?;
+    }
+    out.develop = None;
+    Ok(())
+}
+
+/// How the frames of [`steady_scenes`] are drawn.
+struct Steady {
+    name: &'static str,
+    mode: AntiAliasing,
+    scale: f32,
+    /// The camera and two of the models move.
+    moves: bool,
+    /// With transparent things that have shadows of points.
+    glass: bool,
+    tier: PbrTier,
+}
+
+/// The [`famous`] models with smooth edges: in one picture, over time, and at half the resolution, also while
+/// they move (DECISIONS.md #184 to #187); and the shadows of what is transparent (#188). Each is the last of 24
+/// frames after a cut, as a screenshot (#189).
+fn steady_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    let steady = |name, mode, scale, moves| Steady {
+        name,
+        mode,
+        scale,
+        moves,
+        glass: false,
+        tier: PbrTier::Medium,
+    };
+    let glass = |name, mode, tier| Steady {
+        glass: true,
+        tier,
+        ..steady(name, mode, 1.0, false)
+    };
+    let (off, temporal) = (AntiAliasing::Off, AntiAliasing::Temporal);
+    for one in [
+        steady("steady_temporal", temporal, 1.0, false),
+        steady("steady_half", temporal, 0.5, false),
+        steady("steady_moves", temporal, 1.0, true),
+        steady("steady_moves_half", temporal, 0.5, true),
+        glass("steady_glass", temporal, PbrTier::Medium),
+        glass("steady_glass_off", off, PbrTier::Medium),
+        glass("steady_glass_low", off, PbrTier::Low),
+    ] {
+        let named = |part: Option<&str>| part.is_some_and(|part| one.name.contains(part));
+        if (out.only.is_some() && !named(out.only)) || named(out.skip) {
+            continue;
+        }
+        steady_scene(adapter, pool, out, &one)?;
+    }
+    Ok(())
+}
+
+fn steady_scene(adapter: &Adapter, pool: &ThreadPool, out: &Output<'_>, one: &Steady) -> Res<()> {
+    let name = one.name;
+    let executor = Executor::new(pool, AsyncConfig::default())?;
+    let desc = RendererDescriptor {
+        required_limits: out.limits,
+        ..RendererDescriptor::default()
+    };
+    let features: Vec<Box<dyn RenderFeature>> = vec![
+        Box::new(Scene3d::new().with_executor(&executor)),
+        Box::new(Upscale::new()),
+        Box::new(Smooth::new()),
+    ];
+    let mut renderer = Renderer::new(adapter, &desc, features)?;
+    let mut settings = out.gpu.settings();
+    settings.set(PbrSettings {
+        tier: one.tier,
+        ..PbrSettings::default()
+    });
+    settings.set(one.mode);
+    settings.set(if one.scale < 1.0 {
+        RenderResolution::Scale(one.scale)
+    } else {
+        RenderResolution::Native
+    });
+    settings.set(ShadowSettings {
+        max_views_per_frame: 64,
+        ..ShadowSettings::default()
+    });
+    renderer.apply_settings(settings)?;
+    let size = out.size;
+    let surface = renderer.add_offscreen_surface(&SurfaceDesc {
+        width: size.0,
+        height: size.1,
+        ..SurfaceDesc::default()
+    })?;
+    let mut camera = Camera {
+        tonemapping: Tonemapping::AgX,
+        ..famous_camera(RenderTarget::Surface(surface))
+    };
+    let mut commands = renderer.commands();
+    if one.glass {
+        alphas_with(&mut commands, true)?;
+    } else {
+        famous(&mut commands)?;
+    }
+    let _ = commands.spawn_light(Light::Directional(DirectionalLight {
+        shadows: true,
+        ..DirectionalLight::default()
+    }));
+    let id = commands.spawn_camera(camera);
+    let place = |at: [f64; 3], turn: f32, scale: f32| {
+        let turn = Quat::from_rotation_y(turn);
+        LargeTransform::new(DVec3::from_array(at), turn, Vec3::splat(scale))
+    };
+    let mut movers = Vec::new();
+    if one.moves {
+        let gold = commands.add_material(MaterialDesc {
+            base_color: LinearRgba::rgb(0.95, 0.65, 0.3),
+            metallic: 1.0,
+            roughness: 0.3,
+            ..MaterialDesc::default()
+        });
+        for mesh in [models::suzanne()?, models::teapot(12)?] {
+            let mesh = commands.add_mesh(mesh);
+            let at = place([0.0, 1.0, 3.0], 0.0, 0.8);
+            movers.push(commands.spawn_mesh(MeshInstance::new(mesh, gold, at)));
+        }
+    }
+    renderer.apply(commands)?;
+    let mode = QualityMode::new(one.tier, one.mode);
+    let picture = steady_picture(
+        name,
+        &mut renderer,
+        pool,
+        surface,
+        (mode, one.scale >= 1.0),
+        |c, frame| {
+            let t = f64::from(frame) / 60.0;
+            camera.cuts = 1;
+            if one.moves {
+                camera.position = DVec3::new(0.4 - t * 1.5, 3.4, 9.5);
+                if let [suzanne, teapot] = movers[..] {
+                    let at = [-3.0 + t * 8.0, 1.2, 3.2];
+                    c.set_mesh_transform(suzanne, place(at, 0.4, 0.8));
+                    let at = [3.4, 1.0, 3.4];
+                    c.set_mesh_transform(teapot, place(at, t as f32 * 5.0, 0.5));
+                }
+            }
+            c.update_camera(id, camera);
+        },
+    )
+    .map_err(|err| format!("{name}: {err}"))?;
+    out.save(name, size, "rgba8", &picture.pixels)
+}
+
+/// Waits for a mode, also for whether the scene has all pixels of the view. Then 24 frames, each after `change`,
+/// and a screenshot of the last one.
+fn steady_picture(
+    name: &str,
+    renderer: &mut Renderer,
+    pool: &ThreadPool,
+    surface: SurfaceId,
+    (mode, native): (QualityMode, bool),
+    mut change: impl FnMut(&mut SceneCommands, u32),
+) -> Res<Screenshot> {
+    let size = renderer
+        .surface_configuration(surface)
+        .map(|of| (of.width, of.height))
+        .ok_or("no surface")?;
+    let mut input = FrameInput::fixed(0, 1.0 / 60.0);
+    let start = std::time::Instant::now();
+    // The time stands still until everything is there. Shadows of lamps come one after the other and need a quarter
+    // of a second to be as dark as they are; an exposure measured before that would still be seen at the end.
+    let mut rests = 0;
+    loop {
+        let report = renderer.render(pool, &input)?;
+        let expected = |w: &RenderWarning| {
+            matches!(w, RenderWarning::LimitsReduced { .. }) || keeps_the_picture(name, w)
+        };
+        if !report.warnings.iter().all(expected) || !report.quarantined.is_empty() {
+            return Err(format!("{:?} {:?}", report.warnings, report.quarantined).into());
+        }
+        let settled = renderer
+            .frame_data::<QualityStates>()
+            .is_some_and(|states| {
+                states.modes().iter().all(|state| state.waiting == 0)
+                    && states.cameras().all(|(_, drawn)| {
+                        drawn.mode == mode && (drawn.scene_size == size) == native
+                    })
+            });
+        let shadows = report.counters.shadows;
+        rests = if settled && shadows.drawn == 0 && shadows.postponed == 0 {
+            rests + 1
+        } else {
+            0
+        };
+        if rests > 20 {
+            break;
+        }
+        if start.elapsed().as_secs() > 60 {
+            let states = renderer.frame_data::<QualityStates>();
+            return Err(format!("{mode:?} never came: {states:?}, {shadows:?}").into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    for frame in 0..24u32 {
+        let mut commands = renderer.commands();
+        change(&mut commands, frame);
+        renderer.apply(commands)?;
+        if frame == 23 {
+            renderer.screenshot(surface)?;
+        }
+        let _ = renderer.render(pool, &input)?;
+        input = input.next(1.0 / 60.0);
+    }
+    renderer.wait_idle()?;
+    Ok(renderer.poll_screenshot().ok_or("no screenshot")??)
+}
+
+/// The four levels of quality: the [`famous`] models with a teapot of chrome and a row of posts
+/// that goes 180 m away, in the light of a low sun and of lamps.
+fn quality_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    for (day, light) in [(true, "sun"), (false, "lamps")] {
+        for quality in QualityLevel::ALL {
+            let name = format!("quality_{light}_{}", quality.name());
+            let named = |part: Option<&str>| part.is_some_and(|part| name.contains(part));
+            // An atlas of 8192 texels is not in the least limits, and the level has a smaller one.
+            let most = out.limits.map_or(u32::MAX, |l| l.max_texture_dimension_2d);
+            let fits = quality < QualityLevel::Ultra || most >= 8192;
+            if (out.only.is_some() && !named(out.only)) || named(out.skip) || !fits {
+                continue;
+            }
+            quality_scene(adapter, pool, out, quality, day)
+                .and_then(|(size, pixels)| out.save(&name, size, "rgba8", &pixels))
+                .map_err(|err| format!("{name}: {err}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn quality_scene(
+    adapter: &Adapter,
+    pool: &ThreadPool,
+    out: &Output<'_>,
+    quality: QualityLevel,
+    day: bool,
+) -> Res<((u32, u32), Vec<u8>)> {
+    let executor = Executor::new(pool, AsyncConfig::default())?;
+    let desc = RendererDescriptor {
+        required_limits: out.limits,
+        ..RendererDescriptor::default()
+    };
+    let scene = Scene3d::new()
+        .with_executor(&executor)
+        .with_lighting_inputs();
+    let features: Vec<Box<dyn RenderFeature>> = vec![
+        Box::new(scene),
+        Box::new(AmbientOcclusion::new()),
+        Box::new(Upscale::new()),
+        Box::new(Develop::new()),
+        Box::new(Smooth::new()),
+    ];
+    let mut renderer = Renderer::new(adapter, &desc, features)?;
+    let mut settings = renderer.quality_settings(quality);
+    out.gpu.put(&mut settings);
+    renderer.apply_settings(settings)?;
+    let surface = renderer.add_offscreen_surface(&SurfaceDesc {
+        width: out.size.0,
+        height: out.size.1,
+        ..SurfaceDesc::default()
+    })?;
+    let mut commands = renderer.commands();
+    let c = &mut commands;
+    famous(c)?;
+    let teapot = c.add_mesh(models::teapot(12)?);
+    let post = c.add_mesh(MeshData::cuboid(Vec3::new(0.5, 6.0, 0.5))?);
+    let chrome = c.add_material(MaterialDesc {
+        base_color: LinearRgba::rgb(0.75, 0.77, 0.8),
+        metallic: 1.0,
+        roughness: 0.03,
+        ..MaterialDesc::default()
+    });
+    let wood = c.add_material(MaterialDesc {
+        base_color: LinearRgba::rgb(0.4, 0.27, 0.16),
+        ..MaterialDesc::default()
+    });
+    let mut put = |mesh, material, at: [f64; 3]| {
+        let at = LargeTransform::from_translation(DVec3::from_array(at));
+        let _ = c.spawn_mesh(MeshInstance::new(mesh, material, at));
+    };
+    put(teapot, chrome, [6.6, 0.0, 0.4]);
+    for i in 0..18 {
+        put(post, wood, [-9.0, 3.0, -10.0 * f64::from(i)]);
+    }
+    if day {
+        c.set_environment(Environment {
+            atmosphere: Some(Atmosphere::default()),
+            surroundings: Surroundings::Sky,
+            ground: Some(LinearRgba::rgb(0.16, 0.15, 0.1)),
+            ..Environment::default()
+        });
+        let _ = c.spawn_light(Light::Directional(DirectionalLight {
+            direction: Vec3::new(0.8, -0.35, -0.45),
+            illuminance: Atmosphere::SUN,
+            shadows: true,
+            ..DirectionalLight::default()
+        }));
+    } else {
+        lit_night(c, Some(1.0))?;
+    }
+    let mut camera = Camera {
+        exposure: Exposure::Auto(AutoExposure::default()),
+        tonemapping: Tonemapping::AgX,
+        ..famous_camera(RenderTarget::Surface(surface))
+    };
+    let id = c.spawn_camera(camera);
+    renderer.apply(commands)?;
+    // Without surroundings there is nothing that `High` would do better.
+    let tier = if day {
+        quality.into()
+    } else {
+        PbrTier::from(quality).min(PbrTier::Medium)
+    };
+    let mode = QualityMode::new(tier, quality.into());
+    let native = RenderResolution::from(quality) == RenderResolution::Native;
+    let picture = steady_picture(
+        "reference",
+        &mut renderer,
+        pool,
+        surface,
+        (mode, native),
+        |c, _| {
+            camera.cuts = 1;
+            c.update_camera(id, camera);
+        },
+    )?;
+    Ok(((picture.width, picture.height), picture.pixels))
+}
+
 /// The color chart with every tone curve, and the places of `docs/light-reference.md`.
 fn references(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
     for place in Place::ALL {
@@ -1796,7 +2783,7 @@ fn sprite_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> 
     type Setup = fn(&mut SceneCommands, RenderTarget) -> Res<()>;
     let nothing = |_: &mut SceneCommands| {};
     out.size = SIZE;
-    let alone: [(&str, bool, Setup); 16] = [
+    let alone: [(&str, bool, Setup); 19] = [
         ("sprites_order", true, sprites::order),
         ("sprites_blend", false, sprites::blends),
         ("sprites_turns", false, sprites::turns),
@@ -1819,6 +2806,9 @@ fn sprite_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> 
         ("lit_2d_figures", true, lit::figures),
         ("lit_2d_mixed", true, lit::mixed),
         ("lit_2d_pixels", true, lit::pixels),
+        ("lit_2d_figures_shadows", false, lit::figures_shadows),
+        ("lit_2d_mixed_shadows", false, lit::mixed_shadows),
+        ("lit_2d_pixels_shadows", false, lit::pixels_shadows),
     ];
     for (name, pick, setup) in alone {
         let shown = Shown {
@@ -1919,6 +2909,8 @@ fn run(options: &Options) -> Res<()> {
             limits.max_storage_buffer_binding_size = 1 << 20;
             // And the HDR image that is read back into a buffer.
             limits.max_buffer_size = 16 << 20;
+            // Every device has 4, and what smooths over time needs 3.
+            limits.max_color_attachments = 3;
             limits
         }),
         size: SIZE,
@@ -1928,6 +2920,9 @@ fn run(options: &Options) -> Res<()> {
         quality: None,
         shadows: None,
         occlusion: None,
+        develop: None,
+        probes: false,
+        pictures: false,
     };
     let nothing = |_: &mut SceneCommands| {};
 
@@ -2274,10 +3269,19 @@ fn run(options: &Options) -> Res<()> {
     qualities(&adapter, &pool, &mut out)?;
     references(&adapter, &pool, &mut out)?;
     sprite_scenes(&adapter, &pool, &mut out)?;
+    out.size = options.size;
     alpha_scenes(&adapter, &pool, &mut out)?;
     shadow_scenes(&adapter, &pool, &mut out)?;
-    out.size = options.size;
     surrounding_scenes(&adapter, &pool, &mut out)?;
+    fine_scenes(&adapter, &pool, &mut out)?;
+    room_scenes(&adapter, &pool, &mut out)?;
+    field_scenes(&adapter, &pool, &mut out)?;
+    impostor_scenes(&adapter, &pool, &mut out)?;
+    face_scenes(&adapter, &pool, &mut out)?;
+    sky_scenes(&adapter, &pool, &mut out)?;
+    develop_scenes(&adapter, &pool, &mut out)?;
+    steady_scenes(&adapter, &pool, &mut out)?;
+    quality_scenes(&adapter, &pool, &mut out)?;
     if out.only.is_none() {
         probe(&adapter, &pool, &out)?;
     }
@@ -2346,7 +3350,11 @@ fn options() -> Res<Options> {
 
 fn main() -> ExitCode {
     match options().and_then(|options| run(&options)) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            let noted = NOTED.lock().map_or(0, |noted| noted.len());
+            println!("{noted} warnings that change no picture");
+            ExitCode::SUCCESS
+        }
         Err(err) => {
             eprintln!("pass_images: {err}");
             ExitCode::FAILURE

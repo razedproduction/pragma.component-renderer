@@ -12,7 +12,7 @@ use pragma_renderer_core::{
 };
 
 use crate::lod::{Bucket, Clock, LodSettings, LodTable, Look, is_old, slot_of, ticks};
-use crate::{CameraId, MeshInstanceId};
+use crate::{CameraId, InstanceGroupId, MeshInstanceId};
 
 /// Objects in a block: a power of two that vector registers divide.
 const LANES: usize = 16;
@@ -70,6 +70,27 @@ impl Default for CullSettings {
         }
     }
 }
+
+/// What an object belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Owner {
+    Mesh(MeshInstanceId),
+    /// And its number in the group.
+    Group(InstanceGroupId, u32),
+}
+
+/// A part of the grid that the instances of one group are sorted into (DECISIONS.md #203): `step` halves of a cell,
+/// and where in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Tile {
+    pub group: InstanceGroupId,
+    pub cell: u32,
+    pub step: u8,
+    pub at: [u16; 3],
+}
+
+/// The groups that share a number: those of a cell, and one of the tiles.
+const KINDS: u32 = 3;
 
 /// An object as visibility sees it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -373,7 +394,7 @@ impl Extent {
     }
 }
 
-/// The objects of one cell with the same class of size.
+/// The objects of one cell with the same class of size, or those of a tile.
 #[derive(Debug, Clone)]
 struct Group {
     blocks: Vec<Block>,
@@ -391,8 +412,11 @@ struct Group {
     /// Its frame's place in [`CullSet::frames`], and its place there.
     home: u32,
     home_at: u32,
-    /// The centre of the cell in the frame.
+    /// The index of the cell, and its centre in the frame.
+    cell: u32,
     centre: DVec3,
+    /// While something is in it.
+    tile: Option<Tile>,
 }
 
 impl Group {
@@ -406,7 +430,9 @@ impl Group {
         waits: false,
         home: NOWHERE,
         home_at: 0,
+        cell: 0,
         centre: DVec3::ZERO,
+        tile: None,
     };
 
     /// The lanes with an object of each block that has one.
@@ -489,14 +515,19 @@ struct Home {
 struct Place {
     group: u32,
     at: u32,
-    id: MeshInstanceId,
+    owner: Owner,
 }
 
 /// Every object that a view may see, in groups.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CullSet {
-    /// By cell, twice: its objects and its large ones.
+    /// By cell, its objects and its large ones; and after the two of each cell one of the tiles, which have
+    /// numbers of their own.
     groups: Vec<Group>,
+    tiles: HashMap<Tile, u32>,
+    free_tiles: Vec<u32>,
+    /// How many tiles had a number at once.
+    tiles_made: u32,
     homes: Vec<Home>,
     free_homes: Vec<u32>,
     by_frame: HashMap<Option<SpatialFrameId>, u32>,
@@ -506,6 +537,10 @@ pub(crate) struct CullSet {
     slots: Vec<Option<(MeshInstanceId, u32)>>,
     /// The revision that changed an object last, by its slot.
     changed: Vec<u64>,
+    /// When it was changed last, and how long it has to rest after that.
+    rests: Vec<Rest>,
+    /// The number of the frame.
+    frame: u64,
     /// Whether shadow maps draw an object of theirs, by its slot.
     casters: Vec<bool>,
     /// The slot of its material plus one, if that has holes; else 0. By its slot.
@@ -518,6 +553,43 @@ pub(crate) struct CullSet {
     revision: u64,
     /// The revision that was measured.
     measured: u64,
+}
+
+/// After so many frames without a change an object counts as one that rests.
+const RESTS: u32 = 30;
+/// At the most, for one that moves again and again after it rested.
+const RESTS_MOST: u32 = 960;
+
+/// When an object counts as one that rests: what it shows is then worth keeping (DECISIONS.md #223).
+#[derive(Debug, Clone, Copy)]
+struct Rest {
+    since: u64,
+    /// The frames that it has to stay as it is.
+    needs: u32,
+}
+
+impl Rest {
+    const NEW: Self = Self {
+        since: 0,
+        needs: RESTS,
+    };
+
+    const fn at(&self, frame: u64) -> bool {
+        frame.saturating_sub(self.since) >= self.needs as u64
+    }
+
+    /// It changed. One that rested for no longer than it had to waits twice as long the next time, one that rested for much
+    /// longer half as long.
+    fn end(&mut self, frame: u64) {
+        let rested = frame.saturating_sub(self.since);
+        let needs = u64::from(self.needs);
+        if rested >= needs.saturating_mul(4) {
+            self.needs = (self.needs / 2).max(RESTS);
+        } else if rested >= needs {
+            self.needs = self.needs.saturating_mul(2).min(RESTS_MOST);
+        }
+        self.since = frame;
+    }
 }
 
 fn grow<T: Clone>(list: &mut Vec<T>, index: usize, empty: T) -> Result<(), RenderError> {
@@ -551,38 +623,134 @@ impl CullSet {
             .flat_map(|home| &home.groups)
             .filter_map(|&group| self.group(group))
             .flat_map(Group::slots)
-            .filter_map(|slot| Some(self.place(slot)?.id))
+            .filter_map(|slot| match self.place(slot)?.owner {
+                Owner::Mesh(id) => Some(id),
+                Owner::Group(..) => None,
+            })
     }
 
-    /// Puts `id` where it belongs, or changes it there. `cell` is the index of its cell.
+    /// The group for `tile`, a free one if there is none yet. It is the tile's while something is in it.
+    fn group_of(&mut self, tile: Tile) -> Result<u32, RenderError> {
+        if let Some(&group) = self.tiles.get(&tile) {
+            return Ok(group);
+        }
+        let full = |_| RenderError::out_of_memory(size_of::<Group>());
+        self.tiles.try_reserve(1).map_err(full)?;
+        let number = match self.free_tiles.pop() {
+            Some(number) => number,
+            None => {
+                let number = self.tiles_made;
+                let made = number.saturating_add(1);
+                // So that giving one back needs no memory.
+                let room = (made as usize).saturating_sub(self.free_tiles.len());
+                self.free_tiles.try_reserve(room).map_err(full)?;
+                self.tiles_made = made;
+                number
+            }
+        };
+        let group = number
+            .checked_mul(KINDS)
+            .and_then(|group| group.checked_add(2))
+            .ok_or_else(|| RenderError::out_of_memory(size_of::<Group>()))?;
+        if let Err(error) = grow(&mut self.groups, group as usize, Group::EMPTY) {
+            self.free_tiles.push(number);
+            return Err(error);
+        }
+        self.tiles.insert(tile, group);
+        Ok(group)
+    }
+
+    /// Gives back a tile that nothing came into.
+    fn drop_empty(&mut self, group: u32) {
+        let empty = self
+            .groups
+            .get(group as usize)
+            .is_some_and(|group| group.len == 0);
+        if empty && group.rem_euclid(KINDS) == 2 {
+            self.tiles.retain(|_, of| *of != group);
+            self.free_tiles.push(group.div_euclid(KINDS));
+        }
+    }
+
+    /// Puts the object of `owner` where it belongs, or changes it there. `cell` is the index of its cell; with a
+    /// tile it is among the others of that.
     fn set(
         &mut self,
         cx: &PrepareContext<'_>,
-        id: MeshInstanceId,
+        owner: Owner,
         cell: u32,
+        tile: Option<Tile>,
         item: &Item,
     ) -> Result<Option<Place>, RenderError> {
-        let half = item.half;
-        // A box without an end counts as large as well.
-        let large = !(half.x <= LARGE && half.y <= LARGE && half.z <= LARGE);
-        let group = cell
-            .checked_mul(2)
-            .and_then(|group| group.checked_add(u32::from(large)))
-            .ok_or_else(|| RenderError::out_of_memory(size_of::<Group>()))?;
+        let old = self.place(item.slot);
+        let group = match tile {
+            None => {
+                let half = item.half;
+                // A box without an end counts as large as well.
+                let large = !(half.x <= LARGE && half.y <= LARGE && half.z <= LARGE);
+                let group = cell
+                    .checked_mul(KINDS)
+                    .and_then(|group| group.checked_add(u32::from(large)))
+                    .ok_or_else(|| RenderError::out_of_memory(size_of::<Group>()))?;
+                grow(&mut self.groups, group as usize, Group::EMPTY)?;
+                group
+            }
+            // Most stay where they are.
+            Some(tile) => {
+                let stays = old.map(|old| old.group).filter(|&at| {
+                    self.group(at)
+                        .is_some_and(|group| group.len > 0 && group.tile == Some(tile))
+                });
+                match stays {
+                    Some(group) => group,
+                    None => self.group_of(tile)?,
+                }
+            }
+        };
+        let done = self.set_in(cx, owner, group, cell, tile, old, item);
+        if done.is_err() {
+            self.drop_empty(group);
+        }
+        done
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "one caller")]
+    fn set_in(
+        &mut self,
+        cx: &PrepareContext<'_>,
+        owner: Owner,
+        group: u32,
+        cell: u32,
+        tile: Option<Tile>,
+        old: Option<Place>,
+        item: &Item,
+    ) -> Result<Option<Place>, RenderError> {
         grow(&mut self.places, item.slot as usize, None)?;
-        grow(&mut self.slots, id.raw().index() as usize, None)?;
-        grow(&mut self.groups, group as usize, Group::EMPTY)?;
+        if let Owner::Mesh(id) = owner {
+            grow(&mut self.slots, id.raw().index() as usize, None)?;
+        }
         grow(&mut self.changed, item.slot as usize, 0)?;
+        grow(&mut self.rests, item.slot as usize, Rest::NEW)?;
         grow(&mut self.casters, item.slot as usize, false)?;
         grow(&mut self.holed, item.slot as usize, 0)?;
         self.revision = self.revision.wrapping_add(1);
         if let Some(changed) = self.changed.get_mut(item.slot as usize) {
             *changed = self.revision;
         }
-        let old = self.place(item.slot);
+        if let Some(rest) = self.rests.get_mut(item.slot as usize) {
+            match old {
+                Some(old) if old.owner == owner => rest.end(self.frame),
+                _ => {
+                    *rest = Rest {
+                        since: self.frame,
+                        ..Rest::NEW
+                    }
+                }
+            }
+        }
         if let Some(place) = old
             && place.group == group
-            && place.id == id
+            && place.owner == owner
         {
             self.make_room(group, item)?;
             self.overwrite(place, item);
@@ -596,7 +764,7 @@ impl CullSet {
         }
         self.make_room(group, item)?;
         if at == 0 {
-            self.settle(cx, group, cell)?;
+            self.settle(cx, group, cell, tile)?;
         }
         let Some(entry) = self.groups.get_mut(group as usize) else {
             return Ok(old);
@@ -614,12 +782,14 @@ impl CullSet {
         let place = Place {
             group,
             at: at as u32, // Objects are fewer than slots.
-            id,
+            owner,
         };
         if let Some(entry) = self.places.get_mut(item.slot as usize) {
             *entry = Some(place);
         }
-        if let Some(entry) = self.slots.get_mut(id.raw().index() as usize) {
+        if let Owner::Mesh(id) = owner
+            && let Some(entry) = self.slots.get_mut(id.raw().index() as usize)
+        {
             *entry = Some((id, item.slot));
         }
         Ok(old)
@@ -662,6 +832,7 @@ impl CullSet {
         cx: &PrepareContext<'_>,
         group: u32,
         cell: u32,
+        tile: Option<Tile>,
     ) -> Result<(), RenderError> {
         let (frame, centre) = cx
             .cell_place(cell)
@@ -689,7 +860,8 @@ impl CullSet {
             self.homes.get_mut(home as usize),
         ) {
             entry.home = home;
-            entry.centre = centre;
+            (entry.cell, entry.centre) = (cell, centre);
+            entry.tile = tile;
             entry.extent = Extent::EMPTY;
             entry.loose = 0;
             entry.home_at = home_entry.groups.len() as u32;
@@ -702,7 +874,9 @@ impl CullSet {
     fn take(&mut self, slot: u32) -> Option<Place> {
         let place = self.places.get_mut(slot as usize)?.take()?;
         self.revision = self.revision.wrapping_add(1);
-        if let Some(entry) = self.slots.get_mut(place.id.raw().index() as usize) {
+        if let Owner::Mesh(id) = place.owner
+            && let Some(entry) = self.slots.get_mut(id.raw().index() as usize)
+        {
             *entry = None;
         }
         let group = self.groups.get_mut(place.group as usize)?;
@@ -725,6 +899,11 @@ impl CullSet {
         if last == 0 {
             // The group leaves its frame, and the frame goes with the last one.
             let home_at = group.home_at;
+            if let Some(tile) = group.tile.take() {
+                self.tiles.remove(&tile);
+                // There is room: see `group_of`.
+                self.free_tiles.push(place.group.div_euclid(KINDS));
+            }
             let index = std::mem::replace(&mut group.home, NOWHERE);
             home.groups.swap_remove(home_at as usize);
             if home.groups.is_empty() {
@@ -782,6 +961,8 @@ pub(crate) struct Query {
     pub min_size: f32,
     pub enabled: bool,
     pub lod: LodSettings,
+    /// Whether meshes may be drawn as pictures of them.
+    pub pictures: bool,
 }
 
 impl PartialEq for Query {
@@ -792,6 +973,7 @@ impl PartialEq for Query {
             && self.min_size == other.min_size
             && self.enabled == other.enabled
             && self.lod == other.lod
+            && self.pictures == other.pictures
     }
 }
 
@@ -913,7 +1095,7 @@ pub(crate) struct ViewState {
     query: Option<Query>,
     error: Option<RenderError>,
     /// What the result was made from.
-    of: Option<(Query, u64, u64)>,
+    of: Option<(Query, u64, u64, u64)>,
     candidates: Vec<Candidate>,
     survivors: Vec<Survivor>,
     old_survivors: Vec<Survivor>,
@@ -928,6 +1110,8 @@ pub(crate) struct ViewState {
     marked: Vec<Marked>,
     /// By object slot, once there are levels of detail.
     looks: Vec<Look>,
+    /// By batch, a bit for each: whether an object wants a picture that is not there.
+    wants: Vec<u64>,
     /// Counts the passes over the objects: see [`Clock::pass`].
     pass: u32,
     /// The view was not in the last frame.
@@ -983,6 +1167,7 @@ impl ViewState {
             small: Vec::new(),
             marked: Vec::new(),
             looks: Vec::new(),
+            wants: Vec::new(),
             // Not one after what a look has when it is new.
             pass: 1,
             away: false,
@@ -1142,7 +1327,7 @@ impl ViewState {
         query: &Query,
         pool: Option<&ThreadPool>,
     ) -> Result<(), RenderError> {
-        let of = (*query, set.revision, cx.poses_revision());
+        let of = (*query, set.revision, cx.poses_revision(), lods.revision());
         // A view that was away has no past, and new settings are seen at once.
         let anew = std::mem::take(&mut self.away)
             || self.of.is_none_or(|(before, ..)| before.lod != query.lod);
@@ -1150,6 +1335,7 @@ impl ViewState {
             now: ticks(cx.input().time()),
             duration: query.lod.duration(),
             forced: query.lod.forced,
+            pictures: query.pictures,
             pass: self.pass.wrapping_add(if anew { 2 } else { 1 }),
         };
         if self.of == Some(of) && !(anew && set.leveled > 0) {
@@ -1174,7 +1360,7 @@ impl ViewState {
         }
         let content = self
             .of
-            .is_none_or(|(_, revision, _)| revision != set.revision);
+            .is_none_or(|(_, revision, ..)| revision != set.revision);
         // An error on the way leaves nothing to use again.
         self.of = None;
         self.counts = CullCounts::default();
@@ -1436,6 +1622,7 @@ impl ViewState {
         clock: &Clock,
     ) -> Result<bool, RenderError> {
         self.lod_counts = LodCounts::default();
+        self.wants.clear();
         if set.leveled == 0 {
             // Those that faded are gone.
             return Ok(!self.fading.is_empty());
@@ -1443,6 +1630,10 @@ impl ViewState {
         grow(&mut self.looks, set.places.len(), Look::default())?;
         self.pass = clock.pass;
         let mut changed = false;
+        let wanting = lods.wanting();
+        if wanting {
+            grow(&mut self.wants, lods.batches().div_ceil(64), 0)?;
+        }
         for visit in self.visits.iter().filter(|visit| visit.drawn != 0) {
             let Some((survivor, group)) = self
                 .survivors
@@ -1475,6 +1666,12 @@ impl ViewState {
                     continue;
                 };
                 changed |= look.choose(lods, batch, size, clock);
+                if wanting
+                    && lods.wants(batch, size, clock)
+                    && let Some(word) = self.wants.get_mut(batch as usize / 64)
+                {
+                    *word |= 1u64.wrapping_shl(batch);
+                }
                 let counts = &mut self.lod_counts;
                 if let Some(count) = counts.levels.get_mut(usize::from(look.level())) {
                     *count = count.saturating_add(1);
@@ -1639,7 +1836,8 @@ impl ViewState {
             if visit.survivor != last {
                 last = visit.survivor;
                 if let Some(survivor) = self.survivors.get(last as usize) {
-                    self.cells.push(survivor.group / 2);
+                    let group = set.group(survivor.group);
+                    self.cells.push(group.map_or(0, |group| group.cell));
                 }
             }
             let row = u32::try_from(self.cells.len())
@@ -1834,19 +2032,20 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    /// Puts `id` into the set or changes it there.
+    /// Puts the object of `owner` into the set or changes it there.
     pub(crate) fn put(
         &mut self,
         cx: &PrepareContext<'_>,
-        id: MeshInstanceId,
+        owner: Owner,
         cell: u32,
+        tile: Option<Tile>,
         item: &Item,
     ) -> Result<(), RenderError> {
-        let old = self.set.set(cx, id, cell, item)?;
+        let old = self.set.set(cx, owner, cell, tile, item)?;
         let Some(new) = self.set.place(item.slot) else {
             return Ok(());
         };
-        if old.is_none_or(|old| old.id != id) {
+        if old.is_none_or(|old| old.owner != owner) {
             for view in &mut self.views {
                 view.mark(item.slot, false);
                 view.renew(item.slot);
@@ -1884,6 +2083,7 @@ impl Shared {
 
     pub(crate) fn begin_views(&mut self) {
         self.set.measure();
+        self.set.frame = self.set.frame.wrapping_add(1);
         for view in &mut self.views {
             view.away |= !view.asked;
             view.asked = false;
@@ -1966,10 +2166,10 @@ impl Shared {
         order: &[u32],
     ) -> Result<(), RenderError> {
         let (set, lods) = (&self.set, &self.lods);
-        let poses = cx.poses_revision();
+        let (poses, revision) = (cx.poses_revision(), lods.revision());
         let changed = |view: &&ViewState| {
             view.query
-                .is_some_and(|query| view.of != Some((query, set.revision, poses)))
+                .is_some_and(|query| view.of != Some((query, set.revision, poses, revision)))
         };
         let asked = self.views.iter().filter(changed).count();
         let together = asked > 1 && asked.saturating_mul(set.places.len()) >= VIEWS_TOGETHER;
@@ -2002,6 +2202,41 @@ impl Shared {
         }
     }
 
+    /// Calls `note` with each batch that a view of this frame draws as a picture, and with those that it wants to: then
+    /// with true.
+    pub(crate) fn pictures(&self, mut note: impl FnMut(u32, bool)) {
+        for view in self.views.iter().filter(|view| view.asked) {
+            for run in &view.runs {
+                if self.lods.is_picture(run.batch, run.level) {
+                    note(run.batch, false);
+                }
+            }
+            for (first, &word) in (0u32..).step_by(64).zip(&view.wants) {
+                let mut left = word;
+                while left != 0 {
+                    note(first.saturating_add(left.trailing_zeros()), true);
+                    left &= left.wrapping_sub(1);
+                }
+            }
+        }
+    }
+
+    /// Notes in `out`, by batch, a bit for each level that a view or a shadow of this frame draws of it.
+    pub(crate) fn levels(&self, batches: usize, out: &mut Vec<u8>) -> Result<(), RenderError> {
+        out.clear();
+        out.try_reserve(batches)
+            .map_err(|_| RenderError::out_of_memory(batches))?;
+        out.resize(batches, 0);
+        for view in self.views.iter().filter(|view| view.asked) {
+            for run in &view.runs {
+                if let Some(levels) = out.get_mut(run.batch as usize) {
+                    *levels |= 1u8.wrapping_shl(run.level.into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// What the list of the view at `at` depends on. The same value again: nothing in it has changed.
     pub(crate) fn state_of(&self, at: usize) -> (u64, u64) {
         let written = self.views.get(at).map_or(0, |view| view.written);
@@ -2019,9 +2254,44 @@ impl Shared {
         }
     }
 
+    /// The object in `slot`.
+    pub(crate) fn owner_of(&self, slot: u32) -> Option<Owner> {
+        Some(self.set.place(slot)?.owner)
+    }
+
     /// The slot of the material of the object in `slot`, if that has holes.
     pub(crate) fn holed(&self, slot: u32) -> Option<u32> {
         self.set.holed.get(slot as usize)?.checked_sub(1)
+    }
+
+    /// The frame of the object in `slot`, and the box and the sphere there by which it is left out of views. None if
+    /// it is in all of them.
+    pub(crate) fn bounds(&self, slot: u32) -> Option<(Option<SpatialFrameId>, DVec3, Vec3, f32)> {
+        let place = self.set.place(slot)?;
+        let group = self.set.group(place.group)?;
+        let item = group.get(place.at as usize)?;
+        let home = self.set.homes.get(group.home as usize)?;
+        let centre = group.centre + item.centre.as_dvec3();
+        (!item.always).then_some((home.frame, centre, item.half, item.radius))
+    }
+
+    /// The frame of the object in `slot`.
+    pub(crate) fn home(&self, slot: u32) -> Option<SpatialFrameId> {
+        let group = self.set.group(self.set.place(slot)?.group)?;
+        self.set.homes.get(group.home as usize)?.frame
+    }
+
+    /// The number of this frame, for [`Self::rests`].
+    pub(crate) const fn frame(&self) -> u64 {
+        self.set.frame
+    }
+
+    /// Whether the object in `slot` had not changed for long in `frame`, or a later one if nothing changed since.
+    pub(crate) fn rests(&self, slot: u32, frame: u64) -> bool {
+        self.set
+            .rests
+            .get(slot as usize)
+            .is_some_and(|rest| rest.at(frame))
     }
 
     /// The revision that changed the object in `slot` last.
@@ -2148,9 +2418,29 @@ impl VisibleObjects {
     pub fn resident(&self) -> impl Iterator<Item = (MeshInstanceId, Listed)> + '_ {
         let set = &self.0.set;
         set.slots.iter().flatten().filter_map(|&(id, slot)| {
-            let cell = set.place(slot)?.group / 2;
+            let cell = set.group(set.place(slot)?.group)?.cell;
             Some((id, Listed { slot, cell }))
         })
+    }
+
+    /// As [`resident`](Self::resident), the instances of the groups, each with its number in its group.
+    pub fn resident_in_groups(
+        &self,
+    ) -> impl Iterator<Item = ((InstanceGroupId, u32), Listed)> + '_ {
+        let set = &self.0.set;
+        (0u32..)
+            .zip(&set.places)
+            .filter_map(|(slot, place)| match (*place)? {
+                Place {
+                    group,
+                    owner: Owner::Group(id, at),
+                    ..
+                } => {
+                    let cell = set.group(group)?.cell;
+                    Some(((id, at), Listed { slot, cell }))
+                }
+                _ => None,
+            })
     }
 
     fn place(&self, instance: MeshInstanceId) -> Option<Place> {
@@ -2210,14 +2500,33 @@ impl<'a> VisibleInView<'a> {
         )
     }
 
-    /// The instances, in the order in which they are drawn.
+    /// The mesh instances, in the order in which they are drawn.
     pub fn instances(&self) -> impl Iterator<Item = MeshInstanceId> + use<'a> {
         let set = self.set;
         self.state
             .list
             .iter()
             .filter(|[word, _]| !is_old(*word))
-            .filter_map(move |[word, _]| Some(set.place(slot_of(*word))?.id))
+            .filter_map(move |[word, _]| match set.place(slot_of(*word))?.owner {
+                Owner::Mesh(id) => Some(id),
+                Owner::Group(..) => None,
+            })
+    }
+
+    /// The instances of groups, each with its number in its group and its level of detail as
+    /// [`level`](Self::level) has it, in the order in which they are drawn.
+    pub fn group_instances(&self) -> impl Iterator<Item = (InstanceGroupId, u32, usize)> + use<'a> {
+        let (set, state) = (self.set, self.state);
+        state.runs.iter().flat_map(move |run| {
+            let entries = run.first as usize..run.first.saturating_add(run.count) as usize;
+            let entries = state.list.get(entries).unwrap_or_default().iter();
+            entries
+                .filter(|[word, _]| !is_old(*word))
+                .filter_map(move |[word, _]| match set.place(slot_of(*word))?.owner {
+                    Owner::Mesh(_) => None,
+                    Owner::Group(id, at) => Some((id, at, run.level.into())),
+                })
+        })
     }
 
     /// Whether the view drew `instance`.

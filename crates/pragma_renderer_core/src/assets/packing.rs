@@ -3,7 +3,7 @@
 use super::{AssetError, MeshData, RenderError, Vec3, check_attribute};
 use half::f16;
 
-fn storage<T>(n: usize) -> Result<Vec<T>, RenderError> {
+pub(super) fn storage<T>(n: usize) -> Result<Vec<T>, RenderError> {
     let mut v = Vec::new();
     v.try_reserve_exact(n)
         .map_err(|_| RenderError::out_of_memory(n))?;
@@ -29,6 +29,15 @@ const NO_TANGENT: [i16; 2] = [i16::MIN, 0];
 
 fn unorm(value: f32) -> u16 {
     (value.clamp(0.0, 1.0) * 65535.0).round() as u16
+}
+
+/// The bytes of a mesh for its pages.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Packed {
+    pub(super) vertices: Vec<u8>,
+    pub(super) indices: Vec<u8>,
+    /// What [`GpuMorphs`](super::GpuMorphs) says; empty without targets.
+    pub(super) morphs: Vec<u8>,
 }
 
 impl MeshData {
@@ -69,9 +78,10 @@ impl MeshData {
         self
     }
 
-    /// Whether every level can have the compact layout: they share one.
+    /// Whether every level can have the compact layout: they share one. What shapes are written in is the wide one,
+    /// so that a mesh with some has it from the start.
     pub(super) fn compact(&self) -> bool {
-        self.levels().all(Self::fits_compact)
+        self.morphs.is_empty() && self.levels().all(Self::fits_compact)
     }
 
     fn fits_compact(&self) -> bool {
@@ -160,36 +170,57 @@ impl MeshData {
 
     /// The streams of all levels, one after the other. Indices count from the first vertex of the
     /// finest.
-    pub(super) fn pack(
-        &self,
-        compact: bool,
-        stride: u64,
-    ) -> Result<(Vec<u8>, Vec<u8>), RenderError> {
+    pub(super) fn pack(&self, compact: bool, stride: u64) -> Result<Packed, RenderError> {
         let (vertices, indices) = self.totals();
         let mut vb = storage(vertices.saturating_mul(stride as usize))?;
         let mut ib = storage(indices.saturating_mul(4))?;
         let mut first = 0u32;
+        let morphed = !self.morphs.is_empty();
+        let words = self.morph_words();
+        let mut starts = storage(if morphed {
+            vertices.saturating_add(1)
+        } else {
+            0
+        })?;
+        let mut entries = Vec::new();
         for mesh in self.levels() {
-            mesh.pack_level(compact, first, &mut vb, &mut ib)?;
+            let (order, order_of_indices) = mesh.order()?;
+            mesh.pack_level(compact, first, (&order, order_of_indices), &mut vb, &mut ib)?;
+            if morphed {
+                mesh.pack_morphs(&order, words, &mut starts, &mut entries)?;
+            }
             first = first.saturating_add(u32::try_from(mesh.positions.len()).unwrap_or(u32::MAX));
         }
-        Ok((vb, ib))
+        let mut morphs = Vec::new();
+        if morphed {
+            let count = entries.len().checked_div(words).unwrap_or(0);
+            starts.push(u32::try_from(count).unwrap_or(u32::MAX));
+            morphs = storage(starts.len().saturating_add(entries.len()).saturating_mul(4))?;
+            for word in starts.iter().chain(&entries) {
+                morphs.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+        Ok(Packed {
+            vertices: vb,
+            indices: ib,
+            morphs,
+        })
     }
 
     fn pack_level(
         &self,
         compact: bool,
         first: u32,
+        (order, indices): (&[usize], Vec<u32>),
         vb: &mut Vec<u8>,
         ib: &mut Vec<u8>,
     ) -> Result<(), RenderError> {
-        let (order, indices) = self.order()?;
         for index in indices {
             ib.extend_from_slice(&index.saturating_add(first).to_le_bytes());
         }
         let extent = self.max - self.min;
         let missing = || RenderError::invalid("mesh", "attribute missing during remap");
-        for i in order {
+        for &i in order {
             let p = *self.positions.get(i).ok_or_else(missing)?;
             let n = *self.normals.get(i).ok_or_else(missing)?;
             let uv = *self.uvs.get(i).ok_or_else(missing)?;
@@ -264,7 +295,7 @@ mod tests {
             .with_tangents(vec![[1., 0., 0., -1.]; 3])?
             .with_skin(vec![[0; 4], [1; 4], [2; 4]], vec![[0.25; 4]; 3])?;
         assert!(data.compact());
-        let (bytes, _) = data.pack(true, 32)?;
+        let bytes = data.pack(true, 32)?.vertices;
         assert_eq!(bytes.len(), 96);
         assert_eq!(bytes.get(20..24), Some([2u8; 4].as_slice()));
         assert_eq!(bytes.get(18).map(|b| b & 1), Some(1));

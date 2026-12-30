@@ -7,12 +7,34 @@
 module pragma_lights;
 
 import pragma.draw3d;
+import pragma.numbers;
 import pragma.scene3d;
 import pragma.view;
 
 // The quality tier `Low` (DECISIONS.md #128): a definition for the whole root. Without it, `Medium`.
 #ifndef TIER_LOW
 #define TIER_LOW 0
+#endif
+
+// The tier `High` (DECISIONS.md #198), which comes with SURROUNDINGS. LAYERS comes with it, for materials with
+// a coat, sheen or grooves: the others do not have them in their shader.
+#ifndef TIER_HIGH
+#define TIER_HIGH 0
+#endif
+#ifndef LAYERS
+#define LAYERS 0
+#endif
+
+// PROBES comes with SURROUNDINGS, for scenes with reflection probes (DECISIONS.md #199). PATTERNS as well, for those
+// with patterns in front of spot lights (#200): `High` has it, and PROBES.
+#ifndef PROBES
+#define PROBES 0
+#endif
+#ifndef PATTERNS
+#define PATTERNS (TIER_HIGH || PROBES)
+#endif
+#if PATTERNS
+import pragma.probes;
 #endif
 
 // Shadows (DECISIONS.md #170): another definition for the whole root.
@@ -52,7 +74,53 @@ public struct Surface
     /// The normal of the geometry, not of a normal map: shadows go by it. `lit_surface` takes `normal`.
     public float3 shadow_normal;
 #endif
+#if TIER_HIGH
+    /// What it mirrors of light from everywhere (`surroundings_reflectance`), and how much more it does as the
+    /// light that its bumps catch comes out again.
+    public float2 share;
+    public float3 energy;
+#endif
+#if LAYERS
+    /// What lies on it.
+    public SurfaceLayers layers;
+#endif
 };
+
+#if LAYERS
+/// What lies on a surface or changes the shape of its highlights.
+public struct SurfaceLayers
+{
+    /// How much of the surface the coat covers, and its perceptual roughness.
+    public float coat;
+    public float coat_roughness;
+    /// The color of the sheen, black without, and its roughness.
+    public float3 sheen;
+    public float sheen_roughness;
+    /// How long highlights are, 0 to 1, along the normalized `tangent`; `bitangent` is across.
+    public float anisotropy;
+    public float3 tangent;
+    public float3 bitangent;
+    /// For `with_layers`: the part of the light that the coat keeps from the surface, that of the sheen from
+    /// everywhere, and what is left for the surface below both.
+    public float coat_share;
+    public float sheen_share;
+    public float below;
+};
+
+/// Puts layers on a surface.
+public Surface with_layers(Surface s, SurfaceLayers layers)
+{
+    // The coat is smooth where the surface has the bumps of a map.
+    float coat_ndv = saturate(dot(s.shadow_normal, s.view));
+    float2 coat = surroundings_reflectance(coat_ndv, layers.coat_roughness);
+    layers.coat_share = layers.coat * (0.04 * coat.x + coat.y);
+    layers.sheen_share = sheen_reflectance(saturate(dot(s.normal, s.view)), layers.sheen_roughness);
+    float covered = max(max(layers.sheen.r, layers.sheen.g), layers.sheen.b) * layers.sheen_share;
+    layers.below = (1.0 - layers.coat_share) * (1.0 - covered);
+    s.layers = layers;
+    return s;
+}
+#endif
 
 /// The surface at the camera-relative `position` with the normalized `normal` and a material.
 public Surface lit_surface(float3 position, float3 normal, Material m)
@@ -67,8 +135,60 @@ public Surface lit_surface(float3 position, float3 normal, Material m)
 #if SHADOWS
     s.shadow_normal = normal;
 #endif
+#if TIER_HIGH
+    s.share = surroundings_reflectance(saturate(dot(normal, s.view)), s.roughness);
+    s.energy = 1.0 + s.f0 * (1.0 / max(s.share.x + s.share.y, 1e-3) - 1.0);
+#endif
+#if LAYERS
+    SurfaceLayers none;
+    none.coat = 0.0;
+    none.coat_roughness = 1.0;
+    none.sheen = float3(0.0);
+    none.sheen_roughness = 1.0;
+    none.anisotropy = 0.0;
+    none.tangent = float3(0.0);
+    none.bitangent = float3(0.0);
+    none.coat_share = 0.0;
+    none.sheen_share = 0.0;
+    none.below = 1.0;
+    s.layers = none;
+#endif
     return s;
 }
+
+#if LAYERS
+// The height-correlated visibility of Smith, for a highlight that is as long as it is wide.
+float smith(float ndl, float ndv, float a2)
+{
+    return 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-7);
+}
+
+// Of a light of 1 lux that comes from `l`: what the coat sends to the camera, and the sheen.
+float3 layer_light(Surface s, float3 l, float3 h, float vdh, float ndl, float ndv, float ndh)
+{
+    float3 light = float3(0.0);
+    if (s.layers.coat > 0.0)
+    {
+        float cndl = max(dot(s.shadow_normal, l), 0.0);
+        float cndv = max(dot(s.shadow_normal, s.view), 1e-4);
+        float cndh = max(dot(s.shadow_normal, h), 0.0);
+        float a = s.layers.coat_roughness * s.layers.coat_roughness;
+        float a2 = a * a;
+        float denom = cndh * cndh * (a2 - 1.0) + 1.0;
+        float f = 0.04 + 0.96 * pow(max(1.0 - vdh, 0.0), 5.0);
+        light = float3(s.layers.coat * f * cndl * a2 / (PI * denom * denom) * smith(cndl, cndv, a2));
+    }
+    if (s.layers.sheen_share > 0.0)
+    {
+        // Fibres (Estevez and Kulla 2017), with the visibility of Neubelt and Pettineo.
+        float power = 1.0 / (s.layers.sheen_roughness * s.layers.sheen_roughness);
+        float d = (2.0 + power) * pow(max(1.0 - ndh * ndh, 1e-6), 0.5 * power) / (2.0 * PI);
+        float vis = 0.25 / max(ndl + ndv - ndl * ndv, 1e-4);
+        light += s.layers.sheen * (d * vis * ndl * (1.0 - s.layers.coat_share));
+    }
+    return light;
+}
+#endif
 
 /// What the surface sends to the camera, in scene units, of a light in the direction `l` that would give
 /// `illuminance` lux to a surface that faces it.
@@ -95,17 +215,52 @@ public float3 direct_light(Surface s, float3 l, float3 illuminance)
     float a2 = a * a;
     float denom = ndh * ndh * (a2 - 1.0) + 1.0;
     float d = a2 / (PI * denom * denom);
-#if SURROUNDINGS
+#if LAYERS
+    float vis;
+    if (s.layers.anisotropy > 0.0)
+    {
+        // Longer along the grooves (Burley 2012), as glTF's KHR_materials_anisotropy.
+        float3 t = s.layers.tangent;
+        float3 b = s.layers.bitangent;
+        float along = lerp(a, 1.0, s.layers.anisotropy * s.layers.anisotropy);
+        float both = along * a;
+        float3 stretched = float3(a * dot(t, h), along * dot(b, h), both * ndh);
+        float w = both / max(dot(stretched, stretched), 1e-12);
+        d = both * w * w / PI;
+        float to_view = ndl * length(float3(along * dot(t, s.view), a * dot(b, s.view), ndv));
+        float to_light = ndv * length(float3(along * dot(t, l), a * dot(b, l), ndl));
+        vis = 0.5 / max(to_view + to_light, 1e-7);
+    }
+    else
+    {
+        vis = smith(ndl, ndv, a2);
+    }
+#elif SURROUNDINGS
     // Shadowing and masking by the same bumps (Heitz 2014), as in the table for the surroundings.
     float vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2)
         + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-7);
+#if PATTERNS && !TIER_HIGH
+    // Without surroundings as without this shader: a probe or a pattern changes no other light.
+    if (!has_surroundings())
+    {
+        float k = a * 0.5;
+        vis = 0.25 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k));
+    }
+#endif
 #else
     float k = a * 0.5;
     float vis = 0.25 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k));
 #endif
     // Rounding makes the cosine a little larger than 1 where the light comes from the camera.
     float3 f = s.f0 + (1.0 - s.f0) * pow(max(1.0 - vdh, 0.0), 5.0);
+#if LAYERS
+    float3 below = (s.diffuse / PI + d * vis * f * s.energy) * (ndl * s.layers.below);
+    return (below + layer_light(s, l, h, vdh, ndl, ndv, ndh)) * illuminance;
+#elif TIER_HIGH
+    return (s.diffuse / PI + d * vis * f * s.energy) * illuminance * ndl;
+#else
     return (s.diffuse / PI + d * vis * f) * illuminance * ndl;
+#endif
 #endif
 }
 
@@ -122,6 +277,9 @@ public struct LocalLights
     internal CellPlace cell;
 #if SHADOWS
     internal float3 normal;
+    internal float4 shadow_head;
+    // The number of the shadow of the lamp that `lamp_for` was asked for last, if its light arrives; else 0.
+    internal uint shadow;
 #endif
 };
 
@@ -141,6 +299,8 @@ public LocalLights lights_at(float3 position, float2 pixel)
     LocalLights lights;
 #if SHADOWS
     lights.normal = float3(0.0);
+    lights.shadow_head = float4(0.0);
+    lights.shadow = 0u;
 #endif
     lights.count = 0u;
     lights.position = position;
@@ -155,12 +315,18 @@ public LocalLights lights_at(float3 position, float2 pixel)
         float along = scene.light_forward.w > 0.5 ? log2(max(depth, 1e-20)) : depth;
         float slice = clamp(floor(along * scene.light_tiles.z + scene.light_tiles.w), 0.0,
             float(grid.z - 1u));
-        uint2 tile = min(uint2(pixel * scene.light_tiles.xy), grid.xy - 1u);
+        uint2 tile = min(uint2(to_whole(floor(pixel * scene.light_tiles.xy))), grid.xy - 1u);
         uint2 entry = frame_words(
-            scene.light_lists.x + tile.x + grid.x * (tile.y + grid.y * uint(slice)));
+            scene.light_lists.x + tile.x + grid.x * (tile.y + grid.y * uint(to_whole(slice))));
         lights.first = entry.x;
         // The other bytes are for the counts of other things in clusters.
         lights.count = entry.y & 255u;
+#if SHADOWS
+        if (lights.count != 0u)
+        {
+            lights.shadow_head = lamp_shadow_head();
+        }
+#endif
     }
     return lights;
 }
@@ -181,23 +347,67 @@ public bool cluster_is_full(uint count)
     return count >= scene.light_lists.w;
 }
 
-/// The light `i` of `lights`, less than their count. Ask in ascending order: it is faster.
-public LocalLight local_light(inout LocalLights lights, uint i)
+// The slot of a light by its number in the view; its cell is in `lights` then.
+uint light_item(inout LocalLights lights, uint number)
 {
-    // Numbers of 16 bits, four in an entry.
-    uint at = lights.first + i;
-    uint2 four = frame_words(scene.light_lists.y + (at >> 2u));
-    uint two = (at & 2u) != 0u ? four.y : four.x;
-    uint number = (at & 1u) != 0u ? two >> 16u : two & 0xffffu;
-    // The slot of the light and the row of its cell.
     uint2 item = frame_words(scene.light_grid.w + number);
     if (item.y != lights.row)
     {
         lights.row = item.y;
         lights.cell = cell_place(item.y);
     }
-    LightData light = light_data(item.x);
-    float3 to = from_cell(lights.cell, light.position.xyz) - lights.position;
+    return item.x;
+}
+
+/// The light `i` of `lights`, less than their count. Ask in ascending order: it is faster.
+public LocalLight local_light(inout LocalLights lights, uint i)
+#if SHADOWS
+{
+    LocalLight light = lamp_for(lights, i, float3(0.0), -1.0);
+    if (lights.shadow != 0u)
+    {
+        light.illuminance *= shadow_of(lights, light);
+    }
+    return light;
+}
+
+// How much of a light arrives that has a shadow.
+float shadow_of(LocalLights lights, LocalLight light)
+{
+    return lamp_shadow(lights.shadow_head, lights.shadow, lights.position, lights.normal, light.direction);
+}
+
+// The same without the shadow, whose number is in `lights` then: 0 for a surface that takes no light from where
+// the cosine to its normal is not above `least`. What is lit from behind as well takes all.
+LocalLight lamp_for(inout LocalLights lights, uint i, float3 normal, float least)
+#endif
+{
+    // Numbers of 16 bits, four in an entry.
+    uint at = lights.first + i;
+    uint2 four = frame_words(scene.light_lists.y + (at >> 2u));
+    uint two = (at & 2u) != 0u ? four.y : four.x;
+    uint number = (at & 1u) != 0u ? two >> 16u : two & 0xffffu;
+    LightData light;
+    float3 to;
+    // Of its shadow and its pattern.
+    uint numbers;
+    if (number < LAMPS_HERE)
+    {
+        light.position = scene.lamps[3u * number];
+        light.intensity = scene.lamps[3u * number + 1u];
+        light.axis = scene.lamps[3u * number + 2u];
+        to = light.position.xyz - lights.position;
+        numbers = asuint(light.intensity.w);
+    }
+    else
+    {
+        uint slot = light_item(lights, number);
+        light = light_data(slot);
+        to = from_cell(lights.cell, light.position.xyz) - lights.position;
+        light.intensity.rgb *= view.pre_exposure;
+        light.axis.xyz = turn_from_cell(lights.cell, light.axis.xyz);
+        numbers = light_shadow(slot) | light_pattern(slot) << 16u;
+    }
     float square = dot(to, to);
     LocalLight o;
     o.direction = to * rsqrt(max(square, 1e-12));
@@ -205,22 +415,26 @@ public LocalLight local_light(inout LocalLights lights, uint i)
     float part = square * light.position.w;
     float window = saturate(1.0 - part * part);
     // A point light has no axis, and 1 in w.
-    float cone = saturate(dot(turn_from_cell(lights.cell, light.axis.xyz), o.direction)
-        + light.axis.w);
-    o.illuminance = light.intensity.rgb
-        * (window * window * cone * cone / max(square, 1e-4) * view.pre_exposure);
+    float cone = saturate(dot(light.axis.xyz, o.direction) + light.axis.w);
+    o.illuminance = light.intensity.rgb * (window * window * cone * cone / max(square, 1e-4));
+#if PATTERNS
+    uint pattern = numbers >> 16u;
+    if (pattern != 0u && window * cone > 0.0)
+    {
+        uint slot = light_item(lights, number);
+        o.illuminance *= pattern_light(light_pattern(slot, pattern, lights.cell), lights.position, -o.direction,
+            sqrt(square));
+    }
+#endif
 #if SHADOWS
-    uint shadow = light_shadow(item.x);
+    uint shadow = numbers & 0xffffu;
 #if SURROUNDINGS
     if (!takes_shadows())
     {
         shadow = 0u;
     }
 #endif
-    if (shadow != 0u && window * cone > 0.0)
-    {
-        o.illuminance *= lamp_shadow(shadow, lights.position, lights.normal, o.direction);
-    }
+    lights.shadow = window * cone > 0.0 && dot(normal, o.direction) > least ? shadow : 0u;
 #endif
     return o;
 }
@@ -259,15 +473,50 @@ public uint view_light_count()
     return scene.light_lists.z;
 }
 
+// The part of a pixel's light that may be wrong because the shadows of faint lamps were not looked up, all of them
+// together. Half of the least step that a screen with 8 bits shows, which is some 0.9 % of the light at the bright
+// end of sRGB and more below it. So what is shown is the same but for its rounding (DECISIONS.md #219, #238).
+static const float SHADOWS_UNSEEN = 1.0 / 256.0;
+
 /// What the surface sends to the camera of all point and spot lights, in scene units.
 public float3 local_lights(Surface s, float2 pixel)
 {
+    return local_lights(s, pixel, float3(0.0));
+}
+
+/// The same for a surface that sends `before` already, of all else that lights it: it is not in the result. Next
+/// to it a lamp may be so faint that nobody sees whether its light arrives. Then its shadow is not looked up.
+public float3 local_lights(Surface s, float2 pixel, float3 before)
+{
     LocalLights lights = lights_at(s, pixel);
     float3 color = float3(0.0);
+#if SHADOWS
+    // The light of the lamps whose shadows were not looked up.
+    float3 unsure = float3(0.0);
+#endif
     for (uint i = 0u; i < lights.count; ++i)
     {
+#if SHADOWS
+        // `direct_light` has nothing for a surface that is turned away.
+        LocalLight light = lamp_for(lights, i, s.normal, 0.0);
+        float3 more = direct_light(s, light.direction, light.illuminance);
+        if (lights.shadow != 0u)
+        {
+            // Of what is sure so far, which only grows.
+            if (all(unsure + more <= (before + color - unsure) * SHADOWS_UNSEEN))
+            {
+                unsure += more;
+            }
+            else
+            {
+                more *= shadow_of(lights, light);
+            }
+        }
+        color += more;
+#else
         LocalLight light = local_light(lights, i);
         color += direct_light(s, light.direction, light.illuminance);
+#endif
     }
     return color;
 }

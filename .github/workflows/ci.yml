@@ -87,8 +87,8 @@ jobs:
         run: |
           set -e
           cargo test --release --workspace --all-features --no-run
-          python tools/validated.py --lavapipe --log target/validation/core.log -- cargo test --release -p pragma_renderer_core --all-features --lib --test shaders --test output -- --nocapture
-          python tools/validated.py --lavapipe --log target/validation/facade.log -- cargo test --release -p pragma_renderer --all-features --test shaders --test churn --test data_path --test ui_recovery --test visibility --test lights --test lod --test tone --test fog --test maps --test material_types --test quality -- --nocapture --test-threads 1
+          python tools/validated.py --lavapipe --log target/validation/core.log -- cargo test --release -p pragma_renderer_core --all-features --lib --test shaders --test output --test compute -- --nocapture
+          python tools/validated.py --lavapipe --log target/validation/facade.log -- cargo test --release -p pragma_renderer --all-features --test shaders --test churn --test data_path --test ui_recovery --test visibility --test lights --test lod --test tone --test fog --test maps --test material_types --test quality --test night --test probes -- --nocapture --test-threads 1
           cargo test --release -p pragma_renderer --all-features --test reference
       - name: ui_path
         run: python tools/validated.py --lavapipe --log target/validation/ui_path.log -- $BIN/ui_path --adapter lavapipe --out target/ui_path
@@ -109,9 +109,11 @@ jobs:
           $BIN/pass_images --adapter lavapipe --minimum-limits --workers 1 --skip reference --out target/passes/minimum
           wait $prepass
           wait $no_prepass
-          for other in prepass no_prepass minimum; do
+          for other in prepass no_prepass; do
             python tools/compare_passes.py target/passes/native "target/passes/$other" --tolerance 0
           done
+          # A shadow map of 8192 texels is more than those limits have.
+          python tools/compare_passes.py target/passes/native target/passes/minimum --tolerance 0 --without quality_sun_ultra --without quality_lamps_ultra
       # The chart and the places with known light: the same passes as above, so without the layer.
       - run: $BIN/pass_images --adapter lavapipe --only reference --out target/passes/native
       - name: custom_shader
@@ -177,7 +179,7 @@ jobs:
       - name: compare with the expected results
         run: |
           python tools/expected.py passes target/passes
-          python tools/expected.py ui_path.sse41 target/ui_path/lavapipe/shots target/logs/ui_path.log
+          python tools/expected.py ui_path target/ui_path/lavapipe/shots target/logs/ui_path.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -207,8 +209,8 @@ jobs:
       - run: cargo build --release -p pragma_renderer --all-features --example frame_budget
       # The longest of the validated programs, so it does not wait for the others.
       - run: python tools/validated.py --lavapipe --log target/validation/frame_budget.log -- target/release/examples/frame_budget --adapter lavapipe --batches 200
-      # Those of 2D are here, and not with the others in `native`, which is the longest job.
-      - run: python tools/validated.py --lavapipe --log target/validation/flat.log -- cargo test --release -p pragma_renderer --all-features --test sprites --test kinds --test lights_2d -- --nocapture --test-threads 1
+      # Those of 2D and of many things are here, and not with the others in `native`, which is the longest job.
+      - run: python tools/validated.py --lavapipe --log target/validation/flat.log -- cargo test --release -p pragma_renderer --all-features --test sprites --test kinds --test lights_2d --test shadows_2d --test settings --test groups --test morphs --test impostors -- --nocapture --test-threads 1
         env:
           PRAGMA_RENDERER_GPU: required
       - uses: actions/upload-artifact@v4
@@ -221,6 +223,11 @@ jobs:
     name: Sample extensions on lavapipe
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The tests of all extensions together take the longest, so they are in three parts.
+        part: [first, second, third]
     defaults:
       run:
         working-directory: samples
@@ -245,7 +252,17 @@ jobs:
       - run: |
           sudo sysctl -q -w "kernel.core_pattern=$RUNNER_TEMP/core.%E"
           ulimit -c unlimited
-          cargo test --locked --release
+          first=(an_idle_extension_costs_nothing debug_views_work_with_extensions each_extension_shows_and_is_picked
+            each_lighting_input_does_what_it_says every_view_gets_the_extensions)
+          second=(the_prepass_changes_nothing the_smallest_device_takes_all_extensions extensions_are_in_the_fog
+            light_of_extensions_goes_with_the_exposure)
+          case "${{ matrix.part }}" in
+            first) cargo test --locked --release -p gallery --test extensions -- --exact "${first[@]}" ;;
+            second) cargo test --locked --release -p gallery --test extensions -- --exact "${second[@]}" ;;
+            third)
+              skip=(); for name in "${first[@]}" "${second[@]}"; do skip+=(--skip "$name"); done
+              cargo test --locked --release -- "${skip[@]}" ;;
+          esac
       - name: backtrace of a crash
         if: failure()
         run: |
@@ -254,6 +271,30 @@ jobs:
             command -v gdb > /dev/null || sudo apt-get install -y --no-install-recommends gdb
             gdb "$(basename "$core" | sed 's/^core\.//' | tr '!' '/')" "$core" -batch -ex "bt 30" -ex "thread apply all bt 10"
           done
+
+  # Beside the tests: both take long, as each renderer makes all of its pipelines first.
+  sample_pictures:
+    name: Pictures of the sample extensions on lavapipe
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: samples
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: samples
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
+      - run: cargo build --locked --release -p gallery --bins --examples
       # Each extension on its own and all together, at 1920 by 1080.
       - run: cargo run --locked --release -p gallery -- --adapter lavapipe --out target/pictures
       # The layer takes long over the pipelines of each renderer: only the pictures that have everything.
@@ -261,7 +302,7 @@ jobs:
         shell: bash
         run: |
           validated() { python ../tools/validated.py --lavapipe --log "target/validation/$1.log" -- target/release/gallery --adapter lavapipe --only "$1"; }
-          # Types that come, change and go while it runs. `cargo test` has built the example.
+          # Types that come, change and go while it runs. The step before has built the example.
           python ../tools/validated.py --lavapipe --log target/validation/soft.log -- target/release/examples/soft --adapter lavapipe --out target/pictures
           validated all & first=$!
           validated all_night
@@ -297,6 +338,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --release --all-targets -- -D warnings
+      - run: cargo test --locked --release
       - run: cargo build --locked --release
       - if: runner.os == 'Windows'
         uses: ./.github/actions/windows-lavapipe
@@ -334,6 +376,7 @@ jobs:
       - run: python tools/shaders.py fetch
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends spirv-tools libvulkan1 mesa-vulkan-drivers
       - run: python tools/shaders.py check --spirv-val
+      - run: python tools/stars.py --self-test
       # Hot reload and material types from text with the real compiler.
       - run: cargo test -p pragma_renderer_core -p pragma_renderer --all-features slangc_ -- --ignored
         env:

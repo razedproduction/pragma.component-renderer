@@ -31,32 +31,42 @@
     {
       "name": "pragma::normals",
       "path": "pragma/normals.slang",
-      "sha256": "bd6af1cfe71c2ca1afd74f41d4d8edd43b0019860ec3cb0bce2a71992203f89f"
+      "sha256": "406452bd91763e1e75856e34762e41d19fbfff37f6d94055e7aa40fd0269dc89"
+    },
+    {
+      "name": "pragma::numbers",
+      "path": "pragma/numbers.slang",
+      "sha256": "8f8c00cbfae1524691504f39b0cb4a9796a23d6e108a57441b1c991c00ee5627"
     },
     {
       "name": "pragma::output",
       "path": "pragma/output.slang",
-      "sha256": "04d009c0ce07751b3feb4e3e530d01a6696ccb3816642da71883cd3ef6abdf8d"
+      "sha256": "ee79afced156078660c5c11771555146f5da5a50993ad6133b00499f17ca3a14"
     },
     {
       "name": "pragma::rescale",
       "path": "pragma/rescale.slang",
-      "sha256": "d68211e557cd755933ad1811884a88c65ff65f262d4d6643f1741ce85d15bbab"
+      "sha256": "b4f941edcdece61740a1e04892b58dde1ffe06f73d058df1c421c733fdaf7aa4"
     },
     {
       "name": "pragma::resolve",
       "path": "pragma/resolve.slang",
-      "sha256": "0cf0d398a70f93e667e454a463364fd0b31b7a3f2d262c57d094c2418e454956"
+      "sha256": "08976453bd7dde15077d5f720078b0ae0ebff4d8dd483671d222b6b533c1581d"
     },
     {
       "name": "pragma::screen",
       "path": "pragma/screen.slang",
-      "sha256": "309d96ae426dd9856aa8e5e18199a501d24aed50692fac4931dcab7a1d235779"
+      "sha256": "92e3f4c4be90ebb8820c284cf123af47c530d0664e90d8e3faa579d62b771ad5"
+    },
+    {
+      "name": "pragma::show",
+      "path": "pragma/show.slang",
+      "sha256": "46b72e53c8a4c91338e80aff68f6cc47c37bb39f4564b0025db941ed5349c811"
     },
     {
       "name": "pragma::view",
       "path": "pragma/view.slang",
-      "sha256": "2c527481200aef24b9b2f33de1b64754d0769c9e4eeb8c1151c16e2f25431195"
+      "sha256": "d4770011679de4db2fbfb9737e07ddb8fcaf83fce9b6bfa0e611b089402ad530"
     }
   ],
   "variants": [
@@ -83,6 +93,7 @@
       "modules": [
         "pragma::color",
         "pragma::fullscreen",
+        "pragma::numbers",
         "pragma::output",
         "pragma::view"
       ],
@@ -98,13 +109,14 @@
         "fragment fs_agx_encode"
       ],
       "file": "compiled/pragma.output.spv",
-      "sha256": "43e0f1733d5f904290a3d548ca4e70301d50caffa6916f142aa3314e0c7defc0"
+      "sha256": "fd7903be7259af3d5717305520a20a777991b2e8edbb5cec311b72b4688d5cf3"
     },
     {
       "root": "pragma::rescale",
       "defs": {},
       "modules": [
         "pragma::fullscreen",
+        "pragma::numbers",
         "pragma::rescale",
         "pragma::view"
       ],
@@ -115,13 +127,14 @@
         "fragment fs_ids"
       ],
       "file": "compiled/pragma.rescale.spv",
-      "sha256": "80529a3244bb6ce2eb1a5873c394b68dba044f0cce36f406acff861ab14dfb2f"
+      "sha256": "6f572616c3b64062388af6836579bdd1fb4bcc3863a1e15d0b983cb2a70ba738"
     },
     {
       "root": "pragma::resolve",
       "defs": {},
       "modules": [
         "pragma::fullscreen",
+        "pragma::numbers",
         "pragma::resolve",
         "pragma::view"
       ],
@@ -130,7 +143,47 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.resolve.spv",
-      "sha256": "2885004d2190d064deeae71be9c4124e498f28bf759c97fa38122a29235ee6d3"
+      "sha256": "104f04677ed0894f5e869a8e766c9885c2df81d698198ae53ce06f534d48a505"
+    },
+    {
+      "root": "pragma::show",
+      "defs": {},
+      "modules": [
+        "pragma::fullscreen",
+        "pragma::show"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.show.spv",
+      "sha256": "5a5de61f0965ff43c22a3097f834147d5603a956236018b24ee6bb7a8a4fb1dd"
+    },
+    {
+      "root": "pragma::output",
+      "defs": {
+        "DEVELOPED": true
+      },
+      "modules": [
+        "pragma::color",
+        "pragma::fullscreen",
+        "pragma::numbers",
+        "pragma::output",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_reinhard",
+        "fragment fs_aces",
+        "fragment fs_agx",
+        "fragment fs_encode",
+        "fragment fs_reinhard_encode",
+        "fragment fs_aces_encode",
+        "fragment fs_agx_encode"
+      ],
+      "file": "compiled/pragma.output-DEVELOPED_1.spv",
+      "sha256": "4a127e4316758605d0796c05e1f18506a3a445137f56028539a3bfafb4aabb27"
     }
   ]
 }

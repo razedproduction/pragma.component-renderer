@@ -24,6 +24,11 @@
       "sha256": "777a60b702578e4a74523c70605e48a1c9f8b921e8ff07a7ba92c573ab67ff19"
     },
     {
+      "name": "test::steps",
+      "path": "test/steps.slang",
+      "sha256": "c46f880d6fad5c4d1f0e000c1917d3b2bef179a379d73a9c06906f37de5aaf32"
+    },
+    {
       "name": "test::surface",
       "path": "test/surface.slang",
       "sha256": "3c9a0623505c410b787ae6fc949f0135778931b237642edb5999aec5d6bbf5db"
@@ -42,6 +47,20 @@
       ],
       "file": "compiled/test.ids.spv",
       "sha256": "050a1a04558cc876777a1c0f42b4941e22bd4c015e67130ed6b09a0c9accb911"
+    },
+    {
+      "root": "test::steps",
+      "defs": {},
+      "modules": [
+        "test::color",
+        "test::steps"
+      ],
+      "entry_points": [
+        "compute fill",
+        "compute twice"
+      ],
+      "file": "compiled/test.steps.spv",
+      "sha256": "c69454886c0f1d6d752730b0e41d1704e8c1b8e0da0879ea1796bcb7931f9f13"
     },
     {
       "root": "test::surface",

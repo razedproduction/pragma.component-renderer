@@ -444,7 +444,8 @@ impl RenderFeature for DebugLines {
         });
         self.origins.clear();
         // Those over a finished picture have no scene for lines.
-        for view in cx.views().iter().filter(|view| !view.is_overlay()) {
+        let scenes = |view: &&ViewDesc| !view.is_overlay() && !view.is_capture();
+        for view in cx.views().iter().filter(scenes) {
             if self.origins.try_reserve(1).is_ok() {
                 self.origins.push((view.index(), view.origin()));
             }

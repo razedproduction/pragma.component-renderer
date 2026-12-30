@@ -8,6 +8,7 @@
 /// It binds group 3 and nothing else: groups 1 and 2 are free for who imports it.
 module pragma_draw3d;
 
+import pragma.numbers;
 import pragma.view;
 
 // ---- Objects: group 3 (DECISIONS.md #73, #74). ----
@@ -23,7 +24,8 @@ struct ObjectData
     float4 normal_x;
     float4 normal_y;
     float4 normal_z;
-    // The object index, the first joint and the material; the last one is free.
+    // The object index, the first joint and the material; then the color and the variation of an instance
+    // of a group, which are 0 for all others: `GroupInstance::look` in `groups.rs`.
     uint4 refs;
 };
 
@@ -58,15 +60,15 @@ float3 cell_direction(uint row, float3 v)
 /// of the vertex output: it may grow. Read it through the functions below only.
 public struct ObjectRef
 {
-    // The object index and the material.
-    internal nointerpolation uint2 refs;
+    // The object index and the material, and what `ObjectData::refs` has last.
+    internal nointerpolation uint3 refs;
 };
 
 /// The object and material of an instance; `instance` is `SV_VulkanInstanceID` everywhere here.
 public ObjectRef object_ref(uint instance)
 {
     ObjectRef o;
-    o.refs = object_data(instance).refs.xz;
+    o.refs = object_data(instance).refs.xzw;
     return o;
 }
 
@@ -84,6 +86,22 @@ public uint object_material(ObjectRef o)
     return o.refs.y;
 }
 
+/// The color of an instance of a group; white for every other object. `load_material` has multiplied the base
+/// color by it.
+public float3 object_tint(ObjectRef o)
+{
+    // What is missing from the square root: nothing at all for white.
+    uint3 parts = uint3(o.refs.z, o.refs.z >> 8u, o.refs.z >> 16u) & 255u;
+    float3 root = 1.0 - float3(parts) / 255.0;
+    return root * root;
+}
+
+/// The number from 0 to 1 that an instance of a group was given for a shader; 0 for every other object.
+public float object_variation(ObjectRef o)
+{
+    return float(o.refs.z >> 24u) / 255.0;
+}
+
 /// Which level of detail an instance is drawn with, and how far it is faded in or out: for
 /// `faded_out` and `detail_level`. Pass it to the fragments as `nointerpolation`.
 public uint object_detail(uint instance)
@@ -92,16 +110,22 @@ public uint object_detail(uint instance)
     return (item.y >> 28u) << 7u | item.x >> 25u;
 }
 
+/// A Bayer matrix of 8 by 8: 0 to 63, each once, and as even as can be up to any number.
+public uint pattern(uint2 pixel)
+{
+    // The bits of x ^ y and y, the lowest first.
+    uint2 p = pixel & 7u;
+    uint q = p.x ^ p.y;
+    return (q & 1u) << 5u | (p.y & 1u) << 4u | (q & 2u) << 2u | (p.y & 2u) << 1u | (q & 4u) >> 1u
+        | (p.y & 4u) >> 2u;
+}
+
 /// Whether the pixel belongs to the other one of the two levels that an object is drawn with while
 /// it changes from one to the other (DECISIONS.md #95): `discard` it. Every pixel belongs to exactly
 /// one of the two, so all passes that draw an object have to ask.
 public bool faded_out(uint detail, float2 pixel)
 {
-    // A Bayer matrix of 8 by 8: the bits of x ^ y and y, the lowest first.
-    uint2 p = uint2(pixel) & 7u;
-    uint q = p.x ^ p.y;
-    uint order = (q & 1u) << 5u | (p.y & 1u) << 4u | (q & 2u) << 2u | (p.y & 2u) << 1u
-        | (q & 4u) >> 1u | (p.y & 4u) >> 2u;
+    uint order = pattern(uint2(to_whole(floor(pixel))));
     // The new level has the pixels below the step, the old one the rest.
     uint step = detail & 63u;
     bool old = (detail & 64u) != 0u;
@@ -194,6 +218,82 @@ public ObjectBox object_box(uint instance)
     return b;
 }
 
+/// How an object without joints is placed, for shaders that draw something else in the place of its mesh.
+/// Points are given from the middle of the mesh's bounds, in its units.
+public struct ObjectAxes
+{
+    /// The middle, camera-relative.
+    public float3 centre;
+    /// Where one unit along each axis of the mesh goes, in the world's orientation.
+    public float3 x;
+    public float3 y;
+    public float3 z;
+    /// From the middle to the high corner.
+    public float3 half;
+    // From there to what the vertex input has.
+    internal float3 per_unit;
+    internal float3 first;
+
+    public float3 direction(float3 v)
+    {
+        return x * v.x + y * v.y + z * v.z;
+    }
+
+    /// A direction of the world in the mesh.
+    public float3 inverse_direction(float3 v)
+    {
+        float3 cx = cross(y, z);
+        return float3(dot(cx, v), dot(cross(z, x), v), dot(cross(x, y), v)) / dot(x, cx);
+    }
+
+    /// The point as the vertex input of the mesh has it, and a direction there.
+    public float3 vertex(float3 p)
+    {
+        return (p + half) * per_unit + first;
+    }
+
+    public float3 vertex_direction(float3 v)
+    {
+        return v * per_unit;
+    }
+};
+
+public ObjectAxes object_axes(uint instance)
+{
+    ObjectData o = object_data(instance);
+    uint row = cell_row(instance);
+    float3 lo = o.model[3].xyz;
+    float3 size = float3(o.normal_x.w, o.normal_y.w, o.normal_z.w) - lo;
+    bool compact = o.model[3][3] == 1.0;
+    float3 per_unit = select(size > 0.0, 1.0 / max(size, 1e-30), float3(0.0));
+    ObjectAxes a;
+    a.half = size * 0.5;
+    a.per_unit = compact ? per_unit : float3(1.0);
+    a.first = compact ? float3(0.0) : lo;
+    a.centre = object_position(instance, a.vertex(float3(0.0)));
+    float4x4 columns = transpose(o.model);
+    a.x = cell_direction(row, columns[0].xyz * a.per_unit.x);
+    a.y = cell_direction(row, columns[1].xyz * a.per_unit.y);
+    a.z = cell_direction(row, columns[2].xyz * a.per_unit.z);
+    if (compact)
+    {
+        // A flat mesh says nothing of the scale across it: that of the others.
+        float mean = (length(a.x) + length(a.y) + length(a.z)) * 0.5;
+        a.x = size.x > 0.0 ? a.x : normalize(cell_direction(row, o.normal_x.xyz)) * mean;
+        a.y = size.y > 0.0 ? a.y : normalize(cell_direction(row, o.normal_y.xyz)) * mean;
+        a.z = size.z > 0.0 ? a.z : normalize(cell_direction(row, o.normal_z.xyz)) * mean;
+    }
+    return a;
+}
+
+/// A reference to a material without an object, for `load_material`.
+public ObjectRef only_material(uint material)
+{
+    ObjectRef o;
+    o.refs = uint3(0u, material, 0u);
+    return o;
+}
+
 /// Decodes the octahedral normal of a vertex.
 public float3 vertex_normal(float2 encoded)
 {
@@ -238,6 +338,13 @@ public float4x4 skin_matrix(uint instance, uint4 joints, float4 weights)
     uint base = object_data(instance).refs.y;
     return joint_matrix(base + joints.x) * weights.x + joint_matrix(base + joints.y) * weights.y
         + joint_matrix(base + joints.z) * weights.z + joint_matrix(base + joints.w) * weights.w;
+}
+
+/// The same with the matrices from `first` on in the frame's ring: those of the frame before.
+public float4x4 skin_matrix_at(uint first, uint4 joints, float4 weights)
+{
+    return joint_matrix(first + joints.x) * weights.x + joint_matrix(first + joints.y) * weights.y
+        + joint_matrix(first + joints.z) * weights.z + joint_matrix(first + joints.w) * weights.w;
 }
 
 /// A mesh-space position moved by its joints.
@@ -317,6 +424,35 @@ public LightData light_data(uint slot)
 public uint light_shadow(uint slot)
 {
     return objects[slot].refs.y;
+}
+
+/// The pattern in front of a spot light.
+public struct LightPattern
+{
+    /// To the right and up in the picture, so long that its edges are at 1 where it is as far ahead.
+    public float3 right;
+    public float3 up;
+    /// Where the light shines, normalized.
+    public float3 ahead;
+    public uint layer;
+};
+
+/// The number of the pattern of a light, plus one; 0 for a light without one.
+public uint light_pattern(uint slot)
+{
+    return objects[slot].refs.z;
+}
+
+/// The pattern of the light in `slot`, whose number is `number`; `Shine::pattern` in `lights.rs` is the Rust side.
+public LightPattern light_pattern(uint slot, uint number, CellPlace cell)
+{
+    float4x4 columns = transpose(objects[slot].model);
+    LightPattern o;
+    o.right = turn_from_cell(cell, columns[0].xyz);
+    o.up = turn_from_cell(cell, columns[1].xyz);
+    o.ahead = turn_from_cell(cell, columns[2].xyz);
+    o.layer = number - 1u;
+    return o;
 }
 
 /// Where a cell is in the view.

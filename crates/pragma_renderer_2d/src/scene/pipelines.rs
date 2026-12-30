@@ -11,7 +11,9 @@ use pragma_renderer_core::{
 };
 
 use super::kinds::Family;
+use super::masks::{MASK, ROWS};
 use super::oom;
+use super::shades::{COVER, STOPS};
 use super::store::{Look, Mix, Store};
 use super::visible::ENTRY;
 
@@ -39,16 +41,31 @@ struct Key {
 pub(super) enum Lit {
     No,
     Plane,
+    /// As `Plane`, and some lamps have shadows.
+    Shadowed,
     Scene,
 }
 
 impl Lit {
-    const fn defs(self) -> &'static [(&'static str, ShaderDef)] {
+    const fn defs(self, family: Family) -> &'static [(&'static str, ShaderDef)] {
         const PLANE: [(&str, ShaderDef); 1] = [("LIT", ShaderPackage::int(1))];
+        // A few large quads: see `pragma/light2d.slang`.
+        const TILES: [(&str, ShaderDef); 2] = [
+            ("LIT", ShaderPackage::int(1)),
+            ("FLAT", ShaderPackage::int(1)),
+        ];
+        const SHADOWED: [(&str, ShaderDef); 2] = [
+            ("LIT", ShaderPackage::int(1)),
+            ("SHADOWS", ShaderPackage::int(1)),
+        ];
         const SCENE: [(&str, ShaderDef); 1] = [("LIT", ShaderPackage::int(2))];
         match self {
             Self::No => &[],
-            Self::Plane => &PLANE,
+            Self::Plane => match family {
+                Family::Tiles => &TILES,
+                _ => &PLANE,
+            },
+            Self::Shadowed => &SHADOWED,
             Self::Scene => &SCENE,
         }
     }
@@ -63,6 +80,40 @@ pub(super) enum Depth {
     Always,
     /// What is behind the scene is hidden.
     Test,
+}
+
+/// The passes that make the masks of lamps with shadows, in their order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MaskPass {
+    Occluders,
+    Stops,
+    Hits,
+    Soft,
+    Mask,
+}
+
+impl MaskPass {
+    const ALL: [Self; 5] = [
+        Self::Occluders,
+        Self::Stops,
+        Self::Hits,
+        Self::Soft,
+        Self::Mask,
+    ];
+
+    const fn root(self) -> &'static str {
+        match self {
+            Self::Occluders => "pragma::occluder2d",
+            _ => "pragma::mask2d",
+        }
+    }
+}
+
+/// Group 1 of all of them but the first: what the one before made.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct MaskLayout {
+    pub(super) layout: BindGroupLayout,
+    pub(super) sampler: Sampler,
 }
 
 /// What brings a picture to a format, over what is there or in place of it; without one, its ids.
@@ -82,8 +133,9 @@ fn made(
 struct Shader {
     root: &'static str,
     layout: PipelineLayout,
-    /// With the maps for the light.
+    /// With the maps for the light, and with the masks for shadows too.
     lit: PipelineLayout,
+    shaded: PipelineLayout,
 }
 
 #[derive(Debug)]
@@ -99,10 +151,16 @@ pub(super) struct Pipelines {
     pub(super) picture_layouts: [BindGroupLayout; 2],
     pixels_made: Vec<(PixelsKey, PipelineKey)>,
     ids_layout: PipelineLayout,
+    /// Of the first [`MaskPass`], and of the others.
+    mask_layouts: [PipelineLayout; 2],
+    masks_made: Vec<(MaskPass, PipelineKey)>,
+    pub(super) masks: MaskLayout,
     /// For unused groups.
     pub(super) empty: BindGroup,
     records_layout: BindGroupLayout,
     details_layout: BindGroupLayout,
+    /// As both, with the masks.
+    shaded_layouts: [BindGroupLayout; 2],
     /// Without and with the maps for the light.
     image_layouts: [BindGroupLayout; 2],
     tiles_layouts: [BindGroupLayout; 2],
@@ -182,6 +240,17 @@ impl Pipelines {
         let records_layout = group_layout("sprite records (group 1)", &[buffer(0)])?;
         let details_layout = group_layout("sprite details (group 1)", &[buffer(0), buffer(1)])?;
         let float = TextureSampleType::Float { filterable: true };
+        let masks = BindGroupLayoutEntry {
+            visibility: ShaderStages::FRAGMENT,
+            ..texture_entry(2, float)
+        };
+        let shaded_layouts = [
+            group_layout("shaded sprite records (group 1)", &[buffer(0), masks])?,
+            group_layout(
+                "shaded sprite details (group 1)",
+                &[buffer(0), buffer(1), masks],
+            )?,
+        ];
         let sampled = BindGroupLayoutEntry {
             binding: 1,
             visibility: ShaderStages::FRAGMENT,
@@ -218,6 +287,11 @@ impl Pipelines {
                 &[texture_entry(1, TextureSampleType::Uint)],
             )?,
         ];
+        let made = BindGroupLayoutEntry {
+            visibility: ShaderStages::FRAGMENT,
+            ..texture_entry(0, float)
+        };
+        let mask_layout = group_layout("2d masks (group 1)", &[made, sampled])?;
         let empty = device.create_bind_group(
             empty_layout,
             &BindGroupDescriptor {
@@ -231,24 +305,23 @@ impl Pipelines {
                 bind_group_layouts: groups,
             })
         };
-        let mut pair = |label, records, images: [BindGroupLayout; 2], draw| {
-            let [plain, lit] =
-                images.map(|image| pipeline_layout(label, &[layouts.view, records, image, draw]));
-            Ok::<_, RenderError>((plain?, lit?))
-        };
-        let sprites_layout = pair("sprites", records_layout, image_layouts, layouts.draw)?;
-        let kinds_layout = pair(
-            "sprite kinds",
-            details_layout,
-            image_layouts,
-            layouts.draw_data,
-        )?;
-        let maps_layout = pair(
-            "tile maps",
-            details_layout,
-            tiles_layouts,
-            layouts.draw_data,
-        )?;
+        let mut pair =
+            |label, records: [BindGroupLayout; 2], images: [BindGroupLayout; 2], draw| {
+                let ([records, shaded], [image, lit]) = (records, images);
+                let mut make =
+                    |records, image| pipeline_layout(label, &[layouts.view, records, image, draw]);
+                Ok::<_, RenderError>([
+                    make(records, image)?,
+                    make(records, lit)?,
+                    make(shaded, lit)?,
+                ])
+            };
+        let [shaded_records, shaded_details] = shaded_layouts;
+        let of_sprites = [records_layout, shaded_records];
+        let of_kinds = [details_layout, shaded_details];
+        let sprites_layout = pair("sprites", of_sprites, image_layouts, layouts.draw)?;
+        let kinds_layout = pair("sprite kinds", of_kinds, image_layouts, layouts.draw_data)?;
+        let maps_layout = pair("tile maps", of_kinds, tiles_layouts, layouts.draw_data)?;
         let [colors, ids] = picture_layouts;
         let pixels_layout = pipeline_layout(
             "sprite pixels",
@@ -258,6 +331,9 @@ impl Pipelines {
             "sprite pixels ids",
             &[layouts.view, ids, empty_layout, layouts.draw],
         )?;
+        let mut on_masks =
+            |own| pipeline_layout("2d masks", &[layouts.view, own, empty_layout, layouts.draw]);
+        let mask_layouts = [on_masks(empty_layout)?, on_masks(mask_layout)?];
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("sprites"),
             address_mode_u: AddressMode::ClampToEdge,
@@ -276,7 +352,12 @@ impl Pipelines {
             (shapes, kinds_layout),
             (tiles, maps_layout),
         ]
-        .map(|(root, (layout, lit))| Shader { root, layout, lit });
+        .map(|(root, [layout, lit, shaded])| Shader {
+            root,
+            layout,
+            lit,
+            shaded,
+        });
         let mut new = Self {
             shaders,
             made: Vec::new(),
@@ -285,9 +366,16 @@ impl Pipelines {
             picture_layouts,
             pixels_made: Vec::new(),
             ids_layout,
+            mask_layouts,
+            masks_made: Vec::new(),
+            masks: MaskLayout {
+                layout: mask_layout,
+                sampler,
+            },
             empty,
             records_layout,
             details_layout,
+            shaded_layouts,
             image_layouts,
             tiles_layouts,
             sampler,
@@ -298,7 +386,9 @@ impl Pipelines {
         new.register(cx, Lit::No)?;
         if lit {
             new.register(cx, Lit::Plane)?;
+            new.register(cx, Lit::Shadowed)?;
             new.register(cx, Lit::Scene)?;
+            new.register_masks(cx)?;
         }
         new.register_pixels(cx)?;
         Ok(new)
@@ -322,7 +412,7 @@ impl Pipelines {
                         // Light falls on what is in the scene, and ids do not know of it.
                         let never = lit != Lit::No
                             && (format != Some(SCENE_COLOR_FORMAT)
-                                || (lit == Lit::Plane && depth != Depth::None));
+                                || (lit != Lit::Scene && depth != Depth::None));
                         if !has || never || (!scene && depth != Depth::None) {
                             continue;
                         }
@@ -334,14 +424,110 @@ impl Pipelines {
                             lit,
                         };
                         let root = self.shader(family).root;
-                        let made =
-                            self.describe(key, |desc| cache.register(root, lit.defs(), desc))?;
+                        let made = self
+                            .describe(key, |desc| cache.register(root, lit.defs(family), desc))?;
                         self.made.push((key, made));
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Those that make the masks.
+    fn register_masks(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        let (_, cache) = cx.pipeline_parts();
+        for pass in MaskPass::ALL {
+            let made = self.describe_mask(pass, |desc| cache.register(pass.root(), &[], desc))?;
+            self.masks_made.push((pass, made));
+        }
+        for family in Family::ALL {
+            for mix in [Mix::Over, Mix::Opaque] {
+                if mix == Mix::Opaque && !matches!(family, Family::Sprite | Family::Slices) {
+                    continue;
+                }
+                let key = Key {
+                    family,
+                    format: Some(COVER),
+                    mix,
+                    depth: Depth::None,
+                    lit: Lit::No,
+                };
+                let root = self.shader(family).root;
+                let made = self.describe(key, |desc| cache.register(root, &[], desc))?;
+                self.made.push((key, made));
+            }
+        }
+        Ok(())
+    }
+
+    /// One of the pipelines that make the masks. `None` when it could not be made.
+    pub(super) fn mask(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pass: MaskPass,
+    ) -> Result<Option<RenderPipeline>, RenderError> {
+        let key = self.mask_key(cx, pass)?;
+        made(cx, key)
+    }
+
+    fn mask_key(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pass: MaskPass,
+    ) -> Result<PipelineKey, RenderError> {
+        if let Some((_, known)) = self.masks_made.iter().find(|(other, _)| *other == pass) {
+            return Ok(*known);
+        }
+        self.masks_made.try_reserve(1).map_err(oom)?;
+        let new = self.describe_mask(pass, |desc| cx.register_pipeline(pass.root(), &[], desc))?;
+        self.masks_made.push((pass, new));
+        Ok(new)
+    }
+
+    fn describe_mask<T>(
+        &self,
+        pass: MaskPass,
+        make: impl FnOnce(&RenderPipelineDescriptor<'_>) -> Result<T, RenderError>,
+    ) -> Result<T, RenderError> {
+        let module = self.pixels;
+        let [occluders, masks] = self.mask_layouts;
+        let (layout, vertex, entry, format) = match pass {
+            MaskPass::Occluders => (occluders, "vs", "fs", COVER),
+            MaskPass::Stops => (masks, "vs", "fs_stops", STOPS),
+            MaskPass::Hits => (masks, "vs_hits", "fs_hits", ROWS),
+            MaskPass::Soft => (masks, "vs_soft", "fs_soft", ROWS),
+            MaskPass::Mask => (masks, "vs_mask", "fs_mask", MASK),
+        };
+        let quads = !matches!(pass, MaskPass::Occluders | MaskPass::Stops);
+        make(&RenderPipelineDescriptor {
+            label: Some("2d masks"),
+            layout,
+            vertex: VertexState {
+                module,
+                entry_point: Some(vertex),
+                buffers: &[],
+            },
+            primitive: PrimitiveState {
+                topology: if quads {
+                    PrimitiveTopology::TriangleStrip
+                } else {
+                    PrimitiveTopology::TriangleList
+                },
+                ..PrimitiveState::default()
+            },
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some(entry),
+                targets: &[Some(ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+        })
     }
 
     fn register_pixels(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
@@ -387,14 +573,69 @@ impl Pipelines {
             depth,
             lit,
         };
+        let key = self.key_of(cx, key)?;
+        made(cx, key)
+    }
+
+    /// The number of a pipeline, which is registered if it was not.
+    fn key_of(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        key: Key,
+    ) -> Result<PipelineKey, RenderError> {
         if let Some((_, known)) = self.made.iter().find(|(other, _)| *other == key) {
-            return made(cx, *known);
+            return Ok(*known);
         }
         self.made.try_reserve(1).map_err(oom)?;
-        let root = self.shader(look.family).root;
-        let new = self.describe(key, |desc| cx.register_pipeline(root, lit.defs(), desc))?;
+        let root = self.shader(key.family).root;
+        let new = self.describe(key, |desc| {
+            cx.register_pipeline(root, key.lit.defs(key.family), desc)
+        })?;
         self.made.push((key, new));
-        made(cx, new)
+        Ok(new)
+    }
+
+    /// Starts what `look` takes in a view whose lights will have shadows, for settings that wait for it.
+    pub(super) fn prepare_shaded(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        format: TextureFormat,
+        look: Look,
+        depth: Depth,
+    ) -> Result<(), RenderError> {
+        let key = Key {
+            family: look.family,
+            format: Some(format),
+            mix: look.mix,
+            depth,
+            lit: Lit::Shadowed,
+        };
+        let key = self.key_of(cx, key)?;
+        cx.prepare_settings([key])
+    }
+
+    /// The same for the masks, with whatever of `looks` stops light.
+    pub(super) fn prepare_masks(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        looks: impl Iterator<Item = Look>,
+    ) -> Result<(), RenderError> {
+        for pass in MaskPass::ALL {
+            let key = self.mask_key(cx, pass)?;
+            cx.prepare_settings([key])?;
+        }
+        for look in looks.filter(|look| look.mix != Mix::Multiply) {
+            let key = Key {
+                family: look.family,
+                format: Some(COVER),
+                mix: look.mix,
+                depth: Depth::None,
+                lit: Lit::No,
+            };
+            let key = self.key_of(cx, key)?;
+            cx.prepare_settings([key])?;
+        }
+        Ok(())
     }
 
     fn describe<T>(
@@ -409,10 +650,10 @@ impl Pipelines {
         make: impl FnOnce(&RenderPipelineDescriptor<'_>) -> Result<T, RenderError>,
     ) -> Result<T, RenderError> {
         let shader = self.shader(family);
-        let layout = if lit == Lit::No {
-            shader.layout
-        } else {
-            shader.lit
+        let layout = match lit {
+            Lit::No => shader.layout,
+            Lit::Shadowed => shader.shaded,
+            Lit::Plane | Lit::Scene => shader.lit,
         };
         let module = self.pixels;
         let keep = BlendComponent {
@@ -569,6 +810,36 @@ impl Pipelines {
         )?;
         self.details = Some((buffers, group));
         Ok(group)
+    }
+
+    /// Group 1 over the records, the details if there are any, and the masks of a view; the caller's to keep.
+    pub(super) fn shaded(
+        &self,
+        device: &mut Device,
+        (records, details, masks): (Buffer, Option<Buffer>, TextureView),
+    ) -> Result<BindGroup, RenderError> {
+        let buffer = |binding, buffer| BindGroupEntry {
+            binding,
+            resource: BindingResource::Buffer(BufferBinding {
+                buffer,
+                offset: 0,
+                size: None,
+            }),
+        };
+        let records = buffer(0, records);
+        let masks = BindGroupEntry {
+            binding: 2,
+            resource: BindingResource::TextureView(masks),
+        };
+        let [plain, with_details] = self.shaded_layouts;
+        let mut make = |layout, entries: &[BindGroupEntry]| {
+            let label = Some("shaded sprites");
+            device.create_bind_group(layout, &BindGroupDescriptor { label, entries })
+        };
+        Ok(match details {
+            None => make(plain, &[records, masks])?,
+            Some(details) => make(with_details, &[records, buffer(1, details), masks])?,
+        })
     }
 
     /// Group 1 over the records in `buffer`.

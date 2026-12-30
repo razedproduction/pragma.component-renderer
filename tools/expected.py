@@ -13,9 +13,10 @@ hashes: passes, draws and pick answers.
 They are the results of the last run in which native Vulkan and wgpu drew the same bytes
 (DECISIONS.md #108). Two versions of Mesa differ in single texels, by up to 12 steps of 255 in the
 passes and 57 at the horizon of the grid; that moves the mean of a block by at most 1 and 3. So a mean may
-be off by 1 in `passes` and by 4 in the others. `ui_path.sse41` is `ui_path` as lavapipe draws it without
-AVX, as on Windows in CI: where the UI is stretched by 1.25, texels end in the middle of pixels, and the
-rounding goes the other way. Its lines are those of `ui_path`. Lines and the `*picks.txt` have to be equal. `--bless` writes the files instead; say in the commit why the picture is another one.
+be off by 1 in `passes` and by 4 in the others; also by 4 in the impostors of `passes`, whose edges are where filtered
+textures reach a half, so that some 70 pixels of half a million are on the other side of it. And by 4 in the shadows
+of 2D lamps (`lit_2d_*_shadows`): a ray that just touches a corner is stopped by one version and not by the other,
+which is one pixel of the mask, four of the picture. Lines and the `*picks.txt` have to be equal. `--bless` writes the files instead; say in the commit why the picture is another one.
 
 Standard library only.
 """
@@ -103,7 +104,7 @@ def main():
     if not found or lines == []:
         sys.exit("expected: no pictures, or no `frame` lines")
     pictures_file = EXPECTED / f"{options.set}.blocks"
-    frames_file = EXPECTED / f"{options.set.split('.')[0]}.frames"
+    frames_file = EXPECTED / f"{options.set}.frames"
     if options.bless:
         EXPECTED.mkdir(parents=True, exist_ok=True)
         head = {"picks": digest, "pictures": [[name, *size] for name, (size, _) in found.items()]}
@@ -131,7 +132,9 @@ def main():
             continue
         steps = [abs(a - b) for a, b in zip(want, means)]
         largest = max(largest, *steps)
-        above = [i // 3 for i, step in enumerate(steps) if step > tolerance]
+        edges = name.startswith("impostors") or (name.startswith("lit_2d_") and "_shadows." in name)
+        allowed = max(tolerance, 4 if edges else 0)
+        above = [i // 3 for i, step in enumerate(steps) if step > allowed]
         if above:
             x, y = above[0] % across * BLOCK, above[0] // across * BLOCK
             failures.append(f"{name}: {len(set(above))} blocks differ by up to {max(steps)}, the first at ({x}, {y})")

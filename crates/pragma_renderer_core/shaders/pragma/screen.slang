@@ -22,7 +22,7 @@ bool screen_step(
     Texture2D<float> depth, int2 pixel, int2 by, float3 centre, float here, out float3 step)
 {
     step = float3(0.0);
-    int2 last = int2(view.viewport.zw) - 1;
+    int2 last = view.size - 1;
     int2 before = pixel - by;
     int2 after = pixel + by;
     float a = depth.Load(int3(clamp(before, int2(0), last), 0));

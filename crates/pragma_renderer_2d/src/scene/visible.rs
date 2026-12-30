@@ -15,6 +15,7 @@ use super::lamps::Lamps;
 use super::record::Bounds;
 use super::store::{Span, Store};
 use super::{in_chunks, oom};
+use crate::occluder::Hash;
 use crate::{LayerDesc, LayerSpace};
 
 /// Sprites that one task tests.
@@ -67,6 +68,8 @@ pub(super) struct Eye {
     pub(super) slack: f32,
     /// Whether the light of the 3D scene in it is known.
     pub(super) scene_lights: bool,
+    /// It sees only what stops light.
+    pub(super) casters: bool,
 }
 
 /// What a list was made for.
@@ -235,6 +238,38 @@ impl ViewList {
         Ok(())
     }
 
+    /// Makes the list of what stops light in `view`, which is none of the views of the frame.
+    pub(super) fn casters(
+        &mut self,
+        cx: &PrepareContext<'_>,
+        (store, lamps): (&Store, &Lamps),
+        scratch: &mut Scratch,
+        view: ViewDesc,
+        limits: &Limits,
+    ) -> Result<(), RenderError> {
+        let now = Seen {
+            view,
+            eye: Eye {
+                flat: true,
+                slack: 0.0,
+                scene_lights: false,
+                casters: true,
+            },
+            revision: store.revision,
+            moves: store.moves,
+            poses: cx.poses_revision(),
+            lamps: lamps.revision,
+        };
+        self.make(cx, store, scratch, &now, lamps, limits)
+    }
+
+    /// Another number for other sprites.
+    pub(super) fn hash(&self, hash: &mut Hash) {
+        for word in &self.passed {
+            hash.add(*word);
+        }
+    }
+
     /// Whether every sprite that moved is seen as before.
     fn still_right(
         &self,
@@ -303,7 +338,7 @@ impl ViewList {
         let volumes: &[Option<LocalVolume>] = volumes;
         in_chunks(cx.pool(), all, 1, |_, chunks| {
             for chunk in chunks {
-                chunk.test(store, volumes, now.eye.slack, covering.as_ref());
+                chunk.test(store, volumes, &now.eye, covering.as_ref());
             }
         })?;
         if all.iter().any(|chunk| chunk.failed) {
@@ -494,7 +529,7 @@ impl Chunk {
         &mut self,
         store: &Store,
         volumes: &[Option<LocalVolume>],
-        slack: f32,
+        eye: &Eye,
         covering: Option<&Covering>,
     ) {
         self.found.clear();
@@ -508,7 +543,7 @@ impl Chunk {
             let Some(bounds) = store.bounds.get(item.slot as usize) else {
                 continue;
             };
-            if sees(volumes, bounds, slack) {
+            if (bounds.casts || !eye.casters) && sees(volumes, bounds, eye.slack) {
                 if bounds.opaque && covering.is_some_and(|c| c.may_cover(Some(bounds))) {
                     self.cover = Some(self.found.len());
                 }
@@ -520,6 +555,37 @@ impl Chunk {
             }
         }
     }
+}
+
+/// Whether a change of what stops light since `casts` may be seen in `view`.
+pub(super) fn sees_casters(
+    cx: &PrepareContext<'_>,
+    store: &Store,
+    view: &ViewDesc,
+    casts: u64,
+) -> bool {
+    if casts == store.casts {
+        return false;
+    }
+    if casts.wrapping_add(1) != store.casts || store.cast_many {
+        return true;
+    }
+    let volume = cx.view_volume(view);
+    let seen = |bounds: &Bounds| {
+        let place = cx.cell_place(bounds.cell);
+        let volume = place.and_then(|(frame, centre)| {
+            let volume = cx.volume_in(&volume, frame)?;
+            Some([Some(volume.at(centre))])
+        });
+        // One that is gone may have been anywhere.
+        volume.is_none_or(|volumes| sees(&volumes, &Bounds { cell: 0, ..*bounds }, 0.0))
+    };
+    store.cast_moves.iter().any(|(slot, before)| {
+        let now = store.bounds.get(*slot as usize).copied();
+        let now = now.unwrap_or_default();
+        let left = before.casts && before.cell != now.cell;
+        left || (before.casts && seen(before)) || (now.casts && seen(&now))
+    })
 }
 
 /// The view in every cell that a sprite may be in.

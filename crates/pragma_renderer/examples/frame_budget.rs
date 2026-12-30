@@ -67,20 +67,53 @@
 //!   camera moves over them; `digging`: and 100 tiles change in every frame.
 //! - `text8k`, `outlined8k`: 7,680 glyphs of distances in 192 texts, without and with an outline.
 //! - `shapes1k`, `shapes10k`: as many shapes of every form with a border.
+//! - `walls8`: ground and walls of tiles and 200 sprites in the light of 8 lamps that each reach a third of the
+//!   picture; `walls8shade`: the walls and sprites throw shadows; `walls8walk`, `walls8shadewalk`: the sprites walk, so
+//!   that what stops light and the shadows of all lamps are made in every frame; `walls8pan`, `walls8shadepan`: the
+//!   camera moves instead; `walls32`, `walls32shade`: 32 lamps, 8 of them with shadows.
+//! - `moonlight`, only when it is asked for: teapots under half a picture of night, three times: the air alone
+//!   (`moonlight_off`), with stars, a Milky Way and a full moon (`moonlight_still`), and with all of them moving
+//!   (`moonlight_moving`).
+//! - `rooms`, only when it is asked for: two rooms with teapots and Suzannes and three lamps: as they are
+//!   (`rooms_off`), with a picture in front of a lamp (`rooms_pattern`), with two reflection probes that are ready
+//!   (`rooms_probes`) and that are caught again all the time (`rooms_catching`), in the tier `High` with the probes
+//!   (`rooms_high`), and with lacquer and velvet on two things (`rooms_layers`). The last two need `--tier high`.
+//! - `groups`, only when it is asked for: a field of 1,000, 10,000 and 100,000 teapots and Suzannes as two instance
+//!   groups (`group1k` and so on) and as single objects (`single1k`), and again with a tenth of them moving in
+//!   every frame (`hopgroup1k`, `hopsingle1k`; the last two are `hopgroup100` and `hopsingle100`).
+//! - `impostors`, only when it is asked for: a field of 10,000 and 100,000 of them in groups whose far ones are
+//!   meshes with 64 triangles (`levels10k`) or, below 24 pixels, pictures (`pictures10k`), and with a material that changes twice in a
+//!   second, so that the pictures are taken again (`taking10k`).
 //! - `start`: from an adapter to the first picture, in time and memory, with sprites and UI alone and with
 //!   everything.
 //!
 //! `--shadows none|all|still` gives shadows to no light (as without it), to the sun and all lamps, or to all of
 //! them where what does not move says so (`MeshInstance::is_static`).
+//! `--soft-sun` makes the shadows of the sun softer with the distance of what casts them (`ShadowSettings::soft_sun`),
+//! where the edges are smoothed over time; `sunyard` shows it best.
 //! `--around none|sky|image` is what surfaces mirror and get their ambient light from; at night `image` is as `sky`.
 //! `--occlusion off|low|medium|high` takes ambient light from where things are near each other.
+//! `--air none|still|moving` puts the sky of an atmosphere over the scenes by day, with its haze and the color of
+//! its sun; in `relief` the sun can move in every frame. The scenes at night have none.
+//! `--develop exposure,bloom,local` turns on what `Develop` does, one or more of them, for every view.
+//! `--passes` prints what every pass takes of the GPU too, and in how many frames it was if not in all. The CPU then
+//! also records the frames, so take its times from a run without.
 //! `--no-lights` leaves the lamps at night dark: what the lights cost is the difference.
 //! `--tonemap reinhard|aces|agx` puts a tone curve on every view and `--fog` a fog with a visibility of
 //! 2 km into every scene; without them the views have neither.
 //!
-//! Quality: `--tier low|medium`, `--samples 1|4` and `--scale 0.5` to `1` of every view; the frames before
+//! Quality: `--tier low|medium|high`, `--samples 1|4` and `--scale 0.5` to `1` of every view; the frames before
 //! the measurement wait for the pipelines of that mode. `--upscaler filter|edges|sharp` says how a smaller scene gets
 //! to full size: by the renderer's own filter, by `Upscale`, or by that with its sharpening, as without the option.
+//! `--smooth temporal` smooths the edges over time, and also brings a smaller scene
+//! to full size.
+//!
+//! `--shade-field 128` to `2048`, `--shade-rays 256` to `4096` and `--shade-mask 1` to `8` change what the shadows of 2D
+//! lamps are made of: `field_size`, `rays` and `mask_pixels` of `Shadow2dSettings`.
+//!
+//! `--quality low|medium|high|ultra` is a level of the library: tier, samples, scale, maps for
+//! shadows, ambient occlusion and mirrors; of the scenes of sprites it changes the shadows of lamps. Options after it change single ones. What it takes of the GPU's memory is
+//! in the line `GPU memory`.
 //!
 //! `--scene NAME` measures only that one, `--scene pipelines` only the pipelines. `--workers N` sets
 //! the threads of the pool. `--no-culling` draws everything in every view, `--every-size` what is
@@ -94,22 +127,38 @@
 mod adapter;
 #[path = "support/budget.rs"]
 mod budget;
+#[path = "support/face_budget.rs"]
+mod face_budget;
+#[path = "support/faces.rs"]
+mod faces;
+#[path = "support/field.rs"]
+mod field;
 #[path = "support/flats.rs"]
 mod flats;
+#[path = "support/groups.rs"]
+mod groups;
 #[path = "support/kinds.rs"]
 mod kinds;
 #[path = "support/lamps.rs"]
 mod lamps;
+#[path = "support/lampyard.rs"]
+mod lampyard;
 #[path = "support/lit.rs"]
 mod lit;
 #[path = "support/models/mod.rs"]
 mod models;
+#[path = "support/moonlight.rs"]
+mod moonlight;
 #[path = "support/parade.rs"]
 mod parade;
 #[path = "support/pipelines.rs"]
 mod pipelines;
 #[path = "support/relief.rs"]
 mod relief;
+#[path = "support/room_budget.rs"]
+mod room_budget;
+#[path = "support/rooms.rs"]
+mod rooms;
 #[path = "support/sprites.rs"]
 mod sprites;
 #[path = "support/surfaces.rs"]
@@ -125,19 +174,22 @@ use std::process::ExitCode;
 
 use adapter::Choice;
 use budget::Budget;
-use flats::{FLATS, MIXES};
+use flats::{FLATS, MIXES, YARDS};
 use lamps::NIGHTS;
 use pragma_renderer::core::{
-    AntiAliasing, FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba, MaterialDesc,
-    MaterialId, MeshData, MeshId, RenderFeature, RenderResolution, RenderTarget, Renderer,
-    SceneCommands, SurfaceDesc, SurfaceId, Tonemapping,
+    AntiAliasing, AutoExposure, FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba,
+    MaterialDesc, MaterialId, MeshData, MeshId, QualityLevel, RenderFeature, RenderResolution,
+    RenderTarget, Renderer, SceneCommands, SurfaceDesc, SurfaceId, Tonemapping,
 };
 use pragma_renderer::d3::{
-    AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Camera, DirectionalLight,
-    Environment, Fog, Light, MeshInstance, MeshInstanceId, PbrSettings, PbrTier, QualityMode,
-    Scene3d, Scene3dCommands, Surroundings, SurroundingsImage,
+    AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Atmosphere, Camera,
+    DirectionalLight, Environment, Exposure, Fog, Light, MeshInstance, MeshInstanceId, PbrSettings,
+    PbrTier, QualityMode, Scene3d, Scene3dCommands, ShadowSettings, Surroundings,
+    SurroundingsImage,
 };
-use pragma_renderer::post::{Upscale, UpscaleSettings};
+use pragma_renderer::post::{
+    BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale, UpscaleSettings,
+};
 use pragma_renderer::pragma_math::{DVec3, Quat, Rect, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::Adapter;
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -161,9 +213,15 @@ struct Setup {
     lights: bool,
     /// Whether the lights have shadows, and whether things say that they stand still.
     shadows: (bool, bool),
+    soft_sun: bool,
     /// What is around, and the texture of it, if it is an image.
     around: Around,
     occlusion: AmbientOcclusionQuality,
+    /// Whether there is an atmosphere, and whether the sun moves.
+    air: (bool, bool),
+    develop: Developed,
+    /// Whether the time of each pass is printed.
+    passes: bool,
     /// Of the picture, in pixels.
     size: (u32, u32),
     /// Of every view.
@@ -177,10 +235,21 @@ struct Setup {
     tier: PbrTier,
     samples: AntiAliasing,
     resolution: RenderResolution,
+    /// Sizes of maps, if not the default ones.
+    quality: Option<QualityLevel>,
+    shade: Shade,
     /// How much `Upscale` sharpens; without it the renderer filters.
     upscaler: Option<f32>,
     /// Makes the pipelines of modes other than the default one.
     executor: Executor,
+}
+
+/// Of the options for the shadows of 2D lamps.
+#[derive(Default)]
+struct Shade {
+    field: Option<u32>,
+    rays: Option<u32>,
+    pixels: Option<u32>,
 }
 
 /// Of `--around`.
@@ -189,6 +258,29 @@ enum Around {
     Nothing,
     Sky,
     Image,
+}
+
+/// Of `--develop`.
+#[derive(Clone, Copy, PartialEq, Default)]
+struct Developed {
+    exposure: bool,
+    bloom: bool,
+    local: bool,
+}
+
+impl Developed {
+    fn named(names: &str) -> Option<Self> {
+        let mut out = Self::default();
+        for name in names.split(',') {
+            match name {
+                "exposure" => out.exposure = true,
+                "bloom" => out.bloom = true,
+                "local" => out.local = true,
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
 }
 
 impl Setup {
@@ -206,6 +298,9 @@ impl Setup {
         let native = self.resolution == RenderResolution::Native;
         let mut features: Vec<Box<dyn RenderFeature>> = Vec::new();
         let mut scene = Scene3d::new();
+        if let Some(quality) = self.quality {
+            scene.quality(quality, self.adapter.limits(), &mut settings);
+        }
         if self.occlusion != AmbientOcclusionQuality::Off {
             scene = scene.with_lighting_inputs();
         }
@@ -217,12 +312,18 @@ impl Setup {
                 features.push(Box::new(Upscale::new()));
                 settings.set(UpscaleSettings { sharpness });
             }
+            if self.samples.samples() == 1 && self.samples != AntiAliasing::Off {
+                features.push(Box::new(Smooth::new()));
+            }
             settings.set(PbrSettings {
                 tier: self.tier,
                 ..PbrSettings::default()
             });
             settings.set(self.samples);
             settings.set(self.resolution);
+        }
+        if self.soft_sun {
+            settings.change::<ShadowSettings>(|shadows| shadows.soft_sun = true);
         }
         if self.occlusion != AmbientOcclusionQuality::Off {
             features.insert(1, Box::new(AmbientOcclusion::new()));
@@ -231,7 +332,19 @@ impl Setup {
                 ..AmbientOcclusionSettings::default()
             });
         }
+        if self.develop != Developed::default() {
+            features.push(Box::new(Develop::new()));
+            settings.set(BloomSettings {
+                enabled: self.develop.bloom,
+                ..BloomSettings::default()
+            });
+            settings.set(LocalExposureSettings {
+                enabled: self.develop.local,
+                ..LocalExposureSettings::default()
+            });
+        }
         let (mut budget, mut renderer) = Budget::start(name, &self.adapter, settings, features)?;
+        budget.each_pass = self.passes;
         budget.mode = mode;
         let mut commands = renderer.commands();
         let surroundings = match self.around {
@@ -244,6 +357,7 @@ impl Setup {
         commands.set_environment(Environment {
             surroundings,
             fog: self.fog,
+            atmosphere: self.air.0.then(Atmosphere::default),
             ..Environment::default()
         });
         renderer.apply(commands)?;
@@ -254,6 +368,15 @@ impl Setup {
         DirectionalLight {
             shadows: self.shadows.0,
             ..DirectionalLight::default()
+        }
+    }
+
+    /// That of `--develop`, or this one.
+    fn exposure(&self, ev: f32) -> Exposure {
+        if self.develop.exposure {
+            Exposure::Auto(AutoExposure::default())
+        } else {
+            Exposure::Ev100(ev)
         }
     }
 
@@ -274,6 +397,11 @@ impl Setup {
     fn camera(&self, target: RenderTarget) -> Camera {
         Camera {
             tonemapping: self.tonemapping,
+            exposure: if self.develop.exposure {
+                self.exposure(0.0)
+            } else {
+                Exposure::default()
+            },
             ..Camera::new(target)
         }
     }
@@ -600,11 +728,15 @@ fn run() -> Res<()> {
     let (mut workers, mut objects, mut out) = (4, None, None);
     let (mut size, mut lights) = ((1280, 720), true);
     let mut shadows = (false, false);
+    let mut soft_sun = false;
     let (mut around, mut occlusion) = (Around::Nothing, AmbientOcclusionQuality::Off);
+    let (mut air, mut develop) = ((false, false), Developed::default());
+    let mut passes = false;
     let (mut tonemapping, mut fog) = (Tonemapping::None, None);
     let (mut maps, mut tangents) = (relief::Maps::All, false);
     let (mut tier, mut samples) = (PbrTier::Medium, AntiAliasing::Off);
     let mut resolution = RenderResolution::Native;
+    let (mut quality, mut shade) = (None, Shade::default());
     let mut upscaler = Some(UpscaleSettings::default().sharpness);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -616,6 +748,7 @@ fn run() -> Res<()> {
             "--workers" => workers = args.next().ok_or("--workers needs a number")?.parse()?,
             "--out" => out = Some(PathBuf::from(args.next().ok_or("--out needs a directory")?)),
             "--no-lights" => lights = false,
+            "--passes" => passes = true,
             "--shadows" => {
                 shadows = match args.next().as_deref() {
                     Some("none") => (false, false),
@@ -624,6 +757,7 @@ fn run() -> Res<()> {
                     _ => return Err("--shadows needs none, all or still".into()),
                 }
             }
+            "--soft-sun" => soft_sun = true,
             "--around" => {
                 around = match args.next().as_deref() {
                     Some("none") => Around::Nothing,
@@ -641,6 +775,20 @@ fn run() -> Res<()> {
                     _ => return Err("--occlusion needs off, low, medium or high".into()),
                 }
             }
+            "--air" => {
+                air = match args.next().as_deref() {
+                    Some("none") => (false, false),
+                    Some("still") => (true, false),
+                    Some("moving") => (true, true),
+                    _ => return Err("--air needs none, still or moving".into()),
+                }
+            }
+            "--develop" => {
+                develop = args
+                    .next()
+                    .and_then(|names| Developed::named(&names))
+                    .ok_or("--develop needs some of exposure,bloom,local")?;
+            }
             "--tangents" => tangents = true,
             "--maps" => {
                 maps = args
@@ -657,11 +805,28 @@ fn run() -> Res<()> {
                     _ => return Err("--tonemap needs none, reinhard, aces or agx".into()),
                 };
             }
+            "--quality" => {
+                let one = args.next().and_then(|name| QualityLevel::named(&name));
+                let one = one.ok_or("--quality needs low, medium, high or ultra")?;
+                (tier, samples) = (one.into(), one.into());
+                (resolution, occlusion) = (one.into(), one.into());
+                quality = Some(one);
+            }
+            "--shade-field" | "--shade-rays" | "--shade-mask" => {
+                let value = args.next().ok_or("the options for shades need a number")?;
+                let value = Some(value.parse()?);
+                match arg.as_str() {
+                    "--shade-field" => shade.field = value,
+                    "--shade-rays" => shade.rays = value,
+                    _ => shade.pixels = value,
+                }
+            }
             "--tier" => {
                 tier = match args.next().as_deref() {
                     Some("low") => PbrTier::Low,
                     Some("medium") => PbrTier::Medium,
-                    _ => return Err("--tier needs low or medium".into()),
+                    Some("high") => PbrTier::High,
+                    _ => return Err("--tier needs low, medium or high".into()),
                 };
             }
             "--samples" => {
@@ -671,11 +836,19 @@ fn run() -> Res<()> {
                     _ => return Err("--samples needs 1 or 4".into()),
                 };
             }
+            "--smooth" => {
+                samples = match args.next().as_deref() {
+                    Some("temporal") => AntiAliasing::Temporal,
+                    _ => return Err("--smooth needs temporal".into()),
+                };
+            }
             "--scale" => {
                 let scale: f32 = args.next().ok_or("--scale needs a number")?.parse()?;
-                if scale < 1.0 {
-                    resolution = RenderResolution::Scale(scale);
-                }
+                resolution = if scale < 1.0 {
+                    RenderResolution::Scale(scale)
+                } else {
+                    RenderResolution::Native
+                };
             }
             "--upscaler" => {
                 upscaler = match args.next().as_deref() {
@@ -700,12 +873,28 @@ fn run() -> Res<()> {
     }
     let wanted = |name: &str| scene.as_deref().is_none_or(|scene| scene == name);
     if let Some(name) = &scene
-        && !["pipelines", "batches", "parade", "relief", "start", "flats"].contains(&name.as_str())
+        && ![
+            "pipelines",
+            "batches",
+            "parade",
+            "relief",
+            "lampyard",
+            "sunyard",
+            "moonlight",
+            "rooms",
+            "groups",
+            "faces",
+            "impostors",
+            "start",
+            "flats",
+        ]
+        .contains(&name.as_str())
         && CROWDS.iter().all(|crowd| crowd.name != name)
         && WORLDS.iter().all(|world| world.name != name)
         && NIGHTS.iter().all(|night| night.name != name)
         && FLATS.iter().all(|flat| flat.name != name)
         && MIXES.iter().all(|mix| mix.name != name)
+        && YARDS.iter().all(|yard| yard.name != name)
     {
         return Err(format!("unknown scene `{name}`").into());
     }
@@ -720,8 +909,12 @@ fn run() -> Res<()> {
         out,
         lights,
         shadows,
+        soft_sun,
         around,
         occlusion,
+        air,
+        develop,
+        passes,
         size,
         tonemapping,
         fog,
@@ -730,6 +923,8 @@ fn run() -> Res<()> {
         tier,
         samples,
         resolution,
+        quality,
+        shade,
         upscaler,
         executor: Executor::new(&background, AsyncConfig::default())?,
     };
@@ -754,6 +949,26 @@ fn run() -> Res<()> {
     if wanted("relief") {
         relief::measure(&setup)?;
     }
+    for (name, sunny) in [("lampyard", false), ("sunyard", true)] {
+        if scene.as_deref() == Some(name) {
+            lampyard::measure(&setup, name, sunny)?;
+        }
+    }
+    if scene.as_deref() == Some("moonlight") {
+        moonlight::measure(&setup)?;
+    }
+    if scene.as_deref() == Some("rooms") {
+        room_budget::measure(&setup)?;
+    }
+    if scene.as_deref() == Some("groups") {
+        groups::measure(&setup)?;
+    }
+    if scene.as_deref() == Some("impostors") {
+        groups::measure_far(&setup)?;
+    }
+    if scene.as_deref() == Some("faces") {
+        face_budget::measure(&setup)?;
+    }
     if wanted("start") {
         flats::start(&setup)?;
     }
@@ -763,6 +978,9 @@ fn run() -> Res<()> {
     }
     for mix in MIXES.iter().filter(|mix| all || wanted(mix.name)) {
         mix.measure(&setup)?;
+    }
+    for yard in YARDS.iter().filter(|yard| all || wanted(yard.name)) {
+        yard.measure(&setup)?;
     }
     Ok(())
 }

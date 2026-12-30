@@ -6,19 +6,22 @@ use std::sync::Arc;
 
 use pragma_renderer_core::pragma_rhi::{
     BindGroup, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
-    BufferBindingType, ColorTargetState, RenderPass, RenderPipeline, SamplerBindingType,
-    ShaderStages, TextureSampleType, TextureViewDimension,
+    BufferBindingType, ColorTargetState, DeviceFeatures, RenderPass, RenderPipeline,
+    SamplerBindingType, ShaderStages, TextureSampleType, TextureViewDimension,
 };
 use pragma_renderer_core::{DrawState, InitContext, RenderError, ViewIndex};
 
 use crate::batch::Batch;
-use crate::extras::ExtraPipelines;
+use crate::extras::{Extra, ExtraPipelines, Fine, IMPOSTOR, IMPOSTOR_LAYOUT};
 use crate::inputs::{
     ATLAS_BINDING, COMPARE_BINDING, FLAGS_BINDING, FLAGS_SIZE, InputBindings, LIGHT_BINDING,
-    LIGHT_SIZE, MAP_BINDING, MAP_SAMPLER_BINDING, SAMPLER_BINDING, ShadowBindings,
-    SurroundingsBindings, TABLE_BINDING,
+    LIGHT_SIZE, MAP_BINDING, MAP_SAMPLER_BINDING, PATTERNS_BINDING, PROBE_LIGHT_BINDING,
+    PROBE_LIGHT_SIZE, PROBE_TABLE_BINDING, PROBE_TABLE_SIZE, PROBES_BINDING, Rich, RichBindings,
+    SAMPLER_BINDING, SHADOW_TABLE_BINDING, ShadowBindings, SurroundingsBindings, TABLE_BINDING,
 };
 use crate::material::Cut;
+use crate::morphs::Morphing;
+use crate::motion::LateDraws;
 use crate::pipelines::{COLOR, COLOR_IDS, Family, Pipelines, ReadyPasses, TypePipelines};
 use crate::quality::{BuiltPasses, MODES, Mode, ModePipelines};
 use crate::shadows::ShadowDraws;
@@ -35,14 +38,24 @@ use crate::visibility::Run;
 ///
 /// ```
 /// // The layouts this program knows.
-/// assert_eq!(pragma_renderer_3d::SCENE_DATA_VERSION, 3);
+/// assert_eq!(pragma_renderer_3d::SCENE_DATA_VERSION, 6);
 /// ```
-pub const SCENE_DATA_VERSION: u32 = 3;
+pub const SCENE_DATA_VERSION: u32 = 6;
 
 /// Bytes between two views' scene uniforms (the dynamic offset alignment).
-pub(crate) const SCENE_STRIDE: u64 = 256;
-/// The scene uniform's size.
-pub(crate) const SCENE_SIZE: u64 = 192;
+pub(crate) const SCENE_STRIDE: u64 = SCENE_SIZE.next_multiple_of(256);
+/// The rows of `ShadowTable` in `shadows.slang`, and where the table of the next view begins.
+pub(crate) const SHADOW_TABLE_ROWS: usize = 529;
+pub(crate) const SHADOW_TABLE_SIZE: u64 = SHADOW_TABLE_ROWS as u64 * 16;
+const SHADOW_TABLE_STRIDE: u64 = SHADOW_TABLE_SIZE.next_multiple_of(256);
+/// The scene uniform's size, with the lamps at its end.
+pub(crate) const SCENE_SIZE: u64 = LAMPS_AT + LAMPS_HERE as u64 * LAMP_BYTES as u64;
+/// Where the lamps start in it, and how many there are: `LAMPS_HERE` in `scene3d.slang` (DECISIONS.md #217).
+pub(crate) const LAMPS_AT: u64 = 240;
+pub(crate) const LAMPS_HERE: usize = 256;
+pub(crate) const LAMP_BYTES: usize = 48;
+// What every device has: `DeviceRequirements::minimum`.
+const _: () = assert!(SCENE_SIZE <= 16_384);
 
 /// The bind group layouts of the 3D path, to make pipelines against: a pipeline layout is
 /// `[view, scene, …, objects]`, with a group of one's own as the third.
@@ -66,6 +79,15 @@ pub struct SceneLayouts {
     /// [`Surroundings`](crate::Surroundings): for shaders compiled with `SHADOWS` and `SURROUNDINGS`.
     /// `None` where the device has too few bindings for a shader.
     pub scene_with_surroundings: Option<BindGroupLayout>,
+    /// Group 1 with what [`scene_with_surroundings`](Self::scene_with_surroundings) has and the
+    /// [`LightPattern`](crate::LightPattern)s: for shaders compiled with `PATTERNS` or `TIER_HIGH` as well. `None`
+    /// where the device has too few bindings for a shader.
+    pub scene_with_patterns: Option<BindGroupLayout>,
+    /// Group 1 with what [`scene_with_patterns`](Self::scene_with_patterns) has and the
+    /// [`ReflectionProbe`](crate::ReflectionProbe)s: for shaders compiled with `PROBES` as well. `None` also where the
+    /// device was made without
+    /// [`CUBE_ARRAY_TEXTURES`](pragma_renderer_core::pragma_rhi::DeviceFeatures::CUBE_ARRAY_TEXTURES).
+    pub scene_with_probes: Option<BindGroupLayout>,
     /// Group 3: the lists of objects, with a dynamic offset, the objects, and the ring.
     pub objects: BindGroupLayout,
 }
@@ -130,10 +152,12 @@ impl SceneLayouts {
         } else {
             None
         };
-        // One texture and one sampler more.
+        // One texture, one sampler and two buffers more: the flags and the tables.
         let fits = limits.max_sampled_textures_per_shader_stage >= 12
             && limits.max_samplers_per_shader_stage >= 3
-            && limits.max_bindings_per_bind_group >= 9;
+            && limits.max_uniform_buffers_per_shader_stage >= 4
+            && limits.max_uniform_buffer_binding_size >= SHADOW_TABLE_SIZE
+            && limits.max_bindings_per_bind_group >= 10;
         let uniform_of = |size| BindingType::Buffer {
             ty: BufferBindingType::Uniform,
             has_dynamic_offset: false,
@@ -143,6 +167,7 @@ impl SceneLayouts {
         let compare = BindingType::Sampler(SamplerBindingType::Comparison);
         let compare = fragment(COMPARE_BINDING, compare);
         let flags = fragment(FLAGS_BINDING, uniform_of(FLAGS_SIZE));
+        let table = fragment(SHADOW_TABLE_BINDING, uniform_of(SHADOW_TABLE_SIZE));
         let scene_with_shadows = if fits {
             Some(device.create_bind_group_layout(&BindGroupLayoutDescriptor {
                 label: Some("3d scene with shadows (group 1)"),
@@ -156,43 +181,87 @@ impl SceneLayouts {
                     atlas,
                     compare,
                     flags,
+                    table,
                 ],
             })?)
         } else {
             None
         };
-        // Two textures, one sampler and a buffer more: the view, the scene, the flags and the harmonics.
-        let fits = limits.max_sampled_textures_per_shader_stage >= 14
-            && limits.max_uniform_buffers_per_shader_stage >= 4
+        // Two textures, one sampler and a buffer more: the harmonics.
+        let fits = fits
+            && limits.max_sampled_textures_per_shader_stage >= 14
+            && limits.max_uniform_buffers_per_shader_stage >= 5
             && limits.max_samplers_per_shader_stage >= 4
-            && limits.max_bindings_per_bind_group >= 13;
+            && limits.max_bindings_per_bind_group >= 14;
+        let smooth = TextureSampleType::Float { filterable: true };
+        let map = |view_dimension| BindingType::Texture {
+            sample_type: smooth,
+            view_dimension,
+            multisampled: false,
+        };
+        let surrounded = [
+            uniform,
+            texture(1),
+            texture(2),
+            texture(3),
+            texture(4),
+            sampler,
+            atlas,
+            compare,
+            flags,
+            table,
+            fragment(LIGHT_BINDING, uniform_of(LIGHT_SIZE)),
+            fragment(MAP_BINDING, map(TextureViewDimension::Cube)),
+            sampled(TABLE_BINDING, smooth),
+            fragment(
+                MAP_SAMPLER_BINDING,
+                BindingType::Sampler(SamplerBindingType::Filtering),
+            ),
+        ];
         let scene_with_surroundings = if fits {
-            let smooth = TextureSampleType::Float { filterable: true };
-            let map = BindingType::Texture {
-                sample_type: smooth,
-                view_dimension: TextureViewDimension::Cube,
-                multisampled: false,
-            };
             Some(device.create_bind_group_layout(&BindGroupLayoutDescriptor {
                 label: Some("3d scene with surroundings (group 1)"),
-                entries: &[
-                    uniform,
-                    texture(1),
-                    texture(2),
-                    texture(3),
-                    texture(4),
-                    sampler,
-                    atlas,
-                    compare,
-                    flags,
-                    fragment(LIGHT_BINDING, uniform_of(LIGHT_SIZE)),
-                    fragment(MAP_BINDING, map),
-                    sampled(TABLE_BINDING, smooth),
-                    fragment(
-                        MAP_SAMPLER_BINDING,
-                        BindingType::Sampler(SamplerBindingType::Filtering),
-                    ),
-                ],
+                entries: &surrounded,
+            })?)
+        } else {
+            None
+        };
+        // A texture and a buffer more: the pictures, and the table of the view.
+        let fits = fits
+            && limits.max_sampled_textures_per_shader_stage >= 15
+            && limits.max_uniform_buffers_per_shader_stage >= 6
+            && limits.max_bindings_per_bind_group >= 17;
+        let mut entries = surrounded.to_vec();
+        entries.push(fragment(
+            PATTERNS_BINDING,
+            map(TextureViewDimension::D2Array),
+        ));
+        entries.push(fragment(PROBE_TABLE_BINDING, uniform_of(PROBE_TABLE_SIZE)));
+        let scene_with_patterns = if fits {
+            Some(device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("3d scene with patterns (group 1)"),
+                entries: &entries,
+            })?)
+        } else {
+            None
+        };
+        // The same again: the maps of the probes and their harmonics.
+        let fits = fits
+            && limits.max_sampled_textures_per_shader_stage >= 16
+            && limits.max_storage_buffers_per_shader_stage >= 7
+            && limits.max_uniform_buffers_per_shader_stage >= 7
+            && limits.max_uniform_buffer_binding_size >= PROBE_LIGHT_SIZE
+            && limits.max_bindings_per_bind_group >= 18
+            && device
+                .features()
+                .contains(DeviceFeatures::CUBE_ARRAY_TEXTURES);
+        let scene_with_probes = if fits {
+            let maps = map(TextureViewDimension::CubeArray);
+            entries.push(fragment(PROBES_BINDING, maps));
+            entries.push(fragment(PROBE_LIGHT_BINDING, uniform_of(PROBE_LIGHT_SIZE)));
+            Some(device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("3d scene with probes (group 1)"),
+                entries: &entries,
             })?)
         } else {
             None
@@ -203,6 +272,8 @@ impl SceneLayouts {
             scene_with_inputs,
             scene_with_shadows,
             scene_with_surroundings,
+            scene_with_patterns,
+            scene_with_probes,
             objects: layouts.draw,
         })
     }
@@ -238,6 +309,11 @@ pub(crate) struct ViewDraws {
     pub shadows: bool,
     /// Whether the image of the surroundings is behind it.
     pub image: bool,
+    /// Drawn with [`PbrTier::High`](crate::PbrTier::High).
+    pub high: bool,
+    /// Drawn with the patterns of the scene, and with its probes.
+    pub rich: bool,
+    pub probes: bool,
 }
 
 /// What is drawn at once.
@@ -250,11 +326,63 @@ pub(crate) struct Draw<'a> {
 
 impl Draw<'_> {
     /// Whether compact, whether skinned.
-    pub(crate) const fn layout(&self) -> (bool, bool) {
+    pub(crate) fn layout(&self) -> (bool, bool) {
+        if self.is_impostor() {
+            return IMPOSTOR_LAYOUT;
+        }
         (self.batch.gpu.compact, self.batch.skinned())
     }
 
-    pub(crate) const fn look(&self) -> (u32, bool) {
+    /// Whether it is a picture of the mesh (DECISIONS.md #205). That is drawn as one with holes.
+    pub(crate) fn is_impostor(&self) -> bool {
+        self.batch.is_impostor(self.level)
+    }
+
+    pub(crate) fn cut(&self) -> Cut {
+        if self.is_impostor() {
+            Cut::Mask
+        } else {
+            self.batch.key.cut
+        }
+    }
+
+    /// The bind group for shaders without maps.
+    pub(crate) fn group(&self) -> BindGroup {
+        self.pictures().unwrap_or(self.batch.group)
+    }
+
+    /// The one for those with maps, if it has some.
+    pub(crate) fn maps(&self) -> Option<BindGroup> {
+        self.pictures().or(self.batch.maps)
+    }
+
+    fn pictures(&self) -> Option<BindGroup> {
+        self.batch.impostor.filter(|_| self.is_impostor())
+    }
+
+    /// The finer shader that it wants in `view`.
+    pub(crate) fn fine(&self, view: &ViewDraws) -> Option<Fine> {
+        self.fine_for(view.high, view.probes, view.rich)
+    }
+
+    /// The same for a view of the tier `High`, with probes, or with the light of patterns.
+    pub(crate) fn fine_for(&self, high: bool, probes: bool, rich: bool) -> Option<Fine> {
+        let layers = self.batch.key.textures.layers() && !self.is_impostor();
+        Some(match (high, probes) {
+            (true, true) if layers => Fine::LayersProbes,
+            (true, true) => Fine::HighProbes,
+            (true, false) if layers => Fine::Layers,
+            (true, false) => Fine::High,
+            (false, true) => Fine::Probes,
+            (false, false) if rich => Fine::Patterns,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn look(&self) -> (u32, bool) {
+        if self.is_impostor() {
+            return (IMPOSTOR, true);
+        }
         (self.batch.key.kind, self.batch.maps.is_some())
     }
 
@@ -317,6 +445,8 @@ pub struct SceneData {
     /// Where the views of this frame take the light of the surroundings from, and what makes it.
     pub(crate) surroundings: Option<SurroundingsBindings>,
     pub(crate) gathering: Gathering,
+    /// What the views with probes, patterns of lights or [`PbrTier::High`](crate::PbrTier::High) read.
+    pub(crate) rich: Option<RichBindings>,
     pub(crate) views: Vec<ViewDraws>,
     /// By the index of the batch. They stay until a mesh or a material changes them.
     pub(crate) batches: Vec<Option<Batch>>,
@@ -334,14 +464,47 @@ pub struct SceneData {
     pub(crate) extras: ExtraPipelines,
     /// The transparent objects of all views, the farthest first.
     pub(crate) blended: Vec<Run>,
+    /// The vertices of shapes to write.
+    pub(crate) morphing: Morphing,
+    /// The motion and the ids of views that are smoothed over time.
+    pub(crate) late: LateDraws,
 }
 
-/// The scene buffer of one frame slot: a uniform per view at dynamic offsets.
+/// The scene buffer of one frame slot: a uniform for each view at dynamic offsets, and after all of them
+/// the table of shadows for each.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SceneSlot {
     pub buffer: pragma_renderer_core::pragma_rhi::Buffer,
     pub group: BindGroup,
     pub views: u64,
+}
+
+/// A view's part of it: the shadow table is bound where it is.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ViewBuffer {
+    pub buffer: pragma_renderer_core::pragma_rhi::Buffer,
+    pub table: u64,
+}
+
+impl SceneSlot {
+    pub(crate) const fn size(views: u64) -> u64 {
+        views.saturating_mul(SCENE_STRIDE.saturating_add(SHADOW_TABLE_STRIDE))
+    }
+
+    /// Of the view whose scene uniform is at `offset`.
+    pub(crate) fn of_view(&self, offset: u32) -> ViewBuffer {
+        let before = u64::from(offset)
+            .checked_div(SCENE_STRIDE)
+            .unwrap_or(0)
+            .saturating_mul(SHADOW_TABLE_STRIDE);
+        ViewBuffer {
+            buffer: self.buffer,
+            table: self
+                .views
+                .saturating_mul(SCENE_STRIDE)
+                .saturating_add(before),
+        }
+    }
 }
 
 impl SceneData {
@@ -383,12 +546,44 @@ impl SceneData {
         runs.iter().filter_map(move |run| {
             let batch = self.batches.get(run.batch as usize)?.as_ref()?;
             let first = list.saturating_add(run.first);
-            (self.posed || !batch.skinned()).then(|| Draw {
+            // Nothing is there for a picture that was taken away.
+            let there = batch.impostor.is_some() || !batch.is_impostor(run.level);
+            (there && (self.posed || !batch.skinned())).then(|| Draw {
                 batch,
                 level: run.level,
                 fading: run.fading,
                 instances: first..first.saturating_add(run.count),
             })
+        })
+    }
+
+    /// How a draw gets the light of the surroundings: the pipeline of `extra`, or the finer one that it wants if
+    /// that is there, whether it takes the group with maps, and what is bound for it.
+    pub(crate) fn surrounded<T: Copy>(
+        &self,
+        draw: &Draw<'_>,
+        (view, mode): (&ViewDraws, Mode),
+        extra: Extra,
+        (usual, rich): (Option<T>, Rich<T>),
+    ) -> Option<(RenderPipeline, bool, T)> {
+        let (look, layout) = (draw.look(), draw.layout());
+        let own = |fine: Extra, groups: T| {
+            let (pipeline, maps) = self.extras.own(look, mode, layout, fine)?;
+            Some((pipeline, maps, groups))
+        };
+        let fine = draw.fine(view).and_then(|fine| extra.with(fine));
+        let fine = fine.zip(rich).and_then(|(fine, (patterns, probes))| {
+            // The one without probes until the other is there.
+            match fine.without_probes() {
+                Some(without) => probes
+                    .and_then(|probes| own(fine, probes))
+                    .or_else(|| own(without, patterns)),
+                None => own(fine, patterns),
+            }
+        });
+        fine.or_else(|| {
+            let (groups, own) = (usual?, self.extras.own(look, mode, layout, extra)?);
+            Some((own.0, own.1, groups))
         })
     }
 
@@ -519,7 +714,7 @@ fn the_documented_layouts_are_those_of_the_version() {
     });
     assert_eq!(
         (SCENE_DATA_VERSION, hash),
-        (3, 0xabf5_ebce_2b38_85f1),
+        (6, 0xeb3d_f507_642a_4fe0),
         "{hash:#x}"
     );
 }

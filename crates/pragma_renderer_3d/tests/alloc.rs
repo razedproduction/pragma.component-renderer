@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pragma_math::{DQuat, DVec3, Quat};
 use pragma_renderer_3d::{
-    AmbientOcclusion, AmbientOcclusionSettings, Camera, DepthPrepass, DirectionalLight,
+    AmbientOcclusion, AmbientOcclusionSettings, Atmosphere, Camera, DepthPrepass, DirectionalLight,
     Environment, Exposure, Fog, Light, LodSettings, MeshInstance, MeshInstanceId, PbrTier,
     PhysicalCamera, PointLight, QualityMode, QualityStates, Scene3d, Scene3dCommands, Surroundings,
     VisibleObjects,
@@ -215,6 +215,8 @@ fn allocations(
         } else {
             Surroundings::None
         },
+        // A sky whose light changes in every frame, and what is around with it, little by little.
+        atmosphere: (around && busy).then(Atmosphere::default),
         ..Environment::default()
     };
     commands.set_environment(environment(0));
@@ -361,5 +363,11 @@ fn a_frame_allocates_the_same_whatever_it_shows() {
     };
     let (few, many) = (run(600, 40), run(8_000, 400));
     println!("surroundings: {few} allocations with 600 objects, {many} with 8,000");
+    assert!(many <= few + 32 * 3, "{many} instead of {few}");
+    // The same under a sky whose tables are made anew, and which is blended into what is around.
+    let run =
+        |objects, lights| least(|| allocations(objects, lights, 4, false, true, true, false, true));
+    let (few, many) = (run(600, 40), run(8_000, 400));
+    println!("sky: {few} allocations with 600 objects, {many} with 8,000");
     assert!(many <= few + 32 * 3, "{many} instead of {few}");
 }

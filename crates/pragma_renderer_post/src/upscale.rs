@@ -3,12 +3,12 @@
 use pragma_renderer_core::pragma_rhi::{
     BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
     ColorTargetState, FragmentState, MultisampleState, PipelineLayoutDescriptor, PrimitiveState,
-    RenderPipeline, RenderPipelineDescriptor, ShaderStages, TextureSampleType,
+    RenderPipeline, RenderPipelineDescriptor, ShaderStages, TextureSampleType, TextureView,
     TextureViewDimension, VertexState,
 };
 use pragma_renderer_core::{
-    BuildStage, ColorLoad, Criticality, GraphBinding, GraphTexture, InitContext, LinearRgba,
-    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings,
+    BuildStage, ColorLoad, Criticality, GraphBinding, GraphTexture, InitContext, LastExposure,
+    LinearRgba, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings,
     SCENE_COLOR_FORMAT, SceneColor, TextureDesc, ViewDesc,
 };
 
@@ -57,6 +57,8 @@ pub struct Upscale {
     layout: Option<BindGroupLayout>,
     /// Upscale and sharpen, as registered.
     pipelines: Option<[RenderPipeline; 2]>,
+    /// Where nothing measures the light.
+    nothing: Option<TextureView>,
     /// Those of this frame.
     current: Option<[RenderPipeline; 2]>,
     /// In percent.
@@ -78,12 +80,17 @@ impl Upscale {
         from: GraphTexture,
         to: GraphTexture,
     ) -> GraphTexture {
-        let Some(layout) = self.layout else {
+        let (Some(layout), Some(nothing)) = (self.layout, self.nothing) else {
             return from;
         };
         let sharpness = self.sharpness;
+        let exposure = graph.written_slot::<LastExposure>();
+        let exposure = exposure.map_or(
+            GraphBinding::ExternalTexture(nothing),
+            GraphBinding::Texture,
+        );
         let mut pass = graph.raster_pass(name);
-        let group = pass.bind_group(layout, &[(0, GraphBinding::Texture(from))]);
+        let group = pass.bind_group(layout, &[(0, GraphBinding::Texture(from)), (1, exposure)]);
         let to = pass.write_color(to, ColorLoad::Clear(LinearRgba::TRANSPARENT));
         pass.record(move |cx, rp| {
             let (view, offset) = cx.view_bind_group();
@@ -113,20 +120,23 @@ impl RenderFeature for Upscale {
         let (device, cache) = cx.pipeline_parts();
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("upscale (group 1)"),
-            entries: &[BindGroupLayoutEntry {
-                binding: 0,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Texture {
-                    sample_type: TextureSampleType::Float { filterable: false },
-                    view_dimension: TextureViewDimension::D2,
-                    multisampled: false,
+            entries: &[(0, ShaderStages::FRAGMENT), (1, ShaderStages::VERTEX)].map(
+                |(binding, visibility)| BindGroupLayoutEntry {
+                    binding,
+                    visibility,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
                 },
-            }],
+            ),
         })?;
         let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("upscale"),
             bind_group_layouts: &[view, layout],
         })?;
+        let nothing = crate::nothing(device)?;
         let mut make = |label, entry| {
             cache.startup(
                 device,
@@ -152,6 +162,7 @@ impl RenderFeature for Upscale {
         };
         self.pipelines = Some([make("upscale", "fs")?, make("sharpen", "fs_sharpen")?]);
         self.layout = Some(layout);
+        self.nothing = Some(nothing);
         cx.release_shader_module(module)
     }
 
@@ -182,7 +193,8 @@ impl RenderFeature for Upscale {
         graph: &mut RenderGraphBuilder,
         view: &ViewDesc,
     ) -> Result<(), RenderError> {
-        if stage != BuildStage::Upscale {
+        // The frames of a temporal view become one picture of its size, by `Smooth`.
+        if stage != BuildStage::Upscale || view.is_temporal() {
             return Ok(());
         }
         let (Some([upscale, sharpen]), Some(scene)) =

@@ -572,7 +572,7 @@ impl RenderFeature for Shared {
     }
     fn build(&self, graph: &mut RenderGraphBuilder, _view: &ViewDesc) -> Result<(), RenderError> {
         if self.seen.lock().unwrap().fail {
-            return Err(RenderError::out_of_memory(1));
+            return Err(RenderError::invalid("view", "the test fails it"));
         }
         self.seen.lock().unwrap().order.push("view");
         let common = graph.slot::<Common>()?;

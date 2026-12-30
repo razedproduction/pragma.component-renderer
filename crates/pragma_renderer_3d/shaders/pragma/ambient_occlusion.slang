@@ -6,6 +6,7 @@
 // surface from another by it, however flat it is seen.
 import pragma.fullscreen;
 import pragma.normals;
+import pragma.numbers;
 import pragma.screen;
 import pragma.view;
 
@@ -25,7 +26,7 @@ struct Params
 [[vk::binding(0, 1)]] ConstantBuffer<Params> params;
 [[vk::binding(1, 1)]] Texture2D<float> depth_target;
 [[vk::binding(2, 1)]] Texture2D<float4> normals;
-// The result of the pass before: the visibility, and the depth in the other 24 bits.
+// The result of the pass before: the visibility, and the depth in the rest.
 [[vk::binding(3, 1)]] Texture2D<float4> occlusion;
 
 struct VertexOut
@@ -43,7 +44,7 @@ VertexOut vs(uint vertex : SV_VulkanVertexID)
 
 int2 last_pixel()
 {
-    return int2(view.viewport.zw) - 1;
+    return view.size - 1;
 }
 
 float depth_at(int2 pixel)
@@ -70,16 +71,22 @@ float3 view_position(float2 pixel, float depth)
     return float3((ndc * w - shift) / float2(view.projection[0].x, view.projection[1].y), z);
 }
 
+// The visibility, and the depth in the other 24 bits.
 float4 pack(float visibility, float depth)
 {
-    uint bits = uint(round(saturate(depth) * 16777215.0));
-    return float4(visibility, float3(uint3(bits & 255u, bits >> 8u & 255u, bits >> 16u)) / 255.0);
+    // Floats are exact in all of this: whole numbers of 24 bits, divided by powers of two.
+    float bits = round(saturate(depth) * 16777215.0);
+    float high = floor(bits / 65536.0);
+    float middle = floor((bits - high * 65536.0) / 256.0);
+    float low = bits - high * 65536.0 - middle * 256.0;
+    return float4(visibility, float3(low, middle, high) / 255.0);
 }
 
+// One product for all three bytes: neither integers nor roundings, as this is done for each texel of the filters
+// (DECISIONS.md #218). A float has 24 bits as well, so no more than the last one is off.
 float unpack_depth(float4 texel)
 {
-    uint3 bytes = uint3(round(texel.yzw * 255.0));
-    return float(bytes.x | bytes.y << 8u | bytes.z << 16u) / 16777215.0;
+    return dot(texel.yzw, float3(255.0, 65280.0, 16711680.0) / 16777215.0);
 }
 
 // The pixel that stands for one of the half resolution.
@@ -90,7 +97,7 @@ int2 full_pixel(int2 half)
 
 float4 half_texel(int2 half)
 {
-    return occlusion.Load(int3(clamp(half, int2(0), (last_pixel() + 2) / 2 - 1), 0));
+    return occlusion.Load(int3(clamp(half, int2(0), (view.size + 1 >> 1) - 1), 0));
 }
 
 // Four by four directions, each once in every square of four by four pixels.
@@ -104,31 +111,51 @@ float offset_noise(int2 pixel)
     return float(((pixel.y - pixel.x) & 3) + 1) * 0.25;
 }
 
-// The part of the slice up to a horizon at the angle `h`, with the normal at `n`.
-float arc(float h, float n, float cosine)
+// Points of the depth in the space of the view, with what is alike for all of them found once.
+struct Unproject
 {
-    return 0.25 * (cosine + 2.0 * h * sin(n) - cos(2.0 * h - n));
+    // Of a pixel: x and y in `slope` and `start`, times z and alone.
+    float2 slope;
+    float2 start;
+    float2 flat_slope;
+    float2 flat_start;
+    float4 depth;
+
+    float3 at(float2 pixel, float d)
+    {
+        float z = (d * depth.x - depth.y) / (depth.z - d * depth.w);
+        return float3((pixel * slope + start) * z + (pixel * flat_slope + flat_start), z);
+    }
+};
+
+Unproject unproject()
+{
+    Unproject u;
+    float2 step = float2(2.0, -2.0) / view.viewport.zw;
+    float2 first = float2(-1.0, 1.0);
+    float2 across = 1.0 / float2(view.projection[0].x, view.projection[1].y);
+    float2 w = view.projection[3].zw;
+    u.slope = step * w.x * across;
+    u.start = (first * w.x - float2(view.projection[0].z, view.projection[1].z)) * across;
+    u.flat_slope = step * w.y * across;
+    u.flat_start = (first * w.y - float2(view.projection[0].w, view.projection[1].w)) * across;
+    u.depth = float4(view.projection[3].w, view.projection[2].w, view.projection[2].z, view.projection[3].z);
+    return u;
 }
 
-float side_horizon(int2 pixel, float2 along, float3 position, float3 to_camera, float open, float noise)
+// The cosine of the horizon with the point at `at`. `inverse` is one over the square of the radius.
+float raised(float horizon, Unproject u, int2 at, float3 position, float3 to_camera, float open, float inverse)
 {
-    float horizon = open;
-    for (uint i = 0u; i < params.steps; ++i)
+    int2 inside = clamp(at, int2(0), last_pixel());
+    float depth = depth_target.Load(int3(inside, 0));
+    if (depth > 0.0 && all(inside == at))
     {
-        float part = (float(i) + noise) / float(params.steps);
-        // More of them near the point, and none on it.
-        float2 offset = along * (part * sqrt(part)) + normalize(along);
-        int2 at = pixel + int2(round(offset));
-        float depth = depth_at(at);
-        if (depth > 0.0 && all(at >= int2(0)) && all(at <= last_pixel()))
-        {
-            float3 to = view_position(float2(at) + 0.5, depth) - position;
-            float square = dot(to, to);
-            float far = saturate(square / (params.radius * params.radius));
-            float cosine = dot(to, to_camera) * rsqrt(max(square, 1e-12));
-            // What is farther away than the radius counts for nothing, and less and less before.
-            horizon = max(horizon, lerp(cosine, open, far * far));
-        }
+        float3 to = u.at(float2(at) + 0.5, depth) - position;
+        float square = dot(to, to);
+        float far = saturate(square * inverse);
+        float cosine = dot(to, to_camera) * rsqrt(max(square, 1e-12));
+        // What is farther away than the radius counts for nothing, and less and less before.
+        horizon = max(horizon, lerp(cosine, open, far * far));
     }
     return horizon;
 }
@@ -136,7 +163,7 @@ float side_horizon(int2 pixel, float2 along, float3 position, float3 to_camera, 
 [shader("fragment")]
 float4 fs_horizons(VertexOut i) : SV_Target0
 {
-    int2 half = int2(i.clip.xy);
+    int2 half = pixel_at(i.clip.xy);
     int2 pixel = full_pixel(half);
     float depth = depth_at(pixel);
     if (depth <= 0.0)
@@ -168,32 +195,46 @@ float4 fs_horizons(VertexOut i) : SV_Target0
     {
         return pack(1.0, depth);
     }
+    Unproject u = unproject();
+    float inverse = 1.0 / (params.radius * params.radius);
     float turn = direction_noise(half);
     float start = offset_noise(half);
+    float every = 1.0 / float(params.steps);
+    float facing = dot(normal, to_camera);
     float seen = 0.0;
     float all = 0.0;
     for (uint s = 0u; s < params.slices; ++s)
     {
         float angle = PI * (float(s) + turn) / float(params.slices);
         float2 direction = float2(cos(angle), sin(angle));
-        float3 along = float3(direction, 0.0);
-        float3 up = along - dot(along, to_camera) * to_camera;
-        float3 axis = normalize(cross(along, to_camera));
-        float3 projected = normal - axis * dot(normal, axis);
-        float length_ = max(length(projected), 1e-4);
-        float cosine = saturate(dot(projected, to_camera) / length_);
-        float n = (dot(up, projected) >= 0.0 ? 1.0 : -1.0) * acos(cosine);
+        // The normal in the plane of the direction and the camera: `facing` along the one towards the camera, and
+        // `aside` along the one across. `cosine` and `sine` are of the angle `n` between it and the camera.
+        float slant = dot(direction, to_camera.xy);
+        float aside = (dot(direction, normal.xy) - slant * facing) * rsqrt(max(1.0 - slant * slant, 1e-8));
+        float length_ = max(sqrt(facing * facing + aside * aside), 1e-4);
+        float cosine = saturate(facing / length_);
+        float sine = facing > 0.0 ? aside / length_ : (aside >= 0.0 ? 1.0 : -1.0);
         // y goes down on the screen.
-        float2 step = float2(direction.x, -direction.y) * reach;
-        float open_after = cos(min(n + 0.5 * PI, PI));
-        float open_before = cos(max(n - 0.5 * PI, -PI));
-        float after = side_horizon(pixel, step, position, to_camera, open_after, start);
-        float before = side_horizon(pixel, -step, position, to_camera, open_before, start);
-        float h1 = min(acos(clamp(after, -1.0, 1.0)), n + 0.5 * PI);
-        float h0 = max(-acos(clamp(before, -1.0, 1.0)), n - 0.5 * PI);
-        seen += length_ * (arc(h0, n, cosine) + arc(h1, n, cosine));
+        float2 along = float2(direction.x, -direction.y);
+        // The horizons of the surface itself, a quarter turn to both sides of the normal.
+        float after = -sine;
+        float before = sine;
+        float part = start * every;
+        for (uint i = 0u; i < params.steps; ++i)
+        {
+            // More of them near the point, and none on it.
+            int2 offset = to_whole(round(along * (reach * part * sqrt(part) + 1.0)));
+            after = raised(after, u, pixel + offset, position, to_camera, -sine, inverse);
+            before = raised(before, u, pixel - offset, position, to_camera, sine, inverse);
+            part += every;
+        }
+        // The integral from one horizon to the other: 0.25 * (cosine + 2 h sin n - cos(2 h - n)) for each, with
+        // the sine of the horizon from its cosine.
+        float2 c = clamp(float2(after, before), -1.0, 1.0);
+        float2 h = acos(c) - c * sqrt(1.0 - c * c);
+        seen += length_ * 0.5 * (cosine * (2.0 - dot(c, c)) + sine * (h.x - h.y));
         // Of the whole half circle: what is open is 1, whatever the few directions are.
-        all += length_ * (cosine + n * sin(n));
+        all += length_ * (cosine + acos(cosine) * abs(sine));
     }
     return pack(saturate(seen / max(all, 1e-4)), depth);
 }
@@ -222,7 +263,7 @@ float slope(float before, float here, float after)
 [shader("fragment")]
 float4 fs_blur(VertexOut i) : SV_Target0
 {
-    int2 half = int2(i.clip.xy);
+    int2 half = pixel_at(i.clip.xy);
     float4 centre = half_texel(half);
     float depth = unpack_depth(centre);
     if (depth <= 0.0)
@@ -252,7 +293,7 @@ float4 fs_blur(VertexOut i) : SV_Target0
 [shader("fragment")]
 float4 fs_spread(VertexOut i) : SV_Target0
 {
-    int2 pixel = int2(i.clip.xy);
+    int2 pixel = pixel_at(i.clip.xy);
     float depth = depth_at(pixel);
     if (depth <= 0.0)
     {

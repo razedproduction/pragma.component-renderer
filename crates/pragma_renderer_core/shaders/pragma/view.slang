@@ -36,6 +36,12 @@ public struct View
     public float2 used;
     /// More than 0 while the scene is drawn into targets with several samples: `sample_color`.
     public float sample_weight;
+    /// Added to the level of detail of textures on surfaces: less than 0 where the frames of a scene at a lower
+    /// resolution become one picture (DECISIONS.md #185). `load_material` and `sample_map` do it; for a texture
+    /// of your own use `SampleBias`.
+    public float texture_bias;
+    /// The width and the height in `viewport`, as whole numbers.
+    public int2 size;
 };
 
 [[vk::binding(0, 0)]] public ConstantBuffer<View> view;

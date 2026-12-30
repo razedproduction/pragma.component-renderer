@@ -9,7 +9,8 @@ use pragma_renderer_core::{
 
 use super::oom;
 use crate::camera::Picture;
-use crate::{Light2d, Light2dId, Light2dSettings, PointLight2d};
+use crate::light::MAX_SHADOWS;
+use crate::{Light2d, Light2dId, Light2dSettings, PointLight2d, Shadow2d, Shadow2dSettings};
 
 /// The most directional lights of a view: every pixel looks at each.
 const MAX_DIRECTIONAL: usize = 16;
@@ -17,10 +18,12 @@ const MAX_DIRECTIONAL: usize = 16;
 const FARTHEST: f32 = 1.0e9;
 /// Bytes of a row of the ring as shaders read it.
 const ROW: u32 = 16;
-/// Rows of the header of a view with lights of 2D, of one with those of the 3D scene, and of a light:
+/// Rows of the header of a view, before what shadows or the light of the 3D scene add, and of a light:
 /// `pragma/light2d.slang`.
-const HEADER: [u32; 2] = [6, 11];
+const HEADER: u32 = 6;
 const LAMP: u32 = 3;
+/// A light with shadows keeps them until another one matters so much more.
+const KEEPS: f32 = 1.25;
 
 /// What a light is besides its color.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,11 +49,28 @@ struct Shine {
     light_layers: RenderLayers,
     color: Vec3,
     shape: Shape,
+    /// The light, and its shadows if it wants any.
+    id: Light2dId,
+    shadows: Option<Shadow2d>,
+}
+
+/// The shadows of a light that make sense.
+fn wanted(shadows: Option<Shadow2d>) -> Option<Shadow2d> {
+    let shadows = shadows?;
+    let good = shadows.matters > 0.0
+        && shadows.matters < f32::INFINITY
+        && shadows.radius >= 0.0
+        && shadows.radius < f32::INFINITY
+        && shadows.length > 0.0;
+    good.then(|| Shadow2d {
+        length: shadows.length.min(FARTHEST),
+        ..shadows
+    })
 }
 
 impl Shine {
     /// `None` for one with a value that makes no sense.
-    fn of(light: &Light2d, cutoff: f32) -> Option<Self> {
+    fn of(id: Light2dId, light: &Light2d, cutoff: f32) -> Option<Self> {
         let color = |color: LinearRgba, intensity: f32| {
             let color = Vec3::new(color.r, color.g, color.b) * intensity;
             // As much as a half float: enough for any picture, and sums stay finite.
@@ -66,6 +86,8 @@ impl Shine {
                     light_layers: light.light_layers,
                     color: color(light.color, light.intensity)?,
                     shape: Shape::Global,
+                    id,
+                    shadows: None,
                 });
             }
             Light2d::Directional(light) => {
@@ -79,6 +101,8 @@ impl Shine {
                             light_layers: light.light_layers,
                             color: color(light.color, light.intensity)?,
                             shape: Shape::Directional(towards),
+                            id,
+                            shadows: wanted(light.shadows),
                         })
                     });
             }
@@ -126,6 +150,8 @@ impl Shine {
             layers: lamp.layers,
             light_layers: lamp.light_layers,
             color,
+            id,
+            shadows: wanted(lamp.shadows),
             shape: Shape::Lamp {
                 position: DVec3::new(position.x, position.y, 0.0),
                 height,
@@ -142,6 +168,61 @@ impl Shine {
 struct View {
     grid: Grid,
     lists: Lists,
+    shadows: Vec<Shadow>,
+}
+
+/// The shadow of a light in a view.
+#[derive(Debug, Clone, Copy)]
+struct Shadow {
+    id: Light2dId,
+    /// How much of it is there. One with 0 waits for a place.
+    strength: f32,
+    /// Whether the last frame had the light.
+    seen: bool,
+}
+
+/// A light that a view sees and that wants shadows.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Ask {
+    pub(super) id: Light2dId,
+    /// How much it matters.
+    score: f32,
+    /// Whether it is one of the suns, and which.
+    pub(super) sun: bool,
+    at: usize,
+    /// In the axes of the view: where it is, or the direction towards a sun.
+    pub(super) place: Vec2,
+    pub(super) reach: f32,
+    /// A circle around what it lights.
+    pub(super) centre: Vec2,
+    pub(super) around: f32,
+    /// How large it is, or how much softer its shadow gets for a unit; how long that is; how much of it is there.
+    pub(super) radius: f32,
+    pub(super) length: f32,
+    pub(super) strength: f32,
+    /// Where its part of the mask is, as the shader reads it; 0: none.
+    pub(super) mask: u32,
+}
+
+/// What a view draws to.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Paper {
+    /// The upper left corner in units, and the steps from pixel to pixel.
+    pub(super) corner: Vec2,
+    pub(super) step: Vec2,
+    /// In pixels.
+    pub(super) size: Vec2,
+    /// Whether it is the picture of a pixel-perfect camera.
+    pub(super) pixels: bool,
+}
+
+/// What a view of a 2D camera sees of the lights.
+#[derive(Debug, Default)]
+struct Collected {
+    plane: Option<Plane>,
+    turn: Quat,
+    beyond: u32,
+    suns: u32,
 }
 
 /// A light as the shader reads it, in three rows.
@@ -167,6 +248,8 @@ pub(super) struct Lamps {
     items: Vec<Item>,
     rows: Vec<Rows>,
     suns: Vec<Rows>,
+    asks: Vec<Ask>,
+    collected: Collected,
 }
 
 /// How a view of a 2D camera sees the plane.
@@ -218,6 +301,13 @@ impl Plane {
     }
 }
 
+/// How much of a view with these halves a lamp of this radius lights, 0 to 1.
+fn half_of(half: &Vec2, radius: f32) -> f32 {
+    let half = half.abs();
+    let lit = half.min(Vec2::splat(radius));
+    (lit.x * lit.y / (half.x * half.y).max(f32::MIN_POSITIVE)).clamp(0.0, 1.0)
+}
+
 fn row(v: Vec3, w: f32) -> [u32; 4] {
     [v.x, v.y, v.z, w].map(f32::to_bits)
 }
@@ -259,8 +349,8 @@ impl Lamps {
             self.refused = 0;
             std::mem::swap(&mut self.masks, &mut self.old_masks);
             self.masks.clear();
-            for (_, light) in self.lights.iter() {
-                let Some(shine) = Shine::of(light, settings.light_cutoff) else {
+            for (id, light) in self.lights.iter() {
+                let Some(shine) = Shine::of(id, light, settings.light_cutoff) else {
                     self.refused = self.refused.saturating_add(1);
                     continue;
                 };
@@ -305,16 +395,16 @@ impl Lamps {
             .fold(Vec3::ZERO, |sum, shine| sum + shine.color)
     }
 
-    /// Writes the lights that a view of a 2D camera sees. Returns where, for `Layer::lights` in the shader.
-    /// `used`: what the layers that it draws have of light layers together.
-    pub(super) fn write(
+    /// Finds the lights that a view of a 2D camera sees, for [`write`](Self::write). Returns whether one of them
+    /// wants shadows. `used`: what the layers that it draws have of light layers together.
+    pub(super) fn collect(
         &mut self,
-        cx: &mut PrepareContext<'_>,
-        settings: &Light2dSettings,
+        cx: &PrepareContext<'_>,
         view: &ViewDesc,
         picture: Option<Picture>,
         used: RenderLayers,
-    ) -> Result<u32, RenderError> {
+    ) -> Result<bool, RenderError> {
+        self.asks.clear();
         self.items.clear();
         self.rows.clear();
         self.suns.clear();
@@ -350,6 +440,26 @@ impl Lamps {
                     }
                     let l = turn.mul_vec3(frame.direction(towards));
                     self.suns.try_reserve(1).map_err(oom)?;
+                    let across = Vec2::new(l.x, l.y);
+                    if let Some(shadows) = shine.shadows
+                        && across.length() > 1.0e-3
+                    {
+                        self.asks.try_reserve(1).map_err(oom)?;
+                        self.asks.push(Ask {
+                            id: shine.id,
+                            score: shadows.matters * shine.color.max_element(),
+                            sun: true,
+                            at: self.suns.len(),
+                            place: across,
+                            reach: 0.0,
+                            centre: Vec2::ZERO,
+                            around: 0.0,
+                            radius: shadows.radius,
+                            length: shadows.length,
+                            strength: 0.0,
+                            mask: 0,
+                        });
+                    }
                     self.suns.push([row(l, 0.0), color(1.0), [0; 4]]);
                 }
                 Shape::Lamp {
@@ -396,7 +506,26 @@ impl Lamps {
                         intensity: shine.color.max_element() * square,
                         cone: None,
                     });
-                    // Towards the light. Its z is free: the lamp's place among those with a shadow (#168).
+                    if let Some(shadows) = shine.shadows {
+                        // How much of the view it lights.
+                        let covers = half_of(&plane.half, radius);
+                        self.asks.try_reserve(1).map_err(oom)?;
+                        self.asks.push(Ask {
+                            id: shine.id,
+                            score: shadows.matters * shine.color.max_element() * covers,
+                            sun: false,
+                            at: self.rows.len(),
+                            place: at,
+                            reach,
+                            centre: Vec2::new(centre.x, centre.y),
+                            around: radius,
+                            radius: shadows.radius,
+                            length: shadows.length,
+                            strength: 0.0,
+                            mask: 0,
+                        });
+                    }
+                    // Towards the light. Its z is free: where its mask is, 0 for none (#168, #209).
                     let axis = cone.map_or(Vec3::ZERO, |cone| cone.direction * -fade.0);
                     self.rows.push([
                         row(place, 1.0 / (reach * reach)),
@@ -406,11 +535,161 @@ impl Lamps {
                 }
             }
         }
+        self.collected = Collected {
+            plane,
+            turn,
+            beyond,
+            suns,
+        };
+        Ok(!self.asks.is_empty())
+    }
+
+    /// Chooses among the lights that [`collect`](Self::collect) found those that have shadows, and how much of them is
+    /// there. Returns them, and what the view draws to, if any.
+    pub(super) fn choose(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        settings: &Shadow2dSettings,
+        view: &ViewDesc,
+    ) -> Result<Option<(&mut [Ask], Paper)>, RenderError> {
+        let index = self.room(view)?;
+        let Some(own) = self.views.get_mut(index) else {
+            return Ok(None);
+        };
+        let held = |shadows: &[Shadow], id| {
+            let shadow = shadows.iter().find(|shadow| shadow.id == id);
+            shadow.map_or(0.0, |shadow| shadow.strength)
+        };
+        for ask in &mut self.asks {
+            if held(&own.shadows, ask.id) > 0.0 {
+                // It keeps its place until another one matters clearly more.
+                ask.score *= KEEPS;
+            }
+        }
+        // The first of those that matter as much.
+        self.asks
+            .sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then(a.at.cmp(&b.at)));
+        for shadow in &mut own.shadows {
+            shadow.seen = false;
+        }
+        for ask in &self.asks {
+            let id = ask.id;
+            if let Some(shadow) = own.shadows.iter_mut().find(|shadow| shadow.id == id) {
+                shadow.seen = true;
+            }
+        }
+        own.shadows.retain(|shadow| shadow.seen);
+        let most = settings.max_lights.min(MAX_SHADOWS) as usize;
+        let step = if settings.fade > 0.0 {
+            cx.input().delta().max(0.0) / settings.fade
+        } else {
+            1.0
+        };
+        let first = |at: usize| at < most;
+        // Those that lose their place go first.
+        for (at, ask) in self.asks.iter().enumerate() {
+            if let Some(shadow) = own.shadows.iter_mut().find(|shadow| shadow.id == ask.id) {
+                let way = if first(at) { step } else { -step };
+                if shadow.strength > 0.0 {
+                    shadow.strength = (shadow.strength + way).clamp(0.0, 1.0);
+                }
+            }
+        }
+        let used = own.shadows.iter().filter(|shadow| shadow.strength > 0.0);
+        let mut free = most.saturating_sub(used.count());
+        let mut lights = 0u32;
+        for (at, ask) in self.asks.iter_mut().enumerate() {
+            let known = own.shadows.iter().position(|shadow| shadow.id == ask.id);
+            let takes = first(at) && free > 0;
+            let strength = match known.and_then(|known| own.shadows.get_mut(known)) {
+                Some(shadow) => {
+                    if shadow.strength <= 0.0 && takes {
+                        // It was seen without: not all at once.
+                        shadow.strength = step.clamp(f32::MIN_POSITIVE, 1.0);
+                        free = free.saturating_sub(1);
+                    }
+                    shadow.strength
+                }
+                None => {
+                    let strength = if takes { 1.0 } else { 0.0 };
+                    if own.shadows.try_reserve(1).is_err() {
+                        continue;
+                    }
+                    own.shadows.push(Shadow {
+                        id: ask.id,
+                        strength,
+                        seen: true,
+                    });
+                    free = free.saturating_sub(usize::from(takes));
+                    strength
+                }
+            };
+            ask.strength = strength;
+            lights = lights.saturating_add(u32::from(strength > 0.0));
+        }
+        let all = u32::try_from(self.asks.len()).unwrap_or(u32::MAX);
+        let counts = &mut cx.counters().shadows;
+        counts.lights = counts.lights.saturating_add(lights);
+        counts.starved = counts.starved.saturating_add(all.saturating_sub(lights));
+        self.asks.retain(|ask| ask.strength > 0.0);
+        let Some(plane) = &self.collected.plane else {
+            return Ok(None);
+        };
+        let (corner, step) = plane.pixels();
+        let paper = Paper {
+            corner,
+            step,
+            size: plane.picture.map_or(plane.size, |picture| {
+                let (width, height) = picture.size;
+                Vec2::new(width as f32, height as f32)
+            }),
+            pixels: plane.picture.is_some(),
+        };
+        Ok(Some((&mut self.asks, paper)))
+    }
+
+    /// The number of a view, with memory for it.
+    fn room(&mut self, view: &ViewDesc) -> Result<usize, RenderError> {
         let index = view.index().0 as usize;
         while self.views.len() <= index {
             self.views.try_reserve(1).map_err(oom)?;
             self.views.push(View::default());
         }
+        Ok(index)
+    }
+
+    /// Writes the lights that [`collect`](Self::collect) found. Returns where, for `Layer::lights` in the shader.
+    /// `masked`: the row that says how the mask of the view is read; without one none of them has shadows.
+    pub(super) fn write(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        settings: &Light2dSettings,
+        view: &ViewDesc,
+        masked: Option<[f32; 4]>,
+    ) -> Result<u32, RenderError> {
+        let index = self.room(view)?;
+        if masked.is_none() {
+            self.asks.clear();
+            if let Some(own) = self.views.get_mut(index) {
+                own.shadows.clear();
+            }
+        }
+        for ask in &self.asks {
+            let rows = if ask.sun {
+                self.suns.get_mut(ask.at)
+            } else {
+                self.rows.get_mut(ask.at)
+            };
+            if let Some([.., [_, _, mask, _]]) = rows {
+                *mask = ask.mask;
+            }
+        }
+        let Collected {
+            ref plane,
+            turn,
+            beyond,
+            suns,
+        } = self.collected;
         let Some(own) = self.views.get_mut(index) else {
             return Err(RenderError::missing_frame_data::<Self>());
         };
@@ -479,7 +758,7 @@ impl Lamps {
             how: [corner.x, corner.y, step.x, step.y],
             grid: [columns, lines, 1],
             lists,
-            more: &[],
+            more: masked.as_slice(),
         };
         head.write(cx, &self.suns, &self.rows)
     }
@@ -493,7 +772,7 @@ struct Head<'a> {
     how: [f32; 4],
     grid: [u32; 3],
     lists: Option<[u32; 2]>,
-    more: &'a [Vec3],
+    more: &'a [[f32; 4]],
 }
 
 impl Head<'_> {
@@ -503,13 +782,9 @@ impl Head<'_> {
         suns: &[Rows],
         lamps: &[Rows],
     ) -> Result<u32, RenderError> {
-        let own = if self.more.is_empty() {
-            HEADER[0]
-        } else {
-            HEADER[1]
-        };
         let count = |list: &[Rows]| u32::try_from(list.len()).unwrap_or(u32::MAX);
-        let suns_at = own;
+        let more = u32::try_from(self.more.len()).unwrap_or(u32::MAX);
+        let suns_at = HEADER.saturating_add(more);
         let lamps_at = suns_at.saturating_add(count(suns).saturating_mul(LAMP));
         let rows = lamps_at.saturating_add(count(lamps).saturating_mul(LAMP));
         let (at, bytes) = cx.ring().alloc(rows.saturating_mul(ROW), RingUse::Table)?;
@@ -541,10 +816,10 @@ impl Head<'_> {
         ] {
             w.u32(word);
         }
-        for v in self.more {
-            w.f32s(&[v.x, v.y, v.z, 0.0]);
+        for row in self.more {
+            w.f32s(row);
         }
-        for word in suns.iter().chain(lamps).flatten().flatten() {
+        for word in suns.iter().chain(lamps.iter()).flatten().flatten() {
             w.u32(*word);
         }
         Ok(first)
@@ -588,7 +863,8 @@ pub(super) fn write_scene(
         grid: lights.grid,
         // Entries of 8 bytes; both lists start at a multiple of 128.
         lists: lights.lists.map(|lists| lists.map(|at| at / 2)),
-        more: &[towards, sun * pre, lights.up, zenith * pre, ground * pre],
+        more: &[towards, sun * pre, lights.up, zenith * pre, ground * pre]
+            .map(|v| [v.x, v.y, v.z, 0.0]),
     };
     head.write(cx, &[], rows)
 }

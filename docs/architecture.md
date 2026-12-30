@@ -51,7 +51,7 @@ optional `pragma_renderer_ecs` bridge (M7) is the only crate that depends on `pr
 | 0 | `pragma_renderer_core` | `Renderer`, render graph, `RenderFeature`, blackboard, frame loop, transient pool, GPU data (uniform rings, mesh pool, allocators), shader library, pipeline cache, assets and asset commands, settings, profiling hooks (scope sink, counters), recording and replay, debug views |
 | 1 | `pragma_renderer_3d` | scene, views and cameras, visibility, batching, occlusion culling, depth prepass and motion vectors, clustered lighting, PBR materials, shadows, sky and IBL, fog, reflection probes, SSAO, skinning and morph targets, LOD, impostors and instance groups, clustered decals, debug lines |
 | 1 | `pragma_renderer_2d` | sprites, atlases, batching, sorting layers, 2D cameras, text quads, 2D lighting and shadows, the UI path (triangles + scissor, 9-slice, MSDF text) |
-| 1 | `pragma_renderer_post` | FXAA, temporal AA and upscaling (TAAU), bloom, the spatial upscaler, color grading and screen effects |
+| 1 | `pragma_renderer_post` | temporal AA and upscaling (TAAU), bloom, the spatial upscaler, color grading and screen effects |
 | 1 | `pragma_renderer_vfx` | effect assets, GPU and engine-simulated particles, ribbons and trails, distortion |
 | 2 | `pragma_renderer` | facade: re-exports, prelude, features |
 | 3 | `pragma_renderer_ecs` | the `pragma_ecs` bridge (M7) |
@@ -284,16 +284,18 @@ Culling, lists, fades, picks, debug views and recovery stay with `Scene3d` and w
   is tested first; a mesh with levels (`MeshData::with_lods`, made by the caller, #92) gets a level per view
   by projected size, with hysteresis (#93). Each level in use is one draw of the batch (#94). For a quarter
   of a second both levels are drawn, each pixel by exactly one of them, with shader variants for those
-  objects only (#95). Shadow views will pick their own levels. Beyond the
-  last level an object may become an **impostor** (DECISIONS #48, M5): an octahedral grid of views
-  (albedo and opacity, normal, depth, roughness/metallic) captured at run time from the last LOD,
-  amortized under a budget, drawn as one lit quad.
+  objects only (#95). Shadow views pick their own levels. The last
+  level may be an **impostor** (`MeshData::with_impostor`, DECISIONS #48, #205): pictures of the coarsest mesh from an
+  octahedral grid of 8 by 8 directions with height, color, normal and what else the material says, taken at run time
+  under a budget (`ImpostorSettings`) and drawn as one lit quad. It is a level like the others in all lists, so shadows,
+  picks, motion and the cross-fade are theirs.
 - **Small objects** (DECISIONS #46): an object whose projected bounding sphere is below
   `min_screen_size` pixels is culled, with hysteresis and a per-object `always_draw` opt-out
   (DECISIONS #80).
-- **Instance groups** (DECISIONS #33, M5): one mesh and material with a buffer of transforms
-  (foliage, rocks, props), split into spatial cells; visibility culls cells, then the instances
-  of visible cells, with LOD per instance.
+- **Instance groups** (DECISIONS #33, #203): one mesh and material at many places
+  (foliage, rocks, props). An instance has a slot among the resident objects as every object has. A group sorts its own
+  into tiles, cells halved until some 1,024 are in one; views cull tiles, then the instances
+  of visible tiles in parallel, with LOD per instance.
 - **Culling** (DECISIONS #78): coarse to fine. Render layers (a mask per object and per view) come
   first, then spatial frames, then their cells of 1024 m, then the objects in the cells that a
   plane cuts. A cell inside all planes needs no object tests. Each cell has two groups, one for
@@ -321,8 +323,8 @@ Culling, lists, fades, picks, debug views and recovery stay with `Scene3d` and w
 1. **Depth prepass** (opaque and alpha-tested): early-z for the expensive shading pass. Today it
    runs in views that point or spot lights reach, or by a setting in all or none, and writes depth
    alone (DECISIONS #89, #90). When a feature asks for `SceneNormals`, a second target gets the
-   normals of the meshes (SSAO #40, later SSR and contact shadows; DECISIONS #174). It will also write motion
-   vectors into `SceneMotion` when TAA is on (#49). Object ids stay in the opaque pass (#89). With
+   normals of the meshes (SSAO #40, later SSR and contact shadows; DECISIONS #174). The motion
+   of `SceneMotion` is made after the scene (#184). Object ids stay in the opaque pass (#89), but for views smoothed over time (#186). With
    MSAA there is a prepass with one sample for whoever reads it before the light (#133), so normals and
    depth need no resolve; ids are from sample 0 (DECISIONS #36).
 2. **Cluster build** (CPU, DECISIONS #87): the view frustum is split into froxels (16 × 9 × 24 by
@@ -387,7 +389,7 @@ SPIR-V only. A graph of nodes in the editor generates Slang and uses this same i
 - **Compiled is what is used:** the vertex layouts of the type's objects and the passes that views have had lately. What is missing is drawn as built in,
   in the prepass and the color pass alike; only lamps are left out until their pipelines are there.
 - **Run-time pipelines** stand next to the registry in the core, with ids that go stale, shared by equal shader and recipe, and destroyed with their
-  last user once no frame on the GPU needs them. A frame makes at most one module, 5 to 15 ms of its thread (#127), and starts at most four pipelines; `slangc` and the driver
+  last user once no frame on the GPU needs them. A frame starts at most four pipelines; `slangc`, the check of a module (#229) and the driver
   work on the executor.
 - **Which version draws** depends on when a compilation ends, so a recording has these moments and a replay waits for them.
 
@@ -400,7 +402,7 @@ selected by shader defs (§10), never by different material data:
 |---|---|---|---|---|
 | `Low` | GGX distribution times a line of the roughness, no visibility or Fresnel term (DECISIONS #136); a lower per-cluster light cap | two colors, from the sky or from the surroundings (#172); no cube map | ignored (the base layer is shaded) | M3 |
 | `Medium` (default) | GGX, height-correlated Smith visibility, Schlick Fresnel | harmonics and split-sum reflections of the surroundings where the program sets them (#172, §6.6a); else two colors of the sky | ignored | M3, M5 |
-| `High` | as `Medium`, plus multiple-scattering energy compensation (from the same DFG table) and specular occlusion | split-sum IBL | clearcoat, anisotropy, sheen — compiled only into materials that use them | M5 |
+| `High` (#198) | as `Medium`, plus the light that goes from bump to bump, from the table of the split sum | as `Medium`, plus specular occlusion; only with surroundings or probes, else it is `Medium` | clearcoat, anisotropy, sheen — compiled only into materials that use them | M5 |
 
 - **The tier changes shading, never data.** A material instance has the same parameters and
   textures on every tier; extensions a tier does not evaluate fall back to the base layer. One
@@ -423,6 +425,9 @@ samples is a **mode**, four in all. The default mode has registered pipelines. T
 only for what is drawn, on the threads of `Scene3d::with_executor`; until they are there the view is drawn in the nearest mode that is.
 `PbrSettings::prepare` has them made on a loading screen, `QualityStates` says how far they are.
 
+**`High` since M5e** (DECISIONS #198) has no mode of its own: it draws the passes of `Medium` with other shaders in the opaque and the transparent pass. Those are made when an object is first seen with
+them, one in a frame, and until then the object is drawn as in `Medium`.
+
 ### 6.5 Shadows (M5a, DECISIONS #20, #21, #47, #170, #171)
 
 - **One atlas** for all lights: a square depth texture, 4096 by default, divided by a buddy allocator into square tiles from 128 texels up. The
@@ -437,6 +442,8 @@ only for what is drawn, on the threads of `Scene3d::with_executor`; until they a
   batches with a shader that has only positions; materials with holes also read their alpha. Transparent ones cast nothing. Sides without a caster have no tile.
 - **What it costs without shadows:** nothing. Lights ask for them (`shadows`, off by default). A view with shadows is drawn with variants of the shaders of their own
   (`SHADOWS`), only for objects that receive them.
+- `wide_lamps` reads four texels more at the edges of a shadow close to its lamp, after the usual four (#235, #238).
+- `soft_sun`, off, makes the shadows of the sun softer with the distance of their casters, for views with `Temporal` above the tier `Low`. A pass `3d soft sun` over depth and normals draws them before the opaque pass, which reads them as the lighting input for the sun and gets a table without cascades (#240).
 
 #### Budget and caches (DECISIONS #21, #47, #171)
 
@@ -448,8 +455,9 @@ only for what is drawn, on the threads of `Scene3d::with_executor`; until they a
    that is the same is not looked at again.
 4. **How many:** `max_views_per_frame`, 16 by default. The order is the weight of the light times the frames that it waits, so none waits forever. What waits shows what it had,
    together with the matrix that it was drawn with.
-5. **Still things** (`MeshInstance::is_static`): when a tile is drawn again and its still casters are the same as before, they go into a second texture, at the same place. From then on the tile begins as
-   a copy of it, and only what moves is drawn. Without memory for that texture tiles are drawn whole.
+5. **Still things**: `MeshInstance::is_static`, and what did not change for 30 frames, longer for what moves now and then (#223). When a tile is drawn again and its still casters are the
+   same as before, they go into a second texture, at the same place. From then on the tile begins as a copy of it, and only what moves is drawn. The copy is of the blocks, 16 by 16 in a tile, that something moves in or did the last time. Where that was of use the last time, a tile that shows
+   something else gets its still part into that texture at once. A cascade that moves on takes its still part along: a copy at the new place, with only the new blocks drawn (#225). A lamp that only turns has no new view (#226). The texture comes only while memory is to spare (#233), beside what other programs have of the card (#236); without it tiles are drawn whole.
 
 `FrameCounters::shadows` has lights, tiles, those drawn, postponed and begun from the cache, draws and instances. `DebugView::Shadows` shows the cascades in colors, `DebugView::ShadowAtlas` the atlas.
 
@@ -457,9 +465,9 @@ only for what is drawn, on the threads of `Scene3d::with_executor`; until they a
 
 Image-based lighting from an image of the program or from the sky (§6.6a), later from the dynamic sky (§6.7); skinned meshes (joint
 matrices from the engine, skinning in the vertex shader; the previous frame's joints are kept
-for motion vectors, M5); morph targets (sparse deltas, weights
-per instance, applied before skinning in a compute pass into the mesh pool's scratch region, M5,
-DECISIONS #41); debug lines, boxes and spheres as an
+for motion vectors); morph targets (sparse deltas, weights
+per instance, applied before skinning in a compute pass into pages of vertices that instances have for themselves,
+DECISIONS #41, #204); debug lines, boxes and spheres as an
 immediate per-frame list (M3).
 
 #### Current-pose skinning
@@ -489,7 +497,15 @@ The vertex shader blends four affine maps. It transforms the normal by the
 inverse transpose of the blended linear part before applying the instance
 normal matrix. For an absolute determinant at or below 1e-12 it keeps the
 bind normal. Wireframe pulls the same positions and influences by corner.
-History for motion vectors and morph targets remain in M5.
+Morph targets write the vertices before; joints then work on those.
+
+#### Morph targets (DECISIONS #204)
+
+`MeshData::with_morphs` keeps for each vertex the targets that move it, in one storage buffer (`GpuMorphs`). An instance
+with weights that a view or a shadow has in a frame gets a region of vertices in the wide layout and a batch of its own,
+which draws from there. The pass `morphs` stands before all others and writes only instances whose weights changed. While
+a view is smoothed over time the vertices of the frame before are kept as well, and the motion pass reads them. The box of
+the instance grows by the reach of its weights. Without weights nothing of this exists and nothing is written.
 
 ### 6.6a Light of the surroundings (M5b, DECISIONS #172, #173)
 
@@ -502,7 +518,7 @@ image ──────────────────┘                 
 ```
 
 - **When:** in one compute pass, in the frame in which something that it is made of changed: a color, the image, its turn, the sun if there is a color of the ground, or the settings. In all other frames it costs
-  nothing. While an image is on its way the scene has the light of the sky. Without memory for the maps too, with a warning, and the device is asked again every 30 frames.
+  nothing. What changes little by little, as with a sun that moves, is made over several frames (§6.7). While an image is on its way the scene has the light of the sky. Without memory for the maps too, with a warning, and the device is asked again every 30 frames.
 - **Only the first step knows the source.** The dynamic sky (§6.7) and local probes (§6.9) put another one before the same rest.
 - **`Medium`**: diffuse light from the harmonics; reflections from the level of the roughness, times two numbers of a table for reflectance and roughness (split-sum) that has the height-correlated visibility of the lamps.
   The table is made once for each device.
@@ -512,21 +528,36 @@ image ──────────────────┘                 
   background stays. It works without surroundings too, there with the two colors of the sky.
 - **The background** is the image where a camera shows the sky.
 
-### 6.7 Dynamic sky and environment (M5, DECISIONS #23)
+### 6.7 The sky of an atmosphere (M5c, DECISIONS #23, #177, #179)
 
-A `Sky` feature for outdoor scenes with a moving sun, so time of day needs no intervention:
+`Environment::atmosphere` says what the air of the planet is made of. Everything that is outdoors follows from it and from the direction of the sun.
 
-- **Atmosphere** from precomputed look-up tables: transmittance and multiple-scattering tables
-  computed in compute when the atmosphere's parameters change; a small sky-view table per frame
-  from the sun direction. It draws the background into `SceneColor`.
-- **The sun follows the sky**: the directional light's color and illuminance reaching the ground
-  are its own multiplied by the atmosphere's transmittance — orange and dim at sunset without
-  the game animating colors.
-- **Environment from the sky**: when the sun moved past a threshold (or on a timer), the sky is
-  rendered into a small cubemap, then spherical-harmonics irradiance and the prefiltered
-  specular mips are recomputed — **amortized**, a face or a mip per frame over several frames,
-  and the new environment is blended in over the old one, so updates never spike a frame or pop.
-- An engine-provided environment map stays the alternative (indoor levels, stylized skies).
+```text
+air, color of the ground ── light left from space 256×64 ── light scattered often 32×32 ─┐
+sun, height of the camera ───────────────────────────────────────────────────────────────┴─ sky 192×108 ─┬─ background, with the sun
+                                                                                                         └─ surroundings (§6.6a)
+on the CPU: the sun as it arrives, two colors of the sky, the air around the camera ── scene uniform and lights
+```
+
+- **The directional light is the sun above the air.** The CPU works out what arrives and gives that to the lights: white at noon, red and dim in the evening, none at night. No shader has to know.
+- **The two colors of the built-in sky** are fitted to it on the CPU, about 0.2 ms in a frame in which the sun moved. `Low`, types without variants and the first frames read them.
+- **Tables are made when what they depend on changed**: the first two with the air, the third with the sun or the height of the camera, in steps. In all other frames the sky is one fetch for each pixel of the background.
+- **Surroundings in parts:** if they change by less than a quarter, new maps are made beside the old in 8 frames and then blended in over 16; then the next round begins. A jump is made at once, and what has stood still for
+  30 frames ends as if made at once. It counts frames, so a replay shows the same.
+- An image stays the alternative for indoor levels and painted skies. Clouds (C5) come between the table and those that read it.
+
+**The night (M5d2, DECISIONS #192 to #196):** `Environment::night`, off by default. Without it nothing here is there.
+
+```text
+place and time ── Heavens ─┬─ Sun ── tables as above ──────────────┬─ background: both tables, Milky Way, discs
+                           ├─ Moon, by its phase ── a second sky ──┴─ one image of the whole sky ── surroundings
+                           └─ turn of the stars ── points in the pass "stars"
+on the CPU: what arrives of Sun and Moon; the brighter one is the directional light
+```
+
+- A program may leave out `Heavens` and set directions by hand: other planets, or a moon that stands where it looks best.
+- Stars are added in a pass of their own, before what is transparent; how many is found from the light of the sky, so none by day.
+- The generated stars and Milky Way are there for whoever has no data. Real data is a file that a program gives.
 
 **Limit until GI (§13):** indirect light comes from the environment only. In the base, local
 reflection probes with their own ambient (§6.9), SSAO (§6.10) and specular occlusion (the `High`
@@ -543,17 +574,33 @@ the forward pass — opaque, transparent, world sprites and particles alike — 
 `f64` in the fog's own spatial frame, so it is exact at any distance from the origin and on a planet. It is one uniform
 branch when it is off. Debug views, lines, the grid and outlines have none.
 
-With
-the dynamic sky, aerial perspective from the atmosphere's tables colors the distance. Volumetric
+**Air (M5c, DECISIONS #178):** with an atmosphere (§6.7), `fogged` also has the light that the air scatters into the way to a surface and what it takes, before the fog: a formula by the height of both ends and the angle to the
+sun, with the light around the camera. Volumetric
 fog with light shafts is an optional feature on the cluster grid, planned for M6c.
 
-### 6.9 Local reflection probes (M5, DECISIONS #39)
+### 6.9 Local reflection probes (M5e, DECISIONS #39, #199)
 
-Box probes placed by the game, sampled with parallax correction and blended at their borders;
-**captured at run time** (six views into a cubemap, prefiltered like the sky's environment),
-amortized over frames under a budget, on placement, on request or periodically. Each probe also
-keeps spherical harmonics for local ambient. Probes are assigned to the clusters like lights and
-decals; outside every probe the global environment applies. No offline baking.
+A `ReflectionProbe` is a box that the game places. Surfaces in it mirror what the probe caught, with parallax correction, and get their ambient light from its harmonics; at the border of the
+box, and between two of them, the light goes over smoothly. Outside of every probe the light is that of the surroundings.
+
+```text
+frame 1 … 6      frame 7                     from frame 8                          then
+a side each ──── levels, nine harmonics ──── blur of each roughness, in rows ────  fades in (0.5 s)
+one view more    one compute pass            one compute pass                      nothing until it is caught again
+```
+
+- **One probe at a time**, the nearest without a map first, then those that changed, then those whose time has come. The spare cube takes the new picture, so the old one is seen until the new one is whole.
+- **Kept** in one array of cube maps, `Rgba16Float`, with levels down to 4², and one uniform buffer of harmonics. `ProbeSettings` has the side, the number and the memory.
+- **Found** through the clusters (§6.3): the numbers of the probes stand behind those of the lights of a cluster. A view without lights and probes skips both.
+- **It sees** meshes, opaque and transparent, in all lights with shadows, the sky, air and fog. **It does not see** the disks of Sun and Moon and the stars, other probes, sprites and what features of others draw at the end, nor what is not loaded after 120 frames. What moves
+  is where it was; a light that changes is followed only by a probe with `Every`.
+- **`Low`** has none. A material type without the variants for probes has the light of the surroundings.
+- **The device** needs arrays of cube maps and more bindings than WebGPU guarantees (§9). Without, probes are off with a warning and all else is drawn as before.
+
+### 6.9a Patterns of spot lights (M5e, DECISIONS #200)
+
+`SpotLight::pattern` is a texture along the cone. A compute pass brings it into a layer of one array, one texture in a frame and again when it changes; the shader multiplies the light with it. Nothing of it is there without a
+light that has one.
 
 ### 6.10 Ambient occlusion (M5, DECISIONS #40)
 
@@ -639,19 +686,23 @@ Still to come:
 
 ### 7.2 2D shadows (M5, DECISIONS #25)
 
-- **Occluders** are polygons or derived from a sprite's alpha (a threshold, simplified to a
-  polygon once per sprite asset).
-- **A distance field of the occluders** is built on the GPU by jump flooding (log₂ of the
-  resolution passes); a shadowed light marches rays through it. Soft shadows come naturally
-  (penumbra from the closest distance along the ray), and the cost hardly depends on the number
-  of occluders.
-- **On change only**: the field is rebuilt when occluders move, appear or disappear, or the view
-  moves beyond its margin; the field covers the view plus a margin so that off-screen occluders
-  still cast into it.
-- **Budget**: as for 3D shadows (DECISIONS #21), shadowed 2D lights are ranked by contribution
-  with hysteresis, those beyond `max_shadowed_lights_2d` render unshadowed with a fade; the ray
-  step count is a quality setting.
-- **Growth path**: the same distance field is the input of 2D global illumination by radiance
+Built in M5g (DECISIONS #206, #209). Off until a light has `shadows`.
+
+- **Occluders** are what is drawn in 2D with `casts_shadow` (sprites, tile maps, texts, shapes, panels), where it covers at
+  least half, and polygons of the program (`Occluder2d`), which are not seen. Nothing darkens itself.
+- **A picture of what stops light** for each view, `R8Unorm`, by default 1024 texels long: coverage, drawn at twice the size. It
+  lies in the plane of the camera's spatial frame, on whole texels, and its scale moves in steps, so it stands still while the
+  camera moves.
+- **Rays** (`pragma/mask2d.slang`): a row of directions for each lamp with shadows. Each keeps where the first thing on its way
+  begins and ends, as depths that are linear in what the thing hides of the lamp; further rows hold averages over more rays.
+- **A mask**, `R8Unorm`: each lamp has a part of it for what it lights in the view, by default a texel for 2 by 2 pixels. The
+  penumbra comes from the depth of the nearest thing against the size of the lamp. The lit shaders read it once for a lamp.
+- **On change only**: the picture when something that stops light in it came, went or changed, or the view comes to the border
+  of its margin; a row when its lamp or the picture changed; a part of the mask when its row or the view did. A scene that
+  stands still has no pass for it.
+- **Budget**: as for 3D shadows (DECISIONS #21), lights are ranked with hysteresis, those beyond `Shadow2dSettings::max_lights`
+  shine through everything, with a fade.
+- **Growth path**: a distance field, made by jump flooding from the same picture of what stops light, is the input of 2D global illumination by radiance
   cascades (light bouncing between sprites, emissive sprites lighting the scene), a feature after
   1.0 (§13).
 
@@ -688,15 +739,24 @@ commands.set_ui(frame);                                        // retained until
 ## 8. Post-processing (`pragma_renderer_post`; M3, M5)
 
 HDR scene color (linear, `Rgba16Float`) → exposure → tonemapping (ACES fitted, AgX, Reinhard, none)
-→ output in the surface format (sRGB encoding by the format or in the shader). Bloom
-(downsample/upsample chain, M5).
+→ output in the surface format (sRGB encoding by the format or in the shader).
 
 **The output pass** (M3e, DECISIONS #113) belongs to the core, not to `pragma_renderer_post`: one fullscreen triangle for each
 3D view, with one pipeline for each curve and target format, made when a view first needs it. `ViewDesc::tonemapping` picks
 the curve; a `Camera` has `AgX` unless told otherwise. All curves leave middle gray where it is. The alpha of scene color says
 how much of a texel is light of the scene: colors for the display (unlit materials, clear colors, lines, debug views) have 0
 and go around the curve. UI comes after it, at native resolution, and never sees it. With a curve, half a step of
-fixed noise prevents bands. Bloom, anti-aliasing, scaling and grading will come before or inside of it.
+fixed noise prevents bands. Anti-aliasing and grading will come before or inside of it.
+
+**`Develop`** (M5c, DECISIONS #180 to #182) is one feature for what a camera or an eye does with the light of a view. All of it is raster passes into small textures, and a view that wants none of it has none:
+
+```text
+SceneColor ─ meter, at most 96×54 ─┬─ histogram 64×1 ─ exposure 4×1, kept for the next frame ─ ViewExposure ─────┐
+                                   └─ light around: 16×9 places × 16 parts of the range ─ SurroundingLight ─────┤─ output pass
+SceneColor ─ halved up to 7 times ─ and back up ─ SceneBloom ───────────────────────────────────────────────────┘
+```
+
+The output pass has a variant for views in which `ViewExposure` was written; all others keep the shader that they had. Another feature may write these slots instead.
 
 ### Multisampling (M3h, DECISIONS #130, #133, #134)
 
@@ -714,15 +774,19 @@ them into textures with one before anything else sees them:
 
 ### Anti-aliasing and temporal upscaling (M5, DECISIONS #49)
 
-- **One mode per 3D view**: off, FXAA, MSAA 4× (§6.3) or TAA; MSAA and TAA never combine. Presets
-  choose TAA from `Medium` up. 2D views and overlays never use TAA.
-- **TAA**: projection jitter from a Halton sequence indexed by the frame index; reprojection by
-  `SceneMotion` with neighbourhood clamping; a **reactive mask** written by transparent passes and
-  particles lowers the history weight where motion vectors cannot describe the change; a teleport
-  flag on an object and a cut flag on a view reset history. Textures sample with a negative LOD
-  bias by the scale (`textureSampleBias` with a view uniform: WebGPU samplers have no LOD bias).
-- **TAAU**: with an internal resolution below the output, TAA resolves directly to the output and
+Built in M5d (DECISIONS #184 to #186) as the feature `Smooth` of the post crate.
+
+- **One mode per 3D view**: off, MSAA 4× (§6.3) or `Temporal`; the two never combine. Where `Temporal` cannot be, a view has none: samples take memory that nobody asked for. FXAA went (DECISIONS #201). Off is the default;
+  the levels `High` and `Ultra` (#207) choose `Temporal`. 2D views and overlays never use `Temporal`.
+- **Motion** (`SceneMotion`): after the scene, one pass has the motion of the camera from the depth, what moved is drawn over
+  it with its place and joints of the frame before, and what is transparent says how much it covers (the reactive mask). Only
+  in views that need it. Particles (M6) write that cover too.
+- **Temporal**: projection jitter from a Halton sequence indexed by the frame index; reprojection by
+  `SceneMotion` with clamping to the mean and deviation around; a cut, another size and a lost device begin anew. Textures sample with
+  a negative LOD bias by the scale (`View::texture_bias`: WebGPU samplers have no LOD bias).
+- **With an internal resolution below the output** the same pass writes the size of the output and
   replaces the spatial upscaler — about 67 % scale shades about half the pixels with little loss.
+- **Object ids** are drawn apart at the size of the view, without jitter, while someone wants them.
 
 ### Resolution scaling (M3, DECISIONS #32)
 
@@ -747,15 +811,16 @@ application: it feeds it with times and hands the scale on with `FrameInput::wit
   coexist in one scene with one exposure model.
 - **Camera exposure**: manual EV100, or a physical camera (aperture, shutter time, ISO) giving
   EV100; plus exposure compensation.
-- **Automatic exposure** (default on, M5): a luminance histogram of `SceneColor` in compute
-  (center-weighted, extremes discarded), clamped to `[min_ev, max_ev]`, adapted over time with
-  separate speeds for brightening and darkening (eye adaptation). The exposure stays on the GPU in
-  a history buffer: no readback, no stall.
+- **Automatic exposure** (M5c, DECISIONS #180; not the default): `Exposure::Auto`, measured by `Develop` (§8): the mean of the
+  middle of a histogram that counts the middle of the picture more, in `[min_ev, max_ev]`. A slow layer adapts like an eye, a quick one answers small
+  changes, highlights are protected by up to a stop. How bright the picture is falls with the light, by an `ExposureCurve` of four points
+  (DECISIONS #190), so that an evening looks like one. `Camera::cuts` starts it anew. The exposure stays on the GPU in
+  a history texture: no readback, no stall, and the same bytes in every replay.
 - **Pre-exposure** (M3e, DECISIONS #111): scene color is not in nits but in **scene units**, nits times a power of two next to
   the view's exposure (`ViewDesc::pre_exposure`, `view.pre_exposure` in shaders). White is stored as 0.5 to 1 at any EV, so
   100,000 lux and starlight both stay within `Rgba16Float`'s range (≤ 65 504) and precision. The output pass
-  applies the rest, a factor from 1 up to 2. For automatic exposure, the pre-exposure will come from the last frame's value and
-  the rest from the history buffer, in the output pass alone.
+  applies the rest, a factor from 1 up to 2. With automatic exposure the scene is stored for the middle of the range, and the output pass
+  applies the rest from the history texture: 9 stops to each side by default, for which half floats have room.
 
 ### Light reference and color
 
@@ -826,8 +891,8 @@ Physical units only help if their values are at hand:
   WebGPU's default limit.
 - **Binding budget** (DECISIONS #17): at `Low` and `Medium` the base fits WebGPU's default limits
   (16 sampled textures and 8 storage buffers per stage). Lights, decals and probes share one
-  clustered-items buffer; decals one texture array, impostors another; the global environment is
-  layer 0 of the probe cubemap array (≤ array layers / 6 probes per view). Settings that need more
+  clustered-items buffer; decals one texture array, impostors a texture for each mesh with its material (#205); the global environment is
+  a cube of its own beside the array of the probes (#199; at most 32 of them). Settings that need more
   (the `High` tier's material extensions, many probes) make the renderer request raised limits from
   the adapter; without them the setting degrades with a warning, the renderer still starts.
 - **Per-frame ring**: one `PerFrame` uniform/storage buffer per frame slot, bump-allocated with
@@ -929,6 +994,7 @@ it, or a *degradation* recorded in the `FrameReport`. The policy, from the frame
 | shader or pipeline compilation fails | the previous variant stays, or the material's fallback; a warning |
 | asset decoding or upload fails | the asset is *Failed*, fallbacks render; a warning |
 | an optional feature fails (error, panic in a pass caught by `pragma_core`, `RhiError::InvalidCommand` naming its pass) | the frame is skipped, the feature is **quarantined**: its slots fall back, the graph is rebuilt without it, the report says why. `Renderer::retry_feature` re-enables it |
+| the device has too little memory | the first time after other settings or another size the renderer gives back what it can make again, waits for the GPU and tries once more (DECISIONS #213). What is refused then is left out and reported, or fails the frame: `is_out_of_memory`. A lower `QualityLevel` is the answer; it comes at once and has all the room there is |
 | an essential feature fails | the frame's `RenderError`, naming the feature and the pass |
 | out of memory | transient pool trimmed and the allocation retried once; otherwise the typed error, the renderer stays usable |
 
@@ -940,6 +1006,14 @@ scopes go to an optional profile sink (§12a), read by the profiler plugin.
 ## 12a. Settings, profiling, replay and debugging
 
 ### Settings (M1 structure, M5 presets; DECISIONS #34)
+
+**Built in M5g** (DECISIONS #207, #208): `Renderer::quality_settings(level)` asks the core and `RenderFeature::quality` of each
+feature; a program changes single settings and applies them. With `Renderer::set_executor`, `apply_settings` makes them the
+*coming* settings: in `prepare` a feature reads `PrepareContext::coming_settings`, starts the pipelines that they need for what is in the
+scene (`start_pipelines`), and calls `hold_settings` while one is on its way. When nobody holds them any more they are the
+settings of the next frame, all at once; `FrameReport::settings` says so. A feature that knows nothing of it only makes its
+pipelines when it draws, as before. `FrameCounters::pipeline_stalls` counts what a frame made on its own thread. What is likely
+to be drawn is registered in `init` (3D: `registry.rs`, for `InitContext` and `PrepareContext` alike), so that `prewarm` reaches it.
 
 One `RenderSettings` value holds every quality knob, with presets `Low`, `Medium`, `High`, `Ultra`.
 The core owns the quality level, internal and dynamic resolution, MSAA, present mode and debug view;
@@ -997,7 +1071,9 @@ live session ── FrameRecorder ──► capture (versioned: inputs + recorde
   bindings using a non-indexed draw. Each corner receives a distinct barycentric basis
   vector, with perspective interpolation and derivative smoothing across clipped triangles.
   ID and depth writes stay in the original opaque pass. Debug shapes and outlines follow.
-- **Screenshots**: `capture(view)` → an asynchronous readback of the output or the HDR scene.
+- **Screenshots** of the finished picture of a window or an offscreen surface, with UI: `Renderer::screenshot` and
+  `poll_screenshot`, some frames later and without a stall. For the one frame a window is drawn into a texture (DECISIONS #189).
+- **Captures**: `capture(view)` → an asynchronous readback of the HDR scene.
   E4 selects the HDR scene. A graph transfer marks the final scene texture as a copy
   source. After submission the renderer starts an RHI readback and retains one pending
   handle until polled. It never uses the blocking surface reader on this path.

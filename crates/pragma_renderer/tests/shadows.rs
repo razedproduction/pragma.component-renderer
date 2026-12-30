@@ -27,9 +27,9 @@ use pragma_renderer::core::{
     SpatialFrame, SurfaceDesc, SurfaceId, Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d3::{
-    Background, Camera, DirectionalLight, Environment, Exposure, Light, LightId, MaterialShading,
-    MaterialType, MeshInstance, MeshInstanceId, PointLight, Projection, Scene3d, Scene3dCommands,
-    ShadowSettings, Sky, SpotLight, VisibleObjects,
+    Background, Camera, CameraId, DirectionalLight, Environment, Exposure, Light, LightId,
+    MaterialShading, MaterialType, MeshInstance, MeshInstanceId, PointLight, Projection, Scene3d,
+    Scene3dCommands, ShadowSettings, Sky, SpotLight, VisibleObjects,
 };
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
@@ -81,7 +81,7 @@ impl RenderFeature for Fails {
 
     fn build(&self, _: &mut RenderGraphBuilder, _: &ViewDesc) -> Result<(), RenderError> {
         if self.0.load(Ordering::Relaxed) {
-            return Err(RenderError::out_of_memory(1));
+            return Err(RenderError::invalid("frame", "the test fails it"));
         }
         Ok(())
     }
@@ -217,6 +217,13 @@ impl Stage {
     fn instance(&self, of: &Block) -> MeshInstance {
         MeshInstance::new(self.cube, self.white, of.transform())
     }
+}
+
+/// A cube with so many triangles that a shadow map with it is worth keeping.
+fn dense(size: f32, triangles: usize) -> MeshData {
+    let cube = MeshData::cube(size).unwrap();
+    let indices = cube.indices().repeat(triangles / 12 + 1);
+    MeshData::new(cube.positions().to_vec(), indices).unwrap()
 }
 
 fn half(bits: [u8; 2]) -> f32 {
@@ -720,23 +727,36 @@ struct Fair {
     stage: Stage,
     rider: MeshInstanceId,
     lights: Vec<LightId>,
+    camera: CameraId,
 }
 
 impl Fair {
     fn new(adapter: &Adapter, workers: usize, settings: ShadowSettings, is_static: bool) -> Self {
+        Self::on(adapter, workers, settings, is_static, true)
+    }
+
+    /// `floor`: that casts a shadow as well, so that there is something everywhere in its maps.
+    fn on(
+        adapter: &Adapter,
+        workers: usize,
+        settings: ShadowSettings,
+        is_static: bool,
+        floor: bool,
+    ) -> Self {
         let mut stage = Stage::new(adapter, workers, settings);
-        for block in yard() {
+        for (at, block) in yard().iter().enumerate() {
             let instance = MeshInstance {
                 is_static,
-                ..stage.instance(&block)
+                cast_shadows: at > 0 || floor,
+                ..stage.instance(block)
             };
             let _ = stage.apply(|c| c.spawn_mesh(instance));
         }
         let rider = stage.spawn(&ride(0));
         let from = DVec3::new(2.5, 4.5, 6.0);
         let camera = stage.camera(from, looking(from, DVec3::ZERO));
+        let camera = stage.apply(|c| c.spawn_camera(camera));
         let lights = stage.apply(|c| {
-            let _ = c.spawn_camera(camera);
             vec![
                 c.spawn_light(sun(Vec3::new(-0.5, -1.0, -0.35), true)),
                 c.spawn_light(Light::Point(bulb(DVec3::new(0.4, 3.5, 0.3)))),
@@ -751,6 +771,7 @@ impl Fair {
             stage,
             rider,
             lights,
+            camera,
         }
     }
 
@@ -814,6 +835,442 @@ fn the_cache_of_what_does_not_move_changes_no_picture() {
     }
 }
 
+/// What rests has its part of the maps kept without having said that it never moves: the pictures are those of a scene
+/// where nothing had the time for that, also after something that rested moves, comes or goes.
+#[test]
+fn what_rests_is_kept_and_changes_no_picture() {
+    for adapter in adapters() {
+        let mut fair = Fair::new(&adapter, 1, at_once(), false);
+        let mut t = 0;
+        // Until the cache is used, whenever that is, and then what is drawn once more from the start.
+        let rests = |fair: &mut Fair, t: &mut u32| {
+            let found = (0..2000).find(|_| {
+                *t += 1;
+                fair.step(*t);
+                let counts = fair.stage.counts();
+                counts.cached > 0 && counts.cache_draws == 0
+            });
+            assert!(found.is_some(), "nothing comes from the cache");
+        };
+        let same = |fair: &mut Fair, others: &[Block], t: u32, what: &str| {
+            fair.step(t);
+            let mut fresh = Fair::new(&adapter, 1, at_once(), false);
+            for other in others {
+                let _ = fresh.stage.spawn(other);
+            }
+            fresh.step(t);
+            assert!(fair.stage.image() == fresh.stage.image(), "{what}");
+        };
+        let one = block([0.0, 1.0, 3.0], [0.5, 2.0, 0.5]);
+        let id = fair.stage.spawn(&one);
+        rests(&mut fair, &mut t);
+        same(&mut fair, &[one], t, "resting");
+        same(&mut fair, &[one], t + 5, "the place where the rider was");
+        // It rested, and is somewhere else now.
+        let there = one.moved(DVec3::X);
+        fair.stage
+            .apply(|c| c.set_mesh_transform(id, there.transform()));
+        for i in 0..4 {
+            t += 1;
+            same(&mut fair, &[there], t, &format!("moved {i}"));
+        }
+        rests(&mut fair, &mut t);
+        same(&mut fair, &[there], t, "resting again");
+        fair.stage.apply(|c| c.despawn_mesh(id));
+        for i in 0..4 {
+            t += 1;
+            same(&mut fair, &[], t, &format!("gone {i}"));
+        }
+        // The one that moves leaves, and nothing of it stays in the maps.
+        rests(&mut fair, &mut t);
+        let away = LargeTransform::new(DVec3::new(0.0, -500.0, 0.0), Quat::IDENTITY, Vec3::ONE);
+        let mut fresh = Fair::new(&adapter, 1, at_once(), false);
+        for fair in [&mut fair, &mut fresh] {
+            let rider = fair.rider;
+            fair.stage.apply(|c| c.set_mesh_transform(rider, away));
+        }
+        assert!(
+            fair.stage.image() == fresh.stage.image(),
+            "the rider is gone"
+        );
+    }
+}
+
+/// A pixel of `a` that is another light than in `b`, and not just that of a pixel up to two farther on: so it is not at
+/// the edge of a shadow.
+fn off_edges(a: &[f32], b: &[f32]) -> Option<usize> {
+    let side = SIZE as usize;
+    (0..a.len()).find(|&at| {
+        let (x, y) = (at % side, at / side);
+        let rows = y.saturating_sub(2)..(y + 3).min(side);
+        let around = rows.flat_map(|y| &b[y * side..][x.saturating_sub(2)..(x + 3).min(side)]);
+        let (least, most) = around.fold((f32::MAX, 0.0f32), |(least, most), n| {
+            (least.min(*n), most.max(*n))
+        });
+        a[at] < least - 0.002 || a[at] > most + 0.002
+    })
+}
+
+/// A cascade that moves on takes along what it has. After hundreds of steps, there and back, the map is as one that is
+/// drawn anew but for rounding: with something that moves over what is new in it, with tiles of other sizes at other places meanwhile, and
+/// when something that rested comes, moves or goes in the same frame.
+#[test]
+fn cascades_that_move_on_are_as_drawn_anew() {
+    for adapter in adapters() {
+        // In the floor, where nobody sees them.
+        let specks = |fair: &mut Fair| {
+            let (white, mesh) = (fair.stage.white, dense(0.1, 4_000));
+            fair.stage.apply(|c| {
+                let mesh = c.add_mesh(mesh);
+                for at in 0..12 {
+                    let (x, z) = (f64::from(at % 4) * 3.0 - 4.0, f64::from(at / 4) * 3.0 - 4.0);
+                    let place = LargeTransform::from_translation(DVec3::new(x, -0.5, z));
+                    let _ = c.spawn_mesh(MeshInstance::new(mesh, white, place));
+                }
+            });
+        };
+        let sizes = [256, 512, 128].map(|cascade_size| ShadowSettings {
+            cascade_size,
+            ..at_once()
+        });
+        let mut size = sizes[0];
+        let mut fair = Fair::on(&adapter, 1, size, false, false);
+        let place = |t: u32| {
+            // There and back, across and along, up and down: near cascades take a step in most frames.
+            let part = f64::from(t.abs_diff(240)) / 240.0;
+            DVec3::new(6.0 - 7.0 * part, 4.5 - part, 2.0 + 5.0 * part)
+        };
+        let look = |fair: &mut Fair, t: u32| {
+            let camera = fair.camera;
+            let from = place(t);
+            let desc = fair
+                .stage
+                .camera(from, looking(DVec3::new(2.5, 4.5, 6.0), DVec3::ZERO));
+            fair.stage.apply(|c| c.update_camera(camera, desc));
+            fair.step(t);
+        };
+        specks(&mut fair);
+        let one = block([0.0, 1.0, 3.0], [0.5, 2.0, 0.5]);
+        let mut others = vec![(fair.stage.spawn(&one), one)];
+        for _ in 0..80 {
+            fair.stage.input = fair.stage.input.next(1.0 / 60.0);
+            look(&mut fair, 0);
+            let _ = fair.stage.frame();
+            fair.step(1);
+            let _ = fair.stage.frame();
+        }
+        let (mut moved_on, mut whole) = (0, 0);
+        for t in 0..=480 {
+            look(&mut fair, t);
+            if t % 60 == 30 {
+                // What rested goes, moves or comes while the cascades move on.
+                let next = one.moved(DVec3::X * f64::from(t % 7) * 0.4 - DVec3::Z * 2.0);
+                match t / 60 % 3 {
+                    0 => {
+                        let (id, block) = &mut others[0];
+                        *block = next;
+                        fair.stage
+                            .apply(|c| c.set_mesh_transform(*id, next.transform()));
+                    }
+                    1 => others.push((fair.stage.spawn(&next), next)),
+                    _ => {
+                        let (id, _) = others.pop().unwrap();
+                        fair.stage.apply(|c| c.despawn_mesh(id));
+                    }
+                }
+            }
+            if t % 100 == 99 {
+                size = sizes[(t / 100 % 3) as usize];
+                fair.stage.set(size);
+            }
+            let compared = t % 60 == 30 || t % 48 == 0;
+            if !compared {
+                let counts = fair.stage.counts();
+                moved_on += counts.moved_on;
+                whole += counts.cache_draws - counts.moved_on;
+                continue;
+            }
+            let mut fresh = Fair::on(&adapter, 1, size, false, false);
+            specks(&mut fresh);
+            for (_, block) in &others {
+                let _ = fresh.stage.spawn(block);
+            }
+            look(&mut fresh, t);
+            let (a, b) = (fair.stage.image(), fresh.stage.image());
+            let apart = a.iter().zip(&b).filter(|(a, b)| a != b).count();
+            // At the edges of shadows a texel that was drawn from a step farther on may be rounded the other way; how
+            // many are is up to the device. It does not add up: nothing is drawn from what was drawn before.
+            assert!(apart * 200 <= a.len(), "step {t}: {apart} pixels");
+            if let Some(at) = off_edges(&a, &b) {
+                panic!("step {t}: pixel {at} is {} and not {}", a[at], b[at]);
+            }
+        }
+        assert!(moved_on > 60 && moved_on > whole, "{moved_on} {whole}");
+    }
+}
+
+/// Where next to nothing stands, a cascade that moves on copies next to nothing; what was in the maps before does not
+/// stay there as a ghost.
+#[test]
+fn cascades_that_move_on_leave_no_ghosts() {
+    for adapter in adapters() {
+        let settings = ShadowSettings {
+            cascades: 1,
+            cascade_size: 256,
+            ..at_once()
+        };
+        let scene = |t: u32| {
+            let mut stage = Stage::new(&adapter, 1, settings);
+            let ground = MeshInstance {
+                cast_shadows: false,
+                ..stage.instance(&yard()[0])
+            };
+            let _ = stage.apply(|c| c.spawn_mesh(ground));
+            stage.cube = stage.apply(|c| c.add_mesh(dense(1.0, 9_000)));
+            let _ = stage.spawn(&block([0.0, 0.5, 0.0], [0.4, 1.0, 0.4]));
+            let mover = stage.spawn(&ride(t).moved(DVec3::X * 3.0));
+            let desc = stage.camera(DVec3::ZERO, Quat::IDENTITY);
+            let camera = stage.apply(|c| {
+                let _ = c.spawn_light(sun(Vec3::new(-0.5, -1.0, -0.35), true));
+                c.spawn_camera(desc)
+            });
+            (stage, mover, camera)
+        };
+        let step = |(stage, mover, camera): &mut (Stage, MeshInstanceId, CameraId), t: u32| {
+            let way = DVec3::new(f64::from(t.abs_diff(100)) * 0.05, 0.0, 0.0);
+            let from = DVec3::new(0.0, 7.0, 9.0);
+            let desc = stage.camera(from + way, looking(from, DVec3::ZERO));
+            let place = ride(t).moved(DVec3::X * 3.0).transform();
+            stage.apply(|c| {
+                c.update_camera(*camera, desc);
+                c.set_mesh_transform(*mover, place);
+            });
+        };
+        let mut walks = scene(0);
+        for _ in 0..80 {
+            step(&mut walks, 0);
+            let _ = walks.0.frame();
+            step(&mut walks, 1);
+            let _ = walks.0.frame();
+        }
+        let mut moved_on = 0;
+        for t in 0..200 {
+            step(&mut walks, t);
+            let steps = walks.0.counts().moved_on;
+            moved_on += steps;
+            if steps > 0 {
+                let mut fresh = scene(t);
+                step(&mut fresh, t);
+                let (a, b) = (walks.0.image(), fresh.0.image());
+                if let Some(at) = off_edges(&a, &b) {
+                    panic!("step {t}: pixel {at} is {} and not {}", a[at], b[at]);
+                }
+            }
+        }
+        assert!(moved_on > 3, "{moved_on}");
+    }
+}
+
+/// Of a field of things that stand still, a cascade that moves on draws those at its new edge, and not the ones that it
+/// leaves behind.
+#[test]
+fn a_cascade_that_moves_on_draws_its_edge() {
+    let adapter = Instance::new(&InstanceDescriptor::null())
+        .adapters()
+        .remove(0);
+    let settings = ShadowSettings {
+        cascades: 1,
+        ..at_once()
+    };
+    let mut stage = Stage::new(&adapter, 1, settings);
+    let mesh = dense(1.0, 1200);
+    stage.cube = stage.apply(|c| c.add_mesh(mesh));
+    for i in 0..900 {
+        let place = [f64::from(i % 30) - 15.0, 0.0, f64::from(i / 30) - 15.0];
+        let _ = stage.spawn(&block(place.map(|n| n * 2.0), [1.8; 3]));
+    }
+    let look = |x: f64| {
+        let from = DVec3::new(x, 4.0, 6.0);
+        (from, looking(from, from - DVec3::new(0.0, 4.0, 6.0)))
+    };
+    let (from, turn) = look(0.0);
+    let desc = stage.camera(from, turn);
+    let camera = stage.apply(|c| {
+        let _ = c.spawn_light(sun(Vec3::new(0.0, -1.0, 0.0), true));
+        c.spawn_camera(desc)
+    });
+    let whole = stage.counts().instances;
+    let (mut moved_on, mut most) = (0, 0);
+    for t in 0..400 {
+        // First in a small circle, until what stands still is known to.
+        let x = if t < 100 {
+            f64::from(t % 2) * 8.0
+        } else {
+            f64::from(t - 100) * 0.1
+        };
+        let (from, turn) = look(x);
+        let desc = stage.camera(from, turn);
+        stage.apply(|c| c.update_camera(camera, desc));
+        let counts = stage.counts();
+        if t > 100 && counts.moved_on > 0 {
+            moved_on += counts.moved_on;
+            most = most.max(counts.instances);
+        }
+    }
+    assert!(whole > 100 && moved_on > 3, "{whole} {moved_on}");
+    assert!(most * 7 < whole, "{most} of {whole}");
+}
+
+/// A lamp that turns has the same shadows: a point light in every way, a spot light about its own axis.
+#[test]
+fn lamps_that_turn_draw_nothing_anew() {
+    for adapter in adapters() {
+        let mut stage = Stage::new(&adapter, 1, at_once());
+        for block in yard() {
+            let _ = stage.spawn(&block);
+        }
+        let from = DVec3::new(2.5, 4.5, 6.0);
+        let camera = stage.camera(from, looking(from, DVec3::ZERO));
+        let wheel = stage.apply(|c| {
+            let _ = c.spawn_camera(camera);
+            let place = DVec3::new(0.4, 3.5, 0.3);
+            let wheel = c.add_spatial_frame(SpatialFrame::new(place, DQuat::IDENTITY));
+            let _ = c.spawn_light(Light::Point(PointLight {
+                frame: Some(wheel),
+                ..bulb(DVec3::ZERO)
+            }));
+            let axis = DVec3::new(0.3, -0.9, 0.1);
+            for angle in [0.5, 1.4] {
+                let _ = c.spawn_light(Light::Spot(SpotLight {
+                    frame: Some(wheel),
+                    ..beam(DVec3::ZERO, axis, angle)
+                }));
+            }
+            wheel
+        });
+        let before = stage.image();
+        let _ = stage.frame();
+        assert_eq!(stage.counts().lights, 3);
+        let axis = DVec3::new(0.3, -0.9, 0.1).normalize_or(DVec3::NEG_Y);
+        for i in 1..200 {
+            let turn = DQuat::from_axis_angle(axis, f64::from(i) * 0.37);
+            let place = DVec3::new(0.4, 3.5, 0.3);
+            stage.apply(|c| c.update_spatial_frame(wheel, SpatialFrame::new(place, turn)));
+            let counts = stage.counts();
+            assert_eq!((counts.drawn, counts.postponed), (0, 0), "turn {i}");
+        }
+        let after = stage.image();
+        let apart = before.iter().zip(&after);
+        let apart = apart.filter(|(a, b)| (*a - *b).abs() > 0.002).count();
+        assert_eq!(apart, 0);
+    }
+}
+
+/// One that moves now and then has to rest longer each time, so that the cache is not filled again and again for it.
+#[test]
+fn what_moves_now_and_then_does_not_fill_the_cache_each_time() {
+    let adapter = Instance::new(&InstanceDescriptor::null())
+        .adapters()
+        .remove(0);
+    let mut fair = Fair::new(&adapter, 1, at_once(), false);
+    let one = block([0.0, 1.0, 3.0], [0.5, 2.0, 0.5]);
+    let id = fair.stage.spawn(&one);
+    let mut fills = Vec::new();
+    for t in 0..2400u32 {
+        fair.step(t);
+        if t % 40 == 0 {
+            let there = one.moved(DVec3::X * f64::from(t / 40 % 2));
+            fair.stage
+                .apply(|c| c.set_mesh_transform(id, there.transform()));
+        }
+        fills.push(fair.stage.counts().cache_draws);
+    }
+    let of = |from: usize| fills[from..from + 800].iter().sum::<u32>();
+    assert!(of(0) > 0, "the cache is never filled");
+    // It never rests for the 60 frames that it needs now.
+    assert_eq!(of(1600), 0, "{fills:?}");
+    fair.step(2400);
+    assert!(fair.stage.counts().cached > 0);
+}
+
+/// The cache for what rests takes memory that can be spared, says nothing where there is none, goes when others need it
+/// and comes again.
+#[test]
+fn the_cache_of_what_rests_leaves_memory_to_others() {
+    let with = |memory_budget| {
+        let null = NullConfig {
+            memory_budget,
+            ..NullConfig::default()
+        };
+        let desc = InstanceDescriptor {
+            null,
+            ..InstanceDescriptor::null()
+        };
+        Instance::new(&desc).adapters().remove(0)
+    };
+    let settings = ShadowSettings {
+        atlas_size: 4096,
+        ..at_once()
+    };
+    // `Stage::frame` fails at any warning.
+    let mut poor = Fair::new(&with(110 << 20), 1, settings, false);
+    for t in 0..200 {
+        poor.step(t);
+        let counts = poor.stage.counts();
+        assert_eq!((counts.cached, counts.cache_draws), (0, 0), "step {t}");
+        assert!(counts.lights == 2 && counts.drawn > 0);
+    }
+    let mut rich = Fair::new(&with(320 << 20), 1, settings, false);
+    let mut t = 0;
+    let until_cached = |fair: &mut Fair, t: &mut u32| {
+        let found = (0..2000).find(|_| {
+            *t += 1;
+            fair.step(*t);
+            fair.stage.counts().cached > 0
+        });
+        assert!(found.is_some(), "nothing comes from the cache");
+    };
+    until_cached(&mut rich, &mut t);
+    // Of use more than once, so that the shadow maps fill it at once where something else comes into view.
+    for _ in 0..4 {
+        t += 1;
+        rich.step(t);
+        assert!(rich.stage.counts().cached > 0);
+    }
+    // More and more comes, 5 MiB each time, until the cache makes room for it: nothing is refused. Nothing moves
+    // meanwhile, so that what the shadow maps show was found out while there was room.
+    let used = |fair: &Fair| fair.stage.renderer.device().memory_budget().unwrap().used;
+    let bytes = vec![0u8; 1024 * 1024 * 4];
+    let mut ballast = Vec::new();
+    loop {
+        let before = used(&rich);
+        let image = ImageData::new(ImageFormat::Rgba8Unorm, 1024, 1024, bytes.clone()).unwrap();
+        ballast.push(rich.stage.apply(|c| c.add_texture(image)));
+        assert!(ballast.len() < 64, "the cache never goes");
+        for _ in 0..61 {
+            let _ = rich.stage.frame();
+        }
+        if used(&rich) + (32 << 20) < before {
+            break;
+        }
+    }
+    // Nothing changes, and the cascades of the sun move on with the camera: what was known to rest asks for no cache.
+    for i in 0..200 {
+        let camera = rich.camera;
+        let from = DVec3::new(2.5 + f64::from(i) * 0.1, 4.5, 6.0);
+        let moved = rich.stage.camera(from, looking(from, DVec3::ZERO));
+        rich.stage.apply(|c| c.update_camera(camera, moved));
+        let counts = rich.stage.counts();
+        assert_eq!((counts.cached, counts.cache_draws), (0, 0), "camera {i}");
+    }
+    rich.stage.apply(|c| {
+        for texture in ballast {
+            c.remove_texture(texture);
+        }
+    });
+    until_cached(&mut rich, &mut t);
+}
+
 /// Without memory for the cache everything is drawn anew, in every frame and not only in the first: what
 /// stands still keeps its shadow. A smaller atlas, for which there is room, has a cache again.
 #[test]
@@ -840,19 +1297,26 @@ fn no_room_for_the_cache_takes_no_shadow_away() {
         let report = stage.renderer.render(&stage.pool, &stage.input).unwrap();
         stage.input = stage.input.next(1.0 / 60.0);
         assert!(report.quarantined.is_empty(), "{:?}", report.quarantined);
-        (report.counters.shadows, report.warnings.len())
+        let makes_room = report.makes_room;
+        (report.counters.shadows, report.warnings.len(), makes_room)
     };
     // An atlas of 4096 has 64 MiB.
     let mut plain = Fair::new(&adapter(1 << 30), 1, sized(4096), false);
     let mut poor = Fair::new(&adapter(110 << 20), 1, sized(4096), true);
     let mut refused = 0;
+    let mut anew = false;
     for t in 0..8 {
         plain.step(t);
         poor.step(t);
-        let ((a, _), (b, warnings)) = (render(&mut plain), render(&mut poor));
+        let ((a, ..), (b, warnings, makes_room)) = (render(&mut plain), render(&mut poor));
         assert!(a.drawn > 0 && b.lights == 2, "step {t}: {b:?}");
         assert_eq!((b.cached, b.cache_draws), (0, 0), "step {t}");
-        assert_eq!((a.drawn, a.instances), (b.drawn, b.instances), "step {t}");
+        // The first refusal gives back the atlas too, and the frame after it draws it anew.
+        if !anew {
+            assert_eq!((a.drawn, a.instances), (b.drawn, b.instances), "step {t}");
+        }
+        assert!(!makes_room || t < 3, "step {t}");
+        anew = makes_room;
         refused += usize::from(warnings != 0);
     }
     assert!(refused > 4, "warned in {refused} frames");
@@ -860,7 +1324,7 @@ fn no_room_for_the_cache_takes_no_shadow_away() {
     let mut from_cache = 0;
     for t in 8..14 {
         poor.step(t);
-        let (counts, warnings) = render(&mut poor);
+        let (counts, warnings, _) = render(&mut poor);
         assert_eq!(warnings, 0, "step {t}");
         from_cache += counts.cached;
     }
@@ -880,18 +1344,50 @@ fn no_room_for_the_cache_takes_no_shadow_away() {
     for t in 14..20 {
         plain.step(t);
         poor.step(t);
-        let ((a, _), (b, warnings)) = (render(&mut plain), render(&mut poor));
+        let ((a, ..), (b, warnings, makes_room)) = (render(&mut plain), render(&mut poor));
         assert_eq!((b.cached, b.cache_draws), (0, 0));
-        assert!(t == 14 || a.instances == b.instances, "{a:?} {b:?}");
+        assert!(t == 14 || anew || a.instances == b.instances, "{a:?} {b:?}");
+        anew = makes_room;
         assert!(t < 17 || warnings != 0);
+    }
+}
+
+/// The device would give the memory for the cache, but then little were left for all else: it is not asked for. A
+/// program hears why, and that is no reason to go to a lower level (DECISIONS.md #233).
+#[test]
+fn a_cache_leaves_a_quarter_of_the_memory() {
+    // An atlas of 4096 has 64 MiB, and its cache as many.
+    for (megabytes, room) in [(160u64, false), (256, true)] {
+        let desc = InstanceDescriptor {
+            null: NullConfig {
+                memory_budget: megabytes << 20,
+                ..NullConfig::default()
+            },
+            ..InstanceDescriptor::null()
+        };
+        let adapter = Instance::new(&desc).adapters().remove(0);
+        let mut fair = Fair::new(&adapter, 1, at_once(), true);
+        let mut last = None;
+        for t in 0..30 {
+            fair.step(t);
+            let stage = &mut fair.stage;
+            let report = stage.renderer.render(&stage.pool, &stage.input).unwrap();
+            stage.input = stage.input.next(1.0 / 60.0);
+            assert!(!report.is_out_of_memory() && !report.makes_room, "step {t}");
+            last = Some((report.counters.shadows.cached, report.warnings.len()));
+        }
+        let (cached, warnings) = last.unwrap();
+        assert_eq!((cached > 0, warnings), (room, usize::from(!room)));
+        let now = fair.stage.renderer.device().memory_budget().unwrap();
+        let least = now.limit.min(now.budget) / if room { 8 } else { 4 };
+        assert!(now.available() >= least, "{megabytes}: {now:?}");
     }
 }
 
 /// The memory of a replaced atlas is there again after some frames. A cache that was refused until then comes
 /// after all, and begins empty.
 #[test]
-fn a_cache_refused_beside_an_old_atlas_comes_later() {
-    let mut later = 0;
+fn a_smaller_atlas_has_its_cache_at_once() {
     for megabytes in (84..=120).step_by(4) {
         let desc = InstanceDescriptor {
             null: NullConfig {
@@ -920,23 +1416,21 @@ fn a_cache_refused_beside_an_old_atlas_comes_later() {
         };
         let _ = render(&mut fair);
         fair.stage.set(sized(2048));
-        let (mut refused, mut filled) = (false, false);
+        let mut filled = false;
         for t in 1..40 {
             fair.step(t);
-            let (counts, no_cache) = render(&mut fair);
-            refused |= no_cache;
+            let (counts, refused) = render(&mut fair);
+            assert!(!refused, "{megabytes} MiB, step {t}");
             if counts.cached != 0 && !filled {
                 filled = true;
                 assert_eq!(
                     counts.cached, counts.cache_draws,
                     "{megabytes} MiB, step {t}"
                 );
-                later += usize::from(refused);
             }
         }
         assert!(filled, "{megabytes} MiB");
     }
-    assert!(later > 0, "the cache was never refused at first");
 }
 
 /// The shadow of a skinned mesh follows its pose, though nothing else of it changes, also if it was said
@@ -1424,4 +1918,188 @@ fn settings_that_make_no_sense_are_refused() {
         assert!(stage.renderer.apply_settings(settings).is_err(), "{bad:?}");
     }
     let _ = stage.frame();
+}
+
+/// Under something that lets a part of the light through there is that part, from the sun and from a lamp: exactly
+/// where the filter covers the pattern, and nearly for the parts between. Who does not ask for it has no shadow.
+#[test]
+fn a_pattern_as_dense_as_the_surface() {
+    for adapter in gpu::gpu_adapters() {
+        let from = DVec3::new(0.0, 2.0, 5.0);
+        let turn = looking(from, DVec3::ZERO);
+        for light in [
+            sun(Vec3::NEG_Y, true),
+            Light::Spot(beam(DVec3::new(0.0, 7.0, 0.0), DVec3::ZERO, 0.6)),
+        ] {
+            let mut stage = Stage::new(&adapter, 1, at_once());
+            let camera = stage.camera(from, turn);
+            let floor = block([0.0, -0.5, 0.0], [60.0, 1.0, 60.0]);
+            let _ = stage.spawn(&floor);
+            let glass = |alpha: f32, pattern_shadow| MaterialDesc {
+                base_color: LinearRgba::new(0.5, 0.5, 0.5, alpha),
+                alpha: AlphaMode::Blend,
+                pattern_shadow,
+                ..MaterialDesc::default()
+            };
+            let mut plate = stage.instance(&block([0.0, 3.0, 0.0], [4.0, 0.05, 4.0]));
+            let material = stage.apply(|c| {
+                let _ = c.spawn_camera(camera);
+                let _ = c.spawn_light(light);
+                let material = c.add_material(glass(0.5, false));
+                plate.material = material;
+                let _ = c.spawn_mesh(plate);
+                material
+            });
+            let mut show = |desc| {
+                stage.apply(|c| c.replace_material(material, desc));
+                stage.image()
+            };
+            let lit = show(glass(0.5, false));
+            let dark = show(MaterialDesc::default());
+            // Nothing of it is there, all of it hides everything.
+            assert!(show(glass(0.0, true)) == lit && show(glass(1.0, true)) == dark);
+            for (alpha, most) in [
+                (0.25, 0.01),
+                (0.5, 0.01),
+                (0.75, 0.01),
+                (0.1, 0.16),
+                (0.4, 0.16),
+                (0.65, 0.16),
+            ] {
+                let image = show(glass(alpha, true));
+                let (mut count, mut sum, mut worst) = (0, 0.0, 0.0f32);
+                for y in 0..SIZE {
+                    for x in 0..SIZE {
+                        let at = (y * SIZE + x) as usize;
+                        let place = |i: u32| (f64::from(i) + 0.5) / f64::from(SIZE) * 2.0 - 1.0;
+                        let scale = f64::from((FOV * 0.5).tan());
+                        let along = DVec3::new(place(x) * scale, -place(y) * scale, -1.0);
+                        let along = turn.as_dquat() * along;
+                        let point = from + along * (-from.y / along.y);
+                        // In the full shadow of the plate, whose edge is not all.
+                        if along.y > -0.05 || point.x.abs() > 1.6 || point.z.abs() > 1.6 {
+                            continue;
+                        }
+                        assert!(dark[at] < lit[at] * 0.02);
+                        let through = image[at] / lit[at];
+                        count += 1;
+                        sum += through;
+                        worst = worst.max((through - (1.0 - alpha)).abs());
+                    }
+                }
+                let mean = sum / count as f32;
+                println!(
+                    "{alpha}: {mean:.4} of the light, at most {worst:.3} away, {count} pixels"
+                );
+                assert!(count > 1000 && (mean - (1.0 - alpha)).abs() < 0.012);
+                assert!(worst < most, "{worst}");
+            }
+        }
+    }
+}
+
+/// Who asks for the pattern is drawn as before, with light or without.
+#[test]
+fn a_pattern_leaves_the_surface_alone() {
+    for adapter in gpu::gpu_adapters() {
+        let mut stage = Stage::new(
+            &adapter,
+            1,
+            ShadowSettings {
+                enabled: false,
+                ..at_once()
+            },
+        );
+        let camera = stage.camera(DVec3::new(0.0, 1.0, 5.0), Quat::IDENTITY);
+        let floor = block([0.0, -0.5, 0.0], [60.0, 1.0, 60.0]);
+        let _ = stage.spawn(&floor);
+        let mut plate = stage.instance(&block([0.0, 1.0, 0.0], [2.0, 2.0, 0.1]));
+        plate.material = stage.apply(|c| {
+            let _ = c.spawn_camera(camera);
+            let _ = c.spawn_light(sun(Vec3::new(0.0, -0.7, -0.7), true));
+            c.add_material(MaterialDesc::default())
+        });
+        stage.apply(|c| c.spawn_mesh(plate));
+        for unlit in [false, true] {
+            let mut show = |alpha, pattern_shadow| {
+                let desc = MaterialDesc {
+                    base_color: LinearRgba::new(0.9, 0.5, 0.5, alpha),
+                    alpha: AlphaMode::Blend,
+                    unlit,
+                    pattern_shadow,
+                    ..MaterialDesc::default()
+                };
+                stage.apply(|c| c.replace_material(plate.material, desc));
+                stage.image()
+            };
+            let usual = show(0.4, false);
+            assert!(usual != show(0.0, false));
+            assert!(usual == show(0.4, true), "unlit: {unlit}");
+        }
+    }
+}
+
+/// Shadows of lamps that are too faint next to the sun are not looked up. Even of many such lamps together no
+/// more light arrives by that than a 256th of the pixel's, though it would be ten times as much without shadows
+/// (DECISIONS.md #238).
+#[test]
+fn faint_lamps_together_keep_their_shadows() {
+    const LAMPS: usize = 48;
+    let from = DVec3::new(0.0, 6.0, 0.01);
+    let floor = block([0.0, -0.5, 0.0], [60.0, 1.0, 60.0]);
+    // Between the lamps and the floor, out of the way of the sun and the camera.
+    let roof = block([0.0, 9.0, 0.0], [8.0, 0.2, 8.0]);
+    for adapter in adapters() {
+        let look = |lamps: Option<bool>| {
+            let mut stage = Stage::new(&adapter, 1, at_once());
+            let _ = stage.spawn(&floor);
+            let _ = stage.spawn(&roof);
+            let camera = Camera {
+                exposure: Exposure::Linear(0.001),
+                ..stage.camera(from, looking(from, DVec3::ZERO))
+            };
+            stage.apply(|c| {
+                let _ = c.spawn_camera(camera);
+                let _ = c.spawn_light(Light::Directional(DirectionalLight {
+                    direction: Vec3::NEG_Y,
+                    illuminance: 3000.0,
+                    ..DirectionalLight::default()
+                }));
+                for _ in 0..lamps.map_or(0, |_| LAMPS) {
+                    let lamp = beam(DVec3::Y * 12.0, DVec3::ZERO, 0.5);
+                    let lamp = Light::Spot(SpotLight {
+                        // Each a little less than a thousandth of the sun.
+                        lumens: 2.7 * 144.0 * 4.0 * std::f32::consts::PI,
+                        ..lamp
+                    });
+                    let _ = c.spawn_light(if lamps == Some(true) {
+                        lamp
+                    } else {
+                        without(lamp)
+                    });
+                }
+            });
+            loop {
+                let counts = stage.counts();
+                if counts.postponed == 0 && counts.drawn == 0 {
+                    break;
+                }
+            }
+            stage.image()
+        };
+        let alone = look(None);
+        let shadowed = look(Some(true));
+        let open = look(Some(false));
+        let (mut most, mut without) = (0.0f32, 0.0f32);
+        for ((alone, shadowed), open) in alone.iter().zip(&shadowed).zip(&open) {
+            most = most.max((shadowed - alone) / alone);
+            without = without.max((open - alone) / alone);
+        }
+        println!("{most} {without}");
+        if adapter.info().backend != Backend::Null {
+            assert!(without > 0.03, "{without}");
+            // The colors of the picture are half floats.
+            assert!(most <= 1.0 / 256.0 + 1.0 / 1024.0, "{most}");
+        }
+    }
 }

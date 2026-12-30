@@ -1,5 +1,6 @@
 // A picture of a pixel-perfect camera, each pixel a square of whole pixels (DECISIONS.md #150).
 import pragma.fullscreen;
+import pragma.numbers;
 
 /// `Pixels` in `scene/record.rs`.
 struct Pixels
@@ -27,7 +28,7 @@ float4 vs(uint vertex: SV_VulkanVertexID) : SV_Position
 
 int3 pixel_of(float4 position)
 {
-    int2 at = (int2(position.xy) - pixels[0].origin) / pixels[0].scale;
+    int2 at = (pixel_at(position.xy) - pixels[0].origin) / pixels[0].scale;
     return int3(clamp(at, int2(0), pixels[0].size - 1), 0);
 }
 

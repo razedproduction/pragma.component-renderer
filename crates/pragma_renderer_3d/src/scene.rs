@@ -1,12 +1,21 @@
 //! The 3D scene's objects and the commands that change them (DECISIONS.md #11, #29).
 
+use std::sync::Arc;
+
+use crate::atmosphere::Atmosphere;
+use crate::groups::{GroupCommand, GroupInstance, InstanceGroup, InstanceGroupId, check_instances};
 use crate::material_type::{MaterialProgram, MaterialShading, MaterialTypeId};
+use crate::morphs::MorphCommand;
+use crate::night::NightSky;
+use crate::patterns::LightPattern;
+use crate::probes::{ProbeId, ReflectionProbe};
 use crate::quality::PbrTier;
+use crate::stars::StarCatalogue;
 use pragma_math::{Affine3, DAabb, DVec3, Mat4, Quat, Rect, Vec3, scalar};
 use pragma_renderer_core::{
-    AntiAliasing, AssetError, GpuMesh, LargeTransform, LinearRgba, MaterialId, MeshData, MeshId,
-    RenderLayers, RenderResolution, RenderTarget, SceneCommands, SpatialFrameId, TextureId,
-    Tonemapping, define_id,
+    AntiAliasing, AssetError, AutoExposure, GpuMesh, LargeTransform, LinearRgba, MaterialId,
+    MeshData, MeshId, RenderLayers, RenderResolution, RenderTarget, SceneCommands, SpatialFrameId,
+    TextureId, Tonemapping, define_id,
 };
 
 define_id!(
@@ -65,13 +74,14 @@ pub struct MeshInstance {
     /// Drawn however small it is on the screen: a light in the distance, a marker. See
     /// [`CullSettings::min_screen_size`](crate::CullSettings::min_screen_size).
     pub always_draw: bool,
-    /// Whether it casts shadows, where a light has some. Transparent materials never do.
+    /// Whether it casts shadows, where a light has some. Transparent materials do
+    /// with [`MaterialDesc::pattern_shadow`](pragma_renderer_core::MaterialDesc::pattern_shadow).
     pub cast_shadows: bool,
     /// Whether shadows fall on it.
     pub receive_shadows: bool,
     /// A promise that it hardly ever changes, neither its place nor its mesh or material: shadow maps then
-    /// keep what it casts while other things move (DECISIONS.md #171). When it does change it is
-    /// still right, but costs more.
+    /// keep what it casts while other things move, from the first frame on and with memory of its own
+    /// (DECISIONS.md #171, #223). When it does change it is still right, but costs more.
     pub is_static: bool,
 }
 
@@ -210,7 +220,7 @@ impl PhysicalCamera {
     }
 }
 
-/// How bright the scene appears (DECISIONS.md #22, #112: manual exposure; automatic exposure in M5).
+/// How bright the scene appears (DECISIONS.md #22, #112, #180).
 /// [`Camera::exposure_compensation`] comes on top.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -221,6 +231,9 @@ pub enum Exposure {
     Linear(f32),
     /// By aperture, shutter time and sensitivity.
     Physical(PhysicalCamera),
+    /// It follows the light of the picture. The renderer needs the feature `Develop` of `pragma_renderer_post`:
+    /// without it the middle of the range is shown.
+    Auto(AutoExposure),
 }
 
 impl Default for Exposure {
@@ -230,7 +243,8 @@ impl Default for Exposure {
 }
 
 impl Exposure {
-    /// The linear factor: `1 / (1.2 · 2^EV100)` (the saturation-based standard).
+    /// The linear factor: `1 / (1.2 · 2^EV100)` (the saturation-based standard). For [`Auto`](Self::Auto) that at
+    /// the middle of its range.
     ///
     /// ```
     /// use pragma_renderer_3d::Exposure;
@@ -242,6 +256,7 @@ impl Exposure {
             Self::Ev100(ev) => 1.0 / (1.2 * scalar::exp2(ev)),
             Self::Linear(factor) => factor,
             Self::Physical(camera) => Self::Ev100(camera.ev100()).factor(),
+            Self::Auto(auto) => Self::Ev100(auto.middle()).factor(),
         }
     }
 
@@ -252,6 +267,7 @@ impl Exposure {
             Self::Ev100(ev) => ev,
             Self::Linear(factor) => -scalar::log2(1.2 * factor),
             Self::Physical(camera) => camera.ev100(),
+            Self::Auto(auto) => auto.middle(),
         }
     }
 }
@@ -347,6 +363,10 @@ pub struct Camera {
     /// Stops on top of [`exposure`](Self::exposure), whichever kind it is: 1 is twice as bright, -1
     /// half as bright. 0 by default.
     pub exposure_compensation: f32,
+    /// Goes up when the camera jumped to another place or another scene, so that what the renderer remembers of
+    /// the pictures before is forgotten: an [automatic exposure](Exposure::Auto) starts anew. Any other number
+    /// than in the last frame does it.
+    pub cuts: u32,
     /// The tone curve (DECISIONS.md #113). [`Tonemapping::AgX`] by default.
     pub tonemapping: Tonemapping,
     /// Whether it sees the scene's [fog](Environment::fog). It does by default.
@@ -399,6 +419,7 @@ impl Camera {
             viewport: None,
             exposure: Exposure::default(),
             exposure_compensation: 0.0,
+            cuts: 0,
             tonemapping: Tonemapping::AgX,
             fog: true,
             background: Background::default(),
@@ -542,6 +563,8 @@ pub struct SpotLight {
     /// As [`PointLight::shadows`]. A narrow cone costs a sixth of a point light; one that is wider than
     /// about 115 degrees across costs the same.
     pub shadows: Option<f32>,
+    /// A picture in front of it.
+    pub pattern: Option<LightPattern>,
 }
 
 impl Default for SpotLight {
@@ -557,6 +580,7 @@ impl Default for SpotLight {
             outer_angle: std::f32::consts::FRAC_PI_4,
             layers: RenderLayers::ALL,
             shadows: None,
+            pattern: None,
         }
     }
 }
@@ -685,13 +709,20 @@ pub struct Environment {
     pub ground: Option<LinearRgba>,
     /// What surfaces mirror, and where the ambient light comes from. None by default.
     pub surroundings: Surroundings,
+    /// The air of a planet (DECISIONS.md #177). It gives the sky its colors in place of [`sky`](Self::sky), the
+    /// directional light its own, which then is that of the sun above the air, and what is far away its haze.
+    /// None by default.
+    pub atmosphere: Option<Atmosphere>,
+    /// Stars, a Milky Way and a moon (DECISIONS.md #194), for cameras that show the sky and not an image. None by
+    /// default, and it costs nothing then.
+    pub night: Option<NightSky>,
 }
 
 /// What is around the scene, as light (DECISIONS.md #172): surfaces mirror it, by their roughness, and get
 /// their ambient light from it. Without it metal is dark.
 ///
-/// It is made on the device when it changes, in one frame ([`SurroundingsSettings`]), and all cameras share
-/// it. In views with [`PbrTier::Low`](crate::PbrTier::Low) only its colors from above and below count.
+/// It is made on the device when it changes: at once, or over some frames if it changes slowly
+/// ([`SurroundingsSettings`]). All cameras share it. In views with [`PbrTier::Low`](crate::PbrTier::Low) only its colors from above and below count.
 ///
 /// [`SurroundingsSettings`]: crate::SurroundingsSettings
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -772,6 +803,12 @@ pub enum Command3d {
     Light(LightId, Light),
     /// Removes a light.
     DespawnLight(LightId),
+    /// Creates or replaces a reflection probe.
+    Probe(ProbeId, ReflectionProbe),
+    /// Lets a reflection probe look around itself again.
+    CaptureProbe(ProbeId),
+    /// Removes a reflection probe.
+    DespawnProbe(ProbeId),
     /// Sets the environment.
     Environment(Environment),
     /// Gives a material a type of its own, or the built-in one again.
@@ -790,6 +827,11 @@ pub enum MaterialTypeCommand {
     /// Removes a type.
     Remove(MaterialTypeId),
 }
+
+/// Other stars for the [`NightSky`](crate::NightSky), or with `None` the generated ones again. Of several in a frame the
+/// last one counts.
+#[derive(Debug, Clone)]
+pub struct StarsCommand(pub Option<Arc<StarCatalogue>>);
 
 // Keep matrix data in a contiguous queue. Ordinary scene commands stay small.
 pub(crate) enum PaletteCommand {
@@ -846,10 +888,62 @@ pub trait Scene3dCommands {
         id: MeshInstanceId,
         matrices: &[Affine3],
     ) -> Result<(), AssetError>;
+    /// Gives a mesh instance its shape: how much of each [morph target](pragma_renderer_core::MeshData::with_morphs) of
+    /// its mesh it has, in their order. 0 is nothing of it and 1 all, and a weight can be less or more than those.
+    /// Targets without a weight have 0; weights without a target count for nothing. An animation sends the weights
+    /// of each frame, whatever drives them; the same ones as before cost nothing.
+    ///
+    /// The instance then has its own vertices on the device, 28 bytes each or 40 with a skin, as long as something
+    /// draws it. An empty list gives them back, and the instance is drawn as the mesh is.
+    ///
+    /// ```
+    /// use pragma_renderer_3d::{MeshInstance, Scene3dCommands};
+    /// use pragma_renderer_core::{IdSpace, LargeTransform, MaterialDesc, MeshData, MorphTarget, SceneCommands};
+    ///
+    /// let ids = IdSpace::new();
+    /// let mut commands = SceneCommands::new(&ids);
+    /// let ball = MeshData::sphere(1.0, 16, 8)?;
+    /// let grown = MorphTarget::between(&ball, &MeshData::sphere(2.0, 16, 8)?)?;
+    /// let mesh = commands.add_mesh(ball.with_morphs(vec![grown])?);
+    /// let material = commands.add_material(MaterialDesc::default());
+    /// let ball = commands.spawn_mesh(MeshInstance::new(mesh, material, LargeTransform::IDENTITY));
+    /// commands.set_morph_weights(ball, &[0.5])?;
+    /// # Ok::<(), pragma_renderer_core::AssetError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Weights that are not finite, and more than [`MeshData::MAX_MORPHS`](pragma_renderer_core::MeshData::MAX_MORPHS):
+    /// nothing is recorded then.
+    fn set_morph_weights(&mut self, id: MeshInstanceId, weights: &[f32]) -> Result<(), AssetError>;
     /// Moves a mesh instance within its [`frame`](MeshInstance::frame).
     fn set_mesh_transform(&mut self, id: MeshInstanceId, transform: LargeTransform);
     /// Removes a mesh instance.
     fn despawn_mesh(&mut self, id: MeshInstanceId);
+    /// Spawns a group of instances of one mesh, without any: they come with
+    /// [`set_group_instances`](Self::set_group_instances).
+    #[must_use = "the id is the only way to fill, change or remove the group"]
+    fn spawn_group(&mut self, group: InstanceGroup) -> InstanceGroupId;
+    /// Replaces what the instances of a group have in common. All of them are written again.
+    fn update_group(&mut self, id: InstanceGroupId, group: InstanceGroup);
+    /// Replaces the instances of a group from the number `first` on, and adds those that go beyond its end. It costs
+    /// what is in `instances`, however many others there are. A range that begins beyond the end is left out with a
+    /// warning.
+    ///
+    /// # Errors
+    ///
+    /// Too many instances and transforms that are not finite: nothing is recorded then.
+    fn set_group_instances(
+        &mut self,
+        id: InstanceGroupId,
+        first: u32,
+        instances: &[GroupInstance],
+    ) -> Result<(), AssetError>;
+    /// Removes the instances of a group from the number `len` on. To remove one in the middle, put the last one in its
+    /// place first.
+    fn truncate_group(&mut self, id: InstanceGroupId, len: u32);
+    /// Removes a group with all of its instances.
+    fn despawn_group(&mut self, id: InstanceGroupId);
     /// Spawns a camera.
     #[must_use = "the id is the only way to change or remove the camera"]
     fn spawn_camera(&mut self, camera: Camera) -> CameraId;
@@ -864,8 +958,21 @@ pub trait Scene3dCommands {
     fn update_light(&mut self, id: LightId, light: Light);
     /// Removes a light.
     fn despawn_light(&mut self, id: LightId);
+    /// Spawns a reflection probe: the reflections and the ambient light of a room, caught at run time.
+    #[must_use = "the id is the only way to change or remove the probe"]
+    fn spawn_probe(&mut self, probe: ReflectionProbe) -> ProbeId;
+    /// Replaces a reflection probe. It looks around itself again if it is somewhere else or sees something else.
+    fn update_probe(&mut self, id: ProbeId, probe: ReflectionProbe);
+    /// Lets a reflection probe look around itself again, as after a door was opened or a light went on. It shows
+    /// what it has until that is ready.
+    fn capture_probe(&mut self, id: ProbeId);
+    /// Removes a reflection probe. It fades out.
+    fn despawn_probe(&mut self, id: ProbeId);
     /// Sets the scene's environment.
     fn set_environment(&mut self, environment: Environment);
+    /// Gives the [`NightSky`](crate::NightSky) of the environment its stars, for this frame and all later ones. With `None`, as
+    /// at first, it has those of [`StarCatalogue::generated`] with the seed 0.
+    fn set_stars(&mut self, stars: Option<Arc<StarCatalogue>>);
     /// Draws `material` with a [`MaterialType`](crate::MaterialType) and its parameters, or with
     /// `None` as built in again. In the same frame as `add_material` or any later one; it stays until
     /// the material is removed. For a material that is not there after the frame's commands it does
@@ -906,6 +1013,20 @@ impl Scene3dCommands for SceneCommands {
         Ok(())
     }
 
+    fn set_morph_weights(&mut self, id: MeshInstanceId, weights: &[f32]) -> Result<(), AssetError> {
+        if weights.len() > pragma_renderer_core::MeshData::MAX_MORPHS {
+            return Err(AssetError::TooManyMorphs(weights.len()));
+        }
+        if !weights.iter().all(|weight| weight.is_finite()) {
+            return Err(AssetError::NotFinite("morph weights"));
+        }
+        self.extend(
+            std::iter::once(MorphCommand::Begin(id, weights.len()))
+                .chain(weights.iter().copied().map(MorphCommand::Weight)),
+        );
+        Ok(())
+    }
+
     fn spawn_mesh(&mut self, instance: MeshInstance) -> MeshInstanceId {
         let id = self.reserve();
         self.push(Command3d::Mesh(id, instance));
@@ -922,6 +1043,40 @@ impl Scene3dCommands for SceneCommands {
 
     fn despawn_mesh(&mut self, id: MeshInstanceId) {
         self.push(Command3d::DespawnMesh(id));
+    }
+
+    fn spawn_group(&mut self, group: InstanceGroup) -> InstanceGroupId {
+        let id = self.reserve();
+        self.push(GroupCommand::Set(id, group));
+        id
+    }
+
+    fn update_group(&mut self, id: InstanceGroupId, group: InstanceGroup) {
+        self.push(GroupCommand::Set(id, group));
+    }
+
+    fn set_group_instances(
+        &mut self,
+        id: InstanceGroupId,
+        first: u32,
+        instances: &[GroupInstance],
+    ) -> Result<(), AssetError> {
+        check_instances(first, instances)?;
+        let count = instances.len();
+        // Without memory the batch says that something was dropped.
+        self.extend(
+            std::iter::once(GroupCommand::Range { id, first, count })
+                .chain(instances.iter().copied().map(GroupCommand::Instance)),
+        );
+        Ok(())
+    }
+
+    fn truncate_group(&mut self, id: InstanceGroupId, len: u32) {
+        self.push(GroupCommand::Truncate(id, len));
+    }
+
+    fn despawn_group(&mut self, id: InstanceGroupId) {
+        self.push(GroupCommand::Despawn(id));
     }
 
     fn spawn_camera(&mut self, camera: Camera) -> CameraId {
@@ -952,8 +1107,30 @@ impl Scene3dCommands for SceneCommands {
         self.push(Command3d::DespawnLight(id));
     }
 
+    fn spawn_probe(&mut self, probe: ReflectionProbe) -> ProbeId {
+        let id = self.reserve();
+        self.push(Command3d::Probe(id, probe));
+        id
+    }
+
+    fn update_probe(&mut self, id: ProbeId, probe: ReflectionProbe) {
+        self.push(Command3d::Probe(id, probe));
+    }
+
+    fn capture_probe(&mut self, id: ProbeId) {
+        self.push(Command3d::CaptureProbe(id));
+    }
+
+    fn despawn_probe(&mut self, id: ProbeId) {
+        self.push(Command3d::DespawnProbe(id));
+    }
+
     fn set_environment(&mut self, environment: Environment) {
         self.push(Command3d::Environment(environment));
+    }
+
+    fn set_stars(&mut self, stars: Option<Arc<StarCatalogue>>) {
+        self.push(StarsCommand(stars));
     }
 
     fn set_material_shading(&mut self, material: MaterialId, shading: Option<MaterialShading>) {

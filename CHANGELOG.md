@@ -6,6 +6,54 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Shadows of 2D lights** (decisions #206, #209). A program in which no light asks for them keeps its pictures and picks byte for byte.
+  - `shadows: Some(Shadow2d { .. })` of `PointLight2d`, `SpotLight2d` and `DirectionalLight2d`, soft with the size of the lamp. `casts_shadow` of sprites, tile maps, texts, shapes and panels, and `Scene2dCommands::spawn_occluder_2d` with a `Polygon2d` for what is not seen, stop the light.
+  - They are made when something moves and kept until then; a pixel reads one texel for a lamp. `Shadow2dSettings` bounds the lights, the rays of each, and the textures. `FrameCounters::shadows` counts what is drawn. `frame_budget --scene walls8shade` and its neighbors measure it. [Numbers](docs/roadmap.md#m5g--shadows-in-2d-and-presets).
+- **Levels of quality** (decision #207): `Renderer::quality_settings(QualityLevel::{Low, Medium, High, Ultra})` gives settings to change and to apply. They turn on nothing that is a matter of the scene, and programs that ask for none keep their defaults. `Medium` draws two thirds of each side and smooths over time (decision #210). Extensions join with `RenderFeature::quality`.
+- **Settings change without a stall** (decision #207): with `Renderer::set_executor`, frames go on with the old settings until the pipelines of the new ones are there. `FrameReport::settings`, `Renderer::{settings, coming_settings, compiling_pipelines}`, `FrameCounters::pipeline_stalls`. For extensions `PrepareContext::{coming_settings, hold_settings, start_pipelines, finish_now, executor}`.
+- `Renderer::fitting_quality(level)`: the best level that the memory of the device has room for, before anything of it is made (decision #230). `RenderFeature::memory_change` for extensions.
+- For extensions: a pass that calls `RasterPass::read_depth` may sample the same depth, each fragment its own texel (decision #231).
+- `Renderer::prewarm` reaches what scenes with shadows, surroundings, skies, probes, holes, glass, shapes and impostors begin with: it is registered at the start (decision #208).
+- `RenderError::is_out_of_memory` and `FrameReport::is_out_of_memory`, to go to a lower level. Before they say so the renderer has made room and tried once more (decision #213): `FrameReport::makes_room`, `SkipReason::MakesRoom`, and `RenderFeature::make_room` for extensions.
+- **Many and moving things** (decisions #203 to #205). A program that uses none of it keeps its pictures and picks byte for byte.
+  - `Scene3dCommands::{spawn_group, update_group, set_group_instances, truncate_group, despawn_group}` with an `InstanceGroup` and `GroupInstance`s: one mesh and material at up to hundreds of thousands of places, each with a transform, a color, a number for own shaders and an object id. Ranges are replaced; culling, levels of detail, shadows, picks, motion and spatial frames are as for other objects. `Scene3d::group_counts`, `VisibleInView::group_instances`.
+  - `MeshData::with_impostor(pixels)`: the last level of detail is a picture that the renderer takes itself from many sides, lit and casting shadows as the mesh does. `ImpostorSettings` bounds its memory and the work in a frame; `FrameCounters::impostors` says what is there. For things that are small and many: some 24 pixels are a good size to begin at.
+  - `MeshData::with_morphs` with `MorphTarget`s and `Scene3dCommands::set_morph_weights`: shapes that a mesh takes in part, written by a compute pass for the levels of detail that are drawn, also with joints, and followed by `AntiAliasing::Temporal`.
+  - `F` in the window has a field and faces; `frame_budget --scene groups`, `faces` and `impostors` measure them. [Numbers](docs/roadmap.md#m5f--many-and-moving-things).
+- For extensions: `PrepareContext::register_compute_pipeline` and `require_compute_pipelines`: compute pipelines in the cache of the renderer, prewarmed and made again with it (decision #202). In shaders `object_tint` and `object_variation`; `SCENE_DATA_VERSION` is 5.
+- **Finer materials and places** (decisions #198 to #200). A program that sets none of this keeps its pictures and picks byte for byte.
+  - `PbrTier::High`: rough metal keeps the light that goes from bump to bump, and mirrored light is hidden where occlusion and normal maps hide it. In the light of surroundings or of a probe; elsewhere it is `Medium`.
+  - `MaterialDesc::layers` with `MaterialLayers`: clear coat, anisotropy and sheen, as in the extensions of glTF 2.0. Shown by `High`; the other tiers draw the material without.
+  - `Scene3dCommands::{spawn_probe, update_probe, despawn_probe, capture_probe}` with a `ReflectionProbe`: a box in which surfaces mirror and are lit by what is around them there. It is made while the program runs, a part in each frame, once or again and again (`ProbeRefresh`), and comes and goes softly.
+    `ProbeSettings` has the size, the number and the time of a fade. It needs a device with `DeviceFeatures::CUBE_ARRAY_TEXTURES`, which `DeviceRequirements::renderer` asks for where there is one; without, the scene has the light around it and each frame says so.
+  - `SpotLight::pattern` with a `LightPattern`: a texture along the cone, as a slide, stained glass or blinds. `PatternSettings` has the size and the number.
+  - `R` in the window has two rooms with all of it; `frame_budget --scene rooms` measures it, also with `--tier high`. [Numbers](docs/roadmap.md#m5e--finer-materials-and-places).
+- For extensions: `PrepareContext::add_capture`, `ViewDesc::is_capture` and `RenderFeature::in_captures`, for views that a feature draws for itself; `SceneLayouts::{scene_with_patterns, scene_with_probes}`; twelve `MaterialVariant`s and the definitions `TIER_HIGH`, `PATTERNS` and `PROBES`.
+  [How](docs/extensions.md#holes-transparency-shadows-and-surroundings-of-a-type).
+- **The night sky** (decisions #192 to #196): `Environment::night` with a `NightSky`: stars with their true light and color, a Milky Way, and a moon with phases, whose light is in the air and on the scene and casts shadows when the Sun is gone. None by default; a program without it keeps its pictures and picks byte for byte and its GPU times.
+  - `Heavens::at(SkyPlace, SkyTime)`: where the Sun, the Moon and the stars are, by latitude, longitude, date and time. The time comes from the program, never from the system.
+  - `StarCatalogue`, a small file of stars that a program gives with `Scene3dCommands::set_stars`; `tools/stars.py` makes one from the Bright Star Catalogue. Without one there are 9,000 generated stars. `generated_milky_way` makes a map for `MilkyWay`. The repository has no data of others.
+  - `E` in the window has a night of a minute, and `--stars` takes a catalogue; `frame_budget --scene moonlight` measures it.
+- **Smooth and calm edges** (decisions #184 to #186 and #201): the feature `post::Smooth`, listed after `Upscale`. A program that sets none of this and of the next two keeps its pictures and picks byte for byte.
+  - `AntiAliasing::Temporal` gathers the frames of a camera, also from a scene with a smaller resolution, and follows what moves and what joints move. `Camera::cuts` begins anew. `TemporalSettings` says how calm and how quick.
+  - It is a setting for all cameras, or `Camera::anti_aliasing` for one. A view without an identity, and one on a device with fewer than three color attachments, has no smooth edges then; `QualityStates` and `ViewDesc::anti_aliasing` say so.
+  - FXAA was in it for a while and went again before a release (decision #201): on the GTX 650 it took more time than four samples in three of four scenes. `AntiAliasing::Msaa4` is for sharp edges in one picture.
+  - Picks, outlines and object ids do not shake.
+- **Shadows of glass** (decision #188): `MaterialDesc::pattern_shadow` for `AlphaMode::Blend`, off by default: as dense as the surface is opaque.
+- **Four qualities in the examples** (decision #191): `Q` and `--quality` in the window, `--quality` in `frame_budget`, from the settings that the library has. The window shows the memory in use, and its day has a night.
+- **Screenshots** of windows and offscreen surfaces with tone curve and UI (decision #189): `Renderer::screenshot`, `poll_screenshot`, `Screenshot`. No frame waits.
+- For extensions: the slots `SceneMotion`, with `SCENE_MOTION_FORMAT`, and `LastExposure`; `BuildStage::{AfterScene, ObjectIds}`; `RenderFeature::smooths`; `PrepareContext::{last_view, keep_frame_poses, last_frame_pose, frame_poses_moved}`;
+  `ViewDesc::{with_anti_aliasing, anti_aliasing, is_temporal, jitter, clip_from_relative}`; in shaders `view.texture_bias`. [How](docs/extensions.md#quality-samples-and-resolution).
+- `window` has the ways to smooth edges with `M` and saves a picture with `V`; `frame_budget` measures with `--smooth temporal` and prints each pass with `--passes`. [Numbers](docs/roadmap.md#m5d--steady-pictures).
+- **The sky of an atmosphere** (decisions #177 to #179). A program that sets none of this and of the next keeps its pictures and picks byte for byte and its GPU times.
+  - `Environment::atmosphere` with an `Atmosphere`: the sky, the color of the sun by its height and the haze of what is far away, from what the air is made of. The directional light is then the sun above the air, `Atmosphere::SUN`;
+    `Atmosphere::sunlight` says what arrives. `aerial_perspective` is how much air is between the camera and what it sees.
+  - `Surroundings::Sky` mirrors this sky. When the sun moves, reflections and ambient light are made in parts over several frames and blended in, `SurroundingsSettings::blend_frames`, also without an atmosphere.
+- **The eye and the lens** (decisions #180 to #182): the feature `post::Develop`, listed after those that draw the scene.
+  - `Exposure::Auto` with `AutoExposure`: the exposure follows the light in two layers and protects highlights. A picture gets darker with the light, from noon to a night that can still be read, by `AutoExposure::curve`, an `ExposureCurve` (decision #190); `ExposureCurve::FULL` makes up for all of the light. It is the same in every replay. `Camera::cuts` goes up when the camera jumped, and it starts anew.
+  - `LocalExposureSettings` brings dark and bright places of a picture nearer to each other; `BloomSettings` lets bright things glow. Both are off by default.
+- For extensions: `ViewDesc::{with_auto_exposure, auto_exposure, with_identity, identity}`; the slots `ViewExposure`, `SceneBloom` and `SurroundingLight`, with which another feature can take the place of `Develop`. [How](docs/extensions.md#exposure-bloom-and-what-is-remembered).
+- `window` shows the sky of an atmosphere with the key `E` and the eye with `B`; `frame_budget` measures with `--air none|still|moving` and `--develop exposure,bloom,local`. [Numbers](docs/roadmap.md#m5c--sky-and-exposure).
 - **Light of the surroundings** (decision #172), so that metal mirrors what is around it. A program that sets none of this and the next two keeps its pictures and picks byte for byte and its GPU times.
   - `Environment::surroundings`: `Surroundings::Sky`, or `Surroundings::Image` with a `SurroundingsImage`: an equirectangular texture, its turn and its brightness. The renderer makes reflections for each roughness and the diffuse light
     on the GPU, only when something changed. The image is also the background where a camera shows the sky.
@@ -85,6 +133,48 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- **Lamps and their shadows take less time, and so does ambient occlusion** (decisions #217 to #221, #223 to #226, #228). Pictures with them differ by one step of 8 bits at most, but for a pixel here and there. Those of the sun are sharper in places, up to 179 steps at an edge: a finer cascade reaches farther than before. `FrameCounters::shadows` has `moved_on`: cascades that took along what they had.
+  - Shadow maps find out by themselves what stands still, and draw only what moves. That needs a second shadow atlas, 64 MB at 4096 texels; it comes only if a quarter of the memory stays free, and goes when that falls to an eighth (decision #233). `is_static` still helps from the first frame on, and keeps the atlas once it is there.
+  - The first 256 lights of a view are in its uniform block. `SCENE_DATA_VERSION` is 6: build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are.
+  - `Renderer::fitting_quality` and the cache of shadows leave memory to other programs (decision #236): `spare_memory`. A card of 1 GB gets `High`, not `Ultra`, in a window of 1920 by 1080.
+  - `ShadowSettings::wide_lamps`, on in `High` and `Ultra`: softer edges close to a lamp (decisions #235, #238).
+  - `ShadowSettings::soft_sun`, off in every level: shadows of the sun that get softer with the distance of what casts them, for views with `AntiAliasing::Temporal` above the tier `Low` (decision #240). `O` in the window, `frame_budget --soft-sun`.
+- `RenderWarning::SettingIgnored` with `SettingNeeds`: a chosen setting that does nothing for a camera is said once, with what is missing (decision #242). `PrepareContext::setting_ignored` for extensions.
+  - `DeviceRequirements::minimum` asks for uniform buffers of 16 KiB, which every Vulkan device has.
+  - In shaders `view.size`, and `to_whole` and `pixel_at` of `pragma.numbers`: whole numbers without the cost of a conversion (decision #220).
+  - In shaders `local_lights(surface, pixel, before)`, for those that know the other light of the surface: shadows of lamps that nobody can see next to it are not looked up.
+- **Shader modules are checked on other threads** (decision #229), so no frame waits 5 to 15 ms for one while settings, a new material type or a hot reload are on their way. `Renderer::compiling_pipelines` counts the pipelines of material types too.
+- **Many and moving things, for those who do not use them yet.** To move:
+  - Own implementations of `Scene3dCommands` need the new methods. Matches of `AssetError` need the errors of morph targets and groups.
+  - The last word of an object's slot, which was free, has the look of an instance. Build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are.
+  - A level that `VisibleInView::level` gives may be one more than the mesh has in `GpuMesh::lods`: it is then a picture. That is only so for meshes with `with_impostor`.
+  - `pragma.engine`: a component for `InstanceGroup`, for scattered things and tiles of a level; `with_impostor(24.0)` for what stands far away in tens of thousands and has 64 triangles or more in its last level; weights of morph targets beside the joint palette.
+  - `pragma.component-assets`: morph targets of glTF 2.0 become `MeshData::with_morphs`, sparse where they are; `EXT_mesh_gpu_instancing` becomes an `InstanceGroup`.
+- **A night in which the sky moves takes less time** (decision #197): what is made of the light of the Sun and the Moon is made anew only when it is seen.
+- For extensions: `TransferPass::record` gives a `CopyPass` of `pragma_rhi` and no longer a `CommandEncoder` (decision #227). Its copies are called as before, and have a time beside the other passes.
+- `pragma_rhi` is pinned to `e7c6ad5`, on top of its pull request 18, which makes shaders cheaper (decisions #222, #227, #237). Programs that name a revision of it take the same one.
+- Small textures of the graph that are not in use wait for 240 frames and not for 8 before they are freed, at most eight of them.
+- **Finer materials and places, for those who do not use them yet.** To move:
+  - New fields: `MaterialDesc::layers`, `SpotLight::pattern`. End literals with `..Default::default()`.
+  - Modules of the 3D path have changed: build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are. `SCENE_DATA_VERSION` stays 4.
+  - Who makes the device for the renderer itself and wants reflection probes: ask for `CUBE_ARRAY_TEXTURES`, 16 sampled textures, 7 uniform and 7 storage buffers for a stage and 18 bindings in a group.
+  - `pragma.engine`: components for `ReflectionProbe` and for the pattern of a spot light; a probe for each room, `outside: 0.0` where there are no windows, `capture_probe` when a door opens or a lamp is switched.
+  - `pragma.component-assets`: `KHR_materials_clearcoat`, `KHR_materials_anisotropy` and `KHR_materials_sheen` become `MaterialDesc::layers`, without their textures.
+- **Automatic exposure, local exposure and bloom take less time, and a program that uses none of them starts sooner** (decision #183). Pictures with them differ by at most one step of 8 bits.
+- **Smooth edges, for those who do not use them yet.** To move:
+  - `MaterialDesc` has the field `pattern_shadow`; end literals with `..Default::default()`.
+  - Modules of the renderer have changed: build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are.
+  - A material type that reads textures of its own passes `view.texture_bias` to `SampleBias`, or is a little softer in views with a smaller scene that are smoothed over time.
+  - `pragma.engine`: put `Smooth` after `Upscale` in the list, and count `Camera::cuts` up when a camera is moved to another place at once.
+  - `pragma.component-editor`: screenshots by `Renderer::screenshot`; a fixed picture for thumbnails takes some 16 frames with `Temporal`, or one with four samples.
+- **Reading the shadows of lamps takes less time** (decision #176). Pictures with them differ in single texels by rounding. Shadows need a device with 4 uniform buffers for a shader stage, 10 bindings in a group and uniform bindings of
+  8,464 bytes, surroundings one with 5 and 14; on others they are off with a warning.
+- **The sky and the eye, for those who do not use them yet.** To move:
+  - New fields: `Environment::atmosphere`, `Camera::cuts`, `SurroundingsSettings::blend_frames`. End literals with `..Default::default()`, or `..Camera::new(target)`. `Exposure` has the variant `Auto`.
+  - Surroundings of a sky or sun that changes a little in every frame follow it within some 24 frames. `blend_frames: 0` makes them at once, as before.
+  - `SCENE_DATA_VERSION` is 4: the scene uniform has 48 bytes more. Build shader packages of extensions again with `tools/shaders.py build`, and compile stored SPIR-V of material types again; their sources stay as they are.
+  - `pragma.engine`: put `Develop` after the features that draw the scene, count `cuts` up when a camera is moved to another place at once, and hand on the time of the game's clock in `FrameInput`, so that replays show the same.
+  - `pragma.component-editor`: a new number for `cuts` when the user jumps to an object; a fixed exposure as a switch for the viewport.
 - **Breaking:** `Environment` has two fields more, `ground` and `surroundings` (decisions #172 and #173). Write `Environment { sky, fog, ..Environment::default() }`; the picture stays the same.
 - **Shadows and transparency, for those who do not use them yet.** To move:
   - New fields: `MaterialDesc::alpha`, `MeshInstance::{cast_shadows, receive_shadows, is_static}`, `DirectionalLight::shadows`, `PointLight::shadows`, `SpotLight::shadows`, `FrameCounters::shadows`.
@@ -173,6 +263,12 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Fixed
 
+- A change of settings with little memory left held the textures of both levels at once, up to 829 MiB of the 861 that a card of 1 GB gives. The old ones go first now, and the second shadow atlas is no longer made at the cost of all else (decision #233).
+- `AntiAliasing::Temporal` kept a trace of the past at edges for ever, up to 11 of 255, where alpha had changed or a frame was broken (decision #241).
+- An exposure that was once no number or infinite stayed so for ever, and with it the picture (decision #232).
+- A shadow map is drawn again when what stands in it takes another level of detail, as when the pictures of an impostor are there; it kept the shadow of the old one. The pipeline for shadows of impostors is registered at the start, so that `Renderer::prewarm` reaches it.
+- After a cut (`Camera::cuts`) `Temporal` and `Upscale` used the automatic exposure of the place before for one frame. The new exposure was measured in that picture and kept a trace of it for seconds.
+- `Upscale` drew dark dots along edges between two colors when the exposure followed the light and there was more or less of it than in the middle of the range. It works with the measured exposure now. Pictures with a fixed exposure stay as they are.
 - After a lost device sprites were not drawn any more if a tile map, a 9-slice, a text or a shape had been there before and was gone.
 - Surfaces whose format does not encode sRGB showed 3D views too dark: the output pass encodes for them now, as the UI did.
 - Colors for the display overflowed from EV100 15.7 on, and highlights in sunlight were cut at 65,504 nits.

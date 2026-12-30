@@ -118,6 +118,8 @@ pub enum SkipReason {
     Minimized,
     /// An optional feature failed while recording; it is quarantined from the next frame.
     FeatureFailed,
+    /// The device had too little memory for the frame; see [`FrameReport::makes_room`].
+    MakesRoom,
     /// The window no longer exists. The surface is left alone until
     /// [`Renderer::replace_surface`](crate::Renderer::replace_surface) gives it one of a living
     /// window, or [`Renderer::remove_surface`](crate::Renderer::remove_surface).
@@ -138,8 +140,11 @@ pub struct SurfaceOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[non_exhaustive]
 pub struct FrameCounters {
-    /// Completed background render pipeline jobs.
+    /// Pipelines that were completed.
     pub pipeline_compiles: u32,
+    /// Those of them that the thread of the frame made itself, or waited for: what nobody
+    /// [prewarmed](crate::Renderer::prewarm). Such a frame takes longer.
+    pub pipeline_stalls: u32,
     /// Pipeline lookups that used the supplied fallback.
     pub pipeline_fallbacks: u32,
     /// Pipeline lookups that skipped unavailable work.
@@ -188,6 +193,11 @@ pub struct FrameCounters {
     pub lights: crate::LightCounts,
     /// The shadows of the frame.
     pub shadows: crate::ShadowCounts,
+    /// The pictures of meshes that are far away.
+    pub impostors: crate::ImpostorCounts,
+    /// The vertices that morph targets moved: of the instances that something draws and that have other weights than
+    /// before (DECISIONS.md #204).
+    pub morphed_vertices: u64,
 }
 
 /// A degradation of a frame, reported instead of failing it (DECISIONS.md #15).
@@ -272,6 +282,16 @@ pub enum RenderWarning {
         /// What the views have.
         enabled: crate::AntiAliasing,
     },
+    /// A setting that is on does nothing for a camera: it is drawn as without it. Said once for each camera and reason,
+    /// and again after it was otherwise (DECISIONS.md #242).
+    SettingIgnored {
+        /// The type and its field, as in `ShadowSettings::soft_sun`.
+        setting: &'static str,
+        /// The camera, as [`ObjectId::raw`](crate::ObjectId::raw) of its id says it.
+        camera: crate::RawId,
+        /// What is missing.
+        needs: SettingNeeds,
+    },
     /// A feature's own degradation.
     Feature {
         /// The feature.
@@ -279,6 +299,18 @@ pub enum RenderWarning {
         /// What happened.
         message: String,
     },
+}
+
+/// What a setting needs that a camera or the device has not, in [`RenderWarning::SettingIgnored`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SettingNeeds {
+    /// [`AntiAliasing::Temporal`](crate::AntiAliasing::Temporal), which the camera did not ask for or the device has not.
+    Temporal,
+    /// A higher tier of shading than the camera has.
+    HigherTier,
+    /// More bindings for a shader than the device has.
+    Bindings,
 }
 
 /// The most warnings one report keeps; the rest are counted in
@@ -328,9 +360,53 @@ pub struct FrameReport {
     /// Picks answered this frame ([`Renderer::pick`](crate::Renderer::pick)): results of
     /// earlier frames' requests whose readback completed, in request order per frame.
     pub picks: Vec<crate::PickResult>,
+    /// What became of the last [`Renderer::apply_settings`](crate::Renderer::apply_settings).
+    pub settings: SettingsState,
+    /// The device had too little memory for the first time since other settings came or a surface changed its size.
+    /// Perhaps what was there before had it: the next frame waits for the GPU, gives back all that can be made again and
+    /// tries once more. Only what is refused then [counts](Self::is_out_of_memory).
+    pub makes_room: bool,
+    /// A feature is quarantined because the device had too little memory for it, in this frame or an earlier one.
+    pub(crate) lacks_feature: bool,
+}
+
+/// Whether a frame has the settings that the program wants (DECISIONS.md #34, #207).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[non_exhaustive]
+pub enum SettingsState {
+    /// It has them.
+    #[default]
+    Current,
+    /// It still has those from before: what the new ones need is on its way.
+    Waiting,
+    /// It is the first frame with those that the frames before waited for.
+    Changed,
 }
 
 impl FrameReport {
+    /// Whether something is not drawn because the device or the program has no memory for it: then a lower
+    /// [`QualityLevel`](crate::QualityLevel) helps. What only takes longer without its cache does not count, nor does a
+    /// frame that [makes room](Self::makes_room).
+    #[must_use]
+    pub fn is_out_of_memory(&self) -> bool {
+        let skipped = |warning: &RenderWarning| match warning {
+            RenderWarning::ContentSkipped { kind, error, .. } => {
+                !kind.ends_with("cache") && error.is_out_of_memory()
+            }
+            _ => false,
+        };
+        !self.makes_room && (self.lacks_feature || self.warnings.iter().any(skipped))
+    }
+
+    /// Whether the device had too little memory for anything, a cache too.
+    pub(crate) fn was_refused(&self) -> bool {
+        let skipped = |warning: &RenderWarning| match warning {
+            RenderWarning::ContentSkipped { error, .. } => error.is_out_of_memory(),
+            _ => false,
+        };
+        self.lacks_feature || self.warnings.iter().any(skipped)
+    }
+
     pub(crate) fn new(frame: u64) -> Self {
         Self {
             frame,
@@ -344,6 +420,9 @@ impl FrameReport {
             asset_hash: 0,
             capture_hash: 0,
             picks: Vec::new(),
+            settings: SettingsState::Current,
+            makes_room: false,
+            lacks_feature: false,
         }
     }
 
@@ -359,6 +438,9 @@ impl FrameReport {
         self.quarantined.clear();
         self.reload.clear();
         self.picks.clear();
+        self.settings = SettingsState::Current;
+        self.makes_room = false;
+        self.lacks_feature = false;
     }
 
     pub(crate) fn warn(&mut self, warning: RenderWarning) {
@@ -426,12 +508,30 @@ impl FrameInput {
 /// settings.set(Shadows(4));
 /// assert_eq!(settings.get::<Shadows>().unwrap().0,4);
 /// ```
+///
+/// [`Renderer::quality_settings`](crate::Renderer::quality_settings) makes some for a
+/// [`QualityLevel`](crate::QualityLevel).
 #[derive(Default, Debug)]
 pub struct RenderSettings(crate::FrameTable);
 impl RenderSettings {
     /// Replaces the settings of one feature. Use a distinct type per feature.
     pub fn set<T: Send + Sync + 'static>(&mut self, value: T) {
         self.0.insert(value);
+    }
+    /// Changes some of the settings of one feature, from its defaults where there are none.
+    ///
+    /// ```
+    /// use pragma_renderer_core::RenderSettings;
+    /// #[derive(Default)]
+    /// struct Shadows { size: u32, soft: bool }
+    /// let mut settings = RenderSettings::default();
+    /// settings.change(|shadows: &mut Shadows| shadows.size = 2048);
+    /// assert_eq!(settings.get::<Shadows>().unwrap().size, 2048);
+    /// ```
+    pub fn change<T: Send + Sync + Default + 'static>(&mut self, change: impl FnOnce(&mut T)) {
+        let mut value = self.0.take::<T>();
+        change(&mut value);
+        self.0.put(value);
     }
     /// Returns the configured value, or None to use the feature default.
     #[must_use]

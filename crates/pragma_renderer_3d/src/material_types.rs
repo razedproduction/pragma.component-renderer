@@ -12,7 +12,7 @@ use pragma_renderer_core::{
 #[cfg(feature = "hot-reload")]
 use pragma_renderer_core::{ShaderJob, SlangCompiler};
 
-use crate::extras::ExtraOf;
+use crate::extras::{ExtraOf, TYPES};
 use crate::material::Materials;
 use crate::material_type::{
     MaterialProgram, MaterialType, MaterialTypeError, MaterialTypeId, MaterialTypeState,
@@ -233,8 +233,8 @@ pub(crate) struct Version {
     /// The pipelines for alpha and shadows that were asked for; `Err` for one that cannot be made.
     extras: Vec<(ExtraOf, Result<RuntimePipeline, ()>)>,
     /// The variants that they need besides those of the others, a bit for each, and those that cannot be had.
-    more: u32,
-    without: u32,
+    more: u64,
+    without: u64,
     /// Whether one of them was asked for in this frame and is not there.
     lacks: bool,
     #[cfg(feature = "hot-reload")]
@@ -258,7 +258,7 @@ impl Version {
         let code = match &program.source {
             Source::Spirv(code) => (**code).clone(),
             #[cfg(feature = "hot-reload")]
-            Source::Slang(_) => Default::default(),
+            Source::Slang(_) => std::array::from_fn(|_| None),
         };
         Self {
             program,
@@ -409,7 +409,7 @@ impl Version {
         }
         self.more &= !self.without;
         for at in 0..VARIANTS.len() {
-            let bit = 1u32.wrapping_shl(at as u32);
+            let bit = 1u64.wrapping_shl(at as u32);
             if self.more & bit == 0 {
                 continue;
             }
@@ -525,7 +525,7 @@ impl Version {
             Some(at) => match self.code(at) {
                 Some(code) => Some(code.clone()),
                 None => {
-                    let bit = 1u32.wrapping_shl(at as u32);
+                    let bit = 1u64.wrapping_shl(at as u32);
                     self.more |= bit;
                     self.lacks |= self.without & bit == 0;
                     return Ok(None);
@@ -804,6 +804,17 @@ impl MaterialTypes {
     /// The number of a type in batches: 0 is the built-in one. `None` if there is no such type.
     pub(crate) fn order(&self, id: MaterialTypeId) -> Option<u32> {
         u32::try_from(self.place(id)?.checked_add(1)?).ok()
+    }
+
+    /// By the number of a type, less one: whether both of its sides are drawn.
+    pub(crate) fn sides(&self) -> impl Iterator<Item = bool> + '_ {
+        self.slots
+            .iter()
+            .map(|slot| match (&slot.active, &slot.packaged) {
+                (Some(version), _) => version.program.two_sided,
+                (None, Some(packaged)) => packaged.kind.two_sided,
+                (None, None) => false,
+            })
     }
 
     /// Carries out a command. `Ok(false)` for a stale id; `removed` counts the materials that lost
@@ -1136,7 +1147,7 @@ impl MaterialTypes {
 
     /// Where the type at `source` of the extra pipelines has its shader.
     pub(crate) fn source(&self, source: usize) -> TypeSource {
-        let slot = source.checked_sub(2).and_then(|at| self.slots.get(at));
+        let slot = source.checked_sub(TYPES).and_then(|at| self.slots.get(at));
         match slot.map(|slot| (&slot.active, &slot.packaged, slot.id)) {
             Some((Some(version), _, Some(_))) => TypeSource::Program {
                 maps: version.program.maps,
@@ -1156,7 +1167,9 @@ impl MaterialTypes {
         source: usize,
         of: ExtraOf,
     ) -> Result<Option<RenderPipeline>, RenderError> {
-        let slot = source.checked_sub(2).and_then(|at| self.slots.get_mut(at));
+        let slot = source
+            .checked_sub(TYPES)
+            .and_then(|at| self.slots.get_mut(at));
         let (Some(slot), Some(executor)) = (slot, &self.executor) else {
             return Ok(None);
         };
@@ -1170,6 +1183,23 @@ impl MaterialTypes {
         });
         slot.active = Some(version);
         found
+    }
+
+    /// Whether a pipeline that [`extra`](Self::extra) did not have may still come.
+    pub(crate) fn extra_waits(&self, source: usize, of: ExtraOf) -> bool {
+        let slot = source.checked_sub(TYPES).and_then(|at| self.slots.get(at));
+        let slot = slot.filter(|slot| slot.error.is_none() && self.executor.is_some());
+        let version = slot.and_then(|slot| slot.active.as_ref());
+        version.is_some_and(|version| {
+            let mut known = version.extras.iter();
+            match known.find(|(known, _)| *known == of) {
+                Some((_, id)) => id.is_ok(),
+                None => of
+                    .extra
+                    .variant(of.mode)
+                    .is_some_and(|at| version.without & 1u64.wrapping_shl(at as u32) == 0),
+            }
+        })
     }
 
     /// Which program draws the type with the number `order`, for the hash of a frame. `None` for a

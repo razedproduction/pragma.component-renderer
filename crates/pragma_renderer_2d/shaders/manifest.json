@@ -20,7 +20,7 @@
     {
       "name": "pragma::flat",
       "path": "pragma/flat.slang",
-      "sha256": "7752af37250026aa3332a6c99358a2e5e702761350b6d34ccf07157f6bbfec11"
+      "sha256": "cb6b782ef049128288cb8ea694f3ef5a5cfbcd3e9cc2542aa9ea28e933898c6a"
     },
     {
       "name": "pragma::fullscreen",
@@ -29,17 +29,31 @@
     {
       "name": "pragma::glyphs",
       "path": "pragma/glyphs.slang",
-      "sha256": "882a251d5ee302a7a56b958045259eb4fe8d4bd991ea5fbaf6a43ddc49284508"
+      "sha256": "5f2b822614d37041fa284642b0942b9f2024ac3d93e38302bc5753e5fed36745"
     },
     {
       "name": "pragma::light2d",
       "path": "pragma/light2d.slang",
-      "sha256": "b50083556753caedf5e149db0c475ad8b408eb36a23ef17c2bac990983d6b527"
+      "sha256": "75df0027751552a2d35b58d7c560c9728d27829838064534466480f86e9350e2"
+    },
+    {
+      "name": "pragma::mask2d",
+      "path": "pragma/mask2d.slang",
+      "sha256": "1214de8158aa564079023a93be32daab7728d6f6585938a3812af5682fdad0a4"
+    },
+    {
+      "name": "pragma::numbers",
+      "sha256": "8f8c00cbfae1524691504f39b0cb4a9796a23d6e108a57441b1c991c00ee5627"
+    },
+    {
+      "name": "pragma::occluder2d",
+      "path": "pragma/occluder2d.slang",
+      "sha256": "22e28c207e5738eb95f8a3ce9baa4efef1602d72be2e719f45bfc25d5fbf5d5f"
     },
     {
       "name": "pragma::pixels",
       "path": "pragma/pixels.slang",
-      "sha256": "ad6a5b06506fad42a760179341b50a68feff8928cc13d49588bd5734d6384926"
+      "sha256": "e6fe78831b864e20425b34e7494e9edc01e22c158258059d846ae14f8c75c315"
     },
     {
       "name": "pragma::shapes",
@@ -49,17 +63,17 @@
     {
       "name": "pragma::slices",
       "path": "pragma/slices.slang",
-      "sha256": "88b778cfb9bc42d44232e0dc37e4858d9a72cf5429bee723143d1330add0b02f"
+      "sha256": "2ac047f7a1309a5b455589d5d6c56adef2ee93c0d8c7ba0de592de6224ccec66"
     },
     {
       "name": "pragma::sprite",
       "path": "pragma/sprite.slang",
-      "sha256": "79dcc465ef7ba7b160b4716a94dd86e3d7e95044542c040331e6357dae14c0f5"
+      "sha256": "64ea6a3f1b50c881f349e99921b1fca168fbe9e35598fbf0f06f59b131fa8b7a"
     },
     {
       "name": "pragma::tiles",
       "path": "pragma/tiles.slang",
-      "sha256": "0ec1f454c317481598ea7817bf42135ddb6c8f861bbabaa6e88386ea801e3c88"
+      "sha256": "234923cd64a141a97bf4a51adb7c041a29bea6e9aee219c367840140594eea3f"
     },
     {
       "name": "pragma::ui",
@@ -68,7 +82,7 @@
     },
     {
       "name": "pragma::view",
-      "sha256": "2c527481200aef24b9b2f33de1b64754d0769c9e4eeb8c1151c16e2f25431195"
+      "sha256": "d4770011679de4db2fbfb9737e07ddb8fcaf83fce9b6bfa0e611b089402ad530"
     }
   ],
   "variants": [
@@ -80,6 +94,7 @@
         "pragma::flat",
         "pragma::glyphs",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::view"
       ],
       "entry_points": [
@@ -89,13 +104,48 @@
         "fragment fs_id"
       ],
       "file": "compiled/pragma.glyphs.spv",
-      "sha256": "90f1aa80f64a0959758aa6eed18baefc255275f1a0de9646e45fbd8ab5a55a25"
+      "sha256": "9167db2b52b60d1543f2336e24dd0b259f556693353378680d253099cea55403"
+    },
+    {
+      "root": "pragma::mask2d",
+      "defs": {},
+      "modules": [
+        "pragma::fullscreen",
+        "pragma::mask2d",
+        "pragma::numbers"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs_stops",
+        "vertex vs_hits",
+        "vertex vs_soft",
+        "fragment fs_hits",
+        "fragment fs_soft",
+        "vertex vs_mask",
+        "fragment fs_mask"
+      ],
+      "file": "compiled/pragma.mask2d.spv",
+      "sha256": "ba226495e1621394659a5217505ad293a74bef1a1b4f1ca5cea3eadaae76138b"
+    },
+    {
+      "root": "pragma::occluder2d",
+      "defs": {},
+      "modules": [
+        "pragma::occluder2d"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.occluder2d.spv",
+      "sha256": "6b7ee1080d18754ee2318eeb4a81902ce879b4d0020e180aea0b5eee05637fd0"
     },
     {
       "root": "pragma::pixels",
       "defs": {},
       "modules": [
         "pragma::fullscreen",
+        "pragma::numbers",
         "pragma::pixels"
       ],
       "entry_points": [
@@ -104,7 +154,7 @@
         "fragment fs_id"
       ],
       "file": "compiled/pragma.pixels.spv",
-      "sha256": "76d80c86e4a62b364541fe6d6bbdcb31767a06c1ed700aa61cf428092e1dc777"
+      "sha256": "67101c0cf5240640564f85c7f923166be6cb1ff08d93afb960fe5ab101dcc219"
     },
     {
       "root": "pragma::shapes",
@@ -113,6 +163,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::shapes",
         "pragma::view"
       ],
@@ -123,7 +174,7 @@
         "fragment fs_id"
       ],
       "file": "compiled/pragma.shapes.spv",
-      "sha256": "f410d6fcffdf9ea22ecf3f177db4ec453612fa688339fbbb429efcdc1a2e60da"
+      "sha256": "fd7f0c60ef988d1f0c70cf58e5746f68290b5481be39bf80ad67adca9c0581af"
     },
     {
       "root": "pragma::slices",
@@ -132,6 +183,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::slices",
         "pragma::view"
       ],
@@ -142,7 +194,7 @@
         "fragment fs_id"
       ],
       "file": "compiled/pragma.slices.spv",
-      "sha256": "b2967569723dfb352064ff2690c86a9c8354008282b88bda82bf1ce3fab49f32"
+      "sha256": "8d031bff90e3194fb30f650ed46916c1658551404fe6f1d9245590df87ff6325"
     },
     {
       "root": "pragma::sprite",
@@ -151,6 +203,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::sprite",
         "pragma::view"
       ],
@@ -161,7 +214,7 @@
         "fragment fs_id"
       ],
       "file": "compiled/pragma.sprite.spv",
-      "sha256": "c225a023e56c79fe386af91bb4297f0ddecef97ac3a5c0537561c8a2e8762c9c"
+      "sha256": "c386d214be1c5eccaae1f50b196a9cab512fc9f944afb45df7f4985c914dea66"
     },
     {
       "root": "pragma::tiles",
@@ -170,6 +223,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::tiles",
         "pragma::view"
       ],
@@ -180,7 +234,7 @@
         "fragment fs_id"
       ],
       "file": "compiled/pragma.tiles.spv",
-      "sha256": "e805cae8dc9ace81bbd98b58a53d5df84c57eedde4ee7199cefe8443f94a7ce8"
+      "sha256": "db906eea980ca017b8611882b045d5630760f1441a663abab2b3d47ea241afdf"
     },
     {
       "root": "pragma::ui",
@@ -213,6 +267,7 @@
         "pragma::flat",
         "pragma::glyphs",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::view"
       ],
       "entry_points": [
@@ -221,7 +276,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.glyphs-LIT_1.spv",
-      "sha256": "2c64029faa63f6278e83b2f5d750d97c034049641f4b5e10fa2bebeea8b49b48"
+      "sha256": "7370ece0a2efbabcf6bedee17cc56e3a76f311200fdc62bef224efbe2afa07e6"
     },
     {
       "root": "pragma::glyphs",
@@ -233,6 +288,7 @@
         "pragma::flat",
         "pragma::glyphs",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::view"
       ],
       "entry_points": [
@@ -241,7 +297,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.glyphs-LIT_2.spv",
-      "sha256": "c457004048412e25775ffc6842c431a66611ae60dc511f4866c7636268ad89be"
+      "sha256": "a10a4e9ff18f223147b51f0eef7358d8a933f2891dcca13e1f1bd4be1fc7ac61"
     },
     {
       "root": "pragma::shapes",
@@ -252,6 +308,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::shapes",
         "pragma::view"
       ],
@@ -261,7 +318,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.shapes-LIT_1.spv",
-      "sha256": "ef786ac6ba115d0cbc2e5d5e62fbddd7d91fb692a38e4bfb33fd94936328e6ed"
+      "sha256": "cdb9e58a1f9ea3f00580b74419a73030b617d604790fe82dbe1e8f5fec33ee45"
     },
     {
       "root": "pragma::shapes",
@@ -272,6 +329,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::shapes",
         "pragma::view"
       ],
@@ -281,7 +339,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.shapes-LIT_2.spv",
-      "sha256": "b2775eef01c045090d78ddf781e79040a0b5270f8af721a2176b7a54edb4a364"
+      "sha256": "eabfe1957a827e1cd64ac0afc282924ca8e7202c476255c4c25afbecf95364e0"
     },
     {
       "root": "pragma::slices",
@@ -292,6 +350,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::slices",
         "pragma::view"
       ],
@@ -301,7 +360,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.slices-LIT_1.spv",
-      "sha256": "644eacf1ab435826057ddaa5504e2fe9fd43083daa00de248cffe1c9330e3633"
+      "sha256": "1633c0d824d0cfb923e1b3415e579b00378ee49d733bb5d9d9089f271846db18"
     },
     {
       "root": "pragma::slices",
@@ -312,6 +371,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::slices",
         "pragma::view"
       ],
@@ -321,7 +381,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.slices-LIT_2.spv",
-      "sha256": "ca9ca013f05df5dcd435c0a923a6900bf80b7593774d3b13b4ed768972e38f14"
+      "sha256": "277e42a3c4fa38c942c1f5a4926aaee634caa4982a2e8faa09e5089d8ba01382"
     },
     {
       "root": "pragma::sprite",
@@ -332,6 +392,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::sprite",
         "pragma::view"
       ],
@@ -341,7 +402,7 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.sprite-LIT_1.spv",
-      "sha256": "5888f18aa3606969ccb6999b0d5a9ce1c486f9f3bad8377eb4c9246dbf5790e3"
+      "sha256": "ab2828879716551e5500e1933082f7c26ae056332c347e18e6d09a54960bfc86"
     },
     {
       "root": "pragma::sprite",
@@ -352,6 +413,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::sprite",
         "pragma::view"
       ],
@@ -361,17 +423,19 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.sprite-LIT_2.spv",
-      "sha256": "8b9cce31d286ee7ebb4b46cd9d12f9629446edb2c4014428eb00e863274b28c7"
+      "sha256": "ec7dca144f09b395f9c798ad5df5739b65af15b656bfba035f4eb326bfc66512"
     },
     {
       "root": "pragma::tiles",
       "defs": {
+        "FLAT": 1,
         "LIT": 1
       },
       "modules": [
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::tiles",
         "pragma::view"
       ],
@@ -380,8 +444,8 @@
         "fragment fs",
         "fragment fs_encode"
       ],
-      "file": "compiled/pragma.tiles-LIT_1.spv",
-      "sha256": "dc4bae5a393f63646f872f90ca88053f1a8766e8edcbd556bdb6498b0a269210"
+      "file": "compiled/pragma.tiles-FLAT_1-LIT_1.spv",
+      "sha256": "0857c89756e32e5a0b049e8c99d1de40ce923b65808ba751de32671b6aef57da"
     },
     {
       "root": "pragma::tiles",
@@ -392,6 +456,7 @@
         "pragma::color",
         "pragma::flat",
         "pragma::light2d",
+        "pragma::numbers",
         "pragma::tiles",
         "pragma::view"
       ],
@@ -401,7 +466,117 @@
         "fragment fs_encode"
       ],
       "file": "compiled/pragma.tiles-LIT_2.spv",
-      "sha256": "7b61a2da581d8b1b970cb95d8164a0e1f6f0ea820fa6b540c54cc7def5b3e503"
+      "sha256": "0d4623cfc03c3300444d10a7e140ee0e8e570622c2a40054d470b88e863662e9"
+    },
+    {
+      "root": "pragma::glyphs",
+      "defs": {
+        "LIT": 1,
+        "SHADOWS": 1
+      },
+      "modules": [
+        "pragma::color",
+        "pragma::flat",
+        "pragma::glyphs",
+        "pragma::light2d",
+        "pragma::numbers",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_encode"
+      ],
+      "file": "compiled/pragma.glyphs-LIT_1-SHADOWS_1.spv",
+      "sha256": "566f4a6c168ddc1c579f70c46d2372b8d3e1a2648fed66a6195b97a566218815"
+    },
+    {
+      "root": "pragma::shapes",
+      "defs": {
+        "LIT": 1,
+        "SHADOWS": 1
+      },
+      "modules": [
+        "pragma::color",
+        "pragma::flat",
+        "pragma::light2d",
+        "pragma::numbers",
+        "pragma::shapes",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_encode"
+      ],
+      "file": "compiled/pragma.shapes-LIT_1-SHADOWS_1.spv",
+      "sha256": "f681fb171b370f0727eda0d6b27cccca707b273522f2a6d031c6cb129c459b74"
+    },
+    {
+      "root": "pragma::slices",
+      "defs": {
+        "LIT": 1,
+        "SHADOWS": 1
+      },
+      "modules": [
+        "pragma::color",
+        "pragma::flat",
+        "pragma::light2d",
+        "pragma::numbers",
+        "pragma::slices",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_encode"
+      ],
+      "file": "compiled/pragma.slices-LIT_1-SHADOWS_1.spv",
+      "sha256": "1f60f8bb03b68c6f1f4158d117ee6df89a5f36873d5efa251aa6955e10dd24fa"
+    },
+    {
+      "root": "pragma::sprite",
+      "defs": {
+        "LIT": 1,
+        "SHADOWS": 1
+      },
+      "modules": [
+        "pragma::color",
+        "pragma::flat",
+        "pragma::light2d",
+        "pragma::numbers",
+        "pragma::sprite",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_encode"
+      ],
+      "file": "compiled/pragma.sprite-LIT_1-SHADOWS_1.spv",
+      "sha256": "ce382d8068cc99c55fc0e117847c63947af0bff39143aaf9d6b3c330aab8b165"
+    },
+    {
+      "root": "pragma::tiles",
+      "defs": {
+        "LIT": 1,
+        "SHADOWS": 1
+      },
+      "modules": [
+        "pragma::color",
+        "pragma::flat",
+        "pragma::light2d",
+        "pragma::numbers",
+        "pragma::tiles",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "fragment fs_encode"
+      ],
+      "file": "compiled/pragma.tiles-LIT_1-SHADOWS_1.spv",
+      "sha256": "55265713af03d1f2de4aa8d83292d44f7c0ccb990e72f7ccc47302f09db438be"
     }
   ]
 }

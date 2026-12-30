@@ -28,7 +28,8 @@ public Material load_material(ObjectRef o, float2 uv)
 {
     MaterialData d = materials[object_material(o)];
     Material m;
-    m.base_color = d.base_color * base_color_texture.Sample(base_color_sampler, uv);
+    m.base_color = d.base_color * sample_map(base_color_texture, uv);
+    m.base_color.rgb *= object_tint(o);
     m.emissive = d.emissive.rgb * view.pre_exposure;
     m.metallic = clamp(d.params.x, 0.0, 1.0);
     m.roughness = clamp(d.params.y, 0.045, 1.0);
@@ -41,7 +42,7 @@ public Material load_material(ObjectRef o, float2 uv)
 public float material_alpha(ObjectRef o, float2 uv)
 {
     float alpha = materials[object_material(o)].base_color.a;
-    return saturate(alpha * base_color_texture.Sample(base_color_sampler, uv).a);
+    return saturate(alpha * sample_map(base_color_texture, uv).a);
 }
 
 /// The level of the color texture that fits the pixel at `uv`, or -1 for a texture with one level. A sampler
@@ -64,6 +65,13 @@ public float alpha_cutoff(ObjectRef o)
 {
     // `material_bytes` in `material.rs` puts a quarter of it on top of whether it is unlit.
     return frac(materials[object_material(o)].params.z) * 4.0;
+}
+
+/// Whether it lets light through and has a shadow of points (DECISIONS.md #188): then it has no cutoff.
+public bool pattern_shadow(ObjectRef o)
+{
+    float bits = materials[object_material(o)].params.z;
+    return bits < 0.0 || bits > 2.0;
 }
 
 /// Which maps a material has, and their numbers: for `pragma.maps`.
@@ -99,7 +107,40 @@ public MaterialMaps material_maps(ObjectRef o)
 /// Samples a texture of the material with the material's sampler. Fragment stage only.
 public float4 sample_map(Texture2D<float4> map, float2 uv)
 {
-    return map.Sample(base_color_sampler, uv);
+    // The same for the whole picture. Without the branch a bias of 0 costs as much as any other.
+    if (view.texture_bias == 0.0)
+    {
+        return map.Sample(base_color_sampler, uv);
+    }
+    return map.SampleBias(base_color_sampler, uv, view.texture_bias);
+}
+
+/// The layers of a material (`MaterialDesc::clearcoat` and those after it).
+public struct MaterialLayers
+{
+    public float coat;
+    public float coat_roughness;
+    public float anisotropy;
+    /// The cosine and the sine of the angle from the tangent to where highlights are long.
+    public float2 along;
+    public float3 sheen;
+    public float sheen_roughness;
+};
+
+/// The layers of the material of `o`. Only in shaders with LAYERS: other materials have none, and it reads some
+/// other object there.
+public MaterialLayers material_layers(ObjectRef o)
+{
+    // `layer_bytes` in `material.rs` is the Rust side.
+    SlotRows p = slot_rows(asuint(materials[object_material(o)].params.w));
+    MaterialLayers m;
+    m.coat = p.rows[0].x;
+    m.coat_roughness = p.rows[0].y;
+    m.anisotropy = p.rows[0].z;
+    m.sheen = p.rows[1].rgb;
+    m.sheen_roughness = p.rows[1].w;
+    m.along = p.rows[2].xy;
+    return m;
 }
 
 /// The parameters of a material with a type of its own (`MaterialShading::parameters`).

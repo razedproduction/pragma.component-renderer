@@ -3,18 +3,20 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use pragma_rhi::pragma_core::jobs::ThreadPool;
+use pragma_rhi::pragma_core::tasks::Executor;
 use pragma_rhi::{
     Adapter, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendComponent,
     BlendFactor, BlendOperation, BlendState, Buffer, BufferBinding, BufferDescriptor, BufferUsages,
     Color, ColorTargetState, CommandBuffer, CommandEncoder, ComputePassDescriptor, Device,
-    Extent3d, FragmentState, FrameInfo, Limits, LoadOp, MultisampleState, Operations, Origin3d,
-    PipelineLayout, PipelineLayoutDescriptor, PresentMode, PrimitiveState,
+    Extent3d, FilterMode, FragmentState, FrameInfo, Limits, LoadOp, MultisampleState, Operations,
+    Origin3d, PipelineLayout, PipelineLayoutDescriptor, PresentMode, PrimitiveState,
     RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
-    RenderPipeline, RenderPipelineDescriptor, RhiError, ShaderModule, ShaderStages, StoreOp,
-    Surface, SurfaceConfiguration, SurfaceError, TexelCopyTextureInfo, Texture, TextureDescriptor,
-    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
-    TextureViewDimension, VertexState,
+    RenderPipeline, RenderPipelineDescriptor, RhiError, Sampler, SamplerBindingType,
+    SamplerDescriptor, ShaderModule, ShaderStages, StoreOp, Surface, SurfaceConfiguration,
+    SurfaceError, TexelCopyTextureInfo, Texture, TextureDescriptor, TextureFormat,
+    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
+    VertexState,
 };
 
 use crate::assets::RENDER_TEXTURE_USAGE;
@@ -26,8 +28,8 @@ use crate::finish::{Targets, create_targets, is_upscaled};
 use crate::frame::{Scope, Sink};
 use crate::gpu::RingSlot;
 use crate::graph::{
-    ColorLoad, DepthLoad, GraphBinding, ImportedTexture, Origin, Part, PassContext, PassKind,
-    Recorder, RenderGraph, Res, RingBindings, TextureDesc, Uniform, pass_label,
+    ColorLoad, DepthLoad, GraphBinding, GraphTexture, ImportedTexture, Origin, Part, PassContext,
+    PassKind, Recorder, RenderGraph, Res, RingBindings, TextureDesc, Uniform, pass_label,
 };
 use crate::pick::{InFlightPicks, InFlightTexel, Joined, ObjectTable, PickRead, QueuedPick};
 use crate::spatial::{CELL_BYTES, Spatial, SpatialCommand, ViewCells};
@@ -36,9 +38,9 @@ use crate::{
     Assets, BindLayouts, BuildStage, Criticality, ExtractContext, FrameInput, FrameOutcome,
     FrameReport, FrameTable, IdSpace, IdTable, InitContext, Output, OverlayTarget, PickRequest,
     PickResult, PrepareContext, RENDER_TEXTURE_FORMAT, RenderError, RenderFeature,
-    RenderGraphBuilder, RenderTarget, RenderWarning, Ring, RingUse, SceneColor, SceneCommands,
-    SceneObjectIds, ShaderLibrary, SkipReason, SurfaceId, SurfaceOutcome, TextureId, Tonemapping,
-    ViewDesc, ViewIndex,
+    RenderGraphBuilder, RenderTarget, RenderWarning, Ring, RingUse, SceneBloom, SceneColor,
+    SceneCommands, SceneObjectIds, ShaderLibrary, SkipReason, SurfaceId, SurfaceOutcome,
+    SurroundingLight, TextureId, Tonemapping, ViewDesc, ViewExposure, ViewIndex,
 };
 
 /// The format of the HDR scene color ([`SceneColor`]).
@@ -48,12 +50,21 @@ pub const SCENE_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 /// The format of the normals of the scene ([`SceneNormals`](crate::SceneNormals)): 12 bits for each of two
 /// octahedral coordinates, as `pragma.normals` packs them (DECISIONS.md #174).
 pub const SCENE_NORMALS_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+
+/// The format of the [`SceneMotion`](crate::SceneMotion) slot.
+pub const SCENE_MOTION_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// The format of an offscreen surface ([`Renderer::add_offscreen_surface`]): 8-bit sRGB RGBA, as a
 /// window's swapchain usually is.
 pub const OFFSCREEN_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 
 /// Frames a transient resource or a cached bind group survives unused before it is destroyed.
 const EVICT_AFTER_FRAMES: u64 = 8;
+/// The same for a texture of no more than [`SMALL_TEXTURE`] texels: a reflection probe that is caught again and
+/// again draws its small pictures in some frames of each round only, and shall not allocate them each time. No more
+/// than [`SMALL_KEPT`] wait so at a time.
+const EVICT_SMALL_AFTER_FRAMES: u64 = 240;
+const SMALL_TEXTURE: u64 = 256 * 256;
+const SMALL_KEPT: usize = 8;
 
 /// Optional device requirements in addition to the baseline descriptor.
 /// Clustered items share a storage binding. Decals and impostors each use
@@ -248,32 +259,56 @@ pub const DISPLAY_BLEND: BlendState = BlendState {
 /// The renderer's output pass: HDR scene color to the surface, with the view's exposure and tone curve.
 #[derive(Debug)]
 struct OutputPipelines {
+    plain: OutputShader,
+    /// With what a feature found for the view: from the first view on that has it.
+    developed: Option<(OutputShader, Sampler)>,
+    pipelines: Vec<((TextureFormat, Tonemapping, bool), RenderPipeline)>,
+}
+
+/// One variant of the shader of the output pass.
+#[derive(Debug, Clone, Copy)]
+struct OutputShader {
     module: ShaderModule,
     layout: BindGroupLayout,
     pipeline_layout: PipelineLayout,
-    pipelines: Vec<((TextureFormat, Tonemapping), RenderPipeline)>,
 }
 
-impl OutputPipelines {
+impl OutputShader {
     fn new(
         device: &mut Device,
         shaders: &ShaderLibrary,
         layouts: &BindLayouts,
         modules: &mut crate::modules::ShaderModules,
+        developed: bool,
     ) -> Result<Self, RenderError> {
+        let defs = [("DEVELOPED".to_owned(), crate::ShaderDef::Bool(true))];
+        let defs = if developed { defs.as_slice() } else { &[] };
         // Kept: a surface of another format or a view with another curve needs one more pipeline.
-        let module = modules.acquire(device, shaders, "pragma::output", &[], Some("output"))?;
+        let module = modules.acquire(device, shaders, "pragma::output", defs, Some("output"))?;
+        let entry = |binding, ty| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::FRAGMENT,
+            ty,
+        };
+        let texture = |filterable| BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable },
+            view_dimension: TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let entries = [
+            entry(0, texture(false)),
+            BindGroupLayoutEntry {
+                visibility: ShaderStages::VERTEX,
+                ..entry(1, texture(false))
+            },
+            entry(2, texture(true)),
+            entry(3, texture(true)),
+            entry(4, BindingType::Sampler(SamplerBindingType::Filtering)),
+        ];
+        let count = if developed { entries.len() } else { 1 };
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("pragma output (group 1)"),
-            entries: &[BindGroupLayoutEntry {
-                binding: 0,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Texture {
-                    sample_type: TextureSampleType::Float { filterable: false },
-                    view_dimension: TextureViewDimension::D2,
-                    multisampled: false,
-                },
-            }],
+            entries: entries.get(..count).unwrap_or_default(),
         })?;
         let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("pragma output"),
@@ -283,8 +318,44 @@ impl OutputPipelines {
             module,
             layout,
             pipeline_layout,
+        })
+    }
+}
+
+impl OutputPipelines {
+    fn new(
+        device: &mut Device,
+        shaders: &ShaderLibrary,
+        layouts: &BindLayouts,
+        modules: &mut crate::modules::ShaderModules,
+    ) -> Result<Self, RenderError> {
+        Ok(Self {
+            plain: OutputShader::new(device, shaders, layouts, modules, false)?,
+            developed: None,
             pipelines: Vec::new(),
         })
+    }
+
+    /// The shader that takes what a feature found, made when it is first asked for: it is the larger one, and
+    /// most programs never show a view with it.
+    fn developed(
+        &mut self,
+        device: &mut Device,
+        shaders: &ShaderLibrary,
+        layouts: &BindLayouts,
+        modules: &mut crate::modules::ShaderModules,
+    ) -> Result<(OutputShader, Sampler), RenderError> {
+        if let Some(made) = self.developed {
+            return Ok(made);
+        }
+        let sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("pragma output"),
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..SamplerDescriptor::default()
+        })?;
+        let shader = OutputShader::new(device, shaders, layouts, modules, true)?;
+        Ok(*self.developed.insert((shader, sampler)))
     }
 
     fn pipeline(
@@ -292,8 +363,11 @@ impl OutputPipelines {
         device: &mut Device,
         format: TextureFormat,
         curve: Tonemapping,
+        developed: Option<OutputShader>,
     ) -> Result<RenderPipeline, RenderError> {
-        let key = (format, curve);
+        let key = (format, curve, developed.is_some());
+        let shader = developed.unwrap_or(self.plain);
+        let (module, layout) = (shader.module, shader.pipeline_layout);
         if let Some((_, pipeline)) = self.pipelines.iter().find(|(made, _)| *made == key) {
             return Ok(*pipeline);
         }
@@ -310,9 +384,9 @@ impl OutputPipelines {
         };
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("pragma output"),
-            layout: self.pipeline_layout,
+            layout,
             vertex: VertexState {
-                module: self.module,
+                module,
                 entry_point: Some("vs"),
                 buffers: &[],
             },
@@ -320,7 +394,7 @@ impl OutputPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             fragment: Some(FragmentState {
-                module: self.module,
+                module,
                 entry_point: Some(entry),
                 targets: &[Some(ColorTargetState::from(format))],
             }),
@@ -384,6 +458,14 @@ pub struct Renderer {
     requested: BindingBudget,
     base_limits: Option<Limits>,
     budget_warning: bool,
+    /// A view of the last frame wants an exposure that nothing measured.
+    unmeasured: bool,
+    /// The device had too little memory for something of the last frame.
+    short: bool,
+    /// Before the next frame all goes that can be made again.
+    make_room: bool,
+    /// That was done for these settings and surfaces: a refusal is one now.
+    tried: bool,
     /// Limits below WebGPU's, until the first frame reports them.
     reduced_limits: Vec<crate::ReducedLimit>,
     /// Counts devices, from 0.
@@ -396,11 +478,16 @@ pub struct Renderer {
     ring: Ring,
     table: FrameTable,
     views: Vec<ViewDesc>,
+    /// Those of the frame before.
+    last_views: Vec<ViewDesc>,
     /// The uniform of each view, and that of its scene: the same unless that has another resolution.
     view_offsets: Vec<[u32; 3]>,
     targets: Vec<TargetInfo>,
     surfaces: IdTable<SurfaceId, SurfaceEntry>,
     settings: crate::RenderSettings,
+    /// Those that wait for their pipelines, and whether a frame found all of them.
+    coming: Option<(crate::RenderSettings, bool)>,
+    executor: Option<Executor>,
     sink: Sink,
     history: Vec<([TextureView; 2], TextureView)>,
     /// The frames that went to the device.
@@ -431,7 +518,11 @@ pub struct Renderer {
     /// Picks whose texel is being read back.
     in_flight: Vec<InFlightPicks>,
     joined: Vec<Joined>,
-    screenshot: Option<Screenshot>,
+    captured: Option<Capture>,
+    /// The picture of a surface that somebody asked for.
+    screenshot: Option<Shot>,
+    /// What puts such a picture into a window: from the first request on.
+    show: Option<Show>,
     next_pick: u64,
     device: Device,
 }
@@ -479,8 +570,17 @@ fn rhi_color(color: crate::LinearRgba) -> Color {
 impl Renderer {
     /// Starts recording the next frame and subsequent successful frames.
     /// Returns any previous capture.
+    ///
+    /// Views that are [temporal](crate::AntiAliasing::Temporal) begin anew with it: a recording knows nothing
+    /// of what was before its first frame.
     pub fn start_recording(&mut self) -> Option<crate::FrameRecorder> {
+        self.begin_anew();
         self.recording.replace(crate::FrameRecorder::default())
+    }
+
+    /// The next frame knows of no view before it.
+    pub(crate) fn begin_anew(&mut self) {
+        self.views.clear();
     }
 
     /// Stores the engine's encoded commands, settings or resource reference for
@@ -525,7 +625,7 @@ impl Renderer {
             }
         }
         self.replay = Some(expected.clone());
-        self.start_recording();
+        self.recording = Some(crate::FrameRecorder::default());
         let report = self.render(pool, &expected.input);
         self.replay = None;
         let actual = self
@@ -608,6 +708,13 @@ impl Renderer {
         self.pipelines.progress(keys)
     }
 
+    /// How many pipelines are being compiled in the background: 0 when the next frames get no other ones than this
+    /// one had, for as long as nothing in the scene or the settings asks for more.
+    #[must_use]
+    pub fn compiling_pipelines(&self) -> usize {
+        self.pipelines.compiling()
+    }
+
     /// Replaces the source of a shader module while the application runs (cargo feature
     /// `hot-reload`): `compiler` compiles every variant that depends on it on a blocking thread
     /// of `executor`, then their registered pipelines are built, and all of them are installed
@@ -672,7 +779,149 @@ impl Renderer {
         &self.shaders
     }
 
+    /// The settings of a [`QualityLevel`](crate::QualityLevel) on this device (DECISIONS.md #34, #207): what the
+    /// renderer and each of its features say of it. A start: change what you like, and give them to
+    /// [`apply_settings`](Self::apply_settings). They only have what costs something: which lights have shadows,
+    /// whether a scene has surroundings or an exposure is automatic is of the scene, and no level turns it on.
+    ///
+    /// ```
+    /// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+    /// use pragma_renderer_core::{AntiAliasing, QualityLevel, Renderer, RendererDescriptor};
+    ///
+    /// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+    /// let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new())?;
+    /// let mut settings = renderer.quality_settings(QualityLevel::High);
+    /// settings.set(AntiAliasing::Off);
+    /// renderer.apply_settings(settings)?;
+    /// # Ok::<(), pragma_renderer_core::RenderError>(())
+    /// ```
+    #[must_use]
+    pub fn quality_settings(&self, level: crate::QualityLevel) -> crate::RenderSettings {
+        let mut settings = crate::RenderSettings::default();
+        settings.set(crate::RenderResolution::from(level));
+        settings.set(crate::AntiAliasing::from(level));
+        for slot in &self.features {
+            slot.feature
+                .quality(level, self.device.limits(), &mut settings);
+        }
+        settings
+    }
+
+    /// `level`, or the best one below it whose large textures the device has room for now, beside what it holds
+    /// (DECISIONS.md #230). So a level that cannot be is not tried: to try costs a frame that waits for the GPU, and on
+    /// Windows memory over the budget may be granted and then stall the frames. Of a card, 512 MiB count as those of
+    /// other programs, and a quarter of the rest is left for what comes later ([`spare_memory`](crate::spare_memory)):
+    /// a card of 1 GiB does not get `Ultra` in a window of 1920 by 1080.
+    ///
+    /// It is a guess before the textures are made, and other programs come and go. So what
+    /// [`apply_settings`](Self::apply_settings) says about a refusal still holds.
+    ///
+    /// ```
+    /// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+    /// use pragma_renderer_core::{QualityLevel, Renderer, RendererDescriptor};
+    ///
+    /// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+    /// let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new())?;
+    /// let level = renderer.fitting_quality(QualityLevel::Ultra)?;
+    /// renderer.apply_settings(renderer.quality_settings(level))?;
+    /// # Ok::<(), pragma_renderer_core::RenderError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// The device does not say what it has, as when it is lost.
+    pub fn fitting_quality(
+        &self,
+        level: crate::QualityLevel,
+    ) -> Result<crate::QualityLevel, RenderError> {
+        let now = self.device.memory_budget()?;
+        let surfaces = || self.surfaces.iter().map(|(_, entry)| &entry.config);
+        let targets = |settings: &crate::RenderSettings| {
+            let sizes = surfaces().map(|c| (c.width, c.height));
+            sizes.fold(0i64, |sum, size| {
+                sum.saturating_add(crate::quality::targets(settings, size))
+            })
+        };
+        // Before the first frame there are none.
+        let held = if self.frames > 0 {
+            targets(&self.settings)
+        } else {
+            0
+        };
+        let spare = crate::spare_memory(&now);
+        let mut level = level;
+        while let Some(lower) = level.lower() {
+            let settings = self.quality_settings(level);
+            let new = targets(&settings).saturating_sub(held);
+            let more = self.features.iter().fold(new, |sum, slot| {
+                sum.saturating_add(slot.feature.memory_change(&settings))
+            });
+            let more = u64::try_from(more).unwrap_or(0);
+            if more == 0 || more.saturating_add(spare.later) <= spare.free {
+                break;
+            }
+            level = lower;
+        }
+        Ok(level)
+    }
+
+    /// Whether what `settings` need has too little room beside what is there now, which frames on their way still have:
+    /// then the old goes first (DECISIONS.md #233). An eighth of what the program may have is to stay free. All that is
+    /// held counts twice, as nobody says what of it is made anew.
+    fn crowds(&self, settings: &crate::RenderSettings) -> bool {
+        if self.frames == 0 {
+            return false;
+        }
+        let of = |settings: &crate::RenderSettings| {
+            let surfaces = self.surfaces.iter().map(|(_, entry)| &entry.config);
+            let targets = surfaces.fold(0i64, |sum, c| {
+                sum.saturating_add(crate::quality::targets(settings, (c.width, c.height)))
+            });
+            self.features.iter().fold(targets, |sum, slot| {
+                sum.saturating_add(slot.feature.memory_change(settings))
+            })
+        };
+        let more = of(settings).saturating_sub(of(&self.settings));
+        if more == 0 {
+            return false;
+        }
+        // A device that is lost says so in the next frame.
+        let Ok(now) = self.device.memory_budget() else {
+            return false;
+        };
+        let spare = crate::spare_memory(&now);
+        let comes = now.allocated.saturating_add_signed(more);
+        spare.free < comes.saturating_add(spare.all >> 3)
+    }
+
+    /// The threads for work in the background: with them [`apply_settings`](Self::apply_settings) stops no
+    /// frame. Without, as at first, new settings are there at once, and what they need is made when it is drawn.
+    pub fn set_executor(&mut self, executor: Option<Executor>) {
+        self.executor = executor;
+    }
+
+    /// The settings of the last frame.
+    #[must_use]
+    pub const fn settings(&self) -> &crate::RenderSettings {
+        &self.settings
+    }
+
+    /// Settings that wait for their pipelines: those of the last [`apply_settings`](Self::apply_settings).
+    #[must_use]
+    pub fn coming_settings(&self) -> Option<&crate::RenderSettings> {
+        self.coming.as_ref().map(|(settings, _)| settings)
+    }
+
     /// Installs a settings snapshot for subsequent frames.
+    ///
+    /// With an [executor](Self::set_executor), and after the first frame, the frames go on with the settings
+    /// from before while the pipelines for the new ones are compiled in the background, and then all of
+    /// the new ones come at once. [`FrameReport::settings`] says when. A second call takes the place of settings
+    /// that still wait. A replay needs an executor where the recording had one.
+    ///
+    /// After a frame for which the device had too little memory ([`FrameReport::is_out_of_memory`] or
+    /// [`RenderError::is_out_of_memory`]) they come at once: the next frame waits for the GPU, gives back what
+    /// the ones before had, starts the features again that were quarantined for it, and only then makes what the new ones
+    /// need. So a lower [`QualityLevel`](crate::QualityLevel) is all that a program has to answer.
     ///
     /// # Errors
     /// Any feature can reject the update. The previous settings remain active.
@@ -686,7 +935,15 @@ impl Renderer {
         if let Some(r) = &mut self.recording {
             r.events.push(crate::ReplayEvent::Settings);
         }
-        self.settings = settings;
+        self.make_room |= self.short;
+        self.tried = false;
+        if self.executor.is_some() && self.frames > 0 && !self.short {
+            self.coming = Some((settings, false));
+        } else {
+            self.coming = None;
+            self.make_room |= self.crowds(&settings);
+            self.settings = settings;
+        }
         Ok(())
     }
 
@@ -802,6 +1059,10 @@ impl Renderer {
             budget,
             requested,
             base_limits: desc.required_limits,
+            unmeasured: false,
+            short: false,
+            make_room: false,
+            tried: false,
             budget_warning: budget.local_probes != requested.local_probes
                 || budget.material_extensions != requested.material_extensions,
             reduced_limits: crate::requirements::reduced(device.limits()),
@@ -814,10 +1075,13 @@ impl Renderer {
             ring,
             table: FrameTable::new(),
             views: Vec::new(),
+            last_views: Vec::new(),
             view_offsets: Vec::new(),
             targets: Vec::new(),
             surfaces: IdTable::new(),
             settings: Default::default(),
+            coming: None,
+            executor: None,
             sink: None,
             history: Vec::new(),
             submitted: 0,
@@ -842,7 +1106,9 @@ impl Renderer {
             picks: Vec::new(),
             in_flight: Vec::new(),
             joined: Vec::new(),
+            captured: None,
             screenshot: None,
+            show: None,
             next_pick: 0,
             device,
         };
@@ -867,6 +1133,7 @@ impl Renderer {
             shaders: &mut self.shaders,
             layouts: &self.layouts,
             assets: &self.assets,
+            any_module: self.output.plain.module,
             feature: name,
         };
         let result = guarded(|| feature.init(&mut cx));
@@ -1017,7 +1284,12 @@ impl Renderer {
                 *target = None;
             }
         }
-        next.settings = std::mem::take(&mut self.settings);
+        // On the new device nothing is there for either.
+        next.settings = match self.coming.take() {
+            Some((coming, _)) => coming,
+            None => std::mem::take(&mut self.settings),
+        };
+        next.executor = self.executor.take();
         next.sink = self.sink.take();
         next.frames = self.frames;
         next.objects = std::mem::take(&mut self.objects);
@@ -1033,8 +1305,11 @@ impl Renderer {
         next.picks
             .extend(self.joined.drain(..).map(|joined| joined.pick));
         next.picks.append(&mut self.picks);
+        if self.captured.is_some() {
+            next.captured = Some(Capture::Failed(RhiError::DeviceLost.into()));
+        }
         if self.screenshot.is_some() {
-            next.screenshot = Some(Screenshot::Failed(RhiError::DeviceLost.into()));
+            next.screenshot = Some(Shot::Failed(RhiError::DeviceLost.into()));
         }
         next.residents.adopt(&mut self.residents, next.epoch);
         *self = next;
@@ -1344,6 +1619,7 @@ impl Renderer {
             entry.config.width = width;
             entry.config.height = height;
             entry.dirty = true;
+            self.tried = false;
         }
         Ok(())
     }
@@ -1531,26 +1807,26 @@ impl Renderer {
     /// # Ok::<(),Box<dyn std::error::Error>>(())
     /// ```
     pub fn capture(&mut self, view: ViewIndex) -> Result<(), RenderError> {
-        if self.screenshot.is_some() {
+        if self.captured.is_some() {
             return Err(RenderError::invalid("capture", "request pending"));
         }
-        self.screenshot = Some(Screenshot::Queued(view));
+        self.captured = Some(Capture::Queued(view));
         Ok(())
     }
 
     /// Take the completed HDR image without waiting. Returns `None` while idle or pending,
     /// and an error for an absent view, an oversized image or a failed transfer.
     pub fn poll_capture(&mut self) -> Option<Result<HdrImage, RenderError>> {
-        let result = match self.screenshot.as_mut()? {
-            Screenshot::Queued(_) => return None,
-            Screenshot::Failed(_) => {
-                if let Some(Screenshot::Failed(err)) = self.screenshot.take() {
+        let result = match self.captured.as_mut()? {
+            Capture::Queued(_) => return None,
+            Capture::Failed(_) => {
+                if let Some(Capture::Failed(err)) = self.captured.take() {
                     return Some(Err(err));
                 } else {
                     return None;
                 }
             }
-            Screenshot::Reading {
+            Capture::Reading {
                 size,
                 frame,
                 pre_exposure,
@@ -1569,8 +1845,174 @@ impl Renderer {
                 })
                 .map_err(RenderError::from),
         };
+        self.captured = None;
+        Some(result)
+    }
+
+    /// Asks for the finished picture of a surface, a window or an offscreen one: with the tone curve, with all
+    /// views and with the UI, as the next frame shows it. [`Self::poll_screenshot`] gives it some frames later;
+    /// no frame waits for it. One request at a time (DECISIONS.md #189).
+    ///
+    /// In the frame of the request a window's picture takes a way through a texture, with one draw more: the
+    /// window itself need not allow copies. The first request makes the pipeline for that. A frame that does not
+    /// show the surface, as while the window is minimized, leaves the request for the next one.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::UnknownSurface`]; [`RenderError::Invalid`] while another request is there, for a surface
+    /// whose texels have not four channels of 8 bits, and for one of more than 7680 by 4320 pixels; what making
+    /// the pipeline returns.
+    ///
+    /// ```
+    /// use pragma_renderer_core::{FrameInput, Renderer, RendererDescriptor, SurfaceDesc};
+    /// use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
+    /// use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+    ///
+    /// let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+    /// let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new())?;
+    /// let desc = SurfaceDesc { width: 4, height: 2, ..SurfaceDesc::default() };
+    /// let surface = renderer.add_offscreen_surface(&desc)?;
+    /// let pool = ThreadPool::new(PoolConfig::default().with_workers(1))?;
+    /// renderer.screenshot(surface)?;
+    /// let mut input = FrameInput::fixed(0, 1.0 / 60.0);
+    /// let picture = loop {
+    ///     renderer.render(&pool, &input)?;
+    ///     input = input.next(1.0 / 60.0);
+    ///     if let Some(picture) = renderer.poll_screenshot() {
+    ///         break picture?;
+    ///     }
+    /// };
+    /// assert_eq!((picture.width, picture.height, picture.frame), (4, 2, 0));
+    /// assert_eq!(&picture.pixels[..4], &[0, 0, 0, 255]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn screenshot(&mut self, surface: SurfaceId) -> Result<(), RenderError> {
+        if self.screenshot.is_some() {
+            return Err(RenderError::invalid("screenshot", "request pending"));
+        }
+        let entry = self
+            .surfaces
+            .get(surface)
+            .ok_or(RenderError::UnknownSurface(surface))?;
+        let format = entry.config.format;
+        if swapped(format).is_none() {
+            return Err(RenderError::invalid(
+                "screenshot",
+                "the surface has not four channels of 8 bits",
+            ));
+        }
+        if !small_enough(&entry.config) {
+            return Err(RenderError::invalid(
+                "screenshot",
+                "more than 7680 by 4320 pixels",
+            ));
+        }
+        if matches!(entry.presenter, Presenter::Window(_)) {
+            let show = match self.show {
+                Some(show) => show,
+                None => *self.show.insert(Show::new(&mut self.device)?),
+            };
+            if show.of(format).is_none() {
+                let pipeline = show.pipeline(
+                    &mut self.device,
+                    &self.shaders,
+                    &mut self.pipelines.modules,
+                    format,
+                )?;
+                let old = self
+                    .show
+                    .as_mut()
+                    .and_then(|show| show.made.replace((format, pipeline)));
+                if let Some((_, old)) = old {
+                    self.device.destroy_render_pipeline(old)?;
+                }
+            }
+        }
+        self.screenshot = Some(Shot::Queued(surface));
+        Ok(())
+    }
+
+    /// Takes the finished screenshot without waiting: `None` while none was asked for or it is on its way. An
+    /// error when the surface is gone or has become too large, for a lost device and for a failed transfer.
+    pub fn poll_screenshot(&mut self) -> Option<Result<Screenshot, RenderError>> {
+        let result = match self.screenshot.as_mut()? {
+            Shot::Queued(surface) if self.surfaces.get(*surface).is_none() => {
+                Err(RenderError::UnknownSurface(*surface))
+            }
+            Shot::Queued(_) => return None,
+            Shot::Failed(error) => Err(error.clone()),
+            Shot::Reading {
+                size: (width, height),
+                frame,
+                swap,
+                readback,
+            } => match self.device.poll_readback(readback)? {
+                Ok(mut pixels) => {
+                    if *swap {
+                        for [first, _, third, _] in pixels.as_chunks_mut::<4>().0 {
+                            std::mem::swap(first, third);
+                        }
+                    }
+                    Ok(Screenshot {
+                        width: *width,
+                        height: *height,
+                        frame: *frame,
+                        pixels,
+                    })
+                }
+                Err(error) => Err(error.into()),
+            },
+        };
         self.screenshot = None;
         Some(result)
+    }
+
+    /// Copies the picture that was asked for, once its frame is submitted.
+    fn start_screenshot(
+        &mut self,
+        plan: &PickPlan,
+        physical: &[Option<Texture>],
+        input: &FrameInput,
+        acquired: &[(SurfaceId, TextureView)],
+    ) {
+        let Some(Shot::Queued(surface)) = self.screenshot else {
+            return;
+        };
+        let Some(entry) = self.surfaces.get(surface) else {
+            return;
+        };
+        if !acquired.iter().any(|(id, _)| *id == surface) {
+            return;
+        }
+        let config = entry.config;
+        let texture = match (plan.shown, &entry.presenter) {
+            (Some(at), _) => physical.get(at as usize).copied().flatten(),
+            (None, Presenter::Offscreen(offscreen)) => offscreen.as_ref().map(|o| o.texture),
+            // Its format is another one since the request.
+            (None, Presenter::Window(_)) => None,
+        };
+        let size = Extent3d {
+            width: config.width,
+            height: config.height,
+            depth_or_array_layers: 1,
+        };
+        let read = match (texture, swapped(config.format)) {
+            (Some(texture), Some(swap)) if small_enough(&config) => self
+                .device
+                .read_texture_async(TexelCopyTextureInfo::new(texture), size)
+                .map(|readback| Shot::Reading {
+                    size: (config.width, config.height),
+                    frame: input.frame(),
+                    swap,
+                    readback,
+                })
+                .map_err(RenderError::from),
+            _ => Err(RenderError::invalid(
+                "screenshot",
+                "the surface has changed since the request",
+            )),
+        };
+        self.screenshot = Some(read.unwrap_or_else(Shot::Failed));
     }
 
     /// The texels of a render texture as the last frame that rendered it left them: rows of
@@ -1846,7 +2288,42 @@ impl Renderer {
         report: &mut FrameReport,
     ) -> Result<(), RenderError> {
         let _frame = Scope::new(&self.sink, "frame");
+        let drawn = self.render_frame(pool, input, report);
+        report.lacks_feature = self.features.iter().any(|slot| {
+            let error = slot.quarantine.as_ref();
+            error.is_some_and(RenderError::is_out_of_memory)
+        });
+        let refused = match &drawn {
+            Ok(()) => report.was_refused(),
+            Err(error) => error.is_out_of_memory(),
+        };
+        // Until the pipelines are there that make a scene smaller, it is drawn with all pixels and takes more than the
+        // settings will.
+        let settled = self.pipelines.runtime.waiting() == 0;
+        self.short = refused && std::mem::replace(&mut self.tried, true) && settled;
+        if !refused || self.short {
+            // A feature that had too little for its cache alone goes on without it.
+            return drawn;
+        }
+        // Perhaps what was there before had the memory.
+        self.make_room = true;
+        report.makes_room = true;
+        if drawn.is_err() {
+            report.outcome = FrameOutcome::Skipped(SkipReason::MakesRoom);
+        }
+        Ok(())
+    }
+
+    fn render_frame(
+        &mut self,
+        pool: &ThreadPool,
+        input: &FrameInput,
+        report: &mut FrameReport,
+    ) -> Result<(), RenderError> {
         report.reset(input.frame());
+        if std::mem::take(&mut self.make_room) {
+            self.make_room()?;
+        }
         let mut capture = Fnv::new();
         capture.u64(input.frame());
         capture.u64(input.time().to_bits());
@@ -1872,6 +2349,22 @@ impl Renderer {
             self.recording.as_mut(),
             self.replay.as_ref(),
         )?;
+        report.settings = match self.coming.take() {
+            Some((settings, true)) => {
+                if self.crowds(&settings) {
+                    self.make_room()?;
+                }
+                self.settings = settings;
+                crate::SettingsState::Changed
+            }
+            waiting => {
+                self.coming = waiting;
+                match self.coming {
+                    Some(_) => crate::SettingsState::Waiting,
+                    None => crate::SettingsState::Current,
+                }
+            }
+        };
         let frame = {
             // Blocks until the oldest frame on its way is done.
             let _wait = Scope::new(&self.sink, "wait");
@@ -1882,6 +2375,12 @@ impl Renderer {
             report.warn(RenderWarning::BudgetReduced {
                 requested: self.requested,
                 enabled: self.budget,
+            });
+        }
+        if std::mem::take(&mut self.unmeasured) {
+            report.warn(RenderWarning::Feature {
+                feature: "output",
+                message: "automatic exposure needs a feature that measures the light, as `Develop` of pragma_renderer_post: the middle of its range is shown".to_owned(),
             });
         }
         if !self.reduced_limits.is_empty() {
@@ -1954,7 +2453,7 @@ impl Renderer {
         let textures = self
             .views
             .iter()
-            .any(|view| matches!(view.target(), RenderTarget::Texture(_)));
+            .any(|view| matches!(view.target(), RenderTarget::Texture(_)) && !view.is_capture());
         if acquired.is_empty() && !textures {
             if self.surfaces.is_empty() {
                 report.outcome = FrameOutcome::Skipped(SkipReason::NoSurface);
@@ -1989,6 +2488,10 @@ impl Renderer {
         report.counters.passes = u32::try_from(graph.order_indices().len()).unwrap_or(u32::MAX);
         report.counters.culled_passes = u32::try_from(graph.culled().count()).unwrap_or(u32::MAX);
         for label in compiled.commands.recordings() {
+            // A screenshot changes nothing in what the frame shows: a replay knows nothing of it.
+            if label.starts_with("surface") && SHOT_PASSES.iter().any(|end| label.ends_with(end)) {
+                continue;
+            }
             if let Some(r) = &mut self.recording {
                 r.events.push(crate::ReplayEvent::Pass(label.to_owned()));
             }
@@ -2038,12 +2541,12 @@ impl Renderer {
         self.submitted = self.submitted.wrapping_add(1);
         self.history.clear();
         self.history.extend(graph.builder.submitted_histories());
-        if matches!(self.screenshot, Some(Screenshot::Queued(_))) {
-            self.screenshot = Some(
-                match plan.screenshot.and_then(|(id, w, h, pre)| {
+        if matches!(self.captured, Some(Capture::Queued(_))) {
+            self.captured = Some(
+                match plan.capture.and_then(|(id, w, h, pre)| {
                     Some((physical.get(id as usize).copied().flatten()?, w, h, pre))
                 }) {
-                    None => Screenshot::Failed(RenderError::invalid(
+                    None => Capture::Failed(RenderError::invalid(
                         "capture",
                         "missing scene or more than 16 megapixels",
                     )),
@@ -2055,17 +2558,18 @@ impl Renderer {
                             depth_or_array_layers: 1,
                         },
                     ) {
-                        Ok(readback) => Screenshot::Reading {
+                        Ok(readback) => Capture::Reading {
                             size: (w, h),
                             frame: input.frame(),
                             pre_exposure: pre,
                             readback,
                         },
-                        Err(err) => Screenshot::Failed(err.into()),
+                        Err(err) => Capture::Failed(err.into()),
                     },
                 },
             );
         }
+        self.start_screenshot(&plan, physical, input, acquired);
         self.start_picks(&plan, physical, input, report);
         if self.plans.len() >= 8 {
             self.plans.remove(0);
@@ -2310,7 +2814,7 @@ impl Renderer {
             let single = view.with_samples(1);
             let bytes = view_uniform(&single, input, table);
             let own = self.ring.write(&bytes, RingUse::Uniform)?.offset;
-            let scene = if view.scaled() {
+            let scene = if view.apart() {
                 let bytes = view_uniform(&single.internal(), input, table);
                 self.ring.write(&bytes, RingUse::Uniform)?.offset
             } else {
@@ -2369,6 +2873,7 @@ impl Renderer {
         self.ring.reset();
         self.view_cells.begin_frame();
         self.asks.clear();
+        std::mem::swap(&mut self.views, &mut self.last_views);
         self.views.clear();
         self.targets.clear();
         self.objects.begin_frame(self.frames);
@@ -2388,6 +2893,9 @@ impl Renderer {
                 format: entry.config.format,
             });
         }
+        let mut able = self.features.iter().filter(|f| f.quarantine.is_none());
+        let smooths = able.any(|slot| slot.feature.smooths(crate::AntiAliasing::Temporal));
+        let mut hold = false;
         for index in 0..self.features.len() {
             let Some(slot) = self.features.get_mut(index) else {
                 continue;
@@ -2397,6 +2905,8 @@ impl Renderer {
             }
             let result = {
                 let mut cx = PrepareContext {
+                    smooths,
+                    last_views: &self.last_views,
                     pool,
                     picking: !self.picks.is_empty(),
                     sink: &self.sink,
@@ -2424,7 +2934,10 @@ impl Renderer {
                     feature: slot.name,
                     asks: &mut self.asks,
                     finish: &mut self.finish,
-                    any_module: self.output.module,
+                    any_module: self.output.plain.module,
+                    executor: self.executor.as_ref(),
+                    coming: self.coming.as_ref().map(|(settings, _)| settings),
+                    hold: &mut hold,
                 };
                 let _feature = Scope::new(&self.sink, slot.name);
                 let feature = &mut slot.feature;
@@ -2440,6 +2953,17 @@ impl Renderer {
                     report,
                 )?;
             }
+        }
+        if let Some((_, ready)) = &mut self.coming {
+            let mut maker = crate::finish::Maker {
+                device: &mut self.device,
+                shaders: &self.shaders,
+                layouts: &self.layouts,
+                runtime: &mut self.pipelines.runtime,
+                module: self.output.plain.module,
+                report,
+            };
+            *ready = !hold && !self.finish.waits(&mut maker)?;
         }
         self.write_views(input, report)?;
         self.sync_objects(report, capture)?;
@@ -2607,7 +3131,8 @@ impl Renderer {
         let mut graph = std::mem::take(&mut self.scratch_graph);
         graph.previous.clone_from(&self.history);
         graph.set_asks(&self.asks);
-        let output_layout = self.output.layout;
+        let nothing = GraphBinding::ExternalTexture(self.assets.texture_or_fallback(None).view);
+        let mut unmeasured = false;
         let plan = self.plan_picks();
         if self.table.get::<OutputFrame>().is_none() {
             self.table.insert(OutputFrame::default());
@@ -2621,7 +3146,8 @@ impl Renderer {
         targets.clear();
         for (id, gpu) in self.assets.render_textures() {
             let target = RenderTarget::Texture(id);
-            if !self.views.iter().any(|view| view.target() == target) {
+            let mut views = self.views.iter().filter(|view| !view.is_capture());
+            if !views.any(|view| view.target() == target) {
                 continue;
             }
             targets
@@ -2677,7 +3203,29 @@ impl Renderer {
         }
         graph.set_feature(None);
         graph.end_frame_passes();
-        let mut screenshot = None;
+        for view in self
+            .views
+            .iter()
+            .filter(|view| view.is_capture() && !view.dropped)
+        {
+            graph.begin_view(Some(view.index()));
+            let builder = ViewBuilder {
+                features: &self.features,
+                sink: &self.sink,
+                finish: &self.finish,
+                view,
+                ids: false,
+            };
+            if let Err(failure) = builder.capture(&mut graph) {
+                return Ok(Err(failure));
+            }
+        }
+        let mut capture = None;
+        let mut shown = None;
+        let shot = match self.screenshot {
+            Some(Shot::Queued(surface)) => Some(surface),
+            _ => None,
+        };
         let mut picked_views: Vec<PickedView> = Vec::new();
         for (ordinal, frame_target) in (0u32..).zip(targets.iter()) {
             graph.begin_surface(ordinal);
@@ -2686,7 +3234,23 @@ impl Renderer {
             } else {
                 "render texture"
             };
-            let target = graph.import_texture(name, frame_target.imported);
+            let place = graph.import_texture(name, frame_target.imported);
+            // A window's picture that somebody wants: a texture of the renderer's takes its place in this frame,
+            // since few windows can be copied from (DECISIONS.md #189).
+            let show = frame_target
+                .overlay
+                .filter(|overlay| shot == Some(overlay.surface))
+                .filter(|_| {
+                    !frame_target
+                        .imported
+                        .usage
+                        .contains(TextureUsages::COPY_SRC)
+                })
+                .and_then(|overlay| self.show?.of(overlay.format));
+            let target = match show {
+                Some(_) => graph.create_texture("screenshot", frame_target.imported.desc),
+                None => place,
+            };
             let mut clear = graph.raster_pass("clear");
             let mut current = clear.write_color(target, ColorLoad::Clear(crate::LinearRgba::BLACK));
             drop(clear);
@@ -2694,7 +3258,8 @@ impl Renderer {
             let mut views: Vec<&ViewDesc> = self
                 .views
                 .iter()
-                .filter(|view| view.target() == frame_target.target && !view.dropped)
+                .filter(|view| view.target() == frame_target.target)
+                .filter(|view| !view.dropped && !view.is_capture())
                 .collect();
             views.sort_by_key(|view| view.rank());
             for view in views {
@@ -2719,14 +3284,47 @@ impl Renderer {
                 // renderer's output pass does, with the view's exposure and tone curve.
                 if scene.version() > 0 && current == before && !view.is_overlay() {
                     let format = frame_target.imported.desc.format;
-                    let pipeline =
-                        self.output
-                            .pipeline(&mut self.device, format, view.tonemapping())?;
+                    let exposure = graph.written_slot::<ViewExposure>();
+                    unmeasured |= exposure.is_none() && view.auto_exposure().is_some();
+                    let bloom = graph.written_slot::<SceneBloom>();
+                    let around = graph.written_slot::<SurroundingLight>();
+                    let developed = match exposure {
+                        Some(exposure) => {
+                            let made = self.output.developed(
+                                &mut self.device,
+                                &self.shaders,
+                                &self.layouts,
+                                &mut self.pipelines.modules,
+                            )?;
+                            Some((exposure, made))
+                        }
+                        None => None,
+                    };
+                    let pipeline = self.output.pipeline(
+                        &mut self.device,
+                        format,
+                        view.tonemapping(),
+                        developed.map(|(_, (shader, _))| shader),
+                    )?;
                     let at = output.pipelines.len();
                     output.pipelines.push(pipeline);
                     let mut pass = graph.raster_pass("output");
-                    let group =
-                        pass.bind_group(output_layout, &[(0, GraphBinding::Texture(scene))]);
+                    let texture =
+                        |of: Option<GraphTexture>| of.map_or(nothing, GraphBinding::Texture);
+                    let scene = GraphBinding::Texture(scene);
+                    let group = match developed {
+                        None => pass.bind_group(self.output.plain.layout, &[(0, scene)]),
+                        Some((exposure, (shader, sampler))) => pass.bind_group(
+                            shader.layout,
+                            &[
+                                (0, scene),
+                                (1, GraphBinding::Texture(exposure)),
+                                (2, texture(bloom)),
+                                (3, texture(around)),
+                                (4, GraphBinding::Sampler(sampler)),
+                            ],
+                        ),
+                    };
                     current = pass.write_color(current, ColorLoad::Load);
                     let viewport = view.viewport_px();
                     pass.record(move |ctx, rp| {
@@ -2746,7 +3344,7 @@ impl Renderer {
                         Ok(())
                     });
                 }
-                if matches!(self.screenshot, Some(Screenshot::Queued(index)) if index == view.index())
+                if matches!(self.captured, Some(Capture::Queued(index)) if index == view.index())
                     && let Ok(scene) = graph.slot::<SceneColor>()
                     && scene.version() > 0
                     && u64::from(width).saturating_mul(u64::from(height)) <= 16_777_216
@@ -2756,7 +3354,7 @@ impl Renderer {
                     pass.side_effects();
                     drop(pass);
                     graph.retain_for_readback(scene);
-                    screenshot = Some((scene.index, width, height, view.pre_exposure()));
+                    capture = Some((scene.index, width, height, view.pre_exposure()));
                 }
                 // Picks on this view read their texel once the frame is submitted.
                 if picked
@@ -2801,10 +3399,30 @@ impl Renderer {
                 }
             }
             graph.set_feature(None);
+            if let Some((layout, pipeline)) = show {
+                let picture = graph.slot::<Output>()?;
+                let mut pass = graph.transfer_pass("screenshot copy");
+                pass.copy_from_texture(picture);
+                pass.side_effects();
+                drop(pass);
+                graph.retain_for_readback(picture);
+                shown = Some(picture.index);
+                let mut pass = graph.raster_pass("screenshot shown");
+                let group = pass.bind_group(layout, &[(0, GraphBinding::Texture(picture))]);
+                let _ = pass.write_color(place, ColorLoad::Clear(crate::LinearRgba::BLACK));
+                pass.record(move |ctx, rp| {
+                    rp.set_pipeline(pipeline);
+                    rp.set_bind_group(0, ctx.bind_group(group)?, &[]);
+                    rp.draw(0..3, 0..1);
+                    Ok(())
+                });
+            }
         }
 
+        self.unmeasured = unmeasured;
         let plan = PickPlan {
-            screenshot,
+            capture,
+            shown,
             views: picked_views,
             ..plan
         };
@@ -3048,7 +3666,7 @@ impl Renderer {
         let viewable = TextureUsages::TEXTURE_BINDING
             | TextureUsages::STORAGE_BINDING
             | TextureUsages::RENDER_ATTACHMENT;
-        let texture = self.device.create_texture(&TextureDescriptor {
+        let desc_of = TextureDescriptor {
             label: Some(name),
             size: Extent3d {
                 width: desc.width,
@@ -3063,7 +3681,8 @@ impl Renderer {
                 usage | TextureUsages::TEXTURE_BINDING
             },
             ..TextureDescriptor::default()
-        })?;
+        };
+        let texture = self.device.create_texture(&desc_of)?;
         let view = match self
             .device
             .create_texture_view(texture, &TextureViewDescriptor::default())
@@ -3104,11 +3723,12 @@ impl Renderer {
         self.pooled_buffers
             .try_reserve(1)
             .map_err(|_| RenderError::out_of_memory(1))?;
-        let buffer = self.device.create_buffer(&BufferDescriptor {
+        let desc = BufferDescriptor {
             label: Some(name),
             size,
             usage,
-        })?;
+        };
+        let buffer = self.device.create_buffer(&desc)?;
         self.pooled_buffers.push(PooledBuffer {
             size,
             usage,
@@ -3179,6 +3799,47 @@ impl Renderer {
         Ok(group)
     }
 
+    /// The device had too little memory for the settings before: gives back all that can be made again, once the GPU is
+    /// done with it, and starts the features again that were quarantined for it.
+    fn make_room(&mut self) -> Result<(), RenderError> {
+        let _room = Scope::new(&self.sink, "make room");
+        self.device.wait_idle()?;
+        self.drop_pools();
+        for slot in &mut self.features {
+            slot.feature.make_room(&mut self.device);
+        }
+        self.assets.collect_retired(&mut self.device)?;
+        // Destroying sends the uploads of a frame that failed, and what is destroyed waits for them.
+        self.device.wait_idle()?;
+        for index in 0..self.features.len() {
+            let name = self.features.get(index).and_then(|slot| {
+                let error = slot.quarantine.as_ref()?;
+                error.is_out_of_memory().then_some(slot.name)
+            });
+            if let Some(name) = name {
+                match self.retry_feature(name) {
+                    Err(error) if error.is_device_lost() => return Err(error),
+                    // It stays as it was, and the reports go on naming it.
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives back what the graph keeps from frame to frame.
+    fn drop_pools(&mut self) {
+        let device = &mut self.device;
+        self.bind_groups
+            .retain(|cached| device.destroy_bind_group(cached.group).is_err());
+        self.pooled_textures.retain(|pooled| {
+            let _ = device.destroy_texture_view(pooled.view);
+            device.destroy_texture(pooled.texture).is_err()
+        });
+        self.pooled_buffers
+            .retain(|pooled| device.destroy_buffer(pooled.buffer).is_err());
+    }
+
     /// Destroys transient resources and bind groups unused for a while, dependents first.
     fn evict(&mut self) {
         let now = self.frames;
@@ -3193,18 +3854,26 @@ impl Renderer {
             }
         });
         let bind_groups = &self.bind_groups;
+        let mut kept = 0;
         self.pooled_textures.retain(|pooled| {
             let pinned = bind_groups.iter().any(|c| {
                 c.entries
                     .iter()
                     .any(|e| e.resource == BindingResource::TextureView(pooled.view))
             });
-            if stale(pooled.last_used) && !pinned {
+            if !stale(pooled.last_used) || pinned {
+                return true;
+            }
+            let texels = u64::from(pooled.desc.width).saturating_mul(pooled.desc.height.into());
+            let small = texels.saturating_mul(pooled.desc.samples.into()) <= SMALL_TEXTURE
+                && now.saturating_sub(pooled.last_used) <= EVICT_SMALL_AFTER_FRAMES;
+            if small && kept < SMALL_KEPT {
+                kept = kept.saturating_add(1);
+                true
+            } else {
                 let _ = device.destroy_texture_view(pooled.view);
                 let _ = device.destroy_texture(pooled.texture);
                 false
-            } else {
-                true
             }
         });
         self.pooled_buffers.retain(|pooled| {
@@ -3264,7 +3933,9 @@ impl TexelRead {
 struct PickPlan {
     assigned: Vec<(QueuedPick, Option<ViewIndex>)>,
     views: Vec<PickedView>,
-    screenshot: Option<(u32, u32, u32, f32)>,
+    capture: Option<(u32, u32, u32, f32)>,
+    /// The texture that a window's picture was drawn to, for a screenshot.
+    shown: Option<u32>,
 }
 
 impl PickPlan {
@@ -3378,7 +4049,8 @@ fn record_pass(
             });
             record(ctx, &mut compute)
         }
-        (Recorder::Transfer(record), _) => record(ctx, encoder),
+        // The RHI times it as one, beside the other passes.
+        (Recorder::Transfer(record), _) => record(ctx, &mut encoder.begin_copy_pass()),
         (Recorder::None, PassKind::Compute | PassKind::Transfer) => Ok(()),
         (recorder @ (Recorder::Raster(_) | Recorder::None), _) => {
             let missing = || RenderError::invalid("render pass", "attachment not live");
@@ -3422,18 +4094,20 @@ fn record_pass(
                         .copied()
                         .flatten()
                         .ok_or_else(missing)?;
-                    Some(RenderPassDepthStencilAttachment {
-                        view,
-                        // `pragma_rhi` has no attachment that is only read: one that is kept as it
-                        // is, with pipelines that do not write.
-                        depth_ops: Some(Operations {
-                            load: match target.load {
-                                Some(DepthLoad::Clear(value)) => LoadOp::Clear(value),
-                                Some(DepthLoad::Load) | None => LoadOp::Load,
-                            },
-                            store: StoreOp::Store,
-                        }),
-                        stencil_ops: None,
+                    Some(match target.load {
+                        // The pass may sample the texture as well.
+                        None => RenderPassDepthStencilAttachment::read_only(view),
+                        Some(load) => RenderPassDepthStencilAttachment {
+                            view,
+                            depth_ops: Some(Operations {
+                                load: match load {
+                                    DepthLoad::Clear(value) => LoadOp::Clear(value),
+                                    DepthLoad::Load => LoadOp::Load,
+                                },
+                                store: StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        },
                     })
                 }
                 None => None,
@@ -3499,7 +4173,119 @@ pub struct HdrImage {
     /// view's exposure, and an alpha of 1.
     pub pixels: Vec<u8>,
 }
-enum Screenshot {
+
+/// The finished picture of a surface, from [`Renderer::poll_screenshot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Screenshot {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// The [`FrameInput::frame`] that it shows.
+    pub frame: u64,
+    /// Tightly packed rows of RGBA with 8 bits each, sRGB-encoded, top row first, whatever the order in the
+    /// window's own texels is. The alpha is that of the surface, 1 where nothing wrote another.
+    pub pixels: Vec<u8>,
+}
+
+/// How the labels of the passes end that a [`Screenshot`] adds.
+const SHOT_PASSES: [&str; 2] = ["/screenshot copy", "/screenshot shown"];
+
+/// A request for a [`Screenshot`].
+enum Shot {
+    Queued(SurfaceId),
+    Reading {
+        size: (u32, u32),
+        frame: u64,
+        /// Whether red and blue have to change places.
+        swap: bool,
+        readback: pragma_rhi::PendingReadback,
+    },
+    Failed(RenderError),
+}
+
+/// Whether red and blue change places in a [`Screenshot`] of this format; nothing for one that has none.
+const fn swapped(format: TextureFormat) -> Option<bool> {
+    match format {
+        TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => Some(false),
+        TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether a surface is small enough for a [`Screenshot`], which takes its size in host memory.
+fn small_enough(config: &SurfaceConfiguration) -> bool {
+    u64::from(config.width).saturating_mul(u64::from(config.height)) <= 7680 * 4320
+}
+
+/// Draws the picture of a [`Screenshot`] into its window.
+#[derive(Debug, Clone, Copy)]
+struct Show {
+    layout: BindGroupLayout,
+    pipeline_layout: PipelineLayout,
+    made: Option<(TextureFormat, RenderPipeline)>,
+}
+
+impl Show {
+    fn new(device: &mut Device) -> Result<Self, RenderError> {
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("pragma show"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: false },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            }],
+        })?;
+        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("pragma show"),
+            bind_group_layouts: &[layout],
+        })?;
+        Ok(Self {
+            layout,
+            pipeline_layout,
+            made: None,
+        })
+    }
+
+    fn of(&self, format: TextureFormat) -> Option<(BindGroupLayout, RenderPipeline)> {
+        let (_, pipeline) = self.made.filter(|(made, _)| *made == format)?;
+        Some((self.layout, pipeline))
+    }
+
+    fn pipeline(
+        &self,
+        device: &mut Device,
+        shaders: &ShaderLibrary,
+        modules: &mut crate::modules::ShaderModules,
+        format: TextureFormat,
+    ) -> Result<RenderPipeline, RenderError> {
+        let module = modules.acquire(device, shaders, "pragma::show", &[], Some("show"))?;
+        Ok(device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("pragma show"),
+            layout: self.pipeline_layout,
+            vertex: VertexState {
+                module,
+                entry_point: Some("vs"),
+                buffers: &[],
+            },
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some("fs"),
+                targets: &[Some(ColorTargetState::from(format))],
+            }),
+        })?)
+    }
+}
+
+enum Capture {
     Queued(ViewIndex),
     Reading {
         size: (u32, u32),
@@ -3605,8 +4391,10 @@ impl ViewBuilder<'_> {
     ) -> Result<(), FeatureFailure> {
         for (index, slot) in self.features.iter().enumerate() {
             let feature = &slot.feature;
+            let other = |owner| owner != slot.name && !feature.in_captures();
             if slot.quarantine.is_some()
                 || multisampled.is_some_and(|which| feature.multisampled() != which)
+                || self.view.owner.is_some_and(other)
             {
                 continue;
             }
@@ -3634,11 +4422,15 @@ impl ViewBuilder<'_> {
         output: crate::GraphTexture,
     ) -> Result<(), FeatureFailure> {
         const NAMES: [&str; 3] = ["scene color", "scene depth", "object ids"];
+        const ID_NAMES: [&str; 3] = ["color of ids", "depth of ids", "object ids"];
         let view = self.view;
         let scene = view.internal();
         let scaled = view.scaled();
+        // The ids of a view whose picture moves are drawn at the end, where they do not.
+        let temporal = view.is_temporal();
+        let ids = self.ids && !temporal;
         let part = Part {
-            uniform: if scaled {
+            uniform: if view.apart() {
                 Uniform::Scene
             } else {
                 Uniform::View
@@ -3653,9 +4445,10 @@ impl ViewBuilder<'_> {
                 self.multisampled(graph, &scene, &resolve, NAMES, part)?;
                 let single = scene.with_samples(1);
                 self.call(graph, Some(BuildStage::Transparent), &single, None)?;
+                self.call(graph, Some(BuildStage::AfterScene), &single, None)?;
             }
             None => {
-                create_targets(graph, NAMES, scene.extent(), 1, self.ids);
+                create_targets(graph, NAMES, scene.extent(), 1, ids);
                 for stage in BuildStage::SCENE {
                     self.call(graph, Some(stage), &scene, None)?;
                 }
@@ -3675,7 +4468,7 @@ impl ViewBuilder<'_> {
                 ["view color", "view depth", "view object ids"],
                 view.extent(),
                 1,
-                self.ids,
+                ids,
             );
             if ready && let Some(color) = from.color {
                 graph.set_slot::<SceneColor>(color);
@@ -3684,9 +4477,32 @@ impl ViewBuilder<'_> {
             }
             rescale.depth(graph, "scale depth", &from);
             rescale.ids(graph, "scale object ids", &from);
+        } else if temporal {
+            graph.set_part(Part {
+                uniform: part.uniform,
+                ..Part::VIEW
+            });
+            self.call(graph, Some(BuildStage::Upscale), view, None)?;
         }
         graph.set_part(Part::VIEW);
+        if temporal && self.ids {
+            let scene = Targets::of(graph);
+            create_targets(graph, ID_NAMES, view.extent(), 1, true);
+            self.call(graph, Some(BuildStage::ObjectIds), view, None)?;
+            scene.set(graph);
+        }
         self.call(graph, None, view, None)
+    }
+
+    /// The scene of a view that a feature draws for itself.
+    fn capture(&self, graph: &mut RenderGraphBuilder) -> Result<(), FeatureFailure> {
+        const NAMES: [&str; 3] = ["capture color", "capture depth", "object ids"];
+        graph.set_part(Part::VIEW);
+        create_targets(graph, NAMES, self.view.extent(), 1, false);
+        for stage in BuildStage::SCENE {
+            self.call(graph, Some(stage), self.view, None)?;
+        }
+        Ok(())
     }
 
     /// The scene with several samples (DECISIONS.md #130, #133).

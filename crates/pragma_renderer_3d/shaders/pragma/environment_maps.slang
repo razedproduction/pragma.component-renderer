@@ -1,19 +1,21 @@
 // Makes the light of the surroundings (DECISIONS.md #172) from the built-in sky or from an image: a cube
 // map with a level for each roughness, and nine harmonics. The steps are passes of their own, so that
 // other sources, as a sky from tables or what a probe sees, need nothing but a `capture` of their own.
-static const float PI = 3.14159265358979;
+import pragma.air;
 
 // `Params` in `surroundings.rs` is the Rust side.
 struct Params
 {
-    // In nits.
+    // In nits. For the table of an atmosphere it is where the sun is, and the angle of the horizon; for
+    // blending, how much of the second maps.
     float4 zenith;
     float4 horizon;
     // What is straight down. With 1 in w it is what the sun gives the ground below an image.
     float4 ground;
-    // The color of the ground, for the light of an image on it.
+    // The color of the ground, for the light of an image on it. w: the side that is made, with one alone.
     float4 albedo;
-    // The turn of the image as cosine and sine, the nits of its 1, and 1 if there is one.
+    // The turn of the image as cosine and sine, the nits of its 1, and 1 if there is one, or 2 for
+    // the table of an atmosphere.
     float4 image;
     // The level that is made, the last one, the texels on an edge of the first one, and the samples.
     uint4 level;
@@ -29,6 +31,10 @@ struct Params
 // `SurroundingsLight`, and the light on the ground of an image.
 [[vk::binding(6, 0)]] RWStructuredBuffer<float4> light;
 [[vk::binding(7, 0)]] [[vk::image_format("rgba16f")]] WTexture2D<float4> table;
+// Maps to blend with those in `faces`, and the harmonics of both.
+[[vk::binding(8, 0)]] Texture2DArray<float4> next_faces;
+[[vk::binding(9, 0)]] StructuredBuffer<float4> light_before;
+[[vk::binding(10, 0)]] StructuredBuffer<float4> light_after;
 
 // The direction of a place on a face, -1 to 1 to the right and down; not normalized.
 float3 face_direction(uint face, float2 at)
@@ -108,9 +114,14 @@ void capture(uint3 id : SV_DispatchThreadID)
         return;
     }
     float3 d = normalize(texel_direction(id, float(size)));
-    bool with_image = params.image.w > 0.5;
+    bool with_image = params.image.w > 0.5 && params.image.w < 1.5;
     float3 color;
-    if (with_image)
+    if (params.image.w > 1.5)
+    {
+        // With the ground, and without the sun: that is a light of its own.
+        color = image.SampleLevel(image_sampler, sky_place(d, params.zenith.xyz, params.zenith.w), 0.0).rgb;
+    }
+    else if (with_image)
     {
         // A face is a quarter of the image wide.
         color = image_radiance(d, max(log2(image_width() / (4.0 * float(size))), 0.0));
@@ -206,8 +217,9 @@ void gather()
 // as wide a part of the surroundings for each sample as it stands for.
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void prefilter(uint3 id : SV_DispatchThreadID)
+void prefilter(uint3 at : SV_DispatchThreadID)
 {
+    uint3 id = uint3(at.xy, at.z + uint(params.albedo.w));
     uint size = level_size();
     if (id.x >= size || id.y >= size)
     {
@@ -253,7 +265,8 @@ void prefilter(uint3 id : SV_DispatchThreadID)
 }
 
 // The second half of the split sum: how much of light from everywhere a surface mirrors, by the cosine to
-// the camera and the roughness, with the height-correlated visibility of Smith.
+// the camera and the roughness, with the height-correlated visibility of Smith. In the third channel the same
+// of a white sheen.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void reflectance(uint3 id : SV_DispatchThreadID)
@@ -271,10 +284,18 @@ void reflectance(uint3 id : SV_DispatchThreadID)
     float a2 = a * a;
     float3 v = float3(sqrt(1.0 - ndv * ndv), 0.0, ndv);
     float2 sum = float2(0.0);
+    // And of a sheen (`layer_light` in `lights.slang`): directions that are spread evenly over the half above.
+    float sheen = 0.0;
+    float sheen_power = 1.0 / max(a2, 2.4e-5);
+    sheen_power = sqrt(sheen_power);
     for (uint i = 0u; i < count; ++i)
     {
         float part = (float(i) + 0.5) / float(count);
         float angle = 2.0 * PI * radical_inverse(i);
+        float flat = sqrt(1.0 - part * part);
+        float3 from = normalize(float3(flat * cos(angle), flat * sin(angle), part) + v);
+        sheen += (2.0 + sheen_power) * pow(max(1.0 - from.z * from.z, 1e-6), 0.5 * sheen_power) * 0.25 * part
+            / max(part + ndv - part * ndv, 1e-4);
         float ndh2 = (1.0 - part) / (1.0 + (a2 - 1.0) * part);
         float ndh = sqrt(ndh2);
         float out = sqrt(max(1.0 - ndh2, 0.0));
@@ -290,5 +311,26 @@ void reflectance(uint3 id : SV_DispatchThreadID)
             sum += float2(1.0 - grazing, grazing) * mirrored;
         }
     }
-    table.Store(id.xy, float4(sum / float(count), 0.0, 1.0));
+    table.Store(id.xy, float4(sum / float(count), min(sheen / float(count), 1.0), 1.0));
+}
+
+// Between two maps, one level.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void mix(uint3 id : SV_DispatchThreadID)
+{
+    uint size = level_size();
+    if (id.x >= size || id.y >= size)
+    {
+        return;
+    }
+    int4 at = int4(int3(id), 0);
+    target.Store(id, lerp(faces.Load(at), next_faces.Load(at), params.zenith.x));
+}
+
+[shader("compute")]
+[numthreads(5, 1, 1)]
+void mix_light(uint3 id : SV_DispatchThreadID)
+{
+    light[id.x] = lerp(light_before[id.x], light_after[id.x], params.zenith.x);
 }
