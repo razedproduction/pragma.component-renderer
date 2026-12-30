@@ -14,11 +14,12 @@ use pragma_renderer_core::pragma_rhi::{
 };
 use pragma_renderer_core::{
     GpuMesh, InitContext, OBJECT_ID_FORMAT, PipelineKey, PrepareContext, RenderError,
-    RuntimePipeline, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, ShaderCode, ShaderDef,
+    RuntimePipeline, SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SCENE_NORMALS_FORMAT, ShaderCode,
+    ShaderDef,
 };
 
 use crate::data::SceneLayouts;
-use crate::extras::{Extra, ExtraOf, Lighting};
+use crate::extras::{Extra, ExtraOf, Lighting, NormalsCut};
 use crate::material::{MATERIAL_SIZE, MaterialLayouts, TEXTURE_BINDINGS};
 use crate::material_type::MaterialType;
 use crate::scene::DebugView;
@@ -35,6 +36,8 @@ const ON_INPUTS: Def = ("INPUTS", ShaderDef::Bool(true));
 const ON_LOW: Def = ("TIER_LOW", ShaderDef::Bool(true));
 const ON_ALPHA: Def = ("ALPHA", ShaderDef::Bool(true));
 const ON_SHADOWS: Def = ("SHADOWS", ShaderDef::Bool(true));
+const ON_SURROUNDINGS: Def = ("SURROUNDINGS", ShaderDef::Bool(true));
+const ON_NORMALS: Def = ("NORMALS", ShaderDef::Bool(true));
 const NONE: &Defs = &[];
 /// The variant of a shader for objects between two levels of detail (DECISIONS.md #95).
 const FADE: &Defs = &[ON_FADE];
@@ -324,7 +327,7 @@ pub(crate) fn resolve(
 
 /// The variants of a type's shader, by their definitions. The first eight are the ways that opaque objects
 /// are drawn, with `FADE`, `INPUTS` and `TIER_LOW` as the bits of the place; then those of [`Extra`].
-pub(crate) const VARIANTS: [&Defs; 18] = [
+pub(crate) const VARIANTS: [&Defs; 25] = [
     NONE,
     FADE,
     INPUTS,
@@ -343,13 +346,21 @@ pub(crate) const VARIANTS: [&Defs; 18] = [
     &[ON_ALPHA, ON_SHADOWS, ON_LOW],
     &[ON_SHADOWS, ON_LOW],
     &[ON_FADE, ON_SHADOWS, ON_LOW],
+    &[ON_SHADOWS, ON_SURROUNDINGS],
+    &[ON_FADE, ON_SHADOWS, ON_SURROUNDINGS],
+    &[ON_ALPHA, ON_SHADOWS, ON_SURROUNDINGS],
+    &[ON_SHADOWS, ON_SURROUNDINGS, ON_LOW],
+    &[ON_FADE, ON_SHADOWS, ON_SURROUNDINGS, ON_LOW],
+    &[ON_ALPHA, ON_SHADOWS, ON_SURROUNDINGS, ON_LOW],
+    &[("VIEWS", ShaderDef::Bool(true))],
 ];
 
 /// The place of the same variant without `TIER_LOW`.
 pub(crate) const fn medium_variant(at: usize) -> usize {
     match at {
         0..8 => at & 3,
-        13.. => at.saturating_sub(5),
+        13..18 => at.saturating_sub(5),
+        21..24 => at.saturating_sub(3),
         _ => at,
     }
 }
@@ -474,6 +485,8 @@ struct Layouts {
     /// With shadows; on a device without room for them, the same as without.
     shadows: PipelineLayout,
     maps_shadows: PipelineLayout,
+    surroundings: PipelineLayout,
+    maps_surroundings: PipelineLayout,
     wire: PipelineLayout,
 }
 
@@ -681,6 +694,46 @@ fn depth<T>(
                     module,
                     entry_point: Some("fs"),
                     targets: &[],
+                }),
+            },
+        )
+    })
+}
+
+/// The depth prepass with the normals of the meshes as its color.
+fn normals<T>(
+    module: ShaderModule,
+    cut: NormalsCut,
+    layout: PipelineLayout,
+    two_sided: bool,
+    (skinned, compact): (bool, bool),
+    make: &mut Make<'_, T>,
+) -> Result<T, RenderError> {
+    with_vertices(skinned, compact, |name, buffers| {
+        let mut attributes = attributes_of(buffers);
+        attributes.retain(|a| a.shader_location != 2 || cut == NormalsCut::Mask);
+        make(
+            "pragma::depth",
+            match cut {
+                NormalsCut::None => &[ON_NORMALS],
+                NormalsCut::Fade => &[ON_FADE, ON_NORMALS],
+                NormalsCut::Mask => &[ON_ALPHA, ON_NORMALS],
+            },
+            &RenderPipelineDescriptor {
+                label: Some("3d depth and normals"),
+                layout,
+                vertex: VertexState {
+                    module,
+                    entry_point: Some(name),
+                    buffers: &with_attributes(buffers, &attributes),
+                },
+                primitive: cull(two_sided),
+                depth_stencil: Some(depth_state(true, CompareFunction::Greater)),
+                multisample: MultisampleState::default(),
+                fragment: Some(FragmentState {
+                    module,
+                    entry_point: Some("fs"),
+                    targets: &[Some(target(SCENE_NORMALS_FORMAT))],
                 }),
             },
         )
@@ -920,10 +973,17 @@ impl Pipelines {
                 )?,
                 None => lit,
             };
-            Ok((lit, inputs, shadows))
+            let surroundings = match scene.scene_with_surroundings {
+                Some(group) => layout(
+                    "3d lit with surroundings",
+                    &[scene.view, group, material, scene.objects],
+                )?,
+                None => lit,
+            };
+            Ok((lit, inputs, shadows, surroundings))
         };
-        let (plain, plain_inputs, plain_shadows) = lit_layouts(materials.plain)?;
-        let (maps, maps_inputs, maps_shadows) = lit_layouts(materials.maps)?;
+        let (plain, plain_inputs, plain_shadows, surroundings) = lit_layouts(materials.plain)?;
+        let (maps, maps_inputs, maps_shadows, maps_surroundings) = lit_layouts(materials.maps)?;
         let layouts = Layouts {
             lit: plain,
             inputs: plain_inputs,
@@ -931,6 +991,8 @@ impl Pipelines {
             maps_inputs,
             shadows: plain_shadows,
             maps_shadows,
+            surroundings,
+            maps_surroundings,
             wire: layout(
                 "wire",
                 &[scene.view, scene.scene, wire_layout, scene.objects],
@@ -1291,6 +1353,10 @@ impl Pipelines {
             make(root, defs, &with_samples(desc, samples))
         };
         let module = self.no_module;
+        if let Extra::Normals { cut } = of.extra {
+            let layout = self.layouts.lit;
+            return normals(module, cut, layout, two_sided, place, &mut make);
+        }
         let Some(variant) = of.extra.variant(of.mode) else {
             let layout = self.layouts.lit;
             return depth(module, DepthCut::Alpha, layout, two_sided, place, &mut make);
@@ -1306,6 +1372,8 @@ impl Pipelines {
             (true, Lighting::Inputs) => self.layouts.maps_inputs,
             (false, Lighting::Shadows) => self.layouts.shadows,
             (true, Lighting::Shadows) => self.layouts.maps_shadows,
+            (false, Lighting::Surroundings) => self.layouts.surroundings,
+            (true, Lighting::Surroundings) => self.layouts.maps_surroundings,
             (false, _) => self.layouts.lit,
             (true, _) => self.layouts.maps,
         };
@@ -1321,18 +1389,30 @@ impl Pipelines {
                 targets: &IDS,
                 depth: over,
             },
-            Extra::Masked { ids, .. } | Extra::Shadowed { ids, .. } => {
+            Extra::BlendedSurrounded => Surface {
+                entry: "fs_blend",
+                targets: &BLEND,
+                depth: over,
+            },
+            Extra::Masked { ids, .. }
+            | Extra::Shadowed { ids, .. }
+            | Extra::Surrounded { ids, .. } => {
                 Surface::opaque(if ids { "fs_lights_ids" } else { "fs_lights" }, ids)
             }
-            Extra::MaskedDepth => Surface::opaque("fs", false),
+            Extra::MaskedDepth | Extra::Normals { .. } => Surface::opaque("fs", false),
             // What is there is what was seen: from whichever side.
             Extra::ShadowLight => Surface {
                 entry: "shadow_light",
                 targets: SceneLayouts::color_targets(false),
                 depth: depth_state(false, CompareFunction::Equal),
             },
+            Extra::Value(value) => Surface {
+                entry: value.entry(),
+                targets: SceneLayouts::color_targets(false),
+                depth: depth_state(false, CompareFunction::Equal),
+            },
         };
-        let two_sided = two_sided || of.extra == Extra::ShadowLight;
+        let two_sided = two_sided || matches!(of.extra, Extra::ShadowLight | Extra::Value(_));
         lit(shader, layout, two_sided, place, surface, &mut make)
     }
 

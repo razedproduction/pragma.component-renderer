@@ -208,3 +208,76 @@ defs = { ALPHA = true, SHADOWS = true }
 [[variant]]
 root = "toon::cloth"
 defs = { ALPHA = true, SHADOWS = true, TIER_LOW = true }
+
+# Scenes with surroundings (DECISIONS.md #172): without these it has the light of the sky there.
+[[variant]]
+root = "toon::solid"
+defs = { SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { FADE = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { FADE = true, SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { ALPHA = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "toon::solid"
+defs = { ALPHA = true, SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { FADE = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { FADE = true, SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { ALPHA = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "toon::sheet"
+defs = { ALPHA = true, SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { FADE = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { FADE = true, SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { ALPHA = true, SHADOWS = true, SURROUNDINGS = true }
+
+[[variant]]
+root = "toon::cloth"
+defs = { ALPHA = true, SHADOWS = true, SURROUNDINGS = true, TIER_LOW = true }

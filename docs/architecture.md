@@ -320,11 +320,11 @@ Culling, lists, fades, picks, debug views and recovery stay with `Scene3d` and w
 
 1. **Depth prepass** (opaque and alpha-tested): early-z for the expensive shading pass. Today it
    runs in views that point or spot lights reach, or by a setting in all or none, and writes depth
-   alone (DECISIONS #89, #90). It will also
-   write view-space normals into `SceneNormals` (SSAO #40, later SSR and contact shadows), motion
+   alone (DECISIONS #89, #90). When a feature asks for `SceneNormals`, a second target gets the
+   normals of the meshes (SSAO #40, later SSR and contact shadows; DECISIONS #174). It will also write motion
    vectors into `SceneMotion` when TAA is on (#49). Object ids stay in the opaque pass (#89). With
-   MSAA, normals are resolved by averaging and renormalizing, depth for SSAO by the nearest sample,
-   ids from sample 0 (DECISIONS #40, #36).
+   MSAA there is a prepass with one sample for whoever reads it before the light (#133), so normals and
+   depth need no resolve; ids are from sample 0 (DECISIONS #36).
 2. **Cluster build** (CPU, DECISIONS #87): the view frustum is split into froxels (16 × 9 × 24 by
    default, exponential depth slices up to `cluster_far` or the farthest reach of a light in view,
    since the projection itself has no far plane; DECISIONS #29); they are made again only when the
@@ -398,8 +398,8 @@ selected by shader defs (§10), never by different material data:
 
 | Tier | Direct light | Ambient / environment | Material extensions | Milestone |
 |---|---|---|---|---|
-| `Low` | GGX distribution times a line of the roughness, no visibility or Fresnel term (DECISIONS #136); a lower per-cluster light cap | as `Medium` today; no cubemap sampling once `Medium` has it | ignored (the base layer is shaded) | M3 |
-| `Medium` (default) | GGX, height-correlated Smith visibility, Schlick Fresnel | M3: spherical harmonics (from the engine's environment map or a constant ambient); M5: split-sum IBL (prefiltered specular cubemap + DFG lookup table) | ignored | M3, M5 |
+| `Low` | GGX distribution times a line of the roughness, no visibility or Fresnel term (DECISIONS #136); a lower per-cluster light cap | two colors, from the sky or from the surroundings (#172); no cube map | ignored (the base layer is shaded) | M3 |
+| `Medium` (default) | GGX, height-correlated Smith visibility, Schlick Fresnel | harmonics and split-sum reflections of the surroundings where the program sets them (#172, §6.6a); else two colors of the sky | ignored | M3, M5 |
 | `High` | as `Medium`, plus multiple-scattering energy compensation (from the same DFG table) and specular occlusion | split-sum IBL | clearcoat, anisotropy, sheen — compiled only into materials that use them | M5 |
 
 - **The tier changes shading, never data.** A material instance has the same parameters and
@@ -418,7 +418,7 @@ selected by shader defs (§10), never by different material data:
   (null backend: variant counts and compile times) and covered by golden images per tier (M8).
 
 **What there is since M3h** (DECISIONS #128, #129, #135, #136): `PbrTier::Low` and `Medium`. `Medium` is the shading of before,
-with the ambient light of before; harmonics and height-correlated visibility for it are open questions. `Low` differs only in what lights do. A tier with a number of
+with the ambient light of before, until the program sets `Environment::surroundings` (§6.6a). `Low` differs only in what lights do. A tier with a number of
 samples is a **mode**, four in all. The default mode has registered pipelines. The others get theirs while the program runs,
 only for what is drawn, on the threads of `Scene3d::with_executor`; until they are there the view is drawn in the nearest mode that is.
 `PbrSettings::prepare` has them made on a loading screen, `QualityStates` says how far they are.
@@ -455,8 +455,7 @@ only for what is drawn, on the threads of `Scene3d::with_executor`; until they a
 
 ### 6.6 Also in the 3D base
 
-Image-based lighting from an engine-provided environment map or from the dynamic sky (§6.7)
-(prefiltered specular and diffuse irradiance computed on the GPU, M5); skinned meshes (joint
+Image-based lighting from an image of the program or from the sky (§6.6a), later from the dynamic sky (§6.7); skinned meshes (joint
 matrices from the engine, skinning in the vertex shader; the previous frame's joints are kept
 for motion vectors, M5); morph targets (sparse deltas, weights
 per instance, applied before skinning in a compute pass into the mesh pool's scratch region, M5,
@@ -491,6 +490,27 @@ inverse transpose of the blended linear part before applying the instance
 normal matrix. For an absolute determinant at or below 1e-12 it keeps the
 bind normal. Wireframe pulls the same positions and influences by corner.
 History for motion vectors and morph targets remain in M5.
+
+### 6.6a Light of the surroundings (M5b, DECISIONS #172, #173)
+
+`Environment::surroundings` says what is around a scene: nothing (as before), its `Sky`, or an equirectangular image with a turn and the nits of its 1.
+
+```text
+Sky, sun on the ground ─┐
+                        ├─ cube map, size² ─ halved down to 16² ─┬─ nine harmonics ─ uniform buffer
+image ──────────────────┘                                        └─ GGX for each level ─ reflections, down to 4²
+```
+
+- **When:** in one compute pass, in the frame in which something that it is made of changed: a color, the image, its turn, the sun if there is a color of the ground, or the settings. In all other frames it costs
+  nothing. While an image is on its way the scene has the light of the sky. Without memory for the maps too, with a warning, and the device is asked again every 30 frames.
+- **Only the first step knows the source.** The dynamic sky (§6.7) and local probes (§6.9) put another one before the same rest.
+- **`Medium`**: diffuse light from the harmonics; reflections from the level of the roughness, times two numbers of a table for reflectance and roughness (split-sum) that has the height-correlated visibility of the lamps.
+  The table is made once for each device.
+- **`Low`**: two colors, of the light around a normal straight up and straight down, and the shader of before. No cube map.
+- **The lit shaders with it are variants**, `SURROUNDINGS`, with shadows and lighting inputs in them. A program that sets no surroundings makes none of them, no maps and no table.
+- **Light of the ground:** `Environment::ground`, a color. The lower half of what lights surfaces is then that color times what falls on a flat ground: the upper half of the surroundings and the sun. The picture of the
+  background stays. It works without surroundings too, there with the two colors of the sky.
+- **The background** is the image where a camera shows the sky.
 
 ### 6.7 Dynamic sky and environment (M5, DECISIONS #23)
 
@@ -540,6 +560,10 @@ decals; outside every probe the global environment applies. No offline baking.
 GTAO at half resolution from depth and `SceneNormals`, bilateral upsampling and blur, no
 temporal dependency; it attenuates ambient and environment light only. A quality setting with
 an *off* level.
+
+**Built (M5b, DECISIONS #174):** a feature of its own, `AmbientOcclusion`, for programs that list it, and off without `AmbientOcclusionSettings`. Three raster passes in `BuildStage::Lighting`: horizons at half resolution, a blur over 4 by 4 pixels
+that stops at edges, and the way back to full resolution. It writes `LightingInput::AmbientOcclusion`, as an extension would. Reflections are darkened by less than diffuse light where a surface is smooth and is
+looked at from the front, by a formula of the roughness and the angle. Off, it asks for no depth, no normals and draws nothing.
 
 ### 6.11 Occlusion culling (M6, DECISIONS #50)
 
@@ -965,7 +989,7 @@ live session ── FrameRecorder ──► capture (versioned: inputs + recorde
 ### Debugging (M3, DECISIONS #36)
 
 - **Debug view modes** per view: overdraw, lights per cluster, shadow atlas and cascades, LOD
-  levels, albedo / normals / roughness / metallic, wireframe (barycentric, no RHI polygon mode),
+  levels, albedo / normals / roughness / metallic and mip level (DECISIONS #175), wireframe (barycentric, no RHI polygon mode),
   mip levels, occlusion-culled objects (M6). Each mode is a graph shape: free when off.
   E4 replays opaque mesh batches only on diagnostic views. Normals and wireframe test
   against the original depth. Overdraw adds 1/8 per front-facing fragment without depth

@@ -38,6 +38,8 @@ const DARK: Environment = Environment {
         ground: LinearRgba::BLACK,
     },
     fog: None,
+    ground: None,
+    surroundings: pragma_renderer::d3::Surroundings::None,
 };
 
 fn adapters() -> Vec<Adapter> {

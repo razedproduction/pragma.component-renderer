@@ -1,8 +1,14 @@
 // The built-in material, and the diagnostic views that share its vertex stage.
 #define MATERIAL_READS_PIXEL 0
 import pragma.material;
+#ifndef VIEWS
+#define VIEWS 0
+#endif
 #ifndef SHADOWS
 #define SHADOWS 0
+#endif
+#ifndef SURROUNDINGS
+#define SURROUNDINGS 0
 #endif
 #if SHADOWS
 import pragma.shadows;
@@ -57,7 +63,7 @@ float4 lod_levels(float4 pixel : SV_Position, Varyings i) : SV_Target0
     return display_color(color * (0.7 + 0.3 * normalize(i.normal).y));
 }
 
-#elif SHADOWS && !ALPHA && !FADE
+#elif SHADOWS && !ALPHA && !FADE && !SURROUNDINGS
 
 // The cascade by its color and the light of the sun, or without one that of the lamps: for
 // `DebugView::Shadows`.
@@ -88,6 +94,11 @@ float4 shadow_light(float4 pixel : SV_Position, Varyings i) : SV_Target0
     float glow = lamps / (lamps + view.pre_exposure * 20.0);
     return display_color(color * (0.12 + 0.6 * light) + float3(0.35, 0.3, 0.2) * glow);
 }
+
+#elif VIEWS
+
+#define VIEWED(i) shading_point((i).object, (i).position, (i).normal, (i).uv, float2(0.0))
+#include "pragma/material_views.slang"
 
 #elif !INPUTS && !ALPHA && !SHADOWS
 

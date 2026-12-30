@@ -244,6 +244,16 @@ impl Slot for SceneDepth {
     const NAME: &'static str = "SceneDepth";
 }
 
+/// The normals of the surfaces in [`SceneDepth`] (DECISIONS.md #174), in
+/// [`SCENE_NORMALS_FORMAT`](crate::SCENE_NORMALS_FORMAT): in the space of the view, with one sample, read
+/// with `pragma.normals`. Only for who [asked](crate::PrepareContext::ask), and missing where something
+/// was drawn that has none: `screen_normal` of `pragma.screen` finds them in the depth then.
+#[derive(Debug)]
+pub struct SceneNormals;
+impl Slot for SceneNormals {
+    const NAME: &'static str = "SceneNormals";
+}
+
 /// The view's **object-id target** (DECISIONS.md #36, #57): [`OBJECT_ID_FORMAT`](crate::OBJECT_ID_FORMAT)
 /// (`R32Uint`), cleared to 0 ("nothing") by the first feature that writes it; each drawn
 /// object's index from [`PrepareContext::object_index`](crate::PrepareContext::object_index).
@@ -793,6 +803,13 @@ impl RenderGraphBuilder {
             || self.asks.iter().any(|(view, id)| {
                 *id == TypeId::of::<S>() && (view.is_none() || *view == self.view)
             })
+    }
+
+    /// Takes slot `S` away from the view being built: what comes later finds nothing in it.
+    pub fn remove_slot<S: Slot>(&mut self) -> Option<GraphTexture> {
+        let id = TypeId::of::<S>();
+        let at = self.slots.iter().position(|(of, _, _)| *of == id)?;
+        Some(self.slots.remove(at).2)
     }
 
     /// Slot `S` of the view being built, if a pass wrote it.

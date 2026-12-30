@@ -72,6 +72,7 @@
 
 use pragma_renderer_core::ShaderPackage;
 
+mod ambient_occlusion;
 mod batch;
 mod data;
 mod debug;
@@ -95,8 +96,10 @@ mod shadows;
 #[path = "../../pragma_renderer_core/tests/support/spirv.rs"]
 #[allow(clippy::arithmetic_side_effects)]
 mod spirv;
+mod surroundings;
 mod visibility;
 
+pub use ambient_occlusion::{AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings};
 pub use data::{SCENE_DATA_VERSION, SceneData, SceneLayouts, SceneView};
 pub use debug::{DebugCommands, DebugDraw, DebugLines, DebugShape, Grid};
 pub use forward::{DepthPrepass, Scene3d};
@@ -116,9 +119,11 @@ pub use quality::{DrawnQuality, PbrSettings, PbrTier, QualityMode, QualityState,
 pub use scene::{
     Background, Camera, CameraId, Command3d, DebugView, DirectionalLight, Environment, Exposure,
     Fog, FogColor, Light, LightId, MaterialTypeCommand, MeshInstance, MeshInstanceId,
-    PhysicalCamera, PointLight, Projection, Scene3dCommands, Sky, SpotLight,
+    PhysicalCamera, PointLight, Projection, Scene3dCommands, Sky, SpotLight, Surroundings,
+    SurroundingsImage,
 };
 pub use shadows::ShadowSettings;
+pub use surroundings::SurroundingsSettings;
 pub use visibility::{CullSettings, VisibleInView, VisibleObjects};
 
 /// The shader modules of the 3D path. `pragma::scene3d`, `pragma::draw3d` and `pragma::lights` are for other shaders

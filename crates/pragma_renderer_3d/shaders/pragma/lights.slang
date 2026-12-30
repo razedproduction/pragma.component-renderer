@@ -23,6 +23,14 @@ import pragma.view;
 import pragma.shadows;
 #endif
 
+// The light of an environment (DECISIONS.md #172), which comes with SHADOWS.
+#ifndef SURROUNDINGS
+#define SURROUNDINGS 0
+#endif
+#if SURROUNDINGS
+import pragma.surroundings;
+#endif
+
 static const float PI = 3.14159265;
 
 /// A point of a surface, ready to be lit.
@@ -87,8 +95,14 @@ public float3 direct_light(Surface s, float3 l, float3 illuminance)
     float a2 = a * a;
     float denom = ndh * ndh * (a2 - 1.0) + 1.0;
     float d = a2 / (PI * denom * denom);
+#if SURROUNDINGS
+    // Shadowing and masking by the same bumps (Heitz 2014), as in the table for the surroundings.
+    float vis = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2)
+        + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-7);
+#else
     float k = a * 0.5;
     float vis = 0.25 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k));
+#endif
     // Rounding makes the cosine a little larger than 1 where the light comes from the camera.
     float3 f = s.f0 + (1.0 - s.f0) * pow(max(1.0 - vdh, 0.0), 5.0);
     return (s.diffuse / PI + d * vis * f) * illuminance * ndl;
@@ -197,6 +211,12 @@ public LocalLight local_light(inout LocalLights lights, uint i)
         * (window * window * cone * cone / max(square, 1e-4) * view.pre_exposure);
 #if SHADOWS
     uint shadow = light_shadow(item.x);
+#if SURROUNDINGS
+    if (!takes_shadows())
+    {
+        shadow = 0u;
+    }
+#endif
     if (shadow != 0u && window * cone > 0.0)
     {
         o.illuminance *= lamp_shadow(shadow, lights.position, lights.normal, o.direction);

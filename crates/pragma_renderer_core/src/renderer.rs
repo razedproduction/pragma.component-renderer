@@ -45,6 +45,9 @@ use crate::{
 pub const SCENE_COLOR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// The format of the scene depth ([`SceneDepth`](crate::SceneDepth)): reversed-Z, cleared to 0 (DECISIONS.md #29).
 pub const SCENE_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
+/// The format of the normals of the scene ([`SceneNormals`](crate::SceneNormals)): 12 bits for each of two
+/// octahedral coordinates, as `pragma.normals` packs them (DECISIONS.md #174).
+pub const SCENE_NORMALS_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 /// The format of an offscreen surface ([`Renderer::add_offscreen_surface`]): 8-bit sRGB RGBA, as a
 /// window's swapchain usually is.
 pub const OFFSCREEN_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;

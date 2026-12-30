@@ -8,7 +8,7 @@ use pragma_renderer::d2::PixelFit;
 use pragma_renderer::d3::PbrTier;
 
 use crate::reference::Place;
-use crate::view::{DYNAMIC, Kind, Look, Shown, Times, View};
+use crate::view::{Around, DYNAMIC, Kind, Look, Shown, Times, View};
 
 /// What happens to the window or to what it shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,6 +65,7 @@ impl Script {
             samples: AntiAliasing::Off,
             resolution: RenderResolution::Native,
             shadows: false,
+            around: Around::Nothing,
         };
         let shaded = Look {
             shadows: true,
@@ -157,6 +158,24 @@ impl Script {
             Step::Look(Look {
                 kind: Kind::Place(Place::Noon),
                 ..shaded
+            }),
+            // The light of what is around, made anew on another device.
+            Step::Look(Look {
+                kind: Kind::Place(Place::Noon),
+                around: Around::Sky,
+                ..shaded
+            }),
+            Step::LoseDevice,
+            Step::Look(Look {
+                kind: Kind::Place(Place::Noon),
+                around: Around::Image,
+                samples: AntiAliasing::Msaa4,
+                ..shaded
+            }),
+            Step::Look(Look {
+                kind: Kind::Both,
+                around: Around::Image,
+                ..plain
             }),
             Step::Minimize,
             Step::Restore,

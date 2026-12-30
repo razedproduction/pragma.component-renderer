@@ -7,12 +7,13 @@ use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{
     AntiAliasing, DynamicResolution, DynamicResolutionSettings, FrameInput, FrameOutcome,
-    FrameReport, ProfileSink, RenderError, RenderResolution, RenderTarget, Renderer,
-    RendererDescriptor, SkipReason, SurfaceDesc, SurfaceId, Tonemapping,
+    FrameReport, ProfileSink, RenderError, RenderResolution, RenderSettings, RenderTarget,
+    Renderer, RendererDescriptor, SkipReason, SurfaceDesc, SurfaceId, TextureId, Tonemapping,
 };
 use pragma_renderer::d2::{PixelFit, Scene2d};
 use pragma_renderer::d3::{
-    Camera, CameraId, Exposure, PbrTier, QualityMode, QualityStates, Scene3d, Scene3dCommands,
+    AmbientOcclusion, AmbientOcclusionSettings, Camera, CameraId, Environment, Exposure, PbrTier,
+    QualityMode, QualityStates, Scene3d, Scene3dCommands, Surroundings, SurroundingsImage,
 };
 use pragma_renderer::post::Upscale;
 use pragma_renderer::pragma_math::Quat;
@@ -22,6 +23,7 @@ use pragma_renderer::pragma_rhi::{Adapter, RhiError, Surface};
 
 use crate::flat::{Flat, Textures};
 use crate::reference::{Place, Spawned};
+use crate::surround;
 
 /// What the window shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -83,6 +85,39 @@ pub struct Look {
     pub resolution: RenderResolution,
     /// Whether the lights of a 3D scene have shadows.
     pub shadows: bool,
+    /// What its surfaces mirror.
+    pub around: Around,
+}
+
+/// Where the ambient light of a 3D scene comes from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Around {
+    /// From two colors.
+    Nothing,
+    /// From the sky, with ambient occlusion.
+    Sky,
+    /// From an image, with ambient occlusion.
+    Image,
+}
+
+impl Around {
+    /// The one after it.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Nothing => Self::Sky,
+            Self::Sky => Self::Image,
+            Self::Image => Self::Nothing,
+        }
+    }
+
+    /// For the title.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Nothing => "",
+            Self::Sky => ", sky around",
+            Self::Image => ", image around",
+        }
+    }
 }
 
 /// The scale follows the times of the frames.
@@ -164,6 +199,10 @@ pub struct View {
     spawned: Option<Spawned>,
     /// Whether its lights have shadows.
     shadows: bool,
+    /// What is around it.
+    around: Around,
+    /// For [`Around::Image`], from its first time on.
+    image: Option<TextureId>,
     textures: Textures,
     flat: Option<Flat>,
     /// Seconds in which things moved.
@@ -192,7 +231,14 @@ impl View {
             &adapter,
             &RendererDescriptor::default(),
             vec![
-                Box::new(Scene3d::new().with_executor(&executor)),
+                // The inputs are for the ambient occlusion.
+                Box::new(
+                    Scene3d::new()
+                        .with_executor(&executor)
+                        .with_lighting_inputs(),
+                ),
+                // Off without settings.
+                Box::new(AmbientOcclusion::new()),
                 Box::new(Scene2d::new()?),
                 Box::new(Upscale::new()),
             ],
@@ -218,6 +264,8 @@ impl View {
             camera,
             spawned: None,
             shadows: false,
+            around: Around::Nothing,
+            image: None,
             textures,
             flat: None,
             time: 0.0,
@@ -408,12 +456,41 @@ impl View {
             Some(spawned) => spawned,
             none => {
                 self.shadows = false;
+                self.around = Around::Nothing;
                 none.insert(scene.spawn(&mut commands)?)
             }
         };
         if self.shadows != self.look.shadows {
             self.shadows = self.look.shadows;
             spawned.shadows(&mut commands, &scene, self.shadows);
+        }
+        if self.around != self.look.around {
+            self.around = self.look.around;
+            let surroundings = match self.around {
+                Around::Nothing => Surroundings::None,
+                Around::Sky => Surroundings::Sky,
+                Around::Image => {
+                    let image = match self.image {
+                        Some(image) => image,
+                        None => *self.image.insert(commands.add_texture(surround::image()?)),
+                    };
+                    // As bright as the light of the scene: the image is one at noon.
+                    let intensity = 1000.0 * scene.lux / 100_000.0;
+                    Surroundings::Image(SurroundingsImage {
+                        intensity,
+                        ..SurroundingsImage::new(image)
+                    })
+                }
+            };
+            commands.set_environment(Environment {
+                surroundings,
+                ..scene.environment()
+            });
+            let mut settings = RenderSettings::default();
+            if self.around != Around::Nothing {
+                settings.set(AmbientOcclusionSettings::default());
+            }
+            self.renderer.apply_settings(settings)?;
         }
         let turn = Quat::from_rotation_y(self.swing.sin() * 0.25);
         let camera = scene.camera(target);

@@ -124,8 +124,8 @@ pub use gpu::{
 pub use graph::{
     BufferDesc, ColorLoad, ComputePassBuilder, DepthLoad, GraphBindGroup, GraphBinding,
     GraphBuffer, GraphTexture, ImportedTexture, Output, PassContext, PassKind, RasterPass,
-    RenderGraph, RenderGraphBuilder, RenderGraphError, SceneColor, SceneDepth, SceneObjectIds,
-    Slot, TextureDesc, TransferPass,
+    RenderGraph, RenderGraphBuilder, RenderGraphError, SceneColor, SceneDepth, SceneNormals,
+    SceneObjectIds, Slot, TextureDesc, TransferPass,
 };
 pub use ids::{IdSpace, IdTable, MaterialId, MeshId, ObjectId, RawId, SurfaceId, TextureId};
 pub use pick::{OBJECT_ID_FORMAT, PickRequest, PickResult};
@@ -133,7 +133,7 @@ pub use pick::{OBJECT_ID_FORMAT, PickRequest, PickResult};
 pub use pragma_math::LargeTransform;
 pub use renderer::{
     BindingBudget, DISPLAY_BLEND, HdrImage, OFFSCREEN_FORMAT, Renderer, RendererDescriptor,
-    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SurfaceDesc,
+    SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT, SCENE_NORMALS_FORMAT, SurfaceDesc,
 };
 pub use requirements::{DeviceRequirements, ReducedLimit};
 pub use resident::{ResidentBuffer, ResidentPart, ResidentSync};

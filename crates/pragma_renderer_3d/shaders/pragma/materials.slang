@@ -44,6 +44,21 @@ public float material_alpha(ObjectRef o, float2 uv)
     return saturate(alpha * base_color_texture.Sample(base_color_sampler, uv).a);
 }
 
+/// The level of the color texture that fits the pixel at `uv`, or -1 for a texture with one level. A sampler
+/// with anisotropy reads a finer one where a surface is seen flat. Fragment stage only, outside of branches.
+public float material_mip_level(float2 uv)
+{
+    uint width;
+    uint height;
+    uint levels;
+    base_color_texture.GetDimensions(0u, width, height, levels);
+    float2 size = float2(float(width), float(height));
+    float2 dx = ddx(uv) * size;
+    float2 dy = ddy(uv) * size;
+    float level = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-12));
+    return levels > 1u ? clamp(level, 0.0, float(levels - 1u)) : -1.0;
+}
+
 /// Where the alpha is less than this the surface has a hole; 0 for a material without holes.
 public float alpha_cutoff(ObjectRef o)
 {

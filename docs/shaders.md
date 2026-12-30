@@ -107,6 +107,7 @@ more fields.
 | `pragma.screen` | core | `screen_position`, `screen_normal` |
 | `pragma.scene3d` | 3d | `Scene`, `scene`, `sky_radiance`, `has_fog`, `fogged`, `fog_amount`, `fog_along`, `background_color` |
 | `pragma.lights` | 3d | `Surface`, `lit_surface`, `direct_light`, `LocalLights`, `lights_at`, `LocalLight`, `local_light`, `local_lights`, `cluster_is_full`, `ViewLight`, `view_light`, `view_light_count` |
+| `pragma.normals` | core | `encode_normal`, `has_normal`, `decode_normal`: what `SceneNormals` holds |
 | `pragma.shading` | 3d | `surface_color`, `shade_surface`, `far_light`, `has_sun`, `sun_light`, `ambient_light`, `ambient_radiance` |
 | `pragma.material` | 3d | `IMaterialShader`, `ShadingPoint`; with it all modules a material type needs |
 | `pragma.maps` | 3d | `type_texture_0`, `type_texture_1`; for roots with `MATERIAL_MAPS` as 1 |
@@ -114,7 +115,7 @@ more fields.
 | `pragma.vertices` | 3d | `pull_position` |
 | `pragma.draw3d` | 3d | `ObjectRef`, `object_ref`, `object_id`, `object_material`, `object_position`, `object_normal`, `vertex_normal`, `unpack_position`, `skin_matrix`, `skin_position`, `skin_normal`, `Material`, `ObjectBox`, `object_box`, `MeshLayout`, `mesh_layout`, `table_row`, `object_detail`, `faded_out`, `detail_level` |
 
-**Definitions** that these modules know: `INPUTS` for lighting inputs, `SHADOWS` for views with shadows (and lighting inputs), and `TIER_LOW` for the cheaper light of `PbrTier::Low`. What they give keeps
+**Definitions** that these modules know: `INPUTS` for lighting inputs, `SHADOWS` for views with shadows (and lighting inputs), `SURROUNDINGS`, always with `SHADOWS`, for scenes with `Environment::surroundings`, and `TIER_LOW` for the cheaper light of `PbrTier::Low`. What they give keeps
 its meaning, so a shader is the same text with and without them.
 
 **What a pass writes into scene color goes through `sample_color`** if the pass can have four samples. `surface_color` and `display_color` do it. In a view
@@ -136,7 +137,7 @@ What each module binds, so that a shader of yours knows what is free:
 | Group | Bound by | Free for you |
 |---|---|---|
 | 0 | `pragma.view` | no |
-| 1 | `pragma.scene3d`; with `INPUTS` or `SHADOWS`, `pragma.shading` | if you import neither |
+| 1 | `pragma.scene3d`; with `INPUTS` or `SHADOWS`, `pragma.shading`; with `SURROUNDINGS`, 9 to 12 too | if you import neither |
 | 2 | `pragma.materials` (0 to 2), `pragma.vertices` (3, 4), `pragma.maps` (5 to 10) | if you import neither |
 | 3 | `pragma.draw3d` | if you do not import it |
 

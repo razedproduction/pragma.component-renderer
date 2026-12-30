@@ -48,6 +48,8 @@ mod reference;
 mod sprites;
 #[path = "support/surfaces.rs"]
 mod surfaces;
+#[path = "support/surround.rs"]
+mod surround;
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -67,11 +69,11 @@ use pragma_renderer::d2::{
     UiTextureFormat, UiVertex,
 };
 use pragma_renderer::d3::{
-    Background, Camera, DebugCommands, DebugDraw, DebugLines, DebugShape, DebugView,
-    DirectionalLight, Environment, Exposure, Fog, Grid, Light, LodSettings, MeshInstance,
-    MeshInstanceId, Outline, OutlineCommands, PbrSettings, PbrTier, PhysicalCamera, PointLight,
-    QualityMode, QualityStates, Scene3d, Scene3dCommands, SelectionOutline, ShadowSettings, Sky,
-    SpotLight,
+    AmbientOcclusion, AmbientOcclusionSettings, Background, Camera, DebugCommands, DebugDraw,
+    DebugLines, DebugShape, DebugView, DirectionalLight, Environment, Exposure, Fog, Grid, Light,
+    LodSettings, MeshInstance, MeshInstanceId, Outline, OutlineCommands, PbrSettings, PbrTier,
+    PhysicalCamera, PointLight, QualityMode, QualityStates, Scene3d, Scene3dCommands,
+    SelectionOutline, ShadowSettings, Sky, SpotLight, Surroundings, SurroundingsImage,
 };
 use pragma_renderer::post::Upscale;
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Rect, Vec2, Vec3};
@@ -676,6 +678,8 @@ struct Output<'a> {
     quality: Option<(PbrTier, AntiAliasing, RenderResolution)>,
     /// If not the default ones.
     shadows: Option<ShadowSettings>,
+    /// With the feature for it.
+    occlusion: Option<AmbientOcclusionSettings>,
 }
 
 impl Output<'_> {
@@ -729,7 +733,7 @@ fn shown_scene(
     };
     // Pipelines of other modes are made while frames are drawn.
     let executor = Executor::new(pool, AsyncConfig::default())?;
-    let features = match out.quality {
+    let mut features = match out.quality {
         Some(_) => {
             let mut features = features();
             features[0] = Box::new(Scene3d::new().with_executor(&executor));
@@ -752,6 +756,9 @@ fn shown_scene(
             }
         },
     };
+    if out.occlusion.is_some() {
+        features.insert(1, Box::new(AmbientOcclusion::new()));
+    }
     let mut renderer = Renderer::new(adapter, &desc, features)?;
     let mut settings = out.gpu.settings();
     if out.fade
@@ -769,6 +776,9 @@ fn shown_scene(
     }
     if let Some(shadows) = out.shadows {
         settings.set(shadows);
+    }
+    if let Some(occlusion) = out.occlusion {
+        settings.set(occlusion);
     }
     renderer.apply_settings(settings)?;
     let size = out.size;
@@ -1614,6 +1624,147 @@ fn shadow_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> 
     Ok(())
 }
 
+/// The [`famous`] models in the light of what is around them (DECISIONS.md #172, #173, #174), and the values
+/// of their materials (#175).
+fn surrounding_scenes(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Around {
+        Nothing,
+        Sky,
+        Image,
+    }
+    use Around::{Image, Nothing, Sky};
+    let native = RenderResolution::Native;
+    let low = Some((PbrTier::Low, AntiAliasing::Off, native));
+    let smooth = Some((PbrTier::Medium, AntiAliasing::Msaa4, native));
+    let none = DebugView::None;
+    // The least with which there are surroundings: more than the base needs.
+    if let Some(limits) = &mut out.limits {
+        limits.max_sampled_textures_per_shader_stage = 14;
+        limits.max_samplers_per_shader_stage = 4;
+        limits.max_uniform_buffers_per_shader_stage = 4;
+        limits.max_storage_textures_per_shader_stage = 1;
+        limits.max_texture_array_layers = 6;
+        limits.max_bindings_per_bind_group = limits.max_bindings_per_bind_group.max(13);
+    }
+    let meadow = LinearRgba::rgb(0.12, 0.2, 0.06);
+    let sand = LinearRgba::rgb(0.5, 0.33, 0.16);
+    for (name, around, ground, quality, occluded, alpha, debug_view) in [
+        ("around_sky", Sky, None, None, false, false, none),
+        ("around_image", Image, None, None, false, false, none),
+        ("around_low", Image, None, low, false, false, none),
+        ("around_msaa4", Image, None, smooth, true, false, none),
+        ("around_alpha", Image, None, None, false, true, none),
+        ("around_ground", Sky, Some(sand), None, false, false, none),
+        (
+            "around_shade",
+            Image,
+            Some(meadow),
+            None,
+            false,
+            false,
+            none,
+        ),
+        (
+            "around_occluded",
+            Image,
+            Some(meadow),
+            None,
+            true,
+            false,
+            none,
+        ),
+        ("ground", Nothing, Some(sand), None, false, false, none),
+        (
+            "view_albedo",
+            Nothing,
+            None,
+            None,
+            false,
+            false,
+            DebugView::Albedo,
+        ),
+        (
+            "view_roughness",
+            Nothing,
+            None,
+            None,
+            false,
+            false,
+            DebugView::Roughness,
+        ),
+        (
+            "view_metallic",
+            Nothing,
+            None,
+            None,
+            false,
+            false,
+            DebugView::Metallic,
+        ),
+        (
+            "view_mips",
+            Nothing,
+            None,
+            None,
+            false,
+            false,
+            DebugView::MipLevel,
+        ),
+    ] {
+        let shade = occluded || name == "around_shade";
+        out.quality = quality;
+        out.occlusion = occluded.then(|| AmbientOcclusionSettings {
+            radius: 1.0,
+            ..AmbientOcclusionSettings::default()
+        });
+        let setup = |c: &mut SceneCommands, target| {
+            if alpha {
+                alphas(c)?;
+            } else {
+                famous(c)?;
+            }
+            let surroundings = match around {
+                Nothing => Surroundings::None,
+                Sky => Surroundings::Sky,
+                Image => Surroundings::Image(SurroundingsImage {
+                    intensity: 1000.0,
+                    ..SurroundingsImage::new(c.add_texture(surround::image()?))
+                }),
+            };
+            c.set_environment(Environment {
+                ground,
+                surroundings,
+                ..Environment::default()
+            });
+            // In the shade there is nothing but the light from around.
+            let light = c.spawn_light(Light::Directional(DirectionalLight {
+                illuminance: if around == Image { 30_000.0 } else { 100_000.0 },
+                shadows: around != Nothing,
+                ..DirectionalLight::default()
+            }));
+            if shade {
+                c.despawn_light(light);
+            }
+            let exposure = if around == Image { 13.5 } else { 15.0 };
+            let _ = c.spawn_camera(Camera {
+                debug_view,
+                exposure: Exposure::Ev100(exposure),
+                tonemapping: if debug_view == none {
+                    Tonemapping::AgX
+                } else {
+                    Tonemapping::None
+                },
+                ..famous_camera(target)
+            });
+            Ok(())
+        };
+        scene(adapter, pool, out, name, false, setup, |_| {})?;
+    }
+    (out.quality, out.occlusion) = (None, None);
+    Ok(())
+}
+
 /// The color chart with every tone curve, and the places of `docs/light-reference.md`.
 fn references(adapter: &Adapter, pool: &ThreadPool, out: &mut Output<'_>) -> Res<()> {
     for place in Place::ALL {
@@ -1776,6 +1927,7 @@ fn run(options: &Options) -> Res<()> {
         fade: false,
         quality: None,
         shadows: None,
+        occlusion: None,
     };
     let nothing = |_: &mut SceneCommands| {};
 
@@ -2124,6 +2276,8 @@ fn run(options: &Options) -> Res<()> {
     sprite_scenes(&adapter, &pool, &mut out)?;
     alpha_scenes(&adapter, &pool, &mut out)?;
     shadow_scenes(&adapter, &pool, &mut out)?;
+    out.size = options.size;
+    surrounding_scenes(&adapter, &pool, &mut out)?;
     if out.only.is_none() {
         probe(&adapter, &pool, &out)?;
     }

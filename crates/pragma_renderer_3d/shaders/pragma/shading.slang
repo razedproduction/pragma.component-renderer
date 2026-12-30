@@ -25,6 +25,16 @@ import pragma.view;
 #if SHADOWS
 import pragma.shadows;
 #endif
+// SURROUNDINGS comes with SHADOWS, and has the light of an environment in it (DECISIONS.md #172).
+#ifndef SURROUNDINGS
+#define SURROUNDINGS 0
+#endif
+#if SURROUNDINGS
+import pragma.surroundings;
+#endif
+#ifndef TIER_LOW
+#define TIER_LOW 0
+#endif
 
 #if INPUTS || SHADOWS
 // `LightingInput` in `inputs.rs` is the Rust side. What nobody set is one texel that changes nothing.
@@ -35,7 +45,7 @@ import pragma.shadows;
 // Nearest, clamped: a texture of any size answers for any pixel.
 [[vk::binding(5, 1)]] SamplerState input_sampler;
 
-#if SHADOWS
+#if SHADOWS && !SURROUNDINGS
 // A bit for each input, in the order of the bindings.
 [[vk::binding(8, 1)]] ConstantBuffer<uint4> input_flags;
 #endif
@@ -76,7 +86,12 @@ public LocalLight sun_light(Surface s, float2 pixel)
 {
     LocalLight o = sun_light(pixel);
 #if SHADOWS
-    if (has_shadows() && dot(s.normal, o.direction) > 0.0)
+#if SURROUNDINGS
+    bool shadowed = has_shadows() && takes_shadows();
+#else
+    bool shadowed = has_shadows();
+#endif
+    if (shadowed && dot(s.normal, o.direction) > 0.0)
     {
         uint cascade;
         o.illuminance *= sun_shadow_at(s.position, s.shadow_normal, o.direction, cascade);
@@ -85,10 +100,38 @@ public LocalLight sun_light(Surface s, float2 pixel)
     return o;
 }
 
-// The radiance of the built-in sky and ground around a normal: half and half at the horizon.
+// The radiance around a normal: of the surroundings, or of the built-in sky and ground, half and half at the
+// horizon.
 float3 hemisphere(float3 normal)
 {
+#if SURROUNDINGS && TIER_LOW
+    return surroundings_hemisphere(normal) * view.pre_exposure;
+#elif SURROUNDINGS
+    return surroundings_around(normal) * view.pre_exposure;
+#else
     return lerp(scene.sky_ground.rgb, scene.sky_zenith.rgb, normal.y * 0.5 + 0.5);
+#endif
+}
+
+/// The radiance that comes from a normalized direction, in scene units, blurred as a surface with this
+/// perceptual roughness mirrors it. In views without surroundings, and in the tier `Low`, the mean around
+/// the direction. The material adds its own reflectance.
+public float3 reflected_radiance(float3 direction, float roughness)
+{
+#if SURROUNDINGS && !TIER_LOW
+    return surroundings_from(direction, roughness) * view.pre_exposure;
+#else
+    return hemisphere(direction);
+#endif
+}
+
+/// How much of the light from the mirror direction arrives where the part `occlusion` of the ambient light
+/// does: a smooth surface looks through a gap that a rough one does not (Lagarde and de Rousiers 2014).
+public float reflection_occlusion(Surface s, float occlusion)
+{
+    float cosine = saturate(dot(s.normal, s.view));
+    float smooth = exp2(-16.0 * s.roughness - 1.0);
+    return saturate(pow(max(cosine + occlusion, 1e-4), smooth) - 1.0 + occlusion);
 }
 
 /// The mean radiance around a normal, in scene units, weighted by the cosine: a white diffuse surface shows
@@ -115,9 +158,39 @@ public float3 ambient_radiance(float3 normal, float2 pixel)
 #endif
 }
 
+#if SURROUNDINGS && !TIER_LOW
+// The split sum (Karis 2013): what is mirrored of the surroundings, times the reflectance of the surface for
+// light from everywhere. `occlusion` is that of the material.
+float3 surrounding_light(Surface s, float2 pixel, float occlusion)
+{
+    float3 around = hemisphere(s.normal);
+    float3 mirror = reflected_radiance(reflect(-s.view, s.normal), s.roughness);
+    float2 share = surroundings_reflectance(saturate(dot(s.normal, s.view)), s.roughness);
+    if ((input_flags.x & 1u) != 0u)
+    {
+        float4 indirect = input_at(indirect_diffuse, pixel);
+        around = lerp(around, indirect.rgb, indirect.a);
+    }
+    if ((input_flags.x & 2u) != 0u)
+    {
+        float4 mirrored = input_at(reflections, pixel);
+        mirror = lerp(mirror, mirrored.rgb, mirrored.a);
+    }
+    if ((input_flags.x & 4u) != 0u)
+    {
+        occlusion *= input_at(ambient_occlusion, pixel).r;
+    }
+    return around * s.diffuse * occlusion
+        + mirror * (s.f0 * share.x + share.y) * reflection_occlusion(s, occlusion);
+}
+#endif
+
 /// What the surface sends to the camera of ambient light, in scene units.
 public float3 ambient_light(Surface s, float2 pixel)
 {
+#if SURROUNDINGS && !TIER_LOW
+    return surrounding_light(s, pixel, 1.0);
+#else
 #if SHADOWS && !INPUTS
     if (input_flags.x == 0u)
     {
@@ -138,6 +211,7 @@ public float3 ambient_light(Surface s, float2 pixel)
     return (diffuse + specular) * input_at(ambient_occlusion, pixel).r;
 #else
     return hemisphere(s.normal) * (s.diffuse + s.f0 * (1.0 - s.roughness) * 0.5);
+#endif
 #endif
 }
 
@@ -163,7 +237,12 @@ public float3 far_light(Surface s, Material m, float2 pixel, float occlusion)
         LocalLight sun = sun_light(s, pixel);
         color = direct_light(s, sun.direction, sun.illuminance);
     }
+#if SURROUNDINGS && !TIER_LOW
+    // What a smooth surface mirrors is less in the dark than this.
+    return color + (surrounding_light(s, pixel, occlusion) + m.emissive);
+#else
     return color + (ambient_light(s, pixel) * occlusion + m.emissive);
+#endif
 }
 
 /// The color of a surface with the built-in material model, in scene units, with everything that lights it.
