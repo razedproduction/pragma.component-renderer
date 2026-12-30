@@ -71,8 +71,8 @@ use pragma_renderer::core::{
     AlphaMode, AntiAliasing, AutoExposure, Criticality, DeviceRequirements, ImageData, ImageFormat,
     InitContext, LargeTransform, LinearRgba, MaterialDesc, MaterialLayers, MeshData, MeshLod,
     PrepareContext, QualityLevel, RenderError, RenderFeature, RenderGraphBuilder, RenderResolution,
-    RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands, Screenshot,
-    SpatialFrame, SurfaceDesc, SurfaceId, Tonemapping, ViewDesc, ViewIndex,
+    RenderSettings, RenderTarget, RenderWarning, Renderer, RendererDescriptor, SceneCommands,
+    Screenshot, SpatialFrame, SurfaceDesc, SurfaceId, Tonemapping, ViewDesc, ViewIndex,
 };
 use pragma_renderer::d2::{
     PixelFit, Scene2d, UiCommands, UiFilter, UiFrame, UiRenderer, UiTexture, UiTextureDesc,
@@ -803,7 +803,13 @@ fn shown_scene(
         features.push(Box::new(Develop::new()));
     }
     let mut renderer = Renderer::new(adapter, &desc, features)?;
-    let mut settings = out.gpu.settings();
+    // The renderer names settings that nothing in it reads: 2D alone gets none of 3D.
+    let solid = flat != Some(true) || out.quality.is_some();
+    let mut settings = if solid {
+        out.gpu.settings()
+    } else {
+        RenderSettings::default()
+    };
     if let Some((bloom, local)) = out.develop {
         settings.set(bloom);
         settings.set(local);
@@ -821,7 +827,7 @@ fn shown_scene(
         settings.set(samples);
         settings.set(resolution);
     }
-    if let Some(shadows) = out.shadows {
+    if let Some(shadows) = out.shadows.filter(|_| solid) {
         settings.set(shadows);
     }
     if let Some(occlusion) = out.occlusion {

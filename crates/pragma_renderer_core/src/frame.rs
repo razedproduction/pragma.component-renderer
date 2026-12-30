@@ -1,5 +1,10 @@
 //! A frame's inputs and its report (DECISIONS.md #15, #42).
 
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::SurfaceId;
 
 /// Everything about time a frame depends on — passed in, never read from a clock inside the
@@ -193,6 +198,8 @@ pub struct FrameCounters {
     pub lights: crate::LightCounts,
     /// The shadows of the frame.
     pub shadows: crate::ShadowCounts,
+    /// The work that is done once, and how much of it is still to come (DECISIONS.md #254).
+    pub work: crate::WorkCounts,
     /// The pictures of meshes that are far away.
     pub impostors: crate::ImpostorCounts,
     /// The vertices that morph targets moved: of the instances that something draws and that have other weights than
@@ -259,7 +266,8 @@ pub enum RenderWarning {
         /// What happened.
         reason: SkipReason,
     },
-    /// Commands dropped because a queue could not grow.
+    /// Commands that had no effect: the program had no memory to keep them (when they were recorded or applied), or no feature of the renderer reads
+    /// commands of their type.
     CommandsDropped {
         /// How many.
         count: usize,
@@ -292,6 +300,28 @@ pub enum RenderWarning {
         /// What is missing.
         needs: SettingNeeds,
     },
+    /// Settings that nothing reads: no feature of the renderer knows their type, as those for bloom without the feature
+    /// that draws it. Said once, in the first frame that has them
+    /// while no feature is quarantined.
+    SettingsUnread {
+        /// The names of their types, with their modules.
+        settings: Vec<&'static str>,
+    },
+    /// Pipelines that were begun do not get on: none of them came in the last ten seconds and 300 frames, by the time of
+    /// [`FrameInput`]. The threads of the executor are at work on something else, or one hangs. The frames go on
+    /// without them, and settings that wait for them keep waiting. Said once, and again after something came.
+    PipelinesStalled {
+        /// All of them, as [`Renderer::pending_pipelines`](crate::Renderer::pending_pipelines) has them.
+        waiting: Vec<crate::PendingPipeline>,
+    },
+    /// The [recording](crate::Renderer::start_recording) is full, or the program has no memory for it: it ended before
+    /// this frame. [`Renderer::finish_recording`](crate::Renderer::finish_recording) still gives what it has.
+    RecordingEnded {
+        /// The frames in it.
+        frames: usize,
+        /// Why.
+        error: crate::RenderError,
+    },
     /// A feature's own degradation.
     Feature {
         /// The feature.
@@ -311,6 +341,10 @@ pub enum SettingNeeds {
     HigherTier,
     /// More bindings for a shader than the device has.
     Bindings,
+    /// A value within its limits: the nearest one is used.
+    Range,
+    /// An [identity](crate::ViewDesc::with_identity) of the view.
+    Identity,
 }
 
 /// The most warnings one report keeps; the rest are counted in
@@ -501,42 +535,125 @@ impl FrameInput {
 
 /// Feature-specific settings, keyed by their concrete type.
 ///
+/// They are values: cheap to copy, and equal when they hold equal settings of the same types.
+///
 /// ```
 /// use pragma_renderer_core::RenderSettings;
+/// #[derive(Clone, PartialEq)]
 /// struct Shadows(u32);
-/// let mut settings=RenderSettings::default();
+/// let mut settings = RenderSettings::default();
 /// settings.set(Shadows(4));
-/// assert_eq!(settings.get::<Shadows>().unwrap().0,4);
+/// assert_eq!(settings.get::<Shadows>().unwrap().0, 4);
+///
+/// // One thing is another, and the rest stays.
+/// let before = settings.clone();
+/// settings.set(Shadows(2));
+/// assert!(settings != before);
+/// settings.set(Shadows(4));
+/// assert!(settings == before);
 /// ```
 ///
 /// [`Renderer::quality_settings`](crate::Renderer::quality_settings) makes some for a
-/// [`QualityLevel`](crate::QualityLevel).
-#[derive(Default, Debug)]
-pub struct RenderSettings(crate::FrameTable);
+/// [`QualityLevel`](crate::QualityLevel), and [`Renderer::change_settings`](crate::Renderer::change_settings) changes
+/// what the renderer has.
+#[derive(Default, Clone, PartialEq)]
+pub struct RenderSettings(HashMap<TypeId, Held>);
+
+/// The settings of one feature.
+struct Held {
+    value: Arc<dyn Setting>,
+    /// Somebody asked for it. A copy does not know that.
+    read: AtomicBool,
+}
+
+impl Clone for Held {
+    fn clone(&self) -> Self {
+        Self {
+            value: Arc::clone(&self.value),
+            read: AtomicBool::new(false),
+        }
+    }
+}
+
+trait Setting: Any + Send + Sync {
+    fn same(&self, other: &dyn Setting) -> bool;
+    fn name(&self) -> &'static str;
+}
+
+impl<T: Clone + PartialEq + Send + Sync + 'static> Setting for T {
+    fn same(&self, other: &dyn Setting) -> bool {
+        (other as &dyn Any).downcast_ref::<T>() == Some(self)
+    }
+    fn name(&self) -> &'static str {
+        std::any::type_name::<T>()
+    }
+}
+
+impl PartialEq for Held {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.value, &other.value) || self.value.same(&*other.value)
+    }
+}
+
+impl std::fmt::Debug for RenderSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut names: Vec<_> = self.0.values().map(|held| held.value.name()).collect();
+        names.sort_unstable();
+        f.debug_set().entries(names).finish()
+    }
+}
+
 impl RenderSettings {
     /// Replaces the settings of one feature. Use a distinct type per feature.
-    pub fn set<T: Send + Sync + 'static>(&mut self, value: T) {
-        self.0.insert(value);
+    pub fn set<T: Clone + PartialEq + Send + Sync + 'static>(&mut self, value: T) {
+        let held = Held {
+            value: Arc::new(value),
+            read: AtomicBool::new(false),
+        };
+        self.0.insert(TypeId::of::<T>(), held);
     }
     /// Changes some of the settings of one feature, from its defaults where there are none.
     ///
     /// ```
     /// use pragma_renderer_core::RenderSettings;
-    /// #[derive(Default)]
+    /// #[derive(Clone, PartialEq, Default)]
     /// struct Shadows { size: u32, soft: bool }
     /// let mut settings = RenderSettings::default();
     /// settings.change(|shadows: &mut Shadows| shadows.size = 2048);
     /// assert_eq!(settings.get::<Shadows>().unwrap().size, 2048);
     /// ```
-    pub fn change<T: Send + Sync + Default + 'static>(&mut self, change: impl FnOnce(&mut T)) {
-        let mut value = self.0.take::<T>();
+    pub fn change<T: Clone + PartialEq + Send + Sync + Default + 'static>(
+        &mut self,
+        change: impl FnOnce(&mut T),
+    ) {
+        let mut value = self.get::<T>().cloned().unwrap_or_default();
         change(&mut value);
-        self.0.put(value);
+        self.set(value);
     }
     /// Returns the configured value, or None to use the feature default.
     #[must_use]
-    pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
-        self.0.get()
+    pub fn get<T: 'static>(&self) -> Option<&T> {
+        let held = self.0.get(&TypeId::of::<T>())?;
+        held.read.store(true, Ordering::Relaxed);
+        (&*held.value as &dyn Any).downcast_ref()
+    }
+    /// From now on nobody has read any of them.
+    pub(crate) fn forget_reads(&mut self) {
+        for held in self.0.values_mut() {
+            *held.read.get_mut() = false;
+        }
+    }
+    /// The names of those that nobody has read.
+    pub(crate) fn unread(&self) -> Vec<&'static str> {
+        let unread = self.0.values();
+        let unread = unread.filter(|held| !held.read.load(Ordering::Relaxed));
+        let mut names: Vec<_> = unread.map(|held| held.value.name()).collect();
+        names.sort_unstable();
+        names
+    }
+    /// Takes the settings of one feature away: it has its defaults then.
+    pub fn remove<T: 'static>(&mut self) {
+        self.0.remove(&TypeId::of::<T>());
     }
 }
 

@@ -181,6 +181,10 @@ impl MapState {
         }
     }
 
+    pub(super) fn on_device(&self) -> bool {
+        self.table.buffer().is_some() || self.shown.buffer().is_some()
+    }
+
     pub(super) fn buffers(&self) -> Option<[Buffer; 2]> {
         Some([self.table.buffer()?, self.shown.buffer()?])
     }

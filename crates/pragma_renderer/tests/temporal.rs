@@ -21,12 +21,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pragma_renderer::core::{
-    AlphaMode, AntiAliasing, AutoExposure, BuildStage, Criticality, FrameInput, FrameRecorder,
-    FrameReport, HdrImage, ImportedTexture, InitContext, LargeTransform, LastExposure, LinearRgba,
-    MaterialDesc, MeshData, PrepareContext, RenderError, RenderFeature, RenderGraphBuilder,
-    RenderResolution, RenderSettings, RenderTarget, RenderWarning, Renderer, RendererDescriptor,
-    ReplayEvent, SCENE_COLOR_FORMAT, SceneColor, SceneCommands, SceneMotion, SpatialFrame,
-    SurfaceDesc, SurfaceId, TextureDesc, Tonemapping, ViewDesc, ViewIndex,
+    AlphaMode, AntiAliasing, AutoExposure, BindingBudget, BuildStage, Criticality,
+    DeviceRequirements, FrameInput, FrameRecorder, FrameReport, HdrImage, ImportedTexture,
+    InitContext, LargeTransform, LastExposure, LinearRgba, MaterialDesc, MeshData, PrepareContext,
+    RenderError, RenderFeature, RenderGraphBuilder, RenderResolution, RenderSettings, RenderTarget,
+    RenderWarning, Renderer, RendererDescriptor, ReplayEvent, SCENE_COLOR_FORMAT, SceneColor,
+    SceneCommands, SceneMotion, SpatialFrame, SurfaceDesc, SurfaceId, TextureDesc, Tonemapping,
+    ViewDesc, ViewIndex,
+};
+use pragma_renderer::d2::{
+    Layer, LayerDesc, Scene2d, Scene2dCommands, Sprite, SpriteBlend, SpriteTransform,
 };
 use pragma_renderer::d3::{
     Camera, CameraId, DirectionalLight, Environment, Exposure, Light, MeshInstance, MeshInstanceId,
@@ -35,7 +39,7 @@ use pragma_renderer::d3::{
 use pragma_renderer::post::{
     BloomSettings, Develop, LocalExposureSettings, Smooth, TemporalSettings, Upscale,
 };
-use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Vec3};
+use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Vec2, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{
@@ -127,8 +131,28 @@ impl Stage {
         let mut features: Vec<Box<dyn RenderFeature>> =
             vec![Box::new(Scene3d::new().with_executor(&executor))];
         features.extend(after);
-        let mut renderer =
-            Renderer::new(adapter, &RendererDescriptor::default(), features).unwrap();
+        let renderer = Renderer::new(adapter, &RendererDescriptor::default(), features).unwrap();
+        Self::on(renderer, pool, mode, resolution, size)
+    }
+
+    fn of(
+        renderer: Renderer,
+        workers: usize,
+        mode: AntiAliasing,
+        resolution: RenderResolution,
+        size: (u32, u32),
+    ) -> Self {
+        let pool = ThreadPool::new(PoolConfig::default().with_workers(workers)).unwrap();
+        Self::on(renderer, pool, mode, resolution, size)
+    }
+
+    fn on(
+        mut renderer: Renderer,
+        pool: ThreadPool,
+        mode: AntiAliasing,
+        resolution: RenderResolution,
+        size: (u32, u32),
+    ) -> Self {
         let mut settings = RenderSettings::default();
         settings.set(mode);
         settings.set(resolution);
@@ -313,6 +337,59 @@ fn transform(x: f64, y: f64, z: f64, turn: f32) -> LargeTransform {
         Quat::from_axis_angle(Vec3::new(0.3, 0.9, 0.1).normalize_or_zero(), turn),
         Vec3::new(1.0, 1.1, 1.0),
     )
+}
+
+/// Palettes of the frame before, for which there is no room, cost their motion and not the picture.
+#[test]
+fn old_palettes_without_room_do_not_end_the_frame() {
+    let desc = RendererDescriptor::default();
+    let adapters = Instance::new(&InstanceDescriptor::null()).adapters();
+    for adapter in adapters.into_iter().chain(gpu::gpu_adapters()) {
+        let needs =
+            DeviceRequirements::renderer(&adapter, &desc, BindingBudget::default()).unwrap();
+        let mut limits = needs.limits;
+        limits.max_storage_buffer_binding_size = 64 << 10;
+        let device = DeviceRequirements::new(limits, needs.features)
+            .request(&adapter, &desc)
+            .unwrap();
+        let features: Vec<Box<dyn RenderFeature>> = vec![
+            Box::new(Scene3d::new()),
+            Box::new(Upscale::new()),
+            Box::new(Smooth::new()),
+        ];
+        let renderer =
+            Renderer::from_device(device, &desc, features, BindingBudget::default()).unwrap();
+        let mode = AntiAliasing::Temporal;
+        let mut stage = Stage::of(renderer, 2, mode, RenderResolution::Native, SIZE);
+        let skinned = stage.apply(|c| {
+            let material = c.add_material(MaterialDesc::default());
+            let points = vec![Vec3::ZERO, Vec3::X, Vec3::Y];
+            let skin = MeshData::new(points, vec![0, 1, 2]).unwrap();
+            let skin = skin.with_skin(vec![[255, 0, 0, 0]; 3], vec![[1.0, 0.0, 0.0, 0.0]; 3]);
+            let mesh = c.add_mesh(skin.unwrap());
+            [-0.6, 0.6].map(|x| {
+                c.spawn_mesh(MeshInstance::new(
+                    mesh,
+                    material,
+                    transform(x, 0.0, -5.0, 0.0),
+                ))
+            })
+        });
+        // The settings come with their pipelines.
+        for frame in 0..100 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            stage.apply(|c| {
+                let moved = Affine3::from_translation(Vec3::new(0.0, 0.01 * frame as f32, 0.0));
+                for id in skinned {
+                    c.set_joint_palette(id, &[moved; 256]).unwrap();
+                }
+            });
+            let report = stage.renderer.render(&stage.pool, &stage.input).unwrap();
+            stage.input = stage.input.next(1.0 / 60.0);
+            assert!(report.presented(), "{:?}", report.warnings);
+            assert_eq!(report.counters.instances, 2, "{:?}", report.warnings);
+        }
+    }
 }
 
 /// What stands still, what is moved, what has a frame of its own that moves, and what its joints move: each
@@ -1367,6 +1444,44 @@ fn nothing_broken_stays() {
         for kept in kept {
             let picture = seconds_after(&adapter, usual, exposure(kept));
             near(&wanted, picture, format!("{kept:?}"));
+        }
+    }
+}
+
+/// Light over what the scene color can hold is as bright as can be, also where a smaller scene is brought to the size of
+/// the view: an infinite one times a weight of 0 was no number, and black.
+#[test]
+fn light_beyond_the_scene_color_stays_light() {
+    for adapter in gpu::gpu_adapters() {
+        for upscale in [false, true] {
+            let mut after: Vec<Box<dyn RenderFeature>> = vec![Box::new(Scene2d::new().unwrap())];
+            if upscale {
+                after.push(Box::new(Upscale::new()));
+            }
+            let (mode, half) = (AntiAliasing::Off, RenderResolution::Scale(0.5));
+            let mut stage = Stage::with(&adapter, 2, mode, half, SIZE, after);
+            stage.apply(|c| {
+                let layer = Layer(1);
+                let bright = LayerDesc {
+                    luminance: 60_000.0,
+                    ..LayerDesc::default()
+                };
+                c.set_layer(layer, bright);
+                for _ in 0..4 {
+                    let sprite = Sprite {
+                        layer,
+                        blend: SpriteBlend::Additive,
+                        transform: SpriteTransform::at(FAR.x, FAR.y).with_z(FAR.z - 4.0),
+                        ..Sprite::new(None, Vec2::splat(2.0))
+                    };
+                    let _ = c.spawn_sprite(sprite);
+                }
+            });
+            stage.settle();
+            let _ = stage.frame();
+            let picture = stage.renderer.read_surface(stage.surface).unwrap();
+            let middle = ((SIZE.1 / 2 * SIZE.0 + SIZE.0 / 2) * 4) as usize;
+            assert_eq!(picture[middle..middle + 3], [255; 3], "{upscale}");
         }
     }
 }

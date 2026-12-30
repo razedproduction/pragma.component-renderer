@@ -38,7 +38,8 @@ Place vs(uint vertex : SV_VulkanVertexID, uint instance : SV_VulkanInstanceID)
 /// To at most 1, and back. Alpha stays.
 float4 compress(float4 color, float factor)
 {
-    float3 light = max(color.rgb * factor, 0.0);
+    // Lights that add up can be infinite there, and a part of that is no number.
+    float3 light = max(min(color.rgb, 65504.0) * factor, 0.0);
     return float4(light / (1.0 + max(light.r, max(light.g, light.b))), color.a);
 }
 

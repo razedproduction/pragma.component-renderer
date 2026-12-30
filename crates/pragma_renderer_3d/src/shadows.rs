@@ -26,8 +26,8 @@ use crate::material::Materials;
 use crate::pipelines::{LAYOUTS, Pipelines, depth_state};
 use crate::probes::eye;
 use crate::registry::{Registry, optional};
-use crate::scene::{CameraId, DirectionalLight, LightId};
-use crate::shadow_fit::{Fit, MIN_TILE, Place, Squares, sphere, splits};
+use crate::scene::{CameraId, DirectionalLight, LightId, near_of};
+use crate::shadow_fit::{Fit, MIN_TILE, Place, Squares, corner_of, sphere, splits};
 use crate::visibility::{Query, Run, Shared};
 
 /// The most point and spot lights with a shadow.
@@ -609,7 +609,6 @@ struct OnDevice {
     size: u32,
     atlas: Map,
     cache: Option<Map>,
-    receivers: ShadowBindings,
 }
 
 /// What the pipelines are made of.
@@ -655,6 +654,9 @@ pub(crate) struct Shadows {
     settings: ShadowSettings,
     fixed: Option<Fixed>,
     on_device: Option<OnDevice>,
+    receivers: Option<ShadowBindings>,
+    /// As many shadows were said to be left out.
+    told: u32,
     /// The device had no room for an atlas of this size.
     refused: Option<(u32, RenderError)>,
     /// It had none for a cache beside this atlas. Everything is drawn anew then, until there is another
@@ -721,6 +723,7 @@ impl Shadows {
     pub(crate) fn reset(&mut self) {
         self.fixed = None;
         self.on_device = None;
+        self.receivers = None;
         self.refused = None;
         self.no_cache = None;
         self.keys = [None; PIPELINES];
@@ -872,9 +875,7 @@ impl Shadows {
     }
 
     pub(crate) fn receivers(&self) -> Option<ShadowBindings> {
-        self.on_device
-            .filter(|_| self.active)
-            .map(|on_device| on_device.receivers)
+        self.on_device.filter(|_| self.active).and(self.receivers)
     }
 
     /// Decides which lights have shadows and where they look from, and asks what is in them.
@@ -912,6 +913,9 @@ impl Shadows {
             }
             return Ok(());
         };
+        if before != settings {
+            self.told = 0;
+        }
         if before.atlas_size != settings.atlas_size || self.on_device.is_none() {
             if let Some(gone) = self.on_device.take() {
                 self.give_back(&gone);
@@ -923,7 +927,15 @@ impl Shadows {
                 .as_ref()
                 .is_none_or(|(size, _)| *size != settings.atlas_size)
             {
-                match OnDevice::new(cx.device(), settings.atlas_size, layout) {
+                let device = cx.device();
+                // They are the same for each atlas.
+                let receivers = match self.receivers {
+                    Some(_) => Ok(()),
+                    None => {
+                        ShadowBindings::new(device, layout).map(|made| self.receivers = Some(made))
+                    }
+                };
+                match receivers.and_then(|()| OnDevice::new(device, settings.atlas_size)) {
                     Ok(made) => {
                         self.on_device = Some(made);
                         self.refused = None;
@@ -1052,18 +1064,18 @@ impl Shadows {
             let view = &query.view;
             let projection = view.projection();
             let perspective = projection.z_axis.w != 0.0;
-            // How far the corners of the picture are across.
-            let across = Vec3::new(1.0 / projection.x_axis.x, 1.0 / projection.y_axis.y, 0.0);
-            let across = across.length();
-            let (near, count) = if perspective {
-                (projection.w_axis.z, settings.cascades as usize)
+            let across = corner_of(&projection);
+            // The depths count from there on.
+            let near = near_of(&projection);
+            let count = if perspective {
+                settings.cascades as usize
             } else {
-                // Depth 1 is there; the depths count from there on.
-                ((projection.w_axis.z - 1.0) / projection.z_axis.z, 1)
+                1
             };
             if !(across.is_finite() && near.is_finite()) {
                 continue;
             }
+            // Without one it is not finite, or less than 0.
             let far = projection.w_axis.z / projection.z_axis.z;
             let ends = if perspective {
                 splits(near, settings.sun_distance.max(near * 2.0), count)
@@ -1373,6 +1385,8 @@ impl Shadows {
         }
         self.work = work;
         self.step_lamps(cx, lights, step);
+        // Before anything can fail: then the units learn that nothing was drawn.
+        self.pending = Some((cx.submitted_frames(), ShadowWork::of(out)));
         self.need(cx, pipelines, batches, out)?;
         if show {
             let found = self.pipeline(cx, pipelines, SHOW)?;
@@ -1381,6 +1395,7 @@ impl Shadows {
             }
         }
         self.pending = Some((cx.submitted_frames(), ShadowWork::of(out)));
+        self.tell_starved(cx);
         let counts = &mut cx.counters().shadows;
         for unit in self.units.iter().flatten() {
             if unit.wanted.is_some() && unit.drawn.is_some() {
@@ -1393,6 +1408,25 @@ impl Shadows {
             }
         }
         Ok(())
+    }
+
+    /// Says that shadows are left out, when it is more of them than it said since the settings are these.
+    fn tell_starved(&mut self, cx: &mut PrepareContext<'_>) {
+        let starved = cx.counters().shadows.starved;
+        if starved <= self.told {
+            return;
+        }
+        self.told = starved;
+        let lamps = self.candidates.len();
+        let error = if lamps > LAMPS {
+            RenderError::limit_exceeded("lamps with shadows", lamps as u64, LAMPS as u64)
+        } else {
+            let wanted = self.units.iter().flatten();
+            let wanted = wanted.filter(|unit| unit.wanted.is_some()).count() as u64;
+            let has = wanted.saturating_sub(starved.into());
+            RenderError::limit_exceeded("shadows in the atlas", wanted, has)
+        };
+        cx.skipped("shadow", starved, error);
     }
 
     /// Draws the shadow at `at`, if there is room for it in the frame and in the atlas.
@@ -1432,10 +1466,37 @@ impl Shadows {
             return Ok(());
         }
         let empty = unit.tiles().iter().all(|tile| tile.now.is_empty());
+        // What this unit never had is work that is done once.
+        let work = |size: u32| {
+            let texels = u64::from(size).saturating_mul(size.into());
+            let tiles = unit.tiles().iter().filter(|tile| again(tile, true));
+            tiles.fold(0u64, |all, tile| {
+                let triangles = tile.now.triangles.saturating_mul(TEXELS_FOR_A_TRIANGLE);
+                all.saturating_add(texels).saturating_add(triangles.into())
+            })
+        };
+        let (new, had) = (unit.drawn.is_none(), unit.size != 0);
+        let work = work(if resize || !had {
+            unit.target
+        } else {
+            unit.size
+        });
+        if resize && !empty && !cx.take_work(work) {
+            // It keeps its place, and shows what is there.
+            self.put_off(cx, at);
+            return Ok(());
+        }
         let mut all = all;
-        if !empty && (unit.size == 0 || resize) {
+        if !empty && (!had || resize) {
             if self.find_place(at) {
                 all = true;
+                if new && !resize && !cx.take_work(work) {
+                    if let Some(Some(unit)) = self.units.get_mut(at) {
+                        unit.free(&mut self.squares);
+                    }
+                    self.put_off(cx, at);
+                    return Ok(());
+                }
             } else if self
                 .units
                 .get(at)
@@ -1700,6 +1761,17 @@ impl Shadows {
         unit.fresh = true;
         unit.waited = 0;
         Ok(())
+    }
+
+    /// The unit at `at` waits for a later frame.
+    fn put_off(&mut self, cx: &mut PrepareContext<'_>, at: usize) {
+        if let Some(Some(unit)) = self.units.get_mut(at) {
+            unit.waited = unit.waited.saturating_add(1);
+            let tiles = unit.tiles().iter().filter(|tile| !tile.now.is_empty());
+            let tiles = u32::try_from(tiles.count()).unwrap_or(u32::MAX);
+            let counts = &mut cx.counters().shadows;
+            counts.postponed = counts.postponed.saturating_add(tiles);
+        }
     }
 
     /// Finds places for the unit at `at`, of the size it should have or of a smaller one. For one without
@@ -2651,16 +2723,11 @@ fn destroyed(device: &mut Device, texture: Texture, view: TextureView) -> bool {
 }
 
 impl OnDevice {
-    fn new(
-        device: &mut Device,
-        size: u32,
-        layout_with_shadows: BindGroupLayout,
-    ) -> Result<Self, RenderError> {
+    fn new(device: &mut Device, size: u32) -> Result<Self, RenderError> {
         Ok(Self {
             size,
             atlas: make_map(device, size, "3d shadow atlas")?,
             cache: None,
-            receivers: ShadowBindings::new(device, layout_with_shadows)?,
         })
     }
 }

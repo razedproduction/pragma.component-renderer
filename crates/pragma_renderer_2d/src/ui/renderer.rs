@@ -188,6 +188,10 @@ pub struct UiRenderer {
     assets: HashMap<TextureId, AssetGroup>,
     /// This frame's targets (memory reused across frames).
     targets: Vec<RenderTarget>,
+    /// The longest side of a texture on the device.
+    longest: u32,
+    /// The pages that the program has, also those that could not be made.
+    live: IdTable<UiTextureId, ()>,
 }
 
 impl UiRenderer {
@@ -248,10 +252,49 @@ impl UiRenderer {
         result
     }
 
+    /// Applies a page command to the mirrors alone, while the UI is quarantined: [`RenderFeature::init`] makes the
+    /// pages from them.
+    fn mirror(
+        &mut self,
+        command: UiCommand,
+        cx: &mut ExtractContext<'_>,
+    ) -> Result<(), RenderError> {
+        match command {
+            UiCommand::CreateTexture(id, desc, initial) => {
+                match blank(desc, self.longest) {
+                    Ok(pixels) => {
+                        self.backups.insert(id, (desc, pixels))?;
+                    }
+                    Err(error) => {
+                        cx.warn(format!("ui texture page {id:?} not created: {error}"));
+                        self.backups.take(id);
+                        return Ok(());
+                    }
+                }
+                if let Some(image) = initial {
+                    write_mirror(&mut self.backups, id, (0, 0), &image, |m| cx.warn(m))?;
+                }
+            }
+            UiCommand::UpdateTexture {
+                texture,
+                x,
+                y,
+                image,
+            } => {
+                write_mirror(&mut self.backups, texture, (x, y), &image, |m| cx.warn(m))?;
+            }
+            UiCommand::FreeTexture(id) => {
+                self.backups.take(id);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Takes page `id` away, here and on the device.
     fn remove(&mut self, device: &mut Device, id: UiTextureId) {
-        self.backups.remove(id);
-        if let Some(page) = self.pages.remove(id) {
+        self.backups.take(id);
+        if let Some(page) = self.pages.take(id) {
             Self::destroy_page(device, page);
         }
     }
@@ -318,49 +361,11 @@ impl UiRenderer {
         image: &ImageData,
         ready: bool,
     ) -> Result<(), RenderError> {
-        let Some((desc, pixels)) = self.backups.get_mut(id) else {
-            cx.warn(format!("update of unknown ui texture page {id:?}"));
+        let Some(bytes) = write_mirror(&mut self.backups, id, (x, y), image, |m| cx.warn(m))?
+        else {
             return Ok(());
         };
         let (width, height) = image.extent();
-        let fits = x
-            .checked_add(width)
-            .is_some_and(|right| right <= desc.width)
-            && y.checked_add(height)
-                .is_some_and(|bottom| bottom <= desc.height);
-        if image.format() != desc.format.image_format() || !fits {
-            cx.warn(format!(
-                "ui texture update of {width}x{height} {:?} at ({x}, {y}) does not fit a {}x{} {:?} page",
-                image.format(),
-                desc.width,
-                desc.height,
-                desc.format
-            ));
-            return Ok(());
-        }
-        let level0 = usize::try_from(
-            u64::from(width)
-                .saturating_mul(u64::from(height))
-                .saturating_mul(u64::from(desc.format.texel_size())),
-        )
-        .map_err(|_| RenderError::invalid("ui texture update", "region too large"))?;
-        let bytes = image.bytes().get(..level0).ok_or(RenderError::invalid(
-            "ui texture update",
-            "region outside its bytes",
-        ))?;
-        let bpp = desc.format.texel_size() as usize;
-        let pitch = (width as usize).saturating_mul(bpp);
-        for (row, data) in bytes.chunks(pitch).enumerate() {
-            let start = (y as usize)
-                .saturating_add(row)
-                .saturating_mul(desc.width as usize)
-                .saturating_add(x as usize)
-                .saturating_mul(bpp);
-            pixels
-                .get_mut(start..start.saturating_add(pitch))
-                .ok_or(RenderError::invalid("UI", "invalid page mirror"))?
-                .copy_from_slice(data);
-        }
         if !ready {
             return Ok(());
         }
@@ -472,6 +477,25 @@ impl UiRenderer {
     }
 }
 
+impl UiRenderer {
+    /// Gives back the pages and what belongs to them: `init` may have failed among them. Those of a lost device are gone.
+    fn release(&mut self, device: &mut Device) {
+        for asset in std::mem::take(&mut self.assets).into_values() {
+            let _ = device.destroy_bind_group(asset.group);
+        }
+        let shared = self.shared.take();
+        let own = shared
+            .iter()
+            .flat_map(|shared| [shared.white, shared.missing]);
+        for page in own.chain(self.pages.iter().map(|(_, page)| *page)) {
+            let _ = device.destroy_bind_group(page.group);
+            let _ = device.destroy_texture_view(page.view);
+            let _ = device.destroy_texture(page.texture);
+        }
+        self.pages = IdTable::new();
+    }
+}
+
 impl RenderFeature for UiRenderer {
     fn name(&self) -> &'static str {
         "ui"
@@ -482,6 +506,8 @@ impl RenderFeature for UiRenderer {
     }
 
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        self.release(cx.device());
+        self.longest = cx.device().limits().max_texture_dimension_2d;
         cx.shaders().add_package(&crate::SHADERS)?;
         // Kept: a target of another format needs more pipelines.
         let module = cx.shader_module("pragma::ui")?;
@@ -566,7 +592,6 @@ impl RenderFeature for UiRenderer {
             missing,
         });
         self.pipelines.clear();
-        self.pages = IdTable::new();
         for (id, (desc, pixels)) in self.backups.iter() {
             let sampler = if desc.filter == UiFilter::Nearest {
                 nearest
@@ -574,6 +599,7 @@ impl RenderFeature for UiRenderer {
                 linear
             };
             let page = create_page(device, page_layout, sampler, *desc, "restored ui texture")?;
+            self.pages.insert(id, page)?;
             device.upload_texture(
                 TexelCopyTextureInfo::new(page.texture),
                 pixels,
@@ -584,56 +610,24 @@ impl RenderFeature for UiRenderer {
                     depth_or_array_layers: 1,
                 },
             )?;
-            self.pages.insert(id, page)?;
         }
-        self.assets.clear();
         Ok(())
     }
 
     fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
         let commands: Vec<UiCommand> = cx.commands::<UiCommand>().collect();
-        for command in commands {
-            match command {
-                UiCommand::SetFrame(frame) => {
-                    let key = (frame.target(), frame.layer());
-                    match self
-                        .layers
-                        .binary_search_by(|l| layer_key(l).cmp(&layer_order(key)))
-                    {
-                        Ok(at) => {
-                            if let Some(slot) = self.layers.get_mut(at) {
-                                *slot = *frame;
-                            }
-                        }
-                        Err(at) => {
-                            self.layers
-                                .try_reserve(1)
-                                .map_err(|_| RenderError::out_of_memory(1))?;
-                            self.layers.insert(at, *frame);
-                        }
-                    }
-                }
-                UiCommand::ClearLayer(target, layer) => {
-                    self.layers
-                        .retain(|l| (l.target(), l.layer()) != (target, layer));
-                }
-                UiCommand::ClearTarget(target) => self.layers.retain(|l| l.target() != target),
-                UiCommand::FreeTexture(id) => {
-                    cx.ids().release(id);
-                    self.pending
-                        .try_reserve(1)
-                        .map_err(|_| RenderError::out_of_memory(1))?;
-                    self.pending.push(UiCommand::FreeTexture(id));
-                }
-                page => {
-                    self.pending
-                        .try_reserve(1)
-                        .map_err(|_| RenderError::out_of_memory(1))?;
-                    self.pending.push(page);
-                }
+        let (mut result, mut stale) = (Ok(()), 0u32);
+        if !cx.is_active() {
+            for command in std::mem::take(&mut self.pending) {
+                result = result.and(self.mirror(command, cx));
             }
         }
-        Ok(())
+        for command in commands {
+            // One that fails is no reason to lose the others.
+            result = result.and(self.take(command, cx, &mut stale));
+        }
+        cx.stale_ids(UiTextureId::KIND, stale);
+        result
     }
 
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -649,6 +643,10 @@ impl RenderFeature for UiRenderer {
         targets.clear();
         targets.extend(cx.targets());
         let layers = std::mem::take(&mut self.layers);
+        let gone = layers.iter().filter(|layer| !cx.has_target(layer.target()));
+        let gone = u32::try_from(gone.count()).unwrap_or(u32::MAX);
+        let reason = RenderError::invalid("render target", "removed");
+        cx.skipped("UI layers", gone, reason);
         let result = (|| {
             for &target in &targets {
                 let RenderTarget::Surface(surface) = target else {
@@ -782,6 +780,77 @@ impl RenderFeature for UiRenderer {
 }
 
 impl UiRenderer {
+    /// Takes over a command. Counts in `stale` what is about a page that is gone.
+    fn take(
+        &mut self,
+        command: UiCommand,
+        cx: &mut ExtractContext<'_>,
+        stale: &mut u32,
+    ) -> Result<(), RenderError> {
+        match command {
+            UiCommand::SetFrame(frame) if !matches!(frame.target(), RenderTarget::Surface(_)) => {
+                let reason = "it is a texture: UI is drawn on surfaces";
+                cx.skipped("UI layers", 1, RenderError::invalid("UI target", reason));
+            }
+            UiCommand::SetFrame(frame) => {
+                let key = (frame.target(), frame.layer());
+                match self
+                    .layers
+                    .binary_search_by(|l| layer_key(l).cmp(&layer_order(key)))
+                {
+                    Ok(at) => {
+                        if let Some(slot) = self.layers.get_mut(at) {
+                            *slot = *frame;
+                        }
+                    }
+                    Err(at) => {
+                        self.layers
+                            .try_reserve(1)
+                            .map_err(|_| RenderError::out_of_memory(1))?;
+                        self.layers.insert(at, *frame);
+                    }
+                }
+            }
+            UiCommand::ClearLayer(target, layer) => {
+                self.layers
+                    .retain(|l| (l.target(), l.layer()) != (target, layer));
+            }
+            UiCommand::ClearTarget(target) => self.layers.retain(|l| l.target() != target),
+            page => {
+                let known = match &page {
+                    UiCommand::CreateTexture(id, ..) => {
+                        let known = self.live.admits(*id);
+                        if known {
+                            self.live.insert(*id, ())?;
+                        }
+                        known
+                    }
+                    UiCommand::UpdateTexture { texture, .. } => self.live.contains(*texture),
+                    UiCommand::FreeTexture(id) => {
+                        let known = self.live.remove(*id).is_some();
+                        if known {
+                            cx.ids().release(*id);
+                        }
+                        known
+                    }
+                    _ => true,
+                };
+                if !known {
+                    *stale = stale.saturating_add(1);
+                    return Ok(());
+                }
+                if !cx.is_active() {
+                    return self.mirror(page, cx);
+                }
+                self.pending
+                    .try_reserve(1)
+                    .map_err(|_| RenderError::out_of_memory(1))?;
+                self.pending.push(page);
+            }
+        }
+        Ok(())
+    }
+
     /// Uploads one layer to the ring and appends its draws; returns (drawn, culled, triangles).
     fn prepare_layer(
         &mut self,
@@ -906,7 +975,7 @@ fn layer_key(frame: &UiFrame) -> (u64, i32) {
 fn layer_order((target, layer): (RenderTarget, i32)) -> (u64, i32) {
     match target {
         RenderTarget::Surface(surface) => (surface.raw().to_bits(), layer),
-        // Targets that are not surfaces (render-to-texture, R3) sort last.
+        // There are none: `take` refuses them.
         _ => (u64::MAX, layer),
     }
 }
@@ -979,6 +1048,61 @@ fn create_page(
             Err(error)
         }
     }
+}
+
+/// Writes `image` (level 0) into the mirror of page `id` at `(x, y)`, and returns its texels. A region outside the page
+/// or of another format is told to `warn`: then nothing is written.
+fn write_mirror<'a>(
+    backups: &mut IdTable<UiTextureId, (UiTextureDesc, Vec<u8>)>,
+    id: UiTextureId,
+    (x, y): (u32, u32),
+    image: &'a ImageData,
+    warn: impl FnOnce(String),
+) -> Result<Option<&'a [u8]>, RenderError> {
+    let Some((desc, pixels)) = backups.get_mut(id) else {
+        warn(format!("update of unknown ui texture page {id:?}"));
+        return Ok(None);
+    };
+    let (width, height) = image.extent();
+    let fits = x
+        .checked_add(width)
+        .is_some_and(|right| right <= desc.width)
+        && y.checked_add(height)
+            .is_some_and(|bottom| bottom <= desc.height);
+    if image.format() != desc.format.image_format() || !fits {
+        warn(format!(
+            "ui texture update of {width}x{height} {:?} at ({x}, {y}) does not fit a {}x{} {:?} page",
+            image.format(),
+            desc.width,
+            desc.height,
+            desc.format
+        ));
+        return Ok(None);
+    }
+    let level0 = usize::try_from(
+        u64::from(width)
+            .saturating_mul(u64::from(height))
+            .saturating_mul(u64::from(desc.format.texel_size())),
+    )
+    .map_err(|_| RenderError::invalid("ui texture update", "region too large"))?;
+    let bytes = image.bytes().get(..level0).ok_or(RenderError::invalid(
+        "ui texture update",
+        "region outside its bytes",
+    ))?;
+    let bpp = desc.format.texel_size() as usize;
+    let pitch = (width as usize).saturating_mul(bpp);
+    for (row, data) in bytes.chunks(pitch).enumerate() {
+        let start = (y as usize)
+            .saturating_add(row)
+            .saturating_mul(desc.width as usize)
+            .saturating_add(x as usize)
+            .saturating_mul(bpp);
+        pixels
+            .get_mut(start..start.saturating_add(pitch))
+            .ok_or(RenderError::invalid("UI", "invalid page mirror"))?
+            .copy_from_slice(data);
+    }
+    Ok(Some(bytes))
 }
 
 /// The mirror of a new page of zeros. Its size is checked here as well: a page that no device takes

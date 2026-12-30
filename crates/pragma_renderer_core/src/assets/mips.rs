@@ -116,10 +116,13 @@ impl Generator {
                 .ok_or(RenderError::invalid("mips", "pitch overflow"))
         };
         let size = u64::from(pitch((w / 2).max(1))?).saturating_mul(u64::from((h / 2).max(1)));
-        if size > device.limits().max_storage_buffer_binding_size {
-            return Err(RenderError::invalid(
-                "mips",
-                "scratch exceeds storage binding limit",
+        // The second level of 16,384 x 16,384 texels in RGBA8 is twice what the default limits allow.
+        let most = device.limits().max_storage_buffer_binding_size;
+        if size > most {
+            return Err(RenderError::limit_exceeded(
+                "max_storage_buffer_binding_size",
+                size,
+                most,
             ));
         }
         let label = Some("generate mips");

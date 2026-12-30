@@ -72,6 +72,11 @@ built and run in CI. The steps:
    cx.release_shader_module(module)?;
    ```
 
+   A mesh has compact or wide vertices, by its size and its texture
+   coordinates, so make a pipeline for each: `GpuMesh::layout_of(compact, skinned)` is the vertex buffer of
+   the descriptor, and `mesh.vertex_layout()` that of a mesh. The shader is the same for both. Vertices read in the wrong
+   layout are a heap of triangles, without an error.
+
    The module is shared by everyone who asks for the same variant, so never destroy it. Release
    it when you make no more pipelines from it, or keep it: it is released with your feature.
 

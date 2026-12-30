@@ -86,7 +86,8 @@ pub enum RenderError {
     /// A surface id that the renderer does not know (removed, or of another renderer).
     #[error("unknown surface {0:?}")]
     UnknownSurface(crate::SurfaceId),
-    /// An id over [`RawId::INVALID`](crate::RawId::INVALID): its kind ran out of ids.
+    /// An id over [`RawId::INVALID`](crate::RawId::INVALID), as its kind ran out of ids, or one that was removed and
+    /// that an [`IdTable`](crate::IdTable) takes no more.
     #[error("invalid {kind} id")]
     #[non_exhaustive]
     InvalidId {
@@ -107,7 +108,12 @@ pub enum RenderError {
     },
     /// Content needs more than a limit of the device or the renderer allows. It is left out; the
     /// rest of the frame is drawn.
-    #[error("`{limit}` is {available}, {required} needed")]
+    ///
+    /// A limit with the name of a field of [`Limits`](pragma_rhi::Limits) (`max_storage_buffer_binding_size` for a world
+    /// of more than a million objects, lights and materials) is that of the device as it was **asked for**: the defaults
+    /// are the least that every device has, and most have far more. Ask for it in
+    /// [`RendererDescriptor::required_limits`](crate::RendererDescriptor::required_limits), up to `Adapter::limits`.
+    #[error("`{limit}` is {available}, {required} needed{}", more(limit))]
     #[non_exhaustive]
     LimitExceeded {
         /// The limit's name.
@@ -131,6 +137,15 @@ pub enum RenderError {
         /// The type that was asked for.
         type_name: &'static str,
     },
+}
+
+/// What to do about a limit of the device.
+fn more(limit: &str) -> &'static str {
+    if limit.starts_with("max_") {
+        " (`RendererDescriptor::required_limits` asks the device for more)"
+    } else {
+        ""
+    }
 }
 
 impl RenderError {

@@ -260,7 +260,13 @@ impl Masks {
     }
 
     /// Before the views of a frame: gives back what is not needed any more.
-    pub(super) fn begin(&mut self, device: &mut Device, views: usize) {
+    pub(super) fn begin(&mut self, device: &mut Device, submitted: u64, views: usize) {
+        for own in &mut self.views {
+            if own.submitted.take() == Some(submitted) {
+                // The frame that should have drawn it did not go to the device.
+                own.stale();
+            }
+        }
         while self.views.len() > views {
             if let Some(own) = self.views.pop() {
                 own.release(device, &mut self.old);
@@ -313,10 +319,6 @@ impl Masks {
             if to.is_none() {
                 return Ok(None);
             }
-        }
-        if own.submitted.take() == Some(cx.submitted_frames()) {
-            // The frame that should have drawn it did not go to the device.
-            own.stale();
         }
         let most = cx.device().limits().max_texture_dimension_2d;
         let lights = settings.max_lights;

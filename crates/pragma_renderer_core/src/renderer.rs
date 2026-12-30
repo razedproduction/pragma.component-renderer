@@ -215,6 +215,11 @@ struct FeatureSlot {
     name: &'static str,
     criticality: Criticality,
     quarantine: Option<RenderError>,
+    /// Whether it was said that it fails in `extract` while it is quarantined.
+    deaf: bool,
+    /// Whether what `init` made is there: then it is not called again on this device, where it would leave all of that
+    /// behind (DECISIONS.md #253).
+    ready: bool,
 }
 
 #[derive(Debug)]
@@ -354,8 +359,13 @@ impl OutputPipelines {
             min_filter: FilterMode::Linear,
             ..SamplerDescriptor::default()
         })?;
-        let shader = OutputShader::new(device, shaders, layouts, modules, true)?;
-        Ok(*self.developed.insert((shader, sampler)))
+        match OutputShader::new(device, shaders, layouts, modules, true) {
+            Ok(shader) => Ok(*self.developed.insert((shader, sampler))),
+            Err(error) => {
+                let _ = device.destroy_sampler(sampler);
+                Err(error)
+            }
+        }
     }
 
     fn pipeline(
@@ -452,11 +462,19 @@ struct FeatureFailure {
 /// ```
 pub struct Renderer {
     recording: Option<crate::FrameRecorder>,
+    /// One that ended by itself.
+    recorded: Option<crate::FrameRecorder>,
     replay: Option<crate::RecordedFrame>,
     pipelines: crate::PipelineCache,
     budget: BindingBudget,
     requested: BindingBudget,
     base_limits: Option<Limits>,
+    /// What was said of the views of a feature.
+    told_views: Vec<(&'static str, &'static str)>,
+    /// The settings are new: whether anything reads them is not known yet.
+    unread: bool,
+    /// The least size of a slot of the ring.
+    ring_size: u64,
     budget_warning: bool,
     /// A view of the last frame wants an exposure that nothing measured.
     unmeasured: bool,
@@ -466,6 +484,8 @@ pub struct Renderer {
     make_room: bool,
     /// That was done for these settings and surfaces: a refusal is one now.
     tried: bool,
+    /// And once more when the program gave the same settings again.
+    insisted: bool,
     /// Limits below WebGPU's, until the first frame reports them.
     reduced_limits: Vec<crate::ReducedLimit>,
     /// Counts devices, from 0.
@@ -487,6 +507,8 @@ pub struct Renderer {
     settings: crate::RenderSettings,
     /// Those that wait for their pipelines, and whether a frame found all of them.
     coming: Option<(crate::RenderSettings, bool)>,
+    /// The newest that were given while others waited: they begin when those are there.
+    next: Option<crate::RenderSettings>,
     executor: Option<Executor>,
     sink: Sink,
     history: Vec<([TextureView; 2], TextureView)>,
@@ -509,6 +531,8 @@ pub struct Renderer {
     objects: ObjectTable,
     /// The resident objects of every feature.
     residents: crate::ResidentBuffer,
+    /// Object buffers that were replaced and that a slot of the ring still named.
+    old_objects: Vec<pragma_rhi::Buffer>,
     spatial: Spatial,
     view_cells: ViewCells,
     /// The slots that features read early in this frame.
@@ -568,14 +592,17 @@ fn rhi_color(color: crate::LinearRgba) -> Color {
 }
 
 impl Renderer {
-    /// Starts recording the next frame and subsequent successful frames.
+    /// Starts recording the next frame and subsequent successful frames, at most 256 MiB, a million frames and a million
+    /// events. What is full ends with a [warning](RenderWarning::RecordingEnded), and the frames go on.
     /// Returns any previous capture.
     ///
     /// Views that are [temporal](crate::AntiAliasing::Temporal) begin anew with it: a recording knows nothing
     /// of what was before its first frame.
     pub fn start_recording(&mut self) -> Option<crate::FrameRecorder> {
         self.begin_anew();
-        self.recording.replace(crate::FrameRecorder::default())
+        let ended = self.recorded.take();
+        let last = self.recording.replace(crate::FrameRecorder::default());
+        last.or(ended)
     }
 
     /// The next frame knows of no view before it.
@@ -605,9 +632,10 @@ impl Renderer {
         Ok(())
     }
 
-    /// Stops recording and returns all complete frames.
+    /// Stops recording and returns all complete frames; also those of a recording that
+    /// [ended by itself](RenderWarning::RecordingEnded).
     pub fn finish_recording(&mut self) -> Option<crate::FrameRecorder> {
-        self.recording.take()
+        self.recording.take().or_else(|| self.recorded.take())
     }
 
     pub(crate) fn replay_frame(
@@ -706,6 +734,12 @@ impl Renderer {
     #[must_use]
     pub fn prewarm_progress(&self, keys: &[crate::PipelineKey]) -> crate::PrewarmProgress {
         self.pipelines.progress(keys)
+    }
+
+    /// The pipelines that are not there, and what each of them waits for: for a loading screen that does not end.
+    /// Also those that nobody has begun, which are [`Cold`](crate::PipelineStage::Cold).
+    pub fn pending_pipelines(&self) -> impl Iterator<Item = crate::PendingPipeline> {
+        self.pipelines.pending()
     }
 
     /// How many pipelines are being compiled in the background: 0 when the next frames get no other ones than this
@@ -905,27 +939,60 @@ impl Renderer {
         &self.settings
     }
 
-    /// Settings that wait for their pipelines: those of the last [`apply_settings`](Self::apply_settings).
+    /// Settings that wait: those of the last [`apply_settings`](Self::apply_settings).
     #[must_use]
     pub fn coming_settings(&self) -> Option<&crate::RenderSettings> {
-        self.coming.as_ref().map(|(settings, _)| settings)
+        let coming = self.coming.as_ref().map(|(settings, _)| settings);
+        self.next.as_ref().or(coming)
+    }
+
+    /// Changes the settings that the program gave last, whether they are there or still wait, and
+    /// [applies](Self::apply_settings) the result: what `change` does not name stays.
+    ///
+    /// ```
+    /// # use pragma_renderer_core::{Renderer, RenderError, RenderResolution};
+    /// # fn smaller(renderer: &mut Renderer) -> Result<(), RenderError> {
+    /// renderer.change_settings(|settings| settings.set(RenderResolution::Scale(0.75)))
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`apply_settings`](Self::apply_settings).
+    pub fn change_settings(
+        &mut self,
+        change: impl FnOnce(&mut crate::RenderSettings),
+    ) -> Result<(), RenderError> {
+        let mut settings = self.coming_settings().unwrap_or(&self.settings).clone();
+        change(&mut settings);
+        self.apply_settings(settings)
     }
 
     /// Installs a settings snapshot for subsequent frames.
     ///
     /// With an [executor](Self::set_executor), and after the first frame, the frames go on with the settings
     /// from before while the pipelines for the new ones are compiled in the background, and then all of
-    /// the new ones come at once. [`FrameReport::settings`] says when. A second call takes the place of settings
-    /// that still wait. A replay needs an executor where the recording had one.
+    /// the new ones come at once. [`FrameReport::settings`] says when. Settings that wait are not held up by a second
+    /// call: they come, and after them the newest that were given in the meantime. The settings that are shown take
+    /// the place of all that wait, and those that were given last change nothing, so a program may call
+    /// this in every frame. A replay needs an executor where the recording had one.
     ///
     /// After a frame for which the device had too little memory ([`FrameReport::is_out_of_memory`] or
     /// [`RenderError::is_out_of_memory`]) they come at once: the next frame waits for the GPU, gives back what
     /// the ones before had, starts the features again that were quarantined for it, and only then makes what the new ones
-    /// need. So a lower [`QualityLevel`](crate::QualityLevel) is all that a program has to answer.
+    /// need. So a lower [`QualityLevel`](crate::QualityLevel) is all that a program has to answer. The same settings
+    /// again do so once; after that [`retry_feature`](Self::retry_feature) is for a program that took something away.
     ///
     /// # Errors
     /// Any feature can reject the update. The previous settings remain active.
-    pub fn apply_settings(&mut self, settings: crate::RenderSettings) -> Result<(), RenderError> {
+    pub fn apply_settings(
+        &mut self,
+        mut settings: crate::RenderSettings,
+    ) -> Result<(), RenderError> {
+        settings.forget_reads();
+        // Not all renderers have what these are for.
+        let _ = settings.get::<crate::AntiAliasing>();
+        let _ = settings.get::<crate::WorkSettings>();
         if let Some(resolution) = settings.get::<crate::RenderResolution>() {
             resolution.validate()?;
         }
@@ -935,14 +1002,24 @@ impl Renderer {
         if let Some(r) = &mut self.recording {
             r.events.push(crate::ReplayEvent::Settings);
         }
-        self.make_room |= self.short;
-        self.tried = false;
         if self.executor.is_some() && self.frames > 0 && !self.short {
-            self.coming = Some((settings, false));
-        } else {
-            self.coming = None;
-            self.make_room |= self.crowds(&settings);
+            if settings == self.settings {
+                (self.coming, self.next) = (None, None);
+            } else if let Some((coming, _)) = &self.coming {
+                self.next = (settings != *coming).then_some(settings);
+            } else {
+                self.coming = Some((settings, false));
+            }
+            return Ok(());
+        }
+        (self.coming, self.next) = (None, None);
+        if settings != self.settings {
+            self.make_room |= self.short || self.crowds(&settings);
             self.settings = settings;
+            self.unread = true;
+            (self.tried, self.insisted) = (false, false);
+        } else if self.short && !std::mem::replace(&mut self.insisted, true) {
+            self.make_room = true;
         }
         Ok(())
     }
@@ -1054,15 +1131,18 @@ impl Renderer {
         }
         let mut renderer = Self {
             recording: None,
+            recorded: None,
             replay: None,
             pipelines,
             budget,
             requested,
             base_limits: desc.required_limits,
+            ring_size: desc.ring_size,
             unmeasured: false,
             short: false,
             make_room: false,
             tried: false,
+            insisted: false,
             budget_warning: budget.local_probes != requested.local_probes
                 || budget.material_extensions != requested.material_extensions,
             reduced_limits: crate::requirements::reduced(device.limits()),
@@ -1081,6 +1161,7 @@ impl Renderer {
             surfaces: IdTable::new(),
             settings: Default::default(),
             coming: None,
+            next: None,
             executor: None,
             sink: None,
             history: Vec::new(),
@@ -1100,6 +1181,9 @@ impl Renderer {
             frames: 0,
             objects: ObjectTable::default(),
             residents,
+            old_objects: Vec::new(),
+            told_views: Vec::new(),
+            unread: true,
             spatial: Spatial::default(),
             view_cells: ViewCells::default(),
             asks: Vec::new(),
@@ -1146,6 +1230,14 @@ impl Renderer {
 
     fn add_feature(&mut self, mut feature: Box<dyn RenderFeature>) -> Result<(), RenderError> {
         let name = feature.name();
+        if self.features.iter().any(|slot| slot.name == name) {
+            let reason = "there is another one of this name: a renderer has one of each";
+            return Err(RenderError::Feature {
+                feature: name,
+                pass: None,
+                source: Box::new(RenderError::invalid("feature", reason)),
+            });
+        }
         let criticality = feature.criticality();
         let result = self.init_feature(&mut *feature, name);
         let quarantine = match result {
@@ -1166,7 +1258,9 @@ impl Renderer {
             feature,
             name,
             criticality,
+            ready: quarantine.is_none(),
             quarantine,
+            deaf: false,
         });
         Ok(())
     }
@@ -1242,10 +1336,7 @@ impl Renderer {
         }
         let desc = RendererDescriptor {
             required_limits: self.base_limits,
-            ring_size: self
-                .ring_slots
-                .first()
-                .map_or(crate::DRAW_WINDOW, |slot| slot.capacity),
+            ring_size: self.ring_size,
             ..Default::default()
         };
         let mut next = Self::from_device(device, &desc, Vec::new(), self.requested)?;
@@ -1256,7 +1347,9 @@ impl Renderer {
             .try_reserve(self.pending_picks())
             .map_err(|_| RenderError::out_of_memory(self.pending_picks()))?;
         for slot in &mut self.features {
-            match next.init_feature(&mut *slot.feature, slot.name) {
+            let made = next.init_feature(&mut *slot.feature, slot.name);
+            slot.ready = made.is_ok();
+            match made {
                 Ok(()) => slot.quarantine = None,
                 Err(source) if slot.criticality == Criticality::Essential => {
                     return Err(RenderError::Feature {
@@ -1269,6 +1362,7 @@ impl Renderer {
             }
         }
         next.recording = self.recording.take();
+        next.recorded = self.recorded.take();
         if let Some(r) = &mut next.recording {
             r.events.push(crate::ReplayEvent::Recovery);
         }
@@ -1285,8 +1379,9 @@ impl Renderer {
             }
         }
         // On the new device nothing is there for either.
-        next.settings = match self.coming.take() {
-            Some((coming, _)) => coming,
+        let coming = self.coming.take().map(|(coming, _)| coming);
+        next.settings = match self.next.take().or(coming) {
+            Some(newest) => newest,
             None => std::mem::take(&mut self.settings),
         };
         next.executor = self.executor.take();
@@ -1412,7 +1507,8 @@ impl Renderer {
             .map(|slot| (slot.name, slot.quarantine.is_some()))
     }
 
-    /// Re-enables a quarantined feature: its `init` runs again and it joins the next frame.
+    /// Re-enables a quarantined feature: it joins the next frame with what it has. Its `init` runs again only if that
+    /// failed on this device, or if the feature panicked.
     /// Returns `false` for an unknown or active feature.
     ///
     /// # Errors
@@ -1428,11 +1524,14 @@ impl Renderer {
         };
         // Out of the list for the call, and back in its place whatever `init` returned.
         let mut slot = self.features.remove(index);
-        let result = {
+        let result = if slot.ready {
+            Ok(())
+        } else {
             let _feature = Scope::new(&self.sink, slot.name);
             self.init_feature(&mut *slot.feature, slot.name)
         };
         if result.is_ok() {
+            slot.ready = true;
             slot.quarantine = None;
         }
         self.features.insert(index, slot);
@@ -1453,7 +1552,8 @@ impl Renderer {
         if !ids.same_space(&self.ids) {
             return Err(RenderError::ForeignCommands);
         }
-        self.pending.append(queues);
+        let lost = self.pending.append(queues);
+        let dropped = dropped.saturating_add(lost);
         self.pending_dropped = self.pending_dropped.saturating_add(dropped);
         Ok(())
     }
@@ -1619,7 +1719,7 @@ impl Renderer {
             entry.config.width = width;
             entry.config.height = height;
             entry.dirty = true;
-            self.tried = false;
+            (self.tried, self.insisted) = (false, false);
         }
         Ok(())
     }
@@ -2301,6 +2401,7 @@ impl Renderer {
         // settings will.
         let settled = self.pipelines.runtime.waiting() == 0;
         self.short = refused && std::mem::replace(&mut self.tried, true) && settled;
+        self.insisted &= refused;
         if !refused || self.short {
             // A feature that had too little for its cache alone goes on without it.
             return drawn;
@@ -2349,21 +2450,23 @@ impl Renderer {
             self.recording.as_mut(),
             self.replay.as_ref(),
         )?;
-        report.settings = match self.coming.take() {
+        self.pipelines.watch(input.delta(), report);
+        report.settings = match &self.coming {
             Some((settings, true)) => {
-                if self.crowds(&settings) {
+                // While they still wait: a device that is lost here must not take them with it.
+                if self.crowds(settings) {
                     self.make_room()?;
                 }
-                self.settings = settings;
+                let next = self.next.take().map(|next| (next, false));
+                if let Some((settings, _)) = std::mem::replace(&mut self.coming, next) {
+                    self.settings = settings;
+                    self.unread = true;
+                    (self.tried, self.insisted) = (false, false);
+                }
                 crate::SettingsState::Changed
             }
-            waiting => {
-                self.coming = waiting;
-                match self.coming {
-                    Some(_) => crate::SettingsState::Waiting,
-                    None => crate::SettingsState::Current,
-                }
-            }
+            Some(_) => crate::SettingsState::Waiting,
+            None => crate::SettingsState::Current,
         };
         let frame = {
             // Blocks until the oldest frame on its way is done.
@@ -2424,7 +2527,11 @@ impl Renderer {
                     }
                     RenderTarget::Texture(_) => None,
                 }));
-            record.finish(*input, report)?;
+            if let Err(error) = record.finish(*input, report) {
+                let frames = record.frames().len();
+                self.recorded = self.recording.take();
+                report.warn(RenderWarning::RecordingEnded { frames, error });
+            }
         }
         Ok(())
     }
@@ -2650,7 +2757,10 @@ impl Renderer {
             feature: slot.name,
             error: failure.error.clone(),
         });
+        // What a panic left behind may be anything.
+        slot.ready &= !matches!(failure.error, RenderError::Panic { .. });
         slot.quarantine = Some(failure.error);
+        slot.deaf = false;
         Ok(())
     }
 
@@ -2667,23 +2777,36 @@ impl Renderer {
             });
             self.pending_dropped = 0;
         }
-        let mut stats = ApplyStats::default();
-        self.assets.complete(
+        let mut stats = ApplyStats {
+            failures: std::mem::take(&mut self.assets.failures),
+            ..ApplyStats::default()
+        };
+        let completed = self.assets.complete(
             input.ready_assets(),
             self.replay.is_some(),
             &mut self.device,
             &self.ids,
             &mut stats,
-        )?;
+        );
+        if completed.is_err() {
+            self.keep(Vec::new(), stats);
+            return completed;
+        }
         if input.ready_assets() != 0 {
             capture.str("asset completions");
             capture.u64(input.ready_assets());
         }
         self.extract_spatial(report);
         let commands: Vec<AssetCommand> = self.pending.drain::<AssetCommand>().collect();
-        for command in commands {
-            self.assets
-                .apply(&mut self.device, command, &self.ids, &mut stats)?;
+        let mut commands = commands.into_iter();
+        while let Some(command) = commands.next() {
+            let applied = self
+                .assets
+                .apply(&mut self.device, command, &self.ids, &mut stats);
+            if applied.is_err() {
+                self.keep(commands.collect(), stats);
+                return applied;
+            }
         }
         report.counters.upload_bytes = report
             .counters
@@ -2711,11 +2834,12 @@ impl Renderer {
             let Some(slot) = self.features.get_mut(index) else {
                 continue;
             };
-            if slot.quarantine.is_some() {
-                continue;
-            }
+            // A quarantined one too: it draws nothing, but what is in it is up to date when it comes back, and
+            // what was too much for it can be taken away (DECISIONS.md #245).
+            let active = slot.quarantine.is_none();
             let result = {
                 let mut cx = ExtractContext {
+                    active,
                     queues: &mut self.pending,
                     ids: &self.ids,
                     assets: &self.assets,
@@ -2728,7 +2852,22 @@ impl Renderer {
                 let feature = &mut slot.feature;
                 guarded(|| feature.extract(&mut cx))
             };
-            if let Err(error) = result {
+            if !active {
+                match result {
+                    Ok(()) => {}
+                    Err(error) if error.is_device_lost() => return Err(error),
+                    Err(_) if slot.deaf => {}
+                    Err(error) => {
+                        slot.deaf = true;
+                        report.warn(RenderWarning::Feature {
+                            feature: slot.name,
+                            message: format!(
+                                "while it is quarantined, changes of its content are lost: {error}"
+                            ),
+                        });
+                    }
+                }
+            } else if let Err(error) = result {
                 self.fail_feature(
                     FeatureFailure {
                         feature: index,
@@ -2739,12 +2878,24 @@ impl Renderer {
                 )?;
             }
         }
-        // Commands of types no active feature drains are dropped, not kept forever.
+        // Commands of types that no feature drains are dropped, not kept forever.
         let undrained = self.pending.clear();
         if undrained > 0 {
             report.warn(RenderWarning::CommandsDropped { count: undrained });
         }
         Ok(())
+    }
+
+    /// The frame ends in the middle of the asset commands: the one that failed with the device and those after it wait
+    /// for the next frame, on another device or on this one, and so does what is to be reported.
+    fn keep(&mut self, rest: Vec<AssetCommand>, stats: ApplyStats) {
+        let mut commands: Vec<_> = self.assets.take_undone().into_iter().collect();
+        commands.extend(rest);
+        let count = commands.len();
+        if !commands.is_empty() && !self.pending.put_back(commands) {
+            self.pending_dropped = self.pending_dropped.saturating_add(count);
+        }
+        self.assets.failures = stats.failures;
     }
 
     /// The commands of spatial frames, before the features place objects in them.
@@ -2754,6 +2905,9 @@ impl Renderer {
         for command in self.pending.drain::<SpatialCommand>() {
             any = true;
             match command {
+                SpatialCommand::Set(id, _) if !self.spatial.admits(id) => {
+                    stale = stale.saturating_add(1);
+                }
                 SpatialCommand::Set(id, frame) => {
                     if let Err(error) = self.spatial.set(id, frame) {
                         let (count, _) = bad.get_or_insert((0, error));
@@ -2850,12 +3004,21 @@ impl Renderer {
                 capture.u64(at);
                 capture.bytes(bytes);
             })?;
+        if let Some(old) = done.replaced {
+            self.old_objects
+                .try_reserve(1)
+                .map_err(|_| RenderError::out_of_memory(1))?;
+            self.old_objects.push(old);
+        }
         for slot in &mut self.ring_slots {
             slot.use_objects(&mut self.device, &self.layouts, done.buffer)?;
         }
-        if let Some(old) = done.replaced {
-            self.device.destroy_buffer(old)?;
-        }
+        // Also those of a frame in which a slot could not change over.
+        let device = &mut self.device;
+        self.old_objects.retain(|old| {
+            let gone = device.destroy_buffer(*old);
+            matches!(gone, Err(RhiError::ResourceInUse { .. }))
+        });
         let counters = &mut report.counters;
         counters.upload_bytes = counters.upload_bytes.saturating_add(done.uploaded);
         Ok(())
@@ -2906,6 +3069,7 @@ impl Renderer {
             let result = {
                 let mut cx = PrepareContext {
                     smooths,
+                    told: &mut self.told_views,
                     last_views: &self.last_views,
                     pool,
                     picking: !self.picks.is_empty(),
@@ -2963,7 +3127,15 @@ impl Renderer {
                 module: self.output.plain.module,
                 report,
             };
-            *ready = !hold && !self.finish.waits(&mut maker)?;
+            // What waits for memory may wait for ever: the new settings may have the room.
+            *ready = !hold && !self.finish.waits(&mut maker)? || self.pipelines.runtime.is_short();
+        }
+        let active = self.features.iter().all(|slot| slot.quarantine.is_none());
+        if active && std::mem::take(&mut self.unread) {
+            let settings = self.settings.unread();
+            if !settings.is_empty() {
+                report.warn(RenderWarning::SettingsUnread { settings });
+            }
         }
         self.write_views(input, report)?;
         self.sync_objects(report, capture)?;
@@ -2973,16 +3145,19 @@ impl Renderer {
             .ring_slots
             .get_mut(frame.slot)
             .ok_or(RenderError::invalid("frame", "slot out of range"))?;
-        if let Some(capacity) =
-            slot.ensure(&mut self.device, &self.layouts, self.ring.required())?
-        {
+        let required = self.ring.required();
+        if let Some(capacity) = slot.ensure(&mut self.device, &self.layouts, required)? {
             report.warn(RenderWarning::RingGrew { bytes: capacity });
+        } else {
+            let sizes = (required, self.ring_size);
+            slot.trim(&mut self.device, &self.layouts, sizes, false)?;
         }
         let uploaded = slot.sync(&mut self.device, self.ring.bytes())?;
         capture.bytes(self.ring.bytes());
         report.counters.ring_bytes = self.ring.used();
         report.counters.upload_bytes = report.counters.upload_bytes.saturating_add(uploaded);
         self.assets.collect_retired(&mut self.device)?;
+        self.assets.trim(&mut self.device, false)?;
         Ok(())
     }
 
@@ -3809,8 +3984,15 @@ impl Renderer {
             slot.feature.make_room(&mut self.device);
         }
         self.assets.collect_retired(&mut self.device)?;
+        self.assets.trim(&mut self.device, true)?;
+        // The frame that failed may have needed much; the next one makes them as large as it must.
+        for slot in &mut self.ring_slots {
+            slot.trim(&mut self.device, &self.layouts, (0, self.ring_size), true)?;
+        }
         // Destroying sends the uploads of a frame that failed, and what is destroyed waits for them.
         self.device.wait_idle()?;
+        self.assets.retry(&mut self.device)?;
+        self.pipelines.hurry();
         for index in 0..self.features.len() {
             let name = self.features.get(index).and_then(|slot| {
                 let error = slot.quarantine.as_ref()?;
@@ -4597,5 +4779,197 @@ impl RecordingFrame {
             state: &self.state,
         };
         record_pass(pass, &ctx, &self.textures, encoder)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::{AssetState, ImageData, ImageFormat, MeshData, RenderTextureDesc, SceneCommands};
+    use pragma_math::Vec3;
+    use pragma_rhi::pragma_core::jobs::PoolConfig;
+    use pragma_rhi::pragma_core::tasks::AsyncConfig;
+    use pragma_rhi::{Instance, InstanceDescriptor};
+
+    fn image() -> ImageData {
+        ImageData::new(ImageFormat::Rgba8Unorm, 1, 1, vec![255; 4]).unwrap()
+    }
+
+    /// The device is lost while the commands of assets are carried out: none of them is lost with it.
+    #[test]
+    fn asset_commands_outlive_a_device_that_is_lost_among_them() {
+        let adapter = Instance::new(&InstanceDescriptor::null())
+            .adapters()
+            .remove(0);
+        let pool = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+        let executor = Executor::new(&pool, AsyncConfig::default()).unwrap();
+        let mut renderer =
+            Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new()).unwrap();
+        let mut input = FrameInput::fixed(0, 0.1);
+        let give = |renderer: &mut Renderer, f: &dyn Fn(&mut SceneCommands)| {
+            let mut commands = renderer.commands();
+            f(&mut commands);
+            renderer.apply(commands).unwrap();
+        };
+        // Changed and made off the frame, both on their way when the device goes.
+        let mut commands = renderer.commands();
+        let changed = commands.add_texture(image());
+        let made = commands.add_texture_async(&executor, || Ok(image()));
+        renderer.apply(commands).unwrap();
+        renderer.render(&pool, &input).unwrap();
+        while renderer.ready_assets() == 0 {
+            std::thread::yield_now();
+        }
+        let mut commands = renderer.commands();
+        let first = commands.add_texture(image());
+        let mesh = commands.add_mesh(MeshData::cuboid(Vec3::ONE).unwrap());
+        let view = commands.add_render_texture(RenderTextureDesc::new(8, 8));
+        commands.remove_texture(changed);
+        let last = commands.add_texture(image());
+        renderer.apply(commands).unwrap();
+
+        renderer.device.simulate_device_loss();
+        input = input.next(0.1).with_ready_assets(renderer.ready_assets());
+        // Twice: first at what was made off the frame, then at the first of the commands.
+        for _ in 0..2 {
+            let mut report = FrameReport::new(1);
+            let ended = renderer.extract(&input, &mut report, &mut Fnv::new());
+            assert!(ended.unwrap_err().is_device_lost());
+            input = input.with_ready_assets(0);
+        }
+        // What comes later comes after them.
+        give(&mut renderer, &|c| c.remove_texture(last));
+        renderer.recover(&adapter).unwrap();
+        let report = renderer.render(&pool, &input.next(0.1)).unwrap();
+        assert_eq!(report.warnings, []);
+        let state = |id| renderer.assets().texture_state(id);
+        assert_eq!(state(made), Some(AssetState::Ready));
+        assert_eq!(state(first), Some(AssetState::Ready));
+        assert_eq!(state(view), Some(AssetState::Ready));
+        assert_eq!(renderer.assets().mesh_state(mesh), Some(AssetState::Ready));
+        assert_eq!((state(changed), state(last)), (None, None));
+    }
+
+    /// What did not fit is there once the renderer made room, without the program giving it again.
+    #[test]
+    fn what_did_not_fit_comes_with_the_room() {
+        let instance = Instance::new(&InstanceDescriptor {
+            null: pragma_rhi::NullConfig {
+                memory_budget: 100 << 20,
+                ..Default::default()
+            },
+            ..InstanceDescriptor::null()
+        });
+        let pool = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+        let adapter = instance.adapters().remove(0);
+        let mut renderer =
+            Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new()).unwrap();
+        let mut commands = renderer.commands();
+        let [first, second] = [0; 2].map(|_| {
+            let bytes = vec![255; 3000 * 3000 * 4];
+            commands
+                .add_texture(ImageData::new(ImageFormat::Rgba8Unorm, 3000, 3000, bytes).unwrap())
+        });
+        renderer.apply(commands).unwrap();
+        let mut input = FrameInput::fixed(0, 0.1);
+        let report = renderer.render(&pool, &input).unwrap();
+        let failed = |w: &RenderWarning| matches!(w, RenderWarning::AssetFailed { .. });
+        assert_eq!(report.warnings.iter().filter(|w| failed(w)).count(), 1);
+        let state = |renderer: &Renderer, id| renderer.assets().texture_state(id);
+        assert_eq!(state(&renderer, first), Some(AssetState::Ready));
+        assert_eq!(state(&renderer, second), Some(AssetState::Failed));
+        let mut commands = renderer.commands();
+        commands.remove_texture(first);
+        renderer.apply(commands).unwrap();
+        input = input.next(0.1);
+        renderer.render(&pool, &input).unwrap();
+        renderer.make_room().unwrap();
+        assert_eq!(state(&renderer, second), Some(AssetState::Ready));
+        input = input.next(0.1);
+        assert_eq!(renderer.render(&pool, &input).unwrap().warnings, []);
+    }
+
+    /// The pages of meshes that are gone, and a ring that one frame made large, go at once when memory is short.
+    #[test]
+    fn making_room_gives_back_what_is_empty() {
+        let adapter = Instance::new(&InstanceDescriptor::null())
+            .adapters()
+            .remove(0);
+        let pool = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+        let mut renderer =
+            Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new()).unwrap();
+        let mut input = FrameInput::fixed(0, 0.1);
+        let mut frame = |renderer: &mut Renderer| {
+            input = input.next(0.1);
+            renderer.render(&pool, &input).unwrap();
+        };
+        let used = |renderer: &Renderer| {
+            let device = renderer.device();
+            device.allocated_bytes().unwrap() - device.upload_stats().allocated
+        };
+        frame(&mut renderer);
+        let before = used(&renderer);
+        let count = 30_000u32;
+        let corners = (0..count).map(|i| Vec3::new((i % 7) as f32, (i % 5) as f32, i as f32));
+        let mesh = MeshData::new(corners.collect(), (0..count).collect()).unwrap();
+        let mut commands = renderer.commands();
+        let mesh = commands.add_mesh(mesh);
+        renderer.apply(commands).unwrap();
+        frame(&mut renderer);
+        assert!(used(&renderer) > before + (1 << 20));
+        let mut commands = renderer.commands();
+        commands.remove_mesh(mesh);
+        renderer.apply(commands).unwrap();
+        frame(&mut renderer);
+        let large = 64 << 20;
+        for slot in &mut renderer.ring_slots {
+            slot.ensure(&mut renderer.device, &renderer.layouts, large)
+                .unwrap();
+        }
+        assert!(used(&renderer) > before + large);
+        renderer.make_room().unwrap();
+        assert_eq!(used(&renderer), before);
+        frame(&mut renderer);
+    }
+
+    /// A recording that is full ends with the frames that it has. The pictures go on.
+    #[test]
+    fn a_full_recording_ends_and_the_frames_go_on() {
+        let adapter = Instance::new(&InstanceDescriptor::null())
+            .adapters()
+            .remove(0);
+        let pool = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+        let mut renderer =
+            Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new()).unwrap();
+        renderer
+            .add_offscreen_surface(&SurfaceDesc::default())
+            .unwrap();
+        let mut input = FrameInput::fixed(0, 0.1);
+        let mut frame = |renderer: &mut Renderer| {
+            input = input.next(0.1);
+            renderer.render(&pool, &input).unwrap().warnings
+        };
+        renderer.start_recording();
+        assert_eq!(frame(&mut renderer), []);
+        assert_eq!(frame(&mut renderer), []);
+        renderer.recording.as_mut().unwrap().fill();
+        let told = frame(&mut renderer);
+        assert!(
+            matches!(
+                told[..],
+                [RenderWarning::RecordingEnded {
+                    frames: 2,
+                    error: RenderError::LimitExceeded { .. }
+                }]
+            ),
+            "{told:?}"
+        );
+        assert_eq!(frame(&mut renderer), []);
+        renderer.record_input(b"nobody records").unwrap();
+        let recorded = renderer.finish_recording().unwrap();
+        assert_eq!(recorded.frames().len(), 2);
+        assert!(crate::FrameRecorder::read(&recorded.write().unwrap()).is_ok());
+        assert!(renderer.finish_recording().is_none());
     }
 }

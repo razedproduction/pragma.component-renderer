@@ -21,7 +21,6 @@ use pragma_renderer_core::{
 };
 
 use crate::data::SceneLayouts;
-use crate::inputs::texel;
 use crate::night::{Moonlight, NightSky};
 use crate::pipelines::depth_state;
 use crate::registry::{Registry, optional};
@@ -678,7 +677,7 @@ impl Kit {
     fn new(cx: &mut PrepareContext<'_>, owned: &mut Owned) -> Result<Self, RenderError> {
         let device = cx.device();
         let mut sampler = |around| {
-            device.create_sampler(&SamplerDescriptor {
+            let desc = SamplerDescriptor {
                 label: Some("3d night sky"),
                 address_mode_u: around,
                 address_mode_v: AddressMode::ClampToEdge,
@@ -686,7 +685,8 @@ impl Kit {
                 mag_filter: FilterMode::Linear,
                 min_filter: FilterMode::Linear,
                 ..SamplerDescriptor::default()
-            })
+            };
+            owned.sampler(device, &desc)
         };
         let (smooth, around) = (
             sampler(AddressMode::ClampToEdge)?,
@@ -699,7 +699,7 @@ impl Kit {
         Ok(Self {
             params,
             no_air,
-            nothing: texel(device, [0; 4])?,
+            nothing: owned.texel(device, [0; 4])?,
             smooth,
             around,
         })

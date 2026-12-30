@@ -760,3 +760,33 @@ fn kinds_give_back_what_they_had() {
     stage.frame(|_| {});
     assert_eq!(used(&stage), 0);
 }
+
+/// While the scene is left out nothing looks at what changed, so that what comes and goes must leave nothing behind.
+#[test]
+fn what_is_never_looked_at_leaves_nothing_behind() {
+    let stage = Stage::new(1);
+    let scene = Arc::clone(&stage.scene);
+    let kept = stage.renderer.commands().reserve::<SpriteId>();
+    let mut scene = scene.lock().unwrap();
+    let store = &mut scene.store;
+    let sprite = || Drawable::from(Sprite::new(None, Vec2::ONE));
+    assert!(store.set(kept, sprite()).unwrap());
+    for _ in 0..1000 {
+        let commands = stage.renderer.commands();
+        let ids: [SpriteId; 3] = std::array::from_fn(|_| commands.reserve());
+        store.begin_frame();
+        for id in ids {
+            assert!(store.set(id, sprite()).unwrap());
+        }
+        for id in ids {
+            assert!(store.remove(id));
+            assert!(!store.set(id, sprite()).unwrap(), "it is gone for good");
+        }
+        store.end_frame();
+        // Ids are used again.
+        for id in ids {
+            commands.ids().release(id);
+        }
+    }
+    assert_eq!(store.waiting(), (4, 4, 0));
+}

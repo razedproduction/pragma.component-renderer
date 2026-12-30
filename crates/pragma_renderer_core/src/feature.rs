@@ -113,6 +113,13 @@ impl BuildStage {
 ///     }
 /// }
 /// ```
+///
+/// # A feature around another
+///
+/// Most methods have a default that does nothing, and later versions add more of them. A type that wraps a feature has to
+/// pass on **every** method: the compiler says nothing about one that is left out, and the feature within quietly does
+/// without it. After an update of the renderer compare the wrapper with this list. Where it is possible, put a feature of
+/// your own before or after the other in place of a wrapper: features meet in slots, frame data and settings.
 pub trait RenderFeature: Send + 'static {
     /// The feature's stable name (diagnostics, quarantine, [`Renderer::retry_feature`]).
     ///
@@ -135,6 +142,7 @@ pub trait RenderFeature: Send + 'static {
     /// use pragma_renderer_core::pragma_rhi::Limits;
     /// use pragma_renderer_core::{QualityLevel, RenderSettings};
     ///
+    /// #[derive(Clone, PartialEq)]
     /// struct Steps(u32);
     ///
     /// // In `impl RenderFeature for ...`:
@@ -178,8 +186,10 @@ pub trait RenderFeature: Send + 'static {
         let _ = device;
     }
 
-    /// Shaders, layouts, pipelines, persistent GPU data. Called once with the device, and again
-    /// when the device is recovered.
+    /// Shaders, layouts, pipelines, persistent GPU data. Called once with the device, and again when the device is
+    /// recovered: then nothing that was made before is there. After it failed, or the feature panicked, it is called
+    /// again on the same device when the program or the renderer retries the feature: then give back first what is
+    /// large. A handle of a lost device only gives an error when it is destroyed.
     ///
     /// # Errors
     ///
@@ -188,6 +198,10 @@ pub trait RenderFeature: Send + 'static {
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError>;
 
     /// Applies this feature's commands to its persistent state (stage 1).
+    ///
+    /// While the feature is quarantined it is called in each frame too, and nothing else is (DECISIONS.md #245):
+    /// so its state is what the program wants when it comes back, and the program can take away what
+    /// was too much for it. [`ExtractContext::is_active`] tells. An error is then said once and changes nothing.
     ///
     /// # Errors
     ///
@@ -479,9 +493,17 @@ pub struct ExtractContext<'a> {
     pub(crate) capture: &'a mut Fnv,
     pub(crate) table: &'a mut FrameTable,
     pub(crate) feature: &'static str,
+    pub(crate) active: bool,
 }
 
 impl ExtractContext<'_> {
+    /// Whether the feature is part of this frame. If not, it is quarantined: it takes its commands, and `init` comes
+    /// before the next [`prepare`](RenderFeature::prepare). What it keeps for `prepare` alone, it need not keep.
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.active
+    }
+
     /// Drains the applied commands of type `C`, in recording order.
     pub fn commands<C: Send + Sync + 'static>(&mut self) -> impl Iterator<Item = C> + '_ {
         self.queues.drain::<C>()
@@ -512,6 +534,15 @@ impl ExtractContext<'_> {
             feature,
             message: message.into(),
         });
+    }
+
+    /// Reports `count` things of a `kind` that are left out because of `error`:
+    /// [`RenderWarning::ContentSkipped`].
+    pub fn skipped(&mut self, kind: &'static str, count: u32, error: RenderError) {
+        if count > 0 {
+            self.report
+                .warn(RenderWarning::ContentSkipped { kind, count, error });
+        }
     }
 
     /// Reports `count` commands that named an id that is not live.
@@ -561,6 +592,8 @@ pub struct PrepareContext<'a> {
     pub(crate) finish: &'a mut crate::finish::Finish,
     /// Whether a feature gathers frames.
     pub(crate) smooths: bool,
+    /// What was said of the views of a feature.
+    pub(crate) told: &'a mut Vec<(&'static str, &'static str)>,
     /// The views of the frame before.
     pub(crate) last_views: &'a [ViewDesc],
     /// For descriptors that ignore it.
@@ -627,6 +660,44 @@ impl PrepareContext<'_> {
         *self.hold = true;
     }
 
+    /// Asks for a part of what the GPU may do in this frame of work that is done once, as `texels` that are written or
+    /// read ([`WorkSettings`](crate::WorkSettings)). When it says no, show something simpler or what was there, and ask
+    /// again in the next frame: the report then says that something is still to come. One that does more in a frame than
+    /// is allowed gets a yes if it is the first, so make the pieces small, and ask for what matters most first.
+    ///
+    /// ```
+    /// # use pragma_renderer_core::PrepareContext;
+    /// /// Makes a table of 256 x 256 texels with 64 samples when there is room for it.
+    /// fn table(cx: &mut PrepareContext<'_>, made: &mut bool) {
+    ///     if !*made && cx.take_work(256 * 256 * 64) {
+    ///         *made = true;
+    ///     }
+    /// }
+    /// ```
+    pub fn take_work(&mut self, texels: u64) -> bool {
+        let takes = self.report.counters.work.texels == 0 || texels <= self.work_left();
+        let work = &mut self.report.counters.work;
+        if takes {
+            work.texels = work.texels.saturating_add(texels);
+        } else {
+            work.waiting = work.waiting.saturating_add(1);
+        }
+        takes
+    }
+
+    /// Counts work that is done once and cannot wait, so that the others get less.
+    pub fn add_work(&mut self, texels: u64) {
+        let work = &mut self.report.counters.work;
+        work.texels = work.texels.saturating_add(texels);
+    }
+
+    /// What [`take_work`](Self::take_work) has left in this frame.
+    #[must_use]
+    pub fn work_left(&self) -> u64 {
+        let all = crate::WorkSettings::of(self.settings).texels_per_frame;
+        all.saturating_sub(self.report.counters.work.texels)
+    }
+
     /// Compiles those of `keys` that are not there on `executor`, and says whether they all are. Call it in each
     /// frame until it does: at most one new shader module is checked in a frame, which takes milliseconds
     /// on the thread of the frame (DECISIONS.md #127). One that failed was reported and counts as there.
@@ -650,6 +721,7 @@ impl PrepareContext<'_> {
     /// ```
     /// use pragma_renderer_core::{PipelineKey, PrepareContext, RenderError};
     ///
+    /// #[derive(Clone, PartialEq)]
     /// struct Glow(bool);
     ///
     /// fn prepare(cx: &mut PrepareContext<'_>, key: PipelineKey) -> Result<(), RenderError> {
@@ -1004,6 +1076,16 @@ impl PrepareContext<'_> {
         self.target(target).map(|t| (t.width, t.height))
     }
 
+    /// Whether `target` was added and not removed. One that has no size, or that could not be made, is there and still
+    /// cannot be drawn on: then [`target_size`](Self::target_size) is `None`, and the report says why.
+    #[must_use]
+    pub fn has_target(&self, target: RenderTarget) -> bool {
+        match target {
+            RenderTarget::Texture(id) => self.assets.texture_state(id).is_some(),
+            RenderTarget::Surface(_) => self.targets.iter().any(|t| t.target == target),
+        }
+    }
+
     /// The texel format of `target` (what overlays and resolves draw into), or `None` when it
     /// does not exist or is minimized.
     #[must_use]
@@ -1091,8 +1173,7 @@ impl PrepareContext<'_> {
         frame: Option<SpatialFrameId>,
         position: DVec3,
     ) -> Result<DVec3, RenderError> {
-        self.spatial
-            .enter(cell, frame, position, self.device.limits())
+        self.spatial.enter(cell, frame, position)
     }
 
     /// Gives up a cell from [`enter_cell`](Self::enter_cell).
@@ -1283,10 +1364,13 @@ impl PrepareContext<'_> {
     }
 
     /// Adds a view to the frame; every feature's `build` is called for it. Views of targets
-    /// that do not exist or are minimized are dropped (`None`).
+    /// that do not exist or are minimized are dropped (`None`). It has 1 sample or 4, a resolution within its limits, and
+    /// smooths over time only with an [identity](ViewDesc::with_identity): what asks for anything else gets the nearest,
+    /// and a [`SettingIgnored`](RenderWarning::SettingIgnored) says so once for the feature.
     pub fn add_view(&mut self, mut view: ViewDesc) -> Option<ViewIndex> {
         let size = self.target_size(view.target())?;
         let index = ViewIndex(u32::try_from(self.views.len()).ok()?);
+        self.tell_view(&view);
         if view.samples() != 4 || !self.finish.can_resolve() {
             view = view.with_samples(1);
         }
@@ -1309,6 +1393,39 @@ impl PrepareContext<'_> {
         }
         self.views.push(view);
         Some(index)
+    }
+
+    /// Says once for the feature what a view of it cannot have, whatever the device.
+    fn tell_view(&mut self, view: &ViewDesc) {
+        let temporal = view.anti_aliasing() == crate::AntiAliasing::Temporal;
+        let wrong = [
+            (
+                !matches!(view.samples(), 1 | 4),
+                "ViewDesc::samples",
+                crate::SettingNeeds::Range,
+            ),
+            (
+                view.resolution().validate().is_err(),
+                "ViewDesc::resolution",
+                crate::SettingNeeds::Range,
+            ),
+            (
+                temporal && view.identity().is_none(),
+                "ViewDesc::anti_aliasing",
+                crate::SettingNeeds::Identity,
+            ),
+        ];
+        for (_, setting, needs) in wrong.into_iter().filter(|(wrong, ..)| *wrong) {
+            let of = (self.feature, setting);
+            if self.told.contains(&of) || self.told.try_reserve(1).is_err() {
+                continue;
+            }
+            self.told.push(of);
+            let camera = view
+                .identity()
+                .map_or(crate::RawId::INVALID, |(id, _)| crate::RawId::from_bits(id));
+            self.setting_ignored(setting, camera, needs);
+        }
     }
 
     /// Adds a view that the feature draws for itself, with `size` pixels: what a mirror or a probe sees. It is

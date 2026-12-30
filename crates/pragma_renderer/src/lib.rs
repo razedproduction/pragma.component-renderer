@@ -1,14 +1,11 @@
 //! A fast, fault-tolerant, extensible 3D and 2D renderer for game engines and frameworks built
 //! on [`pragma_core`](https://docs.rs/pragma_core) and [`pragma_rhi`](https://docs.rs/pragma_rhi).
 //!
-//! **M1 render core and editor slices R1–R3 and E4.** The render core (renderer, render graph, features,
-//! commands, assets, shaders, offscreen surfaces, views on render textures, the object-id target
-//! and asynchronous picking), the 3D slice (scene, cameras, a directional light, a simple lit
-//! material, the sky, debug lines and shapes, the infinite grid, selection outlines), sprites and 2D
-//! cameras, alone or with 3D (`d2::Scene2d`), and the UI
-//! path (`d2::UiRenderer`: textured triangle lists with scissor rectangles after post) with their
-//! final API; the facade re-exports the renderer's crates behind features. `docs/architecture.md`
-//! in the repository describes the design and `docs/roadmap.md` the order it lands in;
+//! The render core (render graph, features, commands, assets, shaders, quality levels, recovery), the 3D scene
+//! ([`d3`]: PBR materials, lamps in clusters, shadows, sky, reflections), 2D alone or with 3D ([`d2`]: sprites, text, tile
+//! maps, lights with shadows, and the UI path), and what is done to the picture ([`post`]: exposure, bloom, smoothing). The
+//! facade re-exports the renderer's crates behind features. `docs/architecture.md` in the repository describes the
+//! design and `docs/roadmap.md` what is done and what comes next;
 //! `examples/render_sim.rs` runs the whole frame headless, `examples/ui_path.rs` renders the UI
 //! over the scene on a GPU and `examples/views_pick.rs` shows viewport panels on render textures
 //! with picking and outlines.

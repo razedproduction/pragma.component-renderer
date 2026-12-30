@@ -1,5 +1,6 @@
 //! Device-local pipeline recipes. Only the render thread installs completed jobs.
 
+use crate::later::{Later, is_overloaded, passes};
 use crate::modules::ShaderModules;
 use crate::{FrameReport, RenderError, RenderWarning, ShaderDef, ShaderLibrary};
 use pragma_rhi::{
@@ -9,9 +10,7 @@ use pragma_rhi::{
     VertexAttribute, VertexBufferLayout, VertexState, VertexStepMode, pragma_core::tasks::Executor,
 };
 #[cfg(feature = "hot-reload")]
-use {
-    crate::shader::Compiled, pragma_rhi::ResourceKind, pragma_rhi::pragma_core::tasks::AsyncHandle,
-};
+use {crate::later::Task, crate::shader::Compiled, pragma_rhi::ResourceKind};
 
 /// The most pipelines a renderer registers: what `pragma_rhi` keeps alive on one device
 /// (migration L-15). The device counts those made outside of the registry too.
@@ -37,13 +36,48 @@ pub struct PipelineKey(pub(crate) usize);
 /// # }
 /// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PrewarmProgress {
     /// Installed entries.
     pub ready: usize,
     /// Unfinished or deferred entries.
     pub pending: usize,
+    /// Of the `pending`, those that nobody has begun: they come when something asks for them, and no waiting
+    /// brings them.
+    pub cold: usize,
     /// Failed entries without a usable previous pipeline.
     pub failed: usize,
+}
+
+/// A pipeline that is not there yet, and what it waits for: see
+/// [`Renderer::pending_pipelines`](crate::Renderer::pending_pipelines).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PendingPipeline {
+    /// Its key; `None` for one that was asked for while the program runs, as those of material types.
+    pub key: Option<PipelineKey>,
+    /// The root of its shader, or the name of its code.
+    pub shader: String,
+    /// How far it is.
+    pub stage: PipelineStage,
+}
+
+/// How far a pipeline is that is not there yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PipelineStage {
+    /// Nobody has begun it.
+    Cold,
+    /// It has no place in the queue of the executor yet.
+    Queued,
+    /// The executor is to check its shader module.
+    Module,
+    /// The executor is to compile it.
+    Pipeline,
+    /// It is there and waits for the others of a hot reload.
+    Reload,
+    /// The device had no memory for it. It is tried again.
+    Memory,
 }
 
 /// How a render pipeline is made, whatever module it is made from.
@@ -103,6 +137,15 @@ impl RenderRecipe {
         self.describe(module, |desc| {
             Ok(device.compile_render_pipeline(desc, executor)?)
         })
+    }
+
+    /// Compiles it on this thread.
+    pub(crate) fn make(
+        &self,
+        device: &mut Device,
+        module: ShaderModule,
+    ) -> Result<RenderPipeline, RenderError> {
+        self.describe(module, |desc| Ok(device.create_render_pipeline(desc)?))
     }
 
     /// Calls `f` with the descriptor over `module`.
@@ -193,9 +236,7 @@ impl Recipe {
 
     fn make(&self, device: &mut Device, module: ShaderModule) -> Result<Made, RenderError> {
         Ok(match &self.stages {
-            Stages::Render(recipe) => Made::Render(
-                recipe.describe(module, |desc| Ok(device.create_render_pipeline(desc)?))?,
-            ),
+            Stages::Render(recipe) => Made::Render(recipe.make(device, module)?),
             Stages::Compute { layout, entry } => {
                 let desc = self.compute(*layout, entry.as_deref(), module);
                 Made::Compute(device.create_compute_pipeline(&desc)?)
@@ -261,6 +302,9 @@ struct Entry {
     pending: Option<Pending>,
     staged: Option<Made>,
     failed: bool,
+    /// It failed as there was no memory, and is tried again then, on the executor that it was on.
+    later: Option<Later>,
+    executor: Option<Executor>,
     /// See [`PipelineCache::retire`].
     retired: bool,
 }
@@ -271,40 +315,96 @@ impl Entry {
         self.active.is_none() && self.pending.is_none() && !self.retired
     }
 
-    /// Goes on with what compiles, and has the result once: `None` while there is none and `wait` does not say to
-    /// block for it.
+    /// Notes that it cannot be made, for now or for good. Whether that is worth a word: not when it was tried again.
+    fn fail(&mut self, error: &RenderError) -> bool {
+        self.failed = self.active.is_none() && !self.retired;
+        let before = self.later.take();
+        if self.failed && passes(error) {
+            self.later = Some(Later::after(before));
+            return before.is_none();
+        }
+        true
+    }
+
+    /// How far it is, while there is none.
+    fn stage(&self) -> Option<PipelineStage> {
+        Some(match &self.pending {
+            Some(Pending::Module(_)) => PipelineStage::Module,
+            Some(_) => PipelineStage::Pipeline,
+            None if self.staged.is_some() => PipelineStage::Reload,
+            None if self.active.is_some() || self.retired => return None,
+            None if self.later.is_some() => PipelineStage::Memory,
+            None if self.failed => return None,
+            None => PipelineStage::Cold,
+        })
+    }
+
+    fn begin(&mut self, executor: &Executor) {
+        self.pending = Some(Pending::Module(executor.clone()));
+        self.executor = Some(executor.clone());
+    }
+
+    fn arrived(&mut self, made: Made) {
+        self.active = Some(made);
+        (self.failed, self.later) = (false, None);
+    }
+
+    /// Goes on with what compiles, and has the result once: `None` while there is none. With `now` there is one if
+    /// anything was pending: what the executor does not have ready is made on this thread, and its job is dropped.
+    /// The executor's threads belong to the program and may be at work on something else without end
+    /// (DECISIONS.md #247).
     fn arrive(
         &mut self,
         device: &mut Device,
         modules: &mut ShaderModules,
         lib: &ShaderLibrary,
-        wait: bool,
+        now: bool,
     ) -> Option<Result<Made, RenderError>> {
-        if let Pending::Module(executor) = self.pending.as_ref()? {
-            let (root, defs) = (&self.recipe.root, &self.recipe.defs);
-            let started = modules
-                .get(device, lib, root, defs, wait)?
-                .and_then(|module| self.recipe.start(device, module, executor));
-            match started {
-                Ok(job) => self.pending = Some(job),
-                Err(error) => {
-                    self.pending = None;
-                    return Some(Err(error));
+        let pending = self.pending.as_mut()?;
+        if let Some(result) = pending.poll(device) {
+            self.pending = None;
+            return Some(result.map_err(RenderError::from));
+        }
+        let executor = match pending {
+            Pending::Module(executor) => Some(&*executor),
+            _ if now => None,
+            _ => return None,
+        };
+        let executor = executor.filter(|_| !now);
+        let (root, defs) = (&self.recipe.root, &self.recipe.defs);
+        let module = modules.get(device, lib, root, defs, executor)?;
+        if module.is_ok() && executor.is_some() && modules.full {
+            return None;
+        }
+        let started = module.and_then(|module| match executor {
+            Some(executor) => self.recipe.start(device, module, executor).map(Err),
+            None => self.recipe.make(device, module).map(Ok),
+        });
+        match started {
+            Ok(Ok(made)) => {
+                self.pending = None;
+                Some(Ok(made))
+            }
+            // The device may have it already, or the executor did not take it.
+            Ok(Err(mut job)) => match job.poll(device) {
+                Some(Err(error)) if is_overloaded(&error) => {
+                    modules.full = true;
+                    None
                 }
+                Some(result) => {
+                    self.pending = None;
+                    Some(result.map_err(RenderError::from))
+                }
+                None => {
+                    self.pending = Some(job);
+                    None
+                }
+            },
+            Err(error) => {
+                self.pending = None;
+                Some(Err(error))
             }
         }
-        let result = if wait {
-            match self.pending.take()? {
-                Pending::Module(_) => return None,
-                Pending::Render(job) => device.wait_render_pipeline(*job).map(Made::Render),
-                Pending::Compute(job) => device.wait_compute_pipeline(*job).map(Made::Compute),
-            }
-        } else {
-            let result = self.pending.as_mut()?.poll(device)?;
-            self.pending = None;
-            result
-        };
-        Some(result.map_err(RenderError::from))
     }
 }
 
@@ -314,8 +414,7 @@ impl Entry {
 struct Compiling {
     /// The library with the new source; its dependents are still the old SPIR-V.
     library: ShaderLibrary,
-    job: AsyncHandle<Result<Vec<Compiled>, crate::ShaderError>>,
-    executor: Executor,
+    job: Task<Result<Vec<Compiled>, crate::ShaderError>>,
 }
 
 /// The render and compute pipelines of a renderer. Register recipes during feature initialization.
@@ -338,6 +437,21 @@ pub struct PipelineCache {
     /// A reload whose pipelines are being built.
     candidate: Option<ShaderLibrary>,
     diagnostic: Option<RenderError>,
+    watch: Watch,
+}
+
+/// The frames and the seconds after which pipelines that do not get on are worth a word.
+const STILL_FRAMES: u32 = 300;
+const STILL_SECONDS: f32 = 10.0;
+
+/// How long nothing got on.
+#[derive(Debug, Default)]
+struct Watch {
+    /// How many wait for their module, how many for themselves, and how many run-time ones.
+    last: (u32, u32, usize),
+    frames: u32,
+    seconds: f32,
+    said: bool,
 }
 
 /// Whether a pipeline of the variant compiles or may still be asked for.
@@ -360,7 +474,7 @@ impl PipelineCache {
     }
 
     /// Registers a cold variant for [`crate::Renderer::prewarm`]: at most 8192 in all, the
-    /// number of render pipelines a device keeps alive, and 128 of one shader root.
+    /// number of render pipelines a device keeps alive, and 512 of one shader root.
     ///
     /// # Errors
     /// Invalid stage combination, duplicate definitions or capacity exhausted.
@@ -421,6 +535,8 @@ impl PipelineCache {
             pending: None,
             staged: None,
             failed: false,
+            later: None,
+            executor: None,
             retired: false,
         });
         Ok(key)
@@ -506,8 +622,8 @@ impl PipelineCache {
         self.entries.get(key.0)?.active?.compute()
     }
 
-    /// Compiles the cold ones of `keys` on this thread and waits for those that a prewarm is at work on.
-    /// A frame that waits in a recording waits in its replay as well, so there is no event for it.
+    /// Compiles those of `keys` on this thread that are not there, also when a prewarm has begun them.
+    /// A frame that compiles in a recording does so in its replay as well, so there is no event for it.
     pub(crate) fn require_compute<const N: usize>(
         &mut self,
         device: &mut Device,
@@ -542,7 +658,7 @@ impl PipelineCache {
         })
     }
 
-    /// Compiles the cold ones of `keys` on this thread and waits for those that are being compiled in the background.
+    /// Compiles those of `keys` on this thread that are not there, also when they are on their way in the background.
     pub(crate) fn finish_now<const N: usize>(
         &mut self,
         device: &mut Device,
@@ -565,7 +681,7 @@ impl PipelineCache {
             arrived = true;
             match made {
                 Ok(made) => {
-                    entry.active = Some(made);
+                    entry.arrived(made);
                     let done = &mut report.counters.pipeline_compiles;
                     *done = done.saturating_add(1);
                     let stalls = &mut report.counters.pipeline_stalls;
@@ -573,8 +689,9 @@ impl PipelineCache {
                 }
                 Err(error) if error.is_device_lost() => return Err(error),
                 Err(error) => {
-                    entry.failed = true;
-                    report.warn(RenderWarning::PipelineFailed { error });
+                    if entry.fail(&error) {
+                        report.warn(RenderWarning::PipelineFailed { error });
+                    }
                 }
             }
         }
@@ -590,6 +707,54 @@ impl PipelineCache {
         registered.saturating_add(self.runtime.waiting())
     }
 
+    /// Those that are not there.
+    pub(crate) fn pending(&self) -> impl Iterator<Item = PendingPipeline> {
+        let registered = self.entries.iter().enumerate().filter_map(|(at, entry)| {
+            let recipe = &entry.recipe;
+            let mut stage = entry.stage()?;
+            if stage == PipelineStage::Module && self.modules.waits(&recipe.root, &recipe.defs) {
+                stage = PipelineStage::Queued;
+            }
+            Some(PendingPipeline {
+                key: Some(PipelineKey(at)),
+                shader: recipe.root.clone(),
+                stage,
+            })
+        });
+        registered.chain(self.runtime.pending())
+    }
+
+    /// Says once when what was begun does not get on, though nobody waits for it: the threads of the program may be at
+    /// work on something else, or one of them hangs.
+    pub(crate) fn watch(&mut self, delta: f32, report: &mut FrameReport) {
+        let mut now = (0u32, 0u32, self.runtime.waiting());
+        for entry in &self.entries {
+            match entry.pending {
+                Some(Pending::Module(_)) => now.0 = now.0.saturating_add(1),
+                Some(_) => now.1 = now.1.saturating_add(1),
+                None => {}
+            }
+        }
+        let watch = &mut self.watch;
+        if now != watch.last || now == (0, 0, 0) {
+            *watch = Watch {
+                last: now,
+                ..Watch::default()
+            };
+            return;
+        }
+        watch.frames = watch.frames.saturating_add(1);
+        watch.seconds += delta;
+        if watch.said || watch.frames < STILL_FRAMES || watch.seconds < STILL_SECONDS {
+            return;
+        }
+        watch.said = true;
+        let begun =
+            |of: &PendingPipeline| !matches!(of.stage, PipelineStage::Cold | PipelineStage::Memory);
+        let waiting = self.pending().filter(begun).collect();
+        report.warn(RenderWarning::PipelinesStalled { waiting });
+    }
+
     pub(crate) fn progress(&self, keys: &[PipelineKey]) -> PrewarmProgress {
         let mut status = PrewarmProgress::default();
         for key in keys {
@@ -600,7 +765,10 @@ impl PipelineCache {
                 Some(e) if e.active.is_some() || e.retired => {
                     status.ready = status.ready.saturating_add(1)
                 }
-                Some(e) if !e.failed => status.pending = status.pending.saturating_add(1),
+                Some(e) if !e.failed => {
+                    status.pending = status.pending.saturating_add(1);
+                    status.cold = status.cold.saturating_add(1);
+                }
                 _ => status.failed = status.failed.saturating_add(1),
             }
         }
@@ -630,11 +798,11 @@ impl PipelineCache {
             let (root, defs) = (&e.recipe.root, &e.recipe.defs);
             match self.modules.begin(device, lib, root, defs, executor) {
                 Ok(()) => {
-                    e.pending = Some(Pending::Module(executor.clone()));
+                    e.begin(executor);
                     e.failed = false;
                 }
                 Err(err) => {
-                    e.failed = true;
+                    e.fail(&err);
                     self.diagnostic = Some(err.clone());
                     result = Err(err);
                     break;
@@ -673,11 +841,12 @@ impl PipelineCache {
             }
             let (root, defs) = (&e.recipe.root, &e.recipe.defs);
             match self.modules.begin(device, lib, root, defs, executor) {
-                Ok(()) => e.pending = Some(Pending::Module(executor.clone())),
+                Ok(()) => e.begin(executor),
                 Err(error) if error.is_device_lost() => return Err(error),
                 Err(error) => {
-                    e.failed = true;
-                    report.warn(RenderWarning::PipelineFailed { error });
+                    if e.fail(&error) {
+                        report.warn(RenderWarning::PipelineFailed { error });
+                    }
                 }
             }
         }
@@ -713,7 +882,7 @@ impl PipelineCache {
                 .and_then(|module| e.recipe.make(device, module));
             match made {
                 Ok(handle) => {
-                    e.active = Some(handle);
+                    e.arrived(handle);
                     let done = &mut report.counters.pipeline_compiles;
                     *done = done.saturating_add(1);
                     let stalls = &mut report.counters.pipeline_stalls;
@@ -721,8 +890,9 @@ impl PipelineCache {
                 }
                 Err(error) if error.is_device_lost() => return Err(error),
                 Err(error) => {
-                    e.failed = true;
-                    report.warn(RenderWarning::PipelineFailed { error });
+                    if e.fail(&error) {
+                        report.warn(RenderWarning::PipelineFailed { error });
+                    }
                 }
             }
         }
@@ -815,29 +985,25 @@ impl PipelineCache {
         }
         let mut library = lib.clone();
         library.override_module(name, source);
-        let job = executor.unblock({
+        let job = Task::new(executor, {
             let (compiler, library) = (compiler.clone(), library.clone());
             move || compiler.compile(&library, &variants, &Default::default())
         });
-        self.compiling = Some(Compiling {
-            library,
-            job,
-            executor: executor.clone(),
-        });
+        self.compiling = Some(Compiling { library, job });
         Ok(())
     }
 
-    /// Takes the compiler's result, when it is there or `wait` asks to block for it, and starts
-    /// the dependent pipelines.
+    /// Takes the compiler's result, when it is there or is to be there `now`, and starts the dependent pipelines.
     #[cfg(feature = "hot-reload")]
-    fn compiled(&mut self, device: &mut Device, wait: bool) -> Result<(), RenderError> {
+    fn compiled(&mut self, device: &mut Device, now: bool) -> Result<(), RenderError> {
         let Some(mut state) = self.compiling.take() else {
             return Ok(());
         };
-        let result = if wait {
-            state.job.wait()
+        let executor = state.job.executor().clone();
+        let result = if now {
+            state.job.now()
         } else {
-            match state.job.poll_ready() {
+            match state.job.poll() {
                 Some(result) => result,
                 None => {
                     self.compiling = Some(state);
@@ -854,7 +1020,7 @@ impl PipelineCache {
             .map(|c| (c.root.clone(), c.defs.clone()))
             .collect();
         candidate.install(compiled);
-        let jobs = self.start_dependents(device, &candidate, &keys, &state.executor);
+        let jobs = self.start_dependents(device, &candidate, &keys, &executor);
         if jobs.is_err() {
             self.modules.release_all(device, None, |_, _| true)?;
         }
@@ -896,6 +1062,39 @@ impl PipelineCache {
         Ok(jobs)
     }
 
+    /// Tries again what found no memory, when its time has come.
+    fn go_on(&mut self, device: &mut Device, lib: &ShaderLibrary, report: &mut FrameReport) {
+        if self.reloading() {
+            return;
+        }
+        for e in &mut self.entries {
+            if !e.failed || !e.later.as_mut().is_some_and(Later::tick) {
+                continue;
+            }
+            // Without an executor it is cold: who asks for it makes it.
+            e.failed = false;
+            let Some(executor) = e.executor.clone() else {
+                continue;
+            };
+            let (root, defs) = (&e.recipe.root, &e.recipe.defs);
+            match self.modules.begin(device, lib, root, defs, &executor) {
+                Ok(()) => e.begin(&executor),
+                Err(error) => {
+                    if e.fail(&error) {
+                        report.warn(RenderWarning::PipelineFailed { error });
+                    }
+                }
+            }
+        }
+    }
+
+    /// There may be memory for what found none.
+    pub(crate) fn hurry(&mut self) {
+        let waiting = self.entries.iter_mut();
+        waiting.for_each(|e| e.later.iter_mut().for_each(Later::hurry));
+        self.runtime.hurry();
+    }
+
     pub(crate) fn poll(
         &mut self,
         device: &mut Device,
@@ -914,18 +1113,20 @@ impl PipelineCache {
             Err(error) if error.is_device_lost() => return Err(error),
             Err(error) => report.warn(RenderWarning::PipelineFailed { error }),
         }
+        self.modules.full = false;
+        self.go_on(device, lib, report);
         let mut rollback = false;
         let mut arrived = false;
         let mut recording = recording;
         for (index, e) in self.entries.iter_mut().enumerate() {
             let key = index as u32;
-            // A replay waits for what came in the recorded frame, and for nothing else.
-            let wait = replay.is_some();
+            // A replay has what came in the recorded frame, and nothing else.
+            let now = replay.is_some();
             if replay.is_some_and(|r| !r.events.contains(&crate::ReplayEvent::Pipeline(key))) {
                 continue;
             }
             let shaders = self.candidate.as_ref().unwrap_or(lib);
-            let Some(result) = e.arrive(device, &mut self.modules, shaders, wait) else {
+            let Some(result) = e.arrive(device, &mut self.modules, shaders, now) else {
                 continue;
             };
             arrived = true;
@@ -942,15 +1143,19 @@ impl PipelineCache {
                     } else if self.candidate.is_some() {
                         e.staged = Some(handle);
                     } else {
-                        e.active = Some(handle);
-                        e.failed = false;
+                        e.arrived(handle);
                     }
                 }
                 Err(error) if error.is_device_lost() => return Err(error),
-                Err(error) => {
-                    e.failed = e.active.is_none() && !retired;
+                Err(error) if self.candidate.is_some() => {
+                    // Of the new shaders. What it is with the old ones stays, also where they were never compiled.
                     report.warn(RenderWarning::PipelineFailed { error });
-                    rollback = self.candidate.is_some();
+                    rollback = true;
+                }
+                Err(error) => {
+                    if e.fail(&error) {
+                        report.warn(RenderWarning::PipelineFailed { error });
+                    }
                 }
             }
         }
@@ -969,10 +1174,11 @@ impl PipelineCache {
                     if rollback || e.retired {
                         staged.destroy(device)?;
                     } else {
-                        if let Some(old) = e.active.replace(staged) {
+                        let old = e.active.take();
+                        e.arrived(staged);
+                        if let Some(old) = old {
                             old.destroy(device)?;
                         }
-                        e.failed = false;
                     }
                 }
             }
@@ -986,5 +1192,95 @@ impl PipelineCache {
     #[cfg(feature = "hot-reload")]
     pub(crate) fn diagnostic(&mut self, error: RenderError) {
         self.diagnostic = Some(error);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use pragma_rhi::{
+        BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BufferBindingType, Instance,
+        InstanceDescriptor, PipelineLayoutDescriptor, ShaderStages, TextureSampleType,
+        TextureViewDimension,
+    };
+
+    /// A moment without memory costs a second, not the pipeline.
+    #[test]
+    fn what_found_no_memory_is_tried_again() {
+        let adapter = Instance::new(&InstanceDescriptor::null())
+            .adapters()
+            .remove(0);
+        let mut device = adapter.request_device(&Default::default()).unwrap();
+        let mut library = ShaderLibrary::new();
+        let mut cache = PipelineCache::default();
+        let entry = |binding, ty| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::COMPUTE,
+            ty,
+        };
+        let texture = BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: false },
+            view_dimension: TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let buffer = BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only: false },
+            has_dynamic_offset: false,
+            min_binding_size: std::num::NonZeroU64::new(4),
+        };
+        let mut group = |entries: &[_]| {
+            let desc = BindGroupLayoutDescriptor {
+                label: None,
+                entries,
+            };
+            device.create_bind_group_layout(&desc).unwrap()
+        };
+        let groups = [group(&[]), group(&[entry(0, texture), entry(1, buffer)])];
+        let layout = PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &groups,
+        };
+        let layout = device.create_pipeline_layout(&layout).unwrap();
+        let entry = Some("rgba");
+        let key = cache.register_compute("pragma::mips", &[], layout, entry);
+        let key = key.unwrap();
+        let mut report = FrameReport::new(0);
+        let entry = cache.entries.get_mut(key.0).unwrap();
+        // The first time is worth a word, the next ones are not.
+        assert!(entry.fail(&RenderError::out_of_memory(1)));
+        assert!(!entry.fail(&RenderError::out_of_memory(1)));
+        assert_eq!(cache.progress(&[key]).failed, 1);
+        let mut frames = 0;
+        while cache.progress(&[key]).failed == 1 && frames < 200 {
+            frames += 1;
+            cache
+                .poll(&mut device, &mut library, &mut report, None, None)
+                .unwrap();
+            cache
+                .finish_now(&mut device, &library, [key], &mut report)
+                .unwrap();
+        }
+        assert_eq!(report.warnings, []);
+        assert_eq!((frames, cache.progress(&[key]).ready), (120, 1));
+
+        // With room it does not wait, and a real error is one for good.
+        let entry = cache.entries.get_mut(key.0).unwrap();
+        (entry.active, entry.later) = (None, None);
+        entry.fail(&RenderError::out_of_memory(1));
+        cache.hurry();
+        cache
+            .poll(&mut device, &mut library, &mut report, None, None)
+            .unwrap();
+        assert_eq!(cache.progress(&[key]).failed, 0);
+        let entry = cache.entries.get_mut(key.0).unwrap();
+        entry.fail(&RenderError::invalid("test", "wrong"));
+        cache.hurry();
+        for _ in 0..200 {
+            cache
+                .poll(&mut device, &mut library, &mut report, None, None)
+                .unwrap();
+        }
+        assert_eq!(cache.progress(&[key]).failed, 1);
     }
 }

@@ -802,6 +802,52 @@ fn lamps_that_were_away_have_new_shadows() {
     }
 }
 
+/// The same with a sprite: that something else changes after it hides none of its moves.
+#[test]
+fn a_sprite_that_moved_in_the_dark_leaves_no_ghost() {
+    for adapter in adapters() {
+        let one = Light2d::Point(lamp(0.0, 24.0, soft(1.0)));
+        let dark = Light2d::Point(lamp(0.0, 24.0, None));
+        let place = SpriteTransform::at(9.0, 2.0);
+        let sprite = |casts_shadow| Sprite {
+            casts_shadow,
+            ..Sprite::new(None, Vec2::splat(6.0))
+        };
+        let mut stage = Stage::flat(&adapter);
+        plane(&mut stage);
+        let (light, thing, other) = stage.apply(|c| {
+            let thing = c.spawn_sprite(sprite(true).with_transform(SpriteTransform::at(-9.0, 6.0)));
+            let other =
+                c.spawn_sprite(sprite(false).with_transform(SpriteTransform::at(0.0, -9.0)));
+            (c.spawn_light_2d(one), thing, other)
+        });
+        for _ in 0..3 {
+            stage.frame();
+        }
+        stage.apply(|c| c.update_light_2d(light, dark));
+        stage.frame();
+        stage.apply(|c| c.set_sprite_transform(thing, place));
+        stage.frame();
+        stage.apply(|c| c.set_sprite_transform(other, SpriteTransform::at(3.0, -9.0)));
+        stage.frame();
+        stage.apply(|c| c.update_light_2d(light, one));
+        assert_eq!(counts(&mut stage).drawn, 1);
+        for _ in 0..60 {
+            stage.frame();
+        }
+        let again = stage.picture();
+        let (_, fresh) = shot(&adapter, 2, Shadow2dSettings::default(), |stage| {
+            plane(stage);
+            stage.apply(|c| {
+                c.spawn_sprite(sprite(true).with_transform(place));
+                c.spawn_sprite(sprite(false).with_transform(SpriteTransform::at(3.0, -9.0)));
+                c.spawn_light_2d(one);
+            });
+        });
+        assert!(same(&again, &fresh));
+    }
+}
+
 /// Each level of quality is another one for 2D: how many lamps have shadows, and how fine they are.
 #[test]
 fn levels_of_quality_change_the_shadows() {
@@ -824,9 +870,19 @@ fn levels_of_quality_change_the_shadows() {
         for (level, (lights, drawn)) in QualityLevel::ALL.into_iter().zip(expected) {
             let settings = stage.renderer.quality_settings(level);
             stage.renderer.apply_settings(settings).unwrap();
-            let counted = counts(&mut stage);
-            let made = (counted.lights, counted.masks, counted.drawn);
-            assert_eq!(made, (lights, lights, drawn), "{level:?}");
+            // The fields come in pieces (DECISIONS.md #254).
+            let (mut masks, mut all) = (0, 0);
+            let counted = loop {
+                let counters = stage.frame().counters;
+                masks += counters.shadows.masks;
+                all += counters.shadows.drawn;
+                if counters.work.waiting == 0 {
+                    break counters.shadows;
+                }
+            };
+            assert_eq!((counted.lights, all), (lights, drawn), "{level:?}");
+            // One that comes moves the parts of others.
+            assert!(masks >= lights, "{level:?}: {masks}");
             pictures.extend(stage.picture().map(|picture| picture.0));
         }
         for (i, picture) in pictures.iter().enumerate() {
@@ -835,8 +891,7 @@ fn levels_of_quality_change_the_shadows() {
     }
 }
 
-/// A view whose picture of what stops light would be larger than the device allows has light without shadows and says so, and a
-/// global light has none.
+/// A global light has no shadow, nor have occluders on other layers. One whose place is not finite is named.
 #[test]
 fn global_light_has_no_shadow_and_layers_count() {
     for adapter in adapters() {
@@ -857,7 +912,10 @@ fn global_light_has_no_shadow_and_layers_count() {
         });
         let report = stage.any_frame();
         assert_eq!(report.counters.shadows, ShadowCounts::default());
-        let skipped = |w: &RenderWarning| matches!(w, RenderWarning::ContentSkipped { .. });
-        assert!(!report.warnings.iter().any(skipped));
+        let skipped = report.warnings.iter().filter_map(|warning| match warning {
+            RenderWarning::ContentSkipped { kind, count, .. } => Some((*kind, *count)),
+            _ => None,
+        });
+        assert_eq!(skipped.collect::<Vec<_>>(), [("2D occluders", 1)]);
     }
 }

@@ -402,14 +402,18 @@ impl Probes {
         self.shot = None;
     }
 
-    pub(crate) fn set(&mut self, id: ProbeId, probe: ReflectionProbe) -> Result<(), RenderError> {
+    /// Adds or replaces a probe: `false` when it is one that was removed.
+    pub(crate) fn set(&mut self, id: ProbeId, probe: ReflectionProbe) -> Result<bool, RenderError> {
+        if !self.entries.admits(id) {
+            return Ok(false);
+        }
         let refusal = probe.validate().err();
         if let Some(entry) = self.entries.get_mut(id) {
             if entry.probe.sees_other(&probe) {
                 entry.revision = entry.revision.wrapping_add(1);
             }
             (entry.probe, entry.refusal) = (probe, refusal);
-            return Ok(());
+            return Ok(true);
         }
         let entry = Entry {
             probe,
@@ -417,7 +421,7 @@ impl Probes {
             refusal,
         };
         self.entries.insert(id, entry)?;
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn remove(&mut self, id: ProbeId) -> bool {

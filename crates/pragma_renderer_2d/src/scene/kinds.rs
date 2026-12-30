@@ -306,7 +306,10 @@ fn glyphs(text: &Text) -> (Sprite, Kind) {
     if atlas != 2 {
         sprite.alpha = TextureAlpha::Straight;
     }
-    let sprite = if empty {
+    let sprite = if wrong {
+        // Any size: what is wrong is said when it is about to be drawn.
+        boxed(sprite, (Vec2::ZERO, Vec2::ONE))
+    } else if empty {
         nothing(sprite)
     } else {
         boxed(sprite, (low, high))
@@ -464,8 +467,12 @@ impl Form {
                     kind: TRIANGLE,
                     p: [a.x, a.y, b.x, b.y],
                     q: [c.x, c.y],
-                    // The radius of the circle within.
-                    thin: area.abs() / around,
+                    // The radius of the circle within; not 0 / 0 for three corners in one place.
+                    thin: if around == 0.0 {
+                        0.0
+                    } else {
+                        area.abs() / around
+                    },
                     bounds: (a.min(b).min(c), a.max(b).max(c)),
                 }
             }
@@ -635,6 +642,12 @@ impl Extra {
         self.kind.parts().flat_map(of_part)
     }
 
+    /// Whether something of it may be on the device.
+    pub(super) fn on_device(&self) -> bool {
+        let map = matches!(&self.kind.more, More::Map(map) if map.on_device());
+        map || self.slot.is_some() || !self.glyphs.is_empty()
+    }
+
     /// Gives all of it back.
     pub(super) fn release(self, details: &mut ResidentBuffer, device: &mut Device) {
         for slot in self.glyphs.into_iter().chain(self.slot) {
@@ -643,5 +656,23 @@ impl Extra {
         if let More::Map(map) = self.kind.more {
             map.release(device);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Nothing to draw, like a circle without a radius, and no error; a corner that is no number is one.
+    #[test]
+    fn a_triangle_in_one_point_is_nothing() {
+        let triangle = |c| {
+            Form::of(ShapeForm::Triangle {
+                corners: [Vec2::ONE, Vec2::ONE, c],
+            })
+        };
+        assert!(triangle(Vec2::ONE).is_none());
+        assert!(triangle(Vec2::NAN).unwrap().thin.is_nan());
     }
 }

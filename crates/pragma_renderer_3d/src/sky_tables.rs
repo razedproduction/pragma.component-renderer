@@ -19,7 +19,6 @@ use pragma_renderer_core::{
 
 use crate::atmosphere::{Atmosphere, Daylight};
 use crate::data::SceneLayouts;
-use crate::inputs::texel;
 use crate::registry::{Registry, optional};
 use crate::scene::DirectionalLight;
 use crate::surroundings::{
@@ -33,6 +32,8 @@ const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const ENTRIES: [&str; 3] = ["make_through", "make_around", "make_sky"];
 /// `THROUGH`, `AROUND` and `SKY` in `air.slang`.
 const SIZES: [(u32, u32); 3] = [(256, 64), (32, 32), SKY_SIZE];
+/// The texels that they are and read: see the loops in `sky_tables.slang`.
+const WORK: u64 = 256 * 64 * 40 + 32 * 32 * 64 * 32 * 2 + 192 * 108 * 32 * 2;
 pub(crate) const SKY_SIZE: (u32, u32) = (192, 108);
 /// `AirParams` in `air.slang`.
 pub(crate) const AIR_BYTES: usize = 144;
@@ -341,6 +342,10 @@ impl SkyTables {
             // The table of the sky alone while the air is the same.
             let same = self.made_of.is_some_and(|made| made.same_air(&params));
             let first = if same { 2 } else { 0 };
+            if !same {
+                // Each is made of the one before, and nothing is right without them. As much at any quality.
+                cx.add_work(WORK);
+            }
             for ((pipeline, group), (width, height)) in kit
                 .pipelines
                 .into_iter()
@@ -490,7 +495,7 @@ impl Kit {
     ) -> Result<Self, RenderError> {
         let (compute, fragment) = (fixed.compute, fixed.fragment);
         let device = cx.device();
-        let sampler: Sampler = device.create_sampler(&SamplerDescriptor {
+        let desc = SamplerDescriptor {
             label: Some("3d sky tables"),
             address_mode_u: AddressMode::ClampToEdge,
             address_mode_v: AddressMode::ClampToEdge,
@@ -498,8 +503,9 @@ impl Kit {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
             ..SamplerDescriptor::default()
-        })?;
-        let nothing = texel(device, [0; 4])?;
+        };
+        let sampler: Sampler = owned.sampler(device, &desc)?;
+        let nothing = owned.texel(device, [0; 4])?;
         let params = owned.buffer(
             device,
             "3d atmosphere",

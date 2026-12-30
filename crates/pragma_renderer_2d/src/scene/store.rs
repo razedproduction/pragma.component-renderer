@@ -115,6 +115,9 @@ pub(super) struct Store {
     /// By slot; the slots are those of `records`.
     entries: Vec<Option<Entry>>,
     free: Vec<u32>,
+    /// Those that went before `update` ever saw them. Their slots are taken again at once: while the scene is
+    /// quarantined there is no `update`.
+    unborn: Vec<u32>,
     ids: IdTable<SpriteId, u32>,
     /// The slots for sprites of one frame, in their order, and how many are in use.
     frame: Vec<u32>,
@@ -174,6 +177,7 @@ impl Store {
         Ok(Self {
             entries: Vec::new(),
             free: Vec::new(),
+            unborn: Vec::new(),
             ids: IdTable::new(),
             frame: Vec::new(),
             drawn: 0,
@@ -231,6 +235,18 @@ impl Store {
             dirty: false,
             risen: None,
         };
+        // It still waits in `dirty`.
+        if let Some(slot) = self.unborn.pop() {
+            let place = self.entries.get_mut(slot as usize);
+            let entry = Entry {
+                dirty: true,
+                ..entry
+            };
+            if let Some(old) = place.and_then(|place| place.replace(entry)) {
+                self.drop_extra(old.family, old.extra);
+            }
+            return Ok(slot);
+        }
         let slot = match self.free.pop() {
             Some(slot) => slot,
             None => {
@@ -243,6 +259,9 @@ impl Store {
                 // Neither ever has more than there are slots.
                 self.free
                     .try_reserve(slots.saturating_sub(self.free.len()))
+                    .map_err(oom)?;
+                self.unborn
+                    .try_reserve(slots.saturating_sub(self.unborn.len()))
                     .map_err(oom)?;
                 self.dirty
                     .try_reserve(slots.saturating_sub(self.dirty.len()))
@@ -295,7 +314,9 @@ impl Store {
         }
         let place = self.extras.get_mut(index as usize);
         if let Some(extra) = place.and_then(Option::take) {
-            self.gone.push(extra);
+            if extra.on_device() {
+                self.gone.push(extra);
+            }
             self.free_extras.push(index);
         }
     }
@@ -352,15 +373,22 @@ impl Store {
         }
     }
 
-    pub(super) fn set(&mut self, id: SpriteId, drawable: Drawable) -> Result<(), RenderError> {
+    /// Adds or replaces a sprite: `false` when it is one that was removed.
+    pub(super) fn set(&mut self, id: SpriteId, drawable: Drawable) -> Result<bool, RenderError> {
         if let Some(&slot) = self.ids.get(id) {
-            return self.replace(slot, drawable);
+            return self.replace(slot, drawable).map(|()| true);
+        }
+        if !self.ids.admits(id) {
+            return Ok(false);
         }
         let turn = self.turns;
         let slot = self.add(drawable, turn)?;
         self.turns = turn.saturating_add(1);
-        self.ids.insert(id, slot)?;
-        Ok(())
+        if let Err(error) = self.ids.insert(id, slot) {
+            self.hide(slot);
+            return Err(error);
+        }
+        Ok(true)
     }
 
     fn replace(&mut self, slot: u32, drawable: Drawable) -> Result<(), RenderError> {
@@ -421,10 +449,25 @@ impl Store {
         true
     }
 
+    /// How many slots there are, how many wait to be looked at, and what waits to be given back.
+    #[cfg(test)]
+    pub(super) fn waiting(&self) -> (usize, usize, usize) {
+        (self.entries.len(), self.dirty.len(), self.gone.len())
+    }
+
     /// Leaves a sprite out until its slot is given back in `update`.
     fn hide(&mut self, slot: u32) {
+        let placed = self
+            .places
+            .get(slot as usize)
+            .is_some_and(|at| *at != NOWHERE);
+        let mut unborn = false;
         if let Some(Some(entry)) = self.entries.get_mut(slot as usize) {
             entry.turn = u64::MAX;
+            unborn = entry.dirty && !placed && entry.cell.is_none() && entry.object.1 == 0;
+        }
+        if unborn {
+            self.unborn.push(slot);
         }
         self.touch(slot);
     }
@@ -611,6 +654,7 @@ impl Store {
         }
         self.moved.clear();
         self.moved_many = false;
+        self.unborn.clear();
         if self.dirty.is_empty() {
             return Ok(());
         }
@@ -630,8 +674,11 @@ impl Store {
                 continue;
             }
             if let Err(error) = self.refresh(cx, slot) {
-                if matches!(error, RenderError::OutOfMemory { .. }) || error.is_device_lost() {
-                    // What is left stays to be done.
+                if error.is_out_of_memory() || error.is_device_lost() {
+                    // What is left stays to be done, and this one.
+                    if let Some(Some(entry)) = self.entries.get_mut(slot as usize) {
+                        entry.dirty = true;
+                    }
                     self.dirty = dirty;
                     for entry in self.entries.iter_mut().flatten() {
                         // They may change before that.
@@ -666,8 +713,6 @@ impl Store {
         if !self.may_cast {
             return;
         }
-        self.cast_moves.clear();
-        self.cast_many = false;
         let mut any = false;
         for &slot in &self.dirty {
             let entry = self.entries.get(slot as usize).and_then(Option::as_ref);
@@ -676,7 +721,12 @@ impl Store {
             if !now && !before.casts {
                 continue;
             }
-            any = true;
+            if !any {
+                // What is there belongs to the last count of `casts`, also when nothing of it changes now.
+                any = true;
+                self.cast_moves.clear();
+                self.cast_many = false;
+            }
             // Without memory for it, all of it is looked at again.
             if self.cast_moves.len() >= FEW_CASTERS || self.cast_moves.try_reserve(1).is_err() {
                 self.cast_many = true;

@@ -930,6 +930,8 @@ impl Groups {
                     entry.group = group;
                     entry.all = true;
                     Self::touch(&mut self.dirty, id, entry);
+                } else if !self.entries.admits(id) {
+                    lost.stale = lost.stale.saturating_add(1);
                 } else {
                     self.entries.insert(id, Entry::new(group))?;
                     if let Some(entry) = self.entries.get_mut(id) {
@@ -981,6 +983,18 @@ impl Groups {
             }
         }
         Ok(None)
+    }
+
+    /// While nothing is prepared: forgets the groups that came and went without ever being on the device.
+    pub(crate) fn tidy(&mut self) {
+        let entries = &self.entries;
+        self.dirty.retain(|id| entries.contains(*id));
+        self.gone.retain(|entry| {
+            entry.batch.is_some()
+                || entry.material.is_some()
+                || entry.object.1 != 0
+                || !entry.held.is_empty()
+        });
     }
 
     /// Gives back what despawned groups held.

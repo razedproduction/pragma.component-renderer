@@ -322,12 +322,16 @@ fn size(count: usize, each: usize) -> u32 {
 }
 
 impl Lamps {
-    pub(super) fn set(&mut self, id: Light2dId, light: Light2d) -> Result<(), RenderError> {
+    /// Adds or replaces a light: `false` when it is one that was removed.
+    pub(super) fn set(&mut self, id: Light2dId, light: Light2d) -> Result<bool, RenderError> {
+        if !self.lights.admits(id) {
+            return Ok(false);
+        }
         if self.lights.get(id) != Some(&light) {
             self.lights.insert(id, light)?;
             self.stale = true;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// `false` when there is no such light.
@@ -544,6 +548,13 @@ impl Lamps {
         Ok(!self.asks.is_empty())
     }
 
+    /// No lamp has a shadow yet: they come as those of new ones.
+    pub(super) fn forget_shadows(&mut self) {
+        for view in &mut self.views {
+            view.shadows.clear();
+        }
+    }
+
     /// Chooses among the lights that [`collect`](Self::collect) found those that have shadows, and how much of them is
     /// there. Returns them, and what the view draws to, if any.
     pub(super) fn choose(
@@ -598,12 +609,14 @@ impl Lamps {
         let used = own.shadows.iter().filter(|shadow| shadow.strength > 0.0);
         let mut free = most.saturating_sub(used.count());
         let mut lights = 0u32;
+        // Its rays, each along the whole picture of what stops light.
+        let work = u64::from(settings.rays).saturating_mul(settings.field_size.into());
         for (at, ask) in self.asks.iter_mut().enumerate() {
             let known = own.shadows.iter().position(|shadow| shadow.id == ask.id);
             let takes = first(at) && free > 0;
             let strength = match known.and_then(|known| own.shadows.get_mut(known)) {
                 Some(shadow) => {
-                    if shadow.strength <= 0.0 && takes {
+                    if shadow.strength <= 0.0 && takes && cx.take_work(work) {
                         // It was seen without: not all at once.
                         shadow.strength = step.clamp(f32::MIN_POSITIVE, 1.0);
                         free = free.saturating_sub(1);
@@ -611,6 +624,7 @@ impl Lamps {
                     shadow.strength
                 }
                 None => {
+                    let takes = takes && cx.take_work(work);
                     let strength = if takes { 1.0 } else { 0.0 };
                     if own.shadows.try_reserve(1).is_err() {
                         continue;

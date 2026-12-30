@@ -8,7 +8,7 @@ use pragma_renderer_core::pragma_rhi::{
 };
 use pragma_renderer_core::{
     ByteWriter, ColorLoad, Criticality, DrawState, ExtractContext, GraphBinding, GraphTexture,
-    IdTable, InitContext, LinearRgba, OBJECT_ID_FORMAT, ObjectId, Output, PassContext,
+    IdSpace, IdTable, InitContext, LinearRgba, OBJECT_ID_FORMAT, ObjectId, Output, PassContext,
     PrepareContext, QualityLevel, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings,
     RingUse, SCENE_COLOR_FORMAT, SceneColor, SceneCommands, SceneDepth, SceneObjectIds,
     SpatialFrameId, TextureDesc, ViewDesc, ViewIndex, pragma_rhi::TextureFormat,
@@ -346,12 +346,42 @@ pub struct Scene2d {
     lamps: Lamps,
     shades: Shades,
     masks: Masks,
+    /// The settings of the last frame.
+    shadowed: Option<Shadow2dSettings>,
     /// Whether the pipelines for lit layers are registered at the start.
     prewarmed_lights: bool,
     scratch: Scratch,
     flats: Vec<CameraView>,
     plans: Vec<Plan>,
     offsets: Vec<u32>,
+}
+
+/// Commands of a frame that could not be carried out.
+#[derive(Debug, Default)]
+struct Late {
+    sprites: u32,
+    cameras: u32,
+    lights: u32,
+    occluders: u32,
+    /// Tiles outside of their map.
+    misfits: u32,
+    /// Occluders that are given a place that is not finite.
+    broken: u32,
+}
+
+impl Late {
+    fn break_at(&mut self, transform: &SpriteTransform) {
+        let broken = u32::from(!transform.is_finite());
+        self.broken = self.broken.saturating_add(broken);
+    }
+}
+
+/// Gives the id of something back that was `found` and removed.
+fn release<I: ObjectId>(ids: &IdSpace, id: I, found: bool) -> bool {
+    if found {
+        ids.release(id);
+    }
+    found
 }
 
 fn oom(_: std::collections::TryReserveError) -> RenderError {
@@ -387,6 +417,7 @@ impl Scene2d {
             lamps: Lamps::default(),
             shades: Shades::default(),
             masks: Masks::default(),
+            shadowed: None,
             prewarmed_lights: false,
             scratch: Scratch::default(),
             flats: Vec::new(),
@@ -403,14 +434,70 @@ impl Scene2d {
         self
     }
 
+    /// Takes over a command, and counts in `late` what is about something that is gone.
+    fn take(
+        &mut self,
+        command: Command2d,
+        ids: &IdSpace,
+        late: &mut Late,
+    ) -> Result<(), RenderError> {
+        let store = &mut self.store;
+        let (count, known) = match command {
+            Command2d::Sprite(id, sprite) => (&mut late.sprites, store.set(id, sprite.into())?),
+            Command2d::Other(id, other) => (&mut late.sprites, store.set(id, *other)?),
+            Command2d::DrawOther(other) => return store.draw(*other),
+            Command2d::Draw(sprite) => return store.draw(sprite.into()),
+            Command2d::Tiles(id, region, tiles) => match store.set_tiles(id, region, &tiles) {
+                Some(fits) => (&mut late.misfits, fits),
+                None => (&mut late.sprites, false),
+            },
+            Command2d::Transform(id, transform) => {
+                (&mut late.sprites, store.set_transform(id, transform))
+            }
+            Command2d::Despawn(id) => (&mut late.sprites, release(ids, id, store.remove(id))),
+            Command2d::Camera(id, camera) => {
+                let known = self.cameras.admits(id);
+                if known {
+                    self.cameras.insert(id, camera)?;
+                }
+                (&mut late.cameras, known)
+            }
+            Command2d::DespawnCamera(id) => {
+                let found = self.cameras.remove(id).is_some();
+                (&mut late.cameras, release(ids, id, found))
+            }
+            Command2d::Layer(layer, desc) => return store.set_layer(layer, desc),
+            Command2d::Light(id, light) => (&mut late.lights, self.lamps.set(id, light)?),
+            Command2d::DespawnLight(id) => {
+                (&mut late.lights, release(ids, id, self.lamps.remove(id)))
+            }
+            Command2d::Occluder(id, occluder) => {
+                late.break_at(&occluder.transform);
+                (&mut late.occluders, self.shades.set(id, occluder)?)
+            }
+            Command2d::OccluderTransform(id, transform) => {
+                late.break_at(&transform);
+                let known = self.shades.set_transform(id, transform);
+                (&mut late.occluders, known)
+            }
+            Command2d::DespawnOccluder(id) => (
+                &mut late.occluders,
+                release(ids, id, self.shades.remove(id)),
+            ),
+        };
+        *count = count.saturating_add(u32::from(!known));
+        Ok(())
+    }
+
     /// Adds the views of the cameras.
     fn add_views(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         self.flats.clear();
-        let (mut lost, mut blind) = (0u32, 0u32);
+        let (mut lost, mut blind, mut gone) = (0u32, 0u32, 0u32);
         let (mut large, mut largest) = (0u32, 0u32);
         let most = cx.device().limits().max_texture_dimension_2d;
         for (_, camera) in self.cameras.iter().filter(|(_, camera)| camera.active) {
             let Some(size) = cx.target_size(camera.target) else {
+                gone = gone.saturating_add(u32::from(!cx.has_target(camera.target)));
                 continue;
             };
             let Some(pose) = cx.frame_pose(camera.frame) else {
@@ -517,6 +604,8 @@ impl Scene2d {
         let reason =
             RenderError::invalid("spatial frame", "removed, in a circle or nested too deep");
         cx.skipped("2D cameras", lost, reason);
+        let reason = RenderError::invalid("render target", "removed");
+        cx.skipped("2D cameras", gone, reason);
         Ok(())
     }
 
@@ -579,6 +668,7 @@ impl Scene2d {
         if any {
             let first_row = cx.add_cells(index, &list.cells)?;
             self.offsets.clear();
+            let mut nothing = 0u32;
             let (map, size) = picture.map_or(([0.0; 4], [0.0; 2]), of_view);
             let lit = list
                 .commons
@@ -609,10 +699,10 @@ impl Scene2d {
                             let made = (&mut out.shade, &mut out.masks);
                             let of_view = (&mut self.shades, &mut self.masks);
                             match shadows_of(cx, of_view, all, scratch, &shadows, of, made) {
-                                Err(
-                                    error @ (RenderError::OutOfMemory { .. }
-                                    | RenderError::LimitExceeded { .. }),
-                                ) => {
+                                Err(error)
+                                    if error.is_out_of_memory()
+                                        || matches!(error, RenderError::LimitExceeded { .. }) =>
+                                {
                                     cx.skipped("shadows of 2D lights in a view", 1, error);
                                     None
                                 }
@@ -683,6 +773,8 @@ impl Scene2d {
                 pipelines.prepare_masks(cx, self.store.looks())?;
             }
             out.draws.try_reserve(list.runs.len()).map_err(oom)?;
+            // Whether something of the picture is there that others can multiply.
+            let mut below = false;
             for run in &list.runs {
                 let (Some(look), Some(common), Some(&params_of_all)) = (
                     self.store.look(run.look),
@@ -728,6 +820,11 @@ impl Scene2d {
                     Family::Tiles => params(cx, common, run.row)?,
                     _ => params_of_all,
                 };
+                if look.mix != store::Mix::Multiply {
+                    below = true;
+                } else if !below && picture.is_some() && view.is_overlay() {
+                    nothing = nothing.saturating_add(run.count);
+                }
                 out.draws.push(Draw {
                     pipeline,
                     ids,
@@ -750,6 +847,9 @@ impl Scene2d {
                 w.u32(run.count);
                 cx.capture(&key);
             }
+            let what = "the overlay of a pixel-perfect camera is a picture with nothing behind it";
+            let error = RenderError::invalid("sprite", what);
+            cx.skipped("sprites that multiply", nothing, error);
             let draws = u32::try_from(out.draws.len()).unwrap_or(u32::MAX);
             let counters = cx.counters();
             counters.sprites = counters.sprites.saturating_add(list.sprites);
@@ -814,10 +914,15 @@ impl Scene2d {
                 let _ = cx.device().destroy_buffer(buffer);
             }
         }
-        let shadows = Shadow2dSettings::of(cx.settings()).enabled;
-        self.shades.begin(cx.device(), views, shadows);
-        self.masks
-            .begin(cx.device(), if shadows { views } else { 0 });
+        let settings = Shadow2dSettings::of(cx.settings());
+        if self.shadowed.replace(settings) != Some(settings) {
+            self.lamps.forget_shadows();
+        }
+        let shadows = settings.enabled;
+        let before = cx.submitted_frames();
+        self.shades.begin(cx.device(), before, views, shadows);
+        let masks = if shadows { views } else { 0 };
+        self.masks.begin(cx.device(), before, masks);
         if !self.store.records.is_empty() {
             let done = cx.sync_resident(&mut self.store.records)?;
             if let Some(old) = done.replaced {
@@ -863,13 +968,19 @@ fn shadows_of(
     if ground.made {
         masks.stale(view.index());
     }
-    let Some((asks, paper)) = lamps.choose(cx, settings, view)? else {
-        return Ok(None);
+    let masked = || {
+        let Some((asks, paper)) = lamps.choose(cx, settings, view)? else {
+            return Ok(None);
+        };
+        let of = (&ground, &paper);
+        let all = (store, pipelines);
+        masks.update(cx, all, (settings, view.index()), of, asks, mask)
     };
-    let of = (&ground, &paper);
-    let all = (store, pipelines);
-    let masked = masks.update(cx, all, (settings, view.index()), of, asks, mask)?;
-    Ok(masked.map(|masked| (ground.plan, masked)))
+    let masked = masked();
+    if ground.made && !matches!(masked, Ok(Some(_))) {
+        shades.left_out(view.index());
+    }
+    Ok(masked?.map(|masked| (ground.plan, masked)))
 }
 
 /// From the pixels of a view to those of its picture, and the size of that: `Layer` in the shader.
@@ -940,6 +1051,7 @@ impl RenderFeature for Scene2d {
         // themselves.
         self.shades.forget();
         self.masks.forget();
+        self.shadowed = None;
         self.pipelines = Some(Pipelines::new(cx, self.prewarmed_lights)?);
         Ok(())
     }
@@ -950,8 +1062,10 @@ impl RenderFeature for Scene2d {
     }
 
     fn make_room(&mut self, device: &mut Device) {
-        self.shades.begin(device, 0, false);
-        self.masks.begin(device, 0);
+        // All of it goes, whatever came to the device.
+        self.shades.begin(device, 0, 0, false);
+        self.masks.begin(device, 0, 0);
+        self.shadowed = None;
     }
 
     fn quality(&self, level: QualityLevel, _: &Limits, settings: &mut RenderSettings) {
@@ -979,84 +1093,32 @@ impl RenderFeature for Scene2d {
     }
 
     fn extract(&mut self, cx: &mut ExtractContext<'_>) -> Result<(), RenderError> {
-        let (mut sprites, mut cameras, mut misfits) = (0u32, 0u32, 0u32);
-        let (mut lights, mut occluders) = (0u32, 0u32);
         let ids = cx.ids().clone();
-        let store = &mut self.store;
-        store.begin_frame();
+        self.store.begin_frame();
+        let (mut late, mut result) = (Late::default(), Ok(()));
         for command in cx.commands::<Command2d>() {
-            match command {
-                Command2d::Sprite(id, sprite) => store.set(id, sprite.into())?,
-                Command2d::Other(id, other) => store.set(id, *other)?,
-                Command2d::DrawOther(other) => store.draw(*other)?,
-                Command2d::Tiles(id, region, tiles) => match store.set_tiles(id, region, &tiles) {
-                    Some(true) => {}
-                    Some(false) => misfits = misfits.saturating_add(1),
-                    None => sprites = sprites.saturating_add(1),
-                },
-                Command2d::Transform(id, transform) => {
-                    if !store.set_transform(id, transform) {
-                        sprites = sprites.saturating_add(1);
-                    }
-                }
-                Command2d::Despawn(id) => {
-                    if store.remove(id) {
-                        ids.release(id);
-                    } else {
-                        sprites = sprites.saturating_add(1);
-                    }
-                }
-                Command2d::Draw(sprite) => store.draw(sprite.into())?,
-                Command2d::Camera(id, camera) => {
-                    self.cameras.insert(id, camera)?;
-                }
-                Command2d::DespawnCamera(id) => {
-                    if self.cameras.remove(id).is_some() {
-                        ids.release(id);
-                    } else {
-                        cameras = cameras.saturating_add(1);
-                    }
-                }
-                Command2d::Layer(layer, desc) => store.set_layer(layer, desc)?,
-                Command2d::Light(id, light) => self.lamps.set(id, light)?,
-                Command2d::DespawnLight(id) => {
-                    if self.lamps.remove(id) {
-                        ids.release(id);
-                    } else {
-                        lights = lights.saturating_add(1);
-                    }
-                }
-                Command2d::Occluder(id, occluder) => self.shades.set(id, occluder)?,
-                Command2d::OccluderTransform(id, transform) => {
-                    if !self.shades.set_transform(id, transform) {
-                        occluders = occluders.saturating_add(1);
-                    }
-                }
-                Command2d::DespawnOccluder(id) => {
-                    if self.shades.remove(id) {
-                        ids.release(id);
-                    } else {
-                        occluders = occluders.saturating_add(1);
-                    }
-                }
-            }
+            // One that fails is no reason to lose the others.
+            result = result.and(self.take(command, &ids, &mut late));
         }
-        store.end_frame();
-        if misfits > 0 {
+        self.store.end_frame();
+        if late.misfits > 0 {
             cx.warn(format!(
-                "{misfits} changes of tiles do not fit into their maps"
+                "{} changes of tiles do not fit into their maps",
+                late.misfits
             ));
         }
-        cx.stale_ids(SpriteId::KIND, sprites);
-        cx.stale_ids(Camera2dId::KIND, cameras);
-        cx.stale_ids(Light2dId::KIND, lights);
-        cx.stale_ids(Occluder2dId::KIND, occluders);
-        if self.store.wants_scene_lights() {
+        let error = RenderError::invalid("2D occluder", "its place is not finite");
+        cx.skipped("2D occluders", late.broken, error);
+        cx.stale_ids(SpriteId::KIND, late.sprites);
+        cx.stale_ids(Camera2dId::KIND, late.cameras);
+        cx.stale_ids(Light2dId::KIND, late.lights);
+        cx.stale_ids(Occluder2dId::KIND, late.occluders);
+        if cx.is_active() && self.store.wants_scene_lights() {
             let mut lights = cx.table().take::<SceneLights>();
             lights.ask();
             cx.table().put(lights);
         }
-        Ok(())
+        result
     }
 
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {

@@ -34,8 +34,30 @@ pub enum LayerSpace {
         /// Whether the opaque scene of a 3D view hides what is behind it.
         depth_test: bool,
     },
-    /// Over the finished picture, in display space, for 2D cameras only: a color of 1 is the white of
-    /// the display. Never lit.
+    /// Over the finished picture, for 2D cameras only, never lit. Its **colors** are those of the display: 1 is its white.
+    /// Its **places** are in units of the world, like those of every layer, so a HUD needs a camera of its own, which
+    /// sees nothing else and never moves:
+    ///
+    /// ```
+    /// use pragma_renderer_2d::{Camera2d, CameraSize, LayerDesc, LayerSpace};
+    /// use pragma_renderer_core::RenderLayers;
+    /// # let target = pragma_renderer_core::RenderTarget::Surface(pragma_renderer_core::IdSpace::new().reserve());
+    ///
+    /// // Seen by the camera of the HUD alone: leave this bit out in the `layers` of all others.
+    /// let hud = RenderLayers(1 << 31);
+    /// let layer = LayerDesc {
+    ///     space: LayerSpace::Overlay,
+    ///     layers: hud,
+    ///     ..LayerDesc::default()
+    /// };
+    /// // Units are pixels, (0, 0) is the middle of the view and y goes up.
+    /// let camera = Camera2d {
+    ///     size: CameraSize::PixelsPerUnit(1.0),
+    ///     layers: hud,
+    ///     ..Camera2d::over(target)
+    /// };
+    /// # let _ = (layer, camera);
+    /// ```
     Overlay,
 }
 
@@ -99,7 +121,8 @@ pub struct LayerDesc {
     /// [`RenderLayers::NONE`] for a layer that no light changes.
     pub light_layers: RenderLayers,
     /// Whether a world layer is lit by the sun, the sky and the lamps of the 3D scene in views of 3D cameras
-    /// (DECISIONS.md #166). [`luminance`](Self::luminance) is then only for what is unlit or shines of
+    /// (DECISIONS.md #166). It gets their light and **not their shadows**: a person in the shade of a house is as bright as
+    /// in the sun, unless the program darkens the sprite. [`luminance`](Self::luminance) is then only for what is unlit or shines of
     /// itself. Off by default.
     pub scene_lights: bool,
 }

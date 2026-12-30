@@ -308,16 +308,20 @@ impl Area {
 }
 
 impl Shades {
+    /// Adds or replaces an occluder: `false` when it is one that was removed.
     pub(super) fn set(
         &mut self,
         id: Occluder2dId,
         occluder: Occluder2d,
-    ) -> Result<(), RenderError> {
+    ) -> Result<bool, RenderError> {
+        if !self.occluders.admits(id) {
+            return Ok(false);
+        }
         if self.occluders.get(id) != Some(&occluder) {
             self.occluders.insert(id, occluder)?;
             self.revision = self.revision.wrapping_add(1);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// `false` when there is no such occluder.
@@ -349,7 +353,19 @@ impl Shades {
     }
 
     /// Before the views of a frame: gives back what is not needed any more.
-    pub(super) fn begin(&mut self, device: &mut Device, views: usize, enabled: bool) {
+    pub(super) fn begin(
+        &mut self,
+        device: &mut Device,
+        submitted: u64,
+        views: usize,
+        enabled: bool,
+    ) {
+        for field in &mut self.views {
+            if field.submitted.take() == Some(submitted) {
+                // The frame that should have made it did not go to the device.
+                field.key = None;
+            }
+        }
         let keep = if enabled { views } else { 0 };
         while self.views.len() > keep {
             if let Some(mut field) = self.views.pop() {
@@ -363,6 +379,13 @@ impl Shades {
             let _ = device.destroy_texture_view(*view);
             device.destroy_texture(*texture).is_err()
         });
+    }
+
+    /// The passes of a view that [`update`](Self::update) planned are left out: its picture is not made.
+    pub(super) fn left_out(&mut self, index: ViewIndex) {
+        if let Some(field) = self.views.get_mut(index.0 as usize) {
+            field.key = None;
+        }
     }
 
     /// Whether anything may stop light.
@@ -404,10 +427,6 @@ impl Shades {
         field.area = Some(area);
         let place = pose.transform_point3(DVec3::new(area.centre.x, area.centre.y, 0.0));
         let own = area.view(view, camera, (place, pose.rotation.as_quat()));
-        if field.submitted.take() == Some(cx.submitted_frames()) {
-            // The frame that should have made it did not go to the device.
-            field.key = None;
-        }
         let list = match &mut field.list {
             Some(list) => list,
             None => field.list.insert(ViewList::new()?),

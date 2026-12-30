@@ -196,6 +196,8 @@ pub struct Scene3d {
     receivers: Option<ShadowBindings>,
     soft_sun: SoftSun,
     /// Which settings of shadows each camera goes without, bits of `IGNORED`; and those of this frame.
+    /// Commands for the environment and for the sun that are not finite.
+    broken: (u32, u32),
     ignored: [Vec<(CameraId, u8)>; 2],
     /// The bytes of a table without cascades.
     soft_table: Vec<u8>,
@@ -298,6 +300,15 @@ struct Seen {
 }
 
 impl DrawList {
+    /// While nothing is prepared: forgets what came and went without ever being on the device.
+    fn tidy(&mut self, instances: &IdTable<MeshInstanceId, Entry>) {
+        self.dirty.retain(|id| instances.contains(*id));
+        self.posed.retain(|id| instances.contains(*id));
+        self.gone.retain(|entry| {
+            entry.draw.slot().is_some() || entry.material.is_some() || entry.batch.is_some()
+        });
+    }
+
     fn touch(&mut self, id: MeshInstanceId, entry: &mut Entry) {
         if !std::mem::replace(&mut entry.dirty, true) {
             self.dirty.push(id);
@@ -324,6 +335,8 @@ struct Wire {
 #[derive(Debug, Clone, Copy)]
 struct ViewEntry {
     index: ViewIndex,
+    /// The camera asks for a resolution out of its limits.
+    stretched: bool,
     /// Where its scene uniform is.
     offset: u32,
     camera: CameraId,
@@ -1317,9 +1330,10 @@ impl Scene3d {
         let [told, now] = &mut self.ignored;
         now.clear();
         for view in &self.views {
-            if view.capture || view.mode != DebugView::None {
+            if view.capture {
                 continue;
             }
+            let shown = view.mode == DebugView::None;
             // What the camera will have, not what it has while pipelines are on their way.
             let low = view.wanted.is_low();
             let temporal = cx
@@ -1327,10 +1341,11 @@ impl Scene3d {
                 .get(view.index.0 as usize)
                 .is_some_and(ViewDesc::is_temporal);
             let without = [
-                soft && !self.soft_sun.is_possible(),
-                soft && low,
-                soft && !temporal,
-                wide && low,
+                shown && soft && !self.soft_sun.is_possible(),
+                shown && soft && low,
+                shown && soft && !temporal,
+                shown && wide && low,
+                view.stretched,
             ];
             let mut bits = 0u8;
             for (at, _) in without.iter().enumerate().filter(|(_, without)| **without) {
@@ -1748,6 +1763,7 @@ impl Scene3d {
         });
         let before = (self.views.len() as u64).saturating_mul(SCENE_STRIDE);
         self.views.push(ViewEntry {
+            stretched: false,
             index,
             offset: u32::try_from(before).unwrap_or(0),
             camera: eye(),
@@ -1794,6 +1810,7 @@ impl Scene3d {
                 && !self.extras.is_coarse(Mode::DEFAULT)
                 && !self.extras.waits_for(Mode::DEFAULT)
                 && self.shadows.settled()
+                && self.surroundings.settled()
                 && !waits();
             self.patterns.work(cx, &kit, &mut frame.gathering)?;
             self.probes
@@ -2096,7 +2113,8 @@ impl Scene3d {
         }
         let quality = Quality::of(cx, false, self.types.executor())?;
         let ahead = Ahead::of(self, cx)?;
-        let mut lost = 0u32;
+        let (mut lost, mut gone) = (0u32, 0u32);
+        let mut bent = None;
         let mut no_exposure = 0u32;
         self.find_daylight(cx);
         // Where its height is measured, and which way is up. `None`: there is no fog.
@@ -2116,8 +2134,14 @@ impl Scene3d {
         };
         for (id, camera) in self.cameras.iter().filter(|(_, camera)| camera.active) {
             let Some((w, h)) = cx.target_size(camera.target) else {
+                gone = gone.saturating_add(u32::from(!cx.has_target(camera.target)));
                 continue;
             };
+            if let Err(error) = camera.projection.validate() {
+                let (count, _) = bent.get_or_insert((0u32, error));
+                *count = count.saturating_add(1);
+                continue;
+            }
             let aspect_px = camera.viewport.map_or((w as f32, h as f32), |r| {
                 (
                     (r.max.x - r.min.x) * w as f32,
@@ -2180,7 +2204,9 @@ impl Scene3d {
                 quality.of_camera(cx, camera, self.types.executor())?;
             desc = desc.with_samples(samples).with_anti_aliasing(smooths);
             let resolution = camera.resolution.unwrap_or(quality.resolution);
-            if resolution != RenderResolution::Native && resolution.validate().is_ok() {
+            let stretched = resolution.validate().is_err();
+            let resolution = resolution.within_limits();
+            if resolution != RenderResolution::Native {
                 cx.scaling_ready(self.types.executor())?;
                 desc = desc.with_resolution(resolution);
             }
@@ -2228,6 +2254,7 @@ impl Scene3d {
                 }
                 let before = (self.views.len() as u64).saturating_mul(SCENE_STRIDE);
                 self.views.push(ViewEntry {
+                    stretched,
                     index,
                     offset: u32::try_from(before).unwrap_or(0),
                     camera: id,
@@ -2263,6 +2290,14 @@ impl Scene3d {
             "camera",
             lost,
             RenderError::invalid("spatial frame", "removed, in a circle or nested too deep"),
+        );
+        if let Some((count, error)) = bent {
+            cx.skipped("camera", count, error);
+        }
+        cx.skipped(
+            "camera",
+            gone,
+            RenderError::invalid("render target", "removed"),
         );
         if no_exposure > 0 {
             cx.warn(format!(
@@ -2698,11 +2733,12 @@ fn need_look(
 }
 
 /// What `Scene3d::tell_ignored` can say.
-const IGNORED: [(&str, SettingNeeds); 4] = [
+const IGNORED: [(&str, SettingNeeds); 5] = [
     ("ShadowSettings::soft_sun", SettingNeeds::Bindings),
     ("ShadowSettings::soft_sun", SettingNeeds::HigherTier),
     ("ShadowSettings::soft_sun", SettingNeeds::Temporal),
     ("ShadowSettings::wide_lamps", SettingNeeds::HigherTier),
+    ("Camera::resolution", SettingNeeds::Range),
 ];
 
 /// The table of shadows `table` for surfaces that get the shadow of the sun in another way: the number of cascades is in
@@ -2983,6 +3019,135 @@ fn make_scene_slot(
     }
 }
 
+impl Scene3d {
+    /// Takes over a command. Counts in `stale` what is about something that is gone.
+    fn take(
+        &mut self,
+        command: Command3d,
+        stale: &mut u32,
+        no_type: &mut u32,
+    ) -> Result<(), RenderError> {
+        match command {
+            Command3d::Mesh(id, instance) => {
+                if let Some(entry) = self.instances.get_mut(id) {
+                    entry.note(id, &mut self.motion);
+                    entry.instance = instance;
+                    self.draws.touch(id, entry);
+                } else if !self.instances.admits(id) {
+                    *stale = stale.saturating_add(1);
+                } else {
+                    self.instances.insert(
+                        id,
+                        Entry {
+                            instance,
+                            draw: DrawObject::new(),
+                            material: None,
+                            batch: None,
+                            state: State::Hidden,
+                            joints: 0,
+                            first_joint: 0,
+                            mesh: 0,
+                            dirty: true,
+                            posed: false,
+                            aside: false,
+                        },
+                    )?;
+                    self.draws.dirty.push(id);
+                }
+            }
+            Command3d::MeshTransform(id, transform) => match self.instances.get_mut(id) {
+                Some(entry) => {
+                    entry.note(id, &mut self.motion);
+                    entry.instance.transform = transform;
+                    self.draws.touch(id, entry);
+                }
+                None => *stale = stale.saturating_add(1),
+            },
+            Command3d::DespawnMesh(id) => {
+                self.palettes.remove(&id);
+                self.morphs.remove(id);
+                if let Some(entry) = self.instances.remove(id) {
+                    self.draws.gone.push(entry);
+                    self.despawned.push(Despawned::Mesh(id));
+                } else {
+                    *stale = stale.saturating_add(1);
+                }
+            }
+            Command3d::Camera(id, camera) => {
+                if self.cameras.admits(id) {
+                    self.cameras.insert(id, camera)?;
+                } else {
+                    *stale = stale.saturating_add(1);
+                }
+            }
+            Command3d::DespawnCamera(id) => {
+                if self.cameras.remove(id).is_some() {
+                    self.gone_cameras.push(id);
+                    self.despawned.push(Despawned::Camera(id));
+                } else {
+                    *stale = stale.saturating_add(1);
+                }
+            }
+            Command3d::Light(id, crate::Light::Directional(sun)) if !sun.is_finite() => {
+                // What it was goes on.
+                self.broken.1 = self.broken.1.saturating_add(1);
+                let known = self.lights.admits(id);
+                *stale = stale.saturating_add(u32::from(!known));
+            }
+            Command3d::Light(id, light) => {
+                let known = self.lights.set(id, light)?;
+                *stale = stale.saturating_add(u32::from(!known));
+            }
+            Command3d::DespawnLight(id) => {
+                if self.lights.remove(id) {
+                    self.despawned.push(Despawned::Light(id));
+                } else {
+                    *stale = stale.saturating_add(1);
+                }
+            }
+            Command3d::Probe(id, probe) => {
+                let known = self.probes.set(id, probe)?;
+                *stale = stale.saturating_add(u32::from(!known));
+            }
+            Command3d::CaptureProbe(id) => {
+                *stale = stale.saturating_add(u32::from(!self.probes.again(id)));
+            }
+            Command3d::DespawnProbe(id) => {
+                if self.probes.remove(id) {
+                    self.despawned.push(Despawned::Probe(id));
+                } else {
+                    *stale = stale.saturating_add(1);
+                }
+            }
+            Command3d::Environment(environment) => {
+                let last = self.environment;
+                self.environment = environment;
+                let sky = &environment.sky;
+                let colors = [sky.zenith, sky.horizon, sky.ground];
+                if !colors.iter().all(|color| color.is_finite()) {
+                    self.environment.sky = last.sky;
+                    self.broken.0 = self.broken.0.saturating_add(1);
+                }
+                if !environment.ground.is_none_or(|ground| ground.is_finite()) {
+                    self.environment.ground = last.ground;
+                    self.broken.0 = self.broken.0.saturating_add(1);
+                }
+            }
+            Command3d::MaterialShading(material, shading) => {
+                let known = shading.and_then(|shading| {
+                    let order = self.types.order(shading.kind)?;
+                    Some(Shaded { order, shading })
+                });
+                if known.is_none() && shading.is_some() {
+                    *no_type = no_type.saturating_add(1);
+                }
+                self.materials.shade(material, known)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl RenderFeature for Scene3d {
     fn name(&self) -> &'static str {
         "3d"
@@ -2998,6 +3163,7 @@ impl RenderFeature for Scene3d {
 
     fn make_room(&mut self, device: &mut Device) {
         self.shadows.make_room(device);
+        self.impostors.give_back(device);
         self.receivers = None;
         self.surroundings.ask_again();
         self.sky_tables.ask_again();
@@ -3085,10 +3251,14 @@ impl RenderFeature for Scene3d {
         self.despawned.clear();
         self.motion.begin_frame();
         let (ids, mut stale_types, mut untyped) = (cx.ids().clone(), 0u32, 0u32);
+        // A command that fails is no reason to lose the others: the first error is told at the end.
+        let mut result = Ok(());
         for command in cx.commands::<MaterialTypeCommand>() {
             let materials = &mut self.materials;
-            if !self.types.command(command, materials, &ids, &mut untyped)? {
-                stale_types = stale_types.saturating_add(1);
+            match self.types.command(command, materials, &ids, &mut untyped) {
+                Ok(true) => {}
+                Ok(false) => stale_types = stale_types.saturating_add(1),
+                Err(error) => result = result.and(Err(error)),
             }
         }
         cx.stale_ids(MaterialTypeId::KIND, stale_types);
@@ -3101,102 +3271,21 @@ impl RenderFeature for Scene3d {
             self.stars = stars;
         }
         for command in cx.commands::<Command3d>() {
-            match command {
-                Command3d::Mesh(id, instance) => {
-                    if let Some(entry) = self.instances.get_mut(id) {
-                        entry.note(id, &mut self.motion);
-                        entry.instance = instance;
-                        self.draws.touch(id, entry);
-                    } else {
-                        self.instances.insert(
-                            id,
-                            Entry {
-                                instance,
-                                draw: DrawObject::new(),
-                                material: None,
-                                batch: None,
-                                state: State::Hidden,
-                                joints: 0,
-                                first_joint: 0,
-                                mesh: 0,
-                                dirty: true,
-                                posed: false,
-                                aside: false,
-                            },
-                        )?;
-                        self.draws.dirty.push(id);
-                    }
-                }
-                Command3d::MeshTransform(id, transform) => match self.instances.get_mut(id) {
-                    Some(entry) => {
-                        entry.note(id, &mut self.motion);
-                        entry.instance.transform = transform;
-                        self.draws.touch(id, entry);
-                    }
-                    None => stale = stale.saturating_add(1),
-                },
-                Command3d::DespawnMesh(id) => {
-                    self.palettes.remove(&id);
-                    self.morphs.remove(id);
-                    if let Some(entry) = self.instances.remove(id) {
-                        self.draws.gone.push(entry);
-                        self.despawned.push(Despawned::Mesh(id));
-                    } else {
-                        stale = stale.saturating_add(1);
-                    }
-                }
-                Command3d::Camera(id, camera) => {
-                    self.cameras.insert(id, camera)?;
-                }
-                Command3d::DespawnCamera(id) => {
-                    if self.cameras.remove(id).is_some() {
-                        self.gone_cameras.push(id);
-                        self.despawned.push(Despawned::Camera(id));
-                    } else {
-                        stale = stale.saturating_add(1);
-                    }
-                }
-                Command3d::Light(id, light) => {
-                    self.lights.set(id, light)?;
-                }
-                Command3d::DespawnLight(id) => {
-                    if self.lights.remove(id) {
-                        self.despawned.push(Despawned::Light(id));
-                    } else {
-                        stale = stale.saturating_add(1);
-                    }
-                }
-                Command3d::Probe(id, probe) => self.probes.set(id, probe)?,
-                Command3d::CaptureProbe(id) => {
-                    stale = stale.saturating_add(u32::from(!self.probes.again(id)));
-                }
-                Command3d::DespawnProbe(id) => {
-                    if self.probes.remove(id) {
-                        self.despawned.push(Despawned::Probe(id));
-                    } else {
-                        stale = stale.saturating_add(1);
-                    }
-                }
-                Command3d::Environment(environment) => self.environment = environment,
-                Command3d::MaterialShading(material, shading) => {
-                    let known = shading.and_then(|shading| {
-                        let order = self.types.order(shading.kind)?;
-                        Some(Shaded { order, shading })
-                    });
-                    if known.is_none() && shading.is_some() {
-                        no_type = no_type.saturating_add(1);
-                    }
-                    self.materials.shade(material, known)?;
-                }
-            }
+            result = result.and(self.take(command, &mut stale, &mut no_type));
         }
         let mut lost = Lost::default();
         for command in cx.commands::<GroupCommand>() {
-            if let Some(id) = self.groups.command(command, &mut self.motion, &mut lost)? {
-                self.despawned.push(Despawned::Group(id));
+            match self.groups.command(command, &mut self.motion, &mut lost) {
+                Ok(Some(id)) => self.despawned.push(Despawned::Group(id)),
+                Ok(None) => {}
+                Err(error) => result = result.and(Err(error)),
             }
         }
         stale = stale.saturating_add(lost.stale);
+        let (environments, suns) = std::mem::take(&mut self.broken);
+        let error = |what| RenderError::invalid(what, "not finite: the last one stays");
+        cx.skipped("environment", environments, error("sky or ground"));
+        cx.skipped("light", suns, error("directional light"));
         if lost.beyond != 0 {
             cx.warn(format!(
                 "{} ranges of instances begin beyond the end of their group: they are left out",
@@ -3219,10 +3308,10 @@ impl RenderFeature for Scene3d {
                     pending = None;
                     if self.instances.get(id).is_some() {
                         self.pending_palette.clear();
-                        self.pending_palette
-                            .try_reserve(count)
-                            .map_err(|_| RenderError::out_of_memory(count))?;
-                        pending = Some((id, count));
+                        match self.pending_palette.try_reserve(count) {
+                            Ok(()) => pending = Some((id, count)),
+                            Err(_) => result = result.and(Err(RenderError::out_of_memory(count))),
+                        }
                     } else {
                         stale = stale.saturating_add(1);
                     }
@@ -3263,11 +3352,16 @@ impl RenderFeature for Scene3d {
         for command in cx.commands::<MorphCommand>() {
             let instances = &mut self.instances;
             let known = |id| instances.contains(id);
-            if let Some(id) = self.morphs.command(command, known, &mut stale)?
-                && let Some(entry) = instances.get_mut(id)
-                && entry.batch.is_some()
-            {
-                self.draws.touch(id, entry);
+            match self.morphs.command(command, known, &mut stale) {
+                Ok(Some(id)) => {
+                    if let Some(entry) = instances.get_mut(id)
+                        && entry.batch.is_some()
+                    {
+                        self.draws.touch(id, entry);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => result = result.and(Err(error)),
             }
         }
         stale = stale.saturating_add(self.materials.settle(cx.assets()));
@@ -3277,7 +3371,12 @@ impl RenderFeature for Scene3d {
                 "{no_type} materials got a material type that this scene does not have"
             ));
         }
-        Ok(())
+        if !cx.is_active() {
+            self.draws.tidy(&self.instances);
+            self.lights.tidy();
+            self.groups.tidy();
+        }
+        result
     }
 
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -4011,6 +4110,7 @@ fn shader_structs_match_the_uploads() {
         ..Environment::default()
     };
     let mut view = ViewEntry {
+        stretched: false,
         index: ViewIndex(0),
         offset: 0,
         camera: pragma_renderer_core::IdSpace::new().reserve(),

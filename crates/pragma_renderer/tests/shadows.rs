@@ -96,6 +96,9 @@ struct Stage {
     draws: bool,
     cube: MeshId,
     white: MaterialId,
+    /// Whether the test has more shadows than there is room for, and of how many the renderer said so.
+    starves: bool,
+    starved: Vec<u32>,
 }
 
 impl Stage {
@@ -149,6 +152,8 @@ impl Stage {
             draws: adapter.info().backend != Backend::Null,
             cube,
             white,
+            starves: false,
+            starved: Vec::new(),
         };
         stage.set(shadows);
         stage
@@ -171,7 +176,22 @@ impl Stage {
         let report = self.renderer.render(&self.pool, &self.input).unwrap();
         self.input = self.input.next(1.0 / 60.0);
         assert!(report.quarantined.is_empty(), "{:?}", report.quarantined);
-        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        for warning in &report.warnings {
+            match warning {
+                RenderWarning::ContentSkipped {
+                    kind: "shadow",
+                    count,
+                    ..
+                } => self.starved.push(*count),
+                other => panic!("{other:?}"),
+            }
+        }
+        // Said where shadows are left out, and by no test that does not ask for it.
+        assert!(
+            self.starves || self.starved.is_empty(),
+            "{:?}",
+            report.warnings
+        );
         report
     }
 
@@ -1649,6 +1669,7 @@ fn a_frame_keeps_to_its_budget() {
             ..ShadowSettings::default()
         };
         let mut stage = Stage::new(&adapter, 1, settings);
+        stage.starves = true;
         for block in yard() {
             let _ = stage.spawn(&block);
         }
@@ -1696,6 +1717,8 @@ fn a_frame_keeps_to_its_budget() {
         }
         let counts = stage.counts();
         assert_eq!((counts.lights, counts.starved, counts.drawn), (40, 0, 0));
+        // Once, not in every frame.
+        assert_eq!(stage.starved, [16]);
     }
 }
 
@@ -1714,6 +1737,7 @@ fn shadows_fade_when_lights_change_places() {
             ..at_once()
         };
         let mut stage = Stage::new(&adapter, 1, settings);
+        stage.starves = true;
         let _ = stage.spawn(&block([0.0, -0.5, 0.0], [30.0, 1.0, 30.0]));
         for x in [-3.0, 3.0] {
             let _ = stage.spawn(&block([x, 1.0, 0.0], [1.0, 0.1, 1.0]));
@@ -1761,6 +1785,7 @@ fn shadows_fade_when_lights_change_places() {
         }
         let counts = stage.counts();
         assert_eq!((counts.lights, counts.starved), (8, 1), "{counts:?}");
+        assert_eq!(stage.starved, [1]);
         if stage.draws {
             let whole = before
                 .iter()

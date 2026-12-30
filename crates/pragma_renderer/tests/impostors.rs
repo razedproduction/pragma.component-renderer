@@ -467,6 +467,40 @@ fn pictures_in_every_mode() {
     }
 }
 
+/// Pictures that nobody may see take no memory, and come back when they are wanted again.
+#[test]
+fn pictures_go_when_they_are_off() {
+    for adapter in adapters() {
+        let mut stage = Stage::new(&adapter, 1);
+        stage.set(|stage| stage.lods.bias = 0.5);
+        let material = stage.floor();
+        let mesh = stage.apply(|c| c.add_mesh(ball()));
+        let instance = MeshInstance::new(mesh, material, at(0.0, 1.4, 0.0));
+        let id = stage.apply(|c| c.spawn_mesh(instance));
+        let used = |stage: &Stage| stage.renderer.device().allocated_bytes();
+        for _ in 0..3 {
+            stage.frame();
+        }
+        stage.settle();
+        assert_eq!(stage.level(id), Some(2));
+        let with = used(&stage);
+        stage.set(|stage| stage.impostors.enabled = false);
+        for _ in 0..300 {
+            stage.frame();
+        }
+        assert_ne!(stage.level(id), Some(2));
+        if let (Some(with), Some(without)) = (with, used(&stage)) {
+            assert!(without + (15 << 20) < with, "{with} {without}");
+        }
+        stage.set(|stage| stage.impostors.enabled = true);
+        for _ in 0..3 {
+            stage.frame();
+        }
+        stage.settle();
+        assert_eq!(stage.level(id), Some(2));
+    }
+}
+
 /// The settings are kept in every frame: the bytes and the triangles; what is wanted now takes the place of what was.
 #[test]
 fn pictures_have_a_budget() {

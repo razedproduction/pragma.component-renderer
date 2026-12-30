@@ -29,13 +29,19 @@ of the core's pool and frame graph, so one engine has one scheduler.
 
 ## Status
 
-**0.0.1 (unpublished) — M2 in review, including editor slices R1–R3 and E4.** The render core (renderer, render graph, features,
-commands, assets, shaders, offscreen surfaces, views on render textures, the object-id target and
-asynchronous picking, screenshots of windows and of HDR scenes), the 3D slice (scene, cameras, culling for each view, a directional light, point and spot lights in clusters, a depth prepass where lamps shine, a simple lit material with the maps of glTF 2.0 (normal, metallic and roughness, occlusion, emission), materials with holes and transparent ones, shadows of the sun and of lamps in one atlas with a budget, also of glass, reflections and light of the sky or of an image, light of the ground, reflection probes for rooms, pictures in front of spot lights, clear coat, brushed metal and cloth in the highest tier, ambient occlusion,
-the sky, also that of an atmosphere with the color of its sun and haze in the distance, a night with stars, a Milky Way and the Moon with its phases, places of Sun, Moon and stars by date and time, exposure by EV100, a physical camera or the light of the picture, local exposure, bloom, smooth edges over time also from a smaller scene, or with four samples, tone curves for each view, exponential height fog, extension points for light, geometry, materials and scene data, debug lines and shapes, the infinite grid, primitive meshes, selection outlines, the
-object-id, normals, albedo, roughness, metallic, mip level, overdraw and wireframe debug views), sprites, tile maps, 9-slice panels, text from distance fields, shapes and 2D cameras (order by layer and by z or y, four blend modes, atlases that do not bleed, pixel-perfect pictures, layers in the 3D world or over it, 2D lights with normal maps, world sprites in the light of the 3D scene, 2D alone without anything of 3D) and the UI path (textured triangle lists with scissor rectangles after post,
-texture pages with partial updates) with their final API and simple internals, pulled ahead of
-M1–M4 for the editor (pragma.engine E1–E4). The headless `render_sim` example runs the whole frame
+**0.0.1 (unpublished): milestones M0 to M5 are built, M6 (effects) is next.** What is there:
+
+- **Core:** render graph, features, commands with ids reserved on any thread, assets with asynchronous loading,
+  compiled shaders with hot reload, quality levels, recovery from a lost device, recording and replay.
+- **3D:** culling, levels of detail, impostors, groups of millions of instances, PBR materials in three tiers and types
+  of your own, any number of lamps in clusters, shadows of the sun and of lamps with a budget, reflections, probes, ambient
+  occlusion, an atmosphere, a night sky, fog, skinning, morph targets, debug views, picking and outlines.
+- **2D, with 3D or alone:** sprites, tile maps, panels, text from distance fields, shapes, pixel-perfect cameras, layers in
+  the 3D world or over it, lights with normal maps and soft shadows.
+- **The picture:** exposure, bloom, tone curves, temporal and spatial smoothing, a scene drawn smaller than the view.
+- **UI:** textured triangle lists with scissor rectangles, for windows.
+
+[docs/roadmap.md](docs/roadmap.md) has the order and what is missing. The headless `render_sim` example runs the whole frame
 on the null backend; `ui_path` (a UI layer over the scene) and `views_pick` (viewport panels on
 render textures, picking, outlines) render in CI on native Vulkan under the validation layer,
 with images and videos, and are compared with the expected results in `tests/expected`. See the [roadmap](docs/roadmap.md) and the

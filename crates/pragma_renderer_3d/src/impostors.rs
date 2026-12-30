@@ -338,6 +338,20 @@ impl Impostors {
         };
     }
 
+    /// The device has too little memory: the pictures go, and are taken again.
+    pub(crate) fn give_back(&mut self, device: &mut Device) {
+        self.drop_pictures();
+        self.old.destroy(device);
+    }
+
+    fn drop_pictures(&mut self) {
+        for entry in &mut self.entries {
+            entry.drop_pictures(&mut self.old);
+        }
+        self.jobs.clear();
+        self.pending = None;
+    }
+
     /// At the start: registers the pipelines, where the device can draw what they do.
     pub(crate) fn init(
         &mut self,
@@ -400,6 +414,10 @@ impl Impostors {
             }
         }
         let enabled = self.settings.enabled;
+        if !enabled {
+            // They are taken again when somebody wants them.
+            self.drop_pictures();
+        }
         for (at, entry) in (0u32..).zip(&self.of_batch) {
             let Some(entry) = entry.and_then(|at| self.entries.get(at)) else {
                 continue;

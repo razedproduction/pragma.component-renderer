@@ -362,7 +362,10 @@ impl Lights {
     }
 
     /// Creates or replaces a light.
-    pub(crate) fn set(&mut self, id: LightId, light: Light) -> Result<(), RenderError> {
+    pub(crate) fn set(&mut self, id: LightId, light: Light) -> Result<bool, RenderError> {
+        if !self.entries.admits(id) {
+            return Ok(false);
+        }
         self.put(id, light)?;
         if let Some(entry) = self.entries.get_mut(id)
             && !entry.patterned
@@ -371,7 +374,12 @@ impl Lights {
             entry.patterned = true;
             self.patterned.push(id);
         }
-        Ok(())
+        Ok(true)
+    }
+
+    /// Whether `id` is one that was not removed.
+    pub(crate) fn admits(&self, id: LightId) -> bool {
+        self.entries.admits(id)
     }
 
     fn put(&mut self, id: LightId, light: Light) -> Result<(), RenderError> {
@@ -406,6 +414,16 @@ impl Lights {
         let found = entry.is_some();
         self.gone.extend(entry);
         found
+    }
+
+    /// While nothing is prepared: forgets the lights that came and went without ever being on the device.
+    pub(crate) fn tidy(&mut self) {
+        let entries = &self.entries;
+        self.dirty.retain(|id| entries.contains(*id));
+        self.patterned.retain(|id| entries.contains(*id));
+        self.gone.retain(|entry| {
+            entry.slot.is_some() || entry.placed.is_some() || entry.refusal.is_some()
+        });
     }
 
     /// The lights that want shadows.

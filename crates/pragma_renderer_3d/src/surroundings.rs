@@ -13,8 +13,9 @@ use pragma_renderer_core::pragma_rhi::{
     ComputePipeline, Device, Extent3d, FilterMode, FragmentState, MultisampleState, PipelineLayout,
     PipelineLayoutDescriptor, PrimitiveState, RenderPipeline, RenderPipelineDescriptor, Sampler,
     SamplerBindingType, SamplerDescriptor, ShaderModule, ShaderStages, StorageTextureAccess,
-    Texture, TextureDescriptor, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-    TextureViewDescriptor, TextureViewDimension, VertexState,
+    TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureDescriptor, TextureFormat,
+    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
+    VertexState,
 };
 use pragma_renderer_core::{
     AssetState, ByteWriter, InitContext, LinearRgba, PipelineKey, PrepareContext, RenderError,
@@ -54,6 +55,10 @@ const JUMP: f32 = 0.25;
 /// Those that are off by less than this part of them wait until nothing has changed for `STILL` frames.
 const CLOSE: f32 = 0.01;
 const STILL: u32 = 30;
+/// The samples of reflections that are made at once although there is work for more than a frame. The rest follows.
+const COARSE: u32 = 8;
+/// The frames that the next piece of it waits at the most.
+const PATIENCE: u32 = 30;
 /// The frames in which new maps are made, before they are blended in.
 const SLICES: u32 = 8;
 
@@ -293,14 +298,67 @@ pub(crate) struct Owned {
     views: Vec<TextureView>,
     textures: Vec<Texture>,
     buffers: Vec<Buffer>,
+    samplers: Vec<Sampler>,
 }
 
 impl Owned {
+    /// Calls `make`, and destroys what it had made when it fails.
+    pub(crate) fn all_or_nothing<T>(
+        device: &mut Device,
+        make: impl FnOnce(&mut Device, &mut Self) -> Result<T, RenderError>,
+    ) -> Result<(T, Self), RenderError> {
+        let mut owned = Self::default();
+        match make(device, &mut owned) {
+            Ok(made) => Ok((made, owned)),
+            Err(error) => {
+                let _ = owned.destroy(device);
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn sampler(
+        &mut self,
+        device: &mut Device,
+        desc: &SamplerDescriptor<'_>,
+    ) -> Result<Sampler, RenderError> {
+        let sampler = device.create_sampler(desc)?;
+        self.samplers.push(sampler);
+        Ok(sampler)
+    }
+
+    /// A texture of one texel.
+    pub(crate) fn texel(
+        &mut self,
+        device: &mut Device,
+        rgba: [u8; 4],
+    ) -> Result<TextureView, RenderError> {
+        let texture = self.texture(
+            device,
+            "3d neutral input",
+            ((1, 1), 1, 1),
+            TextureFormat::Rgba8Unorm,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        )?;
+        device.upload_texture(
+            TexelCopyTextureInfo::new(texture),
+            &rgba,
+            TexelCopyBufferLayout::default(),
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        )?;
+        self.view(device, texture, TextureViewDimension::D2, None)
+    }
+
     pub(crate) fn take(&mut self, other: Self) {
         self.groups.extend(other.groups);
         self.views.extend(other.views);
         self.textures.extend(other.textures);
         self.buffers.extend(other.buffers);
+        self.samplers.extend(other.samplers);
     }
 
     pub(crate) fn keep_buffer(&mut self, buffer: Buffer) {
@@ -317,7 +375,10 @@ impl Owned {
             .retain(|texture| device.destroy_texture(*texture).is_err());
         self.buffers
             .retain(|buffer| device.destroy_buffer(*buffer).is_err());
-        self.groups.is_empty()
+        self.samplers
+            .retain(|sampler| device.destroy_sampler(*sampler).is_err());
+        self.samplers.is_empty()
+            && self.groups.is_empty()
             && self.views.is_empty()
             && self.textures.is_empty()
             && self.buffers.is_empty()
@@ -457,6 +518,16 @@ struct Cycle {
     frame: u32,
 }
 
+/// Reflections that are shown with [`COARSE`] samples, and get all of them piece by piece.
+#[derive(Debug, Clone, Copy, Default)]
+struct Refining {
+    /// Whether the steps have the right parameters.
+    ready: bool,
+    /// The sides of the second level, then the levels after it.
+    piece: usize,
+    waited: u32,
+}
+
 /// Maps that are not shown: what is blended from and what to.
 #[derive(Debug)]
 struct Set {
@@ -492,6 +563,8 @@ struct Maps {
     shrink: Vec<(BindGroup, u32)>,
     gather: BindGroup,
     prefilter: Vec<(BindGroup, u32)>,
+    /// For each side of the second level.
+    sides: Vec<BindGroup>,
     reflectance: BindGroup,
     /// Whether the table was made.
     has_table: bool,
@@ -571,6 +644,8 @@ pub(crate) struct SurroundingsMaps {
     still: u32,
     /// New maps on their way.
     cycle: Option<Cycle>,
+    /// What is in the maps is not as fine as it is to be.
+    refining: Option<Refining>,
 }
 
 /// What views show behind the scene, by [`Gathering::background`].
@@ -626,17 +701,24 @@ impl SurroundingsMaps {
         *self = Self::default();
     }
 
+    /// Whether nothing better is still to come for what the scene asks now.
+    pub(crate) const fn settled(&self) -> bool {
+        self.refining.is_none()
+    }
+
     fn retire(&mut self) {
         self.old.extend(self.maps.take().map(|maps| maps.owned));
         self.retire_captured();
         self.made_of = None;
         self.cycle = None;
+        self.refining = None;
     }
 
     /// Nothing that is in the maps counts any more.
     fn forget(&mut self) {
         self.made_of = None;
         self.cycle = None;
+        self.refining = None;
         if let Some(maps) = &mut self.maps {
             maps.has_table = false;
             if let Some(blend) = &mut maps.blend {
@@ -854,8 +936,17 @@ impl SurroundingsMaps {
                 out,
             )?;
             match next {
-                Next::Shown(made) => self.made_of = made,
-                Next::Cycle(cycle) => self.cycle = Some(cycle),
+                Next::Shown(made) => {
+                    self.made_of = made;
+                    if let (Some(made), true) = (made, out.steps.len() == steps) {
+                        self.refining = maps.refine(cx, &kit, &made, self.refining, out)?;
+                    }
+                }
+                Next::Cycle(cycle) => {
+                    // It has all samples.
+                    self.refining = None;
+                    self.cycle = Some(cycle);
+                }
             }
             if out.steps.len() > steps {
                 self.pending = Some(cx.submitted_frames());
@@ -863,13 +954,30 @@ impl SurroundingsMaps {
             return Ok(bindings);
         }
         if self.made_of == Some(source) && self.cycle.is_none() {
+            self.refining = maps.refine(cx, &kit, &source, self.refining, out)?;
+            if out.steps.len() > steps {
+                self.pending = Some(cx.submitted_frames());
+            }
             return Ok(bindings);
         }
         self.cycle = None;
+        self.refining = None;
         if let Some(blend) = &mut maps.blend {
             blend.kept = None;
         }
-        maps.write_params(cx, &source)?;
+        // Who wants it at once in each frame gets it.
+        let whole = maps.work(source.samples);
+        if settings.blend_frames == 0 || whole <= cx.work_left() {
+            cx.add_work(whole);
+            maps.write_params(cx, &source)?;
+        } else {
+            let samples = source.samples.min(COARSE);
+            cx.add_work(maps.work(samples));
+            maps.write_params(cx, &Source { samples, ..source })?;
+            let work = &mut cx.counters().work;
+            work.waiting = work.waiting.saturating_add(1);
+            self.refining = Some(Refining::default());
+        }
         let of = kit.pipelines;
         if !maps.has_table {
             maps.has_table = true;
@@ -1190,24 +1298,28 @@ impl Kit {
         fixed: &Fixed,
         pipelines: Steps<ComputePipeline>,
     ) -> Result<Self, RenderError> {
-        let device = cx.device();
-        let mut smooth = |around| {
-            device.create_sampler(&SamplerDescriptor {
-                label: Some("3d surroundings"),
-                address_mode_u: around,
-                address_mode_v: AddressMode::ClampToEdge,
-                address_mode_w: AddressMode::ClampToEdge,
-                mag_filter: FilterMode::Linear,
-                min_filter: FilterMode::Linear,
-                mipmap_filter: FilterMode::Linear,
-                ..SamplerDescriptor::default()
-            })
-        };
-        let (sampler, wrap) = (
-            smooth(AddressMode::ClampToEdge)?,
-            smooth(AddressMode::Repeat)?,
-        );
-        let shadows = ShadowBindings::new(device, layout)?;
+        // They stay as long as the device.
+        let ((sampler, wrap, shadows), _) = Owned::all_or_nothing(cx.device(), |device, owned| {
+            let mut smooth = |around| {
+                let desc = SamplerDescriptor {
+                    label: Some("3d surroundings"),
+                    address_mode_u: around,
+                    address_mode_v: AddressMode::ClampToEdge,
+                    address_mode_w: AddressMode::ClampToEdge,
+                    mag_filter: FilterMode::Linear,
+                    min_filter: FilterMode::Linear,
+                    mipmap_filter: FilterMode::Linear,
+                    ..SamplerDescriptor::default()
+                };
+                owned.sampler(device, &desc)
+            };
+            let (sampler, wrap) = (
+                smooth(AddressMode::ClampToEdge)?,
+                smooth(AddressMode::Repeat)?,
+            );
+            let shadows = ShadowBindings::fill(device, layout, owned)?;
+            Ok((sampler, wrap, shadows))
+        })?;
         Ok(Self {
             layouts: fixed.layouts,
             pipelines,
@@ -1364,6 +1476,22 @@ impl Maps {
             )?;
             prefilter.push((group, edge));
         }
+        let first_side = count(1).saturating_add(1);
+        let mut sides = Vec::new();
+        if let Some(view) = shown.get(1) {
+            for side in 0..SIDES as u32 {
+                sides.push(owned.group(
+                    device,
+                    kit.layouts.prefilter,
+                    &[
+                        (0, params_of(first_side.saturating_add(side))),
+                        (2, BindingResource::Sampler(kit.sampler)),
+                        (4, BindingResource::TextureView(cube)),
+                        (5, BindingResource::TextureView(*view)),
+                    ],
+                )?);
+            }
+        }
         let table = owned.view(device, table, D::D2, None)?;
         let reflectance = owned.group(
             device,
@@ -1387,6 +1515,7 @@ impl Maps {
             shrink,
             gather,
             prefilter,
+            sides,
             reflectance,
             has_table: false,
             cube,
@@ -1394,6 +1523,63 @@ impl Maps {
             shown,
             blend: None,
         })
+    }
+
+    /// The texels that a level of the reflections reads and writes.
+    fn work_of(level: usize, edge: u32, samples: u32) -> u64 {
+        let samples = if level == 0 { 1 } else { samples };
+        let texels = u64::from(edge).saturating_mul(edge.into());
+        texels.saturating_mul(6).saturating_mul(samples.into())
+    }
+
+    /// Those of all steps: the light around with its levels, and the reflections.
+    fn work(&self, samples: u32) -> u64 {
+        let levels = self.prefilter.iter().enumerate();
+        levels.fold(
+            Self::work_of(0, self.size, 1).saturating_mul(2),
+            |all, (level, (_, edge))| all.saturating_add(Self::work_of(level, *edge, samples)),
+        )
+    }
+
+    /// Makes as much of the reflections with all samples as the frame has room for. Returns what is left.
+    fn refine(
+        &self,
+        cx: &mut PrepareContext<'_>,
+        kit: &Kit,
+        source: &Source,
+        refining: Option<Refining>,
+        out: &mut Gathering,
+    ) -> Result<Option<Refining>, RenderError> {
+        let Some(mut refining) = refining else {
+            return Ok(None);
+        };
+        loop {
+            let level = refining.piece.saturating_add(2);
+            let level = level.saturating_sub(self.sides.len()).max(1);
+            let Some((group, edge)) = self.prefilter.get(level) else {
+                return Ok(None);
+            };
+            let whole = Self::work_of(level, *edge, source.samples);
+            let [x, y, all] = faces(*edge);
+            let (group, sides, work) = match self.sides.get(refining.piece) {
+                Some(side) => (side, 1, whole.div_ceil(SIDES as u64)),
+                None => (group, all, whole),
+            };
+            if refining.waited >= PATIENCE {
+                cx.add_work(work);
+            } else if !cx.take_work(work) {
+                refining.waited = refining.waited.saturating_add(1);
+                return Ok(Some(refining));
+            }
+            if !refining.ready {
+                self.write_params(cx, source)?;
+                refining.ready = true;
+            }
+            let of = kit.pipelines;
+            out.steps.push((of.prefilter, *group, [x, y, sides]));
+            refining.piece = refining.piece.saturating_add(1);
+            refining.waited = 0;
+        }
     }
 
     /// Writes what the steps that make them read.

@@ -6,6 +6,14 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Flexible and never silent** (decisions #245 to #260, the fixes before M6).
+  - `Projection::Matrix` for a camera with a projection of its own, off centre or with a far plane, and `Projection::validate` (decision #258).
+  - `GpuMesh::vertex_layout` and `GpuMesh::layout_of`: the vertex buffer of a pipeline for any mesh, compact or wide.
+  - `Renderer::change_settings` starts from the settings that were given last, `RenderSettings::remove` gives a feature its defaults back, and `RenderSettings` has `Clone` and `PartialEq` (decision #248).
+  - `WorkSettings::texels_per_frame`: how much work that is done once a frame takes on, 32 million texels by default. `FrameCounters::work` says what is still to come. For extensions `PrepareContext::{take_work, add_work, work_left}` (decision #254).
+  - `Renderer::pending_pipelines` names each pipeline that is not there and its stage, `PrewarmProgress::cold` counts those that nobody began, and `RenderWarning::PipelinesStalled` tells when none comes any more (decision #252).
+  - New warnings: `SettingsUnread`, `RecordingEnded`, `SettingNeeds::Range` and `SettingNeeds::Identity`. `ContentSkipped` also names cameras and layers without a target, shadows without room, and a sun, sky or ground that is not finite (decision #257).
+  - `IdTable::admits`, `RenderResolution::within_limits`, `ExtractContext::{is_active, skipped}` and `PrepareContext::has_target` for extensions.
 - **Shadows of 2D lights** (decisions #206, #209). A program in which no light asks for them keeps its pictures and picks byte for byte.
   - `shadows: Some(Shadow2d { .. })` of `PointLight2d`, `SpotLight2d` and `DirectionalLight2d`, soft with the size of the lamp. `casts_shadow` of sprites, tile maps, texts, shapes and panels, and `Scene2dCommands::spawn_occluder_2d` with a `Polygon2d` for what is not seen, stop the light.
   - They are made when something moves and kept until then; a pixel reads one texel for a lamp. `Shadow2dSettings` bounds the lights, the rays of each, and the textures. `FrameCounters::shadows` counts what is drawn. `frame_budget --scene walls8shade` and its neighbors measure it. [Numbers](docs/roadmap.md#m5g--shadows-in-2d-and-presets).
@@ -133,6 +141,14 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- **Breaking:** `RenderSettings::set` and `change` ask for `Clone + PartialEq` of a feature's settings (decision #248).
+- **Breaking:** `PrewarmProgress` is `#[non_exhaustive]` and has `cold`.
+- **Breaking:** two features of one name are refused when the renderer is made or gets the second one (decision #257).
+- **Breaking:** `IdTable::insert` refuses ids that were removed or are older than what their slot had (decision #246).
+- A quarantined feature still takes its commands: `RenderFeature::extract` runs, `prepare` does not (decision #245). `retry_feature` calls `init` only where that did not succeed on this device yet (decision #253).
+- After a change of settings, `recover` or `make_room` the shadow maps, the surroundings and the shadows of 2D lamps come over some frames instead of in one (decision #254). The picture stays whole meanwhile and becomes the same.
+- A recording that reaches its limit ends with a warning and keeps its frames; `render` goes on.
+- A world has no limit of 65,536 cells any more (decision #255).
 - **Lamps and their shadows take less time, and so does ambient occlusion** (decisions #217 to #221, #223 to #226, #228). Pictures with them differ by one step of 8 bits at most, but for a pixel here and there. Those of the sun are sharper in places, up to 179 steps at an edge: a finer cascade reaches farther than before. `FrameCounters::shadows` has `moved_on`: cascades that took along what they had.
   - Shadow maps find out by themselves what stands still, and draw only what moves. That needs a second shadow atlas, 64 MB at 4096 texels; it comes only if a quarter of the memory stays free, and goes when that falls to an eighth (decision #233). `is_static` still helps from the first frame on, and keeps the atlas once it is there.
   - The first 256 lights of a view are in its uniform block. `SCENE_DATA_VERSION` is 6: build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are.
@@ -263,6 +279,15 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Fixed
 
+- What the reviews before M6 found:
+  - Commands that remove the cause of a quarantine were thrown away.
+  - `render` could wait without end for a pipeline on a busy executor (decision #247), and settings given in every frame never came.
+  - A late update of a removed object brought it back, or changed the one that had taken its place; `FreeTexture` twice gave one id to two textures.
+  - `recover` failed as a whole for one asset without room, and lost asset commands that were on their way; pipelines failed for good when a queue was full or memory short for a moment (decisions #250, #251).
+  - Waiting settings were forgotten when making room failed.
+  - Ghost shadows in 2D after a caster moved while a lamp was off, and shadows marked as drawn that were not.
+  - Memory: empty mesh pages, rings, samplers of the shadow atlas and pictures of impostors were kept or lost (decision #256).
+  - A sun or sky that is not finite reached the GPU; `DrawState` skipped a bind group after one with many offsets; the smaller cases of decision #260.
 - A change of settings with little memory left held the textures of both levels at once, up to 829 MiB of the 861 that a card of 1 GB gives. The old ones go first now, and the second shadow atlas is no longer made at the cost of all else (decision #233).
 - `AntiAliasing::Temporal` kept a trace of the past at edges for ever, up to 11 of 255, where alpha had changed or a frame was broken (decision #241).
 - An exposure that was once no number or infinite stayed so for ever, and with it the picture (decision #232).

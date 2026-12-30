@@ -7,18 +7,19 @@ use std::sync::Arc;
 
 use pragma_rhi::pragma_core::tasks::Executor;
 use pragma_rhi::{
-    Device, PendingRenderPipeline, RenderPipeline, RenderPipelineDescriptor, RhiError,
+    Device, PendingRenderPipeline, RenderPipeline, RenderPipelineDescriptor, RhiError, ShaderModule,
 };
 
+use crate::later::{Later, is_overloaded, passes};
 use crate::modules::State as Module;
-use crate::pipeline::RenderRecipe;
-use crate::shader::{Compiled, SPIRV_MAGIC, begin_module};
-use crate::{FrameReport, RenderError, ReplayEvent, ShaderError};
+use crate::pipeline::{PendingPipeline, PipelineStage, RenderRecipe};
+use crate::shader::{Compiled, SPIRV_MAGIC, create_module};
+use crate::{FrameReport, RenderError, RenderWarning, ReplayEvent, ShaderError};
 #[cfg(feature = "hot-reload")]
 use {
+    crate::later::Task,
     crate::shader::Defs,
     crate::{ShaderDef, ShaderLibrary, SlangCompiler},
-    pragma_rhi::pragma_core::tasks::AsyncHandle,
     std::sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -129,31 +130,56 @@ pub struct ShaderJob(u32);
 
 #[derive(Debug)]
 enum State {
-    Queued(Executor),
+    /// For its module, for a place, or for memory.
+    Queued,
     Compiling(Box<PendingRenderPipeline>),
     Ready(RenderPipeline),
     Failed(RenderError),
-}
-
-impl State {
-    fn compiled(result: Result<RenderPipeline, RhiError>, report: &mut FrameReport) -> Self {
-        match result {
-            Ok(pipeline) => {
-                let done = &mut report.counters.pipeline_compiles;
-                *done = done.saturating_add(1);
-                Self::Ready(pipeline)
-            }
-            Err(error) => Self::Failed(error.into()),
-        }
-    }
 }
 
 #[derive(Debug)]
 struct Entry {
     recipe: RenderRecipe,
     code: ShaderCode,
+    executor: Executor,
     users: u32,
     state: State,
+    /// It found no memory: when it is tried again.
+    later: Option<Later>,
+}
+
+impl Entry {
+    /// Takes over what came of it. Whether it is done with: what found no memory, or no place in the queue of the
+    /// executor, is queued again.
+    fn settle(
+        &mut self,
+        made: Result<RenderPipeline, RenderError>,
+        report: &mut FrameReport,
+    ) -> bool {
+        self.state = match made {
+            Ok(pipeline) => {
+                let done = &mut report.counters.pipeline_compiles;
+                *done = done.saturating_add(1);
+                self.later = None;
+                State::Ready(pipeline)
+            }
+            Err(error) if passes(&error) => {
+                if error.is_out_of_memory() {
+                    let before = self.later.replace(Later::after(self.later));
+                    if before.is_none() {
+                        report.warn(RenderWarning::PipelineFailed { error });
+                    }
+                }
+                State::Queued
+            }
+            Err(error) => State::Failed(error),
+        };
+        !matches!(self.state, State::Queued)
+    }
+
+    fn waits(&self) -> bool {
+        self.later.is_some_and(|later| later.waits())
+    }
 }
 
 #[derive(Debug, Default)]
@@ -171,7 +197,7 @@ type Output = Result<Vec<ShaderCode>, ShaderError>;
 struct Job {
     number: u32,
     stop: Arc<AtomicBool>,
-    handle: Option<AsyncHandle<Output>>,
+    handle: Option<Task<Output>>,
     output: Option<Output>,
 }
 
@@ -193,6 +219,8 @@ pub(crate) struct RuntimePipelines {
     compiling: Vec<RuntimePipeline>,
     /// While a pipeline waits for them.
     modules: Vec<(ShaderCode, Module)>,
+    /// The executor took no more in this frame.
+    full: bool,
     #[cfg(feature = "hot-reload")]
     jobs: Vec<Job>,
     #[cfg(feature = "hot-reload")]
@@ -209,28 +237,55 @@ fn entry(slots: &[Slot], id: RuntimePipeline) -> Option<&Entry> {
 /// The module of `code`, which `executor` begins to check if nobody asked for it before.
 fn check<'a>(
     modules: &'a mut Vec<(ShaderCode, Module)>,
-    device: &Device,
+    device: &mut Device,
     code: &ShaderCode,
     executor: &Executor,
+    full: &mut bool,
 ) -> Result<&'a mut Module, RenderError> {
     let known = modules.iter().position(|(other, _)| other.same(code));
-    let place = match known {
-        Some(place) => place,
-        None => {
-            modules
-                .try_reserve(1)
-                .map_err(|_| RenderError::out_of_memory(1))?;
-            let module = match begin_module(device, &code.name, &code.words, executor) {
-                Ok(job) => Module::Checking(job),
-                Err(error) if error.is_device_lost() => return Err(error),
-                Err(error) => Module::Failed(error),
-            };
-            modules.push((code.clone(), module));
-            modules.len().saturating_sub(1)
+    let open = known
+        .and_then(|place| modules.get(place))
+        .is_none_or(|(_, module)| match module {
+            Module::Failed(error) => passes(error),
+            module => module.is_open(),
+        });
+    let place = known.unwrap_or(modules.len());
+    if open {
+        let module = match Module::begin(device, &code.name, &code.words, executor, full) {
+            Ok(module) => module,
+            Err(error) if error.is_device_lost() => return Err(error),
+            Err(error) => Module::Failed(error),
+        };
+        match modules.get_mut(place) {
+            Some((_, old)) => *old = module,
+            None => {
+                modules
+                    .try_reserve(1)
+                    .map_err(|_| RenderError::out_of_memory(1))?;
+                modules.push((code.clone(), module));
+            }
         }
-    };
+    }
     let module = modules.get_mut(place).map(|(_, module)| module);
     module.ok_or(RenderError::invalid("shader module", "missing"))
+}
+
+/// The module of `code`, checked on this thread if it is not there.
+fn module_now(
+    modules: &mut Vec<(ShaderCode, Module)>,
+    device: &mut Device,
+    code: &ShaderCode,
+) -> Result<ShaderModule, RenderError> {
+    if let Some((_, module)) = modules.iter_mut().find(|(other, _)| other.same(code)) {
+        let module = module.arrive(device, &code.name, Some(&code.words));
+        return module.unwrap_or(Err(RenderError::invalid("shader module", "no result")));
+    }
+    modules
+        .try_reserve(1)
+        .map_err(|_| RenderError::out_of_memory(1))?;
+    let module = create_module(device, &code.name, &code.words)?;
+    modules.push((code.clone(), Module::Ready(module)));
+    Ok(module)
 }
 
 impl RuntimePipelines {
@@ -287,8 +342,10 @@ impl RuntimePipelines {
         slot.entry = Some(Entry {
             recipe,
             code: code.clone(),
+            executor: executor.clone(),
             users: 1,
-            state: State::Queued(executor.clone()),
+            state: State::Queued,
+            later: None,
         });
         let id = RuntimePipeline {
             index,
@@ -299,14 +356,51 @@ impl RuntimePipelines {
         Ok(id)
     }
 
-    /// How many are not there yet.
+    /// How many are not there yet. Those that found no memory do not count while they wait for some.
     pub(crate) fn waiting(&self) -> usize {
-        self.queue.len().saturating_add(self.compiling.len())
+        let queued = self.queued().filter(|entry| !entry.waits()).count();
+        queued.saturating_add(self.compiling.len())
+    }
+
+    /// Whether some wait for memory.
+    pub(crate) fn is_short(&self) -> bool {
+        self.queued().any(Entry::waits)
+    }
+
+    fn queued(&self) -> impl Iterator<Item = &Entry> {
+        self.queue.iter().filter_map(|id| entry(&self.slots, *id))
+    }
+
+    pub(crate) fn pending(&self) -> impl Iterator<Item = PendingPipeline> {
+        let entries = self.slots.iter().filter_map(|slot| slot.entry.as_ref());
+        entries.filter_map(|entry| {
+            let checked = |(code, module): &&(ShaderCode, Module)| {
+                code.same(&entry.code) && matches!(module, Module::Checking(_))
+            };
+            let stage = match entry.state {
+                State::Queued if entry.waits() => PipelineStage::Memory,
+                State::Queued if self.modules.iter().any(|m| checked(&m)) => PipelineStage::Module,
+                State::Queued => PipelineStage::Queued,
+                State::Compiling(_) => PipelineStage::Pipeline,
+                _ => return None,
+            };
+            Some(PendingPipeline {
+                key: None,
+                shader: entry.code.name().to_owned(),
+                stage,
+            })
+        })
+    }
+
+    /// There may be memory for what found none.
+    pub(crate) fn hurry(&mut self) {
+        let entries = self.slots.iter_mut().filter_map(|slot| slot.entry.as_mut());
+        entries.for_each(|entry| entry.later.iter_mut().for_each(Later::hurry));
     }
 
     pub(crate) fn get(&self, id: RuntimePipeline) -> Result<Option<RenderPipeline>, RenderError> {
         match entry(&self.slots, id).map(|entry| &entry.state) {
-            Some(State::Queued(_) | State::Compiling(_)) => Ok(None),
+            Some(State::Queued | State::Compiling(_)) => Ok(None),
             Some(State::Ready(pipeline)) => Ok(Some(*pipeline)),
             Some(State::Failed(error)) => Err(error.clone()),
             None => Err(RenderError::invalid("pipeline", "released already")),
@@ -357,6 +451,14 @@ impl RuntimePipelines {
         if self.queue.is_empty() && self.compiling.is_empty() && self.modules.is_empty() {
             return Ok(());
         }
+        self.full = false;
+        for id in &self.queue {
+            let slot = self.slots.get_mut(id.index as usize);
+            let entry = slot.and_then(|slot| slot.entry.as_mut());
+            if let Some(later) = entry.and_then(|entry| entry.later.as_mut()) {
+                later.tick();
+            }
+        }
         if let Some(frame) = replay {
             // What came in the recorded frame has to come in this one, in the same order, and nothing else.
             for event in &frame.events {
@@ -370,7 +472,7 @@ impl RuntimePipelines {
         } else {
             self.arrive(device, report, recording.as_deref_mut())?;
         }
-        self.start(device, recording, replay.is_some())?;
+        self.start(device, recording, replay.is_some(), report)?;
         self.release_modules(device)
     }
 
@@ -382,7 +484,7 @@ impl RuntimePipelines {
         mut recording: Option<&mut crate::FrameRecorder>,
     ) -> Result<(), RenderError> {
         let mut compiling = std::mem::take(&mut self.compiling);
-        let mut lost = false;
+        let (mut lost, mut again) = (false, Vec::new());
         compiling.retain(|&id| {
             let Some(entry) = self.entry_mut(id) else {
                 return false;
@@ -394,20 +496,28 @@ impl RuntimePipelines {
                 return true;
             };
             lost |= matches!(result, Err(RhiError::DeviceLost));
-            entry.state = State::compiled(result, report);
+            if !entry.settle(result.map_err(RenderError::from), report) {
+                again.push(id);
+                return false;
+            }
             if let Some(record) = recording.as_deref_mut() {
                 record.events.push(ReplayEvent::RuntimePipeline(id.index));
             }
             false
         });
         self.compiling = compiling;
+        // They had a place in the queue, so it has the memory for them.
+        for id in again.into_iter().rev() {
+            self.queue.push_front(id);
+        }
         if lost {
             return Err(RhiError::DeviceLost.into());
         }
         Ok(())
     }
 
-    /// Waits for the pipeline in a slot, whatever is still to do for it.
+    /// Has the pipeline in a slot now, whatever is still to do for it: on this thread, where the executor does not
+    /// have it ready.
     fn finish(
         &mut self,
         device: &mut Device,
@@ -420,28 +530,21 @@ impl RuntimePipelines {
         let Some(entry) = slot.and_then(|slot| slot.entry.as_mut()) else {
             return Ok(());
         };
-        let gone = State::Failed(RenderError::invalid("pipeline", "missing job"));
-        let job = match std::mem::replace(&mut entry.state, gone) {
-            State::Compiling(job) => Ok(*job),
-            State::Queued(executor) => check(&mut self.modules, device, &entry.code, &executor)
-                .and_then(|module| {
-                    let module = module.arrive(device, &entry.code.name, true);
-                    module.unwrap_or(Err(RenderError::invalid("shader module", "missing job")))
-                })
-                .and_then(|module| entry.recipe.start(device, module, &executor)),
-            there => {
-                entry.state = there;
-                return Ok(());
-            }
+        let ready = match &mut entry.state {
+            State::Compiling(job) => device.poll_render_pipeline(job),
+            State::Queued => None,
+            _ => return Ok(()),
         };
-        entry.state = match job {
-            Ok(job) => match device.wait_render_pipeline(job) {
-                Err(RhiError::DeviceLost) => return Err(RhiError::DeviceLost.into()),
-                result => State::compiled(result, report),
-            },
-            Err(error) if error.is_device_lost() => return Err(error),
-            Err(error) => State::Failed(error),
+        let ready = ready.filter(|result| !result.as_ref().is_err_and(is_overloaded));
+        let made = match ready {
+            Some(result) => result.map_err(RenderError::from),
+            None => module_now(&mut self.modules, device, &entry.code)
+                .and_then(|module| entry.recipe.make(device, module)),
         };
+        if made.as_ref().is_err_and(RenderError::is_device_lost) {
+            return made.map(drop);
+        }
+        entry.settle(made, report);
         Ok(())
     }
 
@@ -452,24 +555,31 @@ impl RuntimePipelines {
         device: &mut Device,
         mut recording: Option<&mut crate::FrameRecorder>,
         replay: bool,
+        report: &mut FrameReport,
     ) -> Result<(), RenderError> {
         let (mut at, mut starts) = (0usize, 0usize);
         while let Some(&id) = self.queue.get(at) {
             let entry = entry(&self.slots, id);
-            let Some((entry, executor)) = entry.and_then(|entry| match &entry.state {
-                State::Queued(executor) => Some((entry, executor)),
-                _ => None,
-            }) else {
+            let Some(entry) = entry.filter(|entry| matches!(entry.state, State::Queued)) else {
                 self.queue.remove(at);
                 continue;
             };
+            if self.full {
+                return Ok(());
+            }
+            if entry.waits() {
+                at = at.saturating_add(1);
+                continue;
+            }
+            let executor = &entry.executor;
             let known = |(code, _): &(ShaderCode, Module)| code.same(&entry.code);
             if self.modules.len() >= MAX_COMPILING && !self.modules.iter().any(known) {
                 return Ok(());
             }
             let full = starts >= STARTS_PER_FRAME || self.compiling.len() >= MAX_COMPILING;
-            let module = check(&mut self.modules, device, &entry.code, executor)?;
-            let started = match module.arrive(device, &entry.code.name, false) {
+            let modules = &mut self.modules;
+            let module = check(modules, device, &entry.code, executor, &mut self.full)?;
+            let started = match module.arrive(device, &entry.code.name, None) {
                 None => None,
                 Some(Ok(_)) if full => None,
                 Some(module) => {
@@ -486,6 +596,13 @@ impl RuntimePipelines {
                     State::Compiling(Box::new(job))
                 }
                 Some(Err(error)) if error.is_device_lost() => return Err(error),
+                Some(Err(error)) if passes(&error) => {
+                    if let Some(entry) = self.entry_mut(id) {
+                        entry.settle(Err(error), report);
+                    }
+                    at = at.saturating_add(1);
+                    continue;
+                }
                 Some(Err(error)) if !replay => {
                     if let Some(record) = recording.as_deref_mut() {
                         record.events.push(ReplayEvent::RuntimePipeline(id.index));
@@ -515,7 +632,7 @@ impl RuntimePipelines {
                 .iter()
                 .filter_map(|slot| slot.entry.as_ref())
                 .any(|e| {
-                    matches!(e.state, State::Queued(_) | State::Compiling(_)) && e.code.same(code)
+                    matches!(e.state, State::Queued | State::Compiling(_)) && e.code.same(code)
                 });
             if !needed
                 && let Module::Ready(module) = module
@@ -550,7 +667,7 @@ impl RuntimePipelines {
         self.jobs
             .try_reserve(1)
             .map_err(|_| RenderError::out_of_memory(1))?;
-        let handle = executor.unblock({
+        let handle = Task::new(executor, {
             let stop = Arc::clone(&stop);
             move || {
                 let compiled = compiler.compile(&library, &defs, &stop)?;
@@ -597,10 +714,10 @@ impl RuntimePipelines {
             let result = match replay {
                 Some(frame) if !frame.events.contains(&event) => continue,
                 Some(_) => match job.handle.take() {
-                    Some(handle) => handle.wait(),
+                    Some(handle) => handle.now(),
                     None => continue,
                 },
-                None => match handle.poll_ready() {
+                None => match handle.poll() {
                     Some(result) => result,
                     None => continue,
                 },

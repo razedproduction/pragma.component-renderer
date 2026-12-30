@@ -422,7 +422,15 @@ impl Motion {
                             Some(first) => first,
                             None => {
                                 let old = self.joints.get(start..end).unwrap_or_default();
-                                *before.first.insert(write_joints(cx, old)?)
+                                let first = match write_joints(cx, old) {
+                                    // No room for it: its limbs have no motion of their own, and the picture stays.
+                                    Err(
+                                        RenderError::LimitExceeded { .. }
+                                        | RenderError::OutOfMemory { .. },
+                                    ) => joint,
+                                    first => first?,
+                                };
+                                *before.first.insert(first)
                             }
                         };
                     }

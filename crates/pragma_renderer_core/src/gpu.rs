@@ -299,6 +299,24 @@ pub(crate) struct RingSlot {
     pub(crate) data_group: BindGroup,
     /// The object buffer that the draw groups name.
     objects: Buffer,
+    /// The frames in which a fourth of it was enough, and the most that they needed.
+    spare: (u32, u64),
+}
+
+/// The frames of a slot after which it gives back what it does not need.
+const SPARE: u32 = 120;
+
+/// The new size of a ring: twice the old one, if a buffer may be so large, and never less than what is needed.
+fn grown(required: u64, capacity: u64, most: u64) -> u64 {
+    let least = required
+        .checked_next_multiple_of(DRAW_WINDOW)
+        .unwrap_or(required);
+    let ample = least.max(capacity.saturating_mul(2));
+    if ample <= most {
+        ample
+    } else {
+        required.max(most)
+    }
 }
 
 pub(crate) const RING_USAGE: BufferUsages = BufferUsages::UNIFORM
@@ -331,6 +349,7 @@ impl RingSlot {
                 instance_group,
                 data_group,
                 objects,
+                spare: (0, 0),
             }),
             Err(err) => {
                 let _ = device.destroy_buffer(buffer);
@@ -477,14 +496,57 @@ impl RingSlot {
         if required <= self.capacity {
             return Ok(None);
         }
-        let capacity = required
-            .checked_next_multiple_of(DRAW_WINDOW)
-            .unwrap_or(required)
-            .max(self.capacity.saturating_mul(2));
-        let grown = Self::new(device, layouts, self.objects, capacity)?;
-        self.destroy(device);
-        *self = grown;
+        let capacity = grown(required, self.capacity, device.limits().max_buffer_size);
+        self.resize(device, layouts, capacity)?;
         Ok(Some(capacity))
+    }
+
+    fn resize(
+        &mut self,
+        device: &mut Device,
+        layouts: &BindLayouts,
+        capacity: u64,
+    ) -> Result<(), RenderError> {
+        let other = Self::new(device, layouts, self.objects, capacity)?;
+        self.destroy(device);
+        *self = other;
+        Ok(())
+    }
+
+    /// Makes the slot smaller, but not below `least`, when its frames needed no more than a fourth of it for a while;
+    /// or `now`, for the last of them.
+    pub(crate) fn trim(
+        &mut self,
+        device: &mut Device,
+        layouts: &BindLayouts,
+        (required, least): (u64, u64),
+        now: bool,
+    ) -> Result<(), RenderError> {
+        let (frames, most) = &mut self.spare;
+        if !now && required > self.capacity / 4 {
+            self.spare = (0, 0);
+            return Ok(());
+        }
+        *frames = frames.saturating_add(1);
+        *most = required.max(*most);
+        if *frames < SPARE && !now {
+            return Ok(());
+        }
+        let most = if now {
+            required
+        } else {
+            most.saturating_mul(2)
+        };
+        self.spare = (0, 0);
+        let capacity = grown(most, 0, u64::MAX).max(least).max(DRAW_WINDOW);
+        if capacity >= self.capacity {
+            return Ok(());
+        }
+        match self.resize(device, layouts, capacity) {
+            // There is no room for both of them: it stays as it is.
+            Err(error) if !error.is_device_lost() => Ok(()),
+            result => result,
+        }
     }
 }
 
@@ -634,6 +696,17 @@ impl FrameTable {
             .and_then(|old| old.downcast::<T>().ok())
             .map(|old| *old)
     }
+}
+
+#[test]
+fn a_ring_grows_to_what_a_buffer_may_have() {
+    const MIB: u64 = 1 << 20;
+    // Twice as much, or what is needed.
+    assert_eq!(grown(3 * MIB, 2 * MIB, 256 * MIB), 4 * MIB);
+    assert_eq!(grown(9 * MIB, 2 * MIB, 256 * MIB), 9 * MIB);
+    // Twice as much is more than there may be, but what is needed is not.
+    assert_eq!(grown(201 * MIB, 200 * MIB, 256 * MIB), 256 * MIB);
+    assert_eq!(grown(256 * MIB - 3, 200 * MIB, 256 * MIB), 256 * MIB);
 }
 
 #[test]

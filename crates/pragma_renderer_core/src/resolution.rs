@@ -57,6 +57,32 @@ impl RenderResolution {
         Err(crate::RenderError::invalid("render resolution", reason))
     }
 
+    /// The nearest one that is [valid](Self::validate).
+    ///
+    /// ```
+    /// use pragma_renderer_core::RenderResolution;
+    ///
+    /// assert_eq!(RenderResolution::Scale(0.3).within_limits(), RenderResolution::Scale(0.5));
+    /// assert_eq!(RenderResolution::Scale(0.7).within_limits(), RenderResolution::Scale(0.7));
+    /// ```
+    #[must_use]
+    pub fn within_limits(self) -> Self {
+        // A NaN is not less than anything.
+        let near = |scale: f32| if scale > LEAST { scale.min(1.0) } else { LEAST };
+        match self {
+            Self::Scale(scale) => Self::Scale(near(scale)),
+            Self::Fixed(width, height) => Self::Fixed(width.max(1), height.max(1)),
+            Self::Dynamic { least, most } => {
+                let most = near(most);
+                Self::Dynamic {
+                    least: near(least).min(most),
+                    most,
+                }
+            }
+            Self::Native => self,
+        }
+    }
+
     /// The size of the targets, and the size that the frame uses.
     pub(crate) fn sizes(
         self,
@@ -164,7 +190,7 @@ pub struct DynamicResolutionSettings {
     pub target: Duration,
     /// How much longer a frame may take before it counts as late, as a part of `target`: 0.1 by default.
     pub tolerance: f32,
-    /// The least scale.
+    /// The least scale; no more than `most`, which holds if they are the wrong way round.
     pub least: ResolutionScale,
     /// The most.
     pub most: ResolutionScale,
@@ -302,7 +328,8 @@ impl DynamicResolution {
             } else {
                 1
             };
-            self.change(self.scale.lower(steps, self.settings.least));
+            let least = self.settings.least.0.min(self.settings.most.0);
+            self.change(self.scale.lower(steps, ResolutionScale(least)));
         } else if self.tried.is_some_and(|tried| tried >= TRIAL) {
             // It holds.
             self.tried = None;
@@ -469,5 +496,20 @@ mod tests {
             }
         }
         assert_eq!(ResolutionScale::nearest(f32::NAN), ResolutionScale::FULL);
+    }
+
+    /// Limits the wrong way round: the most holds, and late frames never raise the scale.
+    #[test]
+    fn a_least_over_the_most_does_not_raise_the_scale() {
+        let half = ResolutionScale::HALF;
+        let mut resolution = DynamicResolution::new(DynamicResolutionSettings {
+            least: ResolutionScale::FULL,
+            most: half,
+            ..DynamicResolutionSettings::default()
+        });
+        for _ in 0..200 {
+            let scale = resolution.update(Duration::from_millis(3), Duration::from_millis(40));
+            assert_eq!(scale, half);
+        }
     }
 }

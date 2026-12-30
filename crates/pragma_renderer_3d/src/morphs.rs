@@ -242,7 +242,7 @@ impl Morphs {
 
     /// Forgets the weights of an instance. Returns whether it had some.
     pub(crate) fn remove(&mut self, id: MeshInstanceId) -> bool {
-        let Some(morph) = self.states.remove(id) else {
+        let Some(morph) = self.states.take(id) else {
             return false;
         };
         for region in morph.now.into_iter().chain(morph.before) {

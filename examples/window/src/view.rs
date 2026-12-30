@@ -918,7 +918,8 @@ impl View {
         Ok(())
     }
 
-    /// A new device on the same GPU. After a real loss it may take a moment until there is one.
+    /// A new device on the same GPU. After a real loss it may take a moment until there is one. With too little memory
+    /// for this quality, as when another program took it, the next lower one comes to it.
     fn recover(&mut self) -> Result<(), RenderError> {
         self.presented = None;
         let mut tries = 0;
@@ -926,7 +927,20 @@ impl View {
             match self.renderer.recover(&self.adapter) {
                 Ok(()) => return Ok(()),
                 Err(err) if tries == 10 => return Err(err),
-                Err(_) => {
+                Err(err) => {
+                    let quality = self.look.quality;
+                    if let (true, Some(lower)) = (err.is_out_of_memory(), quality.lower()) {
+                        let (asked, had) = (quality.name(), lower.name());
+                        eprintln!(
+                            "warning: no memory for `{asked}` on the new device; `{had}` it is"
+                        );
+                        self.look = self.look.with_quality(lower);
+                        self.refused = Some(quality);
+                        // The rest of the settings follows with the next frame.
+                        let settings = self.renderer.quality_settings(lower);
+                        self.renderer.apply_settings(settings)?;
+                        continue;
+                    }
                     tries += 1;
                     std::thread::sleep(Duration::from_millis(200));
                 }
