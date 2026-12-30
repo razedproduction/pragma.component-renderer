@@ -1441,8 +1441,21 @@ impl Renderer {
     /// submitted after it runs after them. Give each user only this borrow, once per frame.
     ///
     /// Every user destroys what it made, never what the renderer or another made, and submits
-    /// outside of `begin_frame` and `end_frame`, which are the renderer's. A `DeviceLost` here
-    /// is the renderer's too: recover it, then create the resources again.
+    /// outside of `begin_frame` and `end_frame`, which are the renderer's. A lost device here
+    /// ([`RenderError::is_device_lost`]) is the renderer's too: recover it, then create the resources again.
+    ///
+    /// How long the renderer waits for a GPU that does not answer is set here as well (DECISIONS.md #261):
+    ///
+    /// ```
+    /// # use pragma_renderer_core::{Renderer, RendererDescriptor};
+    /// # use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
+    /// # let adapter = Instance::new(&InstanceDescriptor::null()).adapters().remove(0);
+    /// # let mut renderer = Renderer::new(&adapter, &RendererDescriptor::default(), vec![])?;
+    /// let limit = std::time::Duration::from_secs(10);
+    /// renderer.device_mut().set_wait_limit(Some(limit));
+    /// # assert_eq!(renderer.device().wait_limit(), Some(limit));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub const fn device_mut(&mut self) -> &mut Device {
         &mut self.device
     }

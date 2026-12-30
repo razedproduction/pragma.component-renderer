@@ -6,6 +6,11 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **A GPU that hangs, and uploads that are lost** (decisions #261 to #264), with `pragma_rhi` at `ac33a27`.
+  - `RenderError::is_device_lost` is true for a GPU that hung, too, and `Renderer::recover` works after it. The limit for waits, 60 seconds by default, is `renderer.device_mut().set_wait_limit(..)`; a recovered device keeps it.
+  - What was in uploads that the device lost is made again. `RenderWarning::UploadsLost`, `SkipReason::UploadsLost`, and `RenderError::UploadsLost` if it goes on. `RenderError::is_out_of_memory` is true if memory was the reason.
+  - `Assets::nothing` and `Assets::one` for extensions: textures for a binding that has nothing to read.
+  - Making room gives back the memory of the uploads, and a shader module that a thread checks is not checked twice.
 - **Flexible and never silent** (decisions #245 to #260, the fixes before M6).
   - `Projection::Matrix` for a camera with a projection of its own, off centre or with a far plane, and `Projection::validate` (decision #258).
   - `GpuMesh::vertex_layout` and `GpuMesh::layout_of`: the vertex buffer of a pipeline for any mesh, compact or wide.

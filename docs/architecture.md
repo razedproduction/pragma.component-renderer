@@ -996,7 +996,7 @@ it, or a *degradation* recorded in the `FrameReport`. The policy, from the frame
 | `SurfaceError::Timeout` / `Occluded` | `Skipped`, the next frame tries again |
 | the device lacks what the base needs | `RenderError::UnsupportedDevice` at creation, with the limit's name (DECISIONS #69) |
 | a foreign buffer is dead | the feature that binds it fails, as below |
-| `RhiError::DeviceLost` | `Renderer::recover(&adapter)`, or `recover_with_device` when others share it: a new device, `init` of every feature again, assets re-uploaded by their retention policy, the graph recompiled; every renderer id stays valid. Testable with `simulate_device_loss` on the null backend |
+| the device is lost, or the GPU hung (`RenderError::is_device_lost`, DECISIONS #261) | `Renderer::recover(&adapter)`, or `recover_with_device` when others share it: a new device, `init` of every feature again, assets re-uploaded by their retention policy, the graph recompiled; every renderer id stays valid. Testable with `simulate_device_loss` on the null backend |
 | shader or pipeline compilation fails | the previous variant stays, or the material's fallback; a warning. A full queue or a moment without memory is no failure: it is tried again (DECISIONS #251) |
 | pipelines do not come | `Renderer::pending_pipelines` names them and their stage, and `RenderWarning::PipelinesStalled` tells after ten seconds without progress (DECISIONS #252) |
 | a command for an id that was removed | it changes nothing and counts as `RenderWarning::StaleId` (DECISIONS #246) |
@@ -1006,11 +1006,12 @@ it, or a *degradation* recorded in the `FrameReport`. The policy, from the frame
 | the device has too little memory | the first time after other settings or another size the renderer gives back what it can make again, waits for the GPU and tries once more (DECISIONS #213). What is refused then is left out and reported, or fails the frame: `is_out_of_memory`. A lower `QualityLevel` is the answer; it comes at once and has all the room there is |
 | an essential feature fails | the frame's `RenderError`, naming the feature and the pass |
 | out of memory | transient pool trimmed and the allocation retried once; otherwise the typed error, the renderer stays usable |
+| the device lost its uploads (`RhiError::UploadsDiscarded`) | assets are uploaded again, a feature that uploaded starts again, the frame is `Skipped(UploadsLost)`; `RenderWarning::UploadsLost`, and an error if it goes on (DECISIONS #262) |
 
-No call waits for a thread of the program: what a frame needs at once and the executor does not have ready is
-compiled on the frame's own thread (DECISIONS #247). The waits that exist (`begin_frame`'s frame pacing, `wait_idle`
-at shutdown and to make room) are those of `pragma_rhi`, for the GPU: a GPU that hangs and is not reset by its driver
-holds them, as the RHI has no limit of time for them yet. Diagnostics
+What a frame needs at once and no thread of the executor has begun is compiled on the frame's own thread, so a frame
+never waits for other work of the program (DECISIONS #247, #263). The waits that exist (`begin_frame`'s frame pacing, `wait_idle`
+at shutdown and to make room) are those of `pragma_rhi`, for the GPU. They end after the limit of the device, 60 seconds or what the program gives with
+`renderer.device_mut().set_wait_limit(..)`: a GPU that hangs is a lost device (DECISIONS #261). Diagnostics
 are counters and a bounded ring of warnings in the report, not log spam; per-stage and per-pass
 scopes go to an optional profile sink (§12a), read by the profiler plugin.
 

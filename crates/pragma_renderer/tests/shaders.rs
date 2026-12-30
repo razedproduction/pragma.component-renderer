@@ -19,6 +19,7 @@ mod spirv;
 use pragma_renderer::core::ShaderLibrary;
 use pragma_renderer::pragma_rhi::{
     self as rhi, DeviceDescriptor, DeviceFeatures, Instance, InstanceDescriptor,
+    ShaderModuleDescriptor, ShaderSource,
 };
 use pragma_renderer::{core, d2, d3, post};
 
@@ -152,6 +153,39 @@ fn all_compiled() -> Vec<PathBuf> {
     }
     assert!(files.len() > 60, "{}", files.len());
     files
+}
+
+/// The RHI refuses none of them, on any backend: not those of the renderer, nor those of the examples, the samples and
+/// their tests.
+#[test]
+fn every_shader_of_the_repository_is_admitted() {
+    let mut adapters = gpu::gpu_adapters();
+    adapters.extend(Instance::new(&InstanceDescriptor::null()).adapters());
+    let files = all_compiled();
+    for adapter in adapters {
+        let mut device = adapter
+            .request_device_with_features(
+                &DeviceDescriptor::default(),
+                DeviceFeatures::CUBE_ARRAY_TEXTURES,
+            )
+            .unwrap();
+        let mut refused = Vec::new();
+        for file in &files {
+            let bytes = std::fs::read(file).unwrap();
+            let words = bytes.as_chunks::<4>().0.iter();
+            let words: Vec<_> = words.map(|word| u32::from_le_bytes(*word)).collect();
+            let module = device.create_shader_module(&ShaderModuleDescriptor {
+                label: None,
+                source: ShaderSource::SpirV(&words),
+            });
+            match module {
+                Ok(module) => device.destroy_shader_module(module).unwrap(),
+                Err(error) => refused.push((file, error)),
+            }
+        }
+        println!("{}: {} shaders", adapter.info().name, files.len());
+        assert!(refused.is_empty(), "{refused:#?}");
+    }
 }
 
 /// On a GTX 650 such arrays made the upscaler 13 times as expensive (DECISIONS.md #137).
