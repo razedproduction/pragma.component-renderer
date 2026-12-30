@@ -5948,31 +5948,11 @@ table replaces the milestones that the notes under "Decided, not yet broken down
 | Stage | Module | With it |
 |---|---|---|
 | C1 | Terrain from a height map | shadows of terrain far away. The ground for more (2026-12-30): heights and layers of a tile come from a source that the developer can replace, also at run time and in parts, as a brush needs it; where a tile lies comes from its spatial frame, so that nothing assumes a flat world. Planets are not made by the renderer |
-| C1b | Planets: the tiles of C1 on a sphere | the horizon hides what is behind it, the shadow of a planet in its air, a sky for each planet |
 | C2 | Distance fields and SDF terrain | fields of meshes, the clipmap around the camera, **soft shadows from it as a setting**, for the far part of the sun and for chosen lamps |
 | C2b | Prototype of cheap global illumination, in `samples/` | see "Decided, not yet broken down"; it becomes an official extension or ends with a record of why not |
 | C3 | Trees and grass | wind |
 | C4 | Water | caustics, patterns from its waves on walls and ceilings, planar reflection of calm water |
 | C5 | Clouds | their shadows on the ground |
-
-### C1b — Planets
-
-Recorded by the owner on 2026-12-27. Nothing of it is built. It comes right after C1, before C2.
-
-- [ ] The tiles of C1 on a sphere: a cube whose six sides are divided into squares, finer near the camera, from orbit down to the ground without a break and without cracks. **C1 therefore takes the frame and the
-      mapping of the surface as inputs from the start and never assumes a flat world**
-- [ ] Heights from a map, from a generator, or large forms from a map and small ones from a generator near the camera
-- [ ] The same material layers as flat terrain, and the same interface to the ground for grass, water and collision
-- [ ] SDF regions only where there are caves or digging (C2), not for the whole planet
-- [ ] Tiles behind the horizon of the planet are not drawn
-- [ ] The shadow of the planet in its own air, for day and night as seen from orbit; a sky for each planet or view instead of one for the world; a smooth horizon. These three are gaps named in the review of M5c
-
-**With other stages:** the ocean on the sphere follows with C4, its clouds with C5.
-
-**Outside:** which tiles are loaded is up to the engine, under its memory budget. Gravity is up to Physis.
-
-**Acceptance:** one flight from orbit to the ground without a jump of level, a crack or a surface that shakes, at the radius of the Earth and of a small moon; a planet that turns in its own spatial frame; teapot
-and Suzanne on the ground at 1920 by 1080; a program without it pays nothing.
 
 ## M7 — ECS bridge (0.7.0)
 
