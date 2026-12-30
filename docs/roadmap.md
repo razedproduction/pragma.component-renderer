@@ -5673,16 +5673,25 @@ The owner has ended the speed work with this. Decisions #216 to #228 and #232 to
 | `soft_sun`: no stall, nothing left behind, a lost device, not in `Low` or without `Temporal` | `the_sun_gets_soft_and_sharp`, `a_frame_over_time_allocates_what_its_passes_do` |
 | `soft_sun` off costs nothing | all 128 shaders of before have the same SPIR-V, and the times of the GTX 650 are the same |
 | `soft_sun` on costs 1.92 to 3.10 ms | the GTX 650, two runs ([numbers](speed.md#softer-shadows-of-the-sun-a-setting)) |
+| nothing of the past stays in `Temporal` (#241) | `nothing_broken_stays` on lavapipe and on the GTX 650, `553244f` |
+| that costs about 0.45 ms | the GTX 650, two runs before and after ([numbers](speed.md#what-temporal-keeps-rounded)) |
+| the tests on a GPU, `553244f` | the GTX 650: all that were run pass. **Not run**, as they use `Ultra`: `quality_steps`, most of `settings` and two single tests; these are proven on lavapipe only |
+| pictures on a GPU, `98e59bd` against `553244f` | the GTX 650: 404 the same, five smoothed over time differ as meant; synchronization validation has no message |
 | a setting that does nothing for a camera is said (#242) | `a_setting_that_does_nothing_is_said_once` |
 
 **What stays open**
 
-1. The cause of the [broken change to `Ultra`](#the-change-from-high-to-ultra-open--2026-12-29) is not proven, and `Ultra` has not run on the owner's card since. The rule about it stands.
-2. No card newer than the GTX 650 has been measured. The [command](#a-newer-card-on-linux) is there; it is to be run before M6.
-3. What `Temporal` keeps is rounded now (#241): `nothing_broken_stays` has to pass on the GTX 650, and the cost of it has to be measured there.
-4. To be merged before the renderer, in this order: [pull request 18 of `pragma_rhi`](https://github.com/razedproduction/pragma.component-rhi/pull/18), then its branch `claude/depth-read-and-compare`, which the pin `e7c6ad5` is on.
-5. Wishes for `pragma_rhi`, none of them gone around: a readback into a slice of the caller without an allocation; copies between textures on the null backend without one for each row; the version of the driver in `AdapterInfo`.
-6. What M5h [waits for](#m5h--what-pragma_rhi-can-do-now) on the GTX 650: the commands below.
+| | What | Who decides, or does it |
+|---|---|---|
+| 1 | `Ultra` on the GTX 650. The cause of the [broken change to it](#the-change-from-high-to-ultra-open--2026-12-29) is not proven, and it has not run there since. The rule about it stands | the owner: whether it is tried again there, or on another card first |
+| 2 | One GPU only. All times and all tests on hardware are of the GTX 650. The [command](#a-newer-card-on-linux) for a newer card is there | the owner names the card; it is to be run before M6, by the [rules for each milestone](#rules-for-each-milestone) |
+| 3 | World sprites receive no shadows of the 3D scene (box of M5a, question 9) | the owner; proposal: when a game has both, as a part of its own |
+| 4 | The terms of the [star catalogue and of the map of the Milky Way](#m5d2--night-sky), and of a map of the Moon (box of M5d2, questions 14 and 15). Until then all is generated, and nothing of others is in the repository | the owner, after asking those who hold the rights |
+| 5 | Measured lights, IES (box of M5e, question 24) | the owner; proposal: after M5 |
+| 6 | Impostors: 0.63 and 1.07 where 0.6 and 1.05 were the goal (box of M5f, question 10) | the owner accepts that or not |
+| 7 | To be merged before the renderer, in this order: [pull request 18 of `pragma_rhi`](https://github.com/razedproduction/pragma.component-rhi/pull/18), then its branch `claude/depth-read-and-compare`, which the pin `e7c6ad5` is on | the owner |
+| 8 | Wishes for `pragma_rhi`, none of them gone around: a readback into a slice of the caller without an allocation; copies between textures on the null backend without one for each row; the version of the driver in `AdapterInfo` | the owner, for `pragma_rhi` |
+| 9 | Of M5h on the GTX 650: `quality_steps`, which waits for 1, and types that come while the program runs, commands 1 and 2 below; no result of the second is recorded | the coordinator |
 
 #### M5h and M5i on the GTX 650: commands
 
@@ -5782,11 +5791,11 @@ M5 has no list of exit criteria of its own. What it promised are the boxes of it
 | M5g | 2D shadows | proven | second round of M5g |
 | M5g | a smaller step from low to medium | proven | 1.17 and 1.39 times on the GTX 650 |
 | M5g | `pragma_rhi`: stencil reference, blend constant | there | used in M6 |
-| M5h | what `pragma_rhi` can do now | proven, not on the GPU | its tests and pictures on lavapipe |
+| M5h | what `pragma_rhi` can do now | proven, in part not on the GPU | its tests and pictures on lavapipe; [what the GTX 650 has not run](#m5i-implementation-review--2026-12-30) |
 | M5i | first search for time | proven | accepted on the GTX 650 to `00e5ec0` |
 | M5i | second search for time | proven | #238 measured on the GTX 650 |
 | M5i | soft shadows of the sun, a setting | proven | its tests, measured on the GTX 650 |
-| M5i | nothing of the past stays in `Temporal` (#241) | proven, not on the GPU | `nothing_broken_stays` on lavapipe |
+| M5i | nothing of the past stays in `Temporal` (#241) | proven | `nothing_broken_stays`, on the GTX 650 too |
 
 **Goals that were missed** and accepted by the coordinator: a pattern 0.76 ms for 0.5; probes 5.27 for 4; two things with layers 2.04 for 1; impostors as above; the frames of a night that make tables 0.65 for 0.5.
 

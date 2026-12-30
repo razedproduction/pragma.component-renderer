@@ -197,6 +197,18 @@ Tighter clusters take 0 lamps of `relief` and 0.1 of `court` from a pixel: dropp
 foreach ($scene in "sunyard", "court", "relief") { foreach ($soft in @(), @("--soft-sun"), @()) { target\release\examples\frame_budget.exe --adapter any --scene $scene --size 1920x1080 --quality high --shadows all --around sky --develop exposure,bloom,local --passes @soft } }
 ```
 
+### What `Temporal` keeps, rounded
+
+The repair of #241 costs about 0.45 ms, for nothing of the past that stays.
+
+| GPU ms, GTX 650, 1920 by 1080, `High` | `sunyard` | `court` | `relief` | the temporal pass alone |
+|---|---|---|---|---|
+| before, `98e59bd` | 17.19 | 43.9 | 44.55 | 4.96 |
+| after, `553244f` | 17.64 | 44.3 | 45.01 | 5.42 |
+| what it costs | **+0.45** | **+0.4** | **+0.46** | **+0.46** |
+
+Two runs each. Pictures on the card: 404 are the same byte for byte, five that are smoothed over time differ. The most does `steady_moves_half`: 95 pixels by more than 10 of 255, one by 98, single ones at edges, which the coordinator does not see.
+
 ## Findings
 
 As they were written before the first round. The numbers of their experiments are in the table above.
