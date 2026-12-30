@@ -28,6 +28,19 @@ done in pragma.component-rhi first, as a minor release, before the milestone tha
 The renderer's part is the [editor slice](#editor-slice) R1–R3 and E4, pulled ahead of the milestone
 order: the designed public API with simpler internals, and none of the breadth of M3–M6.
 
+## Rules for each milestone
+
+Decided by the owner on 2026-12-29, the last one a day later. They hold for what is left of M5 and for each milestone after it, beside its own criteria.
+
+1. **A budget in milliseconds for each effect.** The design of an effect names what it may cost on the GPU: at which size, quality and scene, and on which card. It is accepted with a measurement on real hardware beside that number;
+   a software renderer such as lavapipe does not count. An effect over its budget is made faster first. If that fails, the owner decides on a new budget, and the review record says why.
+2. **Changes are tested, not only pictures at rest.** Each milestone goes through hundreds of changes of quality, window size and scene while the program runs, in both directions and with the effects on,
+   under the validation layer with synchronization validation. No message, no lost device, and after each change the picture is that of a program which started with those settings, once what builds up over frames has settled.
+3. **More than one card.** The GTX 650 is the floor and the only card measured so far. What is fast there can be slow on a newer one, and the other way round. Before M6 starts there is at least one measurement on a newer card.
+   Nobody else's computer is asked for it before the changes of rule 2 pass.
+4. **A believable picture is a ready choice, not a duty** (2026-12-30). A developer can make a simple or stylized picture just as well. Whatever a milestone adds can be left out or replaced by the developer's own
+   light, materials, passes or treatment of the picture, through the public API alone. Where that takes a change inside of the renderer, it is a fault of ours.
+
 ---
 
 ## M0 — Foundation and design ✅
@@ -3933,6 +3946,8 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 ## M6 — Effects (0.6.0)
 
+Starts when M5 meets the [rules for each milestone](#rules-for-each-milestone), with a measurement on a card newer than the GTX 650.
+
 Done in four parts (proposal of 2026-12-26; the owner asked to give the optional subjects a milestone):
 
 | Part | What | Needs |
@@ -3944,6 +3959,9 @@ Done in four parts (proposal of 2026-12-26; the owner asked to give the optional
 
 - [ ] `pragma_rhi`: `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect`
       (DECISIONS #28), before this milestone
+- [ ] Material types that move vertices with their own code (2026-12-30; first in M6a): the same in the picture, depth, shadows, motion and object ids, with bounds that culling can rely on.
+      For stylized shapes as well as for wind, flags and waves. `docs/extensions.md` calls it not possible yet
+- [ ] A low internal resolution enlarged with sharp pixels, also by whole numbers only, as a choice beside the smooth way (2026-12-30; first in M6a)
 - [ ] `pragma_renderer_vfx` (layer 1, facade feature `vfx`): effect assets as data (emitters and
       modules), `spawn_effect` / parameters / stop through scene commands, hot reload (DECISIONS
       #26)
@@ -4173,6 +4191,7 @@ and costs a program that does not use it nothing.
 | Cheap global illumination | a prototype after C2; never a part of the base (2026-12-26) | probes in nested grids around the camera; rays through the clipmap of distances, so no ray tracing hardware; light kept on surfaces, which gives later bounces almost for nothing; **only probes near a change are worked out anew**, so a scene at rest costs close to nothing; a fixed number of rays for a frame, so too much work delays light instead of frames. It comes in through the lighting inputs (DECISIONS #98). Judged on a room with a window, a door and a lamp, and on a town, against a path traced reference on the CPU: difference of the picture, milliseconds, delay of light, leaks through thin walls. The parts are known techniques, the combination is what is tried |
 | Baked light probes | optional, in M6c | a grid of spherical harmonics baked by a tool; the one exception to "no offline baking" (DECISIONS #39) |
 | HDR displays | together with the tone curve of Gran Turismo 7, in M6d | needs surface formats in `pragma_rhi`, the range of the display from `pragma_platform`, a paper white for the UI; source and licence of the curve are checked first |
+| Settings that a project owns | we make the renderer reliable and adjustable, the developer tunes quality and speed for the project (2026-12-30) | levels with names: `Low` … `Ultra` and any number of the project's own, each only what differs from the level it is based on, in a form that the engine can save in one file and compare in git; it survives settings that are added later. How a picture looks (exposure, bloom, colors, fog) stays apart from what it costs, so that the engine can blend it by places in the scene, for each camera. Every setting can be changed while the program runs, without a stall. The developer chooses the hardware that a project is for, and the renderer never lowers a chosen setting by itself: where a device cannot do it, or has no memory for it, the program gets an error that says what is missing, and goes on with what it had; `fitting_quality` stays advice that a program may ask for. What does not fit because of the project is the project's to solve. What does not fit because of a fault or waste of the renderer is ours: it is a bug, with a scene that shows it and a measurement, and is repaired here. What each setting does and what it costs is written in the book of the engine, which is made when the engine goes gold; until then rustdoc says it. The time of each pass stays in the profiler. The saved form and the names before 1.0; the file, the platforms and the places belong to the engine, the window to the editor. It does not hold up M5 |
 | Weak GPUs | a GTX 650 has to run stably; a strict 60 fps there is not a goal, and no technique is dropped for it alone | every technique of M5 and later can be turned off or down |
 
 ## After 1.0
