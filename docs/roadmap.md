@@ -5636,18 +5636,38 @@ Looked at and left as it was, as it saves neither time, memory nor code:
 ### M5i — Speed without another picture
 
 - [x] First search through the whole renderer: four rounds of experiments, the shadows of lamps are closed
-- [ ] Second search, with what the first one taught: eight experiments measured, wide lamps built, the cutoff by the exposure built and taken out, and fewer faint shadows (#235, #238); softer shadows of the sun are open ([round 5](speed.md#round-5-the-second-search))
+- [x] Second search, with what the first one taught: eight experiments measured, wide lamps and fewer faint shadows built, the cutoff by the exposure built and taken out (#235, #238); softer shadows of the sun are a setting, off (#240) ([round 5](speed.md#round-5-the-second-search))
 
-#### M5i implementation review — 2026-12-29
+#### M5i implementation review — 2026-12-30
 
-Decisions #216 to #228 and #232 to #239. What was measured, built and dropped is in [docs/speed.md](speed.md), a line for each. GTX 650, 1920 by 1080, `High` with everything, `00e5ec0`, medians of the GPU in ms, both with their `pragma_rhi`:
+The owner has ended the speed work with this. Decisions #216 to #228 and #232 to #240. What was measured, built and dropped is in [docs/speed.md](speed.md), a line for each. GTX 650, 1920 by 1080, `High` with everything, `00e5ec0`, medians of the GPU in ms, both with their `pragma_rhi`, and last with #238:
 
-| | End of M5g | Now |
-|---|---|---|
-| `relief` | 72.5 | 49.6 |
-| `court` | 68.7 | 43.9 |
+| | End of M5g | First search | Second search |
+|---|---|---|---|
+| `relief` | 72.5 | 49.6 | 44.5 |
+| `court` | 68.7 | 43.9 | 43.8 |
 
-`lamp_rows` (#228) takes 0.42 and 0.20 off that. Pictures differ from M5g by one step of 255, but for single pixels at the edges of shadows and impostors, which the decisions name.
+ Pictures differ from M5g by one step of 255, but for single pixels at the edges of shadows and impostors, which the decisions name.
+
+**What is verified, and how**
+
+| What | By |
+|---|---|
+| the times above, what #238 brings | the GTX 650, by the coordinator |
+| reads of a depth beside comparisons (#237) | the GTX 650 with validation, 18 of 18 |
+| pictures | lavapipe, 253 in `tests/expected`, with 1 and 4 workers; the least limits of a device |
+| changes at run time, with `soft_sun` too | `many_changes_leave_nothing_behind`, [below](#many-changes-at-run-time--2026-12-29) |
+| `soft_sun`: no stall, nothing left behind, a lost device, not in `Low` or without `Temporal` | `the_sun_gets_soft_and_sharp`, `a_frame_over_time_allocates_what_its_passes_do` |
+| `soft_sun` off costs nothing | all 128 shaders of before have the same SPIR-V |
+
+**What stays open**
+
+1. The cause of the [broken change to `Ultra`](#the-change-from-high-to-ultra-open--2026-12-29) is not proven, and `Ultra` has not run on the owner's card since. The rule about it stands.
+2. No card newer than the GTX 650 has been measured. The [command](#a-newer-card-on-linux) is there; it is to be run before M6.
+3. `soft_sun` as a pass has to be measured on the GTX 650 ([command](speed.md#softer-shadows-of-the-sun-a-setting)). Known are 2.4 to 5.3 ms of the same filter in the lit shader.
+4. To be merged before the renderer, in this order: [pull request 18 of `pragma_rhi`](https://github.com/razedproduction/pragma.component-rhi/pull/18), then its branch `claude/depth-read-and-compare`, which the pin `e7c6ad5` is on.
+5. Wishes for `pragma_rhi`, none of them gone around: a readback into a slice of the caller without an allocation; copies between textures on the null backend without one for each row; the version of the driver in `AdapterInfo`.
+6. What M5h [waits for](#m5h--what-pragma_rhi-can-do-now) on the GTX 650: the commands below.
 
 #### M5h and M5i on the GTX 650: commands
 
@@ -5717,7 +5737,7 @@ cargo build --release --locked -p pragma_renderer --all-features --example frame
 
 ### The end of M5 — 2026-12-28
 
-M5 has no list of exit criteria of its own. What it promised are the boxes of its parts, the goals for the time that were set in M5d2 to M5g, and the acceptance of each part by the coordinator on the GTX 650. **M5a to M5g are accepted there. Open are the four boxes below, and what M5h and M5i wait for:** the memory of #213, the levels and modules of M5h, impostors once more, and the second search of M5i.
+M5 has no list of exit criteria of its own. What it promised are the boxes of its parts, the goals for the time that were set in M5d2 to M5g, and the acceptance of each part by the coordinator on the GTX 650. **M5a to M5g are accepted there. Open are the four boxes below, and [what M5i names](#m5i-implementation-review--2026-12-30).**
 
 **The boxes.** "Tests" run on lavapipe and Null in CI; all pictures were compared on the GTX 650 as well.
 
@@ -5749,7 +5769,8 @@ M5 has no list of exit criteria of its own. What it promised are the boxes of it
 | M5g | `pragma_rhi`: stencil reference, blend constant | there | used in M6 |
 | M5h | what `pragma_rhi` can do now | proven, not on the GPU | its tests and pictures on lavapipe |
 | M5i | first search for time | proven | accepted on the GTX 650 to `00e5ec0` |
-| M5i | second search for time | **open** | next |
+| M5i | second search for time | proven | #238 measured on the GTX 650 |
+| M5i | soft shadows of the sun, a setting | proven, not on the GPU | its tests on lavapipe |
 
 **Goals that were missed** and accepted by the coordinator: a pattern 0.76 ms for 0.5; probes 5.27 for 4; two things with layers 2.04 for 1; impostors as above; the frames of a night that make tables 0.65 for 0.5.
 
@@ -5795,7 +5816,7 @@ The four levels of now, with all lights, a sky, exposure, bloom and local exposu
 | 10 | Are 1.07 of the time at 10,000 impostors, 0.63 at 100,000 accepted? | built, box open | yes: they are for very many things |
 | 11 | \* Fewer shaders (numbers above)? | none folded | no: 1.5 MB of 16.8 are not worth other pictures |
 | 12 | \* The three additions to `pragma_rhi` above? | they are there and used, M5h | done, no question any more |
-| 13 | Soft shadows of `High` alone (#170)? | no | no: shadows are already the dearest part |
+| 13 | Soft shadows of `High` alone (#170)? | a setting for the sun, off in every level (#240) | decided by the owner |
 | 14 | Which stars, which Milky Way? | generated ones | leave it so; a program brings its files; ask about the terms before anything is sold |
 | 15 | Bluish moonlight? A map of the Moon? | neither | the first as a setting of `Develop`, the second as a texture of the program, both later |
 | 16 | The curve of the exposure (+0.75, −0.25, −0.5, −2.75) and bloom at 5 %? | so | leave both, look again in the first game |

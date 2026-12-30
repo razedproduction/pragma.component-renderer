@@ -2056,7 +2056,7 @@ impl Shadows {
         self.rows.push([0.0; 4]);
         let mut cascades = 0usize;
         let mut any = false;
-        let wide = self.settings.wide_lamps && !pragma_renderer_core::experiments::on("wide_off");
+        let wide = self.settings.wide_lamps;
         let suns = self.units.iter().skip(LAMPS).flatten();
         let own = suns.filter_map(|unit| match unit.owner {
             Owner::Sun {

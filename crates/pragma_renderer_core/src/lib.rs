@@ -67,8 +67,6 @@ mod commands;
 mod cull;
 mod draw_state;
 mod error;
-#[doc(hidden)]
-pub mod experiments;
 mod exposure;
 mod feature;
 mod finish;

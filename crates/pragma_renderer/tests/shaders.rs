@@ -46,7 +46,8 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
     // Shapes that a mesh changes to have one (#204). Impostors have four (#205): what takes them, what makes them
     // smaller, what lights them, and what draws only where they are.
     // Shadows in 2D have two: the picture of distances, and what is in it without being drawn (#206).
-    assert_eq!(variants.len(), 44, "{variants:?}");
+    // Soft shadows of the sun have one, so that no variant of what is lit has them (#240).
+    assert_eq!(variants.len(), 45, "{variants:?}");
     // What draws the scene has one with `discard`, for objects between two levels of detail (#95). The
     // lit shader has both again with lighting inputs, for scenes that ask for them (#98), and there is a
     // second one for materials with maps (#116). Both
@@ -173,13 +174,6 @@ fn no_shader_indexes_an_array_in_its_own_memory_with_what_it_learns_while_runnin
 fn no_shader_takes_derivatives_where_only_some_pixels_come_by() {
     let mut bad = Vec::new();
     for file in all_compiled() {
-        // Of the shaders above with a change, without the names of their functions, and for `frame_budget` alone.
-        if file
-            .components()
-            .any(|part| part.as_os_str() == "experiments")
-        {
-            continue;
-        }
         let mut functions = BTreeMap::new();
         for function in spirv::torn_derivatives(&std::fs::read(&file).unwrap()) {
             *functions.entry(function).or_insert(0) += 1;

@@ -8,7 +8,7 @@ lavapipe draws with the CPU and says nothing about the time of a GPU. Here it on
 
 ## How to measure
 
-An experiment is a change of the renderer that `frame_budget` can turn on, measured on `relief` and `court` at 1920 by 1080 with everything of `High`, between two runs without it, whose difference says what a result is worth. The tools for that are not part of the renderer: they come for a round and go after it. Those of the first four rounds are in `00e5ec0`, those of the fifth are here now: `tools/try.py`, `tools/experiments.py` and `frame_budget --try`.
+An experiment is a change of the renderer that `frame_budget` can turn on, measured on `relief` and `court` at 1920 by 1080 with everything of `High`, between two runs without it, whose difference says what a result is worth. The tools for that are not part of the renderer: they come for a round and go after it. Those of the first four rounds are in `00e5ec0`, those of the fifth in `cab2372`: `tools/try.py`, `tools/experiments.py` and `frame_budget --try`.
 
 A **remedy** is what could be built. A **probe** leaves something out to say what it costs, so its picture is wrong and its time is the most that any remedy could gain there.
 

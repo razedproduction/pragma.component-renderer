@@ -15,8 +15,8 @@ use pragma_renderer::d2::{PixelFit, Scene2d};
 use pragma_renderer::d3::{
     AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Atmosphere, Camera,
     CameraId, DirectionalLight, Environment, Exposure, Heavens, MilkyWay, NightSky, PbrSettings,
-    PbrTier, ProbeRefresh, QualityMode, QualityStates, Scene3d, Scene3dCommands, ShadowSettings, SkyPlace, SkyTime,
-    StarCatalogue, Surroundings, SurroundingsImage, generated_milky_way,
+    PbrTier, ProbeRefresh, QualityMode, QualityStates, Scene3d, Scene3dCommands, ShadowSettings,
+    SkyPlace, SkyTime, StarCatalogue, Surroundings, SurroundingsImage, generated_milky_way,
 };
 use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale};
 use pragma_renderer::pragma_math::{DVec3, Quat};

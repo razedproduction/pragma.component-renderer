@@ -98,8 +98,6 @@
 //! `--develop exposure,bloom,local` turns on what `Develop` does, one or more of them, for every view.
 //! `--passes` prints what every pass takes of the GPU too, and in how many frames it was if not in all. The CPU then
 //! also records the frames, so take its times from a run without.
-//! `--try NAME[,NAME]` measures with the experiments of `docs/speed.md`: a change of the renderer that may be faster
-//! (the picture stays), or a probe that leaves something out to say what it costs (the picture is wrong).
 //! `--no-lights` leaves the lamps at night dark: what the lights cost is the difference.
 //! `--tonemap reinhard|aces|agx` puts a tone curve on every view and `--fog` a fog with a visibility of
 //! 2 km into every scene; without them the views have neither.
@@ -178,7 +176,6 @@ use adapter::Choice;
 use budget::Budget;
 use flats::{FLATS, MIXES, YARDS};
 use lamps::NIGHTS;
-use pragma_renderer::core::experiments;
 use pragma_renderer::core::{
     AntiAliasing, AutoExposure, FrameInput, ImageData, ImageFormat, LargeTransform, LinearRgba,
     MaterialDesc, MaterialId, MeshData, MeshId, QualityLevel, RenderFeature, RenderResolution,
@@ -726,40 +723,6 @@ impl Crowd {
     }
 }
 
-/// The experiments that change no shader.
-const NO_SHADERS: [&str; 1] = ["wide_off"];
-
-/// Turns the experiments of `--try` on, with their shaders.
-fn start_experiments(names: &str) -> Res<()> {
-    let place = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/experiments");
-    let names: Vec<&str> = names.split(',').collect();
-    let mut shaders: Vec<(String, Vec<u8>)> = Vec::new();
-    for name in names.iter().filter(|name| !NO_SHADERS.contains(name)) {
-        if !place.join(name).with_extension("patch").is_file() {
-            return Err(format!("there is no experiment `{name}` in {}", place.display()).into());
-        }
-        for file in std::fs::read_dir(place.join(name))? {
-            let file = file?;
-            let shader = file.file_name().to_string_lossy().into_owned();
-            if shaders.iter().any(|(other, _)| *other == shader) {
-                return Err(
-                    format!("two of the experiments change {shader}: one at a time").into(),
-                );
-            }
-            shaders.push((shader, std::fs::read(file.path())?));
-        }
-    }
-    println!(
-        "experiments: {}, {} shaders",
-        names.join(", "),
-        shaders.len()
-    );
-    if !experiments::start(&names, &shaders) {
-        return Err("--try can be given once, with shaders that are SPIR-V".into());
-    }
-    Ok(())
-}
-
 fn run() -> Res<()> {
     let (mut gpu, mut count, mut scene) = (Choice::new("null"), 2000, None);
     let (mut workers, mut objects, mut out) = (4, None, None);
@@ -786,7 +749,6 @@ fn run() -> Res<()> {
             "--out" => out = Some(PathBuf::from(args.next().ok_or("--out needs a directory")?)),
             "--no-lights" => lights = false,
             "--passes" => passes = true,
-            "--try" => start_experiments(&args.next().ok_or("--try needs names: a,b")?)?,
             "--shadows" => {
                 shadows = match args.next().as_deref() {
                     Some("none") => (false, false),
