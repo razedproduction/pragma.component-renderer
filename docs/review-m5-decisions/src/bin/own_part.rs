@@ -51,7 +51,8 @@ struct Draw {
 
 #[derive(Clone, Copy)]
 struct Kit {
-    solid: RenderPipeline,
+    /// For meshes with wide vertices, and with compact ones.
+    solid: [RenderPipeline; 2],
     sky: RenderPipeline,
     unused: BindGroup,
 }
@@ -104,34 +105,41 @@ impl RenderFeature for OwnScene {
                 bias: Default::default(),
             })
         };
-        let vertices = [VertexBufferLayout {
-            array_stride: GpuMesh::VERTEX_STRIDE,
-            step_mode: VertexStepMode::Vertex,
-            attributes: &GpuMesh::VERTEX_ATTRIBUTES,
-        }];
         let hdr = [Some(ColorTargetState::from(SCENE_COLOR_FORMAT))];
-        let solid = cache.startup_with(
-            device,
-            "own::forward",
-            &[],
-            &RenderPipelineDescriptor {
-                label: Some("own solid"),
-                layout,
-                vertex: VertexState {
-                    module: forward,
-                    entry_point: Some("vs"),
-                    buffers: &vertices,
+        // A mesh has one of two layouts, by what its numbers need: the first version had the compact one alone, as the
+        // steps in docs/shaders.md, and drew the balls as rubbish without a warning.
+        let mut solid = |stride, attributes: &[_]| {
+            cache.startup_with(
+                device,
+                "own::forward",
+                &[],
+                &RenderPipelineDescriptor {
+                    label: Some("own solid"),
+                    layout,
+                    vertex: VertexState {
+                        module: forward,
+                        entry_point: Some("vs"),
+                        buffers: &[VertexBufferLayout {
+                            array_stride: stride,
+                            step_mode: VertexStepMode::Vertex,
+                            attributes,
+                        }],
+                    },
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: depth(true, CompareFunction::Greater),
+                    multisample: MultisampleState::default(),
+                    fragment: Some(FragmentState {
+                        module: forward,
+                        entry_point: Some("fs"),
+                        targets: &hdr,
+                    }),
                 },
-                primitive: PrimitiveState::default(),
-                depth_stencil: depth(true, CompareFunction::Greater),
-                multisample: MultisampleState::default(),
-                fragment: Some(FragmentState {
-                    module: forward,
-                    entry_point: Some("fs"),
-                    targets: &hdr,
-                }),
-            },
-        )?;
+            )
+        };
+        let solid = [
+            solid(GpuMesh::WIDE_STRIDE, &GpuMesh::WIDE_ATTRIBUTES)?,
+            solid(GpuMesh::VERTEX_STRIDE, &GpuMesh::VERTEX_ATTRIBUTES)?,
+        ];
         let sky = cache.startup_with(
             device,
             "own::forward",
@@ -239,7 +247,7 @@ impl RenderFeature for OwnScene {
         pass.record(move |ctx, rp| {
             let (group, offset) = ctx.view_bind_group();
             let mut state = DrawState::new(ctx);
-            state.pipeline(rp, kit.solid);
+            state.pipeline(rp, kit.solid[0]);
             state.bind_group(rp, 0, group, &[offset]);
             state.bind_group(rp, 1, kit.unused, &[]);
             state.bind_group(rp, 2, kit.unused, &[]);
@@ -248,6 +256,7 @@ impl RenderFeature for OwnScene {
                 mesh, instances, ..
             } in &draws
             {
+                state.pipeline(rp, kit.solid[usize::from(mesh.compact)]);
                 state.vertex_buffer(rp, mesh.vertices, 0, None);
                 state.index_buffer(rp, mesh.indices, mesh.index_format, 0, None);
                 rp.draw_indexed(mesh.index_range(), mesh.base_vertex, instances.clone());
