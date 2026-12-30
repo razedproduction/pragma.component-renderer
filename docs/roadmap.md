@@ -5608,7 +5608,7 @@ Remove-Item Env:PRAGMA_RENDERER_GPU, Env:CARGO_PROFILE_RELEASE_LTO, Env:CARGO_PR
 
 #### M5h implementation review — 2026-12-29
 
-[Pull request 18 of `pragma_rhi`](https://github.com/razedproduction/pragma.component-rhi/pull/18) has to be merged before this part, and after it the branch `claude/depth-read-and-compare`: the pin is its `e7c6ad5`, on top of `94504ab` (#237). Decisions #227 and #229 to #231.
+[Pull request 18 of `pragma_rhi`](https://github.com/razedproduction/pragma.component-rhi/pull/18) has to be merged before this part, and after it the branch `claude/depth-read-and-compare`: the pin is its `e7c6ad5`, on top of `94504ab` (#237); its test of such reads passed on the GTX 650, 18 of 18. Decisions #227 and #229 to #231.
 
 | Was gone around | Now | What it saves |
 |---|---|---|
@@ -5636,11 +5636,11 @@ Looked at and left as it was, as it saves neither time, memory nor code:
 ### M5i — Speed without another picture
 
 - [x] First search through the whole renderer: four rounds of experiments, the shadows of lamps are closed
-- [ ] Second search, with what the first one taught: eight experiments measured, two built (#234, #235) and waiting for the GTX 650 ([round 5](speed.md#round-5-the-second-search))
+- [ ] Second search, with what the first one taught: eight experiments measured, wide lamps built, the cutoff by the exposure built and taken out, and fewer faint shadows (#235, #238); softer shadows of the sun are open ([round 5](speed.md#round-5-the-second-search))
 
 #### M5i implementation review — 2026-12-29
 
-Decisions #216 to #228. What was measured, built and dropped is in [docs/speed.md](speed.md), a line for each. GTX 650, 1920 by 1080, `High` with everything, `00e5ec0`, medians of the GPU in ms, both with their `pragma_rhi`:
+Decisions #216 to #228 and #232 to #239. What was measured, built and dropped is in [docs/speed.md](speed.md), a line for each. GTX 650, 1920 by 1080, `High` with everything, `00e5ec0`, medians of the GPU in ms, both with their `pragma_rhi`:
 
 | | End of M5g | Now |
 |---|---|---|

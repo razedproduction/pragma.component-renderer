@@ -275,14 +275,6 @@ public struct LocalLights
     internal uint first;
     internal uint row;
     internal CellPlace cell;
-    // For lamps that nobody sees, `faint_lamps`: what a lux gives of all that may be left out, as diffuse light and
-    // as a highlight; the square of the roughness less 1; and the part that is left of it.
-    internal float4 faint;
-    // What a highlight has more where every surface mirrors: where the light goes on nearly as it came.
-    internal float flat;
-    internal float3 facing;
-    internal float3 view;
-    internal float3 mirrored;
 #if SHADOWS
     internal float3 normal;
     internal float4 shadow_head;
@@ -312,11 +304,6 @@ public LocalLights lights_at(float3 position, float2 pixel)
 #endif
     lights.count = 0u;
     lights.position = position;
-    lights.faint = float4(0.0);
-    lights.flat = 0.0;
-    lights.facing = float3(0.0);
-    lights.view = float3(0.0);
-    lights.mirrored = float3(0.0);
     lights.first = 0u;
     lights.row = 0xffffffffu;
     lights.cell = no_cell();
@@ -358,54 +345,6 @@ public LocalLights lights_at(Surface s, float2 pixel)
 public bool cluster_is_full(uint count)
 {
     return count >= scene.light_lists.w;
-}
-
-// How much of the light of all lamps of a pixel may be left out: a step of a display with 8 bits, by what the pixel
-// shows without them (DECISIONS.md #234).
-static const float LAMPS_UNSEEN = 1.0 / 255.0;
-
-// Finds how faint the lamps have to be for a surface that sends `before` already. Without a known exposure, and for
-// what lies on a surface, none is.
-void faint_lamps(inout LocalLights lights, Surface s, float3 before)
-{
-#if !LAYERS
-    if (lights.count == 0u || scene.shown.x <= 0.0)
-    {
-        return;
-    }
-    float3 shown = max(before, 0.0) * scene.shown.x;
-    float lifted = 1.0;
-    if (scene.shown.z > 0.0)
-    {
-        // Local exposure makes a dark place brighter, by what is around it: that may be darker than the pixel.
-        float dark = max(max(shown.r, shown.g), max(shown.b, 1e-6));
-        lifted = clamp(pow(dark * (1.0 / 0.72), -scene.shown.z), 1.0, 16.0);
-        shown *= lifted;
-    }
-    // The slope of the sRGB curve, turned over: 12.92 at the dark end. A tone curve may be twice as steep.
-    // Where an edge mixes
-    // two of them this holds for the mixture too, as the power is less than 1.
-    float3 least = max(pow(max(shown, 1e-6), float3(0.5833)) * 2.275, float3(1.0 / 12.92)) * (0.5 * LAMPS_UNSEEN);
-    float3 one = scene.shown.x * lifted / least;
-    float3 diffuse = s.diffuse * one * (1.0 / PI);
-    float a = s.roughness * s.roughness;
-    float a2 = a * a;
-    float ndv = max(dot(s.normal, s.view), 1e-4);
-    float3 mirrors = s.f0 * one;
-    float3 flat = one - mirrors;
-#if TIER_HIGH
-    mirrors *= s.energy;
-    flat *= s.energy;
-#endif
-    // No visibility is more than this.
-    float peak = 0.5 * a2 / (PI * sqrt(ndv * ndv * (1.0 - a2) + a2));
-    lights.faint = float4(max(max(diffuse.r, diffuse.g), diffuse.b),
-        max(max(mirrors.r, mirrors.g), mirrors.b) * peak, a2 - 1.0, 1.0);
-    lights.flat = max(max(flat.r, flat.g), flat.b) * peak;
-    lights.facing = s.normal;
-    lights.view = s.view;
-    lights.mirrored = reflect(-s.view, s.normal);
-#endif
 }
 
 // The slot of a light by its number in the view; its cell is in `lights` then.
@@ -478,30 +417,6 @@ LocalLight lamp_for(inout LocalLights lights, uint i, float3 normal, float least
     // A point light has no axis, and 1 in w.
     float cone = saturate(dot(light.axis.xyz, o.direction) + light.axis.w);
     o.illuminance = light.intensity.rgb * (window * window * cone * cone / max(square, 1e-4));
-    if (lights.faint.w > 0.0)
-    {
-        // The highlight is where the half vector is near the normal: half as far as the light from the mirror
-        // direction, or farther.
-        float near = 0.5 + 0.5 * dot(lights.mirrored, o.direction);
-        float spread = max(near * lights.faint.z + 1.0, 1e-6);
-        float most = max(max(o.illuminance.r, o.illuminance.g), o.illuminance.b);
-        float turned = saturate(dot(lights.facing, o.direction));
-        // The Fresnel term, by the angle to the half vector.
-        float past = 1.0 - sqrt(saturate(0.5 + 0.5 * dot(lights.view, o.direction)));
-        float past2 = past * past;
-        float mirrors = lights.faint.y + lights.flat * (past2 * past2 * past);
-        most *= lights.faint.x * turned + (turned > 0.0 ? mirrors / (spread * spread) : 0.0);
-        // All that is left out is less than what may be: so it does not matter which ones, or that they change.
-        if (most <= lights.faint.w)
-        {
-            lights.faint.w -= most;
-            o.illuminance = float3(0.0);
-#if SHADOWS
-            lights.shadow = 0u;
-#endif
-            return o;
-        }
-    }
 #if PATTERNS
     uint pattern = numbers >> 16u;
     if (pattern != 0u && window * cone > 0.0)
@@ -559,9 +474,9 @@ public uint view_light_count()
 }
 
 // The part of a pixel's light that may be wrong because the shadows of faint lamps were not looked up, all of them
-// together. An eighth of the least step that a screen with 8 bits shows, which is some 0.9 % of the light at the
-// bright end of sRGB and more below it. So what is shown is the same but for its rounding (DECISIONS.md #219).
-static const float SHADOWS_UNSEEN = 1.0 / 1024.0;
+// together. Half of the least step that a screen with 8 bits shows, which is some 0.9 % of the light at the bright
+// end of sRGB and more below it. So what is shown is the same but for its rounding (DECISIONS.md #219, #238).
+static const float SHADOWS_UNSEEN = 1.0 / 256.0;
 
 /// What the surface sends to the camera of all point and spot lights, in scene units.
 public float3 local_lights(Surface s, float2 pixel)
@@ -574,7 +489,6 @@ public float3 local_lights(Surface s, float2 pixel)
 public float3 local_lights(Surface s, float2 pixel, float3 before)
 {
     LocalLights lights = lights_at(s, pixel);
-    faint_lamps(lights, s, before);
     float3 color = float3(0.0);
 #if SHADOWS
     // The light of the lamps whose shadows were not looked up.

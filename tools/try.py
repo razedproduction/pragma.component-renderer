@@ -21,7 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 HERE = ROOT / "crates" / "pragma_renderer" / "examples" / "experiments"
 OPTIONS = ("--size 1920x1080 --quality high --shadows all --around sky --develop exposure,bloom,local "
            "--passes").split()
-NO_SHADERS = ["faint_off", "wide_off"]
+NO_SHADERS = ["wide_off"]
 LINE = re.compile(r"^\S+ +(\S.*?) +median +([0-9.]+) ms +p95 +([0-9.]+) ms")
 
 

@@ -147,33 +147,34 @@ GPU ms on the GTX 650 against 49.14, 43.87 and 18.81 of `e36a0f9`.
 
 | Experiment | `relief` | `court` | `lamps` | |
 |---|---|---|---|---|
-| `cutoff_4`: a lamp ends at 4 lux | -4.21 | -13.53 | -2.71 | **another picture**, up to 78 steps in `court`; built by the exposure instead, #234 |
+| `cutoff_4`: a lamp ends at 4 lux | -4.21 | -13.53 | -2.71 | **another picture**, up to 78 steps in `court`; built by the exposure instead, #234, and taken out, #238 |
 | `cutoff_16` | -17.50 | -16.17 | -3.35 | the same |
 | `lamp_skip` | +1.30 | -1.21 | -0.16 | dropped |
 | `material_flat` | +1.21 | +0.48 | +0.03 | dropped |
 | `impostor_near`, scene `impostors` | | | | -0.04: dropped |
-| `lamp_wide`, nine reads | +6.05 | +0.26 | +0.14 | chosen by the owner; built with four reads more only at edges, #235 |
+| `lamp_wide`, nine reads | +6.05 | +0.26 | +0.14 | chosen by the owner; built with four reads more only at edges, #235, #238 |
 | `contact` | +3.93 | +3.47 | +2.03 | dropped: over its budget, and a false wedge at thin things |
 | `mirror_fine`, `yard` | | | | +0.06 for four times the memory: dropped |
 
 Tighter clusters take 0 lamps of `relief` and 0.1 of `court` from a pixel: dropped by that count. *Softer shadows of the sun, the wider the farther the caster,* are [below](#softer-shadows-of-the-sun-for-the-owner-to-choose).
 
-**Built, waits for the GTX 650.** Lamps of a pixel on lavapipe, 640 by 360, before and now; and 18 pictures of a moving run at 1920 by 1080 against the program without #234:
+### What was built, measured and built again
 
-| | In its cluster | Lamps weighed | Shadows looked up | Bytes that differ | By more than a step |
-|---|---|---|---|---|---|
-| `relief` | 7.95 | 7.37, now 3.55 | 2.98, now 1.89 | 4.0 to 4.5 % | 4 bytes of 149 million, by 2 |
-| `court` | 7.1 | 3.6, now 3.6 | 3.6, now 3.6 | 0.4 to 0.9 % | 11 bytes, by 2 |
-| `lamps` | 1.7 | 1.4, now 1.4 | 1.2, now 1.2 | 0.3 to 0.5 % | up to 151 bytes in a picture, by up to 76 |
+| GPU ms | `e36a0f9` | #234 and #235 as built | Now, #238 |
+|---|---|---|---|
+| `relief` | 49.14 | 58.25 | 44.47 |
+| `court` | 43.84 | 56.50 | 43.83 |
+| `lamps` | 18.81 | 22.07 | 18.86 |
+| `lampyard` | 17.64 | 19.92 | 17.64, before the bound of 1/256 |
 
-In `court` only lamps go that are turned away: what `cutoff_4` saved there was light that is seen. In `lamps` the larger steps are the edges of the bulbs, which are thousands of times brighter than white and smoothed over time: a change of 0.05 % in the weights of the meter moves as many by up to 31. Without the exposure that follows the light it is a step at most.
+- The cutoff by the exposure halved the lamps of `relief`, 7.37 to 3.55 in a pixel, and its shadows, 2.98 to 1.89, and still cost more than it saved. It is out.
+- `faint_off` said +3.40 and -6.26 for `relief` and `court`, `wide_off` -0.25 and -0.50. Compiled without the two, `cab2372` was 9.20 and 12.53 faster.
+- Shadows of lamps below 1/256 of a pixel's light are not looked up, 1/1024 before: -6.2 in `relief`.
+- `lamp_wide` with the first four reads made once: +1.46 in `relief`, 0.0 to 0.1 elsewhere.
 
-```powershell
-python tools/try.py --scenes relief,court,lamps --times 3 --adapter any faint_off wide_off faint_off,wide_off
-python tools/try.py --scenes lampyard --times 3 --adapter any wide_off faint_off -- --size 1920x1080 --quality high --shadows all --develop exposure,bloom,local
-```
+**The rule from this.** A switch at run time does not show what code costs on this card, as the code stays in the shader. A change of the lit shader is measured against the commit before it, or against a variant that is compiled without the code.
 
-Each says what the program saves or costs without the one that it names: `wide_off` in the minus is what `wide_lamps` costs.
+1/256 against 1/1024 in 18 pictures of a moving run on lavapipe, 1920 by 1080: `court` and `relief` differ by a step of 255, 14 bytes of 298 million by 2. In `lamps` 293 pixels differ by more than 2 and up to 74, of which 284 touch a bulb that is thousands of times brighter than white and smoothed over time, as with 1/512; the other nine differ by 3 to 8.
 
 ### Softer shadows of the sun, for the owner to choose
 

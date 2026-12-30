@@ -442,7 +442,7 @@ them, one in a frame, and until then the object is drawn as in `Medium`.
   batches with a shader that has only positions; materials with holes also read their alpha. Transparent ones cast nothing. Sides without a caster have no tile.
 - **What it costs without shadows:** nothing. Lights ask for them (`shadows`, off by default). A view with shadows is drawn with variants of the shaders of their own
   (`SHADOWS`), only for objects that receive them.
-- **Lamps that nobody sees** at the exposure of the view are left out for a pixel, with their shadows (#234); their maps are kept. `wide_lamps` reads four texels more at the edges close to a lamp (#235).
+- `wide_lamps` reads four texels more at the edges of a shadow close to its lamp, after the usual four (#235, #238).
 
 #### Budget and caches (DECISIONS #21, #47, #171)
 

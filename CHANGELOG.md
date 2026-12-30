@@ -135,10 +135,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 - **Lamps and their shadows take less time, and so does ambient occlusion** (decisions #217 to #221, #223 to #226, #228). Pictures with them differ by one step of 8 bits at most, but for a pixel here and there. Those of the sun are sharper in places, up to 179 steps at an edge: a finer cascade reaches farther than before. `FrameCounters::shadows` has `moved_on`: cascades that took along what they had.
   - Shadow maps find out by themselves what stands still, and draw only what moves. That needs a second shadow atlas, 64 MB at 4096 texels; it comes only if a quarter of the memory stays free, and goes when that falls to an eighth (decision #233). `is_static` still helps from the first frame on, and keeps the atlas once it is there.
-  - The first 256 lights of a view are in its uniform block. `SCENE_DATA_VERSION` is 7: build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are.
-  - Lamps that nobody sees at the exposure of the view are left out, a step of 8 bits at most (decision #234). `LightSettings { light_cutoff: 0.0, .. }` keeps them. For extensions `ExposurePlaces`.
+  - The first 256 lights of a view are in its uniform block. `SCENE_DATA_VERSION` is 6: build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are.
   - `Renderer::fitting_quality` and the cache of shadows leave memory to other programs (decision #236): `spare_memory`. A card of 1 GB gets `High`, not `Ultra`, in a window of 1920 by 1080.
-  - `ShadowSettings::wide_lamps`, on in `High` and `Ultra`: softer edges close to a lamp (decision #235).
+  - `ShadowSettings::wide_lamps`, on in `High` and `Ultra`: softer edges close to a lamp (decisions #235, #238).
   - `DeviceRequirements::minimum` asks for uniform buffers of 16 KiB, which every Vulkan device has.
   - In shaders `view.size`, and `to_whole` and `pixel_at` of `pragma.numbers`: whole numbers without the cost of a conversion (decision #220).
   - In shaders `local_lights(surface, pixel, before)`, for those that know the other light of the surface: shadows of lamps that nobody can see next to it are not looked up.

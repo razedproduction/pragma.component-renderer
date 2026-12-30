@@ -720,7 +720,7 @@ impl Crowd {
 }
 
 /// The experiments that change no shader.
-const NO_SHADERS: [&str; 2] = ["faint_off", "wide_off"];
+const NO_SHADERS: [&str; 1] = ["wide_off"];
 
 /// Turns the experiments of `--try` on, with their shaders.
 fn start_experiments(names: &str) -> Res<()> {

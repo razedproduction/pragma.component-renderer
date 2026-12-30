@@ -2040,7 +2040,8 @@ fn a_pattern_leaves_the_surface_alone() {
 }
 
 /// Shadows of lamps that are too faint next to the sun are not looked up. Even of many such lamps together no
-/// more light arrives by that than a thousandth of the pixel's, though it would be 40 times as much without shadows.
+/// more light arrives by that than a 256th of the pixel's, though it would be ten times as much without shadows
+/// (DECISIONS.md #238).
 #[test]
 fn faint_lamps_together_keep_their_shadows() {
     const LAMPS: usize = 48;
@@ -2098,7 +2099,7 @@ fn faint_lamps_together_keep_their_shadows() {
         if adapter.info().backend != Backend::Null {
             assert!(without > 0.03, "{without}");
             // The colors of the picture are half floats.
-            assert!(most <= 1.0 / 1024.0 + 1.0 / 1024.0, "{most}");
+            assert!(most <= 1.0 / 256.0 + 1.0 / 1024.0, "{most}");
         }
     }
 }

@@ -8,7 +8,7 @@ page is for code that reads the bytes in another way: a tool, or a shader in ano
 
 ## Version
 
-This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **7**.
+This page describes `pragma_renderer_3d::SCENE_DATA_VERSION` **6**.
 
 - The number changes whenever a layout on this page does, in any release, also a patch release.
 - Compare it in code that relies on this page, and refuse to run with another number.
@@ -102,7 +102,7 @@ The second half of a slot. The first half is there for a spot light with a patte
 
 ## The scene uniform
 
-`Scene`, 12,544 bytes. Light is in scene units.
+`Scene`, 12,528 bytes. Light is in scene units.
 
 | Offset | Member | Content |
 |---|---|---|
@@ -121,8 +121,7 @@ The second half of a slot. The first half is there for a spot light with a patte
 | 192 | `air_rayleigh` | What the molecules of the air scatter at the camera for each metre; `w`: one over the height in which their density falls to 1/e |
 | 208 | `air_mie` | What the dust scatters there, and what it takes from the light; one over its height; its anisotropy |
 | 224 | `air_around` | The light that the air gets from all sides, in scene units; `w`: 1 if the view has air |
-| 240 | `shown` | What the light of the scene is shown with, in the frame before: by it lamps are left out that nobody sees; 0 where that is not known. The renderer's own |
-| 256 | `lamps` | Three for each of the first 256 lights of the view's list: where it is from the camera, and one over the square of its reach; its light in scene units, and in the bits of `w` the number of its shadow and, from bit 16 on, that of its pattern; its axis as in a light's slot, but in the world of the camera. What is behind the last light is not written |
+| 240 | `lamps` | Three for each of the first 256 lights of the view's list: where it is from the camera, and one over the square of its reach; its light in scene units, and in the bits of `w` the number of its shadow and, from bit 16 on, that of its pattern; its axis as in a light's slot, but in the world of the camera. What is behind the last light is not written |
 
 The last three places count pairs of `uint` at binding 0:
 

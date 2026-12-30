@@ -38,9 +38,9 @@ use crate::visibility::Run;
 ///
 /// ```
 /// // The layouts this program knows.
-/// assert_eq!(pragma_renderer_3d::SCENE_DATA_VERSION, 7);
+/// assert_eq!(pragma_renderer_3d::SCENE_DATA_VERSION, 6);
 /// ```
-pub const SCENE_DATA_VERSION: u32 = 7;
+pub const SCENE_DATA_VERSION: u32 = 6;
 
 /// Bytes between two views' scene uniforms (the dynamic offset alignment).
 pub(crate) const SCENE_STRIDE: u64 = SCENE_SIZE.next_multiple_of(256);
@@ -51,9 +51,7 @@ const SHADOW_TABLE_STRIDE: u64 = SHADOW_TABLE_SIZE.next_multiple_of(256);
 /// The scene uniform's size, with the lamps at its end.
 pub(crate) const SCENE_SIZE: u64 = LAMPS_AT + LAMPS_HERE as u64 * LAMP_BYTES as u64;
 /// Where the lamps start in it, and how many there are: `LAMPS_HERE` in `scene3d.slang` (DECISIONS.md #217).
-pub(crate) const LAMPS_AT: u64 = 256;
-/// Where it has `shown`, which `Develop` writes (DECISIONS.md #234).
-pub(crate) const SHOWN_AT: u64 = 240;
+pub(crate) const LAMPS_AT: u64 = 240;
 pub(crate) const LAMPS_HERE: usize = 256;
 pub(crate) const LAMP_BYTES: usize = 48;
 // What every device has: `DeviceRequirements::minimum`.
@@ -716,7 +714,7 @@ fn the_documented_layouts_are_those_of_the_version() {
     });
     assert_eq!(
         (SCENE_DATA_VERSION, hash),
-        (7, 0xe09f_02c2_df49_97f3),
+        (6, 0xeb3d_f507_642a_4fe0),
         "{hash:#x}"
     );
 }

@@ -7,16 +7,14 @@ use pragma_renderer_core::pragma_rhi::{
     Buffer, BufferBinding, BufferBindingType, BufferDescriptor, BufferUsages, ColorTargetState,
     Device, Extent3d, FilterMode, FragmentState, MultisampleState, PipelineLayoutDescriptor,
     PrimitiveState, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType,
-    SamplerDescriptor, ShaderStages, TexelCopyBufferInfo, TexelCopyBufferLayout,
-    TexelCopyTextureInfo, Texture, TextureDescriptor, TextureFormat, TextureSampleType,
+    SamplerDescriptor, ShaderStages, Texture, TextureDescriptor, TextureFormat, TextureSampleType,
     TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, VertexState,
 };
 use pragma_renderer_core::{
-    AutoExposure, BuildStage, ByteWriter, ColorLoad, Criticality, ExposurePlaces, GraphBinding,
-    GraphTexture, ImportedTexture, InitContext, LastExposure, LinearRgba, PipelineKey,
-    PrepareContext, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings,
-    SCENE_COLOR_FORMAT, SceneBloom, SceneColor, Slot, SurroundingLight, TextureDesc, ViewDesc,
-    ViewExposure, ViewIndex,
+    AutoExposure, BuildStage, ByteWriter, ColorLoad, Criticality, GraphBinding, GraphTexture,
+    ImportedTexture, InitContext, LastExposure, LinearRgba, PipelineKey, PrepareContext,
+    RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, SCENE_COLOR_FORMAT, SceneBloom,
+    SceneColor, Slot, SurroundingLight, TextureDesc, ViewDesc, ViewExposure, ViewIndex,
 };
 
 const ROOT: &str = "pragma::develop";
@@ -146,8 +144,6 @@ struct Wanted {
     memory: Option<[ImportedTexture; 2]>,
     /// Whether the exposure of the frame before is one of this place.
     goes_on: bool,
-    /// Who wants to know that one: the two textures, and where to.
-    place: Option<([Texture; 2], (Buffer, u64))>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -258,9 +254,7 @@ impl Develop {
             memory.cuts = cuts;
             return Ok((memory.images, goes_on));
         }
-        let usage = TextureUsages::TEXTURE_BINDING
-            | TextureUsages::RENDER_ATTACHMENT
-            | TextureUsages::COPY_SRC;
+        let usage = TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
         let mut make = || -> Result<_, RenderError> {
             let texture = device.create_texture(&TextureDescriptor {
                 label: Some("exposure"),
@@ -579,25 +573,6 @@ impl RenderFeature for Develop {
             };
             let offset = self.bytes.len() as u64;
             self.write_params(&view, meter, delta);
-            let place = cx.table().get::<ExposurePlaces>();
-            let mut place = place.and_then(|places| places.of(view.index()));
-            if !auto && let Some((buffer, at)) = place.take() {
-                // What the shader of the exposure would give.
-                let [shadows, highlights] = if local {
-                    [self.local.shadows, self.local.highlights]
-                } else {
-                    [0.0; 2]
-                };
-                let mut bytes = [0; 16];
-                let factor = view.exposure() / view.pre_exposure();
-                ByteWriter::new(&mut bytes).f32s(&[factor, 0.0, shadows, highlights]);
-                cx.device().write_buffer(buffer, at, &bytes)?;
-                cx.capture(&bytes);
-            }
-            let textures = view.identity().and_then(|(camera, _)| {
-                let memory = self.memories.iter().find(|m| m.camera == camera)?;
-                Some(memory.textures)
-            });
             self.views.push(Wanted {
                 view: view.index(),
                 offset,
@@ -605,7 +580,6 @@ impl RenderFeature for Develop {
                 auto,
                 memory,
                 goes_on,
-                place: textures.zip(place),
             });
         }
         for memory in self.memories.extract_if(.., |m| m.unseen > FORGET) {
@@ -657,33 +631,6 @@ impl RenderFeature for Develop {
             // After a cut the light of another place says nothing about this one.
             if let Some(before) = before.filter(|_| wanted.goes_on) {
                 graph.set_slot::<LastExposure>(before);
-                if let Some((textures, (buffer, offset))) = wanted.place {
-                    let mut pass = graph.transfer_pass("exposure for the scene");
-                    pass.copy_from_texture(before);
-                    pass.side_effects();
-                    pass.record(move |cx, copies| {
-                        let view = cx.texture(before)?;
-                        let mut pair = memory.iter().zip(textures);
-                        if let Some((_, texture)) = pair.find(|(image, _)| image.view == view) {
-                            let layout = TexelCopyBufferLayout {
-                                offset,
-                                bytes_per_row: None,
-                                rows_per_image: None,
-                            };
-                            let one = Extent3d {
-                                width: 1,
-                                height: 1,
-                                depth_or_array_layers: 1,
-                            };
-                            copies.copy_texture_to_buffer(
-                                TexelCopyTextureInfo::new(texture),
-                                TexelCopyBufferInfo { buffer, layout },
-                                one,
-                            );
-                        }
-                        Ok(())
-                    });
-                }
             }
             graph.set_slot::<NextExposure>(to);
         }

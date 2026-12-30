@@ -48,9 +48,6 @@ pub struct LightSettings {
     /// The illuminance in lux at which a light ends, if its own range does not end it before. The
     /// light fades to nothing there. The smaller, the farther lights reach and the more they cost;
     /// with 0 only their ranges end them. 0.1 by default, a third of the full Moon.
-    ///
-    /// Unless it is 0, a pixel also leaves out the lamps whose light together would change what the display shows by
-    /// less than about one step of 255, by the exposure of the view, the material and all other light there.
     pub light_cutoff: f32,
     /// The most lights of one cluster, 1 to 255. A full cluster keeps those that light its middle
     /// the most and leaves the others out:
@@ -77,11 +74,6 @@ impl Default for LightSettings {
 impl LightSettings {
     pub(crate) fn of(settings: &RenderSettings) -> Self {
         settings.get::<Self>().copied().unwrap_or_default()
-    }
-
-    /// Whether a lamp may end where nobody sees it any more (DECISIONS.md #234). Not where only their ranges end them.
-    pub(crate) fn leaves_faint(&self) -> bool {
-        self.light_cutoff > 0.0 && !pragma_renderer_core::experiments::on("faint_off")
     }
 
     pub(crate) fn validate(&self) -> Result<(), RenderError> {

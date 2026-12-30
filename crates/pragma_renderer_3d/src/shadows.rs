@@ -103,7 +103,7 @@ pub struct ShadowSettings {
     /// The same towards the light.
     pub light_bias: f32,
     /// Whether the edges of the shadows of lamps are softened farther where a texel of their map is larger than a
-    /// pixel, so that its steps are not seen (DECISIONS.md #235). For four more reads at such an edge. Off by default,
+    /// pixel, so that its steps are not seen (DECISIONS.md #235, #238). For four more reads at such an edge. Off by default,
     /// and in the tier `Low`.
     pub wide_lamps: bool,
 }

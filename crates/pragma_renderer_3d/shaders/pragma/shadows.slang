@@ -70,29 +70,6 @@ float atlas_light(float2 low, float2 high, float2 uv, float depth, float texel)
 #endif
 }
 
-#if !TIER_LOW
-// The same for a lamp whose texels are larger than a pixel, where the steps of the map are seen (DECISIONS.md #235).
-// Four more reads farther out, and only where the first ones do not agree: at an edge. What they add goes to
-// nothing where all of those are lit or none is, so there is no line, and the middle of a thin shadow stays dark.
-float wide_light(float2 low, float2 high, float2 uv, float depth, float texel)
-{
-    float light = atlas_light(low, high, uv, depth, texel);
-    float edge = 4.0 * light * (1.0 - light);
-    if (edge > 0.0)
-    {
-        low += 0.5 * texel;
-        high -= 0.5 * texel;
-        float far = 1.75 * texel;
-        float sum = shadow_atlas.SampleCmpLevelZero(shadow_sampler, clamp(uv + float2(-far, 0.0), low, high), depth);
-        sum += shadow_atlas.SampleCmpLevelZero(shadow_sampler, clamp(uv + float2(far, 0.0), low, high), depth);
-        sum += shadow_atlas.SampleCmpLevelZero(shadow_sampler, clamp(uv + float2(0.0, -far), low, high), depth);
-        sum += shadow_atlas.SampleCmpLevelZero(shadow_sampler, clamp(uv + float2(0.0, far), low, high), depth);
-        light = lerp(light, sum * 0.25, 0.6 * edge);
-    }
-    return light;
-}
-#endif
-
 // How far a point is moved for each world unit of a texel: along the normal the more the flatter the light
 // comes in, and a little towards the light.
 float3 shadow_offset(float4 head, float3 normal, float3 to_light)
@@ -231,18 +208,29 @@ public float lamp_shadow(float4 head, uint number, float3 position, float3 norma
         high = rect.xy + rect.z;
         depth = rect.w / ahead;
     }
-    float light;
+    float light = atlas_light(low, high, uv, depth, head.y);
 #if !TIER_LOW
-    // A texel of the map against a pixel, both in metres.
-    float away = view.projection[3].w > 0.5 ? 1.0 : length(position);
-    if (head.x >= WIDE_LAMPS && across * view.projection[1].y * view.viewport.w * 0.5 > away)
+    // At an edge whose steps are seen, as a texel of the map is larger than a pixel, four more reads farther out. What
+    // they add goes to nothing where the first ones are all lit or none is, so there is no line, and the middle of a
+    // thin shadow stays dark (DECISIONS.md #235, #238). After those, not instead of them: a second copy of the reads
+    // made every view with shadows slower.
+    float edge = 4.0 * light * (1.0 - light);
+    if (edge > 0.0 && head.x >= WIDE_LAMPS)
     {
-        light = wide_light(low, high, uv, depth, head.y);
+        // Both in metres.
+        float away = view.projection[3].w > 0.5 ? 1.0 : length(position);
+        if (across * view.projection[1].y * view.viewport.w * 0.5 > away)
+        {
+            low += 1.5 * head.y;
+            high -= 1.5 * head.y;
+            float far = 1.75 * head.y;
+            float sum = shadow_atlas.SampleCmpLevelZero(shadow_sampler, clamp(uv + float2(-far, 0.0), low, high), depth);
+            sum += shadow_atlas.SampleCmpLevelZero(shadow_sampler, clamp(uv + float2(far, 0.0), low, high), depth);
+            sum += shadow_atlas.SampleCmpLevelZero(shadow_sampler, clamp(uv + float2(0.0, -far), low, high), depth);
+            sum += shadow_atlas.SampleCmpLevelZero(shadow_sampler, clamp(uv + float2(0.0, far), low, high), depth);
+            light = lerp(light, sum * 0.25, 0.6 * edge);
+        }
     }
-    else
 #endif
-    {
-        light = atlas_light(low, high, uv, depth, head.y);
-    }
     return lerp(1.0, light, abs(place.w));
 }
