@@ -105,6 +105,15 @@ impl RenderRecipe {
         })
     }
 
+    /// Compiles it on this thread.
+    pub(crate) fn make(
+        &self,
+        device: &mut Device,
+        module: ShaderModule,
+    ) -> Result<RenderPipeline, RenderError> {
+        self.describe(module, |desc| Ok(device.create_render_pipeline(desc)?))
+    }
+
     /// Calls `f` with the descriptor over `module`.
     fn describe<T>(
         &self,
@@ -193,9 +202,7 @@ impl Recipe {
 
     fn make(&self, device: &mut Device, module: ShaderModule) -> Result<Made, RenderError> {
         Ok(match &self.stages {
-            Stages::Render(recipe) => Made::Render(
-                recipe.describe(module, |desc| Ok(device.create_render_pipeline(desc)?))?,
-            ),
+            Stages::Render(recipe) => Made::Render(recipe.make(device, module)?),
             Stages::Compute { layout, entry } => {
                 let desc = self.compute(*layout, entry.as_deref(), module);
                 Made::Compute(device.create_compute_pipeline(&desc)?)
@@ -271,40 +278,46 @@ impl Entry {
         self.active.is_none() && self.pending.is_none() && !self.retired
     }
 
-    /// Goes on with what compiles, and has the result once: `None` while there is none and `wait` does not say to
-    /// block for it.
+    /// Goes on with what compiles, and has the result once: `None` while there is none. With `now` there is one if
+    /// anything was pending: what the executor does not have ready is made on this thread, and its job is dropped.
+    /// The executor's threads belong to the program and may be at work on something else without end
+    /// (DECISIONS.md #247).
     fn arrive(
         &mut self,
         device: &mut Device,
         modules: &mut ShaderModules,
         lib: &ShaderLibrary,
-        wait: bool,
+        now: bool,
     ) -> Option<Result<Made, RenderError>> {
-        if let Pending::Module(executor) = self.pending.as_ref()? {
-            let (root, defs) = (&self.recipe.root, &self.recipe.defs);
-            let started = modules
-                .get(device, lib, root, defs, wait)?
-                .and_then(|module| self.recipe.start(device, module, executor));
-            match started {
-                Ok(job) => self.pending = Some(job),
-                Err(error) => {
-                    self.pending = None;
-                    return Some(Err(error));
-                }
-            }
-        }
-        let result = if wait {
-            match self.pending.take()? {
-                Pending::Module(_) => return None,
-                Pending::Render(job) => device.wait_render_pipeline(*job).map(Made::Render),
-                Pending::Compute(job) => device.wait_compute_pipeline(*job).map(Made::Compute),
-            }
-        } else {
-            let result = self.pending.as_mut()?.poll(device)?;
+        let pending = self.pending.as_mut()?;
+        if let Some(result) = pending.poll(device) {
             self.pending = None;
-            result
+            return Some(result.map_err(RenderError::from));
+        }
+        let executor = match pending {
+            Pending::Module(executor) => Some(executor),
+            _ if now => None,
+            _ => return None,
         };
-        Some(result.map_err(RenderError::from))
+        let (root, defs) = (&self.recipe.root, &self.recipe.defs);
+        let module = modules.get(device, lib, root, defs, now)?;
+        let started = module.and_then(|module| match executor {
+            Some(executor) if !now => self.recipe.start(device, module, executor).map(Err),
+            _ => self.recipe.make(device, module).map(Ok),
+        });
+        self.pending = None;
+        match started {
+            Ok(Ok(made)) => Some(Ok(made)),
+            Ok(Err(mut job)) => {
+                // The device may have it already.
+                let there = job.poll(device);
+                if there.is_none() {
+                    self.pending = Some(job);
+                }
+                there.map(|result| result.map_err(RenderError::from))
+            }
+            Err(error) => Some(Err(error)),
+        }
     }
 }
 
@@ -506,8 +519,8 @@ impl PipelineCache {
         self.entries.get(key.0)?.active?.compute()
     }
 
-    /// Compiles the cold ones of `keys` on this thread and waits for those that a prewarm is at work on.
-    /// A frame that waits in a recording waits in its replay as well, so there is no event for it.
+    /// Compiles those of `keys` on this thread that are not there, also when a prewarm has begun them.
+    /// A frame that compiles in a recording does so in its replay as well, so there is no event for it.
     pub(crate) fn require_compute<const N: usize>(
         &mut self,
         device: &mut Device,
@@ -542,7 +555,7 @@ impl PipelineCache {
         })
     }
 
-    /// Compiles the cold ones of `keys` on this thread and waits for those that are being compiled in the background.
+    /// Compiles those of `keys` on this thread that are not there, also when they are on their way in the background.
     pub(crate) fn finish_now<const N: usize>(
         &mut self,
         device: &mut Device,
@@ -919,13 +932,13 @@ impl PipelineCache {
         let mut recording = recording;
         for (index, e) in self.entries.iter_mut().enumerate() {
             let key = index as u32;
-            // A replay waits for what came in the recorded frame, and for nothing else.
-            let wait = replay.is_some();
+            // A replay has what came in the recorded frame, and nothing else.
+            let now = replay.is_some();
             if replay.is_some_and(|r| !r.events.contains(&crate::ReplayEvent::Pipeline(key))) {
                 continue;
             }
             let shaders = self.candidate.as_ref().unwrap_or(lib);
-            let Some(result) = e.arrive(device, &mut self.modules, shaders, wait) else {
+            let Some(result) = e.arrive(device, &mut self.modules, shaders, now) else {
                 continue;
             };
             arrived = true;

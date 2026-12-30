@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use pragma_rhi::pragma_core::tasks::Executor;
 use pragma_rhi::{
-    Device, PendingRenderPipeline, RenderPipeline, RenderPipelineDescriptor, RhiError,
+    Device, PendingRenderPipeline, RenderPipeline, RenderPipelineDescriptor, RhiError, ShaderModule,
 };
 
 use crate::modules::State as Module;
 use crate::pipeline::RenderRecipe;
-use crate::shader::{Compiled, SPIRV_MAGIC, begin_module};
+use crate::shader::{Compiled, SPIRV_MAGIC, begin_module, create_module};
 use crate::{FrameReport, RenderError, ReplayEvent, ShaderError};
 #[cfg(feature = "hot-reload")]
 use {
@@ -136,14 +136,14 @@ enum State {
 }
 
 impl State {
-    fn compiled(result: Result<RenderPipeline, RhiError>, report: &mut FrameReport) -> Self {
+    fn compiled(result: Result<RenderPipeline, RenderError>, report: &mut FrameReport) -> Self {
         match result {
             Ok(pipeline) => {
                 let done = &mut report.counters.pipeline_compiles;
                 *done = done.saturating_add(1);
                 Self::Ready(pipeline)
             }
-            Err(error) => Self::Failed(error.into()),
+            Err(error) => Self::Failed(error),
         }
     }
 }
@@ -231,6 +231,24 @@ fn check<'a>(
     };
     let module = modules.get_mut(place).map(|(_, module)| module);
     module.ok_or(RenderError::invalid("shader module", "missing"))
+}
+
+/// The module of `code`, checked on this thread if it is not there.
+fn module_now(
+    modules: &mut Vec<(ShaderCode, Module)>,
+    device: &mut Device,
+    code: &ShaderCode,
+) -> Result<ShaderModule, RenderError> {
+    if let Some((_, module)) = modules.iter_mut().find(|(other, _)| other.same(code)) {
+        let module = module.arrive(device, &code.name, Some(&code.words));
+        return module.unwrap_or(Err(RenderError::invalid("shader module", "no result")));
+    }
+    modules
+        .try_reserve(1)
+        .map_err(|_| RenderError::out_of_memory(1))?;
+    let module = create_module(device, &code.name, &code.words)?;
+    modules.push((code.clone(), Module::Ready(module)));
+    Ok(module)
 }
 
 impl RuntimePipelines {
@@ -394,7 +412,7 @@ impl RuntimePipelines {
                 return true;
             };
             lost |= matches!(result, Err(RhiError::DeviceLost));
-            entry.state = State::compiled(result, report);
+            entry.state = State::compiled(result.map_err(RenderError::from), report);
             if let Some(record) = recording.as_deref_mut() {
                 record.events.push(ReplayEvent::RuntimePipeline(id.index));
             }
@@ -407,7 +425,8 @@ impl RuntimePipelines {
         Ok(())
     }
 
-    /// Waits for the pipeline in a slot, whatever is still to do for it.
+    /// Has the pipeline in a slot now, whatever is still to do for it: on this thread, where the executor does not
+    /// have it ready.
     fn finish(
         &mut self,
         device: &mut Device,
@@ -420,28 +439,20 @@ impl RuntimePipelines {
         let Some(entry) = slot.and_then(|slot| slot.entry.as_mut()) else {
             return Ok(());
         };
-        let gone = State::Failed(RenderError::invalid("pipeline", "missing job"));
-        let job = match std::mem::replace(&mut entry.state, gone) {
-            State::Compiling(job) => Ok(*job),
-            State::Queued(executor) => check(&mut self.modules, device, &entry.code, &executor)
-                .and_then(|module| {
-                    let module = module.arrive(device, &entry.code.name, true);
-                    module.unwrap_or(Err(RenderError::invalid("shader module", "missing job")))
-                })
-                .and_then(|module| entry.recipe.start(device, module, &executor)),
-            there => {
-                entry.state = there;
-                return Ok(());
-            }
+        let ready = match &mut entry.state {
+            State::Compiling(job) => device.poll_render_pipeline(job),
+            State::Queued(_) => None,
+            _ => return Ok(()),
         };
-        entry.state = match job {
-            Ok(job) => match device.wait_render_pipeline(job) {
-                Err(RhiError::DeviceLost) => return Err(RhiError::DeviceLost.into()),
-                result => State::compiled(result, report),
-            },
-            Err(error) if error.is_device_lost() => return Err(error),
-            Err(error) => State::Failed(error),
+        let made = match ready {
+            Some(result) => result.map_err(RenderError::from),
+            None => module_now(&mut self.modules, device, &entry.code)
+                .and_then(|module| entry.recipe.make(device, module)),
         };
+        if made.as_ref().is_err_and(RenderError::is_device_lost) {
+            return made.map(drop);
+        }
+        entry.state = State::compiled(made, report);
         Ok(())
     }
 
@@ -469,7 +480,7 @@ impl RuntimePipelines {
             }
             let full = starts >= STARTS_PER_FRAME || self.compiling.len() >= MAX_COMPILING;
             let module = check(&mut self.modules, device, &entry.code, executor)?;
-            let started = match module.arrive(device, &entry.code.name, false) {
+            let started = match module.arrive(device, &entry.code.name, None) {
                 None => None,
                 Some(Ok(_)) if full => None,
                 Some(module) => {

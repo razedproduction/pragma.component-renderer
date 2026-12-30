@@ -9,7 +9,7 @@ use std::sync::Arc;
 use pragma_rhi::pragma_core::tasks::Executor;
 use pragma_rhi::{Device, PendingShaderModule, ShaderModule};
 
-use crate::shader::{Compiled, Defs, begin_module, refused};
+use crate::shader::{Compiled, Defs, begin_module, create_module, refused};
 use crate::{RenderError, ShaderLibrary};
 
 /// Who uses a module: a feature by name, or the renderer itself.
@@ -53,27 +53,24 @@ impl Shared {
 }
 
 impl State {
-    /// The module `root`, or `None` while it is checked and `wait` does not say to block for it.
+    /// The module `root`, or `None` while it is checked. With `now`, its words, there is always an answer: what is
+    /// not there yet is checked on this thread, and the job is dropped. Nobody waits for the other thread, which
+    /// may be at work on something else for as long as it likes (DECISIONS.md #247).
     pub(crate) fn arrive(
         &mut self,
         device: &mut Device,
         root: &str,
-        wait: bool,
+        now: Option<&[u32]>,
     ) -> Option<Result<ShaderModule, RenderError>> {
         if let Self::Checking(job) = self {
-            let result = if wait {
-                let gone = Self::Failed(RenderError::invalid("shader module", "missing job"));
-                match std::mem::replace(self, gone) {
-                    Self::Checking(job) => device.wait_shader_module(job),
-                    // It was that one just now.
-                    _ => return None,
-                }
-            } else {
-                device.poll_shader_module(job)?
+            let result = match (device.poll_shader_module(job), now) {
+                (Some(result), _) => result.map_err(|error| refused(root, error)),
+                (None, Some(words)) => create_module(device, root, words),
+                (None, None) => return None,
             };
             *self = match result {
                 Ok(module) => Self::Ready(module),
-                Err(error) => Self::Failed(refused(root, error)),
+                Err(error) => Self::Failed(error),
             };
         }
         match self {
@@ -85,8 +82,8 @@ impl State {
 }
 
 impl ShaderModules {
-    /// The module of a variant as `library` has it now, created by its first user. It waits for one that another
-    /// thread checks.
+    /// The module of a variant as `library` has it now, created by its first user or by the first one that cannot
+    /// wait for the thread that checks it.
     pub(crate) fn acquire(
         &mut self,
         device: &mut Device,
@@ -100,7 +97,7 @@ impl ShaderModules {
             if matches!(shared.state, State::Failed(_)) {
                 shared.state = State::Ready(variant.create(device)?);
             }
-            let module = shared.state.arrive(device, root, true);
+            let module = shared.state.arrive(device, root, Some(&variant.spirv));
             let module =
                 module.unwrap_or(Err(RenderError::invalid("shader module", "no result")))?;
             shared.add(user)?;
@@ -155,22 +152,24 @@ impl ShaderModules {
         });
     }
 
-    /// The module of a variant that someone uses: `None` while it is checked and `wait` does not say to block for
-    /// it.
+    /// The module of a variant that someone uses: `None` while it is checked and `now` does not say to do that here.
     pub(crate) fn get(
         &mut self,
         device: &mut Device,
         library: &ShaderLibrary,
         root: &str,
         defs: &[(String, crate::ShaderDef)],
-        wait: bool,
+        now: bool,
     ) -> Option<Result<ShaderModule, RenderError>> {
         let variant = match library.variant(root, defs) {
             Ok(variant) => variant,
             Err(error) => return Some(Err(error)),
         };
         match self.0.iter_mut().find(|s| s.is(variant)) {
-            Some(shared) => shared.state.arrive(device, root, wait),
+            Some(shared) => {
+                let words = now.then_some(&*variant.spirv);
+                shared.state.arrive(device, root, words)
+            }
             None => Some(Err(RenderError::invalid("shader module", "nobody uses it"))),
         }
     }

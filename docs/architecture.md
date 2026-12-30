@@ -993,13 +993,15 @@ it, or a *degradation* recorded in the `FrameReport`. The policy, from the frame
 | `RhiError::DeviceLost` | `Renderer::recover(&adapter)`, or `recover_with_device` when others share it: a new device, `init` of every feature again, assets re-uploaded by their retention policy, the graph recompiled; every renderer id stays valid. Testable with `simulate_device_loss` on the null backend |
 | shader or pipeline compilation fails | the previous variant stays, or the material's fallback; a warning |
 | asset decoding or upload fails | the asset is *Failed*, fallbacks render; a warning |
-| an optional feature fails (error, panic in a pass caught by `pragma_core`, `RhiError::InvalidCommand` naming its pass) | the frame is skipped, the feature is **quarantined**: its slots fall back, the graph is rebuilt without it, the report says why. `Renderer::retry_feature` re-enables it |
+| an optional feature fails (error, panic in a pass caught by `pragma_core`, `RhiError::InvalidCommand` naming its pass) | the frame is skipped, the feature is **quarantined**: its slots fall back, the graph is rebuilt without it, the report says why. It still takes its commands (DECISIONS #245), so the program can remove what was too much. `Renderer::retry_feature` re-enables it |
 | the device has too little memory | the first time after other settings or another size the renderer gives back what it can make again, waits for the GPU and tries once more (DECISIONS #213). What is refused then is left out and reported, or fails the frame: `is_out_of_memory`. A lower `QualityLevel` is the answer; it comes at once and has all the room there is |
 | an essential feature fails | the frame's `RenderError`, naming the feature and the pass |
 | out of memory | transient pool trimmed and the allocation retried once; otherwise the typed error, the renderer stays usable |
 
-No call blocks indefinitely: the waits that exist (`begin_frame`'s frame pacing, `prewarm`,
-`wait_idle` at shutdown) are those of `pragma_rhi`, bounded by frames in flight. Diagnostics
+No call waits for a thread of the program: what a frame needs at once and the executor does not have ready is
+compiled on the frame's own thread (DECISIONS #247). The waits that exist (`begin_frame`'s frame pacing, `wait_idle`
+at shutdown and to make room) are those of `pragma_rhi`, for the GPU: a GPU that hangs and is not reset by its driver
+holds them, as the RHI has no limit of time for them yet. Diagnostics
 are counters and a bounded ring of warnings in the report, not log spam; per-stage and per-pass
 scopes go to an optional profile sink (§12a), read by the profiler plugin.
 
