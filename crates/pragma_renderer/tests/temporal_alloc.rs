@@ -8,7 +8,8 @@ use pragma_renderer::core::{
     RenderSettings, RenderTarget, Renderer, RendererDescriptor, SurfaceDesc,
 };
 use pragma_renderer::d3::{
-    Camera, DepthPrepass, MeshInstance, QualityStates, Scene3d, Scene3dCommands,
+    Camera, DepthPrepass, DirectionalLight, Light, MeshInstance, QualityStates, Scene3d,
+    Scene3dCommands, ShadowSettings,
 };
 use pragma_renderer::post::{Smooth, Upscale};
 use pragma_renderer::pragma_math::DVec3;
@@ -20,7 +21,13 @@ use pragma_renderer::pragma_rhi::{Instance, InstanceDescriptor};
 static ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::INSTRUMENTED_SYSTEM;
 
 /// The passes of a frame, and the allocations in 32 frames of `render` with so many objects that all move.
-fn frames(mode: AntiAliasing, half: bool, objects: u32, workers: usize) -> (usize, usize) {
+fn frames(
+    mode: AntiAliasing,
+    half: bool,
+    objects: u32,
+    workers: usize,
+    soft_sun: Option<bool>,
+) -> (usize, usize) {
     let background = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
     let executor = Executor::new(&background, AsyncConfig::default()).unwrap();
     let adapter = Instance::new(&InstanceDescriptor::null())
@@ -42,6 +49,10 @@ fn frames(mode: AntiAliasing, half: bool, objects: u32, workers: usize) -> (usiz
     if half {
         settings.set(RenderResolution::Scale(0.5));
     }
+    settings.set(ShadowSettings {
+        soft_sun: soft_sun == Some(true),
+        ..ShadowSettings::default()
+    });
     renderer.apply_settings(settings).unwrap();
     let surface = renderer
         .add_offscreen_surface(&SurfaceDesc {
@@ -64,6 +75,12 @@ fn frames(mode: AntiAliasing, half: bool, objects: u32, workers: usize) -> (usiz
             commands.spawn_mesh(instance)
         })
         .collect();
+    if soft_sun.is_some() {
+        let _ = commands.spawn_light(Light::Directional(DirectionalLight {
+            shadows: true,
+            ..DirectionalLight::default()
+        }));
+    }
     let camera = commands.spawn_camera(Camera::new(RenderTarget::Surface(surface)));
     renderer.apply(commands).unwrap();
     let pool = ThreadPool::new(
@@ -107,11 +124,11 @@ fn frames(mode: AntiAliasing, half: bool, objects: u32, workers: usize) -> (usiz
 fn a_frame_over_time_allocates_what_its_passes_do() {
     for workers in [1, 4] {
         for half in [false, true] {
-            let off = frames(AntiAliasing::Off, half, 60, workers);
+            let off = frames(AntiAliasing::Off, half, 60, workers, None);
             {
                 let mode = AntiAliasing::Temporal;
-                let few = frames(mode, half, 60, workers);
-                let many = frames(mode, half, 500, workers);
+                let few = frames(mode, half, 60, workers, None);
+                let many = frames(mode, half, 500, workers, None);
                 println!(
                     "{workers} workers, half {half}, {mode:?}: {off:?} without, {few:?}, {many:?}"
                 );
@@ -130,5 +147,18 @@ fn a_frame_over_time_allocates_what_its_passes_do() {
                 assert!(own <= off.1 as f64 / 32.0 / off.0 as f64 + 10.0, "{own}");
             }
         }
+        // And with soft shadows of the sun: they have a pass and a table of their own.
+        let mode = AntiAliasing::Temporal;
+        let usual = frames(mode, false, 60, workers, Some(false));
+        let few = frames(mode, false, 60, workers, Some(true));
+        let many = frames(mode, false, 500, workers, Some(true));
+        println!("{workers} workers: {usual:?} with a sun, {few:?} and {many:?} with a soft one");
+        assert_eq!((few.0, many.0), (usual.0 + 1, usual.0 + 1));
+        assert!(many.1 <= few.1 + 32, "{few:?} {many:?}");
+        let (own, others) = (few.1.saturating_sub(usual.1) / 32, usual.1 / 32 / usual.0);
+        assert!(
+            own <= others + 10,
+            "{own} for the pass, {others} for others"
+        );
     }
 }

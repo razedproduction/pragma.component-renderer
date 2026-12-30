@@ -28,6 +28,7 @@ cargo run --release
 | `V` | a picture of the window, as `window-1.bmp` and so on; also in the run without a hand with `--pictures` |
 | `S` | scale: 1, 0.75, 0.5, dynamic |
 | `H` | shadows of every light in the 3D scenes: none, on |
+| `O` | shadows of the sun, with `H`: as usual, or softer the farther away what casts them is (`ShadowSettings::soft_sun`). For edges that are smoothed over time (`M`), not in the quality low; `5` shows them by day |
 | `E` | what surfaces mirror in the 3D scenes: nothing, the sky, an image, the sky of an atmosphere with a day of a minute, 15 seconds of it night, and a night of a minute with stars, a Milky Way and a full moon; all but the first with ambient occlusion |
 | `B` | the eye: an exposure that follows the light, dark places nearer to bright ones, and bloom |
 | `Space` | the camera stops or moves |

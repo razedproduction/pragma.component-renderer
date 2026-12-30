@@ -736,7 +736,8 @@ impl<G: SceneGeometry> RenderFeature for GeometryFeature<G> {
                     let buffer = scene.slot.of_view(offset);
                     let receivers = scene.receivers.filter(|_| G::SHADOWS);
                     if let Some(surroundings) = scene.surroundings {
-                        let bound = surroundings.bind(&mut pass, buffer, inputs.as_ref(), atlas);
+                        let bound =
+                            surroundings.bind(&mut pass, buffer, inputs.as_ref(), atlas, None);
                         surrounded = Some(bound);
                     } else if let (Some(atlas), Some(receivers)) = (atlas, receivers) {
                         let bound = receivers.bind(&mut pass, buffer, inputs.as_ref(), atlas);

@@ -84,6 +84,7 @@ Q       quality: low, medium, high, ultra; sets edges and scale too
 M       edges: as they are, 4 samples, smoothed over time
 S       scale: 1, 0.75, 0.5, dynamic
 H       shadows: none, of every light in 3D
+O       shadows of the sun: as usual, softer with the distance (smoothed over time, not in low)
 E       what surfaces mirror in 3D: nothing, the sky, an image, the sky of air with a day of a minute,
         and a night of a minute with stars and the Moon
 B       the eye: exposure that follows the light, local exposure, bloom
@@ -213,6 +214,7 @@ impl App {
             samples: AntiAliasing::Off,
             resolution: RenderResolution::Native,
             shadows: false,
+            soft_sun: false,
             around: Around::Nothing,
             eye: false,
             finer: Finer::Nothing,
@@ -367,6 +369,7 @@ impl App {
                 }
             }
             KeyCode::KeyH => look.shadows = !look.shadows,
+            KeyCode::KeyO => look.soft_sun = !look.soft_sun,
             KeyCode::KeyE => look.around = look.around.next(),
             KeyCode::KeyB => look.eye = !look.eye,
             KeyCode::Space => view.moving = !view.moving,
@@ -442,7 +445,11 @@ fn title(view: &View, rate: f64, cpu: Duration) -> String {
         look.brighter,
         look.quality.name(),
         if view.settled() { "" } else { " (on its way)" },
-        if look.shadows { ", shadows" } else { "" },
+        match (look.shadows, look.soft_sun) {
+            (true, true) => ", shadows, soft sun",
+            (true, false) => ", shadows",
+            _ => "",
+        },
         if look.kind == Kind::Rooms {
             look.finer.name()
         } else if look.kind.is_many() {

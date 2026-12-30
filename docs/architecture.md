@@ -443,6 +443,7 @@ them, one in a frame, and until then the object is drawn as in `Medium`.
 - **What it costs without shadows:** nothing. Lights ask for them (`shadows`, off by default). A view with shadows is drawn with variants of the shaders of their own
   (`SHADOWS`), only for objects that receive them.
 - `wide_lamps` reads four texels more at the edges of a shadow close to its lamp, after the usual four (#235, #238).
+- `soft_sun`, off, makes the shadows of the sun softer with the distance of their casters, for views with `Temporal` above the tier `Low`. A pass `3d soft sun` over depth and normals draws them before the opaque pass, which reads them as the lighting input for the sun and gets a table without cascades (#240).
 
 #### Budget and caches (DECISIONS #21, #47, #171)
 

@@ -15,7 +15,7 @@ use pragma_renderer::d2::{PixelFit, Scene2d};
 use pragma_renderer::d3::{
     AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Atmosphere, Camera,
     CameraId, DirectionalLight, Environment, Exposure, Heavens, MilkyWay, NightSky, PbrSettings,
-    PbrTier, ProbeRefresh, QualityMode, QualityStates, Scene3d, Scene3dCommands, SkyPlace, SkyTime,
+    PbrTier, ProbeRefresh, QualityMode, QualityStates, Scene3d, Scene3dCommands, ShadowSettings, SkyPlace, SkyTime,
     StarCatalogue, Surroundings, SurroundingsImage, generated_milky_way,
 };
 use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale};
@@ -113,6 +113,8 @@ pub struct Look {
     pub resolution: RenderResolution,
     /// Whether the lights of a 3D scene have shadows.
     pub shadows: bool,
+    /// Whether those of the sun get softer with the distance of what casts them.
+    pub soft_sun: bool,
     /// What its surfaces mirror.
     pub around: Around,
     /// Whether the exposure follows the light, dark places are brought nearer to bright ones, and there is bloom.
@@ -667,6 +669,7 @@ impl View {
         settings.set(look.resolution);
         settings.change::<BloomSettings>(|bloom| bloom.enabled = look.eye);
         settings.change::<LocalExposureSettings>(|local| local.enabled = look.eye);
+        settings.change::<ShadowSettings>(|shadows| shadows.soft_sun = look.soft_sun);
         if look.around == Around::Nothing {
             settings.change::<AmbientOcclusionSettings>(|occlusion| {
                 occlusion.quality = AmbientOcclusionQuality::Off;
@@ -683,7 +686,7 @@ impl View {
             (
                 (look.eye, look.quality, look.tier()),
                 (look.samples, look.resolution),
-                look.around != Around::Nothing,
+                (look.around != Around::Nothing, look.soft_sun),
             )
         };
         self.set.is_some_and(|set| of(set) == of(self.look))

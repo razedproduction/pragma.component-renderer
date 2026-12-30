@@ -202,7 +202,7 @@
     {
       "name": "pragma::shadows",
       "path": "pragma/shadows.slang",
-      "sha256": "83e715375e716f9ab659812dcdf350dbc9e1a298954b62f9f4d5e2b5ee73474a"
+      "sha256": "5f936a1e3e28ac1f77f20998fd86ad5029c2871e62b4104fcb82c1a35f780ef2"
     },
     {
       "name": "pragma::sky",
@@ -228,6 +228,11 @@
       "name": "pragma::sky_tables",
       "path": "pragma/sky_tables.slang",
       "sha256": "411b3b8434c7533c1d86a2422db67943d06ca93f9ec78e2f881675eee5b14587"
+    },
+    {
+      "name": "pragma::soft_sun",
+      "path": "pragma/soft_sun.slang",
+      "sha256": "21da9897bcac1f0a7c665f47d9a5d433d2981ac2da2dff79f815970662e6f2ab"
     },
     {
       "name": "pragma::stars",
@@ -709,6 +714,27 @@
       ],
       "file": "compiled/pragma.sky_tables.spv",
       "sha256": "e985db8f81a60c4b85cf9f57d697e0c19b5659424961de839d4b3e014eb6bbfe"
+    },
+    {
+      "root": "pragma::soft_sun",
+      "defs": {},
+      "modules": [
+        "pragma::draw3d",
+        "pragma::fullscreen",
+        "pragma::normals",
+        "pragma::numbers",
+        "pragma::scene3d",
+        "pragma::screen",
+        "pragma::shadows",
+        "pragma::soft_sun",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/pragma.soft_sun.spv",
+      "sha256": "5a742b63f233ad6031e034552c6b01e4f036cc87a8921c5ed225d9af072ffc30"
     },
     {
       "root": "pragma::stars",

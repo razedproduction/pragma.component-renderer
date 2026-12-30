@@ -162,6 +162,38 @@ impl ViewInputs {
         let found = LightingInput::ALL.map(|input| input.get(graph));
         found.iter().any(Option::is_some).then_some(Self(found))
     }
+
+    /// In the places where `pragma::soft_sun` reads them: what a view shows, and what is set for the sun.
+    pub(crate) const fn of_surface(
+        depth: GraphTexture,
+        normals: GraphTexture,
+        sun: Option<GraphTexture>,
+    ) -> Self {
+        Self([Some(depth), Some(normals), None, sun])
+    }
+}
+
+/// The shadow of the sun as `pragma::soft_sun` drew it, and where the view's table without cascades is.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SoftShadow {
+    pub light: GraphTexture,
+    pub table: u64,
+}
+
+impl SoftShadow {
+    /// What surfaces that shadows fall on get: this in place of the cascades. Without one, `scene` and `inputs`.
+    pub(crate) fn receive(
+        soft: Option<Self>,
+        scene: ViewBuffer,
+        inputs: Option<&ViewInputs>,
+    ) -> (ViewBuffer, Option<ViewInputs>) {
+        let Some(Self { light, table }) = soft else {
+            return (scene, inputs.copied());
+        };
+        let [indirect, reflections, occlusion, _] = inputs.map_or([None; COUNT], |inputs| inputs.0);
+        let inputs = ViewInputs([indirect, reflections, occlusion, Some(light)]);
+        (ViewBuffer { table, ..scene }, Some(inputs))
+    }
 }
 
 /// What group 1 has with inputs, besides them.
@@ -369,18 +401,19 @@ impl SurroundingsBindings {
         scene: ViewBuffer,
         inputs: Option<&ViewInputs>,
         atlas: Option<GraphTexture>,
+        soft: Option<SoftShadow>,
     ) -> [GraphBindGroup; 2] {
         let texture = self.atlas(atlas);
-        let mut group = |flags| {
-            let entries = self.entries(scene, inputs, texture, flags);
+        let mut group = |flags, (scene, inputs): (ViewBuffer, Option<ViewInputs>)| {
+            let entries = self.entries(scene, inputs.as_ref(), texture, flags);
             pass.bind_group(self.shadows.inputs.layout, &entries)
         };
-        let taking = group(0);
+        let taking = group(0, SoftShadow::receive(soft, scene, inputs));
         // Without shadows there is nothing to leave out.
         [
             taking,
             if atlas.is_some() {
-                group(NO_SHADOWS)
+                group(NO_SHADOWS, (scene, inputs.copied()))
             } else {
                 taking
             },
@@ -460,7 +493,7 @@ impl RichBindings {
         pass: &mut RasterPass<'_>,
         (scene, offset): (ViewBuffer, u32),
         inputs: Option<&ViewInputs>,
-        atlas: Option<GraphTexture>,
+        (atlas, soft): (Option<GraphTexture>, Option<SoftShadow>),
         shows: bool,
     ) -> ([GraphBindGroup; 2], Option<[GraphBindGroup; 2]>) {
         let texture = self.surroundings.atlas(atlas);
@@ -482,7 +515,10 @@ impl RichBindings {
         let mut group = |flags, probes: Option<(BindGroupLayout, TextureView, Buffer)>| {
             const ROOM: usize = COUNT + 14;
             let mut entries = [(0u32, texture); ROOM];
-            let first = self.surroundings.entries(scene, inputs, texture, flags);
+            let (scene, inputs) = SoftShadow::receive(soft.filter(|_| flags == 0), scene, inputs);
+            let first = self
+                .surroundings
+                .entries(scene, inputs.as_ref(), texture, flags);
             let probes = probes.map(|(layout, maps, buffer)| {
                 let light = BufferBinding {
                     buffer,

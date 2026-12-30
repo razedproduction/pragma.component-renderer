@@ -156,7 +156,7 @@ GPU ms on the GTX 650 against 49.14, 43.87 and 18.81 of `e36a0f9`.
 | `contact` | +3.93 | +3.47 | +2.03 | dropped: over its budget, and a false wedge at thin things |
 | `mirror_fine`, `yard` | | | | +0.06 for four times the memory: dropped |
 
-Tighter clusters take 0 lamps of `relief` and 0.1 of `court` from a pixel: dropped by that count. *Softer shadows of the sun, the wider the farther the caster,* are [below](#softer-shadows-of-the-sun-for-the-owner-to-choose).
+Tighter clusters take 0 lamps of `relief` and 0.1 of `court` from a pixel: dropped by that count. Softer shadows of the sun are [below](#softer-shadows-of-the-sun-a-setting).
 
 ### What was built, measured and built again
 
@@ -176,17 +176,20 @@ Tighter clusters take 0 lamps of `relief` and 0.1 of `court` from a pixel: dropp
 
 1/256 against 1/1024 in 18 pictures of a moving run on lavapipe, 1920 by 1080: `court` and `relief` differ by a step of 255, 14 bytes of 298 million by 2. In `lamps` 293 pixels differ by more than 2 and up to 74, of which 284 touch a bulb that is thousands of times brighter than white and smoothed over time, as with 1/512; the other nine differ by 3 to 8.
 
-### Softer shadows of the sun, for the owner to choose
+### Softer shadows of the sun, a setting
 
-`sun_soft`, off: the farther the caster, the softer, on `pragma_rhi` `e7c6ad5` (#237). The goal is 1.5 ms on the GTX 650 at 1920 by 1080 in `High`; not measured.
+`ShadowSettings::soft_sun`, off in every level (#240): the farther the caster, the softer. The owner keeps it as it is, over the goal of 1.5 ms.
 
-- Four depths, one in the middle and three around, say whether something is before the surface and how far. All free is light, all taken and close is shadow: four reads, as many as now. At edges eight comparisons more, as wide as the shadow is soft there.
-- `sunyard`: the shadows of posts 7 m high get soft at their ends; those of sticks and stones on the ground stay sharp and dark. 14 % of the bytes differ, by up to 51.
-- `court` has the Moon for a sun, 0.3 lux: 1.2 % differ, by up to 3. Nothing to choose by there.
-- To know: it is noise that `Temporal` takes away, so not for `Low` or four samples. Where a near and a far caster overlap, a thin faint line may stay at the near one. It is 2.5 times as soft as the real sun.
+| GPU ms on top of #238, GTX 650, 1920 by 1080, `High` | `sunyard` | `court` | `relief` |
+|---|---|---|---|
+| in the lit shader, as the experiment `sun_soft` | +2.4 | +3.2 | +5.3 |
+| in a pass of its own, as built | not measured | not measured | not measured |
+
+- `sunyard`: 14 % of the bytes differ, by up to 51. `court`, with the Moon for a sun: 1.2 %, by up to 3. `relief`: 0.5 %, by up to 2. The pass against the experiment: at most 1, 1 and 2.
+- Where a near and a far caster overlap, a thin faint line may stay at the near one.
 
 ```powershell
-python tools/try.py --scenes sunyard,relief,court --times 3 --adapter any sun_soft
+foreach ($scene in "sunyard", "court", "relief") { foreach ($soft in @(), @("--soft-sun"), @()) { target\release\examples\frame_budget.exe --adapter any --scene $scene --size 1920x1080 --quality high --shadows all --around sky --develop exposure,bloom,local --passes @soft } }
 ```
 
 ## Findings

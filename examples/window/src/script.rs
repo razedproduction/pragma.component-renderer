@@ -70,12 +70,14 @@ impl Script {
             samples: AntiAliasing::Off,
             resolution: RenderResolution::Native,
             shadows: false,
+            soft_sun: false,
             around: Around::Nothing,
             eye: false,
             finer: Finer::Nothing,
         };
         let shaded = Look {
             shadows: true,
+            soft_sun: true,
             ..plain
         };
         let low = Look {

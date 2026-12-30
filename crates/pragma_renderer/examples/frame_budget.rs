@@ -89,6 +89,8 @@
 //!
 //! `--shadows none|all|still` gives shadows to no light (as without it), to the sun and all lamps, or to all of
 //! them where what does not move says so (`MeshInstance::is_static`).
+//! `--soft-sun` makes the shadows of the sun softer with the distance of what casts them (`ShadowSettings::soft_sun`),
+//! where the edges are smoothed over time; `sunyard` shows it best.
 //! `--around none|sky|image` is what surfaces mirror and get their ambient light from; at night `image` is as `sky`.
 //! `--occlusion off|low|medium|high` takes ambient light from where things are near each other.
 //! `--air none|still|moving` puts the sky of an atmosphere over the scenes by day, with its haze and the color of
@@ -185,7 +187,8 @@ use pragma_renderer::core::{
 use pragma_renderer::d3::{
     AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Atmosphere, Camera,
     DirectionalLight, Environment, Exposure, Fog, Light, MeshInstance, MeshInstanceId, PbrSettings,
-    PbrTier, QualityMode, Scene3d, Scene3dCommands, Surroundings, SurroundingsImage,
+    PbrTier, QualityMode, Scene3d, Scene3dCommands, ShadowSettings, Surroundings,
+    SurroundingsImage,
 };
 use pragma_renderer::post::{
     BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale, UpscaleSettings,
@@ -213,6 +216,7 @@ struct Setup {
     lights: bool,
     /// Whether the lights have shadows, and whether things say that they stand still.
     shadows: (bool, bool),
+    soft_sun: bool,
     /// What is around, and the texture of it, if it is an image.
     around: Around,
     occlusion: AmbientOcclusionQuality,
@@ -320,6 +324,9 @@ impl Setup {
             });
             settings.set(self.samples);
             settings.set(self.resolution);
+        }
+        if self.soft_sun {
+            settings.change::<ShadowSettings>(|shadows| shadows.soft_sun = true);
         }
         if self.occlusion != AmbientOcclusionQuality::Off {
             features.insert(1, Box::new(AmbientOcclusion::new()));
@@ -758,6 +765,7 @@ fn run() -> Res<()> {
     let (mut workers, mut objects, mut out) = (4, None, None);
     let (mut size, mut lights) = ((1280, 720), true);
     let mut shadows = (false, false);
+    let mut soft_sun = false;
     let (mut around, mut occlusion) = (Around::Nothing, AmbientOcclusionQuality::Off);
     let (mut air, mut develop) = ((false, false), Developed::default());
     let mut passes = false;
@@ -787,6 +795,7 @@ fn run() -> Res<()> {
                     _ => return Err("--shadows needs none, all or still".into()),
                 }
             }
+            "--soft-sun" => soft_sun = true,
             "--around" => {
                 around = match args.next().as_deref() {
                     Some("none") => Around::Nothing,
@@ -938,6 +947,7 @@ fn run() -> Res<()> {
         out,
         lights,
         shadows,
+        soft_sun,
         around,
         occlusion,
         air,

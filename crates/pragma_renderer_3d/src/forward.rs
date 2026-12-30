@@ -35,8 +35,8 @@ use crate::geometry::{GeometryPassKind, Meshes, PassShape, draw_geometry};
 use crate::groups::{GroupCommand, Groups, InstanceGroupId, Lost, Parts};
 use crate::impostors::{ImpostorSettings, Impostors};
 use crate::inputs::{
-    InputBindings, Rich, RichBindings, ShadowAtlas, ShadowBindings, SurroundingsBindings,
-    ViewInputs,
+    InputBindings, LightingInput, Rich, RichBindings, ShadowAtlas, ShadowBindings, SoftShadow,
+    SurroundingsBindings, ViewInputs,
 };
 use crate::lights::{Clusters, LightSettings, Lights};
 use crate::lod::LodSettings;
@@ -63,6 +63,7 @@ use crate::scene::{
 };
 use crate::shadows::{ShadowSettings, ShadowWork, Shadows, Views};
 use crate::sky_tables::{AirParams, SkyTable, SkyTables};
+use crate::soft_sun::SoftSun;
 use crate::stars::StarCatalogue;
 use crate::surroundings::{SurroundingsMaps, SurroundingsSettings, ground_of};
 use crate::visibility::{CullSettings, Item, Owner, Query, Shared, VisibleObjects};
@@ -193,6 +194,9 @@ pub struct Scene3d {
     /// This frame's shadow passes, and what the views read them with.
     shadow_work: ShadowWork,
     receivers: Option<ShadowBindings>,
+    soft_sun: SoftSun,
+    /// The bytes of a table without cascades.
+    soft_table: Vec<u8>,
     /// Somebody asked for normals in the last frame that was built, and there are pipelines for them now.
     asked_normals: AtomicBool,
     has_normals: bool,
@@ -344,6 +348,9 @@ struct ViewEntry {
     lights: u32,
     /// The bytes of its table of shadows in `Scene3d::shadow_tables`, if it has one.
     shadows: Option<(usize, usize)>,
+    /// Whether the shadows of the sun get softer with the distance, and where its table without cascades is then.
+    softens: bool,
+    soft: Option<u64>,
     /// Where its table has the cells of its list.
     first_row: u32,
     /// How it gets its motion, in views that want it.
@@ -1123,7 +1130,14 @@ impl Scene3d {
         draws: &mut [ViewDraws],
     ) -> Result<SceneSlot, RenderError> {
         let slot = cx.frame().slot;
-        let slot = self.scene_slot(cx.device(), slot, self.views.len(), layout)?;
+        // The tables without cascades are after the others.
+        let count = self.views.len();
+        let tables = if self.views.iter().any(|view| view.softens) {
+            count.saturating_mul(2)
+        } else {
+            count
+        };
+        let slot = self.scene_slot(cx.device(), slot, tables, layout)?;
         let (sun, suns) = self.sun();
         let environment = *self.environment();
         if suns > 1 {
@@ -1188,7 +1202,9 @@ impl Scene3d {
         shown.finish();
         cx.table().put(shown);
         self.scene_bytes = bytes;
-        for (view, draws) in self.views.iter().zip(draws.iter()) {
+        let mut softened = std::mem::take(&mut self.soft_table);
+        for (view, draws) in self.views.iter_mut().zip(draws.iter()) {
+            view.soft = None;
             let table = view
                 .shadows
                 .and_then(|(from, to)| self.shadow_tables.get(from..to));
@@ -1198,8 +1214,21 @@ impl Scene3d {
                 let counters = cx.counters();
                 counters.upload_bytes = counters.upload_bytes.saturating_add(table.len() as u64);
                 cx.capture(table);
+                if view.softens {
+                    without_cascades(table, &mut softened);
+                    let after = (count as u32).saturating_mul(SCENE_STRIDE as u32);
+                    let place = slot.of_view(draws.scene_offset.saturating_add(after));
+                    cx.device()
+                        .write_buffer(place.buffer, place.table, &softened)?;
+                    let counters = cx.counters();
+                    counters.upload_bytes =
+                        counters.upload_bytes.saturating_add(softened.len() as u64);
+                    cx.capture(&softened);
+                    view.soft = Some(place.table);
+                }
             }
         }
+        self.soft_table = softened;
         Ok(slot)
     }
 
@@ -1282,6 +1311,7 @@ impl Scene3d {
     fn wants_normals(&mut self, cx: &PrepareContext<'_>) -> bool {
         std::mem::take(self.asked_normals.get_mut())
             || AmbientOcclusionSettings::of(cx.settings()).is_on()
+            || ShadowSettings::of(cx.settings()).softens()
     }
 
     /// The light of the surroundings of this frame, and the image behind the views that show it.
@@ -1690,6 +1720,8 @@ impl Scene3d {
             high: false,
             lights: u32::MAX,
             shadows: None,
+            softens: false,
+            soft: None,
             first_row: 0,
             motion: None,
             stars: 0,
@@ -1810,7 +1842,7 @@ impl Scene3d {
                     };
                     self.extras.need((0, look.1), of, When::Now)?;
                 }
-                let later_normals = ahead.is_some_and(|ahead| ahead.occlusion);
+                let later_normals = ahead.is_some_and(|ahead| ahead.occlusion || ahead.soft_sun);
                 if (normals || later_normals) && !matches!(draw.cut(), Cut::Blend { .. }) {
                     let cut = match draw.cut() {
                         Cut::Mask => NormalsCut::Mask,
@@ -2168,6 +2200,8 @@ impl Scene3d {
                     high: tier == PbrTier::High && camera.debug_view == DebugView::None,
                     lights: if low { quality.low_lights } else { u32::MAX },
                     shadows: None,
+                    softens: false,
+                    soft: None,
                     first_row: 0,
                     motion: None,
                     stars: 0,
@@ -2297,6 +2331,22 @@ impl Scene3d {
                 let table = &mut self.shadow_tables;
                 let has = self.shadows.write_table(table, view.camera, origin, step);
                 view.shadows = has.then_some((from, self.shadow_tables.len()));
+            }
+            let softens = ShadowSettings::of(cx.settings()).softens() && self.sun().0.is_some();
+            let coming = ahead.as_ref().is_some_and(|ahead| ahead.soft_sun);
+            self.soft_sun.prepare(cx, softens, coming)?;
+            for view in &mut self.views {
+                // Its noise is for views that are smoothed over time.
+                let of = cx.views().get(view.index.0 as usize);
+                view.softens = softens
+                    && self.soft_sun.is_ready()
+                    && view.shadows.is_some()
+                    && !view.drawn.is_low()
+                    && of.is_some_and(ViewDesc::is_temporal);
+                if view.softens {
+                    cx.ask::<SceneDepth>(view.index);
+                    cx.ask::<SceneNormals>(view.index);
+                }
             }
             self.shadow_work = ShadowWork::of(&frame.shadows);
             self.receivers = self.shadows.receivers();
@@ -2601,6 +2651,21 @@ fn need_look(
     Ok(())
 }
 
+/// The table of shadows `table` for surfaces that get the shadow of the sun in another way: the number of cascades is in
+/// its first number, below that of `WIDE_LAMPS` in `shadows.slang`.
+fn without_cascades(table: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    out.extend_from_slice(table);
+    if let Some(first) = out.first_chunk_mut::<4>() {
+        let wide = if f32::from_le_bytes(*first) >= 8.0 {
+            8.0f32
+        } else {
+            0.0
+        };
+        *first = wide.to_le_bytes();
+    }
+}
+
 /// What settings that wait for their pipelines make of the scene (DECISIONS.md #207).
 struct Ahead {
     quality: Quality,
@@ -2615,13 +2680,20 @@ struct Ahead {
     rich: bool,
     /// They turn ambient occlusion on.
     occlusion: bool,
+    /// The shadows of the sun get softer with the distance.
+    soft_sun: bool,
     impostors: bool,
 }
 
 impl Ahead {
     /// Whether nothing in it takes a shader that a scene without all of this does not have.
     const fn is_plain(&self) -> bool {
-        !(self.shadows || self.surrounded || self.patterns || self.probes || self.occlusion)
+        !(self.shadows
+            || self.surrounded
+            || self.patterns
+            || self.probes
+            || self.occlusion
+            || self.soft_sun)
     }
 
     fn of(scene: &Scene3d, cx: &mut PrepareContext<'_>) -> Result<Option<Self>, RenderError> {
@@ -2646,6 +2718,7 @@ impl Ahead {
             probes,
             rich,
             occlusion: AmbientOcclusionSettings::of(new).is_on(),
+            soft_sun: ShadowSettings::of(new).softens(),
             impostors: ImpostorSettings::of(new).enabled && !ImpostorSettings::of(now).enabled,
             quality: Quality::of(cx, true, scene.types.executor())?,
         };
@@ -2902,6 +2975,7 @@ impl RenderFeature for Scene3d {
         self.rich.init(cx, &pipelines.scene)?;
         self.enriching = None;
         self.receivers = None;
+        self.soft_sun.init(cx, &pipelines.scene)?;
         self.shadow_work = ShadowWork::default();
         self.motion.reset();
         self.morphs.init(cx)?;
@@ -3334,12 +3408,19 @@ impl Scene3d {
         // They come when their pipelines are there.
         let inputs = inputs.filter(|_| self.modes.has_inputs(entry.drawn));
         let atlas = graph.written_slot::<ShadowAtlas>();
+        let soft = self.soften_sun(graph, entry, view, atlas);
         let mut pass = graph.raster_pass("opaque");
         let enriching = self.enriching.filter(|_| entry.rich).zip(self.scene);
         let rich = enriching.map(|(bindings, scene)| {
             let atlas = atlas.filter(|_| entry.shadows.is_some());
             let scene = (scene.of_view(entry.offset), entry.offset);
-            bindings.bind(&mut pass, scene, all_inputs.as_ref(), atlas, entry.probes)
+            bindings.bind(
+                &mut pass,
+                scene,
+                all_inputs.as_ref(),
+                (atlas, soft),
+                entry.probes,
+            )
         });
         let surroundings = surrounding.map(|(bindings, scene)| {
             let atlas = atlas.filter(|_| entry.shadows.is_some());
@@ -3348,9 +3429,10 @@ impl Scene3d {
                 scene.of_view(entry.offset),
                 all_inputs.as_ref(),
                 atlas,
+                soft,
             )
         });
-        let shadows = self.bind_shadows(&mut pass, entry, inputs.as_ref(), atlas);
+        let shadows = self.bind_shadows(&mut pass, entry, inputs.as_ref(), (atlas, soft));
         let inputs = match (inputs, self.inputs, self.scene) {
             (Some(inputs), Some(bindings), Some(scene)) => {
                 Some(bindings.bind(&mut pass, scene.buffer, &inputs))
@@ -3436,11 +3518,30 @@ impl Scene3d {
         pass: &mut RasterPass<'_>,
         entry: &ViewEntry,
         inputs: Option<&ViewInputs>,
-        atlas: Option<GraphTexture>,
+        (atlas, soft): (Option<GraphTexture>, Option<SoftShadow>),
     ) -> Option<GraphBindGroup> {
         let atlas = atlas.filter(|_| entry.shadows.is_some())?;
         let (receivers, scene) = (self.receivers?, self.scene?);
-        Some(receivers.bind(pass, scene.of_view(entry.offset), inputs, atlas))
+        let (scene, inputs) = SoftShadow::receive(soft, scene.of_view(entry.offset), inputs);
+        Some(receivers.bind(pass, scene, inputs.as_ref(), atlas))
+    }
+
+    /// The pass for `ShadowSettings::soft_sun`, where the view has it.
+    fn soften_sun(
+        &self,
+        graph: &mut RenderGraphBuilder,
+        entry: &ViewEntry,
+        view: &ViewDesc,
+        atlas: Option<GraphTexture>,
+    ) -> Option<SoftShadow> {
+        let (table, atlas) = (entry.soft?, atlas?);
+        let (receivers, scene) = (self.receivers?, self.scene?);
+        let scene = (scene.of_view(entry.offset), entry.offset);
+        let before = LightingInput::SunShadow.get(graph);
+        let light = self
+            .soft_sun
+            .build(graph, view, &receivers, scene, atlas, before)?;
+        Some(SoftShadow { light, table })
     }
 
     /// Draws the meshes again with the shadows that fall on them.
@@ -3454,7 +3555,7 @@ impl Scene3d {
         let depth = graph.slot::<SceneDepth>()?;
         let atlas = graph.written_slot::<ShadowAtlas>();
         let mut pass = graph.raster_pass("shadow view");
-        let Some(shadows) = self.bind_shadows(&mut pass, entry, None, atlas) else {
+        let Some(shadows) = self.bind_shadows(&mut pass, entry, None, (atlas, None)) else {
             return Ok(());
         };
         let color = pass.write_color(color, ColorLoad::Clear(LinearRgba::TRANSPARENT));
@@ -3578,16 +3679,16 @@ impl Scene3d {
         let color = graph.slot::<SceneColor>()?;
         let atlas = graph.written_slot::<ShadowAtlas>();
         let mut pass = graph.raster_pass("transparent");
-        let shadows = self.bind_shadows(&mut pass, entry, None, atlas);
+        let shadows = self.bind_shadows(&mut pass, entry, None, (atlas, None));
         let surroundings = self.surrounding.zip(self.scene).map(|(bindings, scene)| {
             let atlas = atlas.filter(|_| entry.shadows.is_some());
-            bindings.bind(&mut pass, scene.of_view(entry.offset), None, atlas)
+            bindings.bind(&mut pass, scene.of_view(entry.offset), None, atlas, None)
         });
         let enriching = self.enriching.filter(|_| entry.rich).zip(self.scene);
         let rich = enriching.map(|(bindings, scene)| {
             let atlas = atlas.filter(|_| entry.shadows.is_some());
             let scene = (scene.of_view(entry.offset), entry.offset);
-            bindings.bind(&mut pass, scene, None, atlas, entry.probes)
+            bindings.bind(&mut pass, scene, None, (atlas, None), entry.probes)
         });
         let color = pass.write_color(color, ColorLoad::Load);
         pass.read_depth(depth);
@@ -3881,6 +3982,8 @@ fn shader_structs_match_the_uploads() {
         high: false,
         lights: u32::MAX,
         shadows: Some((0, 28)),
+        softens: false,
+        soft: None,
         first_row: 0,
         motion: None,
         late_ids: false,

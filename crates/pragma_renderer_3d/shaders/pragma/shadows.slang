@@ -70,6 +70,76 @@ float atlas_light(float2 low, float2 high, float2 uv, float depth, float texel)
 #endif
 }
 
+// How far a shadow gets softer on each metre from what casts it, and how far away that is looked for.
+static const float SOFTNESS = 0.012;
+static const float SEARCH = 0.1;
+// By the golden angle to the next place.
+static const float2 GOLDEN = float2(-0.7373689, 0.6754903);
+
+float2 on(float2 way)
+{
+    return float2(way.x * GOLDEN.x - way.y * GOLDEN.y, way.x * GOLDEN.y + way.y * GOLDEN.x);
+}
+
+// Four depths say whether something is before the surface and how far: where all are free or all are taken that is the
+// answer. Between, eight comparisons as wide as the shadow is soft there. `slope` is how the depth of the surface changes
+// from texel to texel, so that it does not shadow itself.
+float soft_light(float4 rect, float2 at, float depth, float texel, float deep, float2 slope, float2 first)
+{
+    if (rect.z <= 0.0)
+    {
+        return 1.0;
+    }
+    float2 low = rect.xy + float2(texel);
+    float2 high = rect.xy + rect.z - float2(texel);
+    float2 uv = rect.xy + at * rect.z;
+    float search = clamp(SEARCH / rect.w, 1.5, 12.0);
+    float2 whole = uv / texel;
+    float2 from = low / texel;
+    float2 to = high / texel;
+    float4 there;
+    float4 plane;
+    // One in the middle, so that the shadow of a thin thing is found.
+    there.x = shadow_atlas.Load(int3(to_whole(floor(clamp(whole, from, to))), 0));
+    plane.x = 0.0;
+    float2 way = first;
+    float2 by = way * (search * 0.5);
+    there.y = shadow_atlas.Load(int3(to_whole(floor(clamp(whole + by, from, to))), 0));
+    plane.y = dot(slope, by);
+    way = on(way);
+    by = way * (search * 0.764);
+    there.z = shadow_atlas.Load(int3(to_whole(floor(clamp(whole + by, from, to))), 0));
+    plane.z = dot(slope, by);
+    way = on(way);
+    by = way * (search * 0.957);
+    there.w = shadow_atlas.Load(int3(to_whole(floor(clamp(whole + by, from, to))), 0));
+    plane.w = dot(slope, by);
+    float4 above = there - depth - plane;
+    float4 taken = step(1e-7, above);
+    float found = dot(taken, float4(1.0));
+    if (found == 0.0)
+    {
+        return 1.0;
+    }
+    float radius = dot(above, taken) / (found * deep) * SOFTNESS / rect.w;
+    if (found == 4.0 && radius < search * 0.5)
+    {
+        // Those around are out of the soft part.
+        return 0.0;
+    }
+    radius = clamp(radius, 1.0, search);
+    float light = 0.0;
+    [ForceUnroll]
+    for (uint i = 0u; i < 8u; ++i)
+    {
+        by = way * (radius * sqrt((float(i) + 0.5) / 8.0));
+        light += shadow_atlas.SampleCmpLevelZero(shadow_sampler, clamp(uv + by * texel, low, high),
+            depth + dot(slope, by));
+        way = on(way);
+    }
+    return light * 0.125;
+}
+
 // How far a point is moved for each world unit of a texel: along the normal the more the flatter the light
 // comes in, and a little towards the light.
 float3 shadow_offset(float4 head, float3 normal, float3 to_light)
@@ -105,6 +175,53 @@ public float sun_shadow_at(float3 position, float3 normal, float3 to_sun, out ui
         {
             cascade = min(cascade, c);
             float part = tile_light(rect, float2(at.x, -at.y) * 0.5 + 0.5, depth, head.y);
+            // How far it is to the end, as a part of half the width of the cascade.
+            float rest = min(1.0 - edge, depth * sqrt(dot(x.xyz, x.xyz) / dot(z.xyz, z.xyz)));
+            // The next cascade takes over in the last tenth, and nothing after the last one.
+            float share = left * saturate(rest * 10.0);
+            light += part * share;
+            left -= share;
+            if (left <= 0.001)
+            {
+                break;
+            }
+        }
+    }
+    return light + left;
+}
+
+/// The same, softer the farther away what casts it is, with noise that smoothing over time takes away
+/// (DECISIONS.md #240).
+public float sun_shadow_soft(float3 position, float3 normal, float3 to_sun, float2 pixel)
+{
+    float4 head = shadow_table.rows[0];
+    uint count = uint(to_whole(head.x)) & 7u;
+    float3 offset = shadow_offset(head, normal, to_sun);
+    // Another turn in each frame.
+    float turn = 6.2831853 * frac(52.9829189 * frac(dot(floor(pixel) + 5.588238 * float(view.frame & 63u),
+        float2(0.06711056, 0.00583715))));
+    float2 first = float2(cos(turn), sin(turn));
+    float light = 0.0;
+    float left = 1.0;
+    for (uint c = 0u; c < count; ++c)
+    {
+        uint row = 1u + 4u * c;
+        float4 rect = shadow_table.rows[row + 3u];
+        float4 p = float4(position + offset * rect.w, 1.0);
+        float4 x = shadow_table.rows[row];
+        float4 y = shadow_table.rows[row + 1u];
+        float2 at = float2(dot(x, p), dot(y, p));
+        float edge = max(abs(at.x), abs(at.y));
+        float4 z = shadow_table.rows[row + 2u];
+        float depth = dot(z, p);
+        // What is behind the volume of the cascade is not in it, however near to its middle.
+        if (edge < 1.0 && depth > 0.0)
+        {
+            float deep = length(z.xyz);
+            float3 n = float3(dot(normal, x.xyz) * rsqrt(dot(x.xyz, x.xyz)),
+                dot(normal, y.xyz) * rsqrt(dot(y.xyz, y.xyz)), dot(normal, z.xyz) / deep);
+            float2 slope = clamp(float2(-n.x, n.y) / max(n.z, 0.05), -4.0, 4.0) * (rect.w * deep);
+            float part = soft_light(rect, float2(at.x, -at.y) * 0.5 + 0.5, depth, head.y, deep, slope, first);
             // How far it is to the end, as a part of half the width of the cascade.
             float rest = min(1.0 - edge, depth * sqrt(dot(x.xyz, x.xyz) / dot(z.xyz, z.xyz)));
             // The next cascade takes over in the last tenth, and nothing after the last one.

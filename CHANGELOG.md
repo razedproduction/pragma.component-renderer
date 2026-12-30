@@ -138,6 +138,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   - The first 256 lights of a view are in its uniform block. `SCENE_DATA_VERSION` is 6: build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are.
   - `Renderer::fitting_quality` and the cache of shadows leave memory to other programs (decision #236): `spare_memory`. A card of 1 GB gets `High`, not `Ultra`, in a window of 1920 by 1080.
   - `ShadowSettings::wide_lamps`, on in `High` and `Ultra`: softer edges close to a lamp (decisions #235, #238).
+  - `ShadowSettings::soft_sun`, off in every level: shadows of the sun that get softer with the distance of what casts them, for views with `AntiAliasing::Temporal` above the tier `Low` (decision #240). `O` in the window, `frame_budget --soft-sun`.
   - `DeviceRequirements::minimum` asks for uniform buffers of 16 KiB, which every Vulkan device has.
   - In shaders `view.size`, and `to_whole` and `pixel_at` of `pragma.numbers`: whole numbers without the cost of a conversion (decision #220).
   - In shaders `local_lights(surface, pixel, before)`, for those that know the other light of the surface: shadows of lamps that nobody can see next to it are not looked up.

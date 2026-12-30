@@ -105,6 +105,7 @@ mod scene;
 mod shadow_fit;
 mod shadows;
 mod sky_tables;
+mod soft_sun;
 #[cfg(test)]
 #[path = "../../pragma_renderer_core/tests/support/spirv.rs"]
 #[allow(clippy::arithmetic_side_effects)]

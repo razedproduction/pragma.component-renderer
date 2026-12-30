@@ -38,13 +38,13 @@ use pragma_renderer::core::{
 };
 use pragma_renderer::d2::{Scene2d, Shadow2dSettings};
 use pragma_renderer::d3::{
-    AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Camera, Environment,
-    Exposure, MeshInstance, NightSky, PatternSettings, PbrSettings, PbrTier, ProbeRefresh,
-    ProbeSettings, Projection, Scene3d, Scene3dCommands, ShadowSettings, Surroundings,
-    SurroundingsSettings,
+    AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Camera, DirectionalLight,
+    Environment, Exposure, Light, MeshInstance, NightSky, PatternSettings, PbrSettings, PbrTier,
+    ProbeRefresh, ProbeSettings, Projection, Scene3d, Scene3dCommands, ShadowSettings,
+    Surroundings, SurroundingsSettings,
 };
 use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale};
-use pragma_renderer::pragma_math::{DVec3, Vec3};
+use pragma_renderer::pragma_math::{DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
 use pragma_renderer::pragma_rhi::{self as rhi, Adapter, Backend, Instance, InstanceDescriptor};
@@ -557,6 +557,138 @@ fn no_picture_breaks_when_the_maps_grow() {
     }
 }
 
+/// A post and a ball in low sun, so that the end of their shadows is far from what casts it.
+fn low_sun(c: &mut SceneCommands, target: RenderTarget) -> Res<()> {
+    let gray = c.add_material(MaterialDesc::default());
+    let ground = c.add_mesh(MeshData::cuboid(Vec3::new(40.0, 0.2, 40.0))?);
+    let post = c.add_mesh(MeshData::cuboid(Vec3::new(0.3, 5.0, 0.3))?);
+    let ball = c.add_mesh(MeshData::sphere(0.6, 32, 16)?);
+    for (mesh, at) in [
+        (ground, [0.0, -0.1, 0.0]),
+        (post, [-2.5, 2.5, -1.0]),
+        (ball, [1.0, 1.6, 0.0]),
+    ] {
+        let at = LargeTransform::from_translation(DVec3::from_array(at));
+        let _ = c.spawn_mesh(MeshInstance::new(mesh, gray, at));
+    }
+    let _ = c.spawn_light(Light::Directional(DirectionalLight {
+        direction: Vec3::new(0.8, -0.6, 0.1),
+        shadows: true,
+        ..DirectionalLight::default()
+    }));
+    let _ = c.spawn_camera(Camera {
+        position: DVec3::new(0.5, 4.0, 7.0),
+        rotation: Quat::from_rotation_x(-0.5),
+        exposure: Exposure::Ev100(14.0),
+        ..Camera::new(target)
+    });
+    Ok(())
+}
+
+/// Shadows of the sun that get softer with the distance (DECISIONS.md #240) come and go without a pause, and leave
+/// nothing behind, also after a lost device. The tier `Low` and views that are not smoothed over time do not have them.
+#[test]
+fn the_sun_gets_soft_and_sharp() {
+    // At the same place of the noise and of the jitter.
+    let settle = |stage: &mut Stage| {
+        stage.rest();
+        for _ in 0..64 {
+            stage.frame();
+        }
+        while !stage.input.frame().is_multiple_of(64) {
+            stage.frame();
+        }
+        stage.picture()
+    };
+    let largest = |a: &[u8], b: &[u8]| {
+        assert_eq!(a.len(), b.len());
+        a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+    };
+    let of = |renderer: &Renderer, level, soft| {
+        let mut settings = renderer.quality_settings(level);
+        settings.change::<ShadowSettings>(|shadows| {
+            assert!(!shadows.soft_sun, "it is in no level");
+            shadows.soft_sun = soft;
+        });
+        // The jitter then repeats with the noise.
+        settings.set(RenderResolution::Native);
+        settings
+    };
+    for adapter in adapters() {
+        let draws = draws(&adapter);
+        for workers in [1, 4] {
+            let start = || {
+                Stage::sized(
+                    &adapter,
+                    workers,
+                    RenderSettings::default(),
+                    (160, 120),
+                    low_sun,
+                )
+            };
+            let mut stage = start();
+            stage.rest();
+            let modes = [
+                (QualityLevel::Low, AntiAliasing::Temporal),
+                (QualityLevel::Medium, AntiAliasing::Temporal),
+                (QualityLevel::High, AntiAliasing::Off),
+                (QualityLevel::High, AntiAliasing::Msaa4),
+                (QualityLevel::High, AntiAliasing::Temporal),
+            ];
+            for (level, samples) in modes.into_iter().filter(|_| workers == 1) {
+                let mut pictures = Vec::new();
+                for soft in [false, true, false] {
+                    let mut settings = of(&stage.renderer, level, soft);
+                    settings.set(samples);
+                    let name = format!("{} {samples:?} {soft}", level.name());
+                    stage.change(&name, settings, false);
+                    pictures.push(settle(&mut stage));
+                }
+                if !draws {
+                    continue;
+                }
+                let name = format!("{} {samples:?}", level.name());
+                let (changed, back) = (
+                    largest(&pictures[0], &pictures[1]),
+                    largest(&pictures[0], &pictures[2]),
+                );
+                println!("{name}: {changed} with it, {back} without it again");
+                let near = u8::from(samples == AntiAliasing::Temporal) * 2;
+                if level != QualityLevel::Low && samples == AntiAliasing::Temporal {
+                    assert!(changed > 20, "{name} does not have it: {changed}");
+                } else {
+                    assert!(changed <= near, "{name} has it: {changed}");
+                }
+                assert!(back <= near, "{name} keeps something of it: {back}");
+            }
+            // As a program that begins with it, also on a new device.
+            let end = |renderer: &Renderer| {
+                let mut settings = of(renderer, QualityLevel::High, true);
+                settings.set(AntiAliasing::Temporal);
+                settings
+            };
+            let settings = end(&stage.renderer);
+            stage.change("at last", settings, false);
+            let last = settle(&mut stage);
+            let mut fresh = start();
+            let settings = end(&fresh.renderer);
+            fresh.renderer.apply_settings(settings).unwrap();
+            let wanted = settle(&mut fresh);
+            stage.renderer.simulate_device_loss();
+            stage.input = stage.input.next(1.0 / 60.0);
+            let lost = stage.renderer.render(&stage.pool, &stage.input);
+            assert!(lost.unwrap_err().is_device_lost());
+            stage.renderer.recover(&adapter).unwrap();
+            let again = settle(&mut stage);
+            if draws {
+                let (fresh, lost) = (largest(&last, &wanted), largest(&last, &again));
+                assert!(fresh <= 2, "another picture than of a new program: {fresh}");
+                assert!(lost <= 2, "another picture after a lost device: {lost}");
+            }
+        }
+    }
+}
+
 /// What stands in the light: things that change their shapes, or groups of things, far ones as pictures.
 enum Things {
     Faces(faces::Faces),
@@ -603,8 +735,9 @@ fn many_changes_leave_nothing_behind() {
     // Enough for `Ultra`, and too little for its shadow maps beside those of another level.
     const MEMORY: u64 = 600 << 20;
     let changes = std::env::var("PRAGMA_CHANGES").map_or(8, |n| n.parse().unwrap());
-    let settings = |renderer: &Renderer, level: QualityLevel, eye: bool| {
+    let settings = |renderer: &Renderer, level: QualityLevel, eye: bool, soft: bool| {
         let mut settings = renderer.quality_settings(level);
+        settings.change::<ShadowSettings>(|shadows| shadows.soft_sun = soft);
         settings.change::<BloomSettings>(|bloom| bloom.enabled = eye);
         settings.change::<LocalExposureSettings>(|local| local.enabled = eye);
         settings
@@ -680,11 +813,12 @@ fn many_changes_leave_nothing_behind() {
             let level = LEVELS[(at + at / 4 * (at / 16 % 3)) % 4];
             let size = SIZES[at / 2 % 3];
             let (eye, scene) = (at / 3 % 2 == 0, (at + 2) / 5 % 3);
+            let soft = (at + at / 7) % 3 != 1;
             stage
                 .renderer
                 .resize_surface(stage.surface, size.0, size.1)
                 .unwrap();
-            let new = settings(&stage.renderer, level, eye);
+            let new = settings(&stage.renderer, level, eye, soft);
             stage.renderer.apply_settings(new).unwrap();
             if at % 5 == 3 {
                 let mut commands = stage.renderer.commands();
@@ -713,7 +847,7 @@ fn many_changes_leave_nothing_behind() {
             }
             let picture = rest(&mut stage, camera, look(target, eye, time));
             let (mut fresh, (mut others, viewer)) = begin(&adapter, size, scene, eye, time);
-            let new = settings(&fresh.renderer, level, eye);
+            let new = settings(&fresh.renderer, level, eye, soft);
             fresh.renderer.apply_settings(new).unwrap();
             let mut commands = fresh.renderer.commands();
             others.pose(&mut commands, time as f32 / 60.0);
@@ -726,7 +860,7 @@ fn many_changes_leave_nothing_behind() {
                 let largest = away.clone().max().unwrap();
                 let mean = away.map(f64::from).sum::<f64>() / picture.len() as f64;
                 println!(
-                    "{at} changes, {}: {mean:.4}, at most {largest}",
+                    "{at} changes, {}, soft {soft}: {mean:.4}, at most {largest}",
                     level.name()
                 );
                 assert!(
