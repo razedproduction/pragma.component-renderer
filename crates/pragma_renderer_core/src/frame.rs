@@ -297,6 +297,13 @@ pub enum RenderWarning {
         /// What is missing.
         needs: SettingNeeds,
     },
+    /// Pipelines that were begun do not get on: none of them came in the last ten seconds and 300 frames, by the time of
+    /// [`FrameInput`]. The threads of the executor are at work on something else, or one hangs. The frames go on
+    /// without them, and settings that wait for them keep waiting. Said once, and again after something came.
+    PipelinesStalled {
+        /// All of them, as [`Renderer::pending_pipelines`](crate::Renderer::pending_pipelines) has them.
+        waiting: Vec<crate::PendingPipeline>,
+    },
     /// A feature's own degradation.
     Feature {
         /// The feature.

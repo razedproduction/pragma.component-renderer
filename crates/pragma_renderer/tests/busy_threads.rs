@@ -15,9 +15,9 @@ use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 
 use pragma_renderer::core::{
-    FrameInput, FrameReport, LargeTransform, MaterialDesc, MeshData, QualityLevel, RenderFeature,
-    RenderSettings, RenderTarget, Renderer, RendererDescriptor, SceneCommands, SettingsState,
-    SurfaceDesc,
+    AntiAliasing, FrameInput, FrameReport, LargeTransform, MaterialDesc, MeshData, PendingPipeline,
+    PipelineStage, QualityLevel, RenderFeature, RenderResolution, RenderSettings, RenderTarget,
+    RenderWarning, Renderer, RendererDescriptor, SceneCommands, SettingsState, SurfaceDesc,
 };
 use pragma_renderer::d3::{
     Atmosphere, Camera, Environment, MeshInstance, PbrSettings, Scene3d, Scene3dCommands,
@@ -261,4 +261,88 @@ fn a_change_keeps_the_rest() {
     assert!(*stage.renderer.settings() == wanted);
     wanted.remove::<ShadowSettings>();
     assert!(wanted.get::<ShadowSettings>().is_none() && wanted != best);
+}
+
+/// The queue of the executor has room for four: all is made a little later, and nothing is given up.
+#[test]
+fn a_full_queue_only_takes_longer() {
+    let mut stage = Stage::new();
+    let config = AsyncConfig::default()
+        .with_blocking_threads(1)
+        .with_blocking_capacity(4);
+    let executor = Executor::new(&stage.pool, config).unwrap();
+    let keys: Vec<_> = stage.renderer.pipeline_keys().collect();
+    assert!(keys.len() > 100);
+    stage.renderer.prewarm(&keys, &executor).unwrap();
+    // These need pipelines of the renderer's own as well.
+    stage.renderer.set_executor(Some(executor));
+    stage.frame();
+    let smooth = |settings: &mut RenderSettings| {
+        settings.set(AntiAliasing::Msaa4);
+        settings.set(RenderResolution::Scale(0.5));
+    };
+    stage.renderer.change_settings(smooth).unwrap();
+    let mut changed = false;
+    for _ in 0..20_000 {
+        let report = stage.frame();
+        assert_eq!(report.warnings, []);
+        changed |= report.settings == SettingsState::Changed;
+        let progress = stage.renderer.prewarm_progress(&keys);
+        assert_eq!(progress.failed, 0);
+        if changed && progress.pending == 0 && stage.renderer.compiling_pipelines() == 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    panic!("{:?}", stage.renderer.prewarm_progress(&keys));
+}
+
+/// Nothing gets on: the report says so once, with what waits for what.
+#[test]
+fn pipelines_that_do_not_get_on_are_named() {
+    let mut stage = Stage::new();
+    let mut busy = Busy::new(&stage.pool, 1024);
+    let keys: Vec<_> = stage.renderer.pipeline_keys().collect();
+    let some = &keys[keys.len() - 5..];
+    stage.renderer.prewarm(some, &busy.executor).unwrap();
+    let stalled = |report: FrameReport| {
+        let of = |w| match w {
+            RenderWarning::PipelinesStalled { waiting } => Some(waiting),
+            _ => None,
+        };
+        report.warnings.into_iter().find_map(of)
+    };
+    let mut said = Vec::new();
+    for frame in 0..2000 {
+        said.extend(stalled(stage.frame()).map(|waiting| (frame, waiting)));
+    }
+    let [(frame, waiting)] = &said[..] else {
+        panic!("{said:?}")
+    };
+    assert!((590..=620).contains(frame), "ten seconds: {frame}");
+    let of: Vec<_> = waiting
+        .iter()
+        .map(|of| (of.key.unwrap(), of.stage))
+        .collect();
+    let wanted: Vec<_> = some
+        .iter()
+        .map(|key| (*key, PipelineStage::Module))
+        .collect();
+    assert_eq!(of, wanted);
+    let progress = stage.renderer.prewarm_progress(&keys);
+    assert_eq!(progress.pending, progress.cold + 5);
+    let cold = |of: &PendingPipeline| of.stage == PipelineStage::Cold;
+    assert_eq!(
+        stage.renderer.pending_pipelines().filter(cold).count(),
+        progress.cold
+    );
+    busy.free();
+    for _ in 0..3000 {
+        assert_eq!(stalled(stage.frame()), None);
+        if stage.renderer.prewarm_progress(some).pending == 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("they do not come");
 }

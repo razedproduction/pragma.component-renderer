@@ -714,6 +714,12 @@ impl Renderer {
         self.pipelines.progress(keys)
     }
 
+    /// The pipelines that are not there, and what each of them waits for: for a loading screen that does not end.
+    /// Also those that nobody has begun, which are [`Cold`](crate::PipelineStage::Cold).
+    pub fn pending_pipelines(&self) -> impl Iterator<Item = crate::PendingPipeline> {
+        self.pipelines.pending()
+    }
+
     /// How many pipelines are being compiled in the background: 0 when the next frames get no other ones than this
     /// one had, for as long as nothing in the scene or the settings asks for more.
     #[must_use]
@@ -2395,6 +2401,7 @@ impl Renderer {
             self.recording.as_mut(),
             self.replay.as_ref(),
         )?;
+        self.pipelines.watch(input.delta(), report);
         report.settings = match &self.coming {
             Some((settings, true)) => {
                 // While they still wait: a device that is lost here must not take them with it.
@@ -3054,7 +3061,8 @@ impl Renderer {
                 module: self.output.plain.module,
                 report,
             };
-            *ready = !hold && !self.finish.waits(&mut maker)?;
+            // What waits for memory may wait for ever: the new settings may have the room.
+            *ready = !hold && !self.finish.waits(&mut maker)? || self.pipelines.runtime.is_short();
         }
         self.write_views(input, report)?;
         self.sync_objects(report, capture)?;
@@ -3903,6 +3911,7 @@ impl Renderer {
         // Destroying sends the uploads of a frame that failed, and what is destroyed waits for them.
         self.device.wait_idle()?;
         self.assets.retry(&mut self.device)?;
+        self.pipelines.hurry();
         for index in 0..self.features.len() {
             let name = self.features.get(index).and_then(|slot| {
                 let error = slot.quarantine.as_ref()?;
@@ -4717,7 +4726,7 @@ mod tests {
         let mut renderer =
             Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new()).unwrap();
         let mut input = FrameInput::fixed(0, 0.1);
-        let mut give = |renderer: &mut Renderer, f: &dyn Fn(&mut SceneCommands)| {
+        let give = |renderer: &mut Renderer, f: &dyn Fn(&mut SceneCommands)| {
             let mut commands = renderer.commands();
             f(&mut commands);
             renderer.apply(commands).unwrap();

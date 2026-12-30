@@ -3,6 +3,8 @@
 //! measures it, the tests look at it from every side.
 #![allow(clippy::arithmetic_side_effects)]
 
+use std::time::{Duration, Instant};
+
 use std::error::Error;
 
 use bounce_light::{BounceLight, Patch};
@@ -307,14 +309,16 @@ impl Gallery {
     ///
     /// # Errors
     ///
-    /// One does not compile.
+    /// One does not compile, or none comes for a minute: the error says which are missing and how far each of them is.
     pub fn compile(&mut self) -> Res<()> {
         let keys: Vec<PipelineKey> = self.renderer.pipeline_keys().collect();
         let pool = pool(2)?;
         let executor = Executor::new(&pool, AsyncConfig::default())?;
         self.renderer.prewarm(&keys, &executor)?;
-        // They are taken over at the start of a frame.
-        for _ in 0..10_000 {
+        // They are taken over at the start of a frame. How long that takes is a matter of the machine, but as long as
+        // it gets on, something comes in a minute.
+        let (mut left, mut since) = (keys.len(), Instant::now());
+        while since.elapsed() < Duration::from_secs(60) {
             let report = self.frame(&pool)?;
             let lost = |w: &RenderWarning| matches!(w, RenderWarning::AssetFailed { .. });
             if let Some(lost) = report.warnings.iter().find(|w| lost(w)) {
@@ -330,9 +334,13 @@ impl Gallery {
             if progress.pending == 0 {
                 return Ok(());
             }
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            if progress.pending != left {
+                (left, since) = (progress.pending, Instant::now());
+            }
+            std::thread::sleep(Duration::from_millis(2));
         }
-        Err("pipelines take too long".into())
+        let waiting: Vec<_> = self.renderer.pending_pipelines().collect();
+        Err(format!("for a minute no pipeline came, {left} are missing: {waiting:#?}").into())
     }
 
     /// Renders the next frame. Warnings are the caller's to judge.
