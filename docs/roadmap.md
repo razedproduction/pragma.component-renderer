@@ -5907,6 +5907,17 @@ Done in four parts (proposal of 2026-12-26; the owner asked to give the optional
 
 - [ ] `pragma_rhi`: `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect`
       (DECISIONS #28), before this milestone
+- [ ] **A look back, before the first part** (owner, 2026-12-30): the decisions and the public API are read once against the principle of the engine by
+      somebody who did not write them. Subjects: freedom to replace, silent results, failure in the middle, growth with all there is, the price of what is not
+      used, scenarios (enormous, tiny, 2D, no GPU, several cameras, hours), changes at run time, the same result everywhere, the burden on
+      the developer, what is taken for granted of neighbours, data from outside, what cannot change after release. Each answer names the code and a case that
+      breaks it or the test that shows it holds; "not known" is a finding. Three small programs use only the public API: 2D, an enormous world, a main part replaced.
+      A crutch is repaired, a compromise with a reason stays. One list, decided by the owner, and no second round
+- [ ] **A fault, found by an outside review on 2026-12-30: slanted objects.** An object is taken as a place, a turn and a scale (`LargeTransform`).
+      A child that is turned under a parent with an uneven scale is slanted, and that is lost: with a parent of (2, 1, 1) and a child turned by 45°
+      about Z the edges of a cube are 127° apart, and are drawn at 90°. An object can be given with its whole linear part, in `f64` for the place
+      as now. Normals, culling, picks, shadows and motion follow it. An object that is not slanted costs no more than before. Test: that parent and child,
+      all corners compared with the matrix (M6a)
 - [ ] Material types that move vertices with their own code (2026-12-30; first in M6a): the same in the picture, depth, shadows, motion and object ids, with bounds that culling can rely on.
       For stylized shapes as well as for wind, flags and waves. `docs/extensions.md` calls it not possible yet
 - [ ] A low internal resolution enlarged with sharp pixels, also by whole numbers only, as a choice beside the smooth way (2026-12-30; first in M6a)
@@ -5959,9 +5970,25 @@ table replaces the milestones that the notes under "Decided, not yet broken down
 | C1 | Terrain from a height map | shadows of terrain far away. The ground for more (2026-12-30): heights and layers of a tile come from a source that the developer can replace, also at run time and in parts, as a brush needs it; where a tile lies comes from its spatial frame, so that nothing assumes a flat world. Planets are not made by the renderer |
 | C2 | Distance fields and SDF terrain | fields of meshes, the clipmap around the camera, **soft shadows from it as a setting**, for the far part of the sun and for chosen lamps |
 | C2b | Prototype of cheap global illumination, in `samples/` | see "Decided, not yet broken down"; it becomes an official extension or ends with a record of why not |
-| C3 | Trees and grass | wind |
-| C4 | Water | caustics, patterns from its waves on walls and ceilings, planar reflection of calm water |
-| C5 | Clouds | their shadows on the ground |
+| C3 | Trees and grass | wind, as an input (below) |
+| C4 | Water | its waves, grids and particles are inputs (below); caustics, patterns from its waves on walls and ceilings, planar reflection of calm water |
+| C5 | Clouds | the cloud map is an input (below); their shadows on the ground |
+
+**Inputs of C1 to C5 (owner, 2026-12-30).** These modules are built from the start on inputs that anybody can fill: settings, a game, a
+solver, Physis later. The renderer knows none of them; the engine joins the sides ([architecture](architecture.md) §3.2).
+Physis lists what it will give in its `docs/solvers.md` §3.5.
+
+- [ ] **Water:** long waves as a list (direction, length, height, phase) with the time; grids of height, velocity and depth; particles
+      of liquids. The formula of the long waves is documented and tested against a table of heights shared with Physis, so that a
+      ship stands on the wave that is seen. Short waves and foam are ours and move no body
+- [ ] **Clouds:** a map with coverage, type, density, base and top
+- [ ] **Wind:** a grid of velocity and one value for far away; the same for grass, trees, particles and clouds
+- [ ] **Smoke and fire:** a sparse volume of density and temperature; needs volumetric light of M6c
+- [ ] **Surface state:** wet, ice, snow and soot per object or part, for the look of a material
+- [ ] **Changed ground:** tiles of height and layers at run time (C1)
+- [ ] Every grid has a place in `f64` and two states with the time between them. Each input is optional and costs nothing when absent
+- [ ] Each module has a sample fed by settings and one fed by a small solver of the sample's own, on the public API only
+- [ ] The layouts may change until the first live test with Physis or until 1.0, whichever comes first
 
 ## M7 — ECS bridge (0.7.0)
 
@@ -6143,6 +6170,7 @@ and costs a program that does not use it nothing.
 | Baked light probes | optional, in M6c | a grid of spherical harmonics baked by a tool; the one exception to "no offline baking" (DECISIONS #39) |
 | HDR displays | together with the tone curve of Gran Turismo 7, in M6d | needs surface formats in `pragma_rhi`, the range of the display from `pragma_platform`, a paper white for the UI; source and licence of the curve are checked first |
 | Settings that a project owns | we make the renderer reliable and adjustable, the developer tunes quality and speed for the project (2026-12-30) | levels with names: `Low` … `Ultra` and any number of the project's own, each only what differs from the level it is based on, in a form that the engine can save in one file and compare in git; it survives settings that are added later. How a picture looks (exposure, bloom, colors, fog) stays apart from what it costs, so that the engine can blend it by places in the scene, for each camera. Every setting can be changed while the program runs, without a stall. The developer chooses the hardware that a project is for, and the renderer never lowers a chosen setting by itself: where a device cannot do it, or has no memory for it, the program gets an error that says what is missing, and goes on with what it had; `fitting_quality` stays advice that a program may ask for. What does not fit because of the project is the project's to solve. What does not fit because of a fault or waste of the renderer is ours: it is a bug, with a scene that shows it and a measurement, and is repaired here. What each setting does and what it costs is written in the book of the engine, which is made when the engine goes gold; until then rustdoc says it. The time of each pass stays in the profiler. The saved form and the names before 1.0; the file, the platforms and the places belong to the engine, the window to the editor. It does not hold up M5 |
+| Characters from other programs | a character from a GLB file looks right without work by hand (2026-12-30) | samples, no new base: one character with a moving face, checked beside teapot and Suzanne. Skin with the scattering of `samples/soft_materials`; eyes with a clear cornea over the iris; hair as cards with soft edges, colored by the vertex colors, calm under temporal anti-aliasing and with shadows. The material extensions of glTF (clear coat, sheen, anisotropy, specular, transmission) are matched to our materials in a table that says which are exact, near or absent. Hair and eyes are material types with public means only, so a developer can take, change or replace them. Hair of single strands is not planned. The character of the sample has terms that allow it to be in the repository. Needs the loader of pragma.component-assets (its DECISIONS #21) |
 | Weak GPUs | a GTX 650 has to run stably; a strict 60 fps there is not a goal, and no technique is dropped for it alone | every technique of M5 and later can be turned off or down |
 
 ## After 1.0
