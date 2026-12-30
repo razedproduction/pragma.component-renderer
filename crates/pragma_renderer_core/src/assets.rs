@@ -11,7 +11,8 @@ pub use morph::{GpuMorphs, MorphTarget};
 use pragma_rhi::{
     AddressMode, Buffer, Device, Extent3d, FilterMode, IndexFormat, Sampler, SamplerDescriptor,
     TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureDescriptor, TextureFormat,
-    TextureUsages, TextureView, TextureViewDescriptor, VertexAttribute, VertexFormat,
+    TextureUsages, TextureView, TextureViewDescriptor, VertexAttribute, VertexBufferLayout,
+    VertexFormat, VertexStepMode,
 };
 
 use crate::{IdTable, LinearRgba, MaterialId, MeshId, RenderError, TextureId};
@@ -1302,12 +1303,16 @@ pub enum AssetState {
     Failed,
 }
 
-/// A mesh on the GPU with 32-bit indices. Skinned vertices use
-/// [`GpuMesh::SKIN_ATTRIBUTES`], static ones use [`GpuMesh::VERTEX_ATTRIBUTES`].
+/// A mesh on the GPU with 32-bit indices.
+///
+/// Its vertices have one of four layouts: [compact](Self::compact) or wide, with joints or without. The size of the mesh
+/// and its texture coordinates decide between the first two, so a pipeline that draws any mesh is made for both:
+/// [`vertex_layout`](Self::vertex_layout) says which one this mesh needs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct GpuMesh {
-    /// True for bounds-relative UNORM positions and half UVs.
+    /// True for bounds-relative UNORM positions and half UVs: a mesh of at most some metres. False for a larger one, or
+    /// one whose UVs need more than halves.
     pub compact: bool,
     /// Byte stride of each packed vertex.
     pub stride: u64,
@@ -1360,7 +1365,44 @@ impl GpuMesh {
         self.first_index..self.first_index.saturating_add(self.index_count)
     }
 
-    /// Position, normal, UV and tangent, in bytes.
+    /// The layout of its vertices, for the pipeline that draws it: vertex buffer 0.
+    ///
+    /// ```
+    /// use pragma_renderer_core::GpuMesh;
+    ///
+    /// // Of the pipelines of a feature, one for each layout, that for `mesh`.
+    /// fn pipeline_of<T: Copy>(mesh: &GpuMesh, pipelines: &[(bool, bool, T)]) -> Option<T> {
+    ///     let skinned = mesh.required_joints > 0;
+    ///     let of = pipelines.iter().find(|(c, s, _)| (*c, *s) == (mesh.compact, skinned))?;
+    ///     assert_eq!(GpuMesh::layout_of(mesh.compact, skinned), mesh.vertex_layout());
+    ///     Some(of.2)
+    /// }
+    /// ```
+    #[must_use]
+    pub const fn vertex_layout(&self) -> VertexBufferLayout<'static> {
+        Self::layout_of(self.compact, self.required_joints > 0)
+    }
+
+    /// The layout of compact or wide vertices, with joints or without: positions at location 0, normals at 1, UVs at 2,
+    /// and with joints their indices at 3 and weights at 4. [`tangent_attribute`](Self::tangent_attribute) has what is
+    /// not in it. The functions of `pragma.draw3d` take the positions of both.
+    #[must_use]
+    pub const fn layout_of(compact: bool, skinned: bool) -> VertexBufferLayout<'static> {
+        let (array_stride, attributes): (u64, &'static [VertexAttribute]) = match (compact, skinned)
+        {
+            (true, false) => (Self::VERTEX_STRIDE, &Self::VERTEX_ATTRIBUTES),
+            (false, false) => (Self::WIDE_STRIDE, &Self::WIDE_ATTRIBUTES),
+            (true, true) => (Self::SKIN_STRIDE, &Self::SKIN_ATTRIBUTES),
+            (false, true) => (Self::WIDE_SKIN_STRIDE, &Self::WIDE_SKIN_ATTRIBUTES),
+        };
+        VertexBufferLayout {
+            array_stride,
+            step_mode: VertexStepMode::Vertex,
+            attributes,
+        }
+    }
+
+    /// Position, normal, UV and tangent, in bytes, of a compact vertex.
     pub const VERTEX_STRIDE: u64 = 20;
     /// Compact vertex followed by u8 joints and UNORM16 weights.
     pub const SKIN_STRIDE: u64 = 32;

@@ -196,6 +196,8 @@ pub struct Scene3d {
     receivers: Option<ShadowBindings>,
     soft_sun: SoftSun,
     /// Which settings of shadows each camera goes without, bits of `IGNORED`; and those of this frame.
+    /// Commands for the environment and for the sun that are not finite.
+    broken: (u32, u32),
     ignored: [Vec<(CameraId, u8)>; 2],
     /// The bytes of a table without cascades.
     soft_table: Vec<u8>,
@@ -333,6 +335,8 @@ struct Wire {
 #[derive(Debug, Clone, Copy)]
 struct ViewEntry {
     index: ViewIndex,
+    /// The camera asks for a resolution out of its limits.
+    stretched: bool,
     /// Where its scene uniform is.
     offset: u32,
     camera: CameraId,
@@ -1326,9 +1330,10 @@ impl Scene3d {
         let [told, now] = &mut self.ignored;
         now.clear();
         for view in &self.views {
-            if view.capture || view.mode != DebugView::None {
+            if view.capture {
                 continue;
             }
+            let shown = view.mode == DebugView::None;
             // What the camera will have, not what it has while pipelines are on their way.
             let low = view.wanted.is_low();
             let temporal = cx
@@ -1336,10 +1341,11 @@ impl Scene3d {
                 .get(view.index.0 as usize)
                 .is_some_and(ViewDesc::is_temporal);
             let without = [
-                soft && !self.soft_sun.is_possible(),
-                soft && low,
-                soft && !temporal,
-                wide && low,
+                shown && soft && !self.soft_sun.is_possible(),
+                shown && soft && low,
+                shown && soft && !temporal,
+                shown && wide && low,
+                view.stretched,
             ];
             let mut bits = 0u8;
             for (at, _) in without.iter().enumerate().filter(|(_, without)| **without) {
@@ -1757,6 +1763,7 @@ impl Scene3d {
         });
         let before = (self.views.len() as u64).saturating_mul(SCENE_STRIDE);
         self.views.push(ViewEntry {
+            stretched: false,
             index,
             offset: u32::try_from(before).unwrap_or(0),
             camera: eye(),
@@ -2106,7 +2113,8 @@ impl Scene3d {
         }
         let quality = Quality::of(cx, false, self.types.executor())?;
         let ahead = Ahead::of(self, cx)?;
-        let mut lost = 0u32;
+        let (mut lost, mut gone) = (0u32, 0u32);
+        let mut bent = None;
         let mut no_exposure = 0u32;
         self.find_daylight(cx);
         // Where its height is measured, and which way is up. `None`: there is no fog.
@@ -2126,8 +2134,14 @@ impl Scene3d {
         };
         for (id, camera) in self.cameras.iter().filter(|(_, camera)| camera.active) {
             let Some((w, h)) = cx.target_size(camera.target) else {
+                gone = gone.saturating_add(u32::from(!cx.has_target(camera.target)));
                 continue;
             };
+            if let Err(error) = camera.projection.validate() {
+                let (count, _) = bent.get_or_insert((0u32, error));
+                *count = count.saturating_add(1);
+                continue;
+            }
             let aspect_px = camera.viewport.map_or((w as f32, h as f32), |r| {
                 (
                     (r.max.x - r.min.x) * w as f32,
@@ -2190,7 +2204,9 @@ impl Scene3d {
                 quality.of_camera(cx, camera, self.types.executor())?;
             desc = desc.with_samples(samples).with_anti_aliasing(smooths);
             let resolution = camera.resolution.unwrap_or(quality.resolution);
-            if resolution != RenderResolution::Native && resolution.validate().is_ok() {
+            let stretched = resolution.validate().is_err();
+            let resolution = resolution.within_limits();
+            if resolution != RenderResolution::Native {
                 cx.scaling_ready(self.types.executor())?;
                 desc = desc.with_resolution(resolution);
             }
@@ -2238,6 +2254,7 @@ impl Scene3d {
                 }
                 let before = (self.views.len() as u64).saturating_mul(SCENE_STRIDE);
                 self.views.push(ViewEntry {
+                    stretched,
                     index,
                     offset: u32::try_from(before).unwrap_or(0),
                     camera: id,
@@ -2273,6 +2290,14 @@ impl Scene3d {
             "camera",
             lost,
             RenderError::invalid("spatial frame", "removed, in a circle or nested too deep"),
+        );
+        if let Some((count, error)) = bent {
+            cx.skipped("camera", count, error);
+        }
+        cx.skipped(
+            "camera",
+            gone,
+            RenderError::invalid("render target", "removed"),
         );
         if no_exposure > 0 {
             cx.warn(format!(
@@ -2708,11 +2733,12 @@ fn need_look(
 }
 
 /// What `Scene3d::tell_ignored` can say.
-const IGNORED: [(&str, SettingNeeds); 4] = [
+const IGNORED: [(&str, SettingNeeds); 5] = [
     ("ShadowSettings::soft_sun", SettingNeeds::Bindings),
     ("ShadowSettings::soft_sun", SettingNeeds::HigherTier),
     ("ShadowSettings::soft_sun", SettingNeeds::Temporal),
     ("ShadowSettings::wide_lamps", SettingNeeds::HigherTier),
+    ("Camera::resolution", SettingNeeds::Range),
 ];
 
 /// The table of shadows `table` for surfaces that get the shadow of the sun in another way: the number of cascades is in
@@ -3062,6 +3088,12 @@ impl Scene3d {
                     *stale = stale.saturating_add(1);
                 }
             }
+            Command3d::Light(id, crate::Light::Directional(sun)) if !sun.is_finite() => {
+                // What it was goes on.
+                self.broken.1 = self.broken.1.saturating_add(1);
+                let known = self.lights.admits(id);
+                *stale = stale.saturating_add(u32::from(!known));
+            }
             Command3d::Light(id, light) => {
                 let known = self.lights.set(id, light)?;
                 *stale = stale.saturating_add(u32::from(!known));
@@ -3087,7 +3119,20 @@ impl Scene3d {
                     *stale = stale.saturating_add(1);
                 }
             }
-            Command3d::Environment(environment) => self.environment = environment,
+            Command3d::Environment(environment) => {
+                let last = self.environment;
+                self.environment = environment;
+                let sky = &environment.sky;
+                let colors = [sky.zenith, sky.horizon, sky.ground];
+                if !colors.iter().all(|color| color.is_finite()) {
+                    self.environment.sky = last.sky;
+                    self.broken.0 = self.broken.0.saturating_add(1);
+                }
+                if !environment.ground.is_none_or(|ground| ground.is_finite()) {
+                    self.environment.ground = last.ground;
+                    self.broken.0 = self.broken.0.saturating_add(1);
+                }
+            }
             Command3d::MaterialShading(material, shading) => {
                 let known = shading.and_then(|shading| {
                     let order = self.types.order(shading.kind)?;
@@ -3237,6 +3282,10 @@ impl RenderFeature for Scene3d {
             }
         }
         stale = stale.saturating_add(lost.stale);
+        let (environments, suns) = std::mem::take(&mut self.broken);
+        let error = |what| RenderError::invalid(what, "not finite: the last one stays");
+        cx.skipped("environment", environments, error("sky or ground"));
+        cx.skipped("light", suns, error("directional light"));
         if lost.beyond != 0 {
             cx.warn(format!(
                 "{} ranges of instances begin beyond the end of their group: they are left out",
@@ -4061,6 +4110,7 @@ fn shader_structs_match_the_uploads() {
         ..Environment::default()
     };
     let mut view = ViewEntry {
+        stretched: false,
         index: ViewIndex(0),
         offset: 0,
         camera: pragma_renderer_core::IdSpace::new().reserve(),

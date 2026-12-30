@@ -462,11 +462,17 @@ struct FeatureFailure {
 /// ```
 pub struct Renderer {
     recording: Option<crate::FrameRecorder>,
+    /// One that ended by itself.
+    recorded: Option<crate::FrameRecorder>,
     replay: Option<crate::RecordedFrame>,
     pipelines: crate::PipelineCache,
     budget: BindingBudget,
     requested: BindingBudget,
     base_limits: Option<Limits>,
+    /// What was said of the views of a feature.
+    told_views: Vec<(&'static str, &'static str)>,
+    /// The settings are new: whether anything reads them is not known yet.
+    unread: bool,
     /// The least size of a slot of the ring.
     ring_size: u64,
     budget_warning: bool,
@@ -586,14 +592,17 @@ fn rhi_color(color: crate::LinearRgba) -> Color {
 }
 
 impl Renderer {
-    /// Starts recording the next frame and subsequent successful frames.
+    /// Starts recording the next frame and subsequent successful frames, at most 256 MiB, a million frames and a million
+    /// events. What is full ends with a [warning](RenderWarning::RecordingEnded), and the frames go on.
     /// Returns any previous capture.
     ///
     /// Views that are [temporal](crate::AntiAliasing::Temporal) begin anew with it: a recording knows nothing
     /// of what was before its first frame.
     pub fn start_recording(&mut self) -> Option<crate::FrameRecorder> {
         self.begin_anew();
-        self.recording.replace(crate::FrameRecorder::default())
+        let ended = self.recorded.take();
+        let last = self.recording.replace(crate::FrameRecorder::default());
+        last.or(ended)
     }
 
     /// The next frame knows of no view before it.
@@ -623,9 +632,10 @@ impl Renderer {
         Ok(())
     }
 
-    /// Stops recording and returns all complete frames.
+    /// Stops recording and returns all complete frames; also those of a recording that
+    /// [ended by itself](RenderWarning::RecordingEnded).
     pub fn finish_recording(&mut self) -> Option<crate::FrameRecorder> {
-        self.recording.take()
+        self.recording.take().or_else(|| self.recorded.take())
     }
 
     pub(crate) fn replay_frame(
@@ -975,7 +985,14 @@ impl Renderer {
     ///
     /// # Errors
     /// Any feature can reject the update. The previous settings remain active.
-    pub fn apply_settings(&mut self, settings: crate::RenderSettings) -> Result<(), RenderError> {
+    pub fn apply_settings(
+        &mut self,
+        mut settings: crate::RenderSettings,
+    ) -> Result<(), RenderError> {
+        settings.forget_reads();
+        // Not all renderers have what these are for.
+        let _ = settings.get::<crate::AntiAliasing>();
+        let _ = settings.get::<crate::WorkSettings>();
         if let Some(resolution) = settings.get::<crate::RenderResolution>() {
             resolution.validate()?;
         }
@@ -999,6 +1016,7 @@ impl Renderer {
         if settings != self.settings {
             self.make_room |= self.short || self.crowds(&settings);
             self.settings = settings;
+            self.unread = true;
             (self.tried, self.insisted) = (false, false);
         } else if self.short && !std::mem::replace(&mut self.insisted, true) {
             self.make_room = true;
@@ -1113,6 +1131,7 @@ impl Renderer {
         }
         let mut renderer = Self {
             recording: None,
+            recorded: None,
             replay: None,
             pipelines,
             budget,
@@ -1163,6 +1182,8 @@ impl Renderer {
             objects: ObjectTable::default(),
             residents,
             old_objects: Vec::new(),
+            told_views: Vec::new(),
+            unread: true,
             spatial: Spatial::default(),
             view_cells: ViewCells::default(),
             asks: Vec::new(),
@@ -1209,6 +1230,14 @@ impl Renderer {
 
     fn add_feature(&mut self, mut feature: Box<dyn RenderFeature>) -> Result<(), RenderError> {
         let name = feature.name();
+        if self.features.iter().any(|slot| slot.name == name) {
+            let reason = "there is another one of this name: a renderer has one of each";
+            return Err(RenderError::Feature {
+                feature: name,
+                pass: None,
+                source: Box::new(RenderError::invalid("feature", reason)),
+            });
+        }
         let criticality = feature.criticality();
         let result = self.init_feature(&mut *feature, name);
         let quarantine = match result {
@@ -1333,6 +1362,7 @@ impl Renderer {
             }
         }
         next.recording = self.recording.take();
+        next.recorded = self.recorded.take();
         if let Some(r) = &mut next.recording {
             r.events.push(crate::ReplayEvent::Recovery);
         }
@@ -2429,6 +2459,7 @@ impl Renderer {
                 let next = self.next.take().map(|next| (next, false));
                 if let Some((settings, _)) = std::mem::replace(&mut self.coming, next) {
                     self.settings = settings;
+                    self.unread = true;
                     (self.tried, self.insisted) = (false, false);
                 }
                 crate::SettingsState::Changed
@@ -2495,7 +2526,11 @@ impl Renderer {
                     }
                     RenderTarget::Texture(_) => None,
                 }));
-            record.finish(*input, report)?;
+            if let Err(error) = record.finish(*input, report) {
+                let frames = record.frames().len();
+                self.recorded = self.recording.take();
+                report.warn(RenderWarning::RecordingEnded { frames, error });
+            }
         }
         Ok(())
     }
@@ -3033,6 +3068,7 @@ impl Renderer {
             let result = {
                 let mut cx = PrepareContext {
                     smooths,
+                    told: &mut self.told_views,
                     last_views: &self.last_views,
                     pool,
                     picking: !self.picks.is_empty(),
@@ -3092,6 +3128,13 @@ impl Renderer {
             };
             // What waits for memory may wait for ever: the new settings may have the room.
             *ready = !hold && !self.finish.waits(&mut maker)? || self.pipelines.runtime.is_short();
+        }
+        let active = self.features.iter().all(|slot| slot.quarantine.is_none());
+        if active && std::mem::take(&mut self.unread) {
+            let settings = self.settings.unread();
+            if !settings.is_empty() {
+                report.warn(RenderWarning::SettingsUnread { settings });
+            }
         }
         self.write_views(input, report)?;
         self.sync_objects(report, capture)?;
@@ -4887,5 +4930,45 @@ mod tests {
         renderer.make_room().unwrap();
         assert_eq!(used(&renderer), before);
         frame(&mut renderer);
+    }
+
+    /// A recording that is full ends with the frames that it has. The pictures go on.
+    #[test]
+    fn a_full_recording_ends_and_the_frames_go_on() {
+        let adapter = Instance::new(&InstanceDescriptor::null())
+            .adapters()
+            .remove(0);
+        let pool = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+        let mut renderer =
+            Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new()).unwrap();
+        renderer
+            .add_offscreen_surface(&SurfaceDesc::default())
+            .unwrap();
+        let mut input = FrameInput::fixed(0, 0.1);
+        let mut frame = |renderer: &mut Renderer| {
+            input = input.next(0.1);
+            renderer.render(&pool, &input).unwrap().warnings
+        };
+        renderer.start_recording();
+        assert_eq!(frame(&mut renderer), []);
+        assert_eq!(frame(&mut renderer), []);
+        renderer.recording.as_mut().unwrap().fill();
+        let told = frame(&mut renderer);
+        assert!(
+            matches!(
+                told[..],
+                [RenderWarning::RecordingEnded {
+                    frames: 2,
+                    error: RenderError::LimitExceeded { .. }
+                }]
+            ),
+            "{told:?}"
+        );
+        assert_eq!(frame(&mut renderer), []);
+        renderer.record_input(b"nobody records").unwrap();
+        let recorded = renderer.finish_recording().unwrap();
+        assert_eq!(recorded.frames().len(), 2);
+        assert!(crate::FrameRecorder::read(&recorded.write().unwrap()).is_ok());
+        assert!(renderer.finish_recording().is_none());
     }
 }

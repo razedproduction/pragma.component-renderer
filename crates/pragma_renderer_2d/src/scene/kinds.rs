@@ -306,7 +306,10 @@ fn glyphs(text: &Text) -> (Sprite, Kind) {
     if atlas != 2 {
         sprite.alpha = TextureAlpha::Straight;
     }
-    let sprite = if empty {
+    let sprite = if wrong {
+        // Any size: what is wrong is said when it is about to be drawn.
+        boxed(sprite, (Vec2::ZERO, Vec2::ONE))
+    } else if empty {
         nothing(sprite)
     } else {
         boxed(sprite, (low, high))

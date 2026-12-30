@@ -350,6 +350,13 @@ impl FrameRecorder {
             .collect()
     }
 
+    /// Leaves no room for another event.
+    #[cfg(test)]
+    pub(crate) const fn fill(&mut self) {
+        self.event_count = MAX_RECORDS;
+    }
+
+    /// Adds the frame. After an error it has those from before, and takes no other.
     pub(crate) fn finish(
         &mut self,
         input: FrameInput,
@@ -372,13 +379,21 @@ impl FrameRecorder {
         };
         let mut writer = Writer(Vec::new());
         writer.frame(&f)?;
+        let full = |limit, required: usize, available: usize| {
+            RenderError::limit_exceeded(limit, required as u64, available as u64)
+        };
         self.event_count = self.event_count.saturating_add(f.events.len());
         if self.event_count > MAX_RECORDS {
-            return Err(invalid());
+            return Err(full("recorded events", self.event_count, MAX_RECORDS));
         }
         self.bytes = self.bytes.saturating_add(writer.0.len());
-        if self.bytes.saturating_add(12) > MAX_BYTES || self.frames.len() >= MAX_RECORDS {
-            return Err(invalid());
+        let bytes = self.bytes.saturating_add(12);
+        if bytes > MAX_BYTES {
+            return Err(full("recorded bytes", bytes, MAX_BYTES));
+        }
+        if self.frames.len() >= MAX_RECORDS {
+            let frames = self.frames.len().saturating_add(1);
+            return Err(full("recorded frames", frames, MAX_RECORDS));
         }
         self.frames
             .try_reserve(1)

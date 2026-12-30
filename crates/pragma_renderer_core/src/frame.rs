@@ -3,6 +3,7 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::SurfaceId;
 
@@ -299,12 +300,27 @@ pub enum RenderWarning {
         /// What is missing.
         needs: SettingNeeds,
     },
+    /// Settings that nothing reads: no feature of the renderer knows their type, as those for bloom without the feature
+    /// that draws it. Said once, in the first frame that has them
+    /// while no feature is quarantined.
+    SettingsUnread {
+        /// The names of their types, with their modules.
+        settings: Vec<&'static str>,
+    },
     /// Pipelines that were begun do not get on: none of them came in the last ten seconds and 300 frames, by the time of
     /// [`FrameInput`]. The threads of the executor are at work on something else, or one hangs. The frames go on
     /// without them, and settings that wait for them keep waiting. Said once, and again after something came.
     PipelinesStalled {
         /// All of them, as [`Renderer::pending_pipelines`](crate::Renderer::pending_pipelines) has them.
         waiting: Vec<crate::PendingPipeline>,
+    },
+    /// The [recording](crate::Renderer::start_recording) is full, or the program has no memory for it: it ended before
+    /// this frame. [`Renderer::finish_recording`](crate::Renderer::finish_recording) still gives what it has.
+    RecordingEnded {
+        /// The frames in it.
+        frames: usize,
+        /// Why.
+        error: crate::RenderError,
     },
     /// A feature's own degradation.
     Feature {
@@ -325,6 +341,10 @@ pub enum SettingNeeds {
     HigherTier,
     /// More bindings for a shader than the device has.
     Bindings,
+    /// A value within its limits: the nearest one is used.
+    Range,
+    /// An [identity](crate::ViewDesc::with_identity) of the view.
+    Identity,
 }
 
 /// The most warnings one report keeps; the rest are counted in
@@ -540,8 +560,20 @@ impl FrameInput {
 pub struct RenderSettings(HashMap<TypeId, Held>);
 
 /// The settings of one feature.
-#[derive(Clone)]
-struct Held(Arc<dyn Setting>);
+struct Held {
+    value: Arc<dyn Setting>,
+    /// Somebody asked for it. A copy does not know that.
+    read: AtomicBool,
+}
+
+impl Clone for Held {
+    fn clone(&self) -> Self {
+        Self {
+            value: Arc::clone(&self.value),
+            read: AtomicBool::new(false),
+        }
+    }
+}
 
 trait Setting: Any + Send + Sync {
     fn same(&self, other: &dyn Setting) -> bool;
@@ -559,13 +591,13 @@ impl<T: Clone + PartialEq + Send + Sync + 'static> Setting for T {
 
 impl PartialEq for Held {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0.same(&*other.0)
+        Arc::ptr_eq(&self.value, &other.value) || self.value.same(&*other.value)
     }
 }
 
 impl std::fmt::Debug for RenderSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut names: Vec<_> = self.0.values().map(|held| held.0.name()).collect();
+        let mut names: Vec<_> = self.0.values().map(|held| held.value.name()).collect();
         names.sort_unstable();
         f.debug_set().entries(names).finish()
     }
@@ -574,7 +606,11 @@ impl std::fmt::Debug for RenderSettings {
 impl RenderSettings {
     /// Replaces the settings of one feature. Use a distinct type per feature.
     pub fn set<T: Clone + PartialEq + Send + Sync + 'static>(&mut self, value: T) {
-        self.0.insert(TypeId::of::<T>(), Held(Arc::new(value)));
+        let held = Held {
+            value: Arc::new(value),
+            read: AtomicBool::new(false),
+        };
+        self.0.insert(TypeId::of::<T>(), held);
     }
     /// Changes some of the settings of one feature, from its defaults where there are none.
     ///
@@ -598,7 +634,22 @@ impl RenderSettings {
     #[must_use]
     pub fn get<T: 'static>(&self) -> Option<&T> {
         let held = self.0.get(&TypeId::of::<T>())?;
-        (&*held.0 as &dyn Any).downcast_ref()
+        held.read.store(true, Ordering::Relaxed);
+        (&*held.value as &dyn Any).downcast_ref()
+    }
+    /// From now on nobody has read any of them.
+    pub(crate) fn forget_reads(&mut self) {
+        for held in self.0.values_mut() {
+            *held.read.get_mut() = false;
+        }
+    }
+    /// The names of those that nobody has read.
+    pub(crate) fn unread(&self) -> Vec<&'static str> {
+        let unread = self.0.values();
+        let unread = unread.filter(|held| !held.read.load(Ordering::Relaxed));
+        let mut names: Vec<_> = unread.map(|held| held.value.name()).collect();
+        names.sort_unstable();
+        names
     }
     /// Takes the settings of one feature away: it has its defaults then.
     pub fn remove<T: 'static>(&mut self) {

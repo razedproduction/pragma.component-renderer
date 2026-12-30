@@ -132,7 +132,18 @@ impl MeshInstance {
     }
 }
 
-/// A camera's projection. Both are reversed-Z (depth 1 at the near plane, DECISIONS.md #29).
+/// A camera's projection. All are reversed-Z (depth 1 at the near plane, DECISIONS.md #29).
+///
+/// ```
+/// use pragma_math::{Mat4, Vec4};
+/// use pragma_renderer_3d::Projection;
+///
+/// // The left one of two screens that show one picture together, each as wide as it is high.
+/// let both = Projection::default().matrix(2.0);
+/// let left = Mat4::from_cols(Vec4::X * 2.0, Vec4::Y, Vec4::Z, Vec4::new(1.0, 0.0, 0.0, 1.0));
+/// let projection = Projection::Matrix(left * both);
+/// assert!(projection.validate().is_ok());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Projection {
@@ -152,6 +163,11 @@ pub enum Projection {
         /// Far plane distance.
         far: f32,
     },
+    /// Any other one, from the space of the camera (x to the right, y up, looking along -z) to clip space: off centre
+    /// for one screen of a wall or an eye of a headset, or with a far plane (DECISIONS.md #258). It is used as it is, so
+    /// it is made for the shape of the view. [`validate`](Self::validate) says what it must be like; a camera with
+    /// another one is left out with a warning.
+    Matrix(Mat4),
 }
 
 impl Default for Projection {
@@ -160,6 +176,17 @@ impl Default for Projection {
             fov_y: 1.0,
             near: 0.1,
         }
+    }
+}
+
+/// How far ahead the near plane of a projection is, where depth is 1.
+pub(crate) fn near_of(projection: &Mat4) -> f32 {
+    let (scale, shift) = (projection.z_axis.z, projection.w_axis.z);
+    if projection.z_axis.w != 0.0 {
+        // Without a far plane the scale is 0.
+        shift / (1.0 + scale)
+    } else {
+        (shift - 1.0) / scale
     }
 }
 
@@ -176,7 +203,49 @@ impl Projection {
                 // Swapped near and far: depth 1 at the near plane, 0 at the far one.
                 Mat4::orthographic_rh(-w, w, -h, h, far, near)
             }
+            Self::Matrix(matrix) => matrix,
         }
+    }
+
+    /// Checks a [`Matrix`](Self::Matrix): x and y are scaled by more than 0 and moved, each by itself; w is `-z` with a
+    /// perspective and 1 without; and depth, which depends on z alone, is 1 at a near plane and becomes less behind it.
+    /// So a mirrored picture and a slanted near plane are not possible. The others always fit.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::Invalid`](pragma_renderer_core::RenderError::Invalid) with what is wrong.
+    pub fn validate(&self) -> Result<(), pragma_renderer_core::RenderError> {
+        let Self::Matrix(matrix) = self else {
+            return Ok(());
+        };
+        let rows = matrix.transpose();
+        let rows = [rows.x_axis, rows.y_axis, rows.z_axis, rows.w_axis];
+        let [x, y, z, w] = rows.map(|row| row.to_array());
+        let near = near_of(matrix);
+        let perspective = w == [0.0, 0.0, -1.0, 0.0];
+        let reason = if !matrix.is_finite() {
+            "not finite"
+        } else if !perspective && w != [0.0, 0.0, 0.0, 1.0] {
+            "w is neither -z nor 1"
+        } else if !(x[0] > 0.0 && x[1] == 0.0 && y[1] > 0.0 && y[0] == 0.0) {
+            "x or y is mirrored, turned or slanted"
+        } else if z[0] != 0.0 || z[1] != 0.0 {
+            "the near plane is slanted"
+        } else if !(near.is_finite()
+            && if perspective {
+                near > 0.0 && z[3] > 0.0
+            } else {
+                z[2] > 0.0
+            })
+        {
+            "depth is not 1 at a near plane, and less behind it"
+        } else {
+            return Ok(());
+        };
+        Err(pragma_renderer_core::RenderError::invalid(
+            "projection",
+            reason,
+        ))
     }
 }
 
@@ -449,6 +518,14 @@ pub struct DirectionalLight {
     /// Whether things cast shadows in it, in cascades around each camera:
     /// [`ShadowSettings`](crate::ShadowSettings). Off by default.
     pub shadows: bool,
+}
+
+impl DirectionalLight {
+    pub(crate) fn is_finite(&self) -> bool {
+        self.direction.is_finite()
+            && self.illuminance.is_finite()
+            && self.color.scaled(self.illuminance).is_finite()
+    }
 }
 
 impl Default for DirectionalLight {

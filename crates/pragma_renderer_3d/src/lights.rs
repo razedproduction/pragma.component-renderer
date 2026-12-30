@@ -377,6 +377,11 @@ impl Lights {
         Ok(true)
     }
 
+    /// Whether `id` is one that was not removed.
+    pub(crate) fn admits(&self, id: LightId) -> bool {
+        self.entries.admits(id)
+    }
+
     fn put(&mut self, id: LightId, light: Light) -> Result<(), RenderError> {
         if let Some(entry) = self.entries.get_mut(id) {
             if entry.light != light {

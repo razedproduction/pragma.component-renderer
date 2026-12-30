@@ -674,8 +674,11 @@ impl Store {
                 continue;
             }
             if let Err(error) = self.refresh(cx, slot) {
-                if matches!(error, RenderError::OutOfMemory { .. }) || error.is_device_lost() {
-                    // What is left stays to be done.
+                if error.is_out_of_memory() || error.is_device_lost() {
+                    // What is left stays to be done, and this one.
+                    if let Some(Some(entry)) = self.entries.get_mut(slot as usize) {
+                        entry.dirty = true;
+                    }
                     self.dirty = dirty;
                     for entry in self.entries.iter_mut().flatten() {
                         // They may change before that.

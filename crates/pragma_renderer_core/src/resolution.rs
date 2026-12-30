@@ -57,6 +57,32 @@ impl RenderResolution {
         Err(crate::RenderError::invalid("render resolution", reason))
     }
 
+    /// The nearest one that is [valid](Self::validate).
+    ///
+    /// ```
+    /// use pragma_renderer_core::RenderResolution;
+    ///
+    /// assert_eq!(RenderResolution::Scale(0.3).within_limits(), RenderResolution::Scale(0.5));
+    /// assert_eq!(RenderResolution::Scale(0.7).within_limits(), RenderResolution::Scale(0.7));
+    /// ```
+    #[must_use]
+    pub fn within_limits(self) -> Self {
+        // A NaN is not less than anything.
+        let near = |scale: f32| if scale > LEAST { scale.min(1.0) } else { LEAST };
+        match self {
+            Self::Scale(scale) => Self::Scale(near(scale)),
+            Self::Fixed(width, height) => Self::Fixed(width.max(1), height.max(1)),
+            Self::Dynamic { least, most } => {
+                let most = near(most);
+                Self::Dynamic {
+                    least: near(least).min(most),
+                    most,
+                }
+            }
+            Self::Native => self,
+        }
+    }
+
     /// The size of the targets, and the size that the frame uses.
     pub(crate) fn sizes(
         self,

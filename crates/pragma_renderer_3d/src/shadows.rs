@@ -26,8 +26,8 @@ use crate::material::Materials;
 use crate::pipelines::{LAYOUTS, Pipelines, depth_state};
 use crate::probes::eye;
 use crate::registry::{Registry, optional};
-use crate::scene::{CameraId, DirectionalLight, LightId};
-use crate::shadow_fit::{Fit, MIN_TILE, Place, Squares, sphere, splits};
+use crate::scene::{CameraId, DirectionalLight, LightId, near_of};
+use crate::shadow_fit::{Fit, MIN_TILE, Place, Squares, corner_of, sphere, splits};
 use crate::visibility::{Query, Run, Shared};
 
 /// The most point and spot lights with a shadow.
@@ -655,6 +655,8 @@ pub(crate) struct Shadows {
     fixed: Option<Fixed>,
     on_device: Option<OnDevice>,
     receivers: Option<ShadowBindings>,
+    /// As many shadows were said to be left out.
+    told: u32,
     /// The device had no room for an atlas of this size.
     refused: Option<(u32, RenderError)>,
     /// It had none for a cache beside this atlas. Everything is drawn anew then, until there is another
@@ -911,6 +913,9 @@ impl Shadows {
             }
             return Ok(());
         };
+        if before != settings {
+            self.told = 0;
+        }
         if before.atlas_size != settings.atlas_size || self.on_device.is_none() {
             if let Some(gone) = self.on_device.take() {
                 self.give_back(&gone);
@@ -1059,18 +1064,18 @@ impl Shadows {
             let view = &query.view;
             let projection = view.projection();
             let perspective = projection.z_axis.w != 0.0;
-            // How far the corners of the picture are across.
-            let across = Vec3::new(1.0 / projection.x_axis.x, 1.0 / projection.y_axis.y, 0.0);
-            let across = across.length();
-            let (near, count) = if perspective {
-                (projection.w_axis.z, settings.cascades as usize)
+            let across = corner_of(&projection);
+            // The depths count from there on.
+            let near = near_of(&projection);
+            let count = if perspective {
+                settings.cascades as usize
             } else {
-                // Depth 1 is there; the depths count from there on.
-                ((projection.w_axis.z - 1.0) / projection.z_axis.z, 1)
+                1
             };
             if !(across.is_finite() && near.is_finite()) {
                 continue;
             }
+            // Without one it is not finite, or less than 0.
             let far = projection.w_axis.z / projection.z_axis.z;
             let ends = if perspective {
                 splits(near, settings.sun_distance.max(near * 2.0), count)
@@ -1390,6 +1395,7 @@ impl Shadows {
             }
         }
         self.pending = Some((cx.submitted_frames(), ShadowWork::of(out)));
+        self.tell_starved(cx);
         let counts = &mut cx.counters().shadows;
         for unit in self.units.iter().flatten() {
             if unit.wanted.is_some() && unit.drawn.is_some() {
@@ -1402,6 +1408,25 @@ impl Shadows {
             }
         }
         Ok(())
+    }
+
+    /// Says that shadows are left out, when it is more of them than it said since the settings are these.
+    fn tell_starved(&mut self, cx: &mut PrepareContext<'_>) {
+        let starved = cx.counters().shadows.starved;
+        if starved <= self.told {
+            return;
+        }
+        self.told = starved;
+        let lamps = self.candidates.len();
+        let error = if lamps > LAMPS {
+            RenderError::limit_exceeded("lamps with shadows", lamps as u64, LAMPS as u64)
+        } else {
+            let wanted = self.units.iter().flatten();
+            let wanted = wanted.filter(|unit| unit.wanted.is_some()).count() as u64;
+            let has = wanted.saturating_sub(starved.into());
+            RenderError::limit_exceeded("shadows in the atlas", wanted, has)
+        };
+        cx.skipped("shadow", starved, error);
     }
 
     /// Draws the shadow at `at`, if there is room for it in the frame and in the atlas.

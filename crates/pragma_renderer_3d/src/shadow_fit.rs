@@ -1,7 +1,7 @@
 //! Where shadow maps look from and what they cover (DECISIONS.md #170), and the places of their tiles in
 //! the atlas (#171). Nothing here knows the device.
 
-use pragma_math::{DQuat, DVec3, Mat4, Quat, Vec3};
+use pragma_math::{DQuat, DVec3, Mat4, Quat, Vec2, Vec3};
 use pragma_renderer_core::{RenderTarget, ViewDesc};
 
 /// The smallest tile.
@@ -310,6 +310,15 @@ impl Fit {
     }
 }
 
+/// How far from the middle axis the farthest corner of the picture is: at a depth of 1 with a perspective.
+pub(crate) fn corner_of(projection: &Mat4) -> f32 {
+    let scale = Vec2::new(projection.x_axis.x, projection.y_axis.y);
+    let [z, w] = [projection.z_axis, projection.w_axis].map(|column| column.truncate().truncate());
+    // One of them is 0: how far the middle of the picture is off the axis.
+    let shift = z.abs() + w.abs();
+    ((Vec2::ONE + shift) / scale).length()
+}
+
 /// The depths at which the cascades of a camera end, the practical way: between equal parts and equal
 /// factors.
 pub(crate) fn splits(near: f32, far: f32, count: usize) -> [f32; 4] {
@@ -438,6 +447,7 @@ fn level(size: u32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pragma_math::Vec4;
     use pragma_renderer_core::IdSpace;
 
     fn target() -> RenderTarget {
@@ -449,6 +459,36 @@ mod tests {
         let own = view.rotation().conjugate() * (at - view.origin()).as_vec3();
         let clip = view.projection() * own.extend(1.0);
         Vec3::new(clip.x, clip.y, clip.z) / clip.w
+    }
+
+    /// The spheres of the cascades have all that a view sees, also one that looks past its middle.
+    #[test]
+    fn a_cascade_has_all_corners() {
+        let centred = Mat4::perspective_infinite_reverse_rh(1.0, 1.5, 0.2);
+        let far = Mat4::perspective_rh(1.0, 1.5, 300.0, 0.2);
+        let flat = Mat4::orthographic_rh(-3.0, 3.0, -2.0, 2.0, 60.0, 0.5);
+        for whole in [centred, far, flat] {
+            for (zoom, x, y) in [(1.0, 0.0, 0.0), (3.0, 2.0, 0.0), (2.0, -1.0, 1.0)] {
+                let window = Mat4::from_translation(Vec3::new(x, y, 0.0))
+                    * Mat4::from_scale(Vec3::new(zoom, zoom, 1.0));
+                let projection = window * whole;
+                let back = projection.try_inverse().unwrap();
+                let perspective = projection.z_axis.w != 0.0;
+                let near = crate::scene::near_of(&projection);
+                let own = back.project_point3(Vec3::new(0.0, 0.0, 1.0));
+                assert!((near + own.z).abs() < near * 1.0e-3, "{near} {own:?}");
+                let (from, to) = (near, near + 20.0);
+                let (depth, radius) = sphere(from, to, corner_of(&projection), perspective);
+                for end in [from, to] {
+                    let on = projection * Vec4::new(0.0, 0.0, -end, 1.0);
+                    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                        let corner = back.project_point3(Vec3::new(x, y, on.z / on.w));
+                        let apart = (corner - Vec3::NEG_Z * depth).length();
+                        assert!(apart <= radius * 1.001, "{corner:?} is {apart} of {radius}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

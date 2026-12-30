@@ -38,7 +38,7 @@ use pragma_renderer::pragma_rhi::{
     Adapter, Backend, BindGroup, BindGroupDescriptor, BindGroupLayoutDescriptor, BlendComponent,
     BlendFactor, BlendOperation, BlendState, ColorTargetState, CompareFunction, DepthStencilState,
     FragmentState, MultisampleState, PipelineLayoutDescriptor, PrimitiveState, RenderPipeline,
-    RenderPipelineDescriptor, VertexBufferLayout, VertexState, VertexStepMode,
+    RenderPipelineDescriptor, VertexState,
 };
 
 type Res<T> = Result<T, Box<dyn Error>>;
@@ -71,9 +71,10 @@ struct Draw {
 struct Holograms {
     scanlines: bool,
     shown: Vec<Hologram>,
-    startup: Option<RenderPipeline>,
-    /// The pipeline of this frame: a reload may have replaced the one of the start.
-    pipeline: Option<RenderPipeline>,
+    /// For compact vertices and for wide ones: the size of a mesh decides which it has.
+    startup: [Option<RenderPipeline>; 2],
+    /// The pipelines of this frame: a reload may have replaced those of the start.
+    pipelines: [Option<RenderPipeline>; 2],
     /// For the groups of the convention that the shader does not use: a draw needs all four.
     unused: Option<BindGroup>,
     draws: Vec<Draw>,
@@ -84,8 +85,8 @@ impl Holograms {
         Self {
             scanlines,
             shown: Vec::new(),
-            startup: None,
-            pipeline: None,
+            startup: [None; 2],
+            pipelines: [None; 2],
             unused: None,
             draws: Vec::new(),
         }
@@ -134,45 +135,43 @@ impl RenderFeature for Holograms {
             dst_factor: BlendFactor::One,
             operation: BlendOperation::Add,
         };
-        self.startup = Some(cache.startup_with(
-            device,
-            "game::hologram",
-            defs,
-            &RenderPipelineDescriptor {
-                label: Some("holograms"),
-                layout,
-                vertex: VertexState {
-                    module,
-                    entry_point: Some("vs"),
-                    buffers: &[VertexBufferLayout {
-                        array_stride: GpuMesh::VERTEX_STRIDE,
-                        step_mode: VertexStepMode::Vertex,
-                        attributes: &GpuMesh::VERTEX_ATTRIBUTES,
-                    }],
+        for (startup, compact) in self.startup.iter_mut().zip([true, false]) {
+            *startup = Some(cache.startup_with(
+                device,
+                "game::hologram",
+                defs,
+                &RenderPipelineDescriptor {
+                    label: Some("holograms"),
+                    layout,
+                    vertex: VertexState {
+                        module,
+                        entry_point: Some("vs"),
+                        buffers: &[GpuMesh::layout_of(compact, false)],
+                    },
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: Some(DepthStencilState {
+                        format: SCENE_DEPTH_FORMAT,
+                        depth_write_enabled: false,
+                        // Reversed-Z: nearer is greater.
+                        depth_compare: CompareFunction::GreaterEqual,
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: MultisampleState::default(),
+                    fragment: Some(FragmentState {
+                        module,
+                        entry_point: Some("fs"),
+                        targets: &[Some(ColorTargetState {
+                            blend: Some(BlendState {
+                                color: add,
+                                alpha: add,
+                            }),
+                            ..ColorTargetState::from(SCENE_COLOR_FORMAT)
+                        })],
+                    }),
                 },
-                primitive: PrimitiveState::default(),
-                depth_stencil: Some(DepthStencilState {
-                    format: SCENE_DEPTH_FORMAT,
-                    depth_write_enabled: false,
-                    // Reversed-Z: nearer is greater.
-                    depth_compare: CompareFunction::GreaterEqual,
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: MultisampleState::default(),
-                fragment: Some(FragmentState {
-                    module,
-                    entry_point: Some("fs"),
-                    targets: &[Some(ColorTargetState {
-                        blend: Some(BlendState {
-                            color: add,
-                            alpha: add,
-                        }),
-                        ..ColorTargetState::from(SCENE_COLOR_FORMAT)
-                    })],
-                }),
-            },
-        )?);
+            )?);
+        }
         // No more pipelines: the last user's release frees the module.
         cx.release_shader_module(module)
     }
@@ -188,15 +187,14 @@ impl RenderFeature for Holograms {
     }
 
     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        self.pipeline = self.startup.map(|p| cx.current_pipeline(p));
+        self.pipelines = self
+            .startup
+            .map(|startup| startup.map(|p| cx.current_pipeline(p)));
         self.draws.clear();
         for hologram in &mut self.shown {
             let Some(mesh) = cx.assets().mesh(hologram.instance.mesh).copied() else {
                 continue; // Not uploaded yet.
             };
-            if !mesh.compact {
-                continue; // The pipeline takes compact vertices only.
-            }
             // Once: neither a new frame nor a moving camera changes the object.
             if hologram.mesh != Some(mesh.revision) {
                 hologram.object.update(cx, &hologram.instance, &mesh, 0)?;
@@ -223,7 +221,7 @@ impl RenderFeature for Holograms {
     }
 
     fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError> {
-        let (Some(pipeline), Some(unused)) = (self.pipeline, self.unused) else {
+        let ([Some(compact), Some(wide)], Some(unused)) = (self.pipelines, self.unused) else {
             return Ok(());
         };
         // The lists of one view work in that view alone.
@@ -239,7 +237,6 @@ impl RenderFeature for Holograms {
             let (group, offset) = ctx.view_bind_group();
             // Sets only what the draw before has not set: meshes share pages.
             let mut state = DrawState::new(ctx);
-            state.pipeline(rp, pipeline);
             state.bind_group(rp, 0, group, &[offset]);
             state.bind_group(rp, 1, unused, &[]);
             state.bind_group(rp, 2, unused, &[]);
@@ -249,6 +246,7 @@ impl RenderFeature for Holograms {
                 mesh, instances, ..
             } in &draws
             {
+                state.pipeline(rp, if mesh.compact { compact } else { wide });
                 state.vertex_buffer(rp, mesh.vertices, 0, None);
                 state.index_buffer(rp, mesh.indices, mesh.index_format, 0, None);
                 rp.draw_indexed(mesh.index_range(), mesh.base_vertex, instances.clone());
@@ -280,7 +278,9 @@ fn run(
     })?;
     let mut commands = renderer.commands();
     let cube = commands.add_mesh(MeshData::cube(1.0)?);
-    let sphere = commands.add_mesh(MeshData::sphere(0.7, 32, 16)?);
+    // One with compact vertices and one with wide ones.
+    let small = commands.add_mesh(MeshData::sphere(0.7, 32, 16)?);
+    let large = commands.add_mesh(MeshData::sphere(1.0, 32, 16)?);
     let material = commands.add_material(MaterialDesc {
         base_color: LinearRgba::rgb(0.05, 0.05, 0.06),
         ..MaterialDesc::default()
@@ -289,8 +289,8 @@ fn run(
     let _ = commands.spawn_mesh(MeshInstance::new(cube, material, at(0.0, 0.0, 0.0)));
     if scanlines.is_some() {
         // One hologram stands partly behind the cube.
-        for (object, x, z) in [(1, -0.9, -1.0), (2, 1.1, 0.3)] {
-            let mut instance = MeshInstance::new(sphere, material, at(x, 0.1, z));
+        for (object, mesh, x, z) in [(1, small, -0.9, -1.0), (2, large, 1.1, 0.3)] {
+            let mut instance = MeshInstance::new(mesh, material, at(x, 0.1, z));
             instance.object = object;
             commands.push(Show(instance));
         }

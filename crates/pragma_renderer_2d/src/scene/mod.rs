@@ -365,6 +365,15 @@ struct Late {
     occluders: u32,
     /// Tiles outside of their map.
     misfits: u32,
+    /// Occluders that are given a place that is not finite.
+    broken: u32,
+}
+
+impl Late {
+    fn break_at(&mut self, transform: &SpriteTransform) {
+        let broken = u32::from(!transform.is_finite());
+        self.broken = self.broken.saturating_add(broken);
+    }
 }
 
 /// Gives the id of something back that was `found` and removed.
@@ -463,12 +472,14 @@ impl Scene2d {
                 (&mut late.lights, release(ids, id, self.lamps.remove(id)))
             }
             Command2d::Occluder(id, occluder) => {
+                late.break_at(&occluder.transform);
                 (&mut late.occluders, self.shades.set(id, occluder)?)
             }
-            Command2d::OccluderTransform(id, transform) => (
-                &mut late.occluders,
-                self.shades.set_transform(id, transform),
-            ),
+            Command2d::OccluderTransform(id, transform) => {
+                late.break_at(&transform);
+                let known = self.shades.set_transform(id, transform);
+                (&mut late.occluders, known)
+            }
             Command2d::DespawnOccluder(id) => (
                 &mut late.occluders,
                 release(ids, id, self.shades.remove(id)),
@@ -481,11 +492,12 @@ impl Scene2d {
     /// Adds the views of the cameras.
     fn add_views(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         self.flats.clear();
-        let (mut lost, mut blind) = (0u32, 0u32);
+        let (mut lost, mut blind, mut gone) = (0u32, 0u32, 0u32);
         let (mut large, mut largest) = (0u32, 0u32);
         let most = cx.device().limits().max_texture_dimension_2d;
         for (_, camera) in self.cameras.iter().filter(|(_, camera)| camera.active) {
             let Some(size) = cx.target_size(camera.target) else {
+                gone = gone.saturating_add(u32::from(!cx.has_target(camera.target)));
                 continue;
             };
             let Some(pose) = cx.frame_pose(camera.frame) else {
@@ -592,6 +604,8 @@ impl Scene2d {
         let reason =
             RenderError::invalid("spatial frame", "removed, in a circle or nested too deep");
         cx.skipped("2D cameras", lost, reason);
+        let reason = RenderError::invalid("render target", "removed");
+        cx.skipped("2D cameras", gone, reason);
         Ok(())
     }
 
@@ -654,6 +668,7 @@ impl Scene2d {
         if any {
             let first_row = cx.add_cells(index, &list.cells)?;
             self.offsets.clear();
+            let mut nothing = 0u32;
             let (map, size) = picture.map_or(([0.0; 4], [0.0; 2]), of_view);
             let lit = list
                 .commons
@@ -803,6 +818,9 @@ impl Scene2d {
                     Family::Tiles => params(cx, common, run.row)?,
                     _ => params_of_all,
                 };
+                if look.mix == store::Mix::Multiply && picture.is_some() && view.is_overlay() {
+                    nothing = nothing.saturating_add(run.count);
+                }
                 out.draws.push(Draw {
                     pipeline,
                     ids,
@@ -825,6 +843,9 @@ impl Scene2d {
                 w.u32(run.count);
                 cx.capture(&key);
             }
+            let what = "the overlay of a pixel-perfect camera is a picture with nothing behind it";
+            let error = RenderError::invalid("sprite", what);
+            cx.skipped("sprites that multiply", nothing, error);
             let draws = u32::try_from(out.draws.len()).unwrap_or(u32::MAX);
             let counters = cx.counters();
             counters.sprites = counters.sprites.saturating_add(list.sprites);
@@ -1082,6 +1103,8 @@ impl RenderFeature for Scene2d {
                 late.misfits
             ));
         }
+        let error = RenderError::invalid("2D occluder", "its place is not finite");
+        cx.skipped("2D occluders", late.broken, error);
         cx.stale_ids(SpriteId::KIND, late.sprites);
         cx.stale_ids(Camera2dId::KIND, late.cameras);
         cx.stale_ids(Light2dId::KIND, late.lights);

@@ -684,22 +684,13 @@ fn with_vertices<R>(
     compact: bool,
     f: impl FnOnce(&'static str, &[VertexBufferLayout<'_>]) -> R,
 ) -> R {
-    let (name, array_stride, attributes): (_, _, &[VertexAttribute]) = match (skinned, compact) {
-        (false, true) => ("vs", GpuMesh::VERTEX_STRIDE, &GpuMesh::VERTEX_ATTRIBUTES),
-        (false, false) => ("vs_wide", GpuMesh::WIDE_STRIDE, &GpuMesh::WIDE_ATTRIBUTES),
-        (true, true) => ("vs_skin", GpuMesh::SKIN_STRIDE, &GpuMesh::SKIN_ATTRIBUTES),
-        (true, false) => (
-            "vs_skin_wide",
-            GpuMesh::WIDE_SKIN_STRIDE,
-            &GpuMesh::WIDE_SKIN_ATTRIBUTES,
-        ),
+    let name = match (skinned, compact) {
+        (false, true) => "vs",
+        (false, false) => "vs_wide",
+        (true, true) => "vs_skin",
+        (true, false) => "vs_skin_wide",
     };
-    let buffers = [VertexBufferLayout {
-        array_stride,
-        step_mode: VertexStepMode::Vertex,
-        attributes,
-    }];
-    f(name, &buffers)
+    f(name, &[GpuMesh::layout_of(compact, skinned)])
 }
 
 /// What is behind the scene.

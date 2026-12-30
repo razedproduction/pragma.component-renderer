@@ -87,11 +87,12 @@ impl<'a> DrawState<'a> {
             *to = *from;
         }
         let key = Some((group, key, offsets.len()));
-        if let Some(set) = self.groups.get_mut(index as usize)
-            && offsets.len() <= OFFSETS
-            && std::mem::replace(set, key) == key
-        {
-            return;
+        if let Some(set) = self.groups.get_mut(index as usize) {
+            // One that is not compared is still set in place of the last.
+            let key = key.filter(|_| offsets.len() <= OFFSETS);
+            if std::mem::replace(set, key) == key && key.is_some() {
+                return;
+            }
         }
         pass.set_bind_group(index, group, offsets);
         self.set_groups = self.set_groups.saturating_add(1);
@@ -147,5 +148,64 @@ impl<'a> DrawState<'a> {
 impl Drop for DrawState<'_> {
     fn drop(&mut self) {
         self.counters.add(self.set_groups, self.set_buffers);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use pragma_rhi::{
+        BindGroupDescriptor, BindGroupLayoutDescriptor, CommandEncoder, DeviceDescriptor, Instance,
+        InstanceDescriptor, RenderPassDescriptor,
+    };
+
+    /// A group with more offsets than are compared takes the place of the one before, which is set again after it.
+    #[test]
+    fn a_group_with_many_offsets_is_known_to_be_set() {
+        let adapter = Instance::new(&InstanceDescriptor::null())
+            .adapters()
+            .remove(0);
+        let mut device = adapter
+            .request_device(&DeviceDescriptor::default())
+            .unwrap();
+        let layout = device
+            .create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: None,
+                entries: &[],
+            })
+            .unwrap();
+        let group = device
+            .create_bind_group(
+                layout,
+                &BindGroupDescriptor {
+                    label: None,
+                    entries: &[],
+                },
+            )
+            .unwrap();
+        let mut encoder = CommandEncoder::new(None);
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor::default());
+        let counters = StateCounters::default();
+        let mut state = DrawState {
+            counters: &counters,
+            pipeline: None,
+            groups: [None; 4],
+            vertices: [None; VERTEX_BUFFERS],
+            indices: None,
+            set_groups: 0,
+            set_buffers: 0,
+        };
+        for (offsets, set) in [
+            (&[1][..], 1),
+            (&[1], 1),
+            (&[1, 2, 3], 2),
+            (&[1, 2, 3], 3),
+            (&[1], 4),
+            (&[1], 4),
+        ] {
+            state.bind_group(&mut pass, 0, group, offsets);
+            assert_eq!(state.set_groups, set, "{offsets:?}");
+        }
     }
 }

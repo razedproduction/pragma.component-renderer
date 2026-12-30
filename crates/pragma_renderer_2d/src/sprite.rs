@@ -142,6 +142,13 @@ pub struct SpriteTransform {
 }
 
 impl SpriteTransform {
+    pub(crate) fn is_finite(&self) -> bool {
+        self.position.is_finite()
+            && self.z.is_finite()
+            && self.rotation.is_finite()
+            && self.scale.is_finite()
+    }
+
     /// A place without rotation, at height 0.
     #[must_use]
     pub const fn at(x: f64, y: f64) -> Self {

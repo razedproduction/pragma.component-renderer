@@ -529,6 +529,15 @@ impl ExtractContext<'_> {
         });
     }
 
+    /// Reports `count` things of a `kind` that are left out because of `error`:
+    /// [`RenderWarning::ContentSkipped`].
+    pub fn skipped(&mut self, kind: &'static str, count: u32, error: RenderError) {
+        if count > 0 {
+            self.report
+                .warn(RenderWarning::ContentSkipped { kind, count, error });
+        }
+    }
+
     /// Reports `count` commands that named an id that is not live.
     pub fn stale_ids(&mut self, kind: &'static str, count: u32) {
         if count > 0 {
@@ -576,6 +585,8 @@ pub struct PrepareContext<'a> {
     pub(crate) finish: &'a mut crate::finish::Finish,
     /// Whether a feature gathers frames.
     pub(crate) smooths: bool,
+    /// What was said of the views of a feature.
+    pub(crate) told: &'a mut Vec<(&'static str, &'static str)>,
     /// The views of the frame before.
     pub(crate) last_views: &'a [ViewDesc],
     /// For descriptors that ignore it.
@@ -1058,6 +1069,16 @@ impl PrepareContext<'_> {
         self.target(target).map(|t| (t.width, t.height))
     }
 
+    /// Whether `target` was added and not removed. One that has no size, or that could not be made, is there and still
+    /// cannot be drawn on: then [`target_size`](Self::target_size) is `None`, and the report says why.
+    #[must_use]
+    pub fn has_target(&self, target: RenderTarget) -> bool {
+        match target {
+            RenderTarget::Texture(id) => self.assets.texture_state(id).is_some(),
+            RenderTarget::Surface(_) => self.targets.iter().any(|t| t.target == target),
+        }
+    }
+
     /// The texel format of `target` (what overlays and resolves draw into), or `None` when it
     /// does not exist or is minimized.
     #[must_use]
@@ -1336,10 +1357,13 @@ impl PrepareContext<'_> {
     }
 
     /// Adds a view to the frame; every feature's `build` is called for it. Views of targets
-    /// that do not exist or are minimized are dropped (`None`).
+    /// that do not exist or are minimized are dropped (`None`). It has 1 sample or 4, a resolution within its limits, and
+    /// smooths over time only with an [identity](ViewDesc::with_identity): what asks for anything else gets the nearest,
+    /// and a [`SettingIgnored`](RenderWarning::SettingIgnored) says so once for the feature.
     pub fn add_view(&mut self, mut view: ViewDesc) -> Option<ViewIndex> {
         let size = self.target_size(view.target())?;
         let index = ViewIndex(u32::try_from(self.views.len()).ok()?);
+        self.tell_view(&view);
         if view.samples() != 4 || !self.finish.can_resolve() {
             view = view.with_samples(1);
         }
@@ -1362,6 +1386,39 @@ impl PrepareContext<'_> {
         }
         self.views.push(view);
         Some(index)
+    }
+
+    /// Says once for the feature what a view of it cannot have, whatever the device.
+    fn tell_view(&mut self, view: &ViewDesc) {
+        let temporal = view.anti_aliasing() == crate::AntiAliasing::Temporal;
+        let wrong = [
+            (
+                !matches!(view.samples(), 1 | 4),
+                "ViewDesc::samples",
+                crate::SettingNeeds::Range,
+            ),
+            (
+                view.resolution().validate().is_err(),
+                "ViewDesc::resolution",
+                crate::SettingNeeds::Range,
+            ),
+            (
+                temporal && view.identity().is_none(),
+                "ViewDesc::anti_aliasing",
+                crate::SettingNeeds::Identity,
+            ),
+        ];
+        for (_, setting, needs) in wrong.into_iter().filter(|(wrong, ..)| *wrong) {
+            let of = (self.feature, setting);
+            if self.told.contains(&of) || self.told.try_reserve(1).is_err() {
+                continue;
+            }
+            self.told.push(of);
+            let camera = view
+                .identity()
+                .map_or(crate::RawId::INVALID, |(id, _)| crate::RawId::from_bits(id));
+            self.setting_ignored(setting, camera, needs);
+        }
     }
 
     /// Adds a view that the feature draws for itself, with `size` pixels: what a mirror or a probe sees. It is

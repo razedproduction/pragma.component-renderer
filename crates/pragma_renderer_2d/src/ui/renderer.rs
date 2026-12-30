@@ -643,6 +643,10 @@ impl RenderFeature for UiRenderer {
         targets.clear();
         targets.extend(cx.targets());
         let layers = std::mem::take(&mut self.layers);
+        let gone = layers.iter().filter(|layer| !cx.has_target(layer.target()));
+        let gone = u32::try_from(gone.count()).unwrap_or(u32::MAX);
+        let reason = RenderError::invalid("render target", "removed");
+        cx.skipped("UI layers", gone, reason);
         let result = (|| {
             for &target in &targets {
                 let RenderTarget::Surface(surface) = target else {
@@ -784,6 +788,10 @@ impl UiRenderer {
         stale: &mut u32,
     ) -> Result<(), RenderError> {
         match command {
+            UiCommand::SetFrame(frame) if !matches!(frame.target(), RenderTarget::Surface(_)) => {
+                let reason = "it is a texture: UI is drawn on surfaces";
+                cx.skipped("UI layers", 1, RenderError::invalid("UI target", reason));
+            }
             UiCommand::SetFrame(frame) => {
                 let key = (frame.target(), frame.layer());
                 match self
@@ -967,7 +975,7 @@ fn layer_key(frame: &UiFrame) -> (u64, i32) {
 fn layer_order((target, layer): (RenderTarget, i32)) -> (u64, i32) {
     match target {
         RenderTarget::Surface(surface) => (surface.raw().to_bits(), layer),
-        // Targets that are not surfaces (render-to-texture, R3) sort last.
+        // There are none: `take` refuses them.
         _ => (u64::MAX, layer),
     }
 }
