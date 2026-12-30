@@ -6,7 +6,6 @@
 use std::collections::HashMap;
 
 use pragma_math::{DIsometry3, DQuat, DVec3, Mat3};
-use pragma_rhi::Limits;
 
 use crate::{IdTable, RenderError, SceneCommands, ViewDesc, ViewIndex, define_id};
 
@@ -20,10 +19,9 @@ define_id!(
 pub const CELL_SIZE: f64 = 1024.0;
 /// The most frames from an object up to the world, its own included.
 pub const MAX_FRAME_DEPTH: usize = 16;
-/// The most cells in use at once, at usual device limits.
-const MAX_CELLS: u64 = 65_536;
-/// What a cell takes of a binding: views have a table each, so four tables must fit.
-const CELL_SHARE: u64 = 4 * CELL_BYTES as u64;
+/// The most cells in use at once. They are in the memory of the program alone: the table of a view has only the cells
+/// that it draws something of, so this is no matter of the device (DECISIONS.md #255).
+const MAX_CELLS: u32 = 1 << 28;
 /// Bytes of a cell in a view's table: three rows of a rotation and a translation.
 pub(crate) const CELL_BYTES: usize = 48;
 
@@ -482,13 +480,23 @@ impl Spatial {
         Some(pose)
     }
 
-    /// Moves `cell` to where `position` in `frame` is, and returns the cell's centre.
+    /// [`enter_at_most`](Self::enter_at_most) with the limit that there is.
     pub(crate) fn enter(
         &mut self,
         cell: &mut Option<Cell>,
         frame: Option<SpatialFrameId>,
         position: DVec3,
-        limits: &Limits,
+    ) -> Result<DVec3, RenderError> {
+        self.enter_at_most(cell, frame, position, MAX_CELLS)
+    }
+
+    /// Moves `cell` to where `position` in `frame` is, and returns the cell's centre.
+    fn enter_at_most(
+        &mut self,
+        cell: &mut Option<Cell>,
+        frame: Option<SpatialFrameId>,
+        position: DVec3,
+        most: u32,
     ) -> Result<DVec3, RenderError> {
         if !position.is_finite() {
             return Err(RenderError::invalid("position", "not finite"));
@@ -517,7 +525,7 @@ impl Spatial {
                 index
             }
             None => {
-                let index = self.vacant(limits)?;
+                let index = self.vacant(most)?;
                 self.lookup
                     .try_reserve(1)
                     .map_err(|_| RenderError::out_of_memory(CELL_BYTES))?;
@@ -538,18 +546,18 @@ impl Spatial {
     }
 
     /// The index of an unused entry, at the end of `free`.
-    fn vacant(&mut self, limits: &Limits) -> Result<u32, RenderError> {
+    fn vacant(&mut self, most: u32) -> Result<u32, RenderError> {
         if let Some(&index) = self.free.last() {
             return Ok(index);
         }
-        let most = (limits.max_storage_buffer_binding_size / CELL_SHARE).min(MAX_CELLS);
-        let index = self.cells.len() as u64;
+        let index = u32::try_from(self.cells.len()).unwrap_or(u32::MAX);
         if index >= most {
-            return Err(RenderError::LimitExceeded {
-                limit: "spatial cells",
-                required: index.saturating_add(1),
-                available: most,
-            });
+            let required = u64::from(index).saturating_add(1);
+            return Err(RenderError::limit_exceeded(
+                "spatial cells",
+                required,
+                most.into(),
+            ));
         }
         let oom = |_| RenderError::out_of_memory(CELL_BYTES);
         self.cells.try_reserve(1).map_err(oom)?;
@@ -562,7 +570,6 @@ impl Spatial {
             centre: DVec3::ZERO,
             users: 0,
         });
-        let index = index as u32; // Below MAX_CELLS.
         self.free.push(index);
         Ok(index)
     }
@@ -778,7 +785,6 @@ mod tests {
     struct World {
         ids: IdSpace,
         spatial: Spatial,
-        limits: Limits,
     }
 
     impl World {
@@ -786,7 +792,6 @@ mod tests {
             Self {
                 ids: IdSpace::new(),
                 spatial: Spatial::default(),
-                limits: Limits::default(),
             }
         }
 
@@ -820,10 +825,7 @@ mod tests {
             position: DVec3,
         ) -> Vec3 {
             let mut cell = None;
-            let centre = self
-                .spatial
-                .enter(&mut cell, frame, position, &self.limits)
-                .unwrap();
+            let centre = self.spatial.enter(&mut cell, frame, position).unwrap();
             let mut bytes = vec![0; 2 * CELL_BYTES];
             let index = cell.as_ref().unwrap().index();
             // One that nobody holds first: zeros.
@@ -925,9 +927,7 @@ mod tests {
         assert_eq!(pose(&world, chain[0]), None);
         assert_ne!(world.spatial.revision(), revision);
         let mut cell = None;
-        let entered = world
-            .spatial
-            .enter(&mut cell, Some(chain[0]), DVec3::ZERO, &world.limits);
+        let entered = world.spatial.enter(&mut cell, Some(chain[0]), DVec3::ZERO);
         assert!(matches!(entered, Err(RenderError::Invalid { .. })));
         // Back, and one pose that is not finite, then a frame that goes.
         world.spatial.set(chain[0], at(1.0)).unwrap();
@@ -949,12 +949,11 @@ mod tests {
     #[test]
     fn cells_are_shared_reused_and_limited() {
         let mut world = World::new();
-        world.limits.max_storage_buffer_binding_size = 3 * CELL_SHARE;
-        let (spatial, limits) = (&mut world.spatial, &world.limits);
+        let spatial = &mut world.spatial;
         let at = |x: f64| DVec3::new(x, 0.0, 0.0);
         let mut cells = [const { None::<Cell> }; 5];
         let mut enter = |i: usize, x: f64| {
-            let centre = spatial.enter(&mut cells[i], None, at(x), limits);
+            let centre = spatial.enter_at_most(&mut cells[i], None, at(x), 3);
             (centre.map(|c| c.x), cells[i].as_ref().map(Cell::index))
         };
         assert_eq!(enter(0, -511.0), (Ok(0.0), Some(0)));

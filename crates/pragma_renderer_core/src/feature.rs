@@ -1145,8 +1145,7 @@ impl PrepareContext<'_> {
         frame: Option<SpatialFrameId>,
         position: DVec3,
     ) -> Result<DVec3, RenderError> {
-        self.spatial
-            .enter(cell, frame, position, self.device.limits())
+        self.spatial.enter(cell, frame, position)
     }
 
     /// Gives up a cell from [`enter_cell`](Self::enter_cell).
