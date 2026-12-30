@@ -477,6 +477,25 @@ impl UiRenderer {
     }
 }
 
+impl UiRenderer {
+    /// Gives back the pages and what belongs to them: `init` may have failed among them. Those of a lost device are gone.
+    fn release(&mut self, device: &mut Device) {
+        for asset in std::mem::take(&mut self.assets).into_values() {
+            let _ = device.destroy_bind_group(asset.group);
+        }
+        let shared = self.shared.take();
+        let own = shared
+            .iter()
+            .flat_map(|shared| [shared.white, shared.missing]);
+        for page in own.chain(self.pages.iter().map(|(_, page)| *page)) {
+            let _ = device.destroy_bind_group(page.group);
+            let _ = device.destroy_texture_view(page.view);
+            let _ = device.destroy_texture(page.texture);
+        }
+        self.pages = IdTable::new();
+    }
+}
+
 impl RenderFeature for UiRenderer {
     fn name(&self) -> &'static str {
         "ui"
@@ -487,6 +506,7 @@ impl RenderFeature for UiRenderer {
     }
 
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        self.release(cx.device());
         self.longest = cx.device().limits().max_texture_dimension_2d;
         cx.shaders().add_package(&crate::SHADERS)?;
         // Kept: a target of another format needs more pipelines.
@@ -572,7 +592,6 @@ impl RenderFeature for UiRenderer {
             missing,
         });
         self.pipelines.clear();
-        self.pages = IdTable::new();
         for (id, (desc, pixels)) in self.backups.iter() {
             let sampler = if desc.filter == UiFilter::Nearest {
                 nearest
@@ -580,6 +599,7 @@ impl RenderFeature for UiRenderer {
                 linear
             };
             let page = create_page(device, page_layout, sampler, *desc, "restored ui texture")?;
+            self.pages.insert(id, page)?;
             device.upload_texture(
                 TexelCopyTextureInfo::new(page.texture),
                 pixels,
@@ -590,9 +610,7 @@ impl RenderFeature for UiRenderer {
                     depth_or_array_layers: 1,
                 },
             )?;
-            self.pages.insert(id, page)?;
         }
-        self.assets.clear();
         Ok(())
     }
 

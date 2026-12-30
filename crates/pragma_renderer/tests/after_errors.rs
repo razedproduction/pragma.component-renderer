@@ -89,7 +89,6 @@ impl Stage {
         RenderTarget::Surface(self.surface)
     }
 
-    #[expect(dead_code)]
     fn used(&self) -> u64 {
         self.renderer.device().allocated_bytes().unwrap()
     }
@@ -356,4 +355,59 @@ fn commands_for_nobody_are_reported() {
         report.warnings,
         [RenderWarning::CommandsDropped { count: 1 }]
     );
+}
+
+/// Eight pages of 4 MiB.
+fn pages(c: &mut SceneCommands) {
+    let desc = UiTextureDesc::new(UiTextureFormat::Rgba8Linear, 1024, 1024);
+    for _ in 0..8 {
+        c.create_ui_texture(desc, None);
+    }
+}
+
+/// To try a feature again leaves nothing behind on the device.
+#[test]
+fn a_feature_that_is_tried_again_keeps_what_it_has() {
+    let mut stage = Stage::new(&with(256 * MIB), vec![Box::new(UiRenderer::new())]);
+    let target = stage.target();
+    stage.apply(pages);
+    stage.frame();
+    let (mut before, mut keys) = (0, 0);
+    for round in 0..4 {
+        stage.apply(|c| c.set_ui(quad(target, UiTexture::White, 3_400_000)));
+        let mut out = Vec::new();
+        for _ in 0..4 {
+            out = stage.frame().quarantined;
+        }
+        assert_eq!(out, ["ui"]);
+        stage.apply(|c| c.set_ui(quad(target, UiTexture::White, 1)));
+        assert!(stage.renderer.retry_feature("ui").unwrap());
+        let report = stage.frame();
+        assert!(report.quarantined.is_empty(), "{:?}", report.warnings);
+        assert_eq!(report.counters.ui_batches, 1);
+        let (used, now) = (stage.used(), stage.renderer.pipeline_keys().count());
+        if round == 0 {
+            (before, keys) = (used, now);
+        }
+        assert_eq!((used, now), (before, keys), "round {round}");
+    }
+}
+
+/// Also one whose `init` finds no memory on a new device.
+#[test]
+fn a_feature_that_does_not_fit_leaves_nothing_behind() {
+    let mut stage = Stage::new(&with(512 * MIB), vec![Box::new(UiRenderer::new())]);
+    stage.apply(pages);
+    stage.frame();
+    stage.renderer.simulate_device_loss();
+    let empty = Renderer::new(&with(512 * MIB), &RendererDescriptor::default(), vec![]).unwrap();
+    let least = empty.device().allocated_bytes().unwrap();
+    stage.renderer.recover(&with(least + 20 * MIB)).unwrap();
+    assert_eq!(stage.frame().quarantined, ["ui"]);
+    assert!(stage.renderer.retry_feature("ui").is_err());
+    let before = stage.used();
+    for _ in 0..3 {
+        assert!(stage.renderer.retry_feature("ui").is_err());
+        assert_eq!(stage.used(), before);
+    }
 }

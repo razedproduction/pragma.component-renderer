@@ -217,6 +217,9 @@ struct FeatureSlot {
     quarantine: Option<RenderError>,
     /// Whether it was said that it fails in `extract` while it is quarantined.
     deaf: bool,
+    /// Whether what `init` made is there: then it is not called again on this device, where it would leave all of that
+    /// behind (DECISIONS.md #253).
+    ready: bool,
 }
 
 #[derive(Debug)]
@@ -1215,6 +1218,7 @@ impl Renderer {
             feature,
             name,
             criticality,
+            ready: quarantine.is_none(),
             quarantine,
             deaf: false,
         });
@@ -1306,7 +1310,9 @@ impl Renderer {
             .try_reserve(self.pending_picks())
             .map_err(|_| RenderError::out_of_memory(self.pending_picks()))?;
         for slot in &mut self.features {
-            match next.init_feature(&mut *slot.feature, slot.name) {
+            let made = next.init_feature(&mut *slot.feature, slot.name);
+            slot.ready = made.is_ok();
+            match made {
                 Ok(()) => slot.quarantine = None,
                 Err(source) if slot.criticality == Criticality::Essential => {
                     return Err(RenderError::Feature {
@@ -1463,7 +1469,8 @@ impl Renderer {
             .map(|slot| (slot.name, slot.quarantine.is_some()))
     }
 
-    /// Re-enables a quarantined feature: its `init` runs again and it joins the next frame.
+    /// Re-enables a quarantined feature: it joins the next frame with what it has. Its `init` runs again only if that
+    /// failed on this device, or if the feature panicked.
     /// Returns `false` for an unknown or active feature.
     ///
     /// # Errors
@@ -1479,11 +1486,14 @@ impl Renderer {
         };
         // Out of the list for the call, and back in its place whatever `init` returned.
         let mut slot = self.features.remove(index);
-        let result = {
+        let result = if slot.ready {
+            Ok(())
+        } else {
             let _feature = Scope::new(&self.sink, slot.name);
             self.init_feature(&mut *slot.feature, slot.name)
         };
         if result.is_ok() {
+            slot.ready = true;
             slot.quarantine = None;
         }
         self.features.insert(index, slot);
@@ -2703,6 +2713,8 @@ impl Renderer {
             feature: slot.name,
             error: failure.error.clone(),
         });
+        // What a panic left behind may be anything.
+        slot.ready &= !matches!(failure.error, RenderError::Panic { .. });
         slot.quarantine = Some(failure.error);
         slot.deaf = false;
         Ok(())

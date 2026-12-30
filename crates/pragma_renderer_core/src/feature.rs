@@ -179,8 +179,10 @@ pub trait RenderFeature: Send + 'static {
         let _ = device;
     }
 
-    /// Shaders, layouts, pipelines, persistent GPU data. Called once with the device, and again
-    /// when the device is recovered.
+    /// Shaders, layouts, pipelines, persistent GPU data. Called once with the device, and again when the device is
+    /// recovered: then nothing that was made before is there. After it failed, or the feature panicked, it is called
+    /// again on the same device when the program or the renderer retries the feature: then give back first what is
+    /// large. A handle of a lost device only gives an error when it is destroyed.
     ///
     /// # Errors
     ///
