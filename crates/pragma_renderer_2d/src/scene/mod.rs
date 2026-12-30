@@ -681,10 +681,10 @@ impl Scene2d {
                             let made = (&mut out.shade, &mut out.masks);
                             let of_view = (&mut self.shades, &mut self.masks);
                             match shadows_of(cx, of_view, all, scratch, &shadows, of, made) {
-                                Err(
-                                    error @ (RenderError::OutOfMemory { .. }
-                                    | RenderError::LimitExceeded { .. }),
-                                ) => {
+                                Err(error)
+                                    if error.is_out_of_memory()
+                                        || matches!(error, RenderError::LimitExceeded { .. }) =>
+                                {
                                     cx.skipped("shadows of 2D lights in a view", 1, error);
                                     None
                                 }
@@ -887,9 +887,10 @@ impl Scene2d {
             }
         }
         let shadows = Shadow2dSettings::of(cx.settings()).enabled;
-        self.shades.begin(cx.device(), views, shadows);
-        self.masks
-            .begin(cx.device(), if shadows { views } else { 0 });
+        let before = cx.submitted_frames();
+        self.shades.begin(cx.device(), before, views, shadows);
+        let masks = if shadows { views } else { 0 };
+        self.masks.begin(cx.device(), before, masks);
         if !self.store.records.is_empty() {
             let done = cx.sync_resident(&mut self.store.records)?;
             if let Some(old) = done.replaced {
@@ -935,13 +936,19 @@ fn shadows_of(
     if ground.made {
         masks.stale(view.index());
     }
-    let Some((asks, paper)) = lamps.choose(cx, settings, view)? else {
-        return Ok(None);
+    let mut masked = || {
+        let Some((asks, paper)) = lamps.choose(cx, settings, view)? else {
+            return Ok(None);
+        };
+        let of = (&ground, &paper);
+        let all = (store, pipelines);
+        masks.update(cx, all, (settings, view.index()), of, asks, mask)
     };
-    let of = (&ground, &paper);
-    let all = (store, pipelines);
-    let masked = masks.update(cx, all, (settings, view.index()), of, asks, mask)?;
-    Ok(masked.map(|masked| (ground.plan, masked)))
+    let masked = masked();
+    if ground.made && !matches!(masked, Ok(Some(_))) {
+        shades.left_out(view.index());
+    }
+    Ok(masked?.map(|masked| (ground.plan, masked)))
 }
 
 /// From the pixels of a view to those of its picture, and the size of that: `Layer` in the shader.
@@ -1022,8 +1029,9 @@ impl RenderFeature for Scene2d {
     }
 
     fn make_room(&mut self, device: &mut Device) {
-        self.shades.begin(device, 0, false);
-        self.masks.begin(device, 0);
+        // All of it goes, whatever came to the device.
+        self.shades.begin(device, 0, 0, false);
+        self.masks.begin(device, 0, 0);
     }
 
     fn quality(&self, level: QualityLevel, _: &Limits, settings: &mut RenderSettings) {

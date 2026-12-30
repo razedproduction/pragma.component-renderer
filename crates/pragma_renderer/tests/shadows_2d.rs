@@ -802,6 +802,52 @@ fn lamps_that_were_away_have_new_shadows() {
     }
 }
 
+/// The same with a sprite: that something else changes after it hides none of its moves.
+#[test]
+fn a_sprite_that_moved_in_the_dark_leaves_no_ghost() {
+    for adapter in adapters() {
+        let one = Light2d::Point(lamp(0.0, 24.0, soft(1.0)));
+        let dark = Light2d::Point(lamp(0.0, 24.0, None));
+        let place = SpriteTransform::at(9.0, 2.0);
+        let sprite = |casts_shadow| Sprite {
+            casts_shadow,
+            ..Sprite::new(None, Vec2::splat(6.0))
+        };
+        let mut stage = Stage::flat(&adapter);
+        plane(&mut stage);
+        let (light, thing, other) = stage.apply(|c| {
+            let thing = c.spawn_sprite(sprite(true).with_transform(SpriteTransform::at(-9.0, 6.0)));
+            let other =
+                c.spawn_sprite(sprite(false).with_transform(SpriteTransform::at(0.0, -9.0)));
+            (c.spawn_light_2d(one), thing, other)
+        });
+        for _ in 0..3 {
+            stage.frame();
+        }
+        stage.apply(|c| c.update_light_2d(light, dark));
+        stage.frame();
+        stage.apply(|c| c.set_sprite_transform(thing, place));
+        stage.frame();
+        stage.apply(|c| c.set_sprite_transform(other, SpriteTransform::at(3.0, -9.0)));
+        stage.frame();
+        stage.apply(|c| c.update_light_2d(light, one));
+        assert_eq!(counts(&mut stage).drawn, 1);
+        for _ in 0..60 {
+            stage.frame();
+        }
+        let again = stage.picture();
+        let (_, fresh) = shot(&adapter, 2, Shadow2dSettings::default(), |stage| {
+            plane(stage);
+            stage.apply(|c| {
+                c.spawn_sprite(sprite(true).with_transform(place));
+                c.spawn_sprite(sprite(false).with_transform(SpriteTransform::at(3.0, -9.0)));
+                c.spawn_light_2d(one);
+            });
+        });
+        assert!(same(&again, &fresh));
+    }
+}
+
 /// Each level of quality is another one for 2D: how many lamps have shadows, and how fine they are.
 #[test]
 fn levels_of_quality_change_the_shadows() {

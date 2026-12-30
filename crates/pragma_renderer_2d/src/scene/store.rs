@@ -710,8 +710,6 @@ impl Store {
         if !self.may_cast {
             return;
         }
-        self.cast_moves.clear();
-        self.cast_many = false;
         let mut any = false;
         for &slot in &self.dirty {
             let entry = self.entries.get(slot as usize).and_then(Option::as_ref);
@@ -720,7 +718,12 @@ impl Store {
             if !now && !before.casts {
                 continue;
             }
-            any = true;
+            if !any {
+                // What is there belongs to the last count of `casts`, also when nothing of it changes now.
+                any = true;
+                self.cast_moves.clear();
+                self.cast_many = false;
+            }
             // Without memory for it, all of it is looked at again.
             if self.cast_moves.len() >= FEW_CASTERS || self.cast_moves.try_reserve(1).is_err() {
                 self.cast_many = true;

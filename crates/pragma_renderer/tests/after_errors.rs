@@ -20,8 +20,9 @@ use pragma_renderer::core::{
     SurfaceDesc, SurfaceId, ViewDesc,
 };
 use pragma_renderer::d2::{
-    Camera2d, Drawable, Scene2d, Scene2dCommands, Sprite, SpriteId, Tile, TileMap, TileSet, Tiles,
-    UiCommands, UiFrame, UiRenderer, UiTexture, UiTextureDesc, UiTextureFormat, UiVertex,
+    Camera2d, Drawable, Light2d, PointLight2d, Scene2d, Scene2dCommands, Shadow2d, Sprite,
+    SpriteId, SpriteTransform, Tile, TileMap, TileSet, Tiles, UiCommands, UiFrame, UiRenderer,
+    UiTexture, UiTextureDesc, UiTextureFormat, UiVertex,
 };
 use pragma_renderer::d3::{Camera, DirectionalLight, Light, Scene3d, Scene3dCommands};
 use pragma_renderer::pragma_math::Vec2;
@@ -361,7 +362,7 @@ fn commands_for_nobody_are_reported() {
 fn pages(c: &mut SceneCommands) {
     let desc = UiTextureDesc::new(UiTextureFormat::Rgba8Linear, 1024, 1024);
     for _ in 0..8 {
-        c.create_ui_texture(desc, None);
+        let _ = c.create_ui_texture(desc, None);
     }
 }
 
@@ -410,4 +411,59 @@ fn a_feature_that_does_not_fit_leaves_nothing_behind() {
         assert!(stage.renderer.retry_feature("ui").is_err());
         assert_eq!(stage.used(), before);
     }
+}
+
+/// A thing that stops light, and then a lamp when there are only `left` KiB more. Returns whether something of its
+/// shadows found no memory: then it gets some.
+fn lamp_with(left: u64) -> bool {
+    let mut stage = Stage::new(&with(24 * MIB), vec![Box::new(Scene2d::new().unwrap())]);
+    let target = stage.target();
+    stage.apply(|c| {
+        c.spawn_camera_2d(Camera2d::new(target));
+        let at = SpriteTransform::at(4.0, 0.0);
+        c.spawn_sprite(Sprite {
+            casts_shadow: true,
+            ..Sprite::new(None, Vec2::ONE).with_transform(at)
+        });
+    });
+    for _ in 0..4 {
+        assert_eq!(stage.frame().warnings, []);
+    }
+    let rows = (24 * MIB - stage.used() - left * 1024) / 4096;
+    let ballast = stage.apply(|c| {
+        c.add_render_texture(RenderTextureDesc::new(1024, u32::try_from(rows).unwrap()))
+    });
+    assert_eq!(stage.frame().warnings, []);
+    stage.apply(|c| {
+        c.spawn_light_2d(Light2d::Point(PointLight2d {
+            range: 30.0,
+            shadows: Some(Shadow2d::default()),
+            ..PointLight2d::default()
+        }));
+    });
+    let skipped = |report: &FrameReport| {
+        let of = |w: &RenderWarning| matches!(w, RenderWarning::ContentSkipped { .. });
+        report.warnings.iter().any(of)
+    };
+    if !skipped(&stage.frame()) {
+        return false;
+    }
+    stage.apply(|c| c.remove_texture(ballast));
+    for _ in 0..10 {
+        let report = stage.frame();
+        if !skipped(&report) {
+            assert_eq!(report.counters.shadows.drawn, 1, "{left} KiB");
+            return true;
+        }
+    }
+    panic!("still without memory");
+}
+
+/// The picture of what stops light was planned, and the mask for it found no memory: nothing was drawn, so it is not
+/// taken for done when there is memory.
+#[test]
+fn shadows_that_found_no_memory_are_drawn_later() {
+    // One or the other of its textures does not fit.
+    let short = (0..40).filter(|left| lamp_with(left * 64)).count();
+    assert!((4..40).contains(&short), "{short}");
 }
