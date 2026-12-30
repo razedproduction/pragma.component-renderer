@@ -4006,7 +4006,7 @@ table replaces the milestones that the notes under "Decided, not yet broken down
 
 | Stage | Module | With it |
 |---|---|---|
-| C1 | Terrain from a height map | shadows of terrain far away |
+| C1 | Terrain from a height map | shadows of terrain far away. The ground for more (2026-12-30): heights and layers of a tile come from a source that the developer can replace, also at run time and in parts, as a brush needs it; where a tile lies comes from its spatial frame, so that nothing assumes a flat world. Planets are not made by the renderer |
 | C2 | Distance fields and SDF terrain | fields of meshes, the clipmap around the camera, **soft shadows from it as a setting**, for the far part of the sun and for chosen lamps |
 | C2b | Prototype of cheap global illumination, in `samples/` | see "Decided, not yet broken down"; it becomes an official extension or ends with a record of why not |
 | C3 | Trees and grass | wind |
