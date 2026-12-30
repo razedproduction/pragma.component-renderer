@@ -1,0 +1,16 @@
+# Programs for docs/review-m5-decisions.md, written as an outside developer would: the facade crate and its public
+# API and nothing else. A workspace of its own, which is not part of the renderer's or of its CI.
+[workspace]
+
+[package]
+name = "review_m5_decisions"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+pragma_renderer = { path = "../../crates/pragma_renderer" }
+
+[profile.release]
+debug = 1

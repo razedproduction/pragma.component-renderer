@@ -1,0 +1,84 @@
+{
+  "compiler": {
+    "name": "slangc",
+    "version": "2026.24.2"
+  },
+  "arguments": [
+    "-target",
+    "spirv",
+    "-profile",
+    "spirv_1_5",
+    "-fvk-use-entrypoint-name",
+    "-warnings-as-errors",
+    "all"
+  ],
+  "modules": [
+    {
+      "name": "own::forward",
+      "path": "own/forward.slang",
+      "sha256": "7a1b2bf1a159f97e2a5b58edb8eca2d3d5416bad6d9d2c1c99e0bc53b1d82a2f"
+    },
+    {
+      "name": "own::tone",
+      "path": "own/tone.slang",
+      "sha256": "a02be78f7cea56a0dd1b6a90b90eecca742937b680ec8cfc880e62b3ed92d467"
+    },
+    {
+      "name": "pragma::color",
+      "sha256": "e18d38eff351da7222865379971a2f75a6fb81a6a58a759bc1ab83927484494b"
+    },
+    {
+      "name": "pragma::draw3d",
+      "sha256": "22b8e129958de7734e4916a787352888e7489f285966cd28e7a0a4d70b432ac9"
+    },
+    {
+      "name": "pragma::fullscreen",
+      "sha256": "eb43dc966ad6960202a221f1d9ed65f08d278b73e14216ae313824d5e0c5aeb9"
+    },
+    {
+      "name": "pragma::numbers",
+      "sha256": "8f8c00cbfae1524691504f39b0cb4a9796a23d6e108a57441b1c991c00ee5627"
+    },
+    {
+      "name": "pragma::view",
+      "sha256": "d4770011679de4db2fbfb9737e07ddb8fcaf83fce9b6bfa0e611b089402ad530"
+    }
+  ],
+  "variants": [
+    {
+      "root": "own::forward",
+      "defs": {},
+      "modules": [
+        "own::forward",
+        "pragma::color",
+        "pragma::draw3d",
+        "pragma::fullscreen",
+        "pragma::numbers",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs",
+        "vertex vs_sky",
+        "fragment fs_sky"
+      ],
+      "file": "compiled/own.forward.spv",
+      "sha256": "8bafba1950308332cf1678868261b4eaf85772d4a0885883f7ca295651fdff1c"
+    },
+    {
+      "root": "own::tone",
+      "defs": {},
+      "modules": [
+        "own::tone",
+        "pragma::fullscreen",
+        "pragma::view"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs"
+      ],
+      "file": "compiled/own.tone.spv",
+      "sha256": "cd6017cdaa8627b08e5e7405b646629f0b488c3992eadb27823e151b73fa71a1"
+    }
+  ]
+}
