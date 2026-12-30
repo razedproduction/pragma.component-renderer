@@ -57,6 +57,7 @@ mod surfaces;
 #[path = "support/surround.rs"]
 mod surround;
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -664,6 +665,29 @@ fn camera(target: RenderTarget) -> Camera {
     }
 }
 
+/// What was said that changes no picture, each once for a scene.
+static NOTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Whether a warning says only that something takes longer, as where other programs have the memory for a cache. It is
+/// printed, and [`main`] says how many there were.
+fn keeps_the_picture(name: &str, warning: &RenderWarning) -> bool {
+    let RenderWarning::ContentSkipped { kind, error, .. } = warning else {
+        return false;
+    };
+    // As `FrameReport::is_out_of_memory` has it.
+    if !kind.ends_with("cache") {
+        return false;
+    }
+    let text = format!("{name}: no {kind}");
+    if NOTED
+        .lock()
+        .is_ok_and(|mut noted| noted.insert(text.clone()))
+    {
+        println!("{text}: {error}");
+    }
+    true
+}
+
 /// Where the images go.
 struct Output<'a> {
     gpu: &'a Choice,
@@ -866,6 +890,7 @@ fn shown_scene(
         let failed = report.warnings.iter().any(|warning| {
             use RenderWarning::{ContentSkipped, PipelineFailed};
             matches!(warning, ContentSkipped { .. } | PipelineFailed { .. })
+                && !keeps_the_picture(name, warning)
         });
         if failed || begun.elapsed().as_secs() > 60 {
             let impostors = report.counters.impostors;
@@ -890,9 +915,11 @@ fn shown_scene(
             }
         }
         let report = renderer.render(pool, &input)?;
-        let reduced = |w: &RenderWarning| matches!(w, RenderWarning::LimitsReduced { .. });
-        let expected = out.limits.is_some() && report.warnings.iter().all(reduced);
-        if !(report.warnings.is_empty() || expected) || !report.quarantined.is_empty() {
+        let expected = |w: &RenderWarning| {
+            out.limits.is_some() && matches!(w, RenderWarning::LimitsReduced { .. })
+                || keeps_the_picture(name, w)
+        };
+        if !report.warnings.iter().all(expected) || !report.quarantined.is_empty() {
             return Err(format!("{name}: {:?} {:?}", report.warnings, report.quarantined).into());
         }
         picks.extend(
@@ -2517,6 +2544,7 @@ fn steady_scene(adapter: &Adapter, pool: &ThreadPool, out: &Output<'_>, one: &St
     renderer.apply(commands)?;
     let mode = QualityMode::new(one.tier, one.mode);
     let picture = steady_picture(
+        name,
         &mut renderer,
         pool,
         surface,
@@ -2543,6 +2571,7 @@ fn steady_scene(adapter: &Adapter, pool: &ThreadPool, out: &Output<'_>, one: &St
 /// Waits for a mode, also for whether the scene has all pixels of the view. Then 24 frames, each after `change`,
 /// and a screenshot of the last one.
 fn steady_picture(
+    name: &str,
     renderer: &mut Renderer,
     pool: &ThreadPool,
     surface: SurfaceId,
@@ -2560,8 +2589,10 @@ fn steady_picture(
     let mut rests = 0;
     loop {
         let report = renderer.render(pool, &input)?;
-        let reduced = |w: &RenderWarning| matches!(w, RenderWarning::LimitsReduced { .. });
-        if !report.warnings.iter().all(reduced) || !report.quarantined.is_empty() {
+        let expected = |w: &RenderWarning| {
+            matches!(w, RenderWarning::LimitsReduced { .. }) || keeps_the_picture(name, w)
+        };
+        if !report.warnings.iter().all(expected) || !report.quarantined.is_empty() {
             return Err(format!("{:?} {:?}", report.warnings, report.quarantined).into());
         }
         let settled = renderer
@@ -2707,10 +2738,17 @@ fn quality_scene(
     };
     let mode = QualityMode::new(tier, quality.into());
     let native = RenderResolution::from(quality) == RenderResolution::Native;
-    let picture = steady_picture(&mut renderer, pool, surface, (mode, native), |c, _| {
-        camera.cuts = 1;
-        c.update_camera(id, camera);
-    })?;
+    let picture = steady_picture(
+        "reference",
+        &mut renderer,
+        pool,
+        surface,
+        (mode, native),
+        |c, _| {
+            camera.cuts = 1;
+            c.update_camera(id, camera);
+        },
+    )?;
     Ok(((picture.width, picture.height), picture.pixels))
 }
 
@@ -3312,7 +3350,11 @@ fn options() -> Res<Options> {
 
 fn main() -> ExitCode {
     match options().and_then(|options| run(&options)) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            let noted = NOTED.lock().map_or(0, |noted| noted.len());
+            println!("{noted} warnings that change no picture");
+            ExitCode::SUCCESS
+        }
         Err(err) => {
             eprintln!("pass_images: {err}");
             ExitCode::FAILURE
