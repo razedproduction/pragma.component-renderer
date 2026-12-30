@@ -1373,6 +1373,8 @@ impl Shadows {
         }
         self.work = work;
         self.step_lamps(cx, lights, step);
+        // Before anything can fail: then the units learn that nothing was drawn.
+        self.pending = Some((cx.submitted_frames(), ShadowWork::of(out)));
         self.need(cx, pipelines, batches, out)?;
         if show {
             let found = self.pipeline(cx, pipelines, SHOW)?;
@@ -1432,10 +1434,37 @@ impl Shadows {
             return Ok(());
         }
         let empty = unit.tiles().iter().all(|tile| tile.now.is_empty());
+        // What this unit never had is work that is done once.
+        let work = |size: u32| {
+            let texels = u64::from(size).saturating_mul(size.into());
+            let tiles = unit.tiles().iter().filter(|tile| again(tile, true));
+            tiles.fold(0u64, |all, tile| {
+                let triangles = tile.now.triangles.saturating_mul(TEXELS_FOR_A_TRIANGLE);
+                all.saturating_add(texels).saturating_add(triangles.into())
+            })
+        };
+        let (new, had) = (unit.drawn.is_none(), unit.size != 0);
+        let work = work(if resize || !had {
+            unit.target
+        } else {
+            unit.size
+        });
+        if resize && !empty && !cx.take_work(work) {
+            // It keeps its place, and shows what is there.
+            self.put_off(cx, at);
+            return Ok(());
+        }
         let mut all = all;
-        if !empty && (unit.size == 0 || resize) {
+        if !empty && (!had || resize) {
             if self.find_place(at) {
                 all = true;
+                if new && !resize && !cx.take_work(work) {
+                    if let Some(Some(unit)) = self.units.get_mut(at) {
+                        unit.free(&mut self.squares);
+                    }
+                    self.put_off(cx, at);
+                    return Ok(());
+                }
             } else if self
                 .units
                 .get(at)
@@ -1700,6 +1729,17 @@ impl Shadows {
         unit.fresh = true;
         unit.waited = 0;
         Ok(())
+    }
+
+    /// The unit at `at` waits for a later frame.
+    fn put_off(&mut self, cx: &mut PrepareContext<'_>, at: usize) {
+        if let Some(Some(unit)) = self.units.get_mut(at) {
+            unit.waited = unit.waited.saturating_add(1);
+            let tiles = unit.tiles().iter().filter(|tile| !tile.now.is_empty());
+            let tiles = u32::try_from(tiles.count()).unwrap_or(u32::MAX);
+            let counts = &mut cx.counters().shadows;
+            counts.postponed = counts.postponed.saturating_add(tiles);
+        }
     }
 
     /// Finds places for the unit at `at`, of the size it should have or of a smaller one. For one without

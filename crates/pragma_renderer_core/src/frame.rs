@@ -197,6 +197,8 @@ pub struct FrameCounters {
     pub lights: crate::LightCounts,
     /// The shadows of the frame.
     pub shadows: crate::ShadowCounts,
+    /// The work that is done once, and how much of it is still to come (DECISIONS.md #254).
+    pub work: crate::WorkCounts,
     /// The pictures of meshes that are far away.
     pub impostors: crate::ImpostorCounts,
     /// The vertices that morph targets moved: of the instances that something draws and that have other weights than

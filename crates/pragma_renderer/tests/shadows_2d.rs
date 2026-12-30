@@ -870,9 +870,19 @@ fn levels_of_quality_change_the_shadows() {
         for (level, (lights, drawn)) in QualityLevel::ALL.into_iter().zip(expected) {
             let settings = stage.renderer.quality_settings(level);
             stage.renderer.apply_settings(settings).unwrap();
-            let counted = counts(&mut stage);
-            let made = (counted.lights, counted.masks, counted.drawn);
-            assert_eq!(made, (lights, lights, drawn), "{level:?}");
+            // The fields come in pieces (DECISIONS.md #254).
+            let (mut masks, mut all) = (0, 0);
+            let counted = loop {
+                let counters = stage.frame().counters;
+                masks += counters.shadows.masks;
+                all += counters.shadows.drawn;
+                if counters.work.waiting == 0 {
+                    break counters.shadows;
+                }
+            };
+            assert_eq!((counted.lights, all), (lights, drawn), "{level:?}");
+            // One that comes moves the parts of others.
+            assert!(masks >= lights, "{level:?}: {masks}");
             pictures.extend(stage.picture().map(|picture| picture.0));
         }
         for (i, picture) in pictures.iter().enumerate() {

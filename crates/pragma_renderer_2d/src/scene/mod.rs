@@ -346,6 +346,8 @@ pub struct Scene2d {
     lamps: Lamps,
     shades: Shades,
     masks: Masks,
+    /// The settings of the last frame.
+    shadowed: Option<Shadow2dSettings>,
     /// Whether the pipelines for lit layers are registered at the start.
     prewarmed_lights: bool,
     scratch: Scratch,
@@ -406,6 +408,7 @@ impl Scene2d {
             lamps: Lamps::default(),
             shades: Shades::default(),
             masks: Masks::default(),
+            shadowed: None,
             prewarmed_lights: false,
             scratch: Scratch::default(),
             flats: Vec::new(),
@@ -886,7 +889,11 @@ impl Scene2d {
                 let _ = cx.device().destroy_buffer(buffer);
             }
         }
-        let shadows = Shadow2dSettings::of(cx.settings()).enabled;
+        let settings = Shadow2dSettings::of(cx.settings());
+        if self.shadowed.replace(settings) != Some(settings) {
+            self.lamps.forget_shadows();
+        }
+        let shadows = settings.enabled;
         let before = cx.submitted_frames();
         self.shades.begin(cx.device(), before, views, shadows);
         let masks = if shadows { views } else { 0 };
@@ -936,7 +943,7 @@ fn shadows_of(
     if ground.made {
         masks.stale(view.index());
     }
-    let mut masked = || {
+    let masked = || {
         let Some((asks, paper)) = lamps.choose(cx, settings, view)? else {
             return Ok(None);
         };
@@ -1019,6 +1026,7 @@ impl RenderFeature for Scene2d {
         // themselves.
         self.shades.forget();
         self.masks.forget();
+        self.shadowed = None;
         self.pipelines = Some(Pipelines::new(cx, self.prewarmed_lights)?);
         Ok(())
     }
@@ -1032,6 +1040,7 @@ impl RenderFeature for Scene2d {
         // All of it goes, whatever came to the device.
         self.shades.begin(device, 0, 0, false);
         self.masks.begin(device, 0, 0);
+        self.shadowed = None;
     }
 
     fn quality(&self, level: QualityLevel, _: &Limits, settings: &mut RenderSettings) {

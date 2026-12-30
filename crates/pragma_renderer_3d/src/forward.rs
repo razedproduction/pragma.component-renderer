@@ -1803,6 +1803,7 @@ impl Scene3d {
                 && !self.extras.is_coarse(Mode::DEFAULT)
                 && !self.extras.waits_for(Mode::DEFAULT)
                 && self.shadows.settled()
+                && self.surroundings.settled()
                 && !waits();
             self.patterns.work(cx, &kit, &mut frame.gathering)?;
             self.probes

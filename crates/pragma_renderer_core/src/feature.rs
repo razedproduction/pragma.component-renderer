@@ -642,6 +642,44 @@ impl PrepareContext<'_> {
         *self.hold = true;
     }
 
+    /// Asks for a part of what the GPU may do in this frame of work that is done once, as `texels` that are written or
+    /// read ([`WorkSettings`](crate::WorkSettings)). When it says no, show something simpler or what was there, and ask
+    /// again in the next frame: the report then says that something is still to come. One that does more in a frame than
+    /// is allowed gets a yes if it is the first, so make the pieces small, and ask for what matters most first.
+    ///
+    /// ```
+    /// # use pragma_renderer_core::PrepareContext;
+    /// /// Makes a table of 256 x 256 texels with 64 samples when there is room for it.
+    /// fn table(cx: &mut PrepareContext<'_>, made: &mut bool) {
+    ///     if !*made && cx.take_work(256 * 256 * 64) {
+    ///         *made = true;
+    ///     }
+    /// }
+    /// ```
+    pub fn take_work(&mut self, texels: u64) -> bool {
+        let takes = self.report.counters.work.texels == 0 || texels <= self.work_left();
+        let work = &mut self.report.counters.work;
+        if takes {
+            work.texels = work.texels.saturating_add(texels);
+        } else {
+            work.waiting = work.waiting.saturating_add(1);
+        }
+        takes
+    }
+
+    /// Counts work that is done once and cannot wait, so that the others get less.
+    pub fn add_work(&mut self, texels: u64) {
+        let work = &mut self.report.counters.work;
+        work.texels = work.texels.saturating_add(texels);
+    }
+
+    /// What [`take_work`](Self::take_work) has left in this frame.
+    #[must_use]
+    pub fn work_left(&self) -> u64 {
+        let all = crate::WorkSettings::of(self.settings).texels_per_frame;
+        all.saturating_sub(self.report.counters.work.texels)
+    }
+
     /// Compiles those of `keys` that are not there on `executor`, and says whether they all are. Call it in each
     /// frame until it does: at most one new shader module is checked in a frame, which takes milliseconds
     /// on the thread of the frame (DECISIONS.md #127). One that failed was reported and counts as there.

@@ -77,6 +77,7 @@ mod ids;
 mod later;
 mod memory;
 mod mesh_pool;
+mod work;
 pub use mesh_pool::{VertexPool, VertexRegion};
 mod modules;
 mod pick;
@@ -159,6 +160,7 @@ pub use spatial::{
     CELL_SIZE, Cell, Listed, MAX_FRAME_DEPTH, Places, SpatialFrame, SpatialFrameId, cell_centre,
 };
 pub use view::{AntiAliasing, RenderTarget, Tonemapping, VIEW_UNIFORM_SIZE, ViewDesc, ViewIndex};
+pub use work::{WorkCounts, WorkSettings};
 
 /// The `pragma_rhi` this crate is built with; `pragma_rhi::pragma_core` is the matching
 /// `pragma_core`. Naming them through this re-export keeps the versions equal.
