@@ -534,7 +534,7 @@ branch when it is off. Debug views, lines, the grid and outlines have none.
 
 With
 the dynamic sky, aerial perspective from the atmosphere's tables colors the distance. Volumetric
-fog with light shafts is a growth path on the cluster grid.
+fog with light shafts is an optional feature on the cluster grid, planned for M6c.
 
 ### 6.9 Local reflection probes (M5, DECISIONS #39)
 
@@ -1005,7 +1005,7 @@ not a change of the base:
 | SSR (planned for M6, see the roadmap), contact shadows (SSAO is in the base, §6.10) | depth prepass, `SceneNormals` slot | — |
 | Bindless materials | material table in storage buffers | texture binding arrays (device feature) |
 | 2D GI (radiance cascades) | the 2D occluder distance field (§7.2), emission of sprites, compute passes | — |
-| GI (probes, DDGI), volumetric fog | compute passes, history resources, cluster grid, the sky's environment (§6.7), reflection probes (§6.9) | — (ray queries later) |
+| GI (probes, DDGI) | compute passes, history resources, cluster grid, the sky's environment (§6.7), reflection probes (§6.9) | — (ray queries later) |
 | Hardware ray tracing | the graph's pass kinds, resident buffers | acceleration structures, ray queries (needs `pragma_rhi`) |
 | Texture streaming, memory budgets | asset commands with replace in place (§11), mip-level debug view | — |
 | Async compute | per-pass queue hint | a second queue (not in `pragma_rhi` today) |
