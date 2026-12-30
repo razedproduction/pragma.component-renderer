@@ -282,6 +282,16 @@ pub enum RenderWarning {
         /// What the views have.
         enabled: crate::AntiAliasing,
     },
+    /// A setting that is on does nothing for a camera: it is drawn as without it. Said once for each camera and reason,
+    /// and again after it was otherwise (DECISIONS.md #242).
+    SettingIgnored {
+        /// The type and its field, as in `ShadowSettings::soft_sun`.
+        setting: &'static str,
+        /// The camera, as [`ObjectId::raw`](crate::ObjectId::raw) of its id says it.
+        camera: crate::RawId,
+        /// What is missing.
+        needs: SettingNeeds,
+    },
     /// A feature's own degradation.
     Feature {
         /// The feature.
@@ -289,6 +299,18 @@ pub enum RenderWarning {
         /// What happened.
         message: String,
     },
+}
+
+/// What a setting needs that a camera or the device has not, in [`RenderWarning::SettingIgnored`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SettingNeeds {
+    /// [`AntiAliasing::Temporal`](crate::AntiAliasing::Temporal), which the camera did not ask for or the device has not.
+    Temporal,
+    /// A higher tier of shading than the camera has.
+    HigherTier,
+    /// More bindings for a shader than the device has.
+    Bindings,
 }
 
 /// The most warnings one report keeps; the rest are counted in

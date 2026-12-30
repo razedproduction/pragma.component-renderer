@@ -139,6 +139,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
   - `Renderer::fitting_quality` and the cache of shadows leave memory to other programs (decision #236): `spare_memory`. A card of 1 GB gets `High`, not `Ultra`, in a window of 1920 by 1080.
   - `ShadowSettings::wide_lamps`, on in `High` and `Ultra`: softer edges close to a lamp (decisions #235, #238).
   - `ShadowSettings::soft_sun`, off in every level: shadows of the sun that get softer with the distance of what casts them, for views with `AntiAliasing::Temporal` above the tier `Low` (decision #240). `O` in the window, `frame_budget --soft-sun`.
+- `RenderWarning::SettingIgnored` with `SettingNeeds`: a chosen setting that does nothing for a camera is said once, with what is missing (decision #242). `PrepareContext::setting_ignored` for extensions.
   - `DeviceRequirements::minimum` asks for uniform buffers of 16 KiB, which every Vulkan device has.
   - In shaders `view.size`, and `to_whole` and `pixel_at` of `pragma.numbers`: whole numbers without the cost of a conversion (decision #220).
   - In shaders `local_lights(surface, pixel, before)`, for those that know the other light of the surface: shadows of lamps that nobody can see next to it are not looked up.
@@ -263,6 +264,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 ### Fixed
 
 - A change of settings with little memory left held the textures of both levels at once, up to 829 MiB of the 861 that a card of 1 GB gives. The old ones go first now, and the second shadow atlas is no longer made at the cost of all else (decision #233).
+- `AntiAliasing::Temporal` kept a trace of the past at edges for ever, up to 11 of 255, where alpha had changed or a frame was broken (decision #241).
 - An exposure that was once no number or infinite stayed so for ever, and with it the picture (decision #232).
 - A shadow map is drawn again when what stands in it takes another level of detail, as when the pictures of an impostor are there; it kept the shadow of the old one. The pipeline for shadows of impostors is registered at the start, so that `Renderer::prewarm` reaches it.
 - After a cut (`Camera::cuts`) `Temporal` and `Upscale` used the automatic exposure of the place before for one frame. The new exposure was measured in that picture and kept a trace of it for seconds.

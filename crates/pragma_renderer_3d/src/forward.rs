@@ -20,7 +20,7 @@ use pragma_renderer_core::{
     LinearRgba, MaterialId, MeshId, ObjectId, PassContext, PrepareContext, QualityLevel,
     RasterPass, RenderError, RenderFeature, RenderGraphBuilder, RenderResolution, RenderSettings,
     RingUse, SCENE_NORMALS_FORMAT, SceneColor, SceneDepth, SceneMotion, SceneNormals,
-    SceneObjectIds, TextureDesc, ViewDesc, ViewIndex,
+    SceneObjectIds, SettingNeeds, TextureDesc, ViewDesc, ViewIndex,
 };
 
 use crate::QualityMode;
@@ -195,6 +195,8 @@ pub struct Scene3d {
     shadow_work: ShadowWork,
     receivers: Option<ShadowBindings>,
     soft_sun: SoftSun,
+    /// Which settings of shadows each camera goes without, bits of `IGNORED`; and those of this frame.
+    ignored: [Vec<(CameraId, u8)>; 2],
     /// The bytes of a table without cascades.
     soft_table: Vec<u8>,
     /// Somebody asked for normals in the last frame that was built, and there are pipelines for them now.
@@ -1306,6 +1308,49 @@ impl Scene3d {
         cx.table().put(states);
     }
 
+    /// Says which settings of the shadows a camera goes without, once (DECISIONS.md #242).
+    fn tell_ignored(&mut self, cx: &mut PrepareContext<'_>) {
+        let settings = ShadowSettings::of(cx.settings());
+        let sun = self.sun().0.is_some_and(|sun| sun.shadows);
+        let soft = settings.softens() && sun;
+        let wide = settings.enabled && settings.wide_lamps && self.lights.lamps().next().is_some();
+        let [told, now] = &mut self.ignored;
+        now.clear();
+        for view in &self.views {
+            if view.capture || view.mode != DebugView::None {
+                continue;
+            }
+            // What the camera will have, not what it has while pipelines are on their way.
+            let low = view.wanted.is_low();
+            let temporal = cx
+                .views()
+                .get(view.index.0 as usize)
+                .is_some_and(ViewDesc::is_temporal);
+            let without = [
+                soft && !self.soft_sun.is_possible(),
+                soft && low,
+                soft && !temporal,
+                wide && low,
+            ];
+            let mut bits = 0u8;
+            for (at, _) in without.iter().enumerate().filter(|(_, without)| **without) {
+                bits |= 1 << at;
+            }
+            if bits == 0 {
+                continue;
+            }
+            let before = told.iter().find(|(camera, _)| *camera == view.camera);
+            let before = before.map_or(0, |(_, bits)| *bits);
+            for (at, (setting, needs)) in IGNORED.into_iter().enumerate() {
+                if bits & !before & 1 << at != 0 {
+                    cx.setting_ignored(setting, ObjectId::raw(view.camera), needs);
+                }
+            }
+            now.push((view.camera, bits));
+        }
+        self.ignored.swap(0, 1);
+    }
+
     /// Whether somebody wants the normals of the scene: who asked in the last frame, as features come after
     /// this one, and the ambient occlusion of the settings.
     fn wants_normals(&mut self, cx: &PrepareContext<'_>) -> bool {
@@ -2335,6 +2380,7 @@ impl Scene3d {
             let softens = ShadowSettings::of(cx.settings()).softens() && self.sun().0.is_some();
             let coming = ahead.as_ref().is_some_and(|ahead| ahead.soft_sun);
             self.soft_sun.prepare(cx, softens, coming)?;
+            self.tell_ignored(cx);
             for view in &mut self.views {
                 // Its noise is for views that are smoothed over time.
                 let of = cx.views().get(view.index.0 as usize);
@@ -2650,6 +2696,14 @@ fn need_look(
     }
     Ok(())
 }
+
+/// What `Scene3d::tell_ignored` can say.
+const IGNORED: [(&str, SettingNeeds); 4] = [
+    ("ShadowSettings::soft_sun", SettingNeeds::Bindings),
+    ("ShadowSettings::soft_sun", SettingNeeds::HigherTier),
+    ("ShadowSettings::soft_sun", SettingNeeds::Temporal),
+    ("ShadowSettings::wide_lamps", SettingNeeds::HigherTier),
+];
 
 /// The table of shadows `table` for surfaces that get the shadow of the sun in another way: the number of cascades is in
 /// its first number, below that of `WIDE_LAMPS` in `shadows.slang`.
@@ -2976,6 +3030,7 @@ impl RenderFeature for Scene3d {
         self.enriching = None;
         self.receivers = None;
         self.soft_sun.init(cx, &pipelines.scene)?;
+        self.ignored.iter_mut().for_each(Vec::clear);
         self.shadow_work = ShadowWork::default();
         self.motion.reset();
         self.morphs.init(cx)?;

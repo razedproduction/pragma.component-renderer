@@ -5658,13 +5658,15 @@ The owner has ended the speed work with this. Decisions #216 to #228 and #232 to
 | pictures | lavapipe, 253 in `tests/expected`, with 1 and 4 workers; the least limits of a device |
 | changes at run time, with `soft_sun` too | `many_changes_leave_nothing_behind`, [below](#many-changes-at-run-time--2026-12-29) |
 | `soft_sun`: no stall, nothing left behind, a lost device, not in `Low` or without `Temporal` | `the_sun_gets_soft_and_sharp`, `a_frame_over_time_allocates_what_its_passes_do` |
-| `soft_sun` off costs nothing | all 128 shaders of before have the same SPIR-V |
+| `soft_sun` off costs nothing | all 128 shaders of before have the same SPIR-V, and the times of the GTX 650 are the same |
+| `soft_sun` on costs 1.92 to 3.10 ms | the GTX 650, two runs ([numbers](speed.md#softer-shadows-of-the-sun-a-setting)) |
+| a setting that does nothing for a camera is said (#242) | `a_setting_that_does_nothing_is_said_once` |
 
 **What stays open**
 
 1. The cause of the [broken change to `Ultra`](#the-change-from-high-to-ultra-open--2026-12-29) is not proven, and `Ultra` has not run on the owner's card since. The rule about it stands.
 2. No card newer than the GTX 650 has been measured. The [command](#a-newer-card-on-linux) is there; it is to be run before M6.
-3. `soft_sun` as a pass has to be measured on the GTX 650 ([command](speed.md#softer-shadows-of-the-sun-a-setting)). Known are 2.4 to 5.3 ms of the same filter in the lit shader.
+3. What `Temporal` keeps is rounded now (#241): `nothing_broken_stays` has to pass on the GTX 650, and the cost of it has to be measured there.
 4. To be merged before the renderer, in this order: [pull request 18 of `pragma_rhi`](https://github.com/razedproduction/pragma.component-rhi/pull/18), then its branch `claude/depth-read-and-compare`, which the pin `e7c6ad5` is on.
 5. Wishes for `pragma_rhi`, none of them gone around: a readback into a slice of the caller without an allocation; copies between textures on the null backend without one for each row; the version of the driver in `AdapterInfo`.
 6. What M5h [waits for](#m5h--what-pragma_rhi-can-do-now) on the GTX 650: the commands below.
@@ -5770,7 +5772,8 @@ M5 has no list of exit criteria of its own. What it promised are the boxes of it
 | M5h | what `pragma_rhi` can do now | proven, not on the GPU | its tests and pictures on lavapipe |
 | M5i | first search for time | proven | accepted on the GTX 650 to `00e5ec0` |
 | M5i | second search for time | proven | #238 measured on the GTX 650 |
-| M5i | soft shadows of the sun, a setting | proven, not on the GPU | its tests on lavapipe |
+| M5i | soft shadows of the sun, a setting | proven | its tests, measured on the GTX 650 |
+| M5i | nothing of the past stays in `Temporal` (#241) | proven, not on the GPU | `nothing_broken_stays` on lavapipe |
 
 **Goals that were missed** and accepted by the coordinator: a pattern 0.76 ms for 0.5; probes 5.27 for 4; two things with layers 2.04 for 1; impostors as above; the frames of a night that make tables 0.65 for 0.5.
 

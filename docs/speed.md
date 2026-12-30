@@ -180,10 +180,15 @@ Tighter clusters take 0 lamps of `relief` and 0.1 of `court` from a pixel: dropp
 
 `ShadowSettings::soft_sun`, off in every level (#240): the farther the caster, the softer. The owner keeps it as it is, over the goal of 1.5 ms.
 
-| GPU ms on top of #238, GTX 650, 1920 by 1080, `High` | `sunyard` | `court` | `relief` |
+| GPU ms, GTX 650, 1920 by 1080, `High` | `sunyard` | `court` | `relief` |
 |---|---|---|---|
-| in the lit shader, as the experiment `sun_soft` | +2.4 | +3.2 | +5.3 |
-| in a pass of its own, as built | not measured | not measured | not measured |
+| off, as #238 | 16.87 | 43.62 | 44.27 |
+| on | 18.79 | 46.72 | 46.31 |
+| what it costs | **+1.92** | **+3.10** | **+2.04** |
+| the pass; the opaque pass, off and on | 2.81; 3.66, 2.76 | 3.30; 23.02, 22.52 | 3.45; 29.31, 27.89 |
+| the same filter in the lit shader, the experiment | +2.4 | +3.2 | +5.3 |
+
+`lampyard`, without a sun: 17.55 both ways. Memory: 2.1 MiB. Two runs, which agree to 0.05.
 
 - `sunyard`: 14 % of the bytes differ, by up to 51. `court`, with the Moon for a sun: 1.2 %, by up to 3. `relief`: 0.5 %, by up to 2. The pass against the experiment: at most 1, 1 and 2.
 - Where a near and a far caster overlap, a thin faint line may stay at the near one.

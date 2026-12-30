@@ -85,6 +85,11 @@ impl SoftSun {
         Ok(())
     }
 
+    /// Whether the device can have it at all.
+    pub(crate) const fn is_possible(&self) -> bool {
+        self.key.is_some()
+    }
+
     pub(crate) const fn is_ready(&self) -> bool {
         self.ready.is_some()
     }

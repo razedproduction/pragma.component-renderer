@@ -1253,6 +1253,21 @@ impl PrepareContext<'_> {
             .wrapping_add(self.residents.removals())
     }
 
+    /// Reports that `setting` does nothing for `camera`, for want of what it `needs`:
+    /// [`RenderWarning::SettingIgnored`]. Say it once, not in every frame.
+    pub fn setting_ignored(
+        &mut self,
+        setting: &'static str,
+        camera: crate::RawId,
+        needs: crate::SettingNeeds,
+    ) {
+        self.report.warn(RenderWarning::SettingIgnored {
+            setting,
+            camera,
+            needs,
+        });
+    }
+
     /// Reports `count` things of a `kind` that are left out because of `error`.
     pub fn skipped(&mut self, kind: &'static str, count: u32, error: RenderError) {
         if count > 0 {

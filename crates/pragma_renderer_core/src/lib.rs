@@ -123,7 +123,7 @@ pub use feature::{
 pub use finish::AntiAliasingState;
 pub use frame::{
     FrameCounters, FrameInput, FrameOutcome, FrameReport, MAX_WARNINGS, ProfileScope, ProfileSink,
-    RenderSettings, RenderWarning, SettingsState, SkipReason, SurfaceOutcome,
+    RenderSettings, RenderWarning, SettingNeeds, SettingsState, SkipReason, SurfaceOutcome,
 };
 pub use gpu::{
     BindLayouts, ByteWriter, DRAW_WINDOW, FrameTable, OBJECT_SIZE, Ring, RingAlloc, RingUse,

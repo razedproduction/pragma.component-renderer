@@ -32,15 +32,15 @@ use std::time::{Duration, Instant};
 
 use pragma_renderer::core::{
     AlphaMode, AntiAliasing, AutoExposure, DeviceRequirements, FrameInput, FrameReport,
-    LargeTransform, LinearRgba, MaterialDesc, MeshData, QualityLevel, RenderFeature,
+    LargeTransform, LinearRgba, MaterialDesc, MeshData, ObjectId, QualityLevel, RenderFeature,
     RenderResolution, RenderSettings, RenderTarget, RenderWarning, Renderer, RendererDescriptor,
-    SceneCommands, SettingsState, SurfaceDesc, SurfaceId,
+    SceneCommands, SettingNeeds, SettingsState, SurfaceDesc, SurfaceId,
 };
 use pragma_renderer::d2::{Scene2d, Shadow2dSettings};
 use pragma_renderer::d3::{
     AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionSettings, Camera, DirectionalLight,
     Environment, Exposure, Light, MeshInstance, NightSky, PatternSettings, PbrSettings, PbrTier,
-    ProbeRefresh, ProbeSettings, Projection, Scene3d, Scene3dCommands, ShadowSettings,
+    PointLight, ProbeRefresh, ProbeSettings, Projection, Scene3d, Scene3dCommands, ShadowSettings,
     Surroundings, SurroundingsSettings,
 };
 use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale};
@@ -143,8 +143,11 @@ impl Stage {
         self.input = self.input.next(delta);
         let report = self.renderer.render(&self.pool, &self.input).unwrap();
         assert!(report.presented());
-        // Only a test that asks for less than usual has those.
-        let bad = |w: &&RenderWarning| !matches!(w, RenderWarning::LimitsReduced { .. });
+        // Only a test that asks for less than usual has the first, and for what a view cannot have the second.
+        let bad = |w: &&RenderWarning| {
+            use RenderWarning::{LimitsReduced, SettingIgnored};
+            !matches!(w, LimitsReduced { .. } | SettingIgnored { .. })
+        };
         assert_eq!(report.warnings.iter().find(bad), None);
         report
     }
@@ -726,6 +729,136 @@ fn the_sun_gets_soft_and_sharp() {
     }
 }
 
+/// A chosen setting that does nothing for a camera is said once, with what is missing, and again after it was otherwise
+/// (DECISIONS.md #242).
+#[test]
+fn a_setting_that_does_nothing_is_said_once() {
+    const SOFT: &str = "ShadowSettings::soft_sun";
+    const WIDE: &str = "ShadowSettings::wide_lamps";
+    let look = |target, tier, smooth| Camera {
+        tier: Some(tier),
+        anti_aliasing: Some(smooth),
+        ..Camera::new(target)
+    };
+    let settings = |on| {
+        let mut settings = RenderSettings::default();
+        settings.set(ShadowSettings {
+            soft_sun: on,
+            wide_lamps: on,
+            ..ShadowSettings::default()
+        });
+        settings
+    };
+    let said = |stage: &mut Stage| {
+        let mut said = Vec::new();
+        let mut quiet = 0;
+        // Until all is there, and a while after it.
+        while quiet < 20 {
+            let report = stage.frame();
+            let waits = report.settings == SettingsState::Waiting
+                || stage.renderer.compiling_pipelines() > 0;
+            quiet = if waits { 0 } else { quiet + 1 };
+            for warning in report.warnings {
+                if let RenderWarning::SettingIgnored {
+                    setting,
+                    camera,
+                    needs,
+                } = warning
+                {
+                    said.push((setting, camera, needs));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        said
+    };
+    for adapter in adapters() {
+        let mut cameras = None;
+        let mut stage = Stage::new(&adapter, 2, settings(true), |c, target| {
+            low_sun(c, target)?;
+            let first = c.spawn_camera(look(target, PbrTier::Low, AntiAliasing::Temporal));
+            let second = c.spawn_camera(look(target, PbrTier::Medium, AntiAliasing::Off));
+            let third = c.spawn_camera(look(target, PbrTier::Medium, AntiAliasing::Temporal));
+            cameras = Some([first, second, third]);
+            Ok(())
+        });
+        let target = RenderTarget::Surface(stage.surface);
+        let [low, sharp, fine] = cameras.unwrap();
+        // The camera of the scene has the defaults: neither `Low` nor smoothed over time.
+        let mut first = said(&mut stage);
+        first.retain(|(_, camera, _)| [low, sharp, fine].iter().any(|id| id.raw() == *camera));
+        let at_first = [
+            (SOFT, low.raw(), SettingNeeds::HigherTier),
+            (SOFT, sharp.raw(), SettingNeeds::Temporal),
+        ];
+        assert_eq!(first, at_first);
+        assert_eq!(said(&mut stage), []);
+        // A lamp with a shadow, and a camera that loses what it had.
+        let mut commands = stage.renderer.commands();
+        let _ = commands.spawn_light(Light::Point(PointLight {
+            position: DVec3::new(0.0, 2.0, 1.0),
+            shadows: Some(1.0),
+            ..PointLight::default()
+        }));
+        commands.update_camera(fine, look(target, PbrTier::Medium, AntiAliasing::Off));
+        stage.renderer.apply(commands).unwrap();
+        let second = said(&mut stage);
+        let mut then = vec![
+            (WIDE, low.raw(), SettingNeeds::HigherTier),
+            (SOFT, fine.raw(), SettingNeeds::Temporal),
+        ];
+        assert_eq!(second, then);
+        // Off, nothing is missing; on again, all of it is.
+        stage.renderer.apply_settings(settings(false)).unwrap();
+        assert_eq!(said(&mut stage), []);
+        stage.renderer.apply_settings(settings(true)).unwrap();
+        let mut again = said(&mut stage);
+        again.retain(|(_, camera, _)| [low, sharp, fine].iter().any(|id| id.raw() == *camera));
+        then.splice(0..0, at_first);
+        assert_eq!(again.len(), then.len(), "{again:?}");
+        assert!(then.iter().all(|of| again.contains(of)), "{again:?}");
+
+        // A device whose shaders cannot read the maps.
+        let mut limits = DeviceRequirements::minimum().limits;
+        limits.max_storage_buffer_binding_size = 1 << 20;
+        limits.max_buffer_size = 16 << 20;
+        let desc = RendererDescriptor {
+            required_limits: Some(limits),
+            ..RendererDescriptor::default()
+        };
+        let mut renderer = Renderer::new(&adapter, &desc, vec![Box::new(Scene3d::new())]).unwrap();
+        renderer.apply_settings(settings(true)).unwrap();
+        let surface = renderer
+            .add_offscreen_surface(&SurfaceDesc {
+                width: SIZE,
+                height: SIZE,
+                ..SurfaceDesc::default()
+            })
+            .unwrap();
+        let mut commands = renderer.commands();
+        low_sun(&mut commands, RenderTarget::Surface(surface)).unwrap();
+        renderer.apply(commands).unwrap();
+        let mut input = FrameInput::fixed(0, 1.0 / 60.0);
+        let mut times = 0;
+        for _ in 0..10 {
+            let report = renderer.render(&stage.pool, &input).unwrap();
+            input = input.next(1.0 / 60.0);
+            let of = |w: &&RenderWarning| {
+                matches!(
+                    w,
+                    RenderWarning::SettingIgnored {
+                        setting: SOFT,
+                        needs: SettingNeeds::Bindings,
+                        ..
+                    }
+                )
+            };
+            times += report.warnings.iter().filter(of).count();
+        }
+        assert_eq!(times, 1);
+    }
+}
+
 /// What stands in the light: things that change their shapes, or groups of things, far ones as pictures.
 enum Things {
     Faces(faces::Faces),
@@ -797,6 +930,7 @@ fn many_changes_leave_nothing_behind() {
         assert!(!report.is_out_of_memory(), "{:?}", report.warnings);
         let only_the_cache = report.warnings.iter().all(|warning| {
             matches!(warning, RenderWarning::ContentSkipped { kind, .. } if *kind == "shadow cache")
+                || matches!(warning, RenderWarning::SettingIgnored { .. })
         });
         assert!(only_the_cache, "{:?}", report.warnings);
         report

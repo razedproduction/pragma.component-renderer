@@ -104,19 +104,20 @@ pub struct ShadowSettings {
     pub light_bias: f32,
     /// Whether the edges of the shadows of lamps are softened farther where a texel of their map is larger than a
     /// pixel, so that its steps are not seen (DECISIONS.md #235, #238). For four more reads at such an edge. Off by default,
-    /// and in the tier `Low`.
+    /// and in the tier `Low`, where a [`SettingIgnored`](pragma_renderer_core::RenderWarning::SettingIgnored) says so.
     pub wide_lamps: bool,
     /// Whether the shadows of the sun get softer the farther away what casts them is: a post has a sharp shadow at its
     /// foot and a soft one at its end (DECISIONS.md #240). Off by default and in every level of quality.
     ///
     /// It is noise that only smoothing over time takes away. So it is for views with
     /// [`AntiAliasing::Temporal`](pragma_renderer_core::AntiAliasing::Temporal) that are not in the tier
-    /// [`Low`](crate::PbrTier::Low); all others keep the usual filter, as what is transparent does everywhere.
+    /// [`Low`](crate::PbrTier::Low); all others keep the usual filter, as what is transparent does everywhere, and the report
+    /// says once for each camera what is missing: [`SettingIgnored`](pragma_renderer_core::RenderWarning::SettingIgnored).
     /// The camera sees the depth and the normals of the scene first, also where nothing else asks for them, and a
     /// texture with a byte for each pixel is written: 2 MB at 1920 by 1080.
     ///
-    /// On a GTX 650 at 1920 by 1080 in `High` the same filter in the shader of the surfaces took 2.4 to 5.3 ms, the
-    /// more the more edges there are; the pass that has it now is to be measured.
+    /// On a GTX 650 at 1920 by 1080 in `High` it takes 1.9 to 3.1 ms, the more the more edges there are, and nothing in a
+    /// scene without a sun.
     pub soft_sun: bool,
 }
 
