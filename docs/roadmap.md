@@ -3959,6 +3959,10 @@ Done in four parts (proposal of 2026-12-26; the owner asked to give the optional
 
 - [ ] `pragma_rhi`: `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect`
       (DECISIONS #28), before this milestone
+- [ ] **A look back, before the first part** (owner, 2026-12-30): the decisions and the public API are read once against the principle of the engine by
+      somebody who did not write them. Can each be left out or replaced through the public API? Does it fail or lower a setting in silence? What of
+      enormous worlds, 2D, two cameras? Does a program pay that does not use it? What gives a wrong result in silence or leaves our problem to
+      the developer is repaired; a compromise with a reason stays. One list, decided by the owner, and no second round
 - [ ] **A fault, found by an outside review on 2026-12-30: slanted objects.** An object is taken as a place, a turn and a scale (`LargeTransform`).
       A child that is turned under a parent with an uneven scale is slanted, and that is lost: with a parent of (2, 1, 1) and a child turned by 45°
       about Z the edges of a cube are 127° apart, and are drawn at 90°. An object can be given with its whole linear part, in `f64` for the place
