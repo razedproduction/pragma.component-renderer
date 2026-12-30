@@ -29,7 +29,7 @@
     {
       "name": "pragma::temporal",
       "path": "pragma/temporal.slang",
-      "sha256": "06ec124800e9dbc3a781cad2c84fd795a74ebfb504dfa23af4a0edb2d7daeb7b"
+      "sha256": "4d711bb4710435abdf9bc02cc59372aa8e58cc44162c52b33da6b1220e1fbf8a"
     },
     {
       "name": "pragma::upscale",
@@ -79,7 +79,7 @@
         "fragment fs"
       ],
       "file": "compiled/pragma.temporal.spv",
-      "sha256": "f7e47934ee6fe04b5b93955ba07be99ea4f984fa797f561a1464ef4c94a5a46b"
+      "sha256": "0f08f0fa12cf8bd29cf72ab09f3bc4e31ce536b8164895221a053aafef10d6ca"
     },
     {
       "root": "pragma::upscale",

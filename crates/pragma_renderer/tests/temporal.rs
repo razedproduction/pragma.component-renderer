@@ -32,7 +32,9 @@ use pragma_renderer::d3::{
     Camera, CameraId, DirectionalLight, Environment, Exposure, Light, MeshInstance, MeshInstanceId,
     PbrTier, PointLight, Projection, QualityStates, Scene3d, Scene3dCommands, Sky,
 };
-use pragma_renderer::post::{BloomSettings, Develop, LocalExposureSettings, Smooth, Upscale};
+use pragma_renderer::post::{
+    BloomSettings, Develop, LocalExposureSettings, Smooth, TemporalSettings, Upscale,
+};
 use pragma_renderer::pragma_math::{Affine3, DQuat, DVec3, Quat, Vec3};
 use pragma_renderer::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool};
 use pragma_renderer::pragma_rhi::pragma_core::tasks::{AsyncConfig, Executor};
@@ -1271,7 +1273,8 @@ impl RenderFeature for BrokenExposure {
 }
 
 /// The picture some seconds after a frame in which something was `broken`, with the eye and gathered frames.
-fn seconds_after(adapter: &Adapter, broken: Box<dyn RenderFeature>) -> Vec<u8> {
+/// `new` is that of [`TemporalSettings`].
+fn seconds_after(adapter: &Adapter, new: f32, broken: Box<dyn RenderFeature>) -> Vec<u8> {
     let after: Vec<Box<dyn RenderFeature>> = vec![
         broken,
         Box::new(Upscale::new()),
@@ -1282,6 +1285,7 @@ fn seconds_after(adapter: &Adapter, broken: Box<dyn RenderFeature>) -> Vec<u8> {
     let mut stage = Stage::with(adapter, 1, mode, RenderResolution::Native, SIZE, after);
     let mut settings = RenderSettings::default();
     settings.set(mode);
+    settings.change::<TemporalSettings>(|temporal| temporal.new = new);
     settings.change::<BloomSettings>(|bloom| bloom.enabled = true);
     settings.change::<LocalExposureSettings>(|local| local.enabled = true);
     stage.renderer.apply_settings(settings).unwrap();
@@ -1290,7 +1294,13 @@ fn seconds_after(adapter: &Adapter, broken: Box<dyn RenderFeature>) -> Vec<u8> {
         camera.exposure = Exposure::Auto(AutoExposure::default());
         camera.tonemapping = Tonemapping::AgX;
     });
-    for _ in 0..80 {
+    // The past goes the slower the less a new frame counts.
+    let frames = if new < TemporalSettings::default().new {
+        240
+    } else {
+        80
+    };
+    for _ in 0..frames {
         let _ = stage.frame();
         // Longer than the others, so that the eye gets used to it.
         stage.input = stage.input.next(0.5);
@@ -1319,6 +1329,7 @@ fn nothing_broken_stays() {
         [1.0e30, 5.0],
         [5.0, f32::NAN],
     ];
+    let usual = TemporalSettings::default().new;
     for adapter in gpu::gpu_adapters() {
         let scene = |block| {
             Box::new(Broken {
@@ -1339,14 +1350,22 @@ fn nothing_broken_stays() {
             let most = away.max().unwrap();
             assert!(most <= 2, "{what}: {most}");
         };
-        let wanted = seconds_after(&adapter, scene(GRAY));
+        let wanted = seconds_after(&adapter, usual, scene(GRAY));
         for block in blocks {
-            let picture = seconds_after(&adapter, scene(block));
+            let picture = seconds_after(&adapter, usual, scene(block));
             near(&wanted, picture, format!("{block:x?}"));
         }
-        let wanted = seconds_after(&adapter, exposure([5.0; 2]));
+        // The less a new frame counts, the smaller are the steps back: with this every device that cuts off half floats
+        // kept a part of the past for ever, and with the usual one some did (DECISIONS.md #241).
+        let less = 0.05;
+        let wanted = seconds_after(&adapter, less, scene(GRAY));
+        for block in [[NONE; 4], [0x3400, 0x3400, 0x3400, 0]] {
+            let picture = seconds_after(&adapter, less, scene(block));
+            near(&wanted, picture, format!("{block:x?} with {less}"));
+        }
+        let wanted = seconds_after(&adapter, usual, exposure([5.0; 2]));
         for kept in kept {
-            let picture = seconds_after(&adapter, exposure(kept));
+            let picture = seconds_after(&adapter, usual, exposure(kept));
             near(&wanted, picture, format!("{kept:?}"));
         }
     }

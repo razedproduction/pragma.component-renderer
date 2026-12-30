@@ -22,7 +22,7 @@ ShaderPackage::new(
             &[
                 ("pragma::fullscreen", 0x35b4_c836_2a89_80fe),
                 ("pragma::numbers", 0xfe95_4013_1a51_1c58),
-                ("pragma::temporal", 0x6967_bf63_7dd8_7e0a),
+                ("pragma::temporal", 0x17f4_d6e4_654f_067e),
                 ("pragma::view", 0xbfa4_2f6f_06da_32fa),
             ],
             include_bytes!("compiled/pragma.temporal.spv"),

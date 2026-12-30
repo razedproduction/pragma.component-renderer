@@ -147,6 +147,19 @@ Pictures both(float4 color, float counts, float moved)
     return o;
 }
 
+/// `color` as a half float that is nearer to the new `sample`. A device may cut off what a half float has no room for,
+/// and a small step is then no step: what is left of the past stays for ever, and of alpha it pulls at the color too
+/// (DECISIONS.md #241).
+float4 kept(float4 color, float4 sample)
+{
+    // The last bit of it: 2^-10 of its power of two, and 2^-24 for what is next to nothing.
+    float4 bit = max(asfloat(asuint(color) & 0x7f800000u) / 1024.0, 1.0 / 16777216.0);
+    float4 bits = color / bit;
+    float4 step = select(sample > color, ceil(bits), floor(bits));
+    // What is as near as that rests.
+    return select(abs(sample - color) < bit, round(bits), step) * bit;
+}
+
 [shader("fragment")]
 Pictures fs_first(Place place)
 {
@@ -235,5 +248,7 @@ Pictures fs(Place place)
     float hides = params.transparent * cover;
     counts = hides > 0.0 ? min(counts, around.near * (1.0 - hides) / hides) : counts;
     float all = counts + around.near;
-    return both(expand(lerp(old, around.color, around.near / max(all, 1e-6)), place.exposure), all, moved);
+    Pictures o = both(expand(lerp(old, around.color, around.near / max(all, 1e-6)), place.exposure), all, moved);
+    o.history = kept(o.history, expand(around.color, place.exposure));
+    return o;
 }
