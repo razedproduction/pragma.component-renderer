@@ -5714,7 +5714,7 @@ Drivers may move textures out of a card that is too full, and the desktop has it
 
 #### Many changes at run time — 2026-12-29
 
-`many_changes_leave_nothing_behind` changes the level, the size of the window, the scene and the eye in turn while frames are on their way, with 600 MiB, and compares with a program that began with the last settings: at most one step of 255 after 300 changes, without a message of the validation layer. That took three to four hours on lavapipe. `PRAGMA_CHANGES` says how many; 8 without it. For a milestone:
+`many_changes_leave_nothing_behind` changes the level, the size of the window, the scene and the eye in turn while frames are on their way, with 600 MiB, and compares with a program that began with the last settings: at most one step of 255 after 300 changes, without a message of the validation layer. That took three to four hours on lavapipe. On 2026-12-30, with `soft_sun` that comes and goes too, 120 changes: the same picture, no message. `PRAGMA_CHANGES` says how many; 8 without it. For a milestone:
 
 ```bash
 PRAGMA_CHANGES=300 python3 tools/validated.py --lavapipe -- cargo test --release --locked -p pragma_renderer --all-features --test settings many_changes -- --nocapture
