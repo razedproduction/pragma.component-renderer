@@ -897,14 +897,16 @@ Physical units only help if their values are at hand:
   the adapter; without them the setting degrades with a warning, the renderer still starts.
 - **Per-frame ring**: one `PerFrame` uniform/storage buffer per frame slot, bump-allocated with
   `min_*_buffer_offset_alignment`, bound with dynamic offsets; grows (with a warning) when a frame
-  overflows it, never silently drops data.
+  overflows it, never silently drops data. It grows no further than the largest buffer or binding of the device, and a
+  slot that is far larger than its frames need becomes smaller again (DECISIONS #256).
 - **Mesh pool**: vertices and indices of all meshes live in a few large buffers (one per vertex
   layout class, split into pages no larger than the device's `max_buffer_size`), sub-allocated by an
   offset allocator (own, no `unsafe`, checked against an oracle). Vertices are stored in **compact
   formats** chosen at upload (DECISIONS #44): octahedral 16-bit normals and tangents, `f16` texture
   coordinates, 16-bit positions relative to the mesh's bounds within a tolerance (the scale folded
   into the object's transform), else `f32`; skinning and morph outputs in the scratch region stay
-  unquantized. Growth adds pages and preserves existing offsets. Vacated ranges are reused. A mesh
+  unquantized. Growth adds pages and preserves existing offsets. Vacated ranges are reused, and a page that stays
+  empty is given back (DECISIONS #256). A mesh
   starts at a multiple of its stride: draws bind whole pages and use the base vertex and the first
   index (DECISIONS #76), which is also what multi-draw-indirect needs (§13).
 - **Resident objects** (DECISIONS #74): the core hands out 128-byte slots of one storage buffer. A
@@ -913,7 +915,8 @@ Physical units only help if their values are at hand:
   buffer serves all frames in flight, because the queue orders the writes.
 - **Cell tables** (DECISIONS #73, #79): per view 48 bytes in the ring for each cell that its lists
   name; `View::cell_table` is the place. With a moving camera over static objects these tables, the view uniforms and
-  the parts of the lists that changed go up, and nothing else.
+  the parts of the lists that changed go up, and nothing else. The number of cells in the world has no limit
+  (DECISIONS #255).
 - **The ring's mirror**: a CPU copy per frame slot identifies adjacent dirty 64-byte chunks.
 - **No per-frame heap allocation**: per-frame lists are `Vec`s cleared and reused; growth is
   amortized and goes through `try_reserve` → `RenderError::OutOfMemory`.
@@ -975,6 +978,9 @@ Physical units only help if their values are at hand:
   whose mesh is not ready is not drawn. Nothing waits.
 - **Retention policy** for device-loss recovery: `KeepCpuCopy` (re-upload from RAM), or
   `Reload` (the frame report lists assets whose data the engine must provide again).
+- **What does not fit** (DECISIONS #250): each asset is made by itself, also on a new device. One that finds no room is
+  *Failed* and named; its data stay, and it is tried again when the renderer makes room. Commands that were on their way when
+  the device was lost are done on the next one.
 - **Memory accounting**: bytes per asset kind in the report; budgets and eviction after 1.0.
 
 ## 12. Failure model (DECISIONS #15)
@@ -991,7 +997,10 @@ it, or a *degradation* recorded in the `FrameReport`. The policy, from the frame
 | the device lacks what the base needs | `RenderError::UnsupportedDevice` at creation, with the limit's name (DECISIONS #69) |
 | a foreign buffer is dead | the feature that binds it fails, as below |
 | `RhiError::DeviceLost` | `Renderer::recover(&adapter)`, or `recover_with_device` when others share it: a new device, `init` of every feature again, assets re-uploaded by their retention policy, the graph recompiled; every renderer id stays valid. Testable with `simulate_device_loss` on the null backend |
-| shader or pipeline compilation fails | the previous variant stays, or the material's fallback; a warning |
+| shader or pipeline compilation fails | the previous variant stays, or the material's fallback; a warning. A full queue or a moment without memory is no failure: it is tried again (DECISIONS #251) |
+| pipelines do not come | `Renderer::pending_pipelines` names them and their stage, and `RenderWarning::PipelinesStalled` tells after ten seconds without progress (DECISIONS #252) |
+| a command for an id that was removed | it changes nothing and counts as `RenderWarning::StaleId` (DECISIONS #246) |
+| a choice that cannot be | the nearest that can, or without it, and a warning that names it (DECISIONS #242, #257) |
 | asset decoding or upload fails | the asset is *Failed*, fallbacks render; a warning |
 | an optional feature fails (error, panic in a pass caught by `pragma_core`, `RhiError::InvalidCommand` naming its pass) | the frame is skipped, the feature is **quarantined**: its slots fall back, the graph is rebuilt without it, the report says why. It still takes its commands (DECISIONS #245), so the program can remove what was too much. `Renderer::retry_feature` re-enables it |
 | the device has too little memory | the first time after other settings or another size the renderer gives back what it can make again, waits for the GPU and tries once more (DECISIONS #213). What is refused then is left out and reported, or fails the frame: `is_out_of_memory`. A lower `QualityLevel` is the answer; it comes at once and has all the room there is |
@@ -1016,6 +1025,12 @@ scene (`start_pipelines`), and calls `hold_settings` while one is on its way. Wh
 settings of the next frame, all at once; `FrameReport::settings` says so. A feature that knows nothing of it only makes its
 pipelines when it draws, as before. `FrameCounters::pipeline_stalls` counts what a frame made on its own thread. What is likely
 to be drawn is registered in `init` (3D: `registry.rs`, for `InitContext` and `PrepareContext` alike), so that `prewarm` reaches it.
+
+**What waits, and work in pieces** (DECISIONS #248, #254): equal settings change nothing, and settings given while others are
+on their way wait behind them, only the newest. What has to be made once after a change, `recover` or `make_room` (shadow maps, the
+reflections of surroundings, shadows of 2D lamps) asks `PrepareContext::take_work` for a part of
+`WorkSettings::texels_per_frame`, the most important first; `FrameCounters::work` has what is left. That bounds texels and not
+time: the triangles in a shadow map, lamps on a pixel, the number of views and the uploads of a frame have no bound yet.
 
 One `RenderSettings` value holds every quality knob, with presets `Low`, `Medium`, `High`, `Ultra`.
 The core owns the quality level, internal and dynamic resolution, MSAA, present mode and debug view;
