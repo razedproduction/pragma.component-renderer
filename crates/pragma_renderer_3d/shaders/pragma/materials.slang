@@ -12,7 +12,7 @@ struct MaterialData
     float4 base_color;
     // The alpha has the bits of `material_maps`.
     float4 emissive;
-    // Metallic, roughness, unlit; the bits of the last one are the slot of the parameters of a material
+    // Metallic, roughness, unlit with a quarter of the cutoff; the bits of the last one are the slot of the parameters of a material
     // type, 0 without (DECISIONS.md #101).
     float4 params;
 };
@@ -34,6 +34,21 @@ public Material load_material(ObjectRef o, float2 uv)
     m.roughness = clamp(d.params.y, 0.045, 1.0);
     m.unlit = d.params.z > 0.5;
     return m;
+}
+
+/// The opacity of the material of `o` at `uv`, from 0 to 1: the alpha of `Material::base_color`. Fragment
+/// stage only, outside of branches.
+public float material_alpha(ObjectRef o, float2 uv)
+{
+    float alpha = materials[object_material(o)].base_color.a;
+    return saturate(alpha * base_color_texture.Sample(base_color_sampler, uv).a);
+}
+
+/// Where the alpha is less than this the surface has a hole; 0 for a material without holes.
+public float alpha_cutoff(ObjectRef o)
+{
+    // `material_bytes` in `material.rs` puts a quarter of it on top of whether it is unlit.
+    return frac(materials[object_material(o)].params.z) * 4.0;
 }
 
 /// Which maps a material has, and their numbers: for `pragma.maps`.

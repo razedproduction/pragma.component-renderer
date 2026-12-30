@@ -313,6 +313,12 @@ public LightData light_data(uint slot)
     return o;
 }
 
+/// The number of its shadow in the views' tables, plus one; 0 for a light without one.
+public uint light_shadow(uint slot)
+{
+    return objects[slot].refs.y;
+}
+
 /// Where a cell is in the view.
 public struct CellPlace
 {

@@ -17,7 +17,7 @@ use {
 /// (migration L-15). The device counts those made outside of the registry too.
 const MAX_PIPELINES: usize = 8192;
 /// The most pipelines of one shader root: more is a permutation explosion (DECISIONS.md #16).
-const MAX_VARIANTS: usize = 128;
+const MAX_VARIANTS: usize = 512;
 
 /// A registered structural variant in the current renderer.
 ///

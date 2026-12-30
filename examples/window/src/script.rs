@@ -64,6 +64,11 @@ impl Script {
             tier: PbrTier::Medium,
             samples: AntiAliasing::Off,
             resolution: RenderResolution::Native,
+            shadows: false,
+        };
+        let shaded = Look {
+            shadows: true,
+            ..plain
         };
         let low = Look {
             kind: Kind::Place(Place::Street),
@@ -137,6 +142,22 @@ impl Script {
                 kind: Kind::Lit,
                 ..plain
             }),
+            // Spot lights, then the sun; the maps are drawn anew on another device.
+            Step::Look(Look {
+                kind: Kind::Place(Place::Street),
+                ..shaded
+            }),
+            Step::LoseDevice,
+            Step::Look(Look {
+                kind: Kind::Place(Place::Street),
+                samples: AntiAliasing::Msaa4,
+                tier: PbrTier::Low,
+                ..shaded
+            }),
+            Step::Look(Look {
+                kind: Kind::Place(Place::Noon),
+                ..shaded
+            }),
             Step::Minimize,
             Step::Restore,
             Step::Look(Look {
@@ -202,6 +223,7 @@ impl Script {
                     && fits
                     && recovered
                     && view.settled()
+                    && view.has_shadows() == view.look().shadows
                     && aims.is_none_or(|target| self.rests(target))
             }
         };

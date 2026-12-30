@@ -17,9 +17,9 @@ use pragma_renderer_core::pragma_rhi::pragma_core::jobs::{PoolConfig, ThreadPool
 use pragma_renderer_core::pragma_rhi::{Instance, InstanceDescriptor};
 use pragma_renderer_core::{
     ColorLoad, Criticality, ExtractContext, FrameInput, FrameReport, InitContext, LinearRgba,
-    PickResult, PrepareContext, RENDER_TEXTURE_FORMAT, RenderError, RenderFeature,
+    OffscreenView, PickResult, PrepareContext, RENDER_TEXTURE_FORMAT, RenderError, RenderFeature,
     RenderGraphBuilder, RenderTarget, RenderTextureDesc, Renderer, RendererDescriptor, SceneColor,
-    SceneObjectIds, SurfaceDesc, SurfaceId, TextureId, ViewDesc,
+    SceneObjectIds, Slot, SurfaceDesc, SurfaceId, TextureDesc, TextureId, ViewDesc,
 };
 
 /// Which views the viewer adds: (target, viewport, object ids).
@@ -498,4 +498,149 @@ fn capture_recovers_from_missing_views_and_preserves_the_submitted_extent() {
     );
     assert!(world.renderer.poll_capture().is_none());
     world.renderer.capture(ViewIndex(0)).unwrap();
+}
+
+/// What passes without a view write is there in every view, once per frame.
+struct Shared {
+    seen: Arc<Mutex<SharedSeen>>,
+    targets: Vec<RenderTarget>,
+    own: Option<OffscreenView>,
+}
+
+#[derive(Debug, Default)]
+struct SharedSeen {
+    fail: bool,
+    submitted: Vec<u64>,
+    /// One for each frame that was built, then the views that found the slot.
+    order: Vec<&'static str>,
+    passes: Vec<&'static str>,
+}
+
+struct Common;
+
+impl Slot for Common {
+    const NAME: &'static str = "common";
+}
+
+impl RenderFeature for Shared {
+    fn name(&self) -> &'static str {
+        "shared"
+    }
+    fn criticality(&self) -> Criticality {
+        Criticality::Essential
+    }
+    fn init(&mut self, _cx: &mut InitContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+    fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.seen
+            .lock()
+            .unwrap()
+            .submitted
+            .push(cx.submitted_frames());
+        let view = |target| {
+            ViewDesc::new(
+                target,
+                DVec3::ZERO,
+                Quat::IDENTITY,
+                Mat4::perspective_infinite_reverse_rh(1.0, 1.0, 0.1),
+            )
+        };
+        for target in &self.targets {
+            cx.add_view(view(*target));
+        }
+        let target = *self.targets.first().unwrap();
+        self.own = Some(cx.write_view(&view(target), &[0])?);
+        Ok(())
+    }
+    fn build_frame(&self, graph: &mut RenderGraphBuilder) -> Result<(), RenderError> {
+        self.seen.lock().unwrap().order.push("frame");
+        let desc = TextureDesc::new(8, 8, RENDER_TEXTURE_FORMAT);
+        let common = graph.create_texture("common", desc);
+        let mut pass = graph.raster_pass("common");
+        let common = pass.write_color(common, ColorLoad::Clear(LinearRgba::BLACK));
+        let (seen, own) = (Arc::clone(&self.seen), self.own.unwrap());
+        pass.record(move |cx, _| {
+            assert!(cx.view().is_none());
+            let (_, offset) = cx.view_bind_group_at(own);
+            assert_eq!(offset % 16, 0);
+            seen.lock().unwrap().passes.push("common");
+            Ok(())
+        });
+        graph.set_slot::<Common>(common);
+        Ok(())
+    }
+    fn build(&self, graph: &mut RenderGraphBuilder, _view: &ViewDesc) -> Result<(), RenderError> {
+        if self.seen.lock().unwrap().fail {
+            return Err(RenderError::out_of_memory(1));
+        }
+        self.seen.lock().unwrap().order.push("view");
+        let common = graph.slot::<Common>()?;
+        let color = graph.slot::<SceneColor>()?;
+        let mut pass = graph.raster_pass("reads");
+        pass.sample(common);
+        let color = pass.write_color(color, ColorLoad::Clear(LinearRgba::BLACK));
+        let seen = Arc::clone(&self.seen);
+        pass.record(move |cx, _| {
+            assert!(cx.view().is_some());
+            seen.lock().unwrap().passes.push("view");
+            Ok(())
+        });
+        graph.set_slot::<SceneColor>(color);
+        Ok(())
+    }
+}
+
+#[test]
+fn passes_of_the_frame_come_first_and_all_views_read_them() {
+    let adapter = Instance::new(&InstanceDescriptor::null())
+        .adapters()
+        .remove(0);
+    let seen = Arc::new(Mutex::new(SharedSeen::default()));
+    // The targets come after the renderer; it takes the ids that they will have.
+    let mut ids = World::new();
+    let targets = vec![
+        RenderTarget::Surface(ids.window),
+        RenderTarget::Texture(ids.render_texture(16, 16)),
+    ];
+    let shared = Shared {
+        seen: Arc::clone(&seen),
+        targets: targets.clone(),
+        own: None,
+    };
+    let desc = RendererDescriptor::default();
+    let mut renderer = Renderer::new(&adapter, &desc, vec![Box::new(shared)]).unwrap();
+    let window = renderer
+        .add_offscreen_surface(&SurfaceDesc {
+            width: 64,
+            height: 32,
+            ..SurfaceDesc::default()
+        })
+        .unwrap();
+    let mut commands = renderer.commands();
+    let texture = commands.add_render_texture(RenderTextureDesc::new(16, 16));
+    renderer.apply(commands).unwrap();
+    assert_eq!(
+        targets,
+        [
+            RenderTarget::Surface(window),
+            RenderTarget::Texture(texture)
+        ]
+    );
+
+    let pool = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+    let mut input = FrameInput::fixed(0, 1.0 / 60.0);
+    for fail in [false, false, true, true, false, false] {
+        seen.lock().unwrap().fail = fail;
+        assert_eq!(renderer.render(&pool, &input).is_err(), fail);
+        input = input.next(1.0 / 60.0);
+    }
+    let seen = seen.lock().unwrap();
+    // A frame that failed is not counted: the one after it sees the same number again.
+    assert_eq!(seen.submitted, [0, 1, 2, 2, 2, 3]);
+    let good = ["frame", "view", "view"];
+    let bad = ["frame"];
+    let order: Vec<&str> = [&good[..], &good, &bad, &bad, &good, &good].concat();
+    assert_eq!(seen.order, order);
+    assert_eq!(seen.passes, ["common", "view", "view"].repeat(4));
 }

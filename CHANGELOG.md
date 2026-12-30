@@ -6,6 +6,19 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- **Shadows** of the sun, of point and of spot lights (decisions #170 and #171). A program in which no light asks for them keeps its pictures and picks byte for byte and its GPU times.
+  - `DirectionalLight::shadows: bool`; `PointLight::shadows` and `SpotLight::shadows: Option<f32>`, how much it matters. `MeshInstance::{cast_shadows, receive_shadows}`, both on by default.
+  - `ShadowSettings`: one atlas for all lights, up to four cascades for each camera, up to 64 lamps, and how many tiles are drawn in a frame. Only tiles in which something changed are drawn again.
+    When lights change places, shadows fade.
+  - `MeshInstance::is_static`: what such objects cast is kept while others move.
+  - `DebugView::Shadows` and `DebugView::ShadowAtlas`; `FrameCounters::shadows`; profile scope `shadows`.
+  - `window` shows them with the key `H`, `frame_budget` measures with `--shadows none|all|still` and the scene `court`. [Numbers](docs/roadmap.md#m5a--shadows-and-transparency).
+- **Holes and transparency** (decision #169): `MaterialDesc::alpha` with `AlphaMode::{Opaque, Mask, Blend}`, for the built-in material, maps and all material types. Leaves and fences have holes in every pass,
+  also in shadows and picks; glass is drawn after the opaque scene, sorted, in the same light. A program with opaque materials keeps its pictures byte for byte.
+- For extensions: `BuildStage::Transparent`; `RenderFeature::build_frame` with `PrepareContext::write_view` and `PassContext::view_bind_group_at` for passes that belong to no view;
+  `PrepareContext::submitted_frames`; `SceneGeometry::SHADOWS`, `GeometryPass::shadows` and `SceneLayouts::scene_with_shadows`; `MaterialVariant::{Alpha, Shadows, …}` and the definitions `ALPHA` and
+  `SHADOWS`; in shaders `sun_light(surface, pixel)`, `lights_at(surface, pixel)`, `material_alpha`, `alpha_cutoff`. [How](docs/extensions.md#holes-transparency-and-shadows-of-a-type).
+  Shadows do not fall on types without the new variants.
 - **Sprites, 2D cameras, and 2D with 3D** (decisions #144 to #153): the feature `d2::Scene2d`. A program that does not list it keeps its pictures byte for byte.
   - `Scene2dCommands` on `SceneCommands`: `spawn_sprite`, `update_sprite`, `set_sprite_transform`, `despawn_sprite`; `draw_sprite` for one frame; `spawn_camera_2d` and its like; `set_layer`.
   - `SpriteAtlas`: numbered and named rectangles that never bleed. Rectangles on multiples of 8 or 16, or padding with repeated borders, give more mip levels. `premultiply` for textures with alpha.
@@ -62,6 +75,12 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- **Shadows and transparency, for those who do not use them yet.** To move:
+  - New fields: `MaterialDesc::alpha`, `MeshInstance::{cast_shadows, receive_shadows, is_static}`, `DirectionalLight::shadows`, `PointLight::shadows`, `SpotLight::shadows`, `FrameCounters::shadows`.
+    End literals with `..Default::default()`, or `..MeshInstance::new(…)`.
+  - Modules of the 3D path have changed: build shader packages of extensions again with `tools/shaders.py build`; their sources stay as they are. `SCENE_DATA_VERSION` stays 3, so SPIR-V from files works on.
+  - `pragma.engine`: a component for lights with `shadows`, and `is_static` for what the level says does not move.
+  - `pragma.component-assets`: `alphaMode` and `alphaCutoff` of glTF become `MaterialDesc::alpha`. Until now such materials were drawn as opaque, and they still are if nobody sets it.
 - **2D changes three things for those who do not use it yet.** To move:
   - `FrameCounters` has the new fields `sprites` and `culled_sprites`.
   - Views may be overlays: a feature that draws into `SceneColor` skips those with `ViewDesc::is_overlay`.

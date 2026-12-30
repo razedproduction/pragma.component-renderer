@@ -12,14 +12,15 @@ use pragma_renderer_core::{
 #[cfg(feature = "hot-reload")]
 use pragma_renderer_core::{ShaderJob, SlangCompiler};
 
+use crate::extras::ExtraOf;
 use crate::material::Materials;
 use crate::material_type::{
     MaterialProgram, MaterialType, MaterialTypeError, MaterialTypeId, MaterialTypeState,
-    MaterialTypeStates, Source, VARIANTS,
+    MaterialTypeStates, Source,
 };
 use crate::pipelines::{
     Combo, DEBUG_VIEWS, DEPTH_BIT, Family, LAYOUTS, Pipelines, ReadyPasses, TypeKeys,
-    TypePipelines, pass_bit, resolve, variant_defs,
+    TypePipelines, VARIANTS, medium_variant, pass_bit, resolve,
 };
 use crate::quality::{MODES, Mode};
 use crate::scene::MaterialTypeCommand;
@@ -229,6 +230,13 @@ pub(crate) struct Version {
     failed: Needs,
     /// Whether something in use is neither ready nor failed.
     waiting: bool,
+    /// The pipelines for alpha and shadows that were asked for; `Err` for one that cannot be made.
+    extras: Vec<(ExtraOf, Result<RuntimePipeline, ()>)>,
+    /// The variants that they need besides those of the others, a bit for each, and those that cannot be had.
+    more: u32,
+    without: u32,
+    /// Whether one of them was asked for in this frame and is not there.
+    lacks: bool,
     #[cfg(feature = "hot-reload")]
     /// With the variants that it compiles.
     job: Option<(ShaderJob, Vec<usize>)>,
@@ -262,6 +270,10 @@ impl Version {
             ready: Needs::default(),
             failed: Needs::default(),
             waiting: true,
+            extras: Vec::new(),
+            more: 0,
+            without: 0,
+            lacks: false,
             #[cfg(feature = "hot-reload")]
             job: None,
         }
@@ -270,6 +282,7 @@ impl Version {
     /// Forgets a lost device. What the compiler had is started again.
     pub(crate) fn reset(&mut self) {
         self.pipes.clear();
+        self.extras.clear();
         (self.asked, self.ready, self.failed) = Default::default();
         self.waiting = true;
         #[cfg(feature = "hot-reload")]
@@ -282,7 +295,7 @@ impl Version {
         let own = self.code.get(at)?.as_ref();
         match &self.program.source {
             // What was given without variants for `Low` has those for `Medium` there.
-            Source::Spirv(_) => own.or_else(|| self.code.get(at & 3)?.as_ref()),
+            Source::Spirv(_) => own.or_else(|| self.code.get(medium_variant(at))?.as_ref()),
             #[cfg(feature = "hot-reload")]
             Source::Slang(_) => own,
         }
@@ -316,13 +329,15 @@ impl Version {
         work: &mut Work<'_>,
         needed: &Needs,
     ) -> Result<(), RenderError> {
-        if self.settled(needed) {
+        let more = self.more & !self.without != 0;
+        if self.settled(needed) && !more {
             return Ok(());
         }
         let Some(executor) = work.executor else {
             for (failed, needed) in self.failed.iter_mut().zip(needed) {
                 *failed |= needed;
             }
+            self.without |= self.more;
             return Err(RenderError::invalid(
                 "material type",
                 "the scene has no executor: see `Scene3d::with_executor`",
@@ -392,6 +407,18 @@ impl Version {
                 *missing = true;
             }
         }
+        self.more &= !self.without;
+        for at in 0..VARIANTS.len() {
+            let bit = 1u32.wrapping_shl(at as u32);
+            if self.more & bit == 0 {
+                continue;
+            }
+            if self.code(at).is_some() {
+                self.more &= !bit;
+            } else if let Some(missing) = missing.get_mut(at) {
+                *missing = true;
+            }
+        }
         if !missing.contains(&true) {
             return Ok(());
         }
@@ -404,8 +431,7 @@ impl Version {
             Source::Spirv(_) => Err(variants().next().map_or(
                 RenderError::invalid("material type", "missing variant"),
                 |(_, of)| {
-                    let defs = variant_defs(of);
-                    let names: Vec<_> = defs.iter().map(|(name, _)| *name).collect();
+                    let names: Vec<_> = of.iter().map(|(name, _)| *name).collect();
                     ShaderError::unknown_variant(self.program.name(), &names.join(", ")).into()
                 },
             )),
@@ -432,7 +458,7 @@ impl Version {
                 (None, Some(_)) if work.jobs == 0 => Ok(()),
                 (None, Some(compiler)) => {
                     work.jobs = work.jobs.saturating_sub(1);
-                    let defs: Vec<_> = variants().map(|(_, of)| variant_defs(of)).collect();
+                    let defs: Vec<_> = variants().map(|(_, of)| of).collect();
                     let root = self.program.root();
                     cx.compile_shader(compiler, executor, &root, source, &defs)
                         .map(|job| self.job = Some((job, variants().map(|(at, _)| at).collect())))
@@ -442,6 +468,8 @@ impl Version {
         let _ = (&cx, &executor, &work);
         // Everything that waits for the code.
         result.inspect_err(|_| {
+            self.without |= self.more;
+            self.more = 0;
             let (asked, failed) = (self.asked, self.failed);
             for (mode, at, of) in open(needed, asked, failed) {
                 let without = of.variant(mode).and_then(|at| missing.get(at));
@@ -463,9 +491,69 @@ impl Version {
         if let Some((job, _)) = self.job.take() {
             cx.cancel_shader(job);
         }
+        for (_, id) in self.extras.drain(..) {
+            if let Ok(id) = id {
+                cx.release_pipeline(id)?;
+            }
+        }
         self.pipes
             .drain(..)
             .try_for_each(|pipe| cx.release_pipeline(pipe.id))
+    }
+
+    /// The pipeline of an extra, once it is there; it is asked for with the first call. An error comes
+    /// once.
+    fn extra(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pipelines: &Pipelines,
+        executor: &Executor,
+        of: ExtraOf,
+    ) -> Result<Option<RenderPipeline>, RenderError> {
+        if let Some((_, id)) = self.extras.iter().find(|(known, _)| *known == of) {
+            return match id {
+                Ok(id) => {
+                    let found = cx.runtime_pipeline(*id)?;
+                    self.lacks |= found.is_none();
+                    Ok(found)
+                }
+                Err(()) => Ok(None),
+            };
+        }
+        let code = match of.extra.variant(of.mode) {
+            None => None,
+            Some(at) => match self.code(at) {
+                Some(code) => Some(code.clone()),
+                None => {
+                    let bit = 1u32.wrapping_shl(at as u32);
+                    self.more |= bit;
+                    self.lacks |= self.without & bit == 0;
+                    return Ok(None);
+                }
+            },
+        };
+        self.extras
+            .try_reserve(1)
+            .map_err(|_| RenderError::out_of_memory(1))?;
+        let sides = (self.program.two_sided, self.program.maps);
+        let asked = pipelines.extra(of, "", sides, &mut |root, defs, desc| {
+            let code = match &code {
+                Some(code) => code.clone(),
+                None => cx.shader_code(root, defs)?,
+            };
+            cx.request_pipeline(&code, desc, executor)
+        });
+        match asked {
+            Ok(id) => {
+                self.extras.push((of, Ok(id)));
+                self.lacks = true;
+                Ok(None)
+            }
+            Err(error) => {
+                self.extras.push((of, Err(())));
+                Err(error)
+            }
+        }
     }
 
     /// The pipelines of `mode` for the layouts in use.
@@ -637,6 +725,17 @@ impl Slot {
         }));
         Ok(())
     }
+}
+
+/// Where the shader of a type is, for [`Extras`](crate::extras::Extras).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TypeSource {
+    Package(MaterialType),
+    /// It came while the program runs, and [`MaterialTypes::extra`] has the pipelines.
+    Program {
+        maps: bool,
+    },
+    None,
 }
 
 /// The types of a scene. The number of one is its place plus 1.
@@ -915,6 +1014,7 @@ impl MaterialTypes {
                 }
             }
             if let Some(mut active) = slot.active.take() {
+                active.lacks = false;
                 let needed = needs(&slot.used, passes, active.program.two_sided);
                 let result = active.advance(cx, &mut work, &needed);
                 active.waiting = !active.settled(&needed);
@@ -1034,6 +1134,44 @@ impl MaterialTypes {
         }
     }
 
+    /// Where the type at `source` of the extra pipelines has its shader.
+    pub(crate) fn source(&self, source: usize) -> TypeSource {
+        let slot = source.checked_sub(2).and_then(|at| self.slots.get(at));
+        match slot.map(|slot| (&slot.active, &slot.packaged, slot.id)) {
+            Some((Some(version), _, Some(_))) => TypeSource::Program {
+                maps: version.program.maps,
+            },
+            Some((None, Some(packaged), Some(_))) if packaged.keys.is_ok() => {
+                TypeSource::Package(packaged.kind)
+            }
+            _ => TypeSource::None,
+        }
+    }
+
+    /// An extra pipeline of a [`TypeSource::Program`].
+    pub(crate) fn extra(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+        pipelines: &Pipelines,
+        source: usize,
+        of: ExtraOf,
+    ) -> Result<Option<RenderPipeline>, RenderError> {
+        let slot = source.checked_sub(2).and_then(|at| self.slots.get_mut(at));
+        let (Some(slot), Some(executor)) = (slot, &self.executor) else {
+            return Ok(None);
+        };
+        let Some(mut version) = slot.active.take() else {
+            return Ok(None);
+        };
+        let found = version.extra(cx, pipelines, executor, of);
+        let found = found.or_else(|error| {
+            let name = version.program.name();
+            slot.fail(cx, name, version.revision, error).map(|()| None)
+        });
+        slot.active = Some(version);
+        found
+    }
+
     /// Which program draws the type with the number `order`, for the hash of a frame. `None` for a
     /// packaged one and for none.
     pub(crate) fn drawn_version(&self, order: u32) -> Option<(u64, u32)> {
@@ -1052,8 +1190,11 @@ impl MaterialTypes {
                     newest: slot.revision,
                     drawn: slot.drawn(),
                     compiling: slot.next.is_some(),
-                    waiting: slot.active.as_ref().is_some_and(|v| v.waiting),
-                    pipelines: slot.active.as_ref().map_or(0, |v| v.pipes.len()),
+                    waiting: slot.active.as_ref().is_some_and(|v| v.waiting || v.lacks),
+                    pipelines: slot
+                        .active
+                        .as_ref()
+                        .map_or(0, |v| v.pipes.len().saturating_add(v.extras.len())),
                     error: slot.error.clone(),
                 },
             ))

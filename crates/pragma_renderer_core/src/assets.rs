@@ -953,6 +953,42 @@ pub struct MaterialDesc {
     pub emissive_texture: Option<TextureId>,
     /// How all the textures of the material are sampled.
     pub sampler: TextureSampler,
+    /// What the alpha of [`base_color`](Self::base_color) times that of its texture means.
+    pub alpha: AlphaMode,
+}
+
+/// What the alpha of a material does (DECISIONS.md #169), as in glTF 2.0. It is that of
+/// [`base_color`](MaterialDesc::base_color) times that of its texture, also for material types of one's
+/// own.
+///
+/// ```
+/// use pragma_renderer_core::{AlphaMode, LinearRgba, MaterialDesc};
+///
+/// let glass = MaterialDesc {
+///     base_color: LinearRgba::new(0.6, 0.8, 0.9, 0.3),
+///     alpha: AlphaMode::Blend,
+///     ..MaterialDesc::default()
+/// };
+/// assert_eq!(MaterialDesc::default().alpha, AlphaMode::Opaque);
+/// # let _ = glass;
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[non_exhaustive]
+pub enum AlphaMode {
+    /// Nothing: the surface hides what is behind it.
+    #[default]
+    Opaque,
+    /// Where the alpha is less than `cutoff` there is no surface: leaves, fences. It costs little more
+    /// than an opaque one and needs no order.
+    Mask {
+        /// 0 to 1; 0.5 is usual. A value outside of that is taken as the nearer end.
+        cutoff: f32,
+    },
+    /// The share of the light that is the surface's own; the rest comes from behind. Such objects are
+    /// drawn after all opaque ones, the farthest first, by the middle of their boxes: two that go
+    /// through each other are not in order everywhere. They do not write depth, and they are found
+    /// by their object id where the alpha is at least 0.5.
+    Blend,
 }
 
 /// What a texture shows outside of 0 to 1.
@@ -1084,6 +1120,7 @@ impl Default for MaterialDesc {
             occlusion_strength: 1.0,
             emissive_texture: None,
             sampler: TextureSampler::default(),
+            alpha: AlphaMode::Opaque,
         }
     }
 }
@@ -1124,6 +1161,11 @@ impl MaterialDesc {
             sampler.filter as u8,
             sampler.anisotropy,
         ]);
+        match self.alpha {
+            AlphaMode::Opaque => {}
+            AlphaMode::Mask { cutoff } => hash.f32s(&[cutoff]),
+            AlphaMode::Blend => hash.u32(1),
+        }
         hash.finish()
     }
 }

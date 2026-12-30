@@ -12,9 +12,15 @@ use pragma_renderer_core::pragma_rhi::{
 use pragma_renderer_core::{DrawState, InitContext, RenderError, ViewIndex};
 
 use crate::batch::Batch;
-use crate::inputs::{InputBindings, SAMPLER_BINDING};
+use crate::extras::ExtraPipelines;
+use crate::inputs::{
+    ATLAS_BINDING, COMPARE_BINDING, FLAGS_BINDING, FLAGS_SIZE, InputBindings, SAMPLER_BINDING,
+    ShadowBindings,
+};
+use crate::material::Cut;
 use crate::pipelines::{COLOR, COLOR_IDS, Family, Pipelines, ReadyPasses, TypePipelines};
 use crate::quality::{BuiltPasses, MODES, Mode, ModePipelines};
+use crate::shadows::ShadowDraws;
 use crate::visibility::Run;
 
 /// The version of the layouts in `docs/scene-data.md`: of the scene uniform, the resident objects and
@@ -51,6 +57,9 @@ pub struct SceneLayouts {
     /// Group 1 with the textures of [`LightingInput`](crate::LightingInput) as well: for shaders
     /// compiled with `INPUTS`. `None` where the device has too few textures or samplers for a shader.
     pub scene_with_inputs: Option<BindGroupLayout>,
+    /// Group 1 with what [`scene_with_inputs`](Self::scene_with_inputs) has and the shadow maps: for
+    /// shaders compiled with `SHADOWS`. `None` where the device has too few of either for a shader.
+    pub scene_with_shadows: Option<BindGroupLayout>,
     /// Group 3: the lists of objects, with a dynamic offset, the objects, and the ring.
     pub objects: BindGroupLayout,
 }
@@ -82,21 +91,25 @@ impl SceneLayouts {
         let fits = limits.max_sampled_textures_per_shader_stage >= 11
             && limits.max_samplers_per_shader_stage >= 2
             && limits.max_bindings_per_bind_group >= 6;
+        let fragment = |binding, ty| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::FRAGMENT,
+            ty,
+        };
+        let sampled = |binding, sample_type| {
+            let ty = BindingType::Texture {
+                sample_type,
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            };
+            fragment(binding, ty)
+        };
+        let texture = |binding| sampled(binding, TextureSampleType::Float { filterable: false });
+        let sampler = fragment(
+            SAMPLER_BINDING,
+            BindingType::Sampler(SamplerBindingType::NonFiltering),
+        );
         let scene_with_inputs = if fits {
-            let texture = |binding| BindGroupLayoutEntry {
-                binding,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Texture {
-                    sample_type: TextureSampleType::Float { filterable: false },
-                    view_dimension: TextureViewDimension::D2,
-                    multisampled: false,
-                },
-            };
-            let sampler = BindGroupLayoutEntry {
-                binding: SAMPLER_BINDING,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Sampler(SamplerBindingType::NonFiltering),
-            };
             Some(device.create_bind_group_layout(&BindGroupLayoutDescriptor {
                 label: Some("3d scene with inputs (group 1)"),
                 entries: &[
@@ -111,10 +124,41 @@ impl SceneLayouts {
         } else {
             None
         };
+        // One texture and one sampler more.
+        let fits = limits.max_sampled_textures_per_shader_stage >= 12
+            && limits.max_samplers_per_shader_stage >= 3
+            && limits.max_bindings_per_bind_group >= 9;
+        let scene_with_shadows = if fits {
+            let flags = BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: NonZeroU64::new(FLAGS_SIZE),
+            };
+            Some(device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("3d scene with shadows (group 1)"),
+                entries: &[
+                    uniform,
+                    texture(1),
+                    texture(2),
+                    texture(3),
+                    texture(4),
+                    sampler,
+                    sampled(ATLAS_BINDING, TextureSampleType::Depth),
+                    fragment(
+                        COMPARE_BINDING,
+                        BindingType::Sampler(SamplerBindingType::Comparison),
+                    ),
+                    fragment(FLAGS_BINDING, flags),
+                ],
+            })?)
+        } else {
+            None
+        };
         Ok(Self {
             view: layouts.view,
             scene,
             scene_with_inputs,
+            scene_with_shadows,
             objects: layouts.draw,
         })
     }
@@ -143,6 +187,11 @@ pub(crate) struct ViewDraws {
     pub listed: u32,
     /// Its runs in [`SceneData::runs`].
     pub runs: (usize, usize),
+    /// Those of its transparent objects in [`SceneData::blended`], and the first instance of their list.
+    pub blended: (usize, usize),
+    pub blended_list: u32,
+    /// Whether shadows fall in it.
+    pub shadows: bool,
 }
 
 /// What is drawn at once.
@@ -154,6 +203,15 @@ pub(crate) struct Draw<'a> {
 }
 
 impl Draw<'_> {
+    /// Whether compact, whether skinned.
+    pub(crate) const fn layout(&self) -> (bool, bool) {
+        (self.batch.gpu.compact, self.batch.skinned())
+    }
+
+    pub(crate) const fn look(&self) -> (u32, bool) {
+        (self.batch.key.kind, self.batch.maps.is_some())
+    }
+
     pub(crate) const fn pipeline(&self, family: &Family) -> RenderPipeline {
         family.pick(self.batch.gpu.compact, self.batch.skinned())
     }
@@ -208,6 +266,8 @@ pub struct SceneData {
     pub(crate) map_normals: Family<Option<RenderPipeline>>,
     pub(crate) scene: Option<SceneSlot>,
     pub(crate) inputs: Option<InputBindings>,
+    pub(crate) receivers: Option<ShadowBindings>,
+    pub(crate) shadows: ShadowDraws,
     pub(crate) views: Vec<ViewDraws>,
     /// By the index of the batch. They stay until a mesh or a material changes them.
     pub(crate) batches: Vec<Option<Batch>>,
@@ -221,6 +281,10 @@ pub struct SceneData {
     /// For the modes of this frame's views, by the number of the mode. The first is empty: it has the
     /// pipelines above.
     pub(crate) modes: [ModePipelines; MODES],
+    /// Those for alpha and shadows.
+    pub(crate) extras: ExtraPipelines,
+    /// The transparent objects of all views, the farthest first.
+    pub(crate) blended: Vec<Run>,
 }
 
 /// The scene buffer of one frame slot: a uniform per view at dynamic offsets.
@@ -249,23 +313,34 @@ impl SceneData {
         })
     }
 
-    /// The batches of a view and the instances of each.
+    /// The batches of a view that hide what is behind them, and the instances of each.
     pub(crate) fn draws(&self, view: &ViewDraws) -> impl Iterator<Item = Draw<'_>> + use<'_> {
-        let list = view.list;
-        self.runs
-            .get(view.runs.0..view.runs.1)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(move |run| {
-                let batch = self.batches.get(run.batch as usize)?.as_ref()?;
-                let first = list.saturating_add(run.first);
-                (self.posed || !batch.skinned()).then(|| Draw {
-                    batch,
-                    level: run.level,
-                    fading: run.fading,
-                    instances: first..first.saturating_add(run.count),
-                })
+        let runs = self.runs.get(view.runs.0..view.runs.1);
+        self.draws_of(runs.unwrap_or_default(), view.list)
+            .filter(|draw| !matches!(draw.batch.key.cut, Cut::Blend { .. }))
+    }
+
+    /// The transparent objects of a view, in the order in which they are drawn.
+    pub(crate) fn blended(&self, view: &ViewDraws) -> impl Iterator<Item = Draw<'_>> + use<'_> {
+        let runs = self.blended.get(view.blended.0..view.blended.1);
+        self.draws_of(runs.unwrap_or_default(), view.blended_list)
+    }
+
+    pub(crate) fn draws_of<'a>(
+        &'a self,
+        runs: &'a [Run],
+        list: u32,
+    ) -> impl Iterator<Item = Draw<'a>> + use<'a> {
+        runs.iter().filter_map(move |run| {
+            let batch = self.batches.get(run.batch as usize)?.as_ref()?;
+            let first = list.saturating_add(run.first);
+            (self.posed || !batch.skinned()).then(|| Draw {
+                batch,
+                level: run.level,
+                fading: run.fading,
+                instances: first..first.saturating_add(run.count),
             })
+        })
     }
 
     /// The view that a pass of the scene was built for.
@@ -343,6 +418,13 @@ impl SceneView {
     #[must_use]
     pub const fn lights(&self) -> u32 {
         self.draws.lights
+    }
+
+    /// Whether shadows fall in it: draw with [`SceneLayouts::scene_with_shadows`] and a shader that was
+    /// compiled with `SHADOWS` where [`GeometryPass::shadows`](crate::GeometryPass::shadows) says so.
+    #[must_use]
+    pub const fn shadows(&self) -> bool {
+        self.draws.shadows
     }
 
     /// Its clusters: columns, rows and slices; zeros without lights.

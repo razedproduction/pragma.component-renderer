@@ -16,15 +16,17 @@ public struct Cloth : IMaterialShader
             return front;
         }
         float3 back = -p.normal();
+        // The other side, for its shadows.
+        Surface s = lit_surface(p.position, back, p.material);
         float3 light = float3(0.0);
         if (has_sun())
         {
-            LocalLight sun = sun_light(p.pixel);
+            LocalLight sun = sun_light(s, p.pixel);
             light += sun.illuminance * saturate(dot(back, sun.direction));
         }
         if (LIGHTS)
         {
-            LocalLights lights = lights_at(p.position, p.pixel);
+            LocalLights lights = lights_at(s, p.pixel);
             for (uint i = 0u; i < lights.count; ++i)
             {
                 LocalLight lamp = local_light(lights, i);

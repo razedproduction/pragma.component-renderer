@@ -39,6 +39,10 @@ pub enum BuildStage {
     Lighting,
     /// Opaque surfaces and the background, into [`SceneColor`](crate::SceneColor).
     Opaque,
+    /// What lets light through, over the opaque surfaces of all features (DECISIONS.md #169): blend into
+    /// [`SceneColor`](crate::SceneColor), test [`SceneDepth`](crate::SceneDepth) and leave it as it is. In
+    /// a view with several samples they have become one already, so there is one sample here in any view.
+    Transparent,
     /// Brings [`SceneColor`](crate::SceneColor) from the size of the scene to that of the view, which is
     /// the extent of the view that the feature gets: only in views whose scene has another
     /// [resolution](crate::ViewDesc::with_resolution). A feature that does it writes a new texture and sets
@@ -49,7 +53,8 @@ pub enum BuildStage {
 
 impl BuildStage {
     /// Those that draw the scene.
-    pub(crate) const SCENE: [Self; 3] = [Self::Depth, Self::Lighting, Self::Opaque];
+    pub(crate) const SCENE: [Self; 4] =
+        [Self::Depth, Self::Lighting, Self::Opaque, Self::Transparent];
 }
 
 /// A rendering technique: the built-in 3D and debug paths and any third-party technique alike
@@ -213,6 +218,21 @@ pub trait RenderFeature: Send + 'static {
     ///
     /// Any [`RenderError`]; graph misuse is reported by the graph's compilation instead.
     fn build(&self, graph: &mut RenderGraphBuilder, view: &ViewDesc) -> Result<(), RenderError>;
+
+    /// Declares passes that belong to no view and come before those of all of them: shadow maps and
+    /// whatever else several views read (DECISIONS.md #170). Called once per frame. Slots that are set
+    /// here are there in every view and surface; [`PassContext::view`](crate::PassContext::view) is
+    /// `None` in the passes, and [`PrepareContext::write_view`] makes views for them.
+    ///
+    /// The default adds nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`build`](Self::build).
+    fn build_frame(&self, graph: &mut RenderGraphBuilder) -> Result<(), RenderError> {
+        let _ = graph;
+        Ok(())
+    }
 
     /// Declares the passes of the **overlay stage** of `target` (stage 4): called once per
     /// presented surface after all of its views, with the [`Output`](crate::Output) slot set to
@@ -434,6 +454,7 @@ pub struct PrepareContext<'a> {
     pub(crate) shaders: &'a crate::ShaderLibrary,
     pub(crate) device: &'a mut Device,
     pub(crate) epoch: u64,
+    pub(crate) submitted: u64,
     pub(crate) frame: FrameInfo,
     pub(crate) settings: &'a crate::RenderSettings,
     pub(crate) input: &'a FrameInput,
@@ -455,6 +476,10 @@ pub struct PrepareContext<'a> {
     /// For descriptors that ignore it.
     pub(crate) any_module: ShaderModule,
 }
+
+/// A view for passes without one ([`PrepareContext::write_view`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OffscreenView(pub(crate) u32);
 
 /// A slot that a feature reads before the opaque scene, in one view or in all.
 pub(crate) type Ask = (Option<ViewIndex>, std::any::TypeId);
@@ -676,6 +701,14 @@ impl PrepareContext<'_> {
     #[must_use]
     pub const fn device_epoch(&self) -> u64 {
         self.epoch
+    }
+
+    /// Counts the frames that went to the device. A frame that failed or was left out before is not among
+    /// them: the same number again says that nothing of what the passes of the last one should have
+    /// drawn into textures that stay is there.
+    #[must_use]
+    pub const fn submitted_frames(&self) -> u64 {
+        self.submitted
     }
 
     /// The device: persistent GPU data (feature-owned uniform buffers, bind groups).
@@ -919,6 +952,28 @@ impl PrepareContext<'_> {
     /// [`RenderError::OutOfMemory`].
     pub fn add_cells(&mut self, view: ViewIndex, cells: &[u32]) -> Result<u32, RenderError> {
         self.view_cells.add(view, cells)
+    }
+
+    /// Writes what shaders need of a view that is not one of the frame's, for the passes of
+    /// [`build_frame`](RenderFeature::build_frame): its uniform, and a table with a row for each of
+    /// `cells`, which lists written with [`Ring::write_list`] count from 0. Bind it with
+    /// [`PassContext::view_bind_group_at`](crate::PassContext::view_bind_group_at), in this frame.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::LimitExceeded`] and [`RenderError::OutOfMemory`] when the ring has no room.
+    pub fn write_view(
+        &mut self,
+        view: &ViewDesc,
+        cells: &[u32],
+    ) -> Result<OffscreenView, RenderError> {
+        let size = cells.len().saturating_mul(crate::spatial::CELL_BYTES);
+        let size = u32::try_from(size).unwrap_or(u32::MAX);
+        let (table, bytes) = self.ring.alloc(size, crate::RingUse::Table)?;
+        self.spatial.write_table(view, cells, bytes);
+        let uniform = crate::view::view_uniform(view, self.input, table.offset / 16);
+        let uniform = self.ring.write(&uniform, crate::RingUse::Uniform)?;
+        Ok(OffscreenView(uniform.offset))
     }
 
     /// Grows when an object slot or a cell is given back: content that a limit kept out may fit

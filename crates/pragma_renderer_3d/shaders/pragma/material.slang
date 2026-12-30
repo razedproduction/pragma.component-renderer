@@ -24,6 +24,10 @@ __exported import pragma.scene3d;
 __exported import pragma.shading;
 __exported import pragma.view;
 
+#ifndef SHADOWS
+#define SHADOWS 0
+#endif
+
 /// A point of an object that is to get a color.
 public struct ShadingPoint
 {
@@ -60,7 +64,11 @@ public struct ShadingPoint
     /// The point for the functions of `pragma.lights` and `pragma.shading`.
     public Surface surface()
     {
-        return lit_surface(position, normal(), material);
+        Surface s = lit_surface(position, normal(), material);
+#if SHADOWS
+        s.shadow_normal = mesh_normal();
+#endif
+        return s;
     }
 };
 

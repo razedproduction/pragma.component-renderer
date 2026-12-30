@@ -57,7 +57,7 @@ impl Scope {
     }
 }
 
-struct Scopes([Scope; 3]);
+struct Scopes([Scope; 4]);
 
 impl ProfileSink for Scopes {
     fn begin(&self, name: &'static str) {
@@ -119,7 +119,7 @@ pub struct Budget {
     /// Frames in each half.
     half: u64,
     cpu: Series,
-    scopes: [Series; 3],
+    scopes: [Series; 4],
     sink: Arc<Scopes>,
     submit: Series,
     record: Series,
@@ -146,7 +146,9 @@ impl Budget {
         let device = needs.request(adapter, &desc)?;
         let mut renderer = Renderer::from_device(device, &desc, features, budget)?;
         renderer.apply_settings(settings)?;
-        let sink = Arc::new(Scopes(["culling", "lights", "sprites"].map(Scope::new)));
+        let sink = Arc::new(Scopes(
+            ["culling", "lights", "sprites", "shadows"].map(Scope::new),
+        ));
         renderer.set_profile_sink(Some(sink.clone()));
         let support = renderer
             .device_mut()
@@ -303,13 +305,31 @@ impl Budget {
                 "{name:12} lights: {} in view, {} in clusters, at most {} in one, {} left out",
                 c.lights.visible, c.lights.listed, c.lights.most, c.lights.overflow
             );
+            let s = c.shadows;
+            if s.views > 0 {
+                println!(
+                    "{name:12} shadows: {} lights, {} starved; {} views, {} drawn, {} postponed, {} from the \
+                     cache; {} draws, {} instances",
+                    s.lights,
+                    s.starved,
+                    s.views,
+                    s.drawn,
+                    s.postponed,
+                    s.cached,
+                    s.draws,
+                    s.instances
+                );
+            }
         }
         self.cpu.line(name, "CPU render()");
-        let [culling, lights, sprites] = &mut self.scopes;
+        let [culling, lights, sprites, shadows] = &mut self.scopes;
         culling.line(name, "  of it culling");
         lights.line(name, "  of it lights");
         if self.counters.is_some_and(|c| c.sprites > 0) {
             sprites.line(name, "  of it sprites");
+        }
+        if self.counters.is_some_and(|c| c.shadows.views > 0) {
+            shadows.line(name, "  of it shadows");
         }
         self.submit.line(name, "  of it submit");
         self.record.line(name, "    of it record");

@@ -127,6 +127,31 @@ pub struct LightCounts {
     pub most: u32,
 }
 
+/// The shadows of a frame (DECISIONS.md #170, #171). A shadow view is a tile of the atlas: a cascade of the
+/// sun, a spot light, or one of the six sides of a point light. The draws of shadows are only here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[non_exhaustive]
+pub struct ShadowCounts {
+    /// Point and spot lights with a shadow in this frame.
+    pub lights: u32,
+    /// Those that a view sees and that should have one, but got no place.
+    pub starved: u32,
+    /// Shadow views that this frame uses.
+    pub views: u32,
+    /// Those that were drawn again.
+    pub drawn: u32,
+    /// Those that would have been drawn, but wait for a later frame: they show what they had.
+    pub postponed: u32,
+    /// Of those that were drawn, the ones that took what does not move from the cache.
+    pub cached: u32,
+    /// Shadow views whose part of the cache was drawn.
+    pub cache_draws: u32,
+    /// Draw calls in all shadow views.
+    pub draws: u32,
+    /// Instances in them.
+    pub instances: u32,
+}
+
 /// The volume that a view sees, from
 /// [`PrepareContext::view_volume`](crate::PrepareContext::view_volume). It is a value: it may be
 /// kept and used after the camera moved on.

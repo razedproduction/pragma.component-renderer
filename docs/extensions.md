@@ -176,7 +176,7 @@ Make the pipelines in `init` against the `SceneLayouts` it gets, for these passe
 | `Depth` | none | `Greater`, written |
 | `Color` | `SceneLayouts::color_targets(pass.object_ids())` | `GreaterEqual`, written |
 
-Return without drawing for a kind you do not know. Shadow maps and motion vectors will be more kinds.
+Return without drawing for a kind you do not know. Motion vectors will be another kind, and shadow maps may be one.
 
 Rules that make it work everywhere:
 
@@ -187,6 +187,8 @@ Rules that make it work everywhere:
 - Return `surface_color(lit_surface(position, normal, material), material, pixel)`, and it looks like a mesh
   with that material, with lamps, lighting inputs and fog; `shade_surface` is the light alone. If you compile the shader with `INPUTS` as well, say
   `const LIGHTING_INPUTS: bool = true`; without, your surface gets the built-in ambient light there.
+- For shadows on your surface compile it with `SHADOWS` too, make pipelines against `SceneLayouts::scene_with_shadows`, say `const SHADOWS: bool = true`, and use them
+  where `pass.shadows()`. Your surface casts none yet.
 - Write `object_id(...)` into the second target when the pass has ids: that is all picks and outlines need.
 - Say in `is_empty` when a view shows nothing of yours. It then gets no passes; an empty pass costs time too.
 - Leave out what a view cannot see: `cx.sees(view, frame, &bounds)`.
@@ -258,7 +260,30 @@ commands.set_material_shading(material, Some(shading));
   nothing is missing. A type has 32 of them, and 64 in a scene with lighting inputs; they are compiled off the frame thread.
 - A type whose shader is missing or stale is drawn as the built-in one, and each frame says so in its warnings.
 
-Not possible yet: alpha test, blending, moving vertices (M5).
+Not possible yet: moving vertices.
+
+### Holes, transparency and shadows of a type
+
+`MaterialDesc::alpha` works for types too: the entries discard where a masked material has a hole, before `shade` is called, and put the
+alpha of a blended one behind the color that `shade` returns, which is without it. `p.material.base_color.a` has the alpha.
+Each needs variants of the root:
+
+| Variant | For | Without it |
+|---|---|---|
+| `ALPHA = true` | materials with `Mask` or `Blend` | those are drawn as built in |
+| `ALPHA = true, INPUTS = true` | the same in scenes with lighting inputs | the same |
+| `SHADOWS = true`, and with `FADE = true` | shadows on objects of the type, in views that have some | the type is drawn as ever, no shadow falls on it |
+| `ALPHA = true, SHADOWS = true` | both | no shadow falls on them |
+
+`SHADOWS` has the lighting inputs in it, so there is no variant with both. For the sun and the lamps the shader has to say where the surface is:
+
+```hlsl
+LocalLight sun = sun_light(p.surface(), p.pixel);           // not sun_light(p.pixel)
+LocalLights lights = lights_at(p.surface(), p.pixel);       // not lights_at(p.position, p.pixel)
+```
+
+`shade_surface` does it already. Without the surface the sun has no shadow, and those of lamps are less exact. Objects **cast** shadows whatever their type is, by their mesh and the alpha of
+their material. `samples/toon_material` has all variants.
 
 ### Maps and textures of a type
 
@@ -334,7 +359,7 @@ commands.remove_material_type(flat);
   before the text of a node gets `node:12` back as the file, with the line in that node.
 - **SPIR-V and Slang text** need `.with_two_sides()` and `.with_maps()` on the program where the shader has them, as `MaterialType` does.
 - **SPIR-V from files:** store `SCENE_DATA_VERSION` next to it and give it to `from_spirv`, which refuses another one. `Plain` and `Fade` are
-  needed, `Inputs` and `FadeInputs` as well in a scene with lighting inputs. The device validates the words, and what does not fit is an error; a shader
+  needed, `Inputs` and `FadeInputs` as well in a scene with lighting inputs; those with `Alpha` and `Shadows` [as above](#holes-transparency-and-shadows-of-a-type). The device validates the words, and what does not fit is an error; a shader
   that is valid and wrong draws something wrong. SPIR-V of strangers cannot make the renderer panic, but a valid endless loop can still
   cost the device, as from any shader: remove the type before `Renderer::recover`.
 - **Only what is used is compiled:** the vertex layouts of the objects, the passes of the last 600 to 1200 frames, lamps when there are some. What is new

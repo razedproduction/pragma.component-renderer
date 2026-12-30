@@ -186,6 +186,8 @@ pub struct FrameCounters {
     pub lod_triangles_saved: u64,
     /// The point and spot lights of all views (DECISIONS.md #87).
     pub lights: crate::LightCounts,
+    /// The shadows of the frame.
+    pub shadows: crate::ShadowCounts,
 }
 
 /// A degradation of a frame, reported instead of failing it (DECISIONS.md #15).

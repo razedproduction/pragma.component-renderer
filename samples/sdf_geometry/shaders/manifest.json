@@ -15,11 +15,11 @@
   "modules": [
     {
       "name": "pragma::draw3d",
-      "sha256": "148bd9c21d0442bfb1864f31f34a0a787a1e4d7631357dce306c1f8fd474b1d5"
+      "sha256": "0762a48daa47301b6c1c1ca8bb2c0f3bbf8789a045de95cf125360df52b0f217"
     },
     {
       "name": "pragma::lights",
-      "sha256": "2e7ff8fc91b19fb8b53a0b34613f6a69f1495b81b8067555aba86f5fb4db0f59"
+      "sha256": "09c3dea412020c3f2bf95d94a1bc87b1768b744e3215c03b21a4d161344d116c"
     },
     {
       "name": "pragma::scene3d",
@@ -31,7 +31,11 @@
     },
     {
       "name": "pragma::shading",
-      "sha256": "7ba1b0e0eb17b549f1db2d73462c24f576b57eb2051e90c5740b7ab6fa7c7490"
+      "sha256": "93f11fc5d7645616c7296e4a5a9ccd5934d8233c5037bb8a537824b32467ace0"
+    },
+    {
+      "name": "pragma::shadows",
+      "sha256": "d65f871619fdafb5e6f2f5d7d9490c831405ba769eaf670cfc96c0e8d47f83de"
     },
     {
       "name": "pragma::view",
@@ -65,7 +69,7 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/sdf.shape.spv",
-      "sha256": "074a0468f2a6a48953f00ff7d1d560dbd091a6dd31a3c28b900a6a1843e27866"
+      "sha256": "3587333ceaf576033b193906b3142092133dd45beade178e9c8b088f9cc47129"
     },
     {
       "root": "sdf::shape",
@@ -90,7 +94,33 @@
         "fragment fs_lights_ids"
       ],
       "file": "compiled/sdf.shape-INPUTS_1.spv",
-      "sha256": "1829f5085bab56952b0f0c61eb8bffc6baa7a562c7d3a351e7de7e0cc5a458b4"
+      "sha256": "df87a942c0e33540cba90e6ed05ff24dfb16a216630c857fcbe130e408f34c40"
+    },
+    {
+      "root": "sdf::shape",
+      "defs": {
+        "SHADOWS": true
+      },
+      "modules": [
+        "pragma::draw3d",
+        "pragma::lights",
+        "pragma::scene3d",
+        "pragma::screen",
+        "pragma::shading",
+        "pragma::shadows",
+        "pragma::view",
+        "sdf::shape"
+      ],
+      "entry_points": [
+        "vertex vs",
+        "fragment fs_depth",
+        "fragment fs",
+        "fragment fs_lights",
+        "fragment fs_ids",
+        "fragment fs_lights_ids"
+      ],
+      "file": "compiled/sdf.shape-SHADOWS_1.spv",
+      "sha256": "c1a1f0446f32b784e3855969811671ba201be2d14b1bac3fb8f0c24fab6b270a"
     }
   ]
 }

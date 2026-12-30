@@ -15,6 +15,14 @@ import pragma.view;
 #define TIER_LOW 0
 #endif
 
+// Shadows (DECISIONS.md #170): another definition for the whole root.
+#ifndef SHADOWS
+#define SHADOWS 0
+#endif
+#if SHADOWS
+import pragma.shadows;
+#endif
+
 static const float PI = 3.14159265;
 
 /// A point of a surface, ready to be lit.
@@ -32,6 +40,10 @@ public struct Surface
     public float3 f0;
     /// Perceptual roughness.
     public float roughness;
+#if SHADOWS
+    /// The normal of the geometry, not of a normal map: shadows go by it. `lit_surface` takes `normal`.
+    public float3 shadow_normal;
+#endif
 };
 
 /// The surface at the camera-relative `position` with the normalized `normal` and a material.
@@ -44,6 +56,9 @@ public Surface lit_surface(float3 position, float3 normal, Material m)
     s.diffuse = m.base_color.rgb * (1.0 - m.metallic);
     s.f0 = lerp(float3(0.04), m.base_color.rgb, m.metallic);
     s.roughness = m.roughness;
+#if SHADOWS
+    s.shadow_normal = normal;
+#endif
     return s;
 }
 
@@ -91,6 +106,9 @@ public struct LocalLights
     internal uint first;
     internal uint row;
     internal CellPlace cell;
+#if SHADOWS
+    internal float3 normal;
+#endif
 };
 
 /// One of them, as a point sees it.
@@ -103,10 +121,13 @@ public struct LocalLight
 };
 
 /// The lights at the camera-relative `position`, which is seen at `pixel`: the xy of `SV_Position`
-/// in the view's scene targets.
+/// in the view's scene targets. Shadows are a little less exact without a surface.
 public LocalLights lights_at(float3 position, float2 pixel)
 {
     LocalLights lights;
+#if SHADOWS
+    lights.normal = float3(0.0);
+#endif
     lights.count = 0u;
     lights.position = position;
     lights.first = 0u;
@@ -127,6 +148,16 @@ public LocalLights lights_at(float3 position, float2 pixel)
         // The other bytes are for the counts of other things in clusters.
         lights.count = entry.y & 255u;
     }
+    return lights;
+}
+
+/// The lights at a surface.
+public LocalLights lights_at(Surface s, float2 pixel)
+{
+    LocalLights lights = lights_at(s.position, pixel);
+#if SHADOWS
+    lights.normal = s.shadow_normal;
+#endif
     return lights;
 }
 
@@ -164,6 +195,13 @@ public LocalLight local_light(inout LocalLights lights, uint i)
         + light.axis.w);
     o.illuminance = light.intensity.rgb
         * (window * window * cone * cone / max(square, 1e-4) * view.pre_exposure);
+#if SHADOWS
+    uint shadow = light_shadow(item.x);
+    if (shadow != 0u && window * cone > 0.0)
+    {
+        o.illuminance *= lamp_shadow(shadow, lights.position, lights.normal, o.direction);
+    }
+#endif
     return o;
 }
 
@@ -204,7 +242,7 @@ public uint view_light_count()
 /// What the surface sends to the camera of all point and spot lights, in scene units.
 public float3 local_lights(Surface s, float2 pixel)
 {
-    LocalLights lights = lights_at(s.position, pixel);
+    LocalLights lights = lights_at(s, pixel);
     float3 color = float3(0.0);
     for (uint i = 0u; i < lights.count; ++i)
     {

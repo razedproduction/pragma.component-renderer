@@ -15,6 +15,8 @@ use crate::visibility::in_chunks;
 
 /// Where a light starts in its slot. What is before is free, for the matrix of a decal or a probe.
 const AT: usize = 64;
+/// The number of its shadow there.
+const SHADOW_AT: usize = AT + 52;
 /// The farthest that a light reaches, in metres.
 const FARTHEST: f32 = 1.0e9;
 /// Views are found side by side from this many lights times views on.
@@ -103,6 +105,13 @@ struct Shine {
     cone: Option<Cone>,
     /// `saturate(cos * x + y)` squared is what a spot light has at an angle from its axis.
     fade: (f32, f32),
+    /// How much its shadow matters, if it wants one.
+    shadows: Option<f32>,
+}
+
+/// What a light wants of shadows. Not one that does not matter, or that is not a number.
+fn wants(shadows: Option<f32>) -> Option<f32> {
+    shadows.filter(|matters| *matters > 0.0 && matters.is_finite())
 }
 
 impl Shine {
@@ -127,6 +136,7 @@ impl Shine {
                 .clamp(0.0, FARTHEST),
             cone: None,
             fade: (0.0, 1.0),
+            shadows: wants(light.shadows),
         })
     }
 
@@ -143,6 +153,7 @@ impl Shine {
                 lumens: light.lumens,
                 range: light.range,
                 layers: light.layers,
+                shadows: light.shadows,
             },
             cutoff,
         )?;
@@ -164,7 +175,7 @@ impl Shine {
     }
 
     /// Writes `LightData` of `pragma::draw3d`: the second half of a slot.
-    fn bytes(&self, centre: DVec3) -> [u8; 64] {
+    fn bytes(&self, centre: DVec3, shadow: u32) -> [u8; 64] {
         let mut bytes = [0; 64];
         let at = (self.position - centre).as_vec3();
         // Towards the light, as the shader has it.
@@ -175,8 +186,8 @@ impl Shine {
         w.f32s(&[at.x, at.y, at.z, 1.0 / (self.reach * self.reach)]);
         w.f32s(&[self.color.x, self.color.y, self.color.z, 0.0]);
         w.f32s(&[axis.x, axis.y, axis.z, self.fade.1]);
-        // What it is, and later its place in the shadow atlas.
         w.u32(u32::from(self.cone.is_some()));
+        w.u32(shadow);
         bytes
     }
 }
@@ -194,6 +205,23 @@ struct Placed {
     color: Vec3,
     cone: Option<Cone>,
     fade: (f32, f32),
+    shadows: Option<f32>,
+}
+
+/// A light that shines and wants a shadow.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Lamp {
+    pub id: LightId,
+    pub frame: Option<SpatialFrameId>,
+    pub position: DVec3,
+    pub cone: Option<Cone>,
+    pub reach: f32,
+    /// In candela, of its brightest channel.
+    pub brightness: f32,
+    pub layers: RenderLayers,
+    pub matters: f32,
+    /// [`Lights::set_shadow`].
+    pub number: u32,
 }
 
 impl Placed {
@@ -214,6 +242,8 @@ struct Entry {
     at: u32,
     dirty: bool,
     refusal: Option<RenderError>,
+    /// The number of its shadow in the tables of the views, plus one.
+    shadow: u32,
 }
 
 /// What may change whether a light can shine, and how far.
@@ -271,6 +301,7 @@ impl Lights {
             at: 0,
             dirty: true,
             refusal: None,
+            shadow: 0,
         };
         self.entries.insert(id, entry)?;
         self.dirty.push(id);
@@ -282,6 +313,33 @@ impl Lights {
         let found = entry.is_some();
         self.gone.extend(entry);
         found
+    }
+
+    /// The lights that want shadows.
+    pub(crate) fn lamps(&self) -> impl Iterator<Item = Lamp> + '_ {
+        self.placed.iter().filter_map(|light| {
+            Some(Lamp {
+                id: light.id,
+                frame: light.frame,
+                position: light.position,
+                cone: light.cone,
+                reach: light.reach,
+                brightness: light.color.max_element(),
+                layers: light.layers,
+                matters: light.shadows?,
+                number: self.entries.get(light.id)?.shadow,
+            })
+        })
+    }
+
+    /// Gives a light the number of its shadow in the tables of the views, plus one; 0 is none.
+    pub(crate) fn set_shadow(&mut self, cx: &mut PrepareContext<'_>, id: LightId, number: u32) {
+        if let Some(entry) = self.entries.get_mut(id)
+            && std::mem::replace(&mut entry.shadow, number) != number
+            && let Some(slot) = entry.slot
+        {
+            cx.objects().write(slot, SHADOW_AT, &number.to_le_bytes());
+        }
     }
 
     /// The first directional light, and how many there are.
@@ -614,7 +672,8 @@ fn put(
         }
     };
     entry.slot = Some(slot);
-    cx.objects().write(slot, AT, &shine.bytes(centre));
+    cx.objects()
+        .write(slot, AT, &shine.bytes(centre, entry.shadow));
     Ok(Placed {
         frame: shine.frame,
         cell: entry.cell.as_ref().map_or(0, Cell::index),
@@ -626,6 +685,7 @@ fn put(
         color: shine.color,
         cone: shine.cone,
         fade: shine.fade,
+        shadows: shine.shadows,
     })
 }
 

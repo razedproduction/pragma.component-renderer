@@ -272,6 +272,7 @@ impl Place {
                     direction: Vec3::new(-0.36, -0.8, -0.48),
                     color: LinearRgba::daylight(5_500.0),
                     illuminance: 100_000.0,
+                    ..DirectionalLight::default()
                 })],
                 sky: Sky {
                     zenith: LinearRgba::daylight(15_000.0).scaled(20_000.0 / PI),
@@ -420,6 +421,21 @@ impl Spawned {
         let place = LargeTransform::new(at, turn, size);
         let instance = c.spawn_mesh(MeshInstance::new(mesh, material, place));
         self.instances.push(instance);
+    }
+
+    /// Gives shadows to the lights of `scene`, whose [`Scene::spawn`] this is, or takes them away.
+    #[allow(dead_code, reason = "not every example that has this file does")]
+    pub fn shadows(&self, c: &mut SceneCommands, scene: &Scene, on: bool) {
+        for (id, light) in self.lights.iter().zip(&scene.lights) {
+            let mut light = *light;
+            match &mut light {
+                Light::Directional(sun) => sun.shadows = on,
+                Light::Point(lamp) => lamp.shadows = on.then_some(1.0),
+                Light::Spot(lamp) => lamp.shadows = on.then_some(1.0),
+                _ => {}
+            }
+            c.update_light(*id, light);
+        }
     }
 
     pub fn remove(self, c: &mut SceneCommands) {

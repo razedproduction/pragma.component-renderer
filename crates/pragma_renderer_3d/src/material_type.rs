@@ -2,14 +2,12 @@
 
 use pragma_renderer_core::pragma_rhi::RenderPipeline;
 use pragma_renderer_core::{
-    InitContext, PipelineKey, PrepareContext, RenderError, ShaderCode, ShaderDiagnostic,
+    InitContext, PipelineKey, PrepareContext, RenderError, ShaderCode, ShaderDef, ShaderDiagnostic,
     ShaderError, ShaderLibrary, ShaderPackage, TextureId, define_id,
 };
 use std::sync::Arc;
 
-use crate::pipelines::{
-    Family, LAYOUTS, Pipelines, TypeKeys, TypePipelines, resolve, variant_defs,
-};
+use crate::pipelines::{Family, LAYOUTS, Pipelines, TypeKeys, TypePipelines, VARIANTS, resolve};
 
 /// A material type: a shader of one's own for meshes, with parameters of its own. It works with
 /// everything meshes do: batches, lights in clusters, the depth prepass, fades between levels of
@@ -72,18 +70,6 @@ define_id!(
     "material type"
 );
 
-/// The variants of a type's shader: with `FADE`, with `INPUTS`, with `TIER_LOW`.
-pub(crate) const VARIANTS: [(bool, bool, bool); 8] = [
-    (false, false, false),
-    (true, false, false),
-    (false, true, false),
-    (true, true, false),
-    (false, false, true),
-    (true, false, true),
-    (false, true, true),
-    (true, true, true),
-];
-
 /// A variant of the shader of a material type, by the definitions that it is compiled with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -105,11 +91,34 @@ pub enum MaterialVariant {
     LowInputs,
     /// All three.
     LowFadeInputs,
+    /// `ALPHA=true`, for materials with [`AlphaMode::Mask`](pragma_renderer_core::AlphaMode::Mask) and
+    /// [`Blend`](pragma_renderer_core::AlphaMode::Blend). A program without it leaves those to the built-in
+    /// material.
+    Alpha,
+    /// `ALPHA=true` and `INPUTS=true`.
+    AlphaInputs,
+    /// `ALPHA=true` and `SHADOWS=true`.
+    AlphaShadows,
+    /// `SHADOWS=true`, for views with shadows. Without this and the next, shadows do not fall on objects of
+    /// the type.
+    Shadows,
+    /// `FADE=true` and `SHADOWS=true`.
+    FadeShadows,
+    /// `ALPHA=true` and `TIER_LOW=true`: this and the next four as [`Low`](Self::Low).
+    LowAlpha,
+    /// `ALPHA=true`, `INPUTS=true` and `TIER_LOW=true`.
+    LowAlphaInputs,
+    /// `ALPHA=true`, `SHADOWS=true` and `TIER_LOW=true`.
+    LowAlphaShadows,
+    /// `SHADOWS=true` and `TIER_LOW=true`.
+    LowShadows,
+    /// `FADE=true`, `SHADOWS=true` and `TIER_LOW=true`.
+    LowFadeShadows,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) enum Source {
-    /// As [`VARIANTS`].
+    /// As [`VARIANTS`](crate::pipelines::VARIANTS).
     Spirv(Box<[Option<ShaderCode>; VARIANTS.len()]>),
     #[cfg(feature = "hot-reload")]
     Slang(Arc<str>),
@@ -186,6 +195,16 @@ impl MaterialProgram {
                 MaterialVariant::LowFade => 5,
                 MaterialVariant::LowInputs => 6,
                 MaterialVariant::LowFadeInputs => 7,
+                MaterialVariant::Alpha => 8,
+                MaterialVariant::AlphaInputs => 9,
+                MaterialVariant::AlphaShadows => 10,
+                MaterialVariant::Shadows => 11,
+                MaterialVariant::FadeShadows => 12,
+                MaterialVariant::LowAlpha => 13,
+                MaterialVariant::LowAlphaInputs => 14,
+                MaterialVariant::LowAlphaShadows => 15,
+                MaterialVariant::LowShadows => 16,
+                MaterialVariant::LowFadeShadows => 17,
             };
             if let Some(code) = code.get_mut(at) {
                 *code = Some(ShaderCode::new(name, words)?);
@@ -209,7 +228,7 @@ impl MaterialProgram {
         let mut library = ShaderLibrary::new();
         library.add_package(&crate::SHADERS)?;
         library.add_package(kind.package)?;
-        let code = |of| library.code(kind.root, variant_defs(of));
+        let code = |of: &[(&str, ShaderDef)]| library.code(kind.root, of);
         let mut program = Self::from_code(kind.root, code)?;
         (program.two_sided, program.maps) = (kind.two_sided, kind.maps);
         Ok(program)
@@ -257,7 +276,7 @@ impl MaterialProgram {
         cx: &PrepareContext<'_>,
         kind: &MaterialType,
     ) -> Result<Self, RenderError> {
-        let code = |of| cx.shader_code(kind.root, variant_defs(of));
+        let code = |of: &[(&str, ShaderDef)]| cx.shader_code(kind.root, of);
         let mut program = Self::from_code(kind.root, code)?;
         (program.two_sided, program.maps) = (kind.two_sided, kind.maps);
         Ok(program)
@@ -265,16 +284,14 @@ impl MaterialProgram {
 
     fn from_code(
         root: &str,
-        get: impl Fn((bool, bool, bool)) -> Result<ShaderCode, RenderError>,
+        get: impl Fn(&[(&str, ShaderDef)]) -> Result<ShaderCode, RenderError>,
     ) -> Result<Self, RenderError> {
         let mut code: [Option<ShaderCode>; VARIANTS.len()] = Default::default();
-        for (code, of) in code.iter_mut().zip(VARIANTS) {
+        for (at, (code, of)) in code.iter_mut().zip(VARIANTS).enumerate() {
             *code = match get(of) {
                 Ok(code) => Some(code),
-                // Only scenes with lighting inputs need the ones, and nobody the others.
-                Err(RenderError::Shader(ShaderError::UnknownVariant { .. })) if of.1 || of.2 => {
-                    None
-                }
+                // What only some scenes need: every one draws opaque objects, with levels of detail or not.
+                Err(RenderError::Shader(ShaderError::UnknownVariant { .. })) if at > 1 => None,
                 Err(error) => return Err(error),
             };
         }

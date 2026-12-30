@@ -43,6 +43,8 @@
 //! - `lampviews`: `lamps` in four views.
 //! - `statues`: 600 Utah teapots and Suzannes and 36 lamps on a map of 60 m: many small triangles.
 //!
+//! - `court`: the same map, where 40 of the statues walk around.
+//!
 //! Materials that fill the picture:
 //!
 //! - `relief`: teapots and Suzannes in front of a wall by the Sun and eight lamps. `--maps none|normal|all`
@@ -68,6 +70,8 @@
 //! - `start`: from an adapter to the first picture, in time and memory, with sprites and UI alone and with
 //!   everything.
 //!
+//! `--shadows none|all|still` gives shadows to no light (as without it), to the sun and all lamps, or to all of
+//! them where what does not move says so (`MeshInstance::is_static`).
 //! `--no-lights` leaves the lamps at night dark: what the lights cost is the difference.
 //! `--tonemap reinhard|aces|agx` puts a tone curve on every view and `--fog` a fog with a visibility of
 //! 2 km into every scene; without them the views have neither.
@@ -150,6 +154,8 @@ struct Setup {
     out: Option<PathBuf>,
     /// Whether the lamps at night shine.
     lights: bool,
+    /// Whether the lights have shadows, and whether things say that they stand still.
+    shadows: (bool, bool),
     /// Of the picture, in pixels.
     size: (u32, u32),
     /// Of every view.
@@ -199,6 +205,26 @@ impl Setup {
         });
         renderer.apply(commands)?;
         Ok((budget, renderer))
+    }
+
+    fn sun(&self) -> DirectionalLight {
+        DirectionalLight {
+            shadows: self.shadows.0,
+            ..DirectionalLight::default()
+        }
+    }
+
+    /// For `shadows` of a lamp.
+    fn lamp_shadows(&self) -> Option<f32> {
+        self.shadows.0.then_some(1.0)
+    }
+
+    /// What never moves.
+    const fn still(&self, instance: MeshInstance) -> MeshInstance {
+        MeshInstance {
+            is_static: self.shadows.1,
+            ..instance
+        }
     }
 
     /// A camera with the tone curve of `--tonemap`.
@@ -270,12 +296,12 @@ fn batches(setup: &Setup, batches: u32) -> Res<()> {
                     -f64::from(z),
                 );
                 let at = LargeTransform::from_translation(at);
-                let _ = commands.spawn_mesh(MeshInstance::new(*mesh, *material, at));
+                let _ = commands.spawn_mesh(setup.still(MeshInstance::new(*mesh, *material, at)));
                 place += 1;
             }
         }
     }
-    let _ = commands.spawn_light(Light::Directional(DirectionalLight::default()));
+    let _ = commands.spawn_light(Light::Directional(setup.sun()));
     let camera = |angle: f32| Camera {
         position: DVec3::new(0.0, 0.0, 24.0),
         rotation: Quat::from_rotation_y(angle),
@@ -473,7 +499,7 @@ impl Crowd {
         for i in 0..self.objects {
             ids.push(commands.spawn_mesh(self.instance(content, i, 0.0)?));
         }
-        let _ = commands.spawn_light(Light::Directional(DirectionalLight::default()));
+        let _ = commands.spawn_light(Light::Directional(setup.sun()));
         let camera = |view: u32, frame: u64| {
             let way = if self.fly { frame as f64 * 0.37 } else { 0.0 };
             let half = |n: u32| Vec2::new((n % 2) as f32 * 0.5, (n / 2) as f32 * 0.5);
@@ -530,6 +556,7 @@ fn run() -> Res<()> {
     let (mut gpu, mut count, mut scene) = (Choice::new("null"), 2000, None);
     let (mut workers, mut objects, mut out) = (4, None, None);
     let (mut size, mut lights) = ((1280, 720), true);
+    let mut shadows = (false, false);
     let (mut tonemapping, mut fog) = (Tonemapping::None, None);
     let (mut maps, mut tangents) = (relief::Maps::All, false);
     let (mut tier, mut samples) = (PbrTier::Medium, AntiAliasing::Off);
@@ -545,6 +572,14 @@ fn run() -> Res<()> {
             "--workers" => workers = args.next().ok_or("--workers needs a number")?.parse()?,
             "--out" => out = Some(PathBuf::from(args.next().ok_or("--out needs a directory")?)),
             "--no-lights" => lights = false,
+            "--shadows" => {
+                shadows = match args.next().as_deref() {
+                    Some("none") => (false, false),
+                    Some("all") => (true, false),
+                    Some("still") => (true, true),
+                    _ => return Err("--shadows needs none, all or still".into()),
+                }
+            }
             "--tangents" => tangents = true,
             "--maps" => {
                 maps = args
@@ -623,6 +658,7 @@ fn run() -> Res<()> {
         objects,
         out,
         lights,
+        shadows,
         size,
         tonemapping,
         fog,

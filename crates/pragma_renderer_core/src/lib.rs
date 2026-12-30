@@ -97,20 +97,21 @@ mod spatial;
 mod view;
 
 pub use assets::{
-    AssetChanges, AssetError, AssetState, Assets, GpuMesh, GpuMeshLod, GpuTexture, ImageData,
-    ImageFormat, MaterialDesc, MaterialEntry, MeshData, MeshLod, RENDER_TEXTURE_FORMAT,
+    AlphaMode, AssetChanges, AssetError, AssetState, Assets, GpuMesh, GpuMeshLod, GpuTexture,
+    ImageData, ImageFormat, MaterialDesc, MaterialEntry, MeshData, MeshLod, RENDER_TEXTURE_FORMAT,
     ReloadAsset, RenderTextureDesc, Retention, TextureFilter, TextureSampler, TextureWrap,
 };
 pub use color::LinearRgba;
 pub use commands::SceneCommands;
 pub use cull::{
-    CullCounts, FrameVolume, LightCounts, LocalVolume, LodCounts, RenderLayers, ViewVolume,
+    CullCounts, FrameVolume, LightCounts, LocalVolume, LodCounts, RenderLayers, ShadowCounts,
+    ViewVolume,
 };
 pub use draw_state::DrawState;
 pub use error::RenderError;
 pub use feature::{
-    BuildStage, Criticality, ExtractContext, InitContext, OverlayTarget, PrepareContext,
-    RenderFeature,
+    BuildStage, Criticality, ExtractContext, InitContext, OffscreenView, OverlayTarget,
+    PrepareContext, RenderFeature,
 };
 pub use finish::AntiAliasingState;
 pub use frame::{

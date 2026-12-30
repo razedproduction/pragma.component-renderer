@@ -36,6 +36,8 @@ pub struct Night {
     views: u32,
     /// The props are teapots and Suzannes: many small triangles that hide each other and themselves.
     statues: bool,
+    /// So many of the props walk.
+    walkers: u32,
 }
 
 const PLAIN: Night = Night {
@@ -47,9 +49,10 @@ const PLAIN: Night = Night {
     panels: 0,
     views: 1,
     statues: false,
+    walkers: 0,
 };
 
-pub const NIGHTS: [Night; 6] = [
+pub const NIGHTS: [Night; 7] = [
     PLAIN,
     Night {
         name: "city",
@@ -82,6 +85,15 @@ pub const NIGHTS: [Night; 6] = [
         props: 600,
         lamps: 36,
         statues: true,
+        ..PLAIN
+    },
+    Night {
+        name: "court",
+        edge: 60.0,
+        props: 600,
+        lamps: 36,
+        statues: true,
+        walkers: 40,
         ..PLAIN
     },
 ];
@@ -267,7 +279,13 @@ impl Night {
         let mut commands = renderer.commands();
         let content = Content::new(&mut commands, self.panels, self.statues)?;
         let floor = Vec3::new(self.edge as f32, 0.2, self.edge as f32);
-        let _ = commands.spawn_mesh(content.object(0, DVec3::new(0.0, -0.1, 0.0), floor, 0.0)?);
+        let _ = commands.spawn_mesh(setup.still(content.object(
+            0,
+            DVec3::new(0.0, -0.1, 0.0),
+            floor,
+            0.0,
+        )?));
+        let mut walkers = Vec::new();
         for i in 0..setup.objects.unwrap_or(self.props) {
             let size = Vec3::splat(0.3 + chance(i, 3) as f32 * 1.2);
             let statue = content
@@ -279,14 +297,23 @@ impl Night {
             if let Some((mesh, _)) = statue {
                 prop.mesh = *mesh;
             }
-            let _ = commands.spawn_mesh(prop);
+            if i < self.walkers {
+                let id = commands.spawn_mesh(prop);
+                walkers.push((id, prop.transform));
+            } else {
+                let _ = commands.spawn_mesh(setup.still(prop));
+            }
         }
         // Walls with gaps, 12 m apart.
         for i in 0..(self.edge / 12.0) as u32 * 4 {
             let row = f64::from(i / 4) * 12.0 - self.edge * 0.5;
             let at = DVec3::new(self.ground(i, 5, 0.0).x, 1.5, row);
-            let _ =
-                commands.spawn_mesh(content.object(i * 3, at, Vec3::new(9.0, 3.0, 0.2), 0.0)?);
+            let _ = commands.spawn_mesh(setup.still(content.object(
+                i * 3,
+                at,
+                Vec3::new(9.0, 3.0, 0.2),
+                0.0,
+            )?));
         }
         for i in 0..self.panels {
             let depth = f64::from(self.panels - i) * 0.5 + 2.0;
@@ -302,10 +329,13 @@ impl Night {
                 .meshes
                 .get((MESHES + i) as usize)
                 .ok_or("no panel")?;
-            let _ = commands.spawn_mesh(panel);
+            let _ = commands.spawn_mesh(setup.still(panel));
         }
         for i in 0..self.lamps {
-            let _ = commands.spawn_mesh(content.bulb(self.lamp(i))?);
+            let _ = commands.spawn_mesh(MeshInstance {
+                cast_shadows: false,
+                ..setup.still(content.bulb(self.lamp(i))?)
+            });
             if setup.lights {
                 let warm = 0.35 + chance(i, 51) as f32 * 0.5;
                 let _ = commands.spawn_light(Light::Point(PointLight {
@@ -313,6 +343,7 @@ impl Night {
                     color: LinearRgba::rgb(1.0, 0.55 + warm * 0.4, warm),
                     lumens: 2_000.0,
                     range: 15.0,
+                    shadows: setup.lamp_shadows(),
                     ..PointLight::default()
                 }));
             }
@@ -326,7 +357,7 @@ impl Night {
         // The Moon and a dark sky.
         let _ = commands.spawn_light(Light::Directional(DirectionalLight {
             illuminance: 0.3,
-            ..DirectionalLight::default()
+            ..setup.sun()
         }));
         let gray = |nits| LinearRgba::rgb(nits, nits, nits * 1.5);
         commands.set_environment(Environment {
@@ -347,6 +378,12 @@ impl Night {
             let mut commands = renderer.commands();
             for (view, id) in (0..).zip(&cameras) {
                 commands.update_camera(*id, self.camera(setup, target, view, frame));
+            }
+            for (i, (id, start)) in (0u32..).zip(&walkers) {
+                let angle = frame as f64 * 0.02 + f64::from(i);
+                let mut at = *start;
+                at.translation += DVec3::new(angle.cos(), 0.0, angle.sin()) * 2.0;
+                commands.set_mesh_transform(*id, at);
             }
             for (i, id) in (0..).zip(&vehicles) {
                 commands.update_spatial_frame(*id, self.pose(i, frame));

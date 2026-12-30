@@ -33,14 +33,18 @@ fn variants_are_for_structure_only_and_every_adapter_takes_them() {
         }
     }
     // One each for sprites, 9-slices, glyphs, shapes and tile maps (#156): what they do has little in common.
-    assert_eq!(variants.len(), 20, "{variants:?}");
+    // Shadows have two: a tile's old content or none, and the debug views of them (#170).
+    assert_eq!(variants.len(), 22, "{variants:?}");
     // What draws the scene has one with `discard`, for objects between two levels of detail (#95). The
     // lit shader has both again with lighting inputs, for scenes that ask for them (#98), and there is a
-    // second one for materials with maps (#116). All of these have a cheaper form (#128).
+    // second one for materials with maps (#116). Both
+    // have one for alpha with and without the inputs (#169), and one for shadows alone, with `discard` and
+    // with alpha (#170). All of these have a cheaper form (#128). They are 36 modules in the program, and a
+    // scene makes pipelines only of those that it draws with.
     for (root, count) in &variants {
         let expected = match *root {
-            "pragma::lit" | "pragma::lit_maps" => 8,
-            "pragma::depth" => 2,
+            "pragma::lit" | "pragma::lit_maps" => 18,
+            "pragma::depth" => 3,
             // Without light, in that of 2D and in that of the 3D scene (#167).
             "pragma::sprite" | "pragma::slices" | "pragma::tiles" | "pragma::glyphs"
             | "pragma::shapes" => 3,
