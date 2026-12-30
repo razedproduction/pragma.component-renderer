@@ -220,6 +220,11 @@ struct FeatureSlot {
     /// Whether what `init` made is there: then it is not called again on this device, where it would leave all of that
     /// behind (DECISIONS.md #253).
     ready: bool,
+    /// [`Uploads::sends`](crate::uploads::Uploads::sends) when it last uploaded something: as long as that is the
+    /// number, it may still be lost.
+    uploads: Option<u64>,
+    /// What it uploaded is lost: it starts again.
+    again: bool,
 }
 
 #[derive(Debug)]
@@ -482,6 +487,8 @@ pub struct Renderer {
     short: bool,
     /// Before the next frame all goes that can be made again.
     make_room: bool,
+    /// How many frames in a row were skipped as their uploads were lost.
+    lost_frames: u32,
     /// That was done for these settings and surfaces: a refusal is one now.
     tried: bool,
     /// And once more when the program gave the same settings again.
@@ -1141,6 +1148,7 @@ impl Renderer {
             unmeasured: false,
             short: false,
             make_room: false,
+            lost_frames: 0,
             tried: false,
             insisted: false,
             budget_warning: budget.local_probes != requested.local_probes
@@ -1239,6 +1247,7 @@ impl Renderer {
             });
         }
         let criticality = feature.criticality();
+        let before = crate::uploads::total(&self.device);
         let result = self.init_feature(&mut *feature, name);
         let quarantine = match result {
             Ok(()) => None,
@@ -1254,6 +1263,7 @@ impl Renderer {
         self.features
             .try_reserve(1)
             .map_err(|_| RenderError::out_of_memory(1))?;
+        let uploads = self.uploads_since(before);
         self.features.push(FeatureSlot {
             feature,
             name,
@@ -1261,6 +1271,8 @@ impl Renderer {
             ready: quarantine.is_none(),
             quarantine,
             deaf: false,
+            uploads,
+            again: false,
         });
         Ok(())
     }
@@ -1351,7 +1363,9 @@ impl Renderer {
             .try_reserve(self.pending_picks())
             .map_err(|_| RenderError::out_of_memory(self.pending_picks()))?;
         for slot in &mut self.features {
+            let before = crate::uploads::total(&next.device);
             let made = next.init_feature(&mut *slot.feature, slot.name);
+            (slot.uploads, slot.again) = (next.uploads_since(before), false);
             slot.ready = made.is_ok();
             match made {
                 Ok(()) => slot.quarantine = None,
@@ -1532,7 +1546,10 @@ impl Renderer {
             Ok(())
         } else {
             let _feature = Scope::new(&self.sink, slot.name);
-            self.init_feature(&mut *slot.feature, slot.name)
+            let before = crate::uploads::total(&self.device);
+            let made = self.init_feature(&mut *slot.feature, slot.name);
+            slot.uploads = self.uploads_since(before).or(slot.uploads);
+            made
         };
         if result.is_ok() {
             slot.ready = true;
@@ -2392,7 +2409,10 @@ impl Renderer {
         report: &mut FrameReport,
     ) -> Result<(), RenderError> {
         let _frame = Scope::new(&self.sink, "frame");
-        let drawn = self.render_frame(pool, input, report);
+        let drawn = match self.render_frame(pool, input, report) {
+            Err(error) if error.loses_uploads() => self.skip_lost(error, report),
+            drawn => drawn,
+        };
         report.lacks_feature = self.features.iter().any(|slot| {
             let error = slot.quarantine.as_ref();
             error.is_some_and(RenderError::is_out_of_memory)
@@ -2429,6 +2449,9 @@ impl Renderer {
         if std::mem::take(&mut self.make_room) {
             self.make_room()?;
         }
+        // Between the frames the program has the device.
+        self.mend(report)?;
+        self.start_again()?;
         let mut capture = Fnv::new();
         capture.u64(input.frame());
         capture.u64(input.time().to_bits());
@@ -2622,9 +2645,20 @@ impl Renderer {
         for pass in &mut compiled.graph.builder.passes {
             pass.recorder = Recorder::None;
         }
+        self.check_uploads(report)?;
+        let mut submitted = self.device.submit_ref(&compiled.recorded).map(drop);
+        if let Err(error) = &submitted
+            && matches!(error, RhiError::UploadsDiscarded { .. })
+        {
+            // The commands did not run and are as good as before.
+            self.assets
+                .mend_after(&mut self.device, &error.clone().into())?;
+            self.check_uploads(report)?;
+            submitted = self.device.submit_ref(&compiled.recorded).map(drop);
+        }
         let graph = &compiled.graph;
         let physical = &compiled.physical;
-        if let Err(error) = self.device.submit_ref(&compiled.recorded) {
+        if let Err(error) = submitted {
             let failure = match &error {
                 RhiError::InvalidCommand {
                     label: Some(label), ..
@@ -2650,6 +2684,8 @@ impl Renderer {
             }
         }
         self.submitted = self.submitted.wrapping_add(1);
+        self.assets.mend(&mut self.device)?;
+        self.lost_frames = 0;
         self.history.clear();
         self.history.extend(graph.builder.submitted_histories());
         if matches!(self.captured, Some(Capture::Queued(_))) {
@@ -2741,6 +2777,92 @@ impl Renderer {
         Ok(())
     }
 
+    /// [`Uploads::sends`](crate::uploads::Uploads::sends) if something was uploaded since there were `before` bytes, or
+    /// may have been.
+    fn uploads_since(&mut self, before: u64) -> Option<u64> {
+        let uploads = &mut self.assets.uploads;
+        uploads.look(&self.device);
+        (crate::uploads::total(&self.device) != before).then_some(uploads.sends())
+    }
+
+    /// Uploads the assets again that are lost, and notes which features have to start again. Whether there are some.
+    fn mend(&mut self, report: &mut FrameReport) -> Result<Option<u64>, RenderError> {
+        self.assets.mend(&mut self.device)?;
+        let Some(lost) = self.assets.uploads.take_lost() else {
+            return Ok(None);
+        };
+        let bytes = lost.bytes;
+        report.warn(RenderWarning::UploadsLost { bytes });
+        let mut any = false;
+        for slot in &mut self.features {
+            if slot.uploads.is_some_and(|sends| lost.has(sends)) {
+                (slot.again, slot.uploads) = (true, None);
+                any = true;
+            }
+        }
+        Ok(any.then_some(bytes))
+    }
+
+    /// Whether the frame has all that was uploaded for it. If not, it is not drawn.
+    fn check_uploads(&mut self, report: &mut FrameReport) -> Result<(), RenderError> {
+        match self.mend(report)? {
+            Some(bytes) => Err(RenderError::UploadsLost { bytes }),
+            None => Ok(()),
+        }
+    }
+
+    /// Has the features make their things again whose uploads were lost.
+    fn start_again(&mut self) -> Result<(), RenderError> {
+        for index in 0..self.features.len() {
+            let Some(slot) = self.features.get_mut(index).filter(|slot| slot.again) else {
+                continue;
+            };
+            let (name, criticality) = (slot.name, slot.criticality);
+            // Out of the frame until it is there, whatever goes wrong.
+            slot.ready = false;
+            let before = slot.quarantine.take();
+            slot.quarantine = Some(RenderError::invalid("uploads", "were lost"));
+            let made = self.retry_feature(name).map(drop);
+            let Some(slot) = self.features.get_mut(index) else {
+                continue;
+            };
+            match made {
+                Ok(()) => (slot.again, slot.quarantine) = (false, before),
+                Err(error) if error.loses_uploads() || error.is_device_lost() => {
+                    slot.quarantine = before;
+                    return Err(error);
+                }
+                Err(error) if criticality == Criticality::Essential => {
+                    slot.quarantine = before;
+                    return Err(RenderError::Feature {
+                        feature: name,
+                        pass: None,
+                        source: Box::new(error),
+                    });
+                }
+                Err(error) => (slot.again, slot.quarantine) = (false, Some(error)),
+            }
+        }
+        Ok(())
+    }
+
+    /// The end of a frame whose uploads were lost: the next one has them again. Not without end, if that goes on.
+    fn skip_lost(
+        &mut self,
+        error: RenderError,
+        report: &mut FrameReport,
+    ) -> Result<(), RenderError> {
+        self.assets.mend_after(&mut self.device, &error)?;
+        self.mend(report)?;
+        self.make_room |= error.is_out_of_memory();
+        self.lost_frames = self.lost_frames.saturating_add(1);
+        if self.lost_frames > MAX_LOST_FRAMES {
+            return Err(error);
+        }
+        report.outcome = FrameOutcome::Skipped(SkipReason::UploadsLost);
+        Ok(())
+    }
+
     /// Quarantines an optional feature, or fails the frame for an essential one.
     fn fail_feature(
         &mut self,
@@ -2750,6 +2872,11 @@ impl Renderer {
         let Some(slot) = self.features.get_mut(failure.feature) else {
             return Err(failure.error);
         };
+        if failure.error.loses_uploads() {
+            // Those of anybody, so it is not its fault. But what it was at is half done.
+            slot.again = true;
+            return Err(failure.error);
+        }
         if slot.criticality == Criticality::Essential || failure.error.is_device_lost() {
             return Err(RenderError::Feature {
                 feature: slot.name,
@@ -3070,6 +3197,7 @@ impl Renderer {
             if slot.quarantine.is_some() {
                 continue;
             }
+            let before = crate::uploads::total(&self.device);
             let result = {
                 let mut cx = PrepareContext {
                     smooths,
@@ -3111,6 +3239,10 @@ impl Renderer {
                 let feature = &mut slot.feature;
                 guarded(|| feature.prepare(&mut cx))
             };
+            let since = self.uploads_since(before);
+            if let Some(slot) = self.features.get_mut(index) {
+                slot.uploads = since.or(slot.uploads);
+            }
             if let Err(error) = result {
                 self.fail_feature(
                     FeatureFailure {
@@ -3122,6 +3254,7 @@ impl Renderer {
                 )?;
             }
         }
+        self.check_uploads(report)?;
         if let Some((_, ready)) = &mut self.coming {
             let mut maker = crate::finish::Maker {
                 device: &mut self.device,
@@ -4081,6 +4214,9 @@ struct FrameTarget {
     overlay: Option<OverlayTarget>,
     imported: ImportedTexture,
 }
+
+/// How many frames in a row may lose their uploads before that is an error.
+const MAX_LOST_FRAMES: u32 = 3;
 
 /// The most readbacks of picks at a time, far below the memory allocations of any device.
 const MAX_PICK_READS: usize = 256;

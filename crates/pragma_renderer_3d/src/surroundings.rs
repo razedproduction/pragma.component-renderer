@@ -13,9 +13,8 @@ use pragma_renderer_core::pragma_rhi::{
     ComputePipeline, Device, Extent3d, FilterMode, FragmentState, MultisampleState, PipelineLayout,
     PipelineLayoutDescriptor, PrimitiveState, RenderPipeline, RenderPipelineDescriptor, Sampler,
     SamplerBindingType, SamplerDescriptor, ShaderModule, ShaderStages, StorageTextureAccess,
-    TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureDescriptor, TextureFormat,
-    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
-    VertexState,
+    Texture, TextureDescriptor, TextureFormat, TextureSampleType, TextureUsages, TextureView,
+    TextureViewDescriptor, TextureViewDimension, VertexState,
 };
 use pragma_renderer_core::{
     AssetState, ByteWriter, InitContext, LinearRgba, PipelineKey, PrepareContext, RenderError,
@@ -23,7 +22,7 @@ use pragma_renderer_core::{
 };
 
 use crate::data::{SceneData, SceneLayouts};
-use crate::inputs::{ShadowBindings, SurroundingsBindings};
+use crate::inputs::{Plain, ShadowBindings, SurroundingsBindings};
 use crate::night_sky::Points;
 use crate::pipelines::depth_state;
 use crate::registry::{Registry, optional};
@@ -325,32 +324,6 @@ impl Owned {
         let sampler = device.create_sampler(desc)?;
         self.samplers.push(sampler);
         Ok(sampler)
-    }
-
-    /// A texture of one texel.
-    pub(crate) fn texel(
-        &mut self,
-        device: &mut Device,
-        rgba: [u8; 4],
-    ) -> Result<TextureView, RenderError> {
-        let texture = self.texture(
-            device,
-            "3d neutral input",
-            ((1, 1), 1, 1),
-            TextureFormat::Rgba8Unorm,
-            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-        )?;
-        device.upload_texture(
-            TexelCopyTextureInfo::new(texture),
-            &rgba,
-            TexelCopyBufferLayout::default(),
-            Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-        )?;
-        self.view(device, texture, TextureViewDimension::D2, None)
     }
 
     pub(crate) fn take(&mut self, other: Self) {
@@ -1298,6 +1271,7 @@ impl Kit {
         fixed: &Fixed,
         pipelines: Steps<ComputePipeline>,
     ) -> Result<Self, RenderError> {
+        let plain = Plain::of(cx.assets());
         // They stay as long as the device.
         let ((sampler, wrap, shadows), _) = Owned::all_or_nothing(cx.device(), |device, owned| {
             let mut smooth = |around| {
@@ -1317,7 +1291,7 @@ impl Kit {
                 smooth(AddressMode::ClampToEdge)?,
                 smooth(AddressMode::Repeat)?,
             );
-            let shadows = ShadowBindings::fill(device, layout, owned)?;
+            let shadows = ShadowBindings::fill(device, layout, plain, owned)?;
             Ok((sampler, wrap, shadows))
         })?;
         Ok(Self {

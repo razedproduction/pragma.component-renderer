@@ -9,11 +9,7 @@
 /// The renderer core this crate is built on.
 pub use pragma_renderer_core;
 
-use pragma_renderer_core::pragma_rhi::{
-    Device, Extent3d, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor,
-    TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
-};
-use pragma_renderer_core::{RenderError, ShaderPackage};
+use pragma_renderer_core::ShaderPackage;
 
 mod develop;
 mod smooth;
@@ -30,29 +26,3 @@ pub use upscale::{Upscale, UpscaleSettings};
 /// assert_eq!(modules, ["pragma::develop", "pragma::temporal", "pragma::upscale"]);
 /// ```
 pub static SHADERS: ShaderPackage = include!("../shaders/package.rs");
-
-/// Four texels of nothing, for a binding that has nothing to read.
-fn nothing(device: &mut Device) -> Result<TextureView, RenderError> {
-    let size = Extent3d {
-        width: 4,
-        height: 1,
-        depth_or_array_layers: 1,
-    };
-    let texture = device.create_texture(&TextureDescriptor {
-        label: Some("nothing"),
-        size,
-        format: TextureFormat::Rgba8Unorm,
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-        ..TextureDescriptor::default()
-    })?;
-    device.upload_texture(
-        TexelCopyTextureInfo::new(texture),
-        &[0; 16],
-        TexelCopyBufferLayout {
-            bytes_per_row: Some(16),
-            ..TexelCopyBufferLayout::default()
-        },
-        size,
-    )?;
-    Ok(device.create_texture_view(texture, &TextureViewDescriptor::default())?)
-}

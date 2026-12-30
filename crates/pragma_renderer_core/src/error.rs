@@ -130,6 +130,14 @@ pub enum RenderError {
         /// The size of the allocation that failed (an estimate for collections).
         bytes: u64,
     },
+    /// What waited in the upload belt of the device was lost, in several frames one after another. The next frame
+    /// tries again (DECISIONS.md #262).
+    #[error("the device lost {bytes} bytes of uploads before their submission")]
+    #[non_exhaustive]
+    UploadsLost {
+        /// How many bytes the last time.
+        bytes: u64,
+    },
     /// A frame-table entry a pass asked for is missing (a feature's bug).
     #[error("frame data `{type_name}` is missing")]
     #[non_exhaustive]
@@ -176,7 +184,19 @@ impl RenderError {
     pub fn is_out_of_memory(&self) -> bool {
         match self {
             Self::OutOfMemory { .. } | Self::Rhi(RhiError::OutOfMemory { .. }) => true,
+            Self::Rhi(RhiError::UploadsDiscarded { reason, .. }) => {
+                matches!(**reason, RhiError::OutOfMemory { .. })
+            }
             Self::Feature { source, .. } => source.is_out_of_memory(),
+            _ => false,
+        }
+    }
+
+    /// Whether uploads are lost, and not only those of the call that failed.
+    pub(crate) fn loses_uploads(&self) -> bool {
+        match self {
+            Self::UploadsLost { .. } | Self::Rhi(RhiError::UploadsDiscarded { .. }) => true,
+            Self::Feature { source, .. } => source.loses_uploads(),
             _ => false,
         }
     }

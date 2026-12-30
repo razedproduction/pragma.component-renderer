@@ -15,6 +15,7 @@ use pragma_rhi::{
     VertexFormat, VertexStepMode,
 };
 
+use crate::uploads::Uploads;
 use crate::{IdTable, LinearRgba, MaterialId, MeshId, RenderError, TextureId};
 
 /// How a mesh or image survives device loss.
@@ -1640,6 +1641,15 @@ impl AssetChanges {
     }
 }
 
+/// An upload that is in no submission yet, with what it takes to do it again.
+#[derive(Debug)]
+enum Unsent {
+    /// The small textures that stand for others.
+    Standins,
+    Mesh(MeshId, u64, std::sync::Arc<MeshData>),
+    Texture(TextureId, u64, std::sync::Arc<ImageData>),
+}
+
 /// The renderer's assets: GPU copies of meshes and textures, materials, fallbacks and the
 /// shared samplers. Features read it through their contexts.
 ///
@@ -1669,6 +1679,8 @@ pub struct Assets {
     flat_normal: GpuTexture,
     white: GpuTexture,
     missing: GpuTexture,
+    nothing: GpuTexture,
+    one: GpuTexture,
     linear_repeat: Sampler,
     retired: Vec<Retired>,
     revisions: u64,
@@ -1677,43 +1689,44 @@ pub struct Assets {
     pub(crate) failures: Vec<(&'static str, RenderError)>,
     /// See [`take_undone`](Self::take_undone).
     undone: Option<AssetCommand>,
+    pub(crate) uploads: Uploads,
+    unsent: Vec<Unsent>,
+    /// [`Uploads::sends`] when the first of `unsent` was uploaded.
+    unsent_since: u64,
 }
+
+/// The width, the height and the texels of [`Assets::black`], [`Assets::flat_normal`], [`Assets::white`], of what
+/// stands for a missing texture, of [`Assets::nothing`] and of [`Assets::one`].
+const STANDINS: [((u32, u32), &[u8]); 6] = [
+    ((1, 1), &[0, 0, 0, 255]),
+    ((1, 1), &[128, 128, 255, 255]),
+    ((1, 1), &[255, 255, 255, 255]),
+    (
+        (2, 2),
+        &[
+            255, 0, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 0, 255, 255,
+        ],
+    ),
+    ((4, 1), &[0; 16]),
+    ((1, 1), &[255; 4]),
+];
 
 impl Assets {
     pub(crate) fn new(
         device: &mut Device,
         shaders: &crate::ShaderLibrary,
     ) -> Result<Self, RenderError> {
-        let black = fallback_texture(
-            device,
-            "black",
-            TextureFormat::Rgba8UnormSrgb,
-            1,
-            &[0, 0, 0, 255],
-        )?;
-        let flat_normal = fallback_texture(
-            device,
-            "flat normal",
-            TextureFormat::Rgba8Unorm,
-            1,
-            &[128, 128, 255, 255],
-        )?;
-        let white = fallback_texture(
-            device,
-            "white",
-            TextureFormat::Rgba8UnormSrgb,
-            1,
-            &[255, 255, 255, 255],
-        )?;
-        let missing = fallback_texture(
-            device,
-            "missing",
-            TextureFormat::Rgba8UnormSrgb,
-            2,
-            &[
-                255, 0, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 0, 255, 255,
-            ],
-        )?;
+        let mut uploads = Uploads::new(device);
+        let [black, flat_normal, white, missing, nothing, one] = STANDINS;
+        let srgb = TextureFormat::Rgba8UnormSrgb;
+        let black = fallback_texture(device, "black", srgb, black)?;
+        let linear = TextureFormat::Rgba8Unorm;
+        let flat_normal = fallback_texture(device, "flat normal", linear, flat_normal)?;
+        let white = fallback_texture(device, "white", srgb, white)?;
+        let missing = fallback_texture(device, "missing", srgb, missing)?;
+        let nothing = fallback_texture(device, "nothing", linear, nothing)?;
+        let one = fallback_texture(device, "one", linear, one)?;
+        uploads.look(device);
         let linear_repeat = device.create_sampler(&SamplerDescriptor {
             label: Some("linear repeat"),
             address_mode_u: AddressMode::Repeat,
@@ -1735,12 +1748,17 @@ impl Assets {
             flat_normal,
             white,
             missing,
+            nothing,
+            one,
             linear_repeat,
             retired: Vec::new(),
             revisions: 0,
             changes: AssetChanges::default(),
             failures: Vec::new(),
             undone: None,
+            unsent_since: uploads.sends(),
+            uploads,
+            unsent: vec![Unsent::Standins],
         })
     }
 
@@ -1853,6 +1871,20 @@ impl Assets {
         &self.flat_normal
     }
 
+    /// Zeros in all four channels, four texels wide: for a binding that has nothing to read. It is there again when the
+    /// device loses its uploads, which a texture of a feature is only after that [starts
+    /// again](crate::RenderWarning::UploadsLost).
+    #[must_use]
+    pub const fn nothing(&self) -> &GpuTexture {
+        &self.nothing
+    }
+
+    /// Ones in all four channels, for a factor that changes nothing. As [`nothing`](Self::nothing).
+    #[must_use]
+    pub const fn one(&self) -> &GpuTexture {
+        &self.one
+    }
+
     /// The linear-filtering, repeating sampler.
     #[must_use]
     pub const fn linear_repeat_sampler(&self) -> Sampler {
@@ -1934,6 +1966,167 @@ impl Assets {
         Ok(())
     }
 
+    /// Uploads `data` as a mesh. What was lost with an upload that fails is done again first, and then this one once
+    /// more.
+    fn upload_mesh(
+        &mut self,
+        device: &mut Device,
+        data: &MeshData,
+        revision: u64,
+    ) -> Result<(GpuMesh, u64), RenderError> {
+        match upload_mesh(&mut self.pool, device, data, revision) {
+            Err(error) if error.loses_uploads() => {
+                self.mend_after(device, &error)?;
+                let made = upload_mesh(&mut self.pool, device, data, revision);
+                self.note(device, &made);
+                made
+            }
+            made => made,
+        }
+    }
+
+    /// As [`upload_mesh`](Self::upload_mesh) for a texture.
+    fn upload_texture(
+        &mut self,
+        device: &mut Device,
+        data: &ImageData,
+        revision: u64,
+    ) -> Result<(GpuTexture, u64), RenderError> {
+        match upload_texture(&self.generator, device, data, revision) {
+            Err(error) if error.loses_uploads() => {
+                self.mend_after(device, &error)?;
+                let made = upload_texture(&self.generator, device, data, revision);
+                self.note(device, &made);
+                made
+            }
+            made => made,
+        }
+    }
+
+    fn note<T>(&mut self, device: &Device, made: &Result<T, RenderError>) {
+        if let Err(error) = made {
+            self.uploads.look_after(device, error);
+        }
+    }
+
+    /// Remembers an upload until it is with the GPU.
+    fn wait_for(&mut self, device: &mut Device, upload: Unsent) -> Result<(), RenderError> {
+        self.uploads.look(device);
+        self.forget_sent();
+        self.unsent
+            .try_reserve(1)
+            .map_err(|_| RenderError::out_of_memory(1))?;
+        self.unsent.push(upload);
+        self.mend(device)
+    }
+
+    /// What was uploaded before the last submission is in it.
+    fn forget_sent(&mut self) {
+        if self.unsent_since != self.uploads.sends() {
+            self.unsent_since = self.uploads.sends();
+            self.unsent.clear();
+        }
+    }
+
+    pub(crate) fn mend_after(
+        &mut self,
+        device: &mut Device,
+        error: &RenderError,
+    ) -> Result<(), RenderError> {
+        self.uploads.look_after(device, error);
+        self.mend(device)
+    }
+
+    /// Uploads again what was lost on its way, to where it was to go. What cannot be uploaded has failed and is
+    /// reported; what is lost once more waits for the next call.
+    pub(crate) fn mend(&mut self, device: &mut Device) -> Result<(), RenderError> {
+        self.uploads.look(device);
+        for _ in 0..2 {
+            if !self.uploads.take_due() {
+                self.forget_sent();
+                return Ok(());
+            }
+            // Not `forget_sent`: some may be gone with what was lost, and to upload twice harms nobody.
+            self.unsent_since = self.uploads.sends();
+            for upload in std::mem::take(&mut self.unsent) {
+                match self.fill(device, &upload) {
+                    Err(error) if error.is_device_lost() => return Err(error),
+                    Err(error) if error.loses_uploads() => self.uploads.look_after(device, &error),
+                    Err(error) => {
+                        self.give_up(&upload, error);
+                        continue;
+                    }
+                    Ok(false) => continue,
+                    Ok(true) => self.uploads.look(device),
+                }
+                self.forget_sent();
+                // It had room for all of them.
+                self.unsent.push(upload);
+            }
+        }
+        Ok(())
+    }
+
+    /// Does `upload` again. `false` if nobody needs it any more.
+    fn fill(&self, device: &mut Device, upload: &Unsent) -> Result<bool, RenderError> {
+        match upload {
+            Unsent::Standins => {
+                let (black, normal, white) = (&self.black, &self.flat_normal, &self.white);
+                let (missing, nothing, one) = (&self.missing, &self.nothing, &self.one);
+                let all = [black, normal, white, missing, nothing, one];
+                for (gpu, texels) in all.into_iter().zip(STANDINS) {
+                    fill_standin(device, gpu.texture, texels)?;
+                }
+            }
+            Unsent::Mesh(id, revision, data) => {
+                let gpu = self.mesh(*id).filter(|gpu| gpu.revision == *revision);
+                let Some(gpu) = gpu else { return Ok(false) };
+                fill_mesh(device, gpu, data)?;
+            }
+            Unsent::Texture(id, revision, data) => {
+                let gpu = self.texture(*id).filter(|gpu| gpu.revision == *revision);
+                let Some(gpu) = gpu else { return Ok(false) };
+                fill_texture(&self.generator, device, gpu.texture, data)?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// What is on the device of `upload` is nothing to draw with.
+    fn give_up(&mut self, upload: &Unsent, error: RenderError) {
+        self.changes.all();
+        let kind = match upload {
+            Unsent::Standins => {
+                self.uploads.owe();
+                self.unsent.push(Unsent::Standins);
+                <TextureId as crate::ObjectId>::KIND
+            }
+            Unsent::Mesh(id, ..) => {
+                let entry = self.meshes.get_mut(*id);
+                let gpu = entry.and_then(|entry| {
+                    entry.state = AssetState::Failed;
+                    entry.gpu.take()
+                });
+                if let Some(gpu) = gpu {
+                    self.retire_buffers(gpu);
+                }
+                <MeshId as crate::ObjectId>::KIND
+            }
+            Unsent::Texture(id, ..) => {
+                let entry = self.textures.get_mut(*id);
+                let gpu = entry.and_then(|entry| {
+                    entry.state = AssetState::Failed;
+                    entry.gpu.take()
+                });
+                if let Some(gpu) = gpu {
+                    self.retire(Retired::Texture(gpu.texture, gpu.view));
+                }
+                <TextureId as crate::ObjectId>::KIND
+            }
+        };
+        self.failures.push((kind, error));
+    }
+
     /// Makes a mesh from its source, if it has one.
     fn make_mesh(&mut self, device: &mut Device, id: MeshId) -> Result<(), RenderError> {
         let source = self.meshes.get(id).and_then(|entry| entry.source.clone());
@@ -1941,13 +2134,16 @@ impl Assets {
             return Ok(());
         };
         let revision = self.next_revision();
-        let made = upload_mesh(&mut self.pool, device, &source, revision);
+        let made = self.upload_mesh(device, &source, revision);
         let made = self.settle(<MeshId as crate::ObjectId>::KIND, made.map(|(gpu, _)| gpu))?;
         if let Some(entry) = self.meshes.get_mut(id) {
             entry.state = made.map_or(AssetState::Failed, |_| AssetState::Ready);
             entry.gpu = made;
         }
-        Ok(())
+        match made {
+            Some(_) => self.wait_for(device, Unsent::Mesh(id, revision, source)),
+            None => Ok(()),
+        }
     }
 
     /// Makes a texture from its source, or as one to draw to. One whose format the device does not have waits for
@@ -1959,11 +2155,12 @@ impl Assets {
         let (source, render) = (entry.source.clone(), entry.render);
         let has = device.features();
         let revision = self.next_revision();
-        let made = match (source, render) {
+        let made = match (&source, render) {
             (Some(source), _)
                 if has.contains(source.format().texture_format().required_features()) =>
             {
-                upload_texture(&self.generator, device, &source, revision).map(|(gpu, _)| gpu)
+                self.upload_texture(device, source, revision)
+                    .map(|(gpu, _)| gpu)
             }
             (None, Some(desc)) if !desc.is_empty() => create_render_texture(device, desc, revision),
             _ => return Ok(()),
@@ -1973,7 +2170,10 @@ impl Assets {
             entry.state = made.map_or(AssetState::Failed, |_| AssetState::Ready);
             entry.gpu = made;
         }
-        Ok(())
+        match (made, source) {
+            (Some(_), Some(source)) => self.wait_for(device, Unsent::Texture(id, revision, source)),
+            _ => Ok(()),
+        }
     }
 
     /// What was made; an error goes into the next report, unless the device is lost.
@@ -2215,35 +2415,36 @@ impl Assets {
             AssetCommand::ReplaceMesh(id, mut data) | AssetCommand::Mesh(id, mut data) => {
                 stats.capture.u64(data.content_hash());
                 let revision = self.next_revision();
-                let (state, gpu, failure) =
-                    match upload_mesh(&mut self.pool, device, &data, revision) {
-                        Ok((gpu, bytes)) => {
-                            stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
-                            (AssetState::Ready, Some(gpu), None)
-                        }
-                        Err(err) if err.is_device_lost() => {
-                            self.undone = Some(AssetCommand::Mesh(id, data));
-                            return Err(err);
-                        }
-                        Err(err) if self.mesh(id).is_some() => {
-                            stats
-                                .failures
-                                .push((<MeshId as crate::ObjectId>::KIND, err));
-                            return Ok(());
-                        }
-                        Err(err) => (AssetState::Failed, None, Some(err)),
-                    };
+                let (state, gpu, failure) = match self.upload_mesh(device, &data, revision) {
+                    Ok((gpu, bytes)) => {
+                        stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
+                        (AssetState::Ready, Some(gpu), None)
+                    }
+                    Err(err) if err.is_device_lost() => {
+                        self.undone = Some(AssetCommand::Mesh(id, data));
+                        return Err(err);
+                    }
+                    Err(err) if self.mesh(id).is_some() => {
+                        stats
+                            .failures
+                            .push((<MeshId as crate::ObjectId>::KIND, err));
+                        return Ok(());
+                    }
+                    Err(err) => (AssetState::Failed, None, Some(err)),
+                };
                 data.prepared = None;
+                let (joints, morphs) = (data.joint_bounds(), data.morph_bounds());
+                let keeps =
+                    data.retention == Retention::KeepCpuCopy && (gpu.is_some() || short(&failure));
+                let data = std::sync::Arc::<MeshData>::from(data);
                 if let Some(old) = self.meshes.insert(
                     id,
                     MeshEntry {
                         state,
                         gpu,
-                        joints: data.joint_bounds(),
-                        morphs: data.morph_bounds(),
-                        source: (data.retention == Retention::KeepCpuCopy
-                            && (gpu.is_some() || short(&failure)))
-                        .then(|| std::sync::Arc::from(data)),
+                        joints,
+                        morphs,
+                        source: keeps.then(|| data.clone()),
                     },
                 )? && let Some(old) = old.gpu
                 {
@@ -2253,6 +2454,8 @@ impl Assets {
                     stats
                         .failures
                         .push((<MeshId as crate::ObjectId>::KIND, err));
+                } else {
+                    self.wait_for(device, Unsent::Mesh(id, revision, data))?;
                 }
             }
             AssetCommand::RemoveMesh(id) => {
@@ -2271,32 +2474,32 @@ impl Assets {
             AssetCommand::ReplaceTexture(id, data) | AssetCommand::Texture(id, data) => {
                 stats.capture.u64(data.content_hash());
                 let revision = self.next_revision();
-                let (state, gpu, failure) =
-                    match upload_texture(&self.generator, device, &data, revision) {
-                        Ok((gpu, bytes)) => {
-                            stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
-                            (AssetState::Ready, Some(gpu), None)
-                        }
-                        Err(err) if err.is_device_lost() => {
-                            self.undone = Some(AssetCommand::Texture(id, data));
-                            return Err(err);
-                        }
-                        Err(err) if self.texture(id).is_some() => {
-                            stats
-                                .failures
-                                .push((<TextureId as crate::ObjectId>::KIND, err));
-                            return Ok(());
-                        }
-                        Err(err) => (AssetState::Failed, None, Some(err)),
-                    };
+                let (state, gpu, failure) = match self.upload_texture(device, &data, revision) {
+                    Ok((gpu, bytes)) => {
+                        stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
+                        (AssetState::Ready, Some(gpu), None)
+                    }
+                    Err(err) if err.is_device_lost() => {
+                        self.undone = Some(AssetCommand::Texture(id, data));
+                        return Err(err);
+                    }
+                    Err(err) if self.texture(id).is_some() => {
+                        stats
+                            .failures
+                            .push((<TextureId as crate::ObjectId>::KIND, err));
+                        return Ok(());
+                    }
+                    Err(err) => (AssetState::Failed, None, Some(err)),
+                };
+                let keeps =
+                    data.retention == Retention::KeepCpuCopy && (gpu.is_some() || short(&failure));
+                let data = std::sync::Arc::<ImageData>::from(data);
                 if let Some(old) = self.textures.insert(
                     id,
                     TextureEntry {
                         state,
                         gpu,
-                        source: (data.retention == Retention::KeepCpuCopy
-                            && (gpu.is_some() || short(&failure)))
-                        .then(|| std::sync::Arc::from(data)),
+                        source: keeps.then(|| data.clone()),
                         render: None,
                     },
                 )? && let Some(old) = old.gpu
@@ -2307,6 +2510,8 @@ impl Assets {
                     stats
                         .failures
                         .push((<TextureId as crate::ObjectId>::KIND, err));
+                } else {
+                    self.wait_for(device, Unsent::Texture(id, revision, data))?;
                 }
             }
             AssetCommand::ReplaceRenderTexture(id, _) if self.textures.get(id).is_none() => {
@@ -2554,6 +2759,18 @@ fn upload_mesh(
     ))
 }
 
+/// Uploads the streams of `data` to where `mesh` has them.
+fn fill_mesh(device: &mut Device, mesh: &GpuMesh, data: &MeshData) -> Result<(), RenderError> {
+    let packed = data.pack(mesh.compact, mesh.stride)?;
+    device.upload_buffer(mesh.vertices, mesh.vertex_offset, &packed.vertices)?;
+    device.upload_buffer(mesh.indices, mesh.index_offset, &packed.indices)?;
+    if let Some(morphs) = &mesh.morphs {
+        let offset = u64::from(morphs.first_word).saturating_mul(4);
+        device.upload_buffer(morphs.buffer, offset, &packed.morphs)?;
+    }
+    Ok(())
+}
+
 fn upload_morphs(
     pool: &mut crate::mesh_pool::MeshPool,
     device: &mut Device,
@@ -2580,31 +2797,25 @@ fn upload_morphs(
     }))
 }
 
-fn upload_texture(
-    generator: &mips::Generator,
-    device: &mut Device,
-    data: &ImageData,
-    revision: u64,
-) -> Result<(GpuTexture, u64), RenderError> {
+/// The levels of a texture made from `data`.
+fn levels(data: &ImageData) -> u32 {
     let (width, height) = data.extent();
-    let side = data.format().texture_format().block_side();
-    let levels = if data.mip_levels() == 1 && side == 1 {
+    if data.mip_levels() == 1 && data.format().texture_format().block_side() == 1 {
         32u32.saturating_sub(width.max(height).leading_zeros())
     } else {
         data.mip_levels()
-    };
-    let texture = device.create_texture(&TextureDescriptor {
-        label: Some("texture"),
-        size: Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: levels,
-        format: data.format().texture_format(),
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-        ..TextureDescriptor::default()
-    })?;
+    }
+}
+
+/// Uploads `data` into `texture`, and has the levels made that it does not have.
+fn fill_texture(
+    generator: &mips::Generator,
+    device: &mut Device,
+    texture: pragma_rhi::Texture,
+    data: &ImageData,
+) -> Result<(), RenderError> {
+    let (width, height) = data.extent();
+    let side = data.format().texture_format().block_side();
     let mut offset = 0usize;
     for level in 0..data.mip_levels() {
         let (w, h) = level_extent(width, height, level);
@@ -2615,7 +2826,7 @@ fn upload_texture(
             .bytes()
             .get(offset..end)
             .ok_or(RenderError::invalid("image", "level outside its bytes"))?;
-        let result = device.upload_texture(
+        device.upload_texture(
             TexelCopyTextureInfo {
                 mip_level: level,
                 ..TexelCopyTextureInfo::new(texture)
@@ -2627,16 +2838,35 @@ fn upload_texture(
                 height: h.div_ceil(side).saturating_mul(side),
                 depth_or_array_layers: 1,
             },
-        );
-        if let Err(err) = result {
-            let _ = device.destroy_texture(texture);
-            return Err(err.into());
-        }
+        )?;
         offset = end;
     }
-    if levels > data.mip_levels()
-        && let Err(error) = generator.generate(device, texture, data, levels)
-    {
+    if levels(data) > data.mip_levels() {
+        generator.generate(device, texture, data, levels(data))?;
+    }
+    Ok(())
+}
+
+fn upload_texture(
+    generator: &mips::Generator,
+    device: &mut Device,
+    data: &ImageData,
+    revision: u64,
+) -> Result<(GpuTexture, u64), RenderError> {
+    let (width, height) = data.extent();
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some("texture"),
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: levels(data),
+        format: data.format().texture_format(),
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        ..TextureDescriptor::default()
+    })?;
+    if let Err(error) = fill_texture(generator, device, texture, data) {
         let _ = device.destroy_texture(texture);
         return Err(error);
     }
@@ -2664,39 +2894,43 @@ fn fallback_texture(
     device: &mut Device,
     label: &'static str,
     format: TextureFormat,
-    side: u32,
-    texels: &[u8],
+    (size, texels): ((u32, u32), &[u8]),
 ) -> Result<GpuTexture, RenderError> {
     let texture = device.create_texture(&TextureDescriptor {
         label: Some(label),
         size: Extent3d {
-            width: side,
-            height: side,
+            width: size.0,
+            height: size.1,
             depth_or_array_layers: 1,
         },
         format,
         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         ..TextureDescriptor::default()
     })?;
-    device.upload_texture(
-        TexelCopyTextureInfo::new(texture),
-        texels,
-        TexelCopyBufferLayout::default(),
-        Extent3d {
-            width: side,
-            height: side,
-            depth_or_array_layers: 1,
-        },
-    )?;
+    fill_standin(device, texture, (size, texels))?;
     let view = device.create_texture_view(texture, &TextureViewDescriptor::default())?;
     Ok(GpuTexture {
         texture,
         view,
         revision: 0,
-        width: side,
-        height: side,
+        width: size.0,
+        height: size.1,
         format,
     })
+}
+
+fn fill_standin(
+    device: &mut Device,
+    texture: pragma_rhi::Texture,
+    (size, texels): ((u32, u32), &[u8]),
+) -> Result<(), RenderError> {
+    let size = Extent3d {
+        width: size.0,
+        height: size.1,
+        depth_or_array_layers: 1,
+    };
+    let (to, layout) = (TexelCopyTextureInfo::new(texture), Default::default());
+    Ok(device.upload_texture(to, texels, layout, size)?)
 }
 
 /// A render texture's GPU texture: a color attachment that is also sampled and copied.

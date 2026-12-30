@@ -16,7 +16,7 @@ use pragma_renderer_core::{
     RenderGraphBuilder, RenderSettings, SceneDepth, SceneNormals, TextureDesc, ViewDesc,
 };
 
-use crate::inputs::{LightingInput, texel};
+use crate::inputs::LightingInput;
 
 const ROOT: &str = "pragma::ambient_occlusion";
 const PARAMS_BYTES: u64 = 16;
@@ -252,7 +252,7 @@ impl RenderFeature for AmbientOcclusion {
             size: PARAMS_BYTES,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         })?);
-        self.nothing = Some(texel(device, [0; 4])?);
+        self.nothing = Some(cx.assets().nothing().view);
         Ok(())
     }
 

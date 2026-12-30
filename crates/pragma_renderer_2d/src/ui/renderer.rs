@@ -8,9 +8,9 @@ use pragma_renderer_core::pragma_rhi::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendState,
     ColorTargetState, ColorWrites, Device, Extent3d, FilterMode, FragmentState, IndexFormat,
     MultisampleState, Origin3d, PipelineLayout, PipelineLayoutDescriptor, PrimitiveState,
-    RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
-    ShaderModule, ShaderStages, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture,
-    TextureDescriptor, TextureFormat, TextureSampleType, TextureUsages, TextureView,
+    RenderPipeline, RenderPipelineDescriptor, RhiError, Sampler, SamplerBindingType,
+    SamplerDescriptor, ShaderModule, ShaderStages, TexelCopyBufferLayout, TexelCopyTextureInfo,
+    Texture, TextureDescriptor, TextureFormat, TextureSampleType, TextureUsages, TextureView,
     TextureViewDescriptor, TextureViewDimension, VertexBufferLayout, VertexState, VertexStepMode,
 };
 use pragma_renderer_core::{
@@ -82,6 +82,15 @@ struct Shared {
     nearest: Sampler,
     white: Page,
     missing: Page,
+}
+
+impl Shared {
+    const fn sampler(&self, filter: UiFilter) -> Sampler {
+        match filter {
+            UiFilter::Nearest => self.nearest,
+            _ => self.linear,
+        }
+    }
 }
 
 /// A texture page on the GPU.
@@ -190,6 +199,8 @@ pub struct UiRenderer {
     targets: Vec<RenderTarget>,
     /// The longest side of a texture on the device.
     longest: u32,
+    /// The mirrors took something that the pages on the device do not have.
+    behind: bool,
     /// The pages that the program has, also those that could not be made.
     live: IdTable<UiTextureId, ()>,
 }
@@ -212,19 +223,29 @@ impl UiRenderer {
             .ok_or(RenderError::invalid("ui feature", "not initialized"))
     }
 
-    fn destroy_page(device: &mut Device, page: Page) {
+    /// The device submits its uploads first. An error says that those are lost, so it is passed on: what is uploaded
+    /// afterwards would hide that (DECISIONS.md #262).
+    fn destroy_page(device: &mut Device, page: Page) -> Result<(), RenderError> {
         let _ = device.destroy_bind_group(page.group);
         let _ = device.destroy_texture_view(page.view);
-        let _ = device.destroy_texture(page.texture);
+        device.destroy_texture(page.texture).map_err(|error| {
+            // Nothing waits any more, so this one gets through.
+            let _ = device.destroy_texture(page.texture);
+            error.into()
+        })
     }
 
     /// Applies the page commands of this frame, in order. Content errors become warnings.
     ///
-    /// The mirrors take every command, also after the device failed: [`RenderFeature::init`]
-    /// restores the pages from them. The first failure is returned.
+    /// The mirrors take every command, also after the device failed: the next frame or
+    /// [`RenderFeature::init`] restores the pages from them. The first failure is returned.
     fn apply_pages(&mut self, cx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         let shared = self.shared()?;
-        let mut result = Ok(());
+        let mut result = if self.behind {
+            self.restore(cx.device(), &shared)
+        } else {
+            Ok(())
+        };
         for command in std::mem::take(&mut self.pending) {
             let applied = match command {
                 UiCommand::CreateTexture(id, desc, initial) => {
@@ -241,24 +262,59 @@ impl UiRenderer {
                     y,
                     image,
                 } => self.write_region(cx, texture, (x, y), &image, result.is_ok()),
-                UiCommand::FreeTexture(texture) => {
-                    self.remove(cx.device(), texture);
-                    Ok(())
-                }
+                UiCommand::FreeTexture(texture) => self.remove(cx.device(), texture),
                 _ => Ok(()),
             };
             result = result.and(applied);
         }
+        self.behind = result.is_err();
         result
     }
 
-    /// Applies a page command to the mirrors alone, while the UI is quarantined: [`RenderFeature::init`] makes the
-    /// pages from them.
+    /// Brings the pages on the device to what the mirrors have.
+    fn restore(&mut self, device: &mut Device, shared: &Shared) -> Result<(), RenderError> {
+        let gone = |(id, page): (UiTextureId, &Page)| {
+            let kept = self.backups.get(id);
+            kept.is_none_or(|(desc, _)| *desc != page.desc)
+                .then_some(id)
+        };
+        let gone: Vec<_> = self.pages.iter().filter_map(gone).collect();
+        for id in gone {
+            if let Some(page) = self.pages.take(id) {
+                Self::destroy_page(device, page)?;
+            }
+        }
+        for (id, (desc, pixels)) in self.backups.iter() {
+            let page = match self.pages.get(id) {
+                Some(page) => *page,
+                None => {
+                    let (layout, sampler) = (shared.page_layout, shared.sampler(desc.filter));
+                    let page = create_page(device, layout, sampler, *desc, "restored ui texture")?;
+                    self.pages.insert(id, page)?;
+                    page
+                }
+            };
+            device.upload_texture(
+                TexelCopyTextureInfo::new(page.texture),
+                pixels,
+                TexelCopyBufferLayout::default(),
+                Extent3d {
+                    width: desc.width,
+                    height: desc.height,
+                    depth_or_array_layers: 1,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Applies a page command to the mirrors alone, while the UI is quarantined: the pages follow when it is back.
     fn mirror(
         &mut self,
         command: UiCommand,
         cx: &mut ExtractContext<'_>,
     ) -> Result<(), RenderError> {
+        self.behind = true;
         match command {
             UiCommand::CreateTexture(id, desc, initial) => {
                 match blank(desc, self.longest) {
@@ -292,10 +348,11 @@ impl UiRenderer {
     }
 
     /// Takes page `id` away, here and on the device.
-    fn remove(&mut self, device: &mut Device, id: UiTextureId) {
+    fn remove(&mut self, device: &mut Device, id: UiTextureId) -> Result<(), RenderError> {
         self.backups.take(id);
-        if let Some(page) = self.pages.take(id) {
-            Self::destroy_page(device, page);
+        match self.pages.take(id) {
+            Some(page) => Self::destroy_page(device, page),
+            None => Ok(()),
         }
     }
 
@@ -309,42 +366,41 @@ impl UiRenderer {
         desc: UiTextureDesc,
         ready: bool,
     ) -> Result<(), RenderError> {
-        let sampler = match desc.filter {
-            UiFilter::Nearest => shared.nearest,
-            _ => shared.linear,
-        };
+        let sampler = shared.sampler(desc.filter);
         let page = if ready {
             let layout = shared.page_layout;
             create_page(cx.device(), layout, sampler, desc, "ui texture page").map(Some)
         } else {
             Ok(None)
         };
-        let (page, result) = match page {
+        let (page, mut result) = match page {
             Err(error) if error.is_device_lost() => (Ok(None), Err(error)),
             page => (page, Ok(())),
         };
         let limit = cx.device().limits().max_texture_dimension_2d;
+        let mut gone = Ok(());
         let made = page.and_then(|page| match blank(desc, limit) {
             Ok(pixels) => Ok((page, pixels)),
             Err(error) => {
                 if let Some(page) = page {
-                    Self::destroy_page(cx.device(), page);
+                    gone = Self::destroy_page(cx.device(), page);
                 }
                 Err(error)
             }
         });
+        result = result.and(gone);
         match made {
             Ok((page, pixels)) => {
                 self.backups.insert(id, (desc, pixels))?;
                 if let Some(page) = page
                     && let Some(old) = self.pages.insert(id, page)?
                 {
-                    Self::destroy_page(cx.device(), old);
+                    result = result.and(Self::destroy_page(cx.device(), old));
                 }
             }
             Err(error) => {
                 cx.warn(format!("ui texture page {id:?} not created: {error}"));
-                self.remove(cx.device(), id);
+                result = result.and(self.remove(cx.device(), id));
             }
         }
         result
@@ -479,7 +535,7 @@ impl UiRenderer {
 
 impl UiRenderer {
     /// Gives back the pages and what belongs to them: `init` may have failed among them. Those of a lost device are gone.
-    fn release(&mut self, device: &mut Device) {
+    fn release(&mut self, device: &mut Device) -> Result<(), RenderError> {
         for asset in std::mem::take(&mut self.assets).into_values() {
             let _ = device.destroy_bind_group(asset.group);
         }
@@ -487,12 +543,18 @@ impl UiRenderer {
         let own = shared
             .iter()
             .flat_map(|shared| [shared.white, shared.missing]);
+        let mut lost = Ok(());
         for page in own.chain(self.pages.iter().map(|(_, page)| *page)) {
-            let _ = device.destroy_bind_group(page.group);
-            let _ = device.destroy_texture_view(page.view);
-            let _ = device.destroy_texture(page.texture);
+            // Those of another device are stale here.
+            match Self::destroy_page(device, page) {
+                Err(RenderError::Rhi(
+                    RhiError::StaleHandle { .. } | RhiError::ForeignHandle { .. },
+                )) => {}
+                gone => lost = lost.and(gone),
+            }
         }
         self.pages = IdTable::new();
+        lost
     }
 }
 
@@ -506,7 +568,7 @@ impl RenderFeature for UiRenderer {
     }
 
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
-        self.release(cx.device());
+        self.release(cx.device())?;
         self.longest = cx.device().limits().max_texture_dimension_2d;
         cx.shaders().add_package(&crate::SHADERS)?;
         // Kept: a target of another format needs more pipelines.
@@ -581,7 +643,7 @@ impl RenderFeature for UiRenderer {
         let white = solid(device, [255; 4], "ui white")?;
         let missing = solid(device, [255, 0, 255, 255], "ui missing")?;
         // A device recovered: every GPU object is new.
-        self.shared = Some(Shared {
+        let shared = Shared {
             module,
             page_layout,
             pipeline_layout,
@@ -590,27 +652,12 @@ impl RenderFeature for UiRenderer {
             nearest,
             white,
             missing,
-        });
+        };
+        self.shared = Some(shared);
         self.pipelines.clear();
-        for (id, (desc, pixels)) in self.backups.iter() {
-            let sampler = if desc.filter == UiFilter::Nearest {
-                nearest
-            } else {
-                linear
-            };
-            let page = create_page(device, page_layout, sampler, *desc, "restored ui texture")?;
-            self.pages.insert(id, page)?;
-            device.upload_texture(
-                TexelCopyTextureInfo::new(page.texture),
-                pixels,
-                TexelCopyBufferLayout::default(),
-                Extent3d {
-                    width: desc.width,
-                    height: desc.height,
-                    depth_or_array_layers: 1,
-                },
-            )?;
-        }
+        self.behind = true;
+        self.restore(device, &shared)?;
+        self.behind = false;
         Ok(())
     }
 

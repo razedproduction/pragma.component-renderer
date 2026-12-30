@@ -19,7 +19,7 @@ use pragma_renderer_core::{
 use crate::batch::Batch;
 use crate::data::SHADOW_TABLE_ROWS;
 use crate::data::{SceneData, SceneLayouts};
-use crate::inputs::{ShadowAtlas, ShadowBindings};
+use crate::inputs::{Plain, ShadowAtlas, ShadowBindings};
 use crate::lights::{Lamp, Lights};
 use crate::lod::{LodSettings, slot_of};
 use crate::material::Materials;
@@ -927,13 +927,13 @@ impl Shadows {
                 .as_ref()
                 .is_none_or(|(size, _)| *size != settings.atlas_size)
             {
+                let plain = Plain::of(cx.assets());
                 let device = cx.device();
                 // They are the same for each atlas.
                 let receivers = match self.receivers {
                     Some(_) => Ok(()),
-                    None => {
-                        ShadowBindings::new(device, layout).map(|made| self.receivers = Some(made))
-                    }
+                    None => ShadowBindings::new(device, layout, plain)
+                        .map(|made| self.receivers = Some(made)),
                 };
                 match receivers.and_then(|()| OnDevice::new(device, settings.atlas_size)) {
                     Ok(made) => {

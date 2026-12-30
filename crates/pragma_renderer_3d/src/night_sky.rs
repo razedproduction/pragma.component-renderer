@@ -675,6 +675,7 @@ impl Fixed {
 
 impl Kit {
     fn new(cx: &mut PrepareContext<'_>, owned: &mut Owned) -> Result<Self, RenderError> {
+        let nothing = cx.assets().nothing().view;
         let device = cx.device();
         let mut sampler = |around| {
             let desc = SamplerDescriptor {
@@ -699,7 +700,7 @@ impl Kit {
         Ok(Self {
             params,
             no_air,
-            nothing: owned.texel(device, [0; 4])?,
+            nothing,
             smooth,
             around,
         })

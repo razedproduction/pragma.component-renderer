@@ -35,8 +35,8 @@ use crate::geometry::{GeometryPassKind, Meshes, PassShape, draw_geometry};
 use crate::groups::{GroupCommand, Groups, InstanceGroupId, Lost, Parts};
 use crate::impostors::{ImpostorSettings, Impostors};
 use crate::inputs::{
-    InputBindings, LightingInput, Rich, RichBindings, ShadowAtlas, ShadowBindings, SoftShadow,
-    SurroundingsBindings, ViewInputs,
+    InputBindings, LightingInput, Plain, Rich, RichBindings, ShadowAtlas, ShadowBindings,
+    SoftShadow, SurroundingsBindings, ViewInputs,
 };
 use crate::lights::{Clusters, LightSettings, Lights};
 use crate::lod::LodSettings;
@@ -3176,7 +3176,10 @@ impl RenderFeature for Scene3d {
     fn init(&mut self, cx: &mut InitContext<'_>) -> Result<(), RenderError> {
         let pipelines = Pipelines::new(cx, self.with_inputs)?;
         self.inputs = match pipelines.scene.scene_with_inputs {
-            Some(layout) if self.with_inputs => Some(InputBindings::new(cx.device(), layout)?),
+            Some(layout) if self.with_inputs => {
+                let plain = Plain::of(cx.assets());
+                Some(InputBindings::new(cx.device(), layout, plain)?)
+            }
             _ => None,
         };
         self.types.init(cx, &pipelines);

@@ -125,6 +125,8 @@ pub enum SkipReason {
     FeatureFailed,
     /// The device had too little memory for the frame; see [`FrameReport::makes_room`].
     MakesRoom,
+    /// The device lost the [uploads](RenderWarning::UploadsLost) of a feature: it starts again in the next frame.
+    UploadsLost,
     /// The window no longer exists. The surface is left alone until
     /// [`Renderer::replace_surface`](crate::Renderer::replace_surface) gives it one of a living
     /// window, or [`Renderer::remove_surface`](crate::Renderer::remove_surface).
@@ -222,6 +224,14 @@ pub enum RenderWarning {
         requested: crate::BindingBudget,
         /// Available configuration.
         enabled: crate::BindingBudget,
+    },
+    /// What waited in the upload belt of the device is lost, as it could not be submitted: mostly there was no memory
+    /// for it. The renderer uploads its own part again, assets in the same frame. A feature that had uploaded
+    /// something starts again in the next one, and this one is [skipped](SkipReason::UploadsLost). Who uploads through
+    /// [`Renderer::device_mut`](crate::Renderer::device_mut) between the frames has to do that again as well.
+    UploadsLost {
+        /// How many bytes, of everybody.
+        bytes: u64,
     },
     /// The device has limits below WebGPU's defaults (reported by the first frame of the device).
     /// The renderer works; content made for the defaults may not fit: an asset over a limit is

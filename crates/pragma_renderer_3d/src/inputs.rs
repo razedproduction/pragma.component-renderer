@@ -7,7 +7,8 @@ use pragma_renderer_core::pragma_rhi::{
     FilterMode, Sampler, SamplerDescriptor, TextureFormat, TextureView,
 };
 use pragma_renderer_core::{
-    GraphBindGroup, GraphBinding, GraphTexture, RasterPass, RenderError, RenderGraphBuilder, Slot,
+    Assets, GraphBindGroup, GraphBinding, GraphTexture, RasterPass, RenderError,
+    RenderGraphBuilder, Slot,
 };
 
 use crate::data::{SCENE_SIZE, SCENE_STRIDE, SHADOW_TABLE_SIZE, ViewBuffer};
@@ -195,6 +196,22 @@ impl SoftShadow {
     }
 }
 
+/// The textures of the renderer that stand for an input that is not there.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Plain {
+    nothing: TextureView,
+    one: TextureView,
+}
+
+impl Plain {
+    pub(crate) const fn of(assets: &Assets) -> Self {
+        Self {
+            nothing: assets.nothing().view,
+            one: assets.one().view,
+        }
+    }
+}
+
 /// What group 1 has with inputs, besides them.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct InputBindings {
@@ -207,14 +224,21 @@ pub(crate) struct InputBindings {
 
 impl InputBindings {
     /// They stay as long as the device.
-    pub(crate) fn new(device: &mut Device, layout: BindGroupLayout) -> Result<Self, RenderError> {
-        let made = Owned::all_or_nothing(device, |device, owned| Self::fill(device, layout, owned));
+    pub(crate) fn new(
+        device: &mut Device,
+        layout: BindGroupLayout,
+        plain: Plain,
+    ) -> Result<Self, RenderError> {
+        let made = Owned::all_or_nothing(device, |device, owned| {
+            Self::fill(device, layout, plain, owned)
+        });
         made.map(|(made, _)| made)
     }
 
     fn fill(
         device: &mut Device,
         layout: BindGroupLayout,
+        plain: Plain,
         owned: &mut Owned,
     ) -> Result<Self, RenderError> {
         let desc = SamplerDescriptor {
@@ -229,8 +253,8 @@ impl InputBindings {
         Ok(Self {
             layout,
             sampler: owned.sampler(device, &desc)?,
-            nothing: owned.texel(device, [0; 4])?,
-            one: owned.texel(device, [255; 4])?,
+            nothing: plain.nothing,
+            one: plain.one,
         })
     }
 
@@ -299,14 +323,21 @@ pub(crate) struct ShadowBindings {
 
 impl ShadowBindings {
     /// They stay as long as the device.
-    pub(crate) fn new(device: &mut Device, layout: BindGroupLayout) -> Result<Self, RenderError> {
-        let made = Owned::all_or_nothing(device, |device, owned| Self::fill(device, layout, owned));
+    pub(crate) fn new(
+        device: &mut Device,
+        layout: BindGroupLayout,
+        plain: Plain,
+    ) -> Result<Self, RenderError> {
+        let made = Owned::all_or_nothing(device, |device, owned| {
+            Self::fill(device, layout, plain, owned)
+        });
         made.map(|(made, _)| made)
     }
 
     pub(crate) fn fill(
         device: &mut Device,
         layout: BindGroupLayout,
+        plain: Plain,
         owned: &mut Owned,
     ) -> Result<Self, RenderError> {
         let desc = SamplerDescriptor {
@@ -335,7 +366,7 @@ impl ShadowBindings {
         )?;
         device.write_buffer(flags, 0, &bytes)?;
         Ok(Self {
-            inputs: InputBindings::fill(device, layout, owned)?,
+            inputs: InputBindings::fill(device, layout, plain, owned)?,
             compare,
             flags,
         })
@@ -577,9 +608,4 @@ impl RichBindings {
         let probes = self.probes.filter(|_| shows);
         (patterns, probes.map(|probes| both(Some(probes))))
     }
-}
-
-/// A texture of one texel.
-pub(crate) fn texel(device: &mut Device, rgba: [u8; 4]) -> Result<TextureView, RenderError> {
-    Owned::all_or_nothing(device, |device, owned| owned.texel(device, rgba)).map(|(view, _)| view)
 }

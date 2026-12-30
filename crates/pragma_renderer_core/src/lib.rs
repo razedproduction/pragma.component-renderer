@@ -101,6 +101,7 @@ mod slangc;
 #[cfg(feature = "hot-reload")]
 pub use slangc::SlangCompiler;
 mod spatial;
+mod uploads;
 mod view;
 
 pub use assets::{

@@ -117,6 +117,7 @@ impl RenderFeature for Upscale {
         cx.shaders().add_package(&crate::SHADERS)?;
         let module = cx.shader_module("pragma::upscale")?;
         let view = cx.layouts().view;
+        let nothing = cx.assets().nothing().view;
         let (device, cache) = cx.pipeline_parts();
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("upscale (group 1)"),
@@ -136,7 +137,6 @@ impl RenderFeature for Upscale {
             label: Some("upscale"),
             bind_group_layouts: &[view, layout],
         })?;
-        let nothing = crate::nothing(device)?;
         let mut make = |label, entry| {
             cache.startup(
                 device,

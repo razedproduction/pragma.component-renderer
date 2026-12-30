@@ -494,6 +494,7 @@ impl Kit {
         owned: &mut Owned,
     ) -> Result<Self, RenderError> {
         let (compute, fragment) = (fixed.compute, fixed.fragment);
+        let nothing = cx.assets().nothing().view;
         let device = cx.device();
         let desc = SamplerDescriptor {
             label: Some("3d sky tables"),
@@ -505,7 +506,6 @@ impl Kit {
             ..SamplerDescriptor::default()
         };
         let sampler: Sampler = owned.sampler(device, &desc)?;
-        let nothing = owned.texel(device, [0; 4])?;
         let params = owned.buffer(
             device,
             "3d atmosphere",

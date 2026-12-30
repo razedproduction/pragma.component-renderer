@@ -471,7 +471,7 @@ impl RenderFeature for Smooth {
             temporal: temporal.0,
             keys,
             sampler,
-            nothing: crate::nothing(device)?,
+            nothing: cx.assets().nothing().view,
         });
         Ok(())
     }

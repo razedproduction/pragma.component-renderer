@@ -495,7 +495,7 @@ impl RenderFeature for Develop {
             min_filter: FilterMode::Linear,
             ..SamplerDescriptor::default()
         })?;
-        let nothing = crate::nothing(device)?;
+        let nothing = cx.assets().nothing().view;
         self.fixed = Some(Fixed {
             layout,
             keys,
