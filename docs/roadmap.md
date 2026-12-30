@@ -30,7 +30,7 @@ order: the designed public API with simpler internals, and none of the breadth o
 
 ## Rules for each milestone
 
-Decided by the owner on 2026-12-29. They hold for what is left of M5 and for each milestone after it, beside its own criteria.
+Decided by the owner on 2026-12-29, the last one a day later. They hold for what is left of M5 and for each milestone after it, beside its own criteria.
 
 1. **A budget in milliseconds for each effect.** The design of an effect names what it may cost on the GPU: at which size, quality and scene, and on which card. It is accepted with a measurement on real hardware beside that number;
    a software renderer such as lavapipe does not count. An effect over its budget is made faster first. If that fails, the owner decides on a new budget, and the review record says why.
@@ -38,6 +38,8 @@ Decided by the owner on 2026-12-29. They hold for what is left of M5 and for eac
    under the validation layer with synchronization validation. No message, no lost device, and after each change the picture is that of a program which started with those settings, once what builds up over frames has settled.
 3. **More than one card.** The GTX 650 is the floor and the only card measured so far. What is fast there can be slow on a newer one, and the other way round. Before M6 starts there is at least one measurement on a newer card.
    Nobody else's computer is asked for it before the changes of rule 2 pass.
+4. **A believable picture is a ready choice, not a duty** (2026-12-30). A developer can make a simple or stylized picture just as well. Whatever a milestone adds can be left out or replaced by the developer's own
+   light, materials, passes or treatment of the picture, through the public API alone. Where that takes a change inside of the renderer, it is a fault of ours.
 
 ---
 
@@ -3957,6 +3959,9 @@ Done in four parts (proposal of 2026-12-26; the owner asked to give the optional
 
 - [ ] `pragma_rhi`: `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect`
       (DECISIONS #28), before this milestone
+- [ ] Material types that move vertices with their own code (2026-12-30; first in M6a): the same in the picture, depth, shadows, motion and object ids, with bounds that culling can rely on.
+      For stylized shapes as well as for wind, flags and waves. `docs/extensions.md` calls it not possible yet
+- [ ] A low internal resolution enlarged with sharp pixels, also by whole numbers only, as a choice beside the smooth way (2026-12-30; first in M6a)
 - [ ] `pragma_renderer_vfx` (layer 1, facade feature `vfx`): effect assets as data (emitters and
       modules), `spawn_effect` / parameters / stop through scene commands, hot reload (DECISIONS
       #26)
