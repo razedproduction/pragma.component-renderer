@@ -14,9 +14,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use pragma_renderer::core::{
-    Criticality, FrameInput, FrameReport, ImageData, ImageFormat, InitContext, PrepareContext,
-    QualityLevel, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings, RenderTarget,
-    RenderWarning, Renderer, RendererDescriptor, SceneCommands, SurfaceDesc, SurfaceId, ViewDesc,
+    AssetState, Criticality, FrameInput, FrameReport, ImageData, ImageFormat, InitContext,
+    PrepareContext, QualityLevel, RenderError, RenderFeature, RenderGraphBuilder, RenderSettings,
+    RenderTarget, RenderTextureDesc, RenderWarning, Renderer, RendererDescriptor, SceneCommands,
+    SurfaceDesc, SurfaceId, ViewDesc,
 };
 use pragma_renderer::d2::{
     Camera2d, Drawable, Scene2d, Scene2dCommands, Sprite, SpriteId, Tile, TileMap, TileSet, Tiles,
@@ -190,6 +191,53 @@ fn settings_outlive_a_device_that_is_lost_as_they_come() {
         stage.renderer.recover(&with(2048 * MIB)).unwrap();
         assert!(*stage.renderer.settings() == best, "after {frames}");
     }
+}
+
+/// After a lost device there is less memory: what no longer fits is missing, and all else is there again.
+#[test]
+fn a_new_device_goes_without_what_does_not_fit() {
+    let adapter = with(1024 * MIB);
+    let mut stage = Stage::new(&adapter, vec![Box::new(Scene2d::new().unwrap())]);
+    let image = |side: u32| {
+        let bytes = vec![255; (side * side * 4) as usize];
+        ImageData::new(ImageFormat::Rgba8Unorm, side, side, bytes).unwrap()
+    };
+    let (large, small, view, target) = stage.apply(|c| {
+        (
+            c.add_texture(image(4096)),
+            c.add_texture(image(64)),
+            c.add_render_texture(RenderTextureDesc::new(4096, 4096)),
+            c.add_render_texture(RenderTextureDesc::new(64, 64)),
+        )
+    });
+    stage.frame();
+    let states = |stage: &Stage| {
+        let assets = stage.renderer.assets();
+        [large, small, view, target].map(|id| assets.texture_state(id).unwrap())
+    };
+    use AssetState::{Failed, Ready};
+    assert_eq!(states(&stage), [Ready; 4]);
+    stage.renderer.simulate_device_loss();
+    stage.renderer.recover(&with(32 * MIB)).unwrap();
+    assert_eq!(states(&stage), [Failed, Ready, Failed, Ready]);
+    let report = stage.frame();
+    let failed = |report: &FrameReport| {
+        let of = |w: &&RenderWarning| matches!(w, RenderWarning::AssetFailed { .. });
+        report.warnings.iter().filter(of).count()
+    };
+    assert_eq!(failed(&report), 2, "{:?}", report.warnings);
+    // It does not go on about it, and it draws.
+    for _ in 0..5 {
+        stage.frame();
+    }
+    let report = stage.frame();
+    assert!(report.presented());
+    assert_eq!(failed(&report), 0);
+    // With the memory they come back.
+    stage.renderer.simulate_device_loss();
+    stage.renderer.recover(&adapter).unwrap();
+    assert_eq!(states(&stage), [Ready; 4]);
+    assert_eq!(stage.frame().warnings, []);
 }
 
 /// The program takes away what did not fit and adds something else while the feature is left out.

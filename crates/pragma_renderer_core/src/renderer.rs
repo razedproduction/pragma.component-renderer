@@ -2714,23 +2714,36 @@ impl Renderer {
             });
             self.pending_dropped = 0;
         }
-        let mut stats = ApplyStats::default();
-        self.assets.complete(
+        let mut stats = ApplyStats {
+            failures: std::mem::take(&mut self.assets.failures),
+            ..ApplyStats::default()
+        };
+        let completed = self.assets.complete(
             input.ready_assets(),
             self.replay.is_some(),
             &mut self.device,
             &self.ids,
             &mut stats,
-        )?;
+        );
+        if completed.is_err() {
+            self.keep(Vec::new(), stats);
+            return completed;
+        }
         if input.ready_assets() != 0 {
             capture.str("asset completions");
             capture.u64(input.ready_assets());
         }
         self.extract_spatial(report);
         let commands: Vec<AssetCommand> = self.pending.drain::<AssetCommand>().collect();
-        for command in commands {
-            self.assets
-                .apply(&mut self.device, command, &self.ids, &mut stats)?;
+        let mut commands = commands.into_iter();
+        while let Some(command) = commands.next() {
+            let applied = self
+                .assets
+                .apply(&mut self.device, command, &self.ids, &mut stats);
+            if applied.is_err() {
+                self.keep(commands.collect(), stats);
+                return applied;
+            }
         }
         report.counters.upload_bytes = report
             .counters
@@ -2808,6 +2821,18 @@ impl Renderer {
             report.warn(RenderWarning::CommandsDropped { count: undrained });
         }
         Ok(())
+    }
+
+    /// The frame ends in the middle of the asset commands: the one that failed with the device and those after it wait
+    /// for the next frame, on another device or on this one, and so does what is to be reported.
+    fn keep(&mut self, rest: Vec<AssetCommand>, stats: ApplyStats) {
+        let mut commands: Vec<_> = self.assets.take_undone().into_iter().collect();
+        commands.extend(rest);
+        let count = commands.len();
+        if !commands.is_empty() && !self.pending.put_back(commands) {
+            self.pending_dropped = self.pending_dropped.saturating_add(count);
+        }
+        self.assets.failures = stats.failures;
     }
 
     /// The commands of spatial frames, before the features place objects in them.
@@ -3877,6 +3902,7 @@ impl Renderer {
         self.assets.collect_retired(&mut self.device)?;
         // Destroying sends the uploads of a frame that failed, and what is destroyed waits for them.
         self.device.wait_idle()?;
+        self.assets.retry(&mut self.device)?;
         for index in 0..self.features.len() {
             let name = self.features.get(index).and_then(|slot| {
                 let error = slot.quarantine.as_ref()?;
@@ -4663,5 +4689,114 @@ impl RecordingFrame {
             state: &self.state,
         };
         record_pass(pass, &ctx, &self.textures, encoder)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::{AssetState, ImageData, ImageFormat, MeshData, RenderTextureDesc, SceneCommands};
+    use pragma_math::Vec3;
+    use pragma_rhi::pragma_core::jobs::PoolConfig;
+    use pragma_rhi::pragma_core::tasks::AsyncConfig;
+    use pragma_rhi::{Instance, InstanceDescriptor};
+
+    fn image() -> ImageData {
+        ImageData::new(ImageFormat::Rgba8Unorm, 1, 1, vec![255; 4]).unwrap()
+    }
+
+    /// The device is lost while the commands of assets are carried out: none of them is lost with it.
+    #[test]
+    fn asset_commands_outlive_a_device_that_is_lost_among_them() {
+        let adapter = Instance::new(&InstanceDescriptor::null())
+            .adapters()
+            .remove(0);
+        let pool = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+        let executor = Executor::new(&pool, AsyncConfig::default()).unwrap();
+        let mut renderer =
+            Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new()).unwrap();
+        let mut input = FrameInput::fixed(0, 0.1);
+        let mut give = |renderer: &mut Renderer, f: &dyn Fn(&mut SceneCommands)| {
+            let mut commands = renderer.commands();
+            f(&mut commands);
+            renderer.apply(commands).unwrap();
+        };
+        // Changed and made off the frame, both on their way when the device goes.
+        let mut commands = renderer.commands();
+        let changed = commands.add_texture(image());
+        let made = commands.add_texture_async(&executor, || Ok(image()));
+        renderer.apply(commands).unwrap();
+        renderer.render(&pool, &input).unwrap();
+        while renderer.ready_assets() == 0 {
+            std::thread::yield_now();
+        }
+        let mut commands = renderer.commands();
+        let first = commands.add_texture(image());
+        let mesh = commands.add_mesh(MeshData::cuboid(Vec3::ONE).unwrap());
+        let view = commands.add_render_texture(RenderTextureDesc::new(8, 8));
+        commands.remove_texture(changed);
+        let last = commands.add_texture(image());
+        renderer.apply(commands).unwrap();
+
+        renderer.device.simulate_device_loss();
+        input = input.next(0.1).with_ready_assets(renderer.ready_assets());
+        // Twice: first at what was made off the frame, then at the first of the commands.
+        for _ in 0..2 {
+            let mut report = FrameReport::new(1);
+            let ended = renderer.extract(&input, &mut report, &mut Fnv::new());
+            assert!(ended.unwrap_err().is_device_lost());
+            input = input.with_ready_assets(0);
+        }
+        // What comes later comes after them.
+        give(&mut renderer, &|c| c.remove_texture(last));
+        renderer.recover(&adapter).unwrap();
+        let report = renderer.render(&pool, &input.next(0.1)).unwrap();
+        assert_eq!(report.warnings, []);
+        let state = |id| renderer.assets().texture_state(id);
+        assert_eq!(state(made), Some(AssetState::Ready));
+        assert_eq!(state(first), Some(AssetState::Ready));
+        assert_eq!(state(view), Some(AssetState::Ready));
+        assert_eq!(renderer.assets().mesh_state(mesh), Some(AssetState::Ready));
+        assert_eq!((state(changed), state(last)), (None, None));
+    }
+
+    /// What did not fit is there once the renderer made room, without the program giving it again.
+    #[test]
+    fn what_did_not_fit_comes_with_the_room() {
+        let instance = Instance::new(&InstanceDescriptor {
+            null: pragma_rhi::NullConfig {
+                memory_budget: 100 << 20,
+                ..Default::default()
+            },
+            ..InstanceDescriptor::null()
+        });
+        let pool = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+        let adapter = instance.adapters().remove(0);
+        let mut renderer =
+            Renderer::new(&adapter, &RendererDescriptor::default(), Vec::new()).unwrap();
+        let mut commands = renderer.commands();
+        let [first, second] = [0; 2].map(|_| {
+            let bytes = vec![255; 3000 * 3000 * 4];
+            commands
+                .add_texture(ImageData::new(ImageFormat::Rgba8Unorm, 3000, 3000, bytes).unwrap())
+        });
+        renderer.apply(commands).unwrap();
+        let mut input = FrameInput::fixed(0, 0.1);
+        let report = renderer.render(&pool, &input).unwrap();
+        let failed = |w: &RenderWarning| matches!(w, RenderWarning::AssetFailed { .. });
+        assert_eq!(report.warnings.iter().filter(|w| failed(w)).count(), 1);
+        let state = |renderer: &Renderer, id| renderer.assets().texture_state(id);
+        assert_eq!(state(&renderer, first), Some(AssetState::Ready));
+        assert_eq!(state(&renderer, second), Some(AssetState::Failed));
+        let mut commands = renderer.commands();
+        commands.remove_texture(first);
+        renderer.apply(commands).unwrap();
+        input = input.next(0.1);
+        renderer.render(&pool, &input).unwrap();
+        renderer.make_room().unwrap();
+        assert_eq!(state(&renderer, second), Some(AssetState::Ready));
+        input = input.next(0.1);
+        assert_eq!(renderer.render(&pool, &input).unwrap().warnings, []);
     }
 }

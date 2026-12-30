@@ -102,6 +102,19 @@ impl Queues {
         true
     }
 
+    /// Puts commands that were drained back before those that came since; `false` as [`push`](Self::push).
+    pub(crate) fn put_back<C: Send + Sync + 'static>(&mut self, mut commands: Vec<C>) -> bool {
+        let Some(queue) = self.queue_mut::<C>() else {
+            return false;
+        };
+        if commands.try_reserve(queue.len()).is_err() {
+            return false;
+        }
+        commands.append(queue);
+        *queue = commands;
+        true
+    }
+
     /// Pushes `command`; returns `false` when the queue could not grow (out of memory).
     pub(crate) fn push<C: Send + Sync + 'static>(&mut self, command: C) -> bool {
         let Some(queue) = self.queue_mut::<C>() else {

@@ -1631,6 +1631,10 @@ pub struct Assets {
     retired: Vec<Retired>,
     revisions: u64,
     changes: AssetChanges,
+    /// What failed outside of a frame, for the next report.
+    pub(crate) failures: Vec<(&'static str, RenderError)>,
+    /// See [`take_undone`](Self::take_undone).
+    undone: Option<AssetCommand>,
 }
 
 impl Assets {
@@ -1693,6 +1697,8 @@ impl Assets {
             retired: Vec::new(),
             revisions: 0,
             changes: AssetChanges::default(),
+            failures: Vec::new(),
+            undone: None,
         })
     }
 
@@ -1817,76 +1823,139 @@ impl Assets {
         (self.meshes.len(), self.textures.len(), self.materials.len())
     }
 
+    /// Makes what `old` had on a lost device on this one. What does not fit fails alone: the next frame reports it, and
+    /// its source stays for [`retry`](Self::retry) and for another device.
     pub(crate) fn restore(&mut self, device: &mut Device, old: &Self) -> Result<(), RenderError> {
         self.revisions = old.revisions;
         self.changes = old.changes;
         self.changes.all();
         for (id, entry) in old.meshes.iter() {
-            let gpu = match entry.source.as_deref() {
-                Some(source) => {
-                    let revision = self.next_revision();
-                    Some(upload_mesh(&mut self.pool, device, source, revision)?.0)
-                }
-                None => None,
+            let source = entry.source.clone();
+            let state = match (&source, entry.state) {
+                (None, AssetState::Failed) => AssetState::Failed,
+                _ => AssetState::Pending,
             };
-            let state = if gpu.is_none() && entry.state != AssetState::Failed {
-                AssetState::Pending
-            } else {
-                entry.state
+            let of = source.as_deref();
+            let entry = MeshEntry {
+                joints: of.map(MeshData::joint_bounds).unwrap_or_default(),
+                morphs: of.map(MeshData::morph_bounds).unwrap_or_default(),
+                source,
+                state,
+                gpu: None,
             };
-            self.meshes.insert(
-                id,
-                MeshEntry {
-                    joints: entry
-                        .source
-                        .as_deref()
-                        .map(MeshData::joint_bounds)
-                        .unwrap_or_default(),
-                    morphs: entry
-                        .source
-                        .as_deref()
-                        .map(MeshData::morph_bounds)
-                        .unwrap_or_default(),
-                    source: entry.source.clone(),
-                    state,
-                    gpu,
-                },
-            )?;
+            self.meshes.insert(id, entry)?;
+            self.make_mesh(device, id)?;
         }
         for (id, entry) in old.textures.iter() {
-            let gpu = match (entry.source.as_deref(), entry.render) {
-                (Some(source), _)
-                    if device
-                        .features()
-                        .contains(source.format().texture_format().required_features()) =>
-                {
-                    let revision = self.next_revision();
-                    Some(upload_texture(&self.generator, device, source, revision)?.0)
-                }
-                (_, Some(desc)) if !desc.is_empty() && entry.state != AssetState::Failed => {
-                    Some(create_render_texture(device, desc, self.next_revision())?)
-                }
-                _ => None,
-            };
-            let state = if gpu.is_none() && entry.state != AssetState::Failed {
-                AssetState::Pending
-            } else {
-                entry.state
-            };
-            self.textures.insert(
-                id,
-                TextureEntry {
-                    source: entry.source.clone(),
-                    render: entry.render,
-                    state,
-                    gpu,
+            let made = entry.source.is_some() || entry.render.is_some();
+            let entry = TextureEntry {
+                source: entry.source.clone(),
+                render: entry.render,
+                state: match entry.state {
+                    AssetState::Failed if !made => AssetState::Failed,
+                    _ => AssetState::Pending,
                 },
-            )?;
+                gpu: None,
+            };
+            self.textures.insert(id, entry)?;
+            self.make_texture(device, id)?;
         }
         for (id, entry) in old.materials.iter() {
             self.materials.insert(id, *entry)?;
         }
         Ok(())
+    }
+
+    /// Tries what failed for want of memory once more: there may be room now.
+    pub(crate) fn retry(&mut self, device: &mut Device) -> Result<(), RenderError> {
+        let failed = |state| state == AssetState::Failed;
+        let meshes = self.meshes.iter();
+        let meshes: Vec<_> = meshes
+            .filter(|(_, e)| failed(e.state) && e.source.is_some())
+            .map(|(id, _)| id)
+            .collect();
+        let textures = self.textures.iter();
+        let textures: Vec<_> = textures
+            .filter(|(_, e)| failed(e.state) && (e.source.is_some() || e.render.is_some()))
+            .map(|(id, _)| id)
+            .collect();
+        if meshes.is_empty() && textures.is_empty() {
+            return Ok(());
+        }
+        self.changes.all();
+        for id in meshes {
+            self.make_mesh(device, id)?;
+        }
+        for id in textures {
+            self.make_texture(device, id)?;
+        }
+        Ok(())
+    }
+
+    /// Makes a mesh from its source, if it has one.
+    fn make_mesh(&mut self, device: &mut Device, id: MeshId) -> Result<(), RenderError> {
+        let source = self.meshes.get(id).and_then(|entry| entry.source.clone());
+        let Some(source) = source else {
+            return Ok(());
+        };
+        let revision = self.next_revision();
+        let made = upload_mesh(&mut self.pool, device, &source, revision);
+        let made = self.settle(<MeshId as crate::ObjectId>::KIND, made.map(|(gpu, _)| gpu))?;
+        if let Some(entry) = self.meshes.get_mut(id) {
+            entry.state = made.map_or(AssetState::Failed, |_| AssetState::Ready);
+            entry.gpu = made;
+        }
+        Ok(())
+    }
+
+    /// Makes a texture from its source, or as one to draw to. One whose format the device does not have waits for
+    /// another source.
+    fn make_texture(&mut self, device: &mut Device, id: TextureId) -> Result<(), RenderError> {
+        let Some(entry) = self.textures.get(id) else {
+            return Ok(());
+        };
+        let (source, render) = (entry.source.clone(), entry.render);
+        let has = device.features();
+        let revision = self.next_revision();
+        let made = match (source, render) {
+            (Some(source), _)
+                if has.contains(source.format().texture_format().required_features()) =>
+            {
+                upload_texture(&self.generator, device, &source, revision).map(|(gpu, _)| gpu)
+            }
+            (None, Some(desc)) if !desc.is_empty() => create_render_texture(device, desc, revision),
+            _ => return Ok(()),
+        };
+        let made = self.settle(<TextureId as crate::ObjectId>::KIND, made)?;
+        if let Some(entry) = self.textures.get_mut(id) {
+            entry.state = made.map_or(AssetState::Failed, |_| AssetState::Ready);
+            entry.gpu = made;
+        }
+        Ok(())
+    }
+
+    /// What was made; an error goes into the next report, unless the device is lost.
+    fn settle<T>(
+        &mut self,
+        kind: &'static str,
+        made: Result<T, RenderError>,
+    ) -> Result<Option<T>, RenderError> {
+        match made {
+            Ok(made) => Ok(Some(made)),
+            Err(error) if is_fatal(&error) => Err(error),
+            Err(error) => {
+                self.failures
+                    .try_reserve(1)
+                    .map_err(|_| RenderError::out_of_memory(1))?;
+                self.failures.push((kind, error));
+                Ok(None)
+            }
+        }
+    }
+
+    /// The command at which the device was lost: it is still to do.
+    pub(crate) fn take_undone(&mut self) -> Option<AssetCommand> {
+        self.undone.take()
     }
 
     pub(crate) fn reload_requests(&self) -> impl Iterator<Item = ReloadAsset> + '_ {
@@ -1905,6 +1974,9 @@ impl Assets {
 
     pub(crate) fn transfer_jobs(&mut self, old: &mut Self) {
         self.jobs = std::mem::take(&mut old.jobs);
+        // They are older than those of the new device.
+        old.failures.append(&mut self.failures);
+        self.failures = std::mem::take(&mut old.failures);
     }
 
     pub(crate) fn ready_mask(&self) -> u64 {
@@ -2107,7 +2179,10 @@ impl Assets {
                             stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
                             (AssetState::Ready, Some(gpu), None)
                         }
-                        Err(err) if is_fatal(&err) => return Err(err),
+                        Err(err) if is_fatal(&err) => {
+                            self.undone = Some(AssetCommand::Mesh(id, data));
+                            return Err(err);
+                        }
                         Err(err) if self.mesh(id).is_some() => {
                             stats
                                 .failures
@@ -2124,8 +2199,9 @@ impl Assets {
                         gpu,
                         joints: data.joint_bounds(),
                         morphs: data.morph_bounds(),
-                        source: (data.retention == Retention::KeepCpuCopy && gpu.is_some())
-                            .then(|| std::sync::Arc::from(data)),
+                        source: (data.retention == Retention::KeepCpuCopy
+                            && (gpu.is_some() || short(&failure)))
+                        .then(|| std::sync::Arc::from(data)),
                     },
                 )? && let Some(old) = old.gpu
                 {
@@ -2159,7 +2235,10 @@ impl Assets {
                             stats.upload_bytes = stats.upload_bytes.saturating_add(bytes);
                             (AssetState::Ready, Some(gpu), None)
                         }
-                        Err(err) if is_fatal(&err) => return Err(err),
+                        Err(err) if is_fatal(&err) => {
+                            self.undone = Some(AssetCommand::Texture(id, data));
+                            return Err(err);
+                        }
                         Err(err) if self.texture(id).is_some() => {
                             stats
                                 .failures
@@ -2173,8 +2252,9 @@ impl Assets {
                     TextureEntry {
                         state,
                         gpu,
-                        source: (data.retention == Retention::KeepCpuCopy && gpu.is_some())
-                            .then(|| std::sync::Arc::from(data)),
+                        source: (data.retention == Retention::KeepCpuCopy
+                            && (gpu.is_some() || short(&failure)))
+                        .then(|| std::sync::Arc::from(data)),
                         render: None,
                     },
                 )? && let Some(old) = old.gpu
@@ -2197,9 +2277,9 @@ impl Assets {
                 if self
                     .textures
                     .get(id)
-                    .is_some_and(|entry| entry.render == Some(desc))
+                    .is_some_and(|e| e.render == Some(desc) && e.state != AssetState::Failed)
                 {
-                    // The same size: nothing to re-create.
+                    // The same size: nothing to re-create, unless it failed.
                     return Ok(());
                 }
                 let revision = self.next_revision();
@@ -2208,7 +2288,10 @@ impl Assets {
                 } else {
                     match create_render_texture(device, desc, revision) {
                         Ok(gpu) => (AssetState::Ready, Some(gpu), None),
-                        Err(err) if is_fatal(&err) => return Err(err),
+                        Err(err) if is_fatal(&err) => {
+                            self.undone = Some(AssetCommand::RenderTexture(id, desc));
+                            return Err(err);
+                        }
                         Err(err) if self.texture(id).is_some() => {
                             stats
                                 .failures
@@ -2317,6 +2400,11 @@ pub(crate) struct ApplyStats {
     pub(crate) stale: u32,
     pub(crate) failures: Vec<(&'static str, RenderError)>,
     pub(crate) capture: crate::capture::Fnv,
+}
+
+/// Whether it may work when there is more memory.
+fn short(failure: &Option<RenderError>) -> bool {
+    failure.as_ref().is_some_and(RenderError::is_out_of_memory)
 }
 
 /// Errors after which the device or the renderer cannot go on: they fail the frame instead of
