@@ -3959,6 +3959,11 @@ Done in four parts (proposal of 2026-12-26; the owner asked to give the optional
 
 - [ ] `pragma_rhi`: `draw_indirect`, `draw_indexed_indirect`, `dispatch_workgroups_indirect`
       (DECISIONS #28), before this milestone
+- [ ] **A fault, found by an outside review on 2026-12-30: slanted objects.** An object is taken as a place, a turn and a scale (`LargeTransform`).
+      A child that is turned under a parent with an uneven scale is slanted, and that is lost: with a parent of (2, 1, 1) and a child turned by 45°
+      about Z the edges of a cube are 127° apart, and are drawn at 90°. An object can be given with its whole linear part, in `f64` for the place
+      as now. Normals, culling, picks, shadows and motion follow it. An object that is not slanted costs no more than before. Test: that parent and child,
+      all corners compared with the matrix (M6a)
 - [ ] Material types that move vertices with their own code (2026-12-30; first in M6a): the same in the picture, depth, shadows, motion and object ids, with bounds that culling can rely on.
       For stylized shapes as well as for wind, flags and waves. `docs/extensions.md` calls it not possible yet
 - [ ] A low internal resolution enlarged with sharp pixels, also by whole numbers only, as a choice beside the smooth way (2026-12-30; first in M6a)
