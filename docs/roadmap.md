@@ -5943,7 +5943,7 @@ Two reviews in the cloud and one by reading looked at the renderer after M5. Thi
 
 **What a run on the GTX 650 must check.**
 
-1. The change to `Ultra`, from each level, first in a small window, then at 1920 by 1080, with nothing of value open. Watch `FrameCounters::work.waiting` go to 0, and the longest frame. If a frame is still long, lower `WorkSettings::texels_per_frame` to 8 million and compare.
+1. The change to `Ultra`, from each level, first in a small window, then at 1920 by 1080, with nothing of value open. Watch `FrameCounters::work.waiting` go to 0, and the longest frame. Begin with `WorkSettings::texels_per_frame` at 8 million (the owner, 2026-12-30), then compare with the default of 32 million.
 2. The same after a lost device, and after memory was short: `window` with its script of four lost devices.
 3. `frame_budget` against `3a06362`: the GPU times have to be the same; only shaders of the two filters for smaller scenes changed.
 4. The tests on the GPU with validation, first without those that use `Ultra`.
